@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T21:38:17Z",
+ "updated": "2026-11-03T21:38:45Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1248,6 +1248,50 @@
     }
    },
    "latest": "0.4.2"
+  },
+  "taptab": {
+   "summary": "An inbox of agents: each topic is a conversation, each turn ends in a decision you take with Tab",
+   "versions": {
+    "0.1.1": {
+     "file": "taptab/0.1.1/taptab-0.1.1.tar.gz",
+     "sha256": "9e9d1ae31846a15f9b85abff1eab2c5c8ca817288cd0359dcd761bf2e887f19e",
+     "size": 35822,
+     "harness": ">=0.71,<2",
+     "depends": {
+      "computer": "^0.5"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "decide"
+      ],
+      "prompts": [
+       "taptab"
+      ],
+      "pages": [
+       "taptab"
+      ],
+      "settings": [
+       "taptab"
+      ],
+      "commands": [
+       "taptab"
+      ],
+      "host": [
+       "harness_taptab.host"
+      ]
+     },
+     "published": "2026-11-03T21:38:45Z",
+     "yanked": false,
+     "readme": "taptab/0.1.1/README.md",
+     "changelog": "taptab/0.1.1/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.1"
   },
   "world": {
    "summary": "What an agent remembers of a world it moves in: places, things, where they were seen",
