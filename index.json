@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:54Z",
+ "updated": "2026-11-03T09:34:58Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -922,9 +922,62 @@
      "yanked": false,
      "readme": "robot/0.2.0/README.md",
      "changelog": "robot/0.2.0/CHANGELOG.md"
+    },
+    "0.4.2": {
+     "file": "robot/0.4.2/robot-0.4.2.tar.gz",
+     "sha256": "58fdfa9dc91653fb7e4185d55c34cb8aebb032c85a81ff752fe30b5175f34d6d",
+     "size": 88970,
+     "harness": ">=0.66,<2",
+     "depends": {
+      "perception": "^0.5",
+      "world": "^0.3",
+      "eval": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "robot"
+      ],
+      "embodiments": [
+       "arx_x5",
+       "fakerobot",
+       "piper"
+      ],
+      "skills": [
+       "arm_probe",
+       "core",
+       "eef",
+       "geometry",
+       "grasping",
+       "handlers",
+       "kinematics",
+       "manipulation",
+       "motion",
+       "reactive",
+       "reflexes"
+      ],
+      "benches": [
+       "fakerobot"
+      ],
+      "prompts": [
+       "shared"
+      ],
+      "experiments": [
+       "fakerobot",
+       "fakerobot-learned"
+      ]
+     },
+     "published": "2026-11-03T09:34:58Z",
+     "yanked": false,
+     "readme": "robot/0.4.2/README.md",
+     "changelog": "robot/0.4.2/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.2"
   },
   "robotwin": {
    "summary": "The RoboTwin benchmark",
