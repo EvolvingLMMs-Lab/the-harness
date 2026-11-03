@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:51Z",
+ "updated": "2026-11-03T09:34:54Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -442,9 +442,33 @@
      "yanked": false,
      "readme": "gamescientist/0.2.0/README.md",
      "changelog": "gamescientist/0.2.0/CHANGELOG.md"
+    },
+    "0.4.2": {
+     "file": "gamescientist/0.4.2/gamescientist-0.4.2.tar.gz",
+     "sha256": "599810b2f1f0cee39203eaf34a8d0e5f90a0b02633c6f69c17feb8acc6b827cf",
+     "size": 9675,
+     "harness": ">=0.65,<2",
+     "depends": {
+      "game": "^0.5",
+      "eval": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "embodiments": [
+       "gamescientist"
+      ]
+     },
+     "published": "2026-11-03T09:34:54Z",
+     "yanked": false,
+     "readme": "gamescientist/0.4.2/README.md",
+     "changelog": "gamescientist/0.4.2/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.2"
   },
   "learned-policies": {
    "summary": "Learned robot policies and world models (VLA, WAM)",
