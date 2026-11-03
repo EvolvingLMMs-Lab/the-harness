@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:15Z",
+ "updated": "2026-11-03T01:55:17Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -30,6 +30,41 @@
      "yanked": false,
      "readme": "app/0.2.0/README.md",
      "changelog": "app/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "browser": {
+   "summary": "Search and browse the web in a background browser",
+   "versions": {
+    "0.2.0": {
+     "file": "browser/0.2.0/browser-0.2.0.tar.gz",
+     "sha256": "dd08d6d43c34bbbcf6ab05a1e32bc128387e5b7f88116f38992e5e6571f77a24",
+     "size": 12491,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "computer": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "browser"
+      ],
+      "benches": [
+       "browser"
+      ],
+      "prompts": [
+       "browser"
+      ]
+     },
+     "published": "2026-11-03T01:55:17Z",
+     "yanked": false,
+     "readme": "browser/0.2.0/README.md",
+     "changelog": "browser/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
