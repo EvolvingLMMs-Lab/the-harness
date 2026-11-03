@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:06Z",
+ "updated": "2026-11-03T01:55:08Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -84,6 +84,51 @@
      "yanked": false,
      "readme": "computer/0.2.0/README.md",
      "changelog": "computer/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "game": {
+   "summary": "Play games through their window, and learn a new one",
+   "versions": {
+    "0.2.0": {
+     "file": "game/0.2.0/game-0.2.0.tar.gz",
+     "sha256": "47b12b376a11d325bdb91b151d917169f3b2a0d44723eb78cf5a94694f80aa1d",
+     "size": 38331,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "game"
+      ],
+      "embodiments": [
+       "fakegame"
+      ],
+      "skills": [
+       "game",
+       "probe"
+      ],
+      "benches": [
+       "fakegame"
+      ],
+      "prompts": [
+       "game",
+       "shared"
+      ],
+      "experiments": [
+       "fakegame",
+       "fakegame-learned"
+      ]
+     },
+     "published": "2026-11-03T01:55:08Z",
+     "yanked": false,
+     "readme": "game/0.2.0/README.md",
+     "changelog": "game/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
