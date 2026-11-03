@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:35:15Z",
+ "updated": "2026-11-03T09:35:20Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1021,9 +1021,66 @@
      "yanked": false,
      "readme": "robodojo/0.2.0/README.md",
      "changelog": "robodojo/0.2.0/CHANGELOG.md"
+    },
+    "0.4.5": {
+     "file": "robodojo/0.4.5/robodojo-0.4.5.tar.gz",
+     "sha256": "7a33a10eb3cdfdb375562aeae352d74e89471913ae5e44e0028354b206859120",
+     "size": 106995,
+     "harness": ">=0.67,<2",
+     "depends": {
+      "robot": "^0.4",
+      "perception": "^0.5",
+      "learned-policies": "^0.4",
+      "local-models": "^0.3",
+      "eval": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "benches": [
+       "robodojo"
+      ],
+      "services": [
+       "kinematics"
+      ],
+      "prompts": [
+       "robodojo",
+       "robodojo_direct",
+       "robodojo_direct_policy",
+       "robodojo_direct_skills",
+       "robodojo_tasks"
+      ],
+      "profiles": [
+       "robodojo"
+      ],
+      "experiments": [
+       "catch-ab",
+       "dev",
+       "eval",
+       "paper-stable",
+       "paper-subset",
+       "policy-alone-dev",
+       "rsi-stable",
+       "subset8"
+      ],
+      "commands": [
+       "export",
+       "report"
+      ],
+      "host": [
+       "harness_robodojo.host"
+      ]
+     },
+     "published": "2026-11-03T09:35:20Z",
+     "yanked": false,
+     "readme": "robodojo/0.4.5/README.md",
+     "changelog": "robodojo/0.4.5/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.5"
   },
   "robot": {
    "summary": "Robot arms: kinematics, motion, grasping and the reflexes that guard them",
