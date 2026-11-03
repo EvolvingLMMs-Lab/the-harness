@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:17Z",
+ "updated": "2026-11-03T01:55:20Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -164,6 +164,35 @@
      "yanked": false,
      "readme": "game/0.2.0/README.md",
      "changelog": "game/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "gamescientist": {
+   "summary": "The GameScientist benchmark",
+   "versions": {
+    "0.2.0": {
+     "file": "gamescientist/0.2.0/gamescientist-0.2.0.tar.gz",
+     "sha256": "ae0a5e1f3c15ec7e347c5bdb02f156b8be6f7608c238e5de079c088d64de3419",
+     "size": 9561,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "game": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "embodiments": [
+       "gamescientist"
+      ]
+     },
+     "published": "2026-11-03T01:55:20Z",
+     "yanked": false,
+     "readme": "gamescientist/0.2.0/README.md",
+     "changelog": "gamescientist/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
