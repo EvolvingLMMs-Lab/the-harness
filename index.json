@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:30Z",
+ "updated": "2026-11-03T01:55:32Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -411,6 +411,51 @@
      "yanked": false,
      "readme": "perception/0.2.0/README.md",
      "changelog": "perception/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "robot": {
+   "summary": "Robot arms: kinematics, motion, grasping and the reflexes that guard them",
+   "versions": {
+    "0.2.0": {
+     "file": "robot/0.2.0/robot-0.2.0.tar.gz",
+     "sha256": "4978d742a333a2dccae1c84391c1902c11ea9745fa67f03bb582f977ce77750d",
+     "size": 72961,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "perception": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "robot"
+      ],
+      "embodiments": [
+       "arx_x5",
+       "piper"
+      ],
+      "skills": [
+       "core",
+       "eef",
+       "geometry",
+       "grasping",
+       "handlers",
+       "kinematics",
+       "manipulation",
+       "motion",
+       "reactive",
+       "reflexes"
+      ]
+     },
+     "published": "2026-11-03T01:55:32Z",
+     "yanked": false,
+     "readme": "robot/0.2.0/README.md",
+     "changelog": "robot/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
