@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:08Z",
+ "updated": "2026-11-03T01:55:10Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -132,6 +132,34 @@
     }
    },
    "latest": "0.2.0"
+  },
+  "local-models": {
+   "summary": "Vision-language models served on your own GPUs (Qwen3-VL)",
+   "versions": {
+    "0.1.0": {
+     "file": "local-models/0.1.0/local-models-0.1.0.tar.gz",
+     "sha256": "d8bc819bc5d9ddf8076b604417f8ccee4ba5b94dad6a2bf934d9b5b92d1b7d61",
+     "size": 3563,
+     "harness": ">=0.57,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "services": [
+       "qwen3-vl-32b",
+       "qwen3-vl-8b"
+      ]
+     },
+     "published": "2026-11-03T01:55:10Z",
+     "yanked": false,
+     "readme": "local-models/0.1.0/README.md",
+     "changelog": "local-models/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
   }
  }
 }
