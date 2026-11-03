@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:37Z",
+ "updated": "2026-11-03T09:34:40Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -460,6 +460,33 @@
      "yanked": false,
      "readme": "mcp-example/0.1.0/README.md",
      "changelog": "mcp-example/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
+  },
+  "mcp-server": {
+   "summary": "The Harness as an MCP server (harness mcp), for Claude Code, Codex, Cursor and other MCP clients",
+   "versions": {
+    "0.1.0": {
+     "file": "mcp-server/0.1.0/mcp-server-0.1.0.tar.gz",
+     "sha256": "d919c275b3e14fdc6f11c621874192bb140f25c1887a60d3ff6b9a782b420328",
+     "size": 10661,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "mcp"
+      ]
+     },
+     "published": "2026-11-03T09:34:40Z",
+     "yanked": false,
+     "readme": "mcp-server/0.1.0/README.md",
+     "changelog": "mcp-server/0.1.0/CHANGELOG.md"
     }
    },
    "latest": "0.1.0"
