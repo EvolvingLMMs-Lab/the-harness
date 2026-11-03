@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:32Z",
+ "updated": "2026-11-03T01:55:35Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -193,6 +193,44 @@
      "yanked": false,
      "readme": "gamescientist/0.2.0/README.md",
      "changelog": "gamescientist/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "learned-policies": {
+   "summary": "Learned robot policies and world models (VLA, WAM)",
+   "versions": {
+    "0.2.0": {
+     "file": "learned-policies/0.2.0/learned-policies-0.2.0.tar.gz",
+     "sha256": "1a4daec2b40107f3d25c4658f8b802c23b14ff456d16c8a61505293db2ea370b",
+     "size": 21297,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "robot": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "vla",
+       "wam"
+      ],
+      "services": [
+       "dm05",
+       "g05",
+       "openwam",
+       "openwam-policy",
+       "pi05",
+       "simate"
+      ]
+     },
+     "published": "2026-11-03T01:55:35Z",
+     "yanked": false,
+     "readme": "learned-policies/0.2.0/README.md",
+     "changelog": "learned-policies/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
