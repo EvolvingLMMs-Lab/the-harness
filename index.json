@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:35:24Z",
+ "updated": "2026-11-03T09:36:36Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1286,8 +1286,14 @@
     "sha256": "b712e786b592fda74f46bc984b4bd9c7dacec457fcd82d2fa1a1bea654e840c4",
     "size": 515726,
     "published": "2026-11-03T01:56:26Z"
+   },
+   "0.69.1": {
+    "file": "core/the_harness-0.69.1-py3-none-any.whl",
+    "sha256": "1dae65f06a0062b0ddb3c5e3acafb7f5851e45dca12f60db3866b21cb4234471",
+    "size": 422099,
+    "published": "2026-11-03T09:36:36Z"
    }
   },
-  "latest": "0.58.0"
+  "latest": "0.69.1"
  }
 }
