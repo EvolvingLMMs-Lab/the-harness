@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:35:07Z",
+ "updated": "2026-11-03T09:35:11Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -782,9 +782,40 @@
      "yanked": false,
      "readme": "osomni/0.2.0/README.md",
      "changelog": "osomni/0.2.0/CHANGELOG.md"
+    },
+    "0.4.1": {
+     "file": "osomni/0.4.1/osomni-0.4.1.tar.gz",
+     "sha256": "30423d1bbf2a0fb20fc18edf29b527cc10bfd5bb4029fef1641d284b2562a9bd",
+     "size": 13181,
+     "harness": ">=0.65,<2",
+     "depends": {
+      "computer": "^0.5",
+      "eval": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "benches": [
+       "osomni"
+      ],
+      "prompts": [
+       "osomni"
+      ],
+      "experiments": [
+       "osomni-dev",
+       "osomni-eval"
+      ]
+     },
+     "published": "2026-11-03T09:35:11Z",
+     "yanked": false,
+     "readme": "osomni/0.4.1/README.md",
+     "changelog": "osomni/0.4.1/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.1"
   },
   "osworld": {
    "summary": "The OSWorld benchmark on a virtual machine",
