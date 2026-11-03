@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:58Z",
+ "updated": "2026-11-03T09:35:02Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -504,9 +504,42 @@
      "yanked": false,
      "readme": "learned-policies/0.2.0/README.md",
      "changelog": "learned-policies/0.2.0/CHANGELOG.md"
+    },
+    "0.4.4": {
+     "file": "learned-policies/0.4.4/learned-policies-0.4.4.tar.gz",
+     "sha256": "0d3f867c602b89c35436b39ce4a1d7c0d61edfb3a333fe9edd99b9548bb72fb0",
+     "size": 22482,
+     "harness": ">=0.66.1,<2",
+     "depends": {
+      "robot": "^0.4",
+      "perception": "^0.5"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "vla",
+       "wam"
+      ],
+      "services": [
+       "dm05",
+       "g05",
+       "openwam",
+       "openwam-policy",
+       "pi05",
+       "simate"
+      ]
+     },
+     "published": "2026-11-03T09:35:02Z",
+     "yanked": false,
+     "readme": "learned-policies/0.4.4/README.md",
+     "changelog": "learned-policies/0.4.4/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.4"
   },
   "local-models": {
    "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
