@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:35:11Z",
+ "updated": "2026-11-03T09:35:15Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -852,9 +852,43 @@
      "yanked": false,
      "readme": "osworld/0.2.0/README.md",
      "changelog": "osworld/0.2.0/CHANGELOG.md"
+    },
+    "0.4.1": {
+     "file": "osworld/0.4.1/osworld-0.4.1.tar.gz",
+     "sha256": "1e05a4bf6953ac69c75076e54047bc6d5ddbe870d1119073cc773195a554fc9a",
+     "size": 13899,
+     "harness": ">=0.65,<2",
+     "depends": {
+      "computer": "^0.5",
+      "eval": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "embodiments": [
+       "osworld"
+      ],
+      "benches": [
+       "osworld"
+      ],
+      "prompts": [
+       "osworld"
+      ],
+      "experiments": [
+       "osworld-dev",
+       "osworld-eval"
+      ]
+     },
+     "published": "2026-11-03T09:35:15Z",
+     "yanked": false,
+     "readme": "osworld/0.4.1/README.md",
+     "changelog": "osworld/0.4.1/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.1"
   },
   "perception": {
    "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
