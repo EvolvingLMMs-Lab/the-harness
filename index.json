@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:39Z",
+ "updated": "2026-11-03T01:55:42Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -552,6 +552,43 @@
      "yanked": false,
      "readme": "robot/0.2.0/README.md",
      "changelog": "robot/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "robotwin": {
+   "summary": "The RoboTwin benchmark",
+   "versions": {
+    "0.2.0": {
+     "file": "robotwin/0.2.0/robotwin-0.2.0.tar.gz",
+     "sha256": "924b7f4917d70fec15aef6f53c0bbdb371d2232b100510b4a29c17b6c52389fc",
+     "size": 17641,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "robot": "^0.2",
+      "robodojo": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "benches": [
+       "robotwin"
+      ],
+      "prompts": [
+       "robotwin"
+      ],
+      "experiments": [
+       "robotwin-dev",
+       "robotwin-eval"
+      ]
+     },
+     "published": "2026-11-03T01:55:42Z",
+     "yanked": false,
+     "readme": "robotwin/0.2.0/README.md",
+     "changelog": "robotwin/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
