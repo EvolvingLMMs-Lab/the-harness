@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:35Z",
+ "updated": "2026-11-03T01:55:39Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -449,6 +449,64 @@
      "yanked": false,
      "readme": "perception/0.2.0/README.md",
      "changelog": "perception/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "robodojo": {
+   "summary": "The RoboDojo benchmark and its XPolicyLab export",
+   "versions": {
+    "0.2.0": {
+     "file": "robodojo/0.2.0/robodojo-0.2.0.tar.gz",
+     "sha256": "42bc30d27988d1164d131d8748fa54d19fc437301f5097348c2efdad8e552ef9",
+     "size": 106181,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "robot": "^0.2",
+      "perception": "^0.2",
+      "learned-policies": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "benches": [
+       "robodojo"
+      ],
+      "services": [
+       "kinematics"
+      ],
+      "prompts": [
+       "robodojo",
+       "robodojo_direct",
+       "robodojo_direct_policy",
+       "robodojo_direct_skills",
+       "robodojo_tasks"
+      ],
+      "profiles": [
+       "robodojo"
+      ],
+      "experiments": [
+       "catch-ab",
+       "dev",
+       "eval",
+       "paper-stable",
+       "paper-subset",
+       "policy-alone-dev",
+       "rsi-stable",
+       "subset8"
+      ],
+      "commands": [
+       "export",
+       "report"
+      ]
+     },
+     "published": "2026-11-03T01:55:39Z",
+     "yanked": false,
+     "readme": "robodojo/0.2.0/README.md",
+     "changelog": "robodojo/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
