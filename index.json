@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:56:26Z",
+ "updated": "2026-11-03T09:34:16Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -236,7 +236,7 @@
    "latest": "0.2.0"
   },
   "local-models": {
-   "summary": "Vision-language models served on your own GPUs (Qwen3-VL)",
+   "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
    "versions": {
     "0.1.0": {
      "file": "local-models/0.1.0/local-models-0.1.0.tar.gz",
@@ -259,9 +259,41 @@
      "yanked": false,
      "readme": "local-models/0.1.0/README.md",
      "changelog": "local-models/0.1.0/CHANGELOG.md"
+    },
+    "0.3.5": {
+     "file": "local-models/0.3.5/local-models-0.3.5.tar.gz",
+     "sha256": "0924ec3f14fe8a77e981224495c54c3889b6740fc00bb30d8c7e096ede68084f",
+     "size": 35339,
+     "harness": ">=0.67,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "services": [
+       "qwen3-vl-32b",
+       "qwen3-vl-8b"
+      ],
+      "commands": [
+       "down",
+       "fetch",
+       "services",
+       "status",
+       "up"
+      ],
+      "host": [
+       "harness_local_models.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:16Z",
+     "yanked": false,
+     "readme": "local-models/0.3.5/README.md",
+     "changelog": "local-models/0.3.5/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.3.5"
   },
   "mcp-example": {
    "summary": "An example MCP server: unit conversion",
