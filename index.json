@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:24Z",
+ "updated": "2026-11-03T01:55:27Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -297,6 +297,42 @@
      "yanked": false,
      "readme": "minecraft/0.2.0/README.md",
      "changelog": "minecraft/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "osomni": {
+   "summary": "The OS-Omni benchmark",
+   "versions": {
+    "0.2.0": {
+     "file": "osomni/0.2.0/osomni-0.2.0.tar.gz",
+     "sha256": "cd046fa407b69397082817abbeed1d07d8bc741b7831f5ece2d02c73f161d6f6",
+     "size": 13757,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "computer": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "benches": [
+       "osomni"
+      ],
+      "prompts": [
+       "osomni"
+      ],
+      "experiments": [
+       "osomni-dev",
+       "osomni-eval"
+      ]
+     },
+     "published": "2026-11-03T01:55:27Z",
+     "yanked": false,
+     "readme": "osomni/0.2.0/README.md",
+     "changelog": "osomni/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
