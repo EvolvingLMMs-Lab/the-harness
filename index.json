@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:16Z",
+ "updated": "2026-11-03T09:34:20Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -119,9 +119,57 @@
      "yanked": false,
      "readme": "computer/0.2.0/README.md",
      "changelog": "computer/0.2.0/CHANGELOG.md"
+    },
+    "0.5.14": {
+     "file": "computer/0.5.14/computer-0.5.14.tar.gz",
+     "sha256": "2468c22d62abee3a9d31e1918d3f3ef3f7aa2869325cc11d2da26c14a109c1fb",
+     "size": 182044,
+     "harness": ">=0.66.1,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:20Z",
+     "yanked": false,
+     "readme": "computer/0.5.14/README.md",
+     "changelog": "computer/0.5.14/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.5.14"
   },
   "game": {
    "summary": "Play games through their window, and learn a new one",
