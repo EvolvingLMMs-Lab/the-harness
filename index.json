@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:34Z",
+ "updated": "2026-11-03T09:34:37Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -236,6 +236,34 @@
     }
    },
    "latest": "0.2.2"
+  },
+  "external-agents": {
+   "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
+   "versions": {
+    "0.1.0": {
+     "file": "external-agents/0.1.0/external-agents-0.1.0.tar.gz",
+     "sha256": "d92b962f93e7014e35d605919b0380ae675c584e62d745a1e4a2ce705a2b676f",
+     "size": 4738,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "agents": [
+       "claude-code",
+       "codex"
+      ]
+     },
+     "published": "2026-11-03T09:34:37Z",
+     "yanked": false,
+     "readme": "external-agents/0.1.0/README.md",
+     "changelog": "external-agents/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
   },
   "game": {
    "summary": "Play games through their window, and learn a new one",
