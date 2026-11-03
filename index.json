@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:24Z",
+ "updated": "2026-11-03T09:34:28Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -568,9 +568,47 @@
      "yanked": false,
      "readme": "perception/0.2.0/README.md",
      "changelog": "perception/0.2.0/CHANGELOG.md"
+    },
+    "0.5.3": {
+     "file": "perception/0.5.3/perception-0.5.3.tar.gz",
+     "sha256": "62cdf0c5be5f8088d824298aca316e79b5dd025e913d5e552787de7e643265bf",
+     "size": 32236,
+     "harness": ">=0.66.1,<2",
+     "depends": {
+      "local-models": "^0.3"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "pointing",
+       "scene",
+       "segmentation",
+       "vision",
+       "vlm"
+      ],
+      "services": [
+       "molmo2",
+       "sam3",
+       "vision"
+      ],
+      "prompts": [
+       "shared"
+      ],
+      "host": [
+       "harness_perception.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:28Z",
+     "yanked": false,
+     "readme": "perception/0.5.3/README.md",
+     "changelog": "perception/0.5.3/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.5.3"
   },
   "robodojo": {
    "summary": "The RoboDojo benchmark and its XPolicyLab export",
