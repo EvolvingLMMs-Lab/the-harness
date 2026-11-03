@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:12Z",
+ "updated": "2026-11-03T01:55:15Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -187,6 +187,45 @@
     }
    },
    "latest": "0.1.0"
+  },
+  "perception": {
+   "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
+   "versions": {
+    "0.2.0": {
+     "file": "perception/0.2.0/perception-0.2.0.tar.gz",
+     "sha256": "432981371d57ff38cc27955817b68f396578d5f1f168a631c68a3969cbf04202",
+     "size": 25384,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "pointing",
+       "scene",
+       "segmentation",
+       "vision",
+       "vlm"
+      ],
+      "services": [
+       "molmo2",
+       "sam3",
+       "vision"
+      ],
+      "prompts": [
+       "shared"
+      ]
+     },
+     "published": "2026-11-03T01:55:15Z",
+     "yanked": false,
+     "readme": "perception/0.2.0/README.md",
+     "changelog": "perception/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
   }
  }
 }
