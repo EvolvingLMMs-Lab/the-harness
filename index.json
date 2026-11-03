@@ -1,7 +1,34 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:31Z",
+ "updated": "2026-11-03T09:34:34Z",
  "packages": {
+  "acp": {
+   "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
+   "versions": {
+    "0.1.0": {
+     "file": "acp/0.1.0/acp-0.1.0.tar.gz",
+     "sha256": "4a20c56cd6c5ff0f17a48784368a7de8bf7074cbf401ba7989c86d20f42b446b",
+     "size": 9335,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "acp"
+      ]
+     },
+     "published": "2026-11-03T09:34:34Z",
+     "yanked": false,
+     "readme": "acp/0.1.0/README.md",
+     "changelog": "acp/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
+  },
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
    "versions": {
