@@ -1,0 +1,60 @@
+{
+ "schema": 1,
+ "updated": "2026-11-03T01:55:03Z",
+ "packages": {
+  "computer": {
+   "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
+   "versions": {
+    "0.2.0": {
+     "file": "computer/0.2.0/computer-0.2.0.tar.gz",
+     "sha256": "8d6b581d34b5c9b1f4280c04516d57ddbbd817710588bfdfd6a92d0ab5d5fa15",
+     "size": 166834,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ]
+     },
+     "published": "2026-11-03T01:55:03Z",
+     "yanked": false,
+     "readme": "computer/0.2.0/README.md",
+     "changelog": "computer/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  }
+ }
+}
