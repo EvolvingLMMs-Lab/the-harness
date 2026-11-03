@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:27Z",
+ "updated": "2026-11-03T01:55:30Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -333,6 +333,45 @@
      "yanked": false,
      "readme": "osomni/0.2.0/README.md",
      "changelog": "osomni/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
+  "osworld": {
+   "summary": "The OSWorld benchmark on a virtual machine",
+   "versions": {
+    "0.2.0": {
+     "file": "osworld/0.2.0/osworld-0.2.0.tar.gz",
+     "sha256": "b546f73b02836b9da41b400b1ce448c81dadb81bbe8ccf2df80b8785772907fe",
+     "size": 14460,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "computer": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "embodiments": [
+       "osworld"
+      ],
+      "benches": [
+       "osworld"
+      ],
+      "prompts": [
+       "osworld"
+      ],
+      "experiments": [
+       "osworld-dev",
+       "osworld-eval"
+      ]
+     },
+     "published": "2026-11-03T01:55:30Z",
+     "yanked": false,
+     "readme": "osworld/0.2.0/README.md",
+     "changelog": "osworld/0.2.0/CHANGELOG.md"
     }
    },
    "latest": "0.2.0"
