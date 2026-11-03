@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:42Z",
+ "updated": "2026-11-03T01:56:26Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -593,5 +593,16 @@
    },
    "latest": "0.2.0"
   }
+ },
+ "core": {
+  "versions": {
+   "0.58.0": {
+    "file": "core/the_harness-0.58.0-py3-none-any.whl",
+    "sha256": "b712e786b592fda74f46bc984b4bd9c7dacec457fcd82d2fa1a1bea654e840c4",
+    "size": 515726,
+    "published": "2026-11-03T01:56:26Z"
+   }
+  },
+  "latest": "0.58.0"
  }
 }
