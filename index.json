@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:10Z",
+ "updated": "2026-11-03T01:55:12Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -157,6 +157,33 @@
      "yanked": false,
      "readme": "local-models/0.1.0/README.md",
      "changelog": "local-models/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
+  },
+  "mcp-example": {
+   "summary": "An example MCP server: unit conversion",
+   "versions": {
+    "0.1.0": {
+     "file": "mcp-example/0.1.0/mcp-example-0.1.0.tar.gz",
+     "sha256": "08fbe0218b42944c2cccdc23a9f7223fea76f08bea01fa49511f65bff9969bf2",
+     "size": 2816,
+     "harness": ">=0.57,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "services": [
+       "mcp-units"
+      ]
+     },
+     "published": "2026-11-03T01:55:12Z",
+     "yanked": false,
+     "readme": "mcp-example/0.1.0/README.md",
+     "changelog": "mcp-example/0.1.0/CHANGELOG.md"
     }
    },
    "latest": "0.1.0"
