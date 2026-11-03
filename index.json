@@ -1,7 +1,39 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:03Z",
+ "updated": "2026-11-03T01:55:06Z",
  "packages": {
+  "app": {
+   "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
+   "versions": {
+    "0.2.0": {
+     "file": "app/0.2.0/app-0.2.0.tar.gz",
+     "sha256": "2e85102a747a8d9425ef860633a834c3ff7897d1f1ae28ec24665431befb9eec",
+     "size": 92215,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "pages": [
+       "app",
+       "index",
+       "overlay"
+      ],
+      "host": [
+       "harness_app.host"
+      ]
+     },
+     "published": "2026-11-03T01:55:06Z",
+     "yanked": false,
+     "readme": "app/0.2.0/README.md",
+     "changelog": "app/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
+  },
   "computer": {
    "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
    "versions": {
