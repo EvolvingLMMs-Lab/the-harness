@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:20Z",
+ "updated": "2026-11-03T09:34:24Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -170,6 +170,45 @@
     }
    },
    "latest": "0.5.14"
+  },
+  "eval": {
+   "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
+   "versions": {
+    "0.2.2": {
+     "file": "eval/0.2.2/eval-0.2.2.tar.gz",
+     "sha256": "1d38b8e5ad3c4e62f2714823ada0a48f7f6a48114e369c1a88c6ac683af3ce37",
+     "size": 68572,
+     "harness": ">=0.67,<2",
+     "depends": {
+      "local-models": "^0.3"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "config",
+       "inspect",
+       "lock",
+       "program",
+       "runs",
+       "self-improve",
+       "serve",
+       "view"
+      ],
+      "host": [
+       "harness_eval.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:24Z",
+     "yanked": false,
+     "readme": "eval/0.2.2/README.md",
+     "changelog": "eval/0.2.2/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.2"
   },
   "game": {
    "summary": "Play games through their window, and learn a new one",
