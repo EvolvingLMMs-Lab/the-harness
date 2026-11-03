@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:47Z",
+ "updated": "2026-11-03T09:34:51Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -370,9 +370,52 @@
      "yanked": false,
      "readme": "game/0.2.0/README.md",
      "changelog": "game/0.2.0/CHANGELOG.md"
+    },
+    "0.5.1": {
+     "file": "game/0.5.1/game-0.5.1.tar.gz",
+     "sha256": "47ad04ff101151006c928520f51de15953bb163f87742a7bc236560a5b7e487e",
+     "size": 39971,
+     "harness": ">=0.66,<2",
+     "depends": {
+      "world": "^0.3",
+      "eval": "^0.2",
+      "perception": "^0.5"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "game"
+      ],
+      "embodiments": [
+       "fakegame"
+      ],
+      "skills": [
+       "game",
+       "probe"
+      ],
+      "benches": [
+       "fakegame"
+      ],
+      "prompts": [
+       "game",
+       "shared"
+      ],
+      "experiments": [
+       "fakegame",
+       "fakegame-learned"
+      ]
+     },
+     "published": "2026-11-03T09:34:51Z",
+     "yanked": false,
+     "readme": "game/0.5.1/README.md",
+     "changelog": "game/0.5.1/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.5.1"
   },
   "gamescientist": {
    "summary": "The GameScientist benchmark",
