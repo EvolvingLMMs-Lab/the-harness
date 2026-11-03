@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:35:20Z",
+ "updated": "2026-11-03T09:35:24Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -1213,9 +1213,41 @@
      "yanked": false,
      "readme": "robotwin/0.2.0/README.md",
      "changelog": "robotwin/0.2.0/CHANGELOG.md"
+    },
+    "0.4.2": {
+     "file": "robotwin/0.4.2/robotwin-0.4.2.tar.gz",
+     "sha256": "36aedb4178233ab97acda1e2cff79de6f55c36d822c2d51b060d584111e767ad",
+     "size": 14446,
+     "harness": ">=0.65,<2",
+     "depends": {
+      "robot": "^0.4",
+      "robodojo": "^0.4",
+      "eval": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "benches": [
+       "robotwin"
+      ],
+      "prompts": [
+       "robotwin"
+      ],
+      "experiments": [
+       "robotwin-dev",
+       "robotwin-eval"
+      ]
+     },
+     "published": "2026-11-03T09:35:24Z",
+     "yanked": false,
+     "readme": "robotwin/0.4.2/README.md",
+     "changelog": "robotwin/0.4.2/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.4.2"
   },
   "world": {
    "summary": "What an agent remembers of a world it moves in: places, things, where they were seen",
