@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T09:34:28Z",
+ "updated": "2026-11-03T09:34:31Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -749,6 +749,35 @@
     }
    },
    "latest": "0.2.0"
+  },
+  "world": {
+   "summary": "What an agent remembers of a world it moves in: places, things, where they were seen",
+   "versions": {
+    "0.3.1": {
+     "file": "world/0.3.1/world-0.3.1.tar.gz",
+     "sha256": "615de58b226ef693e86f8310840ef857a4ae4672c0fc76afe0a8149ac412c934",
+     "size": 12604,
+     "harness": ">=0.65,<2",
+     "depends": {
+      "perception": "^0.5"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "world"
+      ]
+     },
+     "published": "2026-11-03T09:34:31Z",
+     "yanked": false,
+     "readme": "world/0.3.1/README.md",
+     "changelog": "world/0.3.1/CHANGELOG.md"
+    }
+   },
+   "latest": "0.3.1"
   }
  },
  "core": {
