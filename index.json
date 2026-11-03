@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T01:55:20Z",
+ "updated": "2026-11-03T01:55:24Z",
  "packages": {
   "app": {
    "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
@@ -251,6 +251,55 @@
     }
    },
    "latest": "0.1.0"
+  },
+  "minecraft": {
+   "summary": "Play Minecraft Java Edition through a window of its own",
+   "versions": {
+    "0.2.0": {
+     "file": "minecraft/0.2.0/minecraft-0.2.0.tar.gz",
+     "sha256": "7ec7ad603844c80d57f48193a240e3f9afe03e21d415087baae19f418e6d8482",
+     "size": 471524,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "game": "^0.2",
+      "computer": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "embodiments": [
+       "minecraft"
+      ],
+      "skills": [
+       "guards",
+       "minecraft",
+       "survival"
+      ],
+      "benches": [
+       "minecraft"
+      ],
+      "prompts": [
+       "shared"
+      ],
+      "experiments": [
+       "minecraft",
+       "minecraft-learned",
+       "minecraft-practice"
+      ],
+      "commands": [
+       "audit-run"
+      ]
+     },
+     "published": "2026-11-03T01:55:24Z",
+     "yanked": false,
+     "readme": "minecraft/0.2.0/README.md",
+     "changelog": "minecraft/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
   },
   "perception": {
    "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
