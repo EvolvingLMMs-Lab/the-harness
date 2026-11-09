@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-03T21:38:45Z",
+ "updated": "2026-11-09T23:59:45Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -629,7 +629,7 @@
    "latest": "0.1.0"
   },
   "mcp-server": {
-   "summary": "The Harness as an MCP server (harness mcp), for Claude Code, Codex, Cursor and other MCP clients",
+   "summary": "The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients",
    "versions": {
     "0.1.0": {
      "file": "mcp-server/0.1.0/mcp-server-0.1.0.tar.gz",
@@ -651,9 +651,30 @@
      "yanked": false,
      "readme": "mcp-server/0.1.0/README.md",
      "changelog": "mcp-server/0.1.0/CHANGELOG.md"
+    },
+    "0.2.1": {
+     "file": "mcp-server/0.2.1/mcp-server-0.2.1.tar.gz",
+     "sha256": "634d402095037bfa0fd05d550723ef235e04d66546eb500e648f606cc9913ea3",
+     "size": 11115,
+     "harness": ">=0.78,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "mcp"
+      ]
+     },
+     "published": "2026-11-09T23:59:45Z",
+     "yanked": false,
+     "readme": "mcp-server/0.2.1/README.md",
+     "changelog": "mcp-server/0.2.1/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.1"
   },
   "minecraft": {
    "summary": "Play Minecraft Java Edition through a window of its own",
