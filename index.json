@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:11:44Z",
+ "updated": "2026-11-10T06:11:48Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -143,9 +143,38 @@
      "yanked": false,
      "readme": "browser/0.4.2/README.md",
      "changelog": "browser/0.4.2/CHANGELOG.md"
+    },
+    "0.5.1": {
+     "file": "browser/0.5.1/browser-0.5.1.tar.gz",
+     "sha256": "b53ff83889845d09acef4fa982e7d7b30017a5d1d60ddba11c39dd3f38ac1769",
+     "size": 22680,
+     "harness": ">=0.80,<2",
+     "depends": {
+      "computer": "^0.7"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "browser"
+      ],
+      "benches": [
+       "browser"
+      ],
+      "prompts": [
+       "browser"
+      ]
+     },
+     "published": "2026-11-10T06:11:48Z",
+     "yanked": false,
+     "readme": "browser/0.5.1/README.md",
+     "changelog": "browser/0.5.1/CHANGELOG.md"
     }
    },
-   "latest": "0.4.2"
+   "latest": "0.5.1"
   },
   "computer": {
    "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
