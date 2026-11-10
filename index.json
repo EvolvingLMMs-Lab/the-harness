@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:10:00Z",
+ "updated": "2026-11-10T06:10:04Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -284,9 +284,42 @@
      "yanked": false,
      "readme": "eval/0.2.2/README.md",
      "changelog": "eval/0.2.2/CHANGELOG.md"
+    },
+    "0.3.0": {
+     "file": "eval/0.3.0/eval-0.3.0.tar.gz",
+     "sha256": "e2f19189bb597c91a9cc21aabf2a26d398fef9373b876cac5556a339f02d69aa",
+     "size": 67099,
+     "harness": ">=0.67,<2",
+     "depends": {
+      "local-models": "^0.3"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "config",
+       "inspect",
+       "lock",
+       "program",
+       "runs",
+       "self-improve",
+       "serve",
+       "view"
+      ],
+      "host": [
+       "harness_eval.host"
+      ]
+     },
+     "published": "2026-11-10T06:10:04Z",
+     "yanked": false,
+     "readme": "eval/0.3.0/README.md",
+     "changelog": "eval/0.3.0/CHANGELOG.md"
     }
    },
-   "latest": "0.2.2"
+   "latest": "0.3.0"
   },
   "external-agents": {
    "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
