@@ -1,1370 +1,501 @@
 {
- "schema": 1,
- "updated": "2026-11-09T23:59:45Z",
- "packages": {
-  "acp": {
-   "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
-   "versions": {
-    "0.1.0": {
-     "file": "acp/0.1.0/acp-0.1.0.tar.gz",
-     "sha256": "4a20c56cd6c5ff0f17a48784368a7de8bf7074cbf401ba7989c86d20f42b446b",
-     "size": 9335,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "commands": [
-       "acp"
-      ]
-     },
-     "published": "2026-11-03T09:34:34Z",
-     "yanked": false,
-     "readme": "acp/0.1.0/README.md",
-     "changelog": "acp/0.1.0/CHANGELOG.md"
-    }
-   },
-   "latest": "0.1.0"
-  },
-  "app": {
-   "summary": "The app: talk with the agent in a window, follow it on a timeline, and its settings",
-   "versions": {
-    "0.2.0": {
-     "file": "app/0.2.0/app-0.2.0.tar.gz",
-     "sha256": "2e85102a747a8d9425ef860633a834c3ff7897d1f1ae28ec24665431befb9eec",
-     "size": 92215,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "pages": [
-       "app",
-       "index",
-       "overlay"
-      ],
-      "host": [
-       "harness_app.host"
-      ]
-     },
-     "published": "2026-11-03T01:55:06Z",
-     "yanked": false,
-     "readme": "app/0.2.0/README.md",
-     "changelog": "app/0.2.0/CHANGELOG.md"
+  "schema": 1,
+  "updated": "2026-11-09T23:59:45Z",
+  "packages": {
+    "acp": {
+      "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
+      "versions": {
+        "0.1.0": {
+          "file": "acp/0.1.0/acp-0.1.0.tar.gz",
+          "sha256": "4a20c56cd6c5ff0f17a48784368a7de8bf7074cbf401ba7989c86d20f42b446b",
+          "size": 9335,
+          "harness": ">=0.58,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "commands": [
+              "acp"
+            ]
+          },
+          "published": "2026-11-03T09:34:34Z",
+          "yanked": false,
+          "readme": "acp/0.1.0/README.md",
+          "changelog": "acp/0.1.0/CHANGELOG.md"
+        }
+      },
+      "latest": "0.1.0"
     },
-    "0.3.3": {
-     "file": "app/0.3.3/app-0.3.3.tar.gz",
-     "sha256": "377acbb682fb7848855180ffa72e888167ece2881e41239e8b3ba0e5327dea3a",
-     "size": 95207,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "computer": "^0.5.6"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "chat"
-      ],
-      "pages": [
-       "app",
-       "index",
-       "overlay"
-      ],
-      "commands": [
-       "app",
-       "timeline"
-      ],
-      "host": [
-       "harness_app.host"
-      ]
-     },
-     "published": "2026-11-03T09:34:44Z",
-     "yanked": false,
-     "readme": "app/0.3.3/README.md",
-     "changelog": "app/0.3.3/CHANGELOG.md"
-    }
-   },
-   "latest": "0.3.3"
-  },
-  "browser": {
-   "summary": "Search and browse the web in a background browser",
-   "versions": {
-    "0.2.0": {
-     "file": "browser/0.2.0/browser-0.2.0.tar.gz",
-     "sha256": "dd08d6d43c34bbbcf6ab05a1e32bc128387e5b7f88116f38992e5e6571f77a24",
-     "size": 12491,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "computer": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "browser"
-      ],
-      "benches": [
-       "browser"
-      ],
-      "prompts": [
-       "browser"
-      ]
-     },
-     "published": "2026-11-03T01:55:17Z",
-     "yanked": false,
-     "readme": "browser/0.2.0/README.md",
-     "changelog": "browser/0.2.0/CHANGELOG.md"
+    "browser": {
+      "summary": "Search and browse the web in a background browser",
+      "versions": {
+        "0.2.0": {
+          "file": "browser/0.2.0/browser-0.2.0.tar.gz",
+          "sha256": "dd08d6d43c34bbbcf6ab05a1e32bc128387e5b7f88116f38992e5e6571f77a24",
+          "size": 12491,
+          "harness": ">=0.58,<2",
+          "depends": {
+            "computer": "^0.2"
+          },
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "skills": [
+              "browser"
+            ],
+            "benches": [
+              "browser"
+            ],
+            "prompts": [
+              "browser"
+            ]
+          },
+          "published": "2026-11-03T01:55:17Z",
+          "yanked": false,
+          "readme": "browser/0.2.0/README.md",
+          "changelog": "browser/0.2.0/CHANGELOG.md"
+        },
+        "0.4.2": {
+          "file": "browser/0.4.2/browser-0.4.2.tar.gz",
+          "sha256": "e806d1dc46658c5e7facccd4e9f405efa5d2bbcee25861ce32061f82490c50cf",
+          "size": 14433,
+          "harness": ">=0.65,<2",
+          "depends": {
+            "computer": "^0.5"
+          },
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "skills": [
+              "browser"
+            ],
+            "benches": [
+              "browser"
+            ],
+            "prompts": [
+              "browser"
+            ]
+          },
+          "published": "2026-11-03T09:34:47Z",
+          "yanked": false,
+          "readme": "browser/0.4.2/README.md",
+          "changelog": "browser/0.4.2/CHANGELOG.md"
+        }
+      },
+      "latest": "0.4.2"
     },
-    "0.4.2": {
-     "file": "browser/0.4.2/browser-0.4.2.tar.gz",
-     "sha256": "e806d1dc46658c5e7facccd4e9f405efa5d2bbcee25861ce32061f82490c50cf",
-     "size": 14433,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "computer": "^0.5"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "browser"
-      ],
-      "benches": [
-       "browser"
-      ],
-      "prompts": [
-       "browser"
-      ]
-     },
-     "published": "2026-11-03T09:34:47Z",
-     "yanked": false,
-     "readme": "browser/0.4.2/README.md",
-     "changelog": "browser/0.4.2/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.2"
-  },
-  "computer": {
-   "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
-   "versions": {
-    "0.2.0": {
-     "file": "computer/0.2.0/computer-0.2.0.tar.gz",
-     "sha256": "8d6b581d34b5c9b1f4280c04516d57ddbbd817710588bfdfd6a92d0ab5d5fa15",
-     "size": 166834,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "kinds": [
-       "desktop"
-      ],
-      "embodiments": [
-       "computer",
-       "ubuntu"
-      ],
-      "skills": [
-       "desktop",
-       "physical",
-       "screens"
-      ],
-      "benches": [
-       "computer"
-      ],
-      "prompts": [
-       "computer",
-       "desktop"
-      ],
-      "experiments": [
-       "computer"
-      ],
-      "settings": [
-       "computer",
-       "physical",
-       "privacy"
-      ],
-      "host": [
-       "harness_computer.host"
-      ]
-     },
-     "published": "2026-11-03T01:55:03Z",
-     "yanked": false,
-     "readme": "computer/0.2.0/README.md",
-     "changelog": "computer/0.2.0/CHANGELOG.md"
+    "computer": {
+      "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
+      "versions": {
+        "0.2.0": {
+          "file": "computer/0.2.0/computer-0.2.0.tar.gz",
+          "sha256": "8d6b581d34b5c9b1f4280c04516d57ddbbd817710588bfdfd6a92d0ab5d5fa15",
+          "size": 166834,
+          "harness": ">=0.58,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "kinds": [
+              "desktop"
+            ],
+            "embodiments": [
+              "computer",
+              "ubuntu"
+            ],
+            "skills": [
+              "desktop",
+              "physical",
+              "screens"
+            ],
+            "benches": [
+              "computer"
+            ],
+            "prompts": [
+              "computer",
+              "desktop"
+            ],
+            "experiments": [
+              "computer"
+            ],
+            "settings": [
+              "computer",
+              "physical",
+              "privacy"
+            ],
+            "host": [
+              "harness_computer.host"
+            ]
+          },
+          "published": "2026-11-03T01:55:03Z",
+          "yanked": false,
+          "readme": "computer/0.2.0/README.md",
+          "changelog": "computer/0.2.0/CHANGELOG.md"
+        },
+        "0.5.14": {
+          "file": "computer/0.5.14/computer-0.5.14.tar.gz",
+          "sha256": "2468c22d62abee3a9d31e1918d3f3ef3f7aa2869325cc11d2da26c14a109c1fb",
+          "size": 182044,
+          "harness": ">=0.66.1,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "kinds": [
+              "desktop"
+            ],
+            "embodiments": [
+              "computer",
+              "ubuntu"
+            ],
+            "skills": [
+              "desktop",
+              "physical",
+              "screens"
+            ],
+            "benches": [
+              "computer"
+            ],
+            "prompts": [
+              "computer",
+              "desktop"
+            ],
+            "experiments": [
+              "computer"
+            ],
+            "settings": [
+              "computer",
+              "physical",
+              "privacy"
+            ],
+            "host": [
+              "harness_computer.host"
+            ]
+          },
+          "published": "2026-11-03T09:34:20Z",
+          "yanked": false,
+          "readme": "computer/0.5.14/README.md",
+          "changelog": "computer/0.5.14/CHANGELOG.md"
+        }
+      },
+      "latest": "0.5.14"
     },
-    "0.5.14": {
-     "file": "computer/0.5.14/computer-0.5.14.tar.gz",
-     "sha256": "2468c22d62abee3a9d31e1918d3f3ef3f7aa2869325cc11d2da26c14a109c1fb",
-     "size": 182044,
-     "harness": ">=0.66.1,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "kinds": [
-       "desktop"
-      ],
-      "embodiments": [
-       "computer",
-       "ubuntu"
-      ],
-      "skills": [
-       "desktop",
-       "physical",
-       "screens"
-      ],
-      "benches": [
-       "computer"
-      ],
-      "prompts": [
-       "computer",
-       "desktop"
-      ],
-      "experiments": [
-       "computer"
-      ],
-      "settings": [
-       "computer",
-       "physical",
-       "privacy"
-      ],
-      "host": [
-       "harness_computer.host"
-      ]
-     },
-     "published": "2026-11-03T09:34:20Z",
-     "yanked": false,
-     "readme": "computer/0.5.14/README.md",
-     "changelog": "computer/0.5.14/CHANGELOG.md"
-    }
-   },
-   "latest": "0.5.14"
-  },
-  "eval": {
-   "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
-   "versions": {
-    "0.2.2": {
-     "file": "eval/0.2.2/eval-0.2.2.tar.gz",
-     "sha256": "1d38b8e5ad3c4e62f2714823ada0a48f7f6a48114e369c1a88c6ac683af3ce37",
-     "size": 68572,
-     "harness": ">=0.67,<2",
-     "depends": {
-      "local-models": "^0.3"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "commands": [
-       "config",
-       "inspect",
-       "lock",
-       "program",
-       "runs",
-       "self-improve",
-       "serve",
-       "view"
-      ],
-      "host": [
-       "harness_eval.host"
-      ]
-     },
-     "published": "2026-11-03T09:34:24Z",
-     "yanked": false,
-     "readme": "eval/0.2.2/README.md",
-     "changelog": "eval/0.2.2/CHANGELOG.md"
-    }
-   },
-   "latest": "0.2.2"
-  },
-  "external-agents": {
-   "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
-   "versions": {
-    "0.1.0": {
-     "file": "external-agents/0.1.0/external-agents-0.1.0.tar.gz",
-     "sha256": "d92b962f93e7014e35d605919b0380ae675c584e62d745a1e4a2ce705a2b676f",
-     "size": 4738,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "agents": [
-       "claude-code",
-       "codex"
-      ]
-     },
-     "published": "2026-11-03T09:34:37Z",
-     "yanked": false,
-     "readme": "external-agents/0.1.0/README.md",
-     "changelog": "external-agents/0.1.0/CHANGELOG.md"
-    }
-   },
-   "latest": "0.1.0"
-  },
-  "game": {
-   "summary": "Play games through their window, and learn a new one",
-   "versions": {
-    "0.2.0": {
-     "file": "game/0.2.0/game-0.2.0.tar.gz",
-     "sha256": "47b12b376a11d325bdb91b151d917169f3b2a0d44723eb78cf5a94694f80aa1d",
-     "size": 38331,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "kinds": [
-       "game"
-      ],
-      "embodiments": [
-       "fakegame"
-      ],
-      "skills": [
-       "game",
-       "probe"
-      ],
-      "benches": [
-       "fakegame"
-      ],
-      "prompts": [
-       "game",
-       "shared"
-      ],
-      "experiments": [
-       "fakegame",
-       "fakegame-learned"
-      ]
-     },
-     "published": "2026-11-03T01:55:08Z",
-     "yanked": false,
-     "readme": "game/0.2.0/README.md",
-     "changelog": "game/0.2.0/CHANGELOG.md"
+    "eval": {
+      "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
+      "versions": {
+        "0.2.2": {
+          "file": "eval/0.2.2/eval-0.2.2.tar.gz",
+          "sha256": "1d38b8e5ad3c4e62f2714823ada0a48f7f6a48114e369c1a88c6ac683af3ce37",
+          "size": 68572,
+          "harness": ">=0.67,<2",
+          "depends": {
+            "local-models": "^0.3"
+          },
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "commands": [
+              "config",
+              "inspect",
+              "lock",
+              "program",
+              "runs",
+              "self-improve",
+              "serve",
+              "view"
+            ],
+            "host": [
+              "harness_eval.host"
+            ]
+          },
+          "published": "2026-11-03T09:34:24Z",
+          "yanked": false,
+          "readme": "eval/0.2.2/README.md",
+          "changelog": "eval/0.2.2/CHANGELOG.md"
+        }
+      },
+      "latest": "0.2.2"
     },
-    "0.5.1": {
-     "file": "game/0.5.1/game-0.5.1.tar.gz",
-     "sha256": "47ad04ff101151006c928520f51de15953bb163f87742a7bc236560a5b7e487e",
-     "size": 39971,
-     "harness": ">=0.66,<2",
-     "depends": {
-      "world": "^0.3",
-      "eval": "^0.2",
-      "perception": "^0.5"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "kinds": [
-       "game"
-      ],
-      "embodiments": [
-       "fakegame"
-      ],
-      "skills": [
-       "game",
-       "probe"
-      ],
-      "benches": [
-       "fakegame"
-      ],
-      "prompts": [
-       "game",
-       "shared"
-      ],
-      "experiments": [
-       "fakegame",
-       "fakegame-learned"
-      ]
-     },
-     "published": "2026-11-03T09:34:51Z",
-     "yanked": false,
-     "readme": "game/0.5.1/README.md",
-     "changelog": "game/0.5.1/CHANGELOG.md"
-    }
-   },
-   "latest": "0.5.1"
-  },
-  "gamescientist": {
-   "summary": "The GameScientist benchmark",
-   "versions": {
-    "0.2.0": {
-     "file": "gamescientist/0.2.0/gamescientist-0.2.0.tar.gz",
-     "sha256": "ae0a5e1f3c15ec7e347c5bdb02f156b8be6f7608c238e5de079c088d64de3419",
-     "size": 9561,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "game": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "embodiments": [
-       "gamescientist"
-      ]
-     },
-     "published": "2026-11-03T01:55:20Z",
-     "yanked": false,
-     "readme": "gamescientist/0.2.0/README.md",
-     "changelog": "gamescientist/0.2.0/CHANGELOG.md"
+    "external-agents": {
+      "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
+      "versions": {
+        "0.1.0": {
+          "file": "external-agents/0.1.0/external-agents-0.1.0.tar.gz",
+          "sha256": "d92b962f93e7014e35d605919b0380ae675c584e62d745a1e4a2ce705a2b676f",
+          "size": 4738,
+          "harness": ">=0.58,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "agents": [
+              "claude-code",
+              "codex"
+            ]
+          },
+          "published": "2026-11-03T09:34:37Z",
+          "yanked": false,
+          "readme": "external-agents/0.1.0/README.md",
+          "changelog": "external-agents/0.1.0/CHANGELOG.md"
+        }
+      },
+      "latest": "0.1.0"
     },
-    "0.4.2": {
-     "file": "gamescientist/0.4.2/gamescientist-0.4.2.tar.gz",
-     "sha256": "599810b2f1f0cee39203eaf34a8d0e5f90a0b02633c6f69c17feb8acc6b827cf",
-     "size": 9675,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "game": "^0.5",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "embodiments": [
-       "gamescientist"
-      ]
-     },
-     "published": "2026-11-03T09:34:54Z",
-     "yanked": false,
-     "readme": "gamescientist/0.4.2/README.md",
-     "changelog": "gamescientist/0.4.2/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.2"
-  },
-  "learned-policies": {
-   "summary": "Learned robot policies and world models (VLA, WAM)",
-   "versions": {
-    "0.2.0": {
-     "file": "learned-policies/0.2.0/learned-policies-0.2.0.tar.gz",
-     "sha256": "1a4daec2b40107f3d25c4658f8b802c23b14ff456d16c8a61505293db2ea370b",
-     "size": 21297,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "robot": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "vla",
-       "wam"
-      ],
-      "services": [
-       "dm05",
-       "g05",
-       "openwam",
-       "openwam-policy",
-       "pi05",
-       "simate"
-      ]
-     },
-     "published": "2026-11-03T01:55:35Z",
-     "yanked": false,
-     "readme": "learned-policies/0.2.0/README.md",
-     "changelog": "learned-policies/0.2.0/CHANGELOG.md"
+    "local-models": {
+      "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
+      "versions": {
+        "0.1.0": {
+          "file": "local-models/0.1.0/local-models-0.1.0.tar.gz",
+          "sha256": "d8bc819bc5d9ddf8076b604417f8ccee4ba5b94dad6a2bf934d9b5b92d1b7d61",
+          "size": 3563,
+          "harness": ">=0.57,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "services": [
+              "qwen3-vl-32b",
+              "qwen3-vl-8b"
+            ]
+          },
+          "published": "2026-11-03T01:55:10Z",
+          "yanked": false,
+          "readme": "local-models/0.1.0/README.md",
+          "changelog": "local-models/0.1.0/CHANGELOG.md"
+        },
+        "0.3.5": {
+          "file": "local-models/0.3.5/local-models-0.3.5.tar.gz",
+          "sha256": "0924ec3f14fe8a77e981224495c54c3889b6740fc00bb30d8c7e096ede68084f",
+          "size": 35339,
+          "harness": ">=0.67,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "services": [
+              "qwen3-vl-32b",
+              "qwen3-vl-8b"
+            ],
+            "commands": [
+              "down",
+              "fetch",
+              "services",
+              "status",
+              "up"
+            ],
+            "host": [
+              "harness_local_models.host"
+            ]
+          },
+          "published": "2026-11-03T09:34:16Z",
+          "yanked": false,
+          "readme": "local-models/0.3.5/README.md",
+          "changelog": "local-models/0.3.5/CHANGELOG.md"
+        }
+      },
+      "latest": "0.3.5"
     },
-    "0.4.4": {
-     "file": "learned-policies/0.4.4/learned-policies-0.4.4.tar.gz",
-     "sha256": "0d3f867c602b89c35436b39ce4a1d7c0d61edfb3a333fe9edd99b9548bb72fb0",
-     "size": 22482,
-     "harness": ">=0.66.1,<2",
-     "depends": {
-      "robot": "^0.4",
-      "perception": "^0.5"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "vla",
-       "wam"
-      ],
-      "services": [
-       "dm05",
-       "g05",
-       "openwam",
-       "openwam-policy",
-       "pi05",
-       "simate"
-      ]
-     },
-     "published": "2026-11-03T09:35:02Z",
-     "yanked": false,
-     "readme": "learned-policies/0.4.4/README.md",
-     "changelog": "learned-policies/0.4.4/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.4"
-  },
-  "local-models": {
-   "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
-   "versions": {
-    "0.1.0": {
-     "file": "local-models/0.1.0/local-models-0.1.0.tar.gz",
-     "sha256": "d8bc819bc5d9ddf8076b604417f8ccee4ba5b94dad6a2bf934d9b5b92d1b7d61",
-     "size": 3563,
-     "harness": ">=0.57,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "services": [
-       "qwen3-vl-32b",
-       "qwen3-vl-8b"
-      ]
-     },
-     "published": "2026-11-03T01:55:10Z",
-     "yanked": false,
-     "readme": "local-models/0.1.0/README.md",
-     "changelog": "local-models/0.1.0/CHANGELOG.md"
+    "mcp-example": {
+      "summary": "An example MCP server: unit conversion",
+      "versions": {
+        "0.1.0": {
+          "file": "mcp-example/0.1.0/mcp-example-0.1.0.tar.gz",
+          "sha256": "08fbe0218b42944c2cccdc23a9f7223fea76f08bea01fa49511f65bff9969bf2",
+          "size": 2816,
+          "harness": ">=0.57,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "services": [
+              "mcp-units"
+            ]
+          },
+          "published": "2026-11-03T01:55:12Z",
+          "yanked": false,
+          "readme": "mcp-example/0.1.0/README.md",
+          "changelog": "mcp-example/0.1.0/CHANGELOG.md"
+        }
+      },
+      "latest": "0.1.0"
     },
-    "0.3.5": {
-     "file": "local-models/0.3.5/local-models-0.3.5.tar.gz",
-     "sha256": "0924ec3f14fe8a77e981224495c54c3889b6740fc00bb30d8c7e096ede68084f",
-     "size": 35339,
-     "harness": ">=0.67,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "services": [
-       "qwen3-vl-32b",
-       "qwen3-vl-8b"
-      ],
-      "commands": [
-       "down",
-       "fetch",
-       "services",
-       "status",
-       "up"
-      ],
-      "host": [
-       "harness_local_models.host"
-      ]
-     },
-     "published": "2026-11-03T09:34:16Z",
-     "yanked": false,
-     "readme": "local-models/0.3.5/README.md",
-     "changelog": "local-models/0.3.5/CHANGELOG.md"
-    }
-   },
-   "latest": "0.3.5"
-  },
-  "mcp-example": {
-   "summary": "An example MCP server: unit conversion",
-   "versions": {
-    "0.1.0": {
-     "file": "mcp-example/0.1.0/mcp-example-0.1.0.tar.gz",
-     "sha256": "08fbe0218b42944c2cccdc23a9f7223fea76f08bea01fa49511f65bff9969bf2",
-     "size": 2816,
-     "harness": ">=0.57,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "services": [
-       "mcp-units"
-      ]
-     },
-     "published": "2026-11-03T01:55:12Z",
-     "yanked": false,
-     "readme": "mcp-example/0.1.0/README.md",
-     "changelog": "mcp-example/0.1.0/CHANGELOG.md"
-    }
-   },
-   "latest": "0.1.0"
-  },
-  "mcp-server": {
-   "summary": "The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients",
-   "versions": {
-    "0.1.0": {
-     "file": "mcp-server/0.1.0/mcp-server-0.1.0.tar.gz",
-     "sha256": "d919c275b3e14fdc6f11c621874192bb140f25c1887a60d3ff6b9a782b420328",
-     "size": 10661,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "commands": [
-       "mcp"
-      ]
-     },
-     "published": "2026-11-03T09:34:40Z",
-     "yanked": false,
-     "readme": "mcp-server/0.1.0/README.md",
-     "changelog": "mcp-server/0.1.0/CHANGELOG.md"
+    "mcp-server": {
+      "summary": "The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients",
+      "versions": {
+        "0.1.0": {
+          "file": "mcp-server/0.1.0/mcp-server-0.1.0.tar.gz",
+          "sha256": "d919c275b3e14fdc6f11c621874192bb140f25c1887a60d3ff6b9a782b420328",
+          "size": 10661,
+          "harness": ">=0.58,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "commands": [
+              "mcp"
+            ]
+          },
+          "published": "2026-11-03T09:34:40Z",
+          "yanked": false,
+          "readme": "mcp-server/0.1.0/README.md",
+          "changelog": "mcp-server/0.1.0/CHANGELOG.md"
+        },
+        "0.2.1": {
+          "file": "mcp-server/0.2.1/mcp-server-0.2.1.tar.gz",
+          "sha256": "634d402095037bfa0fd05d550723ef235e04d66546eb500e648f606cc9913ea3",
+          "size": 11115,
+          "harness": ">=0.78,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "commands": [
+              "mcp"
+            ]
+          },
+          "published": "2026-11-09T23:59:45Z",
+          "yanked": false,
+          "readme": "mcp-server/0.2.1/README.md",
+          "changelog": "mcp-server/0.2.1/CHANGELOG.md"
+        }
+      },
+      "latest": "0.2.1"
     },
-    "0.2.1": {
-     "file": "mcp-server/0.2.1/mcp-server-0.2.1.tar.gz",
-     "sha256": "634d402095037bfa0fd05d550723ef235e04d66546eb500e648f606cc9913ea3",
-     "size": 11115,
-     "harness": ">=0.78,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "commands": [
-       "mcp"
-      ]
-     },
-     "published": "2026-11-09T23:59:45Z",
-     "yanked": false,
-     "readme": "mcp-server/0.2.1/README.md",
-     "changelog": "mcp-server/0.2.1/CHANGELOG.md"
+    "perception": {
+      "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
+      "versions": {
+        "0.2.0": {
+          "file": "perception/0.2.0/perception-0.2.0.tar.gz",
+          "sha256": "432981371d57ff38cc27955817b68f396578d5f1f168a631c68a3969cbf04202",
+          "size": 25384,
+          "harness": ">=0.58,<2",
+          "depends": {},
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "skills": [
+              "pointing",
+              "scene",
+              "segmentation",
+              "vision",
+              "vlm"
+            ],
+            "services": [
+              "molmo2",
+              "sam3",
+              "vision"
+            ],
+            "prompts": [
+              "shared"
+            ]
+          },
+          "published": "2026-11-03T01:55:15Z",
+          "yanked": false,
+          "readme": "perception/0.2.0/README.md",
+          "changelog": "perception/0.2.0/CHANGELOG.md"
+        },
+        "0.5.3": {
+          "file": "perception/0.5.3/perception-0.5.3.tar.gz",
+          "sha256": "62cdf0c5be5f8088d824298aca316e79b5dd025e913d5e552787de7e643265bf",
+          "size": 32236,
+          "harness": ">=0.66.1,<2",
+          "depends": {
+            "local-models": "^0.3"
+          },
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "provides": {
+            "skills": [
+              "pointing",
+              "scene",
+              "segmentation",
+              "vision",
+              "vlm"
+            ],
+            "services": [
+              "molmo2",
+              "sam3",
+              "vision"
+            ],
+            "prompts": [
+              "shared"
+            ],
+            "host": [
+              "harness_perception.host"
+            ]
+          },
+          "published": "2026-11-03T09:34:28Z",
+          "yanked": false,
+          "readme": "perception/0.5.3/README.md",
+          "changelog": "perception/0.5.3/CHANGELOG.md"
+        }
+      },
+      "latest": "0.5.3"
     }
-   },
-   "latest": "0.2.1"
   },
-  "minecraft": {
-   "summary": "Play Minecraft Java Edition through a window of its own",
-   "versions": {
-    "0.2.0": {
-     "file": "minecraft/0.2.0/minecraft-0.2.0.tar.gz",
-     "sha256": "7ec7ad603844c80d57f48193a240e3f9afe03e21d415087baae19f418e6d8482",
-     "size": 471524,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "game": "^0.2",
-      "computer": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "embodiments": [
-       "minecraft"
-      ],
-      "skills": [
-       "guards",
-       "minecraft",
-       "survival"
-      ],
-      "benches": [
-       "minecraft"
-      ],
-      "prompts": [
-       "shared"
-      ],
-      "experiments": [
-       "minecraft",
-       "minecraft-learned",
-       "minecraft-practice"
-      ],
-      "commands": [
-       "audit-run"
-      ]
-     },
-     "published": "2026-11-03T01:55:24Z",
-     "yanked": false,
-     "readme": "minecraft/0.2.0/README.md",
-     "changelog": "minecraft/0.2.0/CHANGELOG.md"
+  "core": {
+    "versions": {
+      "0.58.0": {
+        "file": "core/the_harness-0.58.0-py3-none-any.whl",
+        "sha256": "b712e786b592fda74f46bc984b4bd9c7dacec457fcd82d2fa1a1bea654e840c4",
+        "size": 515726,
+        "published": "2026-11-03T01:56:26Z"
+      },
+      "0.69.1": {
+        "file": "core/the_harness-0.69.1-py3-none-any.whl",
+        "sha256": "1dae65f06a0062b0ddb3c5e3acafb7f5851e45dca12f60db3866b21cb4234471",
+        "size": 422099,
+        "published": "2026-11-03T09:36:36Z"
+      },
+      "0.71.0": {
+        "file": "core/the_harness-0.71.0-py3-none-any.whl",
+        "sha256": "f823710775c76f4080add25b56a6ac090892a00df3a87b174a5a74b1ad766a10",
+        "size": 426264,
+        "published": "2026-11-03T21:38:17Z"
+      }
     },
-    "0.5.3": {
-     "file": "minecraft/0.5.3/minecraft-0.5.3.tar.gz",
-     "sha256": "69ab14f8f14be107d0a1c139bfced026154cdf70672b629bbd91b205d3bea4b5",
-     "size": 466290,
-     "harness": ">=0.65.2,<2",
-     "depends": {
-      "game": "^0.5",
-      "computer": "^0.5.6",
-      "world": "^0.3",
-      "perception": "^0.5",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "embodiments": [
-       "minecraft"
-      ],
-      "skills": [
-       "guards",
-       "minecraft",
-       "survival"
-      ],
-      "benches": [
-       "minecraft"
-      ],
-      "prompts": [
-       "shared"
-      ],
-      "experiments": [
-       "minecraft",
-       "minecraft-learned",
-       "minecraft-practice"
-      ],
-      "commands": [
-       "audit-run"
-      ]
-     },
-     "published": "2026-11-03T09:35:07Z",
-     "yanked": false,
-     "readme": "minecraft/0.5.3/README.md",
-     "changelog": "minecraft/0.5.3/CHANGELOG.md"
-    }
-   },
-   "latest": "0.5.3"
-  },
-  "osomni": {
-   "summary": "The OS-Omni benchmark",
-   "versions": {
-    "0.2.0": {
-     "file": "osomni/0.2.0/osomni-0.2.0.tar.gz",
-     "sha256": "cd046fa407b69397082817abbeed1d07d8bc741b7831f5ece2d02c73f161d6f6",
-     "size": 13757,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "computer": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "benches": [
-       "osomni"
-      ],
-      "prompts": [
-       "osomni"
-      ],
-      "experiments": [
-       "osomni-dev",
-       "osomni-eval"
-      ]
-     },
-     "published": "2026-11-03T01:55:27Z",
-     "yanked": false,
-     "readme": "osomni/0.2.0/README.md",
-     "changelog": "osomni/0.2.0/CHANGELOG.md"
-    },
-    "0.4.1": {
-     "file": "osomni/0.4.1/osomni-0.4.1.tar.gz",
-     "sha256": "30423d1bbf2a0fb20fc18edf29b527cc10bfd5bb4029fef1641d284b2562a9bd",
-     "size": 13181,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "computer": "^0.5",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "benches": [
-       "osomni"
-      ],
-      "prompts": [
-       "osomni"
-      ],
-      "experiments": [
-       "osomni-dev",
-       "osomni-eval"
-      ]
-     },
-     "published": "2026-11-03T09:35:11Z",
-     "yanked": false,
-     "readme": "osomni/0.4.1/README.md",
-     "changelog": "osomni/0.4.1/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.1"
-  },
-  "osworld": {
-   "summary": "The OSWorld benchmark on a virtual machine",
-   "versions": {
-    "0.2.0": {
-     "file": "osworld/0.2.0/osworld-0.2.0.tar.gz",
-     "sha256": "b546f73b02836b9da41b400b1ce448c81dadb81bbe8ccf2df80b8785772907fe",
-     "size": 14460,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "computer": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "embodiments": [
-       "osworld"
-      ],
-      "benches": [
-       "osworld"
-      ],
-      "prompts": [
-       "osworld"
-      ],
-      "experiments": [
-       "osworld-dev",
-       "osworld-eval"
-      ]
-     },
-     "published": "2026-11-03T01:55:30Z",
-     "yanked": false,
-     "readme": "osworld/0.2.0/README.md",
-     "changelog": "osworld/0.2.0/CHANGELOG.md"
-    },
-    "0.4.1": {
-     "file": "osworld/0.4.1/osworld-0.4.1.tar.gz",
-     "sha256": "1e05a4bf6953ac69c75076e54047bc6d5ddbe870d1119073cc773195a554fc9a",
-     "size": 13899,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "computer": "^0.5",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "embodiments": [
-       "osworld"
-      ],
-      "benches": [
-       "osworld"
-      ],
-      "prompts": [
-       "osworld"
-      ],
-      "experiments": [
-       "osworld-dev",
-       "osworld-eval"
-      ]
-     },
-     "published": "2026-11-03T09:35:15Z",
-     "yanked": false,
-     "readme": "osworld/0.4.1/README.md",
-     "changelog": "osworld/0.4.1/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.1"
-  },
-  "perception": {
-   "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
-   "versions": {
-    "0.2.0": {
-     "file": "perception/0.2.0/perception-0.2.0.tar.gz",
-     "sha256": "432981371d57ff38cc27955817b68f396578d5f1f168a631c68a3969cbf04202",
-     "size": 25384,
-     "harness": ">=0.58,<2",
-     "depends": {},
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "pointing",
-       "scene",
-       "segmentation",
-       "vision",
-       "vlm"
-      ],
-      "services": [
-       "molmo2",
-       "sam3",
-       "vision"
-      ],
-      "prompts": [
-       "shared"
-      ]
-     },
-     "published": "2026-11-03T01:55:15Z",
-     "yanked": false,
-     "readme": "perception/0.2.0/README.md",
-     "changelog": "perception/0.2.0/CHANGELOG.md"
-    },
-    "0.5.3": {
-     "file": "perception/0.5.3/perception-0.5.3.tar.gz",
-     "sha256": "62cdf0c5be5f8088d824298aca316e79b5dd025e913d5e552787de7e643265bf",
-     "size": 32236,
-     "harness": ">=0.66.1,<2",
-     "depends": {
-      "local-models": "^0.3"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "pointing",
-       "scene",
-       "segmentation",
-       "vision",
-       "vlm"
-      ],
-      "services": [
-       "molmo2",
-       "sam3",
-       "vision"
-      ],
-      "prompts": [
-       "shared"
-      ],
-      "host": [
-       "harness_perception.host"
-      ]
-     },
-     "published": "2026-11-03T09:34:28Z",
-     "yanked": false,
-     "readme": "perception/0.5.3/README.md",
-     "changelog": "perception/0.5.3/CHANGELOG.md"
-    }
-   },
-   "latest": "0.5.3"
-  },
-  "robodojo": {
-   "summary": "The RoboDojo benchmark and its XPolicyLab export",
-   "versions": {
-    "0.2.0": {
-     "file": "robodojo/0.2.0/robodojo-0.2.0.tar.gz",
-     "sha256": "42bc30d27988d1164d131d8748fa54d19fc437301f5097348c2efdad8e552ef9",
-     "size": 106181,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "robot": "^0.2",
-      "perception": "^0.2",
-      "learned-policies": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "benches": [
-       "robodojo"
-      ],
-      "services": [
-       "kinematics"
-      ],
-      "prompts": [
-       "robodojo",
-       "robodojo_direct",
-       "robodojo_direct_policy",
-       "robodojo_direct_skills",
-       "robodojo_tasks"
-      ],
-      "profiles": [
-       "robodojo"
-      ],
-      "experiments": [
-       "catch-ab",
-       "dev",
-       "eval",
-       "paper-stable",
-       "paper-subset",
-       "policy-alone-dev",
-       "rsi-stable",
-       "subset8"
-      ],
-      "commands": [
-       "export",
-       "report"
-      ]
-     },
-     "published": "2026-11-03T01:55:39Z",
-     "yanked": false,
-     "readme": "robodojo/0.2.0/README.md",
-     "changelog": "robodojo/0.2.0/CHANGELOG.md"
-    },
-    "0.4.5": {
-     "file": "robodojo/0.4.5/robodojo-0.4.5.tar.gz",
-     "sha256": "7a33a10eb3cdfdb375562aeae352d74e89471913ae5e44e0028354b206859120",
-     "size": 106995,
-     "harness": ">=0.67,<2",
-     "depends": {
-      "robot": "^0.4",
-      "perception": "^0.5",
-      "learned-policies": "^0.4",
-      "local-models": "^0.3",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "benches": [
-       "robodojo"
-      ],
-      "services": [
-       "kinematics"
-      ],
-      "prompts": [
-       "robodojo",
-       "robodojo_direct",
-       "robodojo_direct_policy",
-       "robodojo_direct_skills",
-       "robodojo_tasks"
-      ],
-      "profiles": [
-       "robodojo"
-      ],
-      "experiments": [
-       "catch-ab",
-       "dev",
-       "eval",
-       "paper-stable",
-       "paper-subset",
-       "policy-alone-dev",
-       "rsi-stable",
-       "subset8"
-      ],
-      "commands": [
-       "export",
-       "report"
-      ],
-      "host": [
-       "harness_robodojo.host"
-      ]
-     },
-     "published": "2026-11-03T09:35:20Z",
-     "yanked": false,
-     "readme": "robodojo/0.4.5/README.md",
-     "changelog": "robodojo/0.4.5/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.5"
-  },
-  "robot": {
-   "summary": "Robot arms: kinematics, motion, grasping and the reflexes that guard them",
-   "versions": {
-    "0.2.0": {
-     "file": "robot/0.2.0/robot-0.2.0.tar.gz",
-     "sha256": "4978d742a333a2dccae1c84391c1902c11ea9745fa67f03bb582f977ce77750d",
-     "size": 72961,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "perception": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "kinds": [
-       "robot"
-      ],
-      "embodiments": [
-       "arx_x5",
-       "piper"
-      ],
-      "skills": [
-       "core",
-       "eef",
-       "geometry",
-       "grasping",
-       "handlers",
-       "kinematics",
-       "manipulation",
-       "motion",
-       "reactive",
-       "reflexes"
-      ]
-     },
-     "published": "2026-11-03T01:55:32Z",
-     "yanked": false,
-     "readme": "robot/0.2.0/README.md",
-     "changelog": "robot/0.2.0/CHANGELOG.md"
-    },
-    "0.4.2": {
-     "file": "robot/0.4.2/robot-0.4.2.tar.gz",
-     "sha256": "58fdfa9dc91653fb7e4185d55c34cb8aebb032c85a81ff752fe30b5175f34d6d",
-     "size": 88970,
-     "harness": ">=0.66,<2",
-     "depends": {
-      "perception": "^0.5",
-      "world": "^0.3",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "kinds": [
-       "robot"
-      ],
-      "embodiments": [
-       "arx_x5",
-       "fakerobot",
-       "piper"
-      ],
-      "skills": [
-       "arm_probe",
-       "core",
-       "eef",
-       "geometry",
-       "grasping",
-       "handlers",
-       "kinematics",
-       "manipulation",
-       "motion",
-       "reactive",
-       "reflexes"
-      ],
-      "benches": [
-       "fakerobot"
-      ],
-      "prompts": [
-       "shared"
-      ],
-      "experiments": [
-       "fakerobot",
-       "fakerobot-learned"
-      ]
-     },
-     "published": "2026-11-03T09:34:58Z",
-     "yanked": false,
-     "readme": "robot/0.4.2/README.md",
-     "changelog": "robot/0.4.2/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.2"
-  },
-  "robotwin": {
-   "summary": "The RoboTwin benchmark",
-   "versions": {
-    "0.2.0": {
-     "file": "robotwin/0.2.0/robotwin-0.2.0.tar.gz",
-     "sha256": "924b7f4917d70fec15aef6f53c0bbdb371d2232b100510b4a29c17b6c52389fc",
-     "size": 17641,
-     "harness": ">=0.58,<2",
-     "depends": {
-      "robot": "^0.2",
-      "robodojo": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "benches": [
-       "robotwin"
-      ],
-      "prompts": [
-       "robotwin"
-      ],
-      "experiments": [
-       "robotwin-dev",
-       "robotwin-eval"
-      ]
-     },
-     "published": "2026-11-03T01:55:42Z",
-     "yanked": false,
-     "readme": "robotwin/0.2.0/README.md",
-     "changelog": "robotwin/0.2.0/CHANGELOG.md"
-    },
-    "0.4.2": {
-     "file": "robotwin/0.4.2/robotwin-0.4.2.tar.gz",
-     "sha256": "36aedb4178233ab97acda1e2cff79de6f55c36d822c2d51b060d584111e767ad",
-     "size": 14446,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "robot": "^0.4",
-      "robodojo": "^0.4",
-      "eval": "^0.2"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "benches": [
-       "robotwin"
-      ],
-      "prompts": [
-       "robotwin"
-      ],
-      "experiments": [
-       "robotwin-dev",
-       "robotwin-eval"
-      ]
-     },
-     "published": "2026-11-03T09:35:24Z",
-     "yanked": false,
-     "readme": "robotwin/0.4.2/README.md",
-     "changelog": "robotwin/0.4.2/CHANGELOG.md"
-    }
-   },
-   "latest": "0.4.2"
-  },
-  "taptab": {
-   "summary": "An inbox of agents: each topic is a conversation, each turn ends in a decision you take with Tab",
-   "versions": {
-    "0.1.1": {
-     "file": "taptab/0.1.1/taptab-0.1.1.tar.gz",
-     "sha256": "9e9d1ae31846a15f9b85abff1eab2c5c8ca817288cd0359dcd761bf2e887f19e",
-     "size": 35822,
-     "harness": ">=0.71,<2",
-     "depends": {
-      "computer": "^0.5"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "decide"
-      ],
-      "prompts": [
-       "taptab"
-      ],
-      "pages": [
-       "taptab"
-      ],
-      "settings": [
-       "taptab"
-      ],
-      "commands": [
-       "taptab"
-      ],
-      "host": [
-       "harness_taptab.host"
-      ]
-     },
-     "published": "2026-11-03T21:38:45Z",
-     "yanked": false,
-     "readme": "taptab/0.1.1/README.md",
-     "changelog": "taptab/0.1.1/CHANGELOG.md"
-    }
-   },
-   "latest": "0.1.1"
-  },
-  "world": {
-   "summary": "What an agent remembers of a world it moves in: places, things, where they were seen",
-   "versions": {
-    "0.3.1": {
-     "file": "world/0.3.1/world-0.3.1.tar.gz",
-     "sha256": "615de58b226ef693e86f8310840ef857a4ae4672c0fc76afe0a8149ac412c934",
-     "size": 12604,
-     "harness": ">=0.65,<2",
-     "depends": {
-      "perception": "^0.5"
-     },
-     "platforms": [
-      "windows",
-      "macos",
-      "linux"
-     ],
-     "provides": {
-      "skills": [
-       "world"
-      ]
-     },
-     "published": "2026-11-03T09:34:31Z",
-     "yanked": false,
-     "readme": "world/0.3.1/README.md",
-     "changelog": "world/0.3.1/CHANGELOG.md"
-    }
-   },
-   "latest": "0.3.1"
+    "latest": "0.71.0"
   }
- },
- "core": {
-  "versions": {
-   "0.58.0": {
-    "file": "core/the_harness-0.58.0-py3-none-any.whl",
-    "sha256": "b712e786b592fda74f46bc984b4bd9c7dacec457fcd82d2fa1a1bea654e840c4",
-    "size": 515726,
-    "published": "2026-11-03T01:56:26Z"
-   },
-   "0.69.1": {
-    "file": "core/the_harness-0.69.1-py3-none-any.whl",
-    "sha256": "1dae65f06a0062b0ddb3c5e3acafb7f5851e45dca12f60db3866b21cb4234471",
-    "size": 422099,
-    "published": "2026-11-03T09:36:36Z"
-   },
-   "0.71.0": {
-    "file": "core/the_harness-0.71.0-py3-none-any.whl",
-    "sha256": "f823710775c76f4080add25b56a6ac090892a00df3a87b174a5a74b1ad766a10",
-    "size": 426264,
-    "published": "2026-11-03T21:38:17Z"
-   }
-  },
-  "latest": "0.71.0"
- }
 }
