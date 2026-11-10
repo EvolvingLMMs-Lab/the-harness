@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:10:04Z",
+ "updated": "2026-11-10T06:10:08Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -322,7 +322,7 @@
    "latest": "0.3.0"
   },
   "external-agents": {
-   "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
+   "summary": "ACP, terminal and cloud coding sessions, and bounded Claude Code and Codex delegates",
    "versions": {
     "0.1.0": {
      "file": "external-agents/0.1.0/external-agents-0.1.0.tar.gz",
@@ -345,9 +345,37 @@
      "yanked": false,
      "readme": "external-agents/0.1.0/README.md",
      "changelog": "external-agents/0.1.0/CHANGELOG.md"
+    },
+    "0.2.0": {
+     "file": "external-agents/0.2.0/external-agents-0.2.0.tar.gz",
+     "sha256": "8ad94190650f08736db1f2da3c588a99e2bec155bfdecb33129e1d8fae3800de",
+     "size": 40590,
+     "harness": ">=0.73,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "agents"
+      ],
+      "agents": [
+       "claude-code",
+       "codex"
+      ],
+      "host": [
+       "harness_external_agents.host"
+      ]
+     },
+     "published": "2026-11-10T06:10:08Z",
+     "yanked": false,
+     "readme": "external-agents/0.2.0/README.md",
+     "changelog": "external-agents/0.2.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.2.0"
   },
   "local-models": {
    "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
