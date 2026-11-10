@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:11:48Z",
+ "updated": "2026-11-10T06:37:37Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -708,9 +708,51 @@
      "yanked": false,
      "readme": "workspace/0.2.0/README.md",
      "changelog": "workspace/0.2.0/CHANGELOG.md"
+    },
+    "0.2.1": {
+     "file": "workspace/0.2.1/workspace-0.2.1.tar.gz",
+     "sha256": "def192fc67de939974beae8dae6c497eefc5b15fefa7ab44961cf206c6a7044d",
+     "size": 11919,
+     "harness": ">=0.81.1,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "workspace"
+      ],
+      "embodiments": [
+       "workspace"
+      ],
+      "skills": [
+       "workspace"
+      ],
+      "benches": [
+       "workspace"
+      ],
+      "prompts": [
+       "workspace"
+      ],
+      "settings": [
+       "workspace"
+      ],
+      "host": [
+       "harness_workspace.host"
+      ],
+      "workspaces": [
+       "project"
+      ]
+     },
+     "published": "2026-11-10T06:37:37Z",
+     "yanked": false,
+     "readme": "workspace/0.2.1/README.md",
+     "changelog": "workspace/0.2.1/CHANGELOG.md"
     }
    },
-   "latest": "0.2.0"
+   "latest": "0.2.1"
   }
  },
  "core": {
