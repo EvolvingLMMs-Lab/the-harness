@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:09:53Z",
+ "updated": "2026-11-10T06:09:57Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -28,6 +28,39 @@
     }
    },
    "latest": "0.1.0"
+  },
+  "agent": {
+   "summary": "Persistent identity, multi-turn dialogue and private memory over the Harness task engine",
+   "versions": {
+    "0.1.1": {
+     "file": "agent/0.1.1/agent-0.1.1.tar.gz",
+     "sha256": "eaf38b4879b4a0f1f0ca7773ab0a2373a00d5aec8913de72881ecfddbb3b7376",
+     "size": 7854,
+     "harness": ">=0.76,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "settings": [
+       "personal"
+      ],
+      "commands": [
+       "agent"
+      ],
+      "host": [
+       "harness_agent.host"
+      ]
+     },
+     "published": "2026-11-10T06:09:57Z",
+     "yanked": false,
+     "readme": "agent/0.1.1/README.md",
+     "changelog": "agent/0.1.1/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.1"
   },
   "browser": {
    "summary": "Search and browse the web in a background browser",
