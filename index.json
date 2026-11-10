@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:10:08Z",
+ "updated": "2026-11-10T06:11:44Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -245,9 +245,58 @@
      "yanked": false,
      "readme": "computer/0.5.14/README.md",
      "changelog": "computer/0.5.14/CHANGELOG.md"
+    },
+    "0.7.2": {
+     "file": "computer/0.7.2/computer-0.7.2.tar.gz",
+     "sha256": "85fffdc4b87688ea3757997b7a6757072d236ff0742a078ca3a28f9e296de07f",
+     "size": 196512,
+     "harness": ">=0.80,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens",
+       "windowtools"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ]
+     },
+     "published": "2026-11-10T06:11:44Z",
+     "yanked": false,
+     "readme": "computer/0.7.2/README.md",
+     "changelog": "computer/0.7.2/CHANGELOG.md"
     }
    },
-   "latest": "0.5.14"
+   "latest": "0.7.2"
   },
   "eval": {
    "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
