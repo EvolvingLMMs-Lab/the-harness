@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-11-10T06:09:57Z",
+ "updated": "2026-11-10T06:10:00Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -25,9 +25,30 @@
      "yanked": false,
      "readme": "acp/0.1.0/README.md",
      "changelog": "acp/0.1.0/CHANGELOG.md"
+    },
+    "0.1.1": {
+     "file": "acp/0.1.1/acp-0.1.1.tar.gz",
+     "sha256": "bfafdffee5d9c29a68a153c6d18e13db8c8fbc92e2bf7ae7a42e72ea3920fa6f",
+     "size": 9551,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "acp"
+      ]
+     },
+     "published": "2026-11-10T06:10:00Z",
+     "yanked": false,
+     "readme": "acp/0.1.1/README.md",
+     "changelog": "acp/0.1.1/CHANGELOG.md"
     }
    },
-   "latest": "0.1.0"
+   "latest": "0.1.1"
   },
   "agent": {
    "summary": "Persistent identity, multi-turn dialogue and private memory over the Harness task engine",
