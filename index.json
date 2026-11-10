@@ -1,501 +1,546 @@
 {
-  "schema": 1,
-  "updated": "2026-11-09T23:59:45Z",
-  "packages": {
-    "acp": {
-      "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
-      "versions": {
-        "0.1.0": {
-          "file": "acp/0.1.0/acp-0.1.0.tar.gz",
-          "sha256": "4a20c56cd6c5ff0f17a48784368a7de8bf7074cbf401ba7989c86d20f42b446b",
-          "size": 9335,
-          "harness": ">=0.58,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "commands": [
-              "acp"
-            ]
-          },
-          "published": "2026-11-03T09:34:34Z",
-          "yanked": false,
-          "readme": "acp/0.1.0/README.md",
-          "changelog": "acp/0.1.0/CHANGELOG.md"
-        }
-      },
-      "latest": "0.1.0"
-    },
-    "browser": {
-      "summary": "Search and browse the web in a background browser",
-      "versions": {
-        "0.2.0": {
-          "file": "browser/0.2.0/browser-0.2.0.tar.gz",
-          "sha256": "dd08d6d43c34bbbcf6ab05a1e32bc128387e5b7f88116f38992e5e6571f77a24",
-          "size": 12491,
-          "harness": ">=0.58,<2",
-          "depends": {
-            "computer": "^0.2"
-          },
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "skills": [
-              "browser"
-            ],
-            "benches": [
-              "browser"
-            ],
-            "prompts": [
-              "browser"
-            ]
-          },
-          "published": "2026-11-03T01:55:17Z",
-          "yanked": false,
-          "readme": "browser/0.2.0/README.md",
-          "changelog": "browser/0.2.0/CHANGELOG.md"
-        },
-        "0.4.2": {
-          "file": "browser/0.4.2/browser-0.4.2.tar.gz",
-          "sha256": "e806d1dc46658c5e7facccd4e9f405efa5d2bbcee25861ce32061f82490c50cf",
-          "size": 14433,
-          "harness": ">=0.65,<2",
-          "depends": {
-            "computer": "^0.5"
-          },
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "skills": [
-              "browser"
-            ],
-            "benches": [
-              "browser"
-            ],
-            "prompts": [
-              "browser"
-            ]
-          },
-          "published": "2026-11-03T09:34:47Z",
-          "yanked": false,
-          "readme": "browser/0.4.2/README.md",
-          "changelog": "browser/0.4.2/CHANGELOG.md"
-        }
-      },
-      "latest": "0.4.2"
-    },
-    "computer": {
-      "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
-      "versions": {
-        "0.2.0": {
-          "file": "computer/0.2.0/computer-0.2.0.tar.gz",
-          "sha256": "8d6b581d34b5c9b1f4280c04516d57ddbbd817710588bfdfd6a92d0ab5d5fa15",
-          "size": 166834,
-          "harness": ">=0.58,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "kinds": [
-              "desktop"
-            ],
-            "embodiments": [
-              "computer",
-              "ubuntu"
-            ],
-            "skills": [
-              "desktop",
-              "physical",
-              "screens"
-            ],
-            "benches": [
-              "computer"
-            ],
-            "prompts": [
-              "computer",
-              "desktop"
-            ],
-            "experiments": [
-              "computer"
-            ],
-            "settings": [
-              "computer",
-              "physical",
-              "privacy"
-            ],
-            "host": [
-              "harness_computer.host"
-            ]
-          },
-          "published": "2026-11-03T01:55:03Z",
-          "yanked": false,
-          "readme": "computer/0.2.0/README.md",
-          "changelog": "computer/0.2.0/CHANGELOG.md"
-        },
-        "0.5.14": {
-          "file": "computer/0.5.14/computer-0.5.14.tar.gz",
-          "sha256": "2468c22d62abee3a9d31e1918d3f3ef3f7aa2869325cc11d2da26c14a109c1fb",
-          "size": 182044,
-          "harness": ">=0.66.1,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "kinds": [
-              "desktop"
-            ],
-            "embodiments": [
-              "computer",
-              "ubuntu"
-            ],
-            "skills": [
-              "desktop",
-              "physical",
-              "screens"
-            ],
-            "benches": [
-              "computer"
-            ],
-            "prompts": [
-              "computer",
-              "desktop"
-            ],
-            "experiments": [
-              "computer"
-            ],
-            "settings": [
-              "computer",
-              "physical",
-              "privacy"
-            ],
-            "host": [
-              "harness_computer.host"
-            ]
-          },
-          "published": "2026-11-03T09:34:20Z",
-          "yanked": false,
-          "readme": "computer/0.5.14/README.md",
-          "changelog": "computer/0.5.14/CHANGELOG.md"
-        }
-      },
-      "latest": "0.5.14"
-    },
-    "eval": {
-      "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
-      "versions": {
-        "0.2.2": {
-          "file": "eval/0.2.2/eval-0.2.2.tar.gz",
-          "sha256": "1d38b8e5ad3c4e62f2714823ada0a48f7f6a48114e369c1a88c6ac683af3ce37",
-          "size": 68572,
-          "harness": ">=0.67,<2",
-          "depends": {
-            "local-models": "^0.3"
-          },
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "commands": [
-              "config",
-              "inspect",
-              "lock",
-              "program",
-              "runs",
-              "self-improve",
-              "serve",
-              "view"
-            ],
-            "host": [
-              "harness_eval.host"
-            ]
-          },
-          "published": "2026-11-03T09:34:24Z",
-          "yanked": false,
-          "readme": "eval/0.2.2/README.md",
-          "changelog": "eval/0.2.2/CHANGELOG.md"
-        }
-      },
-      "latest": "0.2.2"
-    },
-    "external-agents": {
-      "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
-      "versions": {
-        "0.1.0": {
-          "file": "external-agents/0.1.0/external-agents-0.1.0.tar.gz",
-          "sha256": "d92b962f93e7014e35d605919b0380ae675c584e62d745a1e4a2ce705a2b676f",
-          "size": 4738,
-          "harness": ">=0.58,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "agents": [
-              "claude-code",
-              "codex"
-            ]
-          },
-          "published": "2026-11-03T09:34:37Z",
-          "yanked": false,
-          "readme": "external-agents/0.1.0/README.md",
-          "changelog": "external-agents/0.1.0/CHANGELOG.md"
-        }
-      },
-      "latest": "0.1.0"
-    },
-    "local-models": {
-      "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
-      "versions": {
-        "0.1.0": {
-          "file": "local-models/0.1.0/local-models-0.1.0.tar.gz",
-          "sha256": "d8bc819bc5d9ddf8076b604417f8ccee4ba5b94dad6a2bf934d9b5b92d1b7d61",
-          "size": 3563,
-          "harness": ">=0.57,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "services": [
-              "qwen3-vl-32b",
-              "qwen3-vl-8b"
-            ]
-          },
-          "published": "2026-11-03T01:55:10Z",
-          "yanked": false,
-          "readme": "local-models/0.1.0/README.md",
-          "changelog": "local-models/0.1.0/CHANGELOG.md"
-        },
-        "0.3.5": {
-          "file": "local-models/0.3.5/local-models-0.3.5.tar.gz",
-          "sha256": "0924ec3f14fe8a77e981224495c54c3889b6740fc00bb30d8c7e096ede68084f",
-          "size": 35339,
-          "harness": ">=0.67,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "services": [
-              "qwen3-vl-32b",
-              "qwen3-vl-8b"
-            ],
-            "commands": [
-              "down",
-              "fetch",
-              "services",
-              "status",
-              "up"
-            ],
-            "host": [
-              "harness_local_models.host"
-            ]
-          },
-          "published": "2026-11-03T09:34:16Z",
-          "yanked": false,
-          "readme": "local-models/0.3.5/README.md",
-          "changelog": "local-models/0.3.5/CHANGELOG.md"
-        }
-      },
-      "latest": "0.3.5"
-    },
-    "mcp-example": {
-      "summary": "An example MCP server: unit conversion",
-      "versions": {
-        "0.1.0": {
-          "file": "mcp-example/0.1.0/mcp-example-0.1.0.tar.gz",
-          "sha256": "08fbe0218b42944c2cccdc23a9f7223fea76f08bea01fa49511f65bff9969bf2",
-          "size": 2816,
-          "harness": ">=0.57,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "services": [
-              "mcp-units"
-            ]
-          },
-          "published": "2026-11-03T01:55:12Z",
-          "yanked": false,
-          "readme": "mcp-example/0.1.0/README.md",
-          "changelog": "mcp-example/0.1.0/CHANGELOG.md"
-        }
-      },
-      "latest": "0.1.0"
-    },
-    "mcp-server": {
-      "summary": "The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients",
-      "versions": {
-        "0.1.0": {
-          "file": "mcp-server/0.1.0/mcp-server-0.1.0.tar.gz",
-          "sha256": "d919c275b3e14fdc6f11c621874192bb140f25c1887a60d3ff6b9a782b420328",
-          "size": 10661,
-          "harness": ">=0.58,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "commands": [
-              "mcp"
-            ]
-          },
-          "published": "2026-11-03T09:34:40Z",
-          "yanked": false,
-          "readme": "mcp-server/0.1.0/README.md",
-          "changelog": "mcp-server/0.1.0/CHANGELOG.md"
-        },
-        "0.2.1": {
-          "file": "mcp-server/0.2.1/mcp-server-0.2.1.tar.gz",
-          "sha256": "634d402095037bfa0fd05d550723ef235e04d66546eb500e648f606cc9913ea3",
-          "size": 11115,
-          "harness": ">=0.78,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "commands": [
-              "mcp"
-            ]
-          },
-          "published": "2026-11-09T23:59:45Z",
-          "yanked": false,
-          "readme": "mcp-server/0.2.1/README.md",
-          "changelog": "mcp-server/0.2.1/CHANGELOG.md"
-        }
-      },
-      "latest": "0.2.1"
-    },
-    "perception": {
-      "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
-      "versions": {
-        "0.2.0": {
-          "file": "perception/0.2.0/perception-0.2.0.tar.gz",
-          "sha256": "432981371d57ff38cc27955817b68f396578d5f1f168a631c68a3969cbf04202",
-          "size": 25384,
-          "harness": ">=0.58,<2",
-          "depends": {},
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "skills": [
-              "pointing",
-              "scene",
-              "segmentation",
-              "vision",
-              "vlm"
-            ],
-            "services": [
-              "molmo2",
-              "sam3",
-              "vision"
-            ],
-            "prompts": [
-              "shared"
-            ]
-          },
-          "published": "2026-11-03T01:55:15Z",
-          "yanked": false,
-          "readme": "perception/0.2.0/README.md",
-          "changelog": "perception/0.2.0/CHANGELOG.md"
-        },
-        "0.5.3": {
-          "file": "perception/0.5.3/perception-0.5.3.tar.gz",
-          "sha256": "62cdf0c5be5f8088d824298aca316e79b5dd025e913d5e552787de7e643265bf",
-          "size": 32236,
-          "harness": ">=0.66.1,<2",
-          "depends": {
-            "local-models": "^0.3"
-          },
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "provides": {
-            "skills": [
-              "pointing",
-              "scene",
-              "segmentation",
-              "vision",
-              "vlm"
-            ],
-            "services": [
-              "molmo2",
-              "sam3",
-              "vision"
-            ],
-            "prompts": [
-              "shared"
-            ],
-            "host": [
-              "harness_perception.host"
-            ]
-          },
-          "published": "2026-11-03T09:34:28Z",
-          "yanked": false,
-          "readme": "perception/0.5.3/README.md",
-          "changelog": "perception/0.5.3/CHANGELOG.md"
-        }
-      },
-      "latest": "0.5.3"
+ "schema": 1,
+ "updated": "2026-11-10T06:09:53Z",
+ "packages": {
+  "acp": {
+   "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
+   "versions": {
+    "0.1.0": {
+     "file": "acp/0.1.0/acp-0.1.0.tar.gz",
+     "sha256": "4a20c56cd6c5ff0f17a48784368a7de8bf7074cbf401ba7989c86d20f42b446b",
+     "size": 9335,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "acp"
+      ]
+     },
+     "published": "2026-11-03T09:34:34Z",
+     "yanked": false,
+     "readme": "acp/0.1.0/README.md",
+     "changelog": "acp/0.1.0/CHANGELOG.md"
     }
+   },
+   "latest": "0.1.0"
   },
-  "core": {
-    "versions": {
-      "0.58.0": {
-        "file": "core/the_harness-0.58.0-py3-none-any.whl",
-        "sha256": "b712e786b592fda74f46bc984b4bd9c7dacec457fcd82d2fa1a1bea654e840c4",
-        "size": 515726,
-        "published": "2026-11-03T01:56:26Z"
-      },
-      "0.69.1": {
-        "file": "core/the_harness-0.69.1-py3-none-any.whl",
-        "sha256": "1dae65f06a0062b0ddb3c5e3acafb7f5851e45dca12f60db3866b21cb4234471",
-        "size": 422099,
-        "published": "2026-11-03T09:36:36Z"
-      },
-      "0.71.0": {
-        "file": "core/the_harness-0.71.0-py3-none-any.whl",
-        "sha256": "f823710775c76f4080add25b56a6ac090892a00df3a87b174a5a74b1ad766a10",
-        "size": 426264,
-        "published": "2026-11-03T21:38:17Z"
-      }
+  "browser": {
+   "summary": "Search and browse the web in a background browser",
+   "versions": {
+    "0.2.0": {
+     "file": "browser/0.2.0/browser-0.2.0.tar.gz",
+     "sha256": "dd08d6d43c34bbbcf6ab05a1e32bc128387e5b7f88116f38992e5e6571f77a24",
+     "size": 12491,
+     "harness": ">=0.58,<2",
+     "depends": {
+      "computer": "^0.2"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "browser"
+      ],
+      "benches": [
+       "browser"
+      ],
+      "prompts": [
+       "browser"
+      ]
+     },
+     "published": "2026-11-03T01:55:17Z",
+     "yanked": false,
+     "readme": "browser/0.2.0/README.md",
+     "changelog": "browser/0.2.0/CHANGELOG.md"
     },
-    "latest": "0.71.0"
+    "0.4.2": {
+     "file": "browser/0.4.2/browser-0.4.2.tar.gz",
+     "sha256": "e806d1dc46658c5e7facccd4e9f405efa5d2bbcee25861ce32061f82490c50cf",
+     "size": 14433,
+     "harness": ">=0.65,<2",
+     "depends": {
+      "computer": "^0.5"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "browser"
+      ],
+      "benches": [
+       "browser"
+      ],
+      "prompts": [
+       "browser"
+      ]
+     },
+     "published": "2026-11-03T09:34:47Z",
+     "yanked": false,
+     "readme": "browser/0.4.2/README.md",
+     "changelog": "browser/0.4.2/CHANGELOG.md"
+    }
+   },
+   "latest": "0.4.2"
+  },
+  "computer": {
+   "summary": "Control a computer: its desktop, its applications in the background, displays of its own",
+   "versions": {
+    "0.2.0": {
+     "file": "computer/0.2.0/computer-0.2.0.tar.gz",
+     "sha256": "8d6b581d34b5c9b1f4280c04516d57ddbbd817710588bfdfd6a92d0ab5d5fa15",
+     "size": 166834,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ]
+     },
+     "published": "2026-11-03T01:55:03Z",
+     "yanked": false,
+     "readme": "computer/0.2.0/README.md",
+     "changelog": "computer/0.2.0/CHANGELOG.md"
+    },
+    "0.5.14": {
+     "file": "computer/0.5.14/computer-0.5.14.tar.gz",
+     "sha256": "2468c22d62abee3a9d31e1918d3f3ef3f7aa2869325cc11d2da26c14a109c1fb",
+     "size": 182044,
+     "harness": ">=0.66.1,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "desktop"
+      ],
+      "embodiments": [
+       "computer",
+       "ubuntu"
+      ],
+      "skills": [
+       "desktop",
+       "physical",
+       "screens"
+      ],
+      "benches": [
+       "computer"
+      ],
+      "prompts": [
+       "computer",
+       "desktop"
+      ],
+      "experiments": [
+       "computer"
+      ],
+      "settings": [
+       "computer",
+       "physical",
+       "privacy"
+      ],
+      "host": [
+       "harness_computer.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:20Z",
+     "yanked": false,
+     "readme": "computer/0.5.14/README.md",
+     "changelog": "computer/0.5.14/CHANGELOG.md"
+    }
+   },
+   "latest": "0.5.14"
+  },
+  "eval": {
+   "summary": "Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement",
+   "versions": {
+    "0.2.2": {
+     "file": "eval/0.2.2/eval-0.2.2.tar.gz",
+     "sha256": "1d38b8e5ad3c4e62f2714823ada0a48f7f6a48114e369c1a88c6ac683af3ce37",
+     "size": 68572,
+     "harness": ">=0.67,<2",
+     "depends": {
+      "local-models": "^0.3"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "config",
+       "inspect",
+       "lock",
+       "program",
+       "runs",
+       "self-improve",
+       "serve",
+       "view"
+      ],
+      "host": [
+       "harness_eval.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:24Z",
+     "yanked": false,
+     "readme": "eval/0.2.2/README.md",
+     "changelog": "eval/0.2.2/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.2"
+  },
+  "external-agents": {
+   "summary": "Claude Code and Codex as sub-agents: an agent hands a task to another harness's agent, which runs headless",
+   "versions": {
+    "0.1.0": {
+     "file": "external-agents/0.1.0/external-agents-0.1.0.tar.gz",
+     "sha256": "d92b962f93e7014e35d605919b0380ae675c584e62d745a1e4a2ce705a2b676f",
+     "size": 4738,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "agents": [
+       "claude-code",
+       "codex"
+      ]
+     },
+     "published": "2026-11-03T09:34:37Z",
+     "yanked": false,
+     "readme": "external-agents/0.1.0/README.md",
+     "changelog": "external-agents/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
+  },
+  "local-models": {
+   "summary": "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL",
+   "versions": {
+    "0.1.0": {
+     "file": "local-models/0.1.0/local-models-0.1.0.tar.gz",
+     "sha256": "d8bc819bc5d9ddf8076b604417f8ccee4ba5b94dad6a2bf934d9b5b92d1b7d61",
+     "size": 3563,
+     "harness": ">=0.57,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "services": [
+       "qwen3-vl-32b",
+       "qwen3-vl-8b"
+      ]
+     },
+     "published": "2026-11-03T01:55:10Z",
+     "yanked": false,
+     "readme": "local-models/0.1.0/README.md",
+     "changelog": "local-models/0.1.0/CHANGELOG.md"
+    },
+    "0.3.5": {
+     "file": "local-models/0.3.5/local-models-0.3.5.tar.gz",
+     "sha256": "0924ec3f14fe8a77e981224495c54c3889b6740fc00bb30d8c7e096ede68084f",
+     "size": 35339,
+     "harness": ">=0.67,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "services": [
+       "qwen3-vl-32b",
+       "qwen3-vl-8b"
+      ],
+      "commands": [
+       "down",
+       "fetch",
+       "services",
+       "status",
+       "up"
+      ],
+      "host": [
+       "harness_local_models.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:16Z",
+     "yanked": false,
+     "readme": "local-models/0.3.5/README.md",
+     "changelog": "local-models/0.3.5/CHANGELOG.md"
+    }
+   },
+   "latest": "0.3.5"
+  },
+  "mcp-example": {
+   "summary": "An example MCP server: unit conversion",
+   "versions": {
+    "0.1.0": {
+     "file": "mcp-example/0.1.0/mcp-example-0.1.0.tar.gz",
+     "sha256": "08fbe0218b42944c2cccdc23a9f7223fea76f08bea01fa49511f65bff9969bf2",
+     "size": 2816,
+     "harness": ">=0.57,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "services": [
+       "mcp-units"
+      ]
+     },
+     "published": "2026-11-03T01:55:12Z",
+     "yanked": false,
+     "readme": "mcp-example/0.1.0/README.md",
+     "changelog": "mcp-example/0.1.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.1.0"
+  },
+  "mcp-server": {
+   "summary": "The Harness as an MCP server (harness mcp), for apps, editors and agents that are MCP clients",
+   "versions": {
+    "0.1.0": {
+     "file": "mcp-server/0.1.0/mcp-server-0.1.0.tar.gz",
+     "sha256": "d919c275b3e14fdc6f11c621874192bb140f25c1887a60d3ff6b9a782b420328",
+     "size": 10661,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "mcp"
+      ]
+     },
+     "published": "2026-11-03T09:34:40Z",
+     "yanked": false,
+     "readme": "mcp-server/0.1.0/README.md",
+     "changelog": "mcp-server/0.1.0/CHANGELOG.md"
+    },
+    "0.2.1": {
+     "file": "mcp-server/0.2.1/mcp-server-0.2.1.tar.gz",
+     "sha256": "634d402095037bfa0fd05d550723ef235e04d66546eb500e648f606cc9913ea3",
+     "size": 11115,
+     "harness": ">=0.78,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "commands": [
+       "mcp"
+      ]
+     },
+     "published": "2026-11-09T23:59:45Z",
+     "yanked": false,
+     "readme": "mcp-server/0.2.1/README.md",
+     "changelog": "mcp-server/0.2.1/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.1"
+  },
+  "perception": {
+   "summary": "See: segmentation, pointing, scenes, generic vision and vision-language models",
+   "versions": {
+    "0.2.0": {
+     "file": "perception/0.2.0/perception-0.2.0.tar.gz",
+     "sha256": "432981371d57ff38cc27955817b68f396578d5f1f168a631c68a3969cbf04202",
+     "size": 25384,
+     "harness": ">=0.58,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "pointing",
+       "scene",
+       "segmentation",
+       "vision",
+       "vlm"
+      ],
+      "services": [
+       "molmo2",
+       "sam3",
+       "vision"
+      ],
+      "prompts": [
+       "shared"
+      ]
+     },
+     "published": "2026-11-03T01:55:15Z",
+     "yanked": false,
+     "readme": "perception/0.2.0/README.md",
+     "changelog": "perception/0.2.0/CHANGELOG.md"
+    },
+    "0.5.3": {
+     "file": "perception/0.5.3/perception-0.5.3.tar.gz",
+     "sha256": "62cdf0c5be5f8088d824298aca316e79b5dd025e913d5e552787de7e643265bf",
+     "size": 32236,
+     "harness": ">=0.66.1,<2",
+     "depends": {
+      "local-models": "^0.3"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "skills": [
+       "pointing",
+       "scene",
+       "segmentation",
+       "vision",
+       "vlm"
+      ],
+      "services": [
+       "molmo2",
+       "sam3",
+       "vision"
+      ],
+      "prompts": [
+       "shared"
+      ],
+      "host": [
+       "harness_perception.host"
+      ]
+     },
+     "published": "2026-11-03T09:34:28Z",
+     "yanked": false,
+     "readme": "perception/0.5.3/README.md",
+     "changelog": "perception/0.5.3/CHANGELOG.md"
+    }
+   },
+   "latest": "0.5.3"
+  },
+  "workspace": {
+   "summary": "Operate project files and processes in a bound working directory",
+   "versions": {
+    "0.2.0": {
+     "file": "workspace/0.2.0/workspace-0.2.0.tar.gz",
+     "sha256": "0f7ee9ba02c44809b1d5fc5d6471a8167fdbaac238c7a1ff5e5cf12c3f238eda",
+     "size": 11961,
+     "harness": ">=0.80,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "kinds": [
+       "workspace"
+      ],
+      "embodiments": [
+       "workspace"
+      ],
+      "skills": [
+       "workspace"
+      ],
+      "benches": [
+       "workspace"
+      ],
+      "prompts": [
+       "workspace"
+      ],
+      "settings": [
+       "workspace"
+      ],
+      "host": [
+       "harness_workspace.host"
+      ]
+     },
+     "published": "2026-11-10T06:09:53Z",
+     "yanked": false,
+     "readme": "workspace/0.2.0/README.md",
+     "changelog": "workspace/0.2.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.2.0"
   }
+ },
+ "core": {
+  "versions": {
+   "0.58.0": {
+    "file": "core/the_harness-0.58.0-py3-none-any.whl",
+    "sha256": "b712e786b592fda74f46bc984b4bd9c7dacec457fcd82d2fa1a1bea654e840c4",
+    "size": 515726,
+    "published": "2026-11-03T01:56:26Z"
+   },
+   "0.69.1": {
+    "file": "core/the_harness-0.69.1-py3-none-any.whl",
+    "sha256": "1dae65f06a0062b0ddb3c5e3acafb7f5851e45dca12f60db3866b21cb4234471",
+    "size": 422099,
+    "published": "2026-11-03T09:36:36Z"
+   },
+   "0.71.0": {
+    "file": "core/the_harness-0.71.0-py3-none-any.whl",
+    "sha256": "f823710775c76f4080add25b56a6ac090892a00df3a87b174a5a74b1ad766a10",
+    "size": 426264,
+    "published": "2026-11-03T21:38:17Z"
+   }
+  },
+  "latest": "0.71.0"
+ }
 }
