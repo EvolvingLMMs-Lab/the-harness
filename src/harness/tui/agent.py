@@ -447,7 +447,12 @@ def lines(record) -> list:
             return [(f"  {'✓' if ok else '✗'} {num}{code}", "dim" if ok else "red")]
         if step_kind == "skill":
             ok = record.get("ok") is not False
-            return [(f"  {'✓' if ok else '✗'} {_text(record.get('label') or 'skill', 90)}", "dim" if ok else "red")]
+            label = _text(_skill_label(record), 120)
+            dur = _fmt_step_duration(record)
+            dur_str = f" ({dur})" if dur else ""
+            hint = _skill_failure_hint(record, label) if not ok else ""
+            hint_str = f" — {hint}" if hint else ""
+            return [(f"  {'✓' if ok else '✗'} {label}{dur_str}{hint_str}", "dim" if ok else "red")]
         if step_kind == "error":
             return [(f"  ✗ {_text(record.get('label') or 'error', 100)}", "red")]
         label = _text(record.get("label"), 90)
@@ -478,6 +483,182 @@ def approval_ask(record) -> dict:
     return {"what": str(record.get("what") or ""), "why": why,
             "options": [("once", "Allow once"), ("session", "Allow for this session"), (None, "Deny")],
             "request_id": record.get("code")}
+
+
+def _fmt_step_duration(record: dict) -> str:
+    sec = record.get("seconds")
+    if sec is None:
+        sec = record.get("duration")
+    if sec is None and isinstance(record.get("result"), dict):
+        sec = record["result"].get("seconds")
+    if not isinstance(sec, (int, float)) or isinstance(sec, bool) or sec < 0.05:
+        return ""
+    if sec < 1:
+        return f"{round(sec * 1000)}ms"
+    if sec < 10:
+        return f"{sec:.1f}s"
+    if sec < 60:
+        return f"{round(sec)}s"
+    return f"{int(sec // 60)}m {round(sec % 60)}s"
+
+
+def _fmt_cmd(cmd) -> str:
+    if isinstance(cmd, (list, tuple)):
+        parts = []
+        for part in cmd:
+            s = str(part)
+            parts.append(json.dumps(s) if any(ch.isspace() for ch in s) else s)
+        return " ".join(parts)
+    return str(cmd or "")
+
+
+def _skill_label(record: dict) -> str:
+    raw = str(record.get("label") or "").strip()
+    if raw:
+        return raw
+    skill = str(record.get("skill") or "").strip()
+    args = record.get("args") if isinstance(record.get("args"), dict) else {}
+    res = record.get("result") if isinstance(record.get("result"), dict) else {}
+    low = skill.lower()
+    if low in ("read", "read_file") or low.endswith(".read"):
+        path = args.get("path") or args.get("file") or res.get("path") or ""
+        s_line, e_line = res.get("start_line") or args.get("start_line"), res.get("end_line") or args.get("end_line")
+        span = f"#L{s_line}-{e_line}" if s_line and e_line and e_line != s_line else (f"#L{s_line}" if s_line else "")
+        return f"Read {path}{span}".strip()
+    if low in ("write", "write_file", "edit", "edit_file") or low.endswith((".write", ".edit")):
+        verb = "Create" if res.get("created") is True else "Edit"
+        path = args.get("path") or args.get("file") or res.get("path") or ""
+        return f"{verb} {path}".strip()
+    if low in ("run", "start", "run_command", "start_process", "shell", "bash") or low.endswith((".run", ".start")):
+        cmd = _fmt_cmd(args.get("command") or args.get("cmd") or res.get("command") or "")
+        return f"Run {cmd}".strip()
+    if low in ("web_search", "search") or low.endswith((".web_search", ".search")):
+        q = args.get("query") or args.get("q") or res.get("query") or ""
+        return f"Search {q}".strip()
+    if low == "mcp" or low.startswith(("mcp.", "mcp:")):
+        tool = args.get("tool") or args.get("name") or (skill[4:] if low.startswith(("mcp.", "mcp:")) else "")
+        return f"MCP {tool}".strip()
+    return skill or "skill"
+
+
+def _skill_failure_hint(record: dict, label: str) -> str:
+    res = record.get("result") if isinstance(record.get("result"), dict) else {}
+    hints = []
+    exit_code = res.get("exit_code")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+        tag = f"exit {exit_code}"
+        if tag not in label:
+            hints.append(tag)
+    err = str(res.get("error") or res.get("message") or record.get("error") or "").strip()
+    if err:
+        short_err = _text(err, 80)
+        if short_err and short_err not in label:
+            hints.append(short_err)
+    return " · ".join(hints)
+
+
+def _task_step_detail_lines(record: dict) -> list[str]:
+    rest: list[str] = []
+    args = record.get("args") if isinstance(record.get("args"), dict) else {}
+    res = record.get("result") if isinstance(record.get("result"), dict) else {}
+
+    if args:
+        cmd = args.get("command") if "command" in args else args.get("cmd")
+        if cmd not in (None, "", []):
+            rest.append(f"command: {_fmt_cmd(cmd)}")
+        path = args.get("path") or args.get("file")
+        if path:
+            rest.append(f"path: {path}")
+        if args.get("cwd"):
+            rest.append(f"cwd: {args['cwd']}")
+        env_keys = args.get("env_keys")
+        if isinstance(env_keys, (list, tuple)) and env_keys:
+            rest.append(f"env_keys: {', '.join(map(str, env_keys))}")
+        if args.get("query") or args.get("q"):
+            rest.append(f"query: {args.get('query') or args.get('q')}")
+        if args.get("url"):
+            rest.append(f"url: {args['url']}")
+        if args.get("tool") or args.get("server"):
+            tool_desc = "/".join(str(x) for x in (args.get("server"), args.get("tool")) if x)
+            rest.append(f"tool: {tool_desc}")
+        known_arg_keys = {"command", "cmd", "path", "file", "cwd", "env_keys", "query", "q", "url", "tool", "server",
+                          "offset", "limit", "start_line", "end_line", "expected"}
+        extra_args = {k: v for k, v in args.items() if k not in known_arg_keys and v not in (None, "", {}, [])}
+        if extra_args:
+            rest.append(f"args: {json.dumps(extra_args, ensure_ascii=False)}")
+
+    if res:
+        if res.get("exit_code") is not None:
+            rest.append(f"exit_code: {res['exit_code']}")
+        meta = []
+        if res.get("created") is True:
+            meta.append("created")
+        if isinstance(res.get("added"), int) or isinstance(res.get("removed"), int):
+            added = res.get("added", 0)
+            removed = res.get("removed", 0)
+            meta.append(f"+{added}/-{removed}")
+        elif isinstance(res.get("lines"), int):
+            meta.append(f"{res['lines']} lines")
+        if res.get("start_line") is not None:
+            s_ln, e_ln = res.get("start_line"), res.get("end_line")
+            meta.append(f"L{s_ln}-{e_ln}" if e_ln and e_ln != s_ln else f"L{s_ln}")
+        if meta:
+            rest.append("summary: " + " · ".join(meta))
+
+        err = res.get("error") or res.get("message")
+        if err:
+            rest.append(f"error: {err}")
+
+        diff = res.get("diff")
+        if isinstance(diff, str) and diff.strip():
+            rest.append("diff:")
+            d_lines = diff.splitlines()
+            rest.extend(f"  {ln}" for ln in d_lines[:80])
+            if len(d_lines) > 80 or res.get("diff_truncated"):
+                rest.append("  … (diff truncated)")
+
+        output = res.get("output") if res.get("output") is not None else (res.get("stdout") or res.get("stderr"))
+        if isinstance(output, str) and output:
+            rest.append("output:")
+            o_lines = output.splitlines()
+            rest.extend(f"  {ln}" for ln in o_lines[:80])
+            if len(o_lines) > 80 or res.get("output_truncated") or res.get("truncated"):
+                rest.append("  … (output truncated)")
+        if res.get("output_file"):
+            rest.append(f"output_file: {res['output_file']}")
+
+        items = res.get("items")
+        if isinstance(items, list) and items:
+            rest.append("items:")
+            for item in items[:20]:
+                if isinstance(item, dict):
+                    title = str(item.get("title") or item.get("url") or "").strip()
+                    url = str(item.get("url") or "").strip()
+                    rest.append(f"  - {title} ({url})" if url and url != title else f"  - {title}")
+                else:
+                    rest.append(f"  - {item}")
+
+        if res.get("value") not in (None, ""):
+            val = res["value"]
+            val_text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, indent=2)
+            val_lines = val_text.splitlines()
+            rest.append("value:")
+            rest.extend(f"  {ln}" for ln in val_lines[:40])
+            if len(val_lines) > 40:
+                rest.append("  …")
+
+    # Cell output / error expansion
+    if record.get("kind") == "cell":
+        cell_out = str(record.get("output") or "").strip()
+        if cell_out:
+            rest.append("output:")
+            c_lines = cell_out.splitlines()
+            rest.extend(f"  {ln}" for ln in c_lines[:40])
+            if len(c_lines) > 40:
+                rest.append("  …")
+        if record.get("error"):
+            rest.append(f"error: {record['error']}")
+    return rest
 
 
 def details(records) -> list:
@@ -514,6 +695,14 @@ def details(records) -> list:
             body = {key: value for key, value in record.items()
                     if key in ("args", "goal", "reason", "summary", "data", "result", "place") and value not in (None, "", {})}
             rest = json.dumps(body, ensure_ascii=False, indent=2).splitlines() if body else []
+        elif kind == "task_step":
+            shown = [text.strip() for text, _ in lines(record) if text != "answer"]
+            if shown:
+                head, *rest = shown
+            else:
+                step_kind = record.get("kind") or "status"
+                head = f"task_step {step_kind}" + (f" · {record.get('label')}" if record.get("label") else "")
+            rest.extend(_task_step_detail_lines(record))
         else:
             shown = [text for text, _ in lines(record) if text != "answer"]
             if shown:

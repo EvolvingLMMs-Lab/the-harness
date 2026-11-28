@@ -150,6 +150,8 @@ class Session:
         self.extras = {}
         self.tasks_for = None
         self.on_live = None
+        self.on_live_step = None
+        self.on_trace_step = None
         self.make_checkpoint = None
         self.resolve_mentions = None
         self.explain = None
@@ -171,6 +173,7 @@ class Session:
         self._reply_emitted = False
         self._live_suppressed = False
         self._in_turn = False
+        self._cell_tool_steps = 0
         with file_lock(self.directory / ".turn.lock"):
             if not (self.directory / "state.json").exists():
                 save(self.directory / "state.json", {
@@ -441,6 +444,9 @@ class Session:
             self._raw = ""
             self._thought = ""
             self._live_suppressed = False
+            self._cell_tool_steps = 0
+            if self.on_live_step is not None:
+                self.on_live_step(None)
             self._live("", "")
             self._event("model_request", role="dialogue", model=row.get("model"),
                         memory_revision=self.memory["revision"],
@@ -466,7 +472,18 @@ class Session:
             self._save()
             self._event("model_reply", role="dialogue", text=row.get("text") or "", usage=usage)
             return
+        if ev in ("span_start", "span_end", "mcp_submitted", "mcp_dispatched"):
+            if callable(self.on_trace_step):
+                self.on_trace_step(row)
+            return
+        if ev in ("web_search", "mcp_receipt"):
+            if callable(self.on_trace_step):
+                self.on_trace_step(row)
+                self._cell_tool_steps += 1
+            return
         if ev == "cell":
+            if self.on_live_step is not None:
+                self.on_live_step(None)
             self._live(None, None)
             res = row.get("result") or {}
             code = str(row.get("code") or "").strip()
@@ -475,6 +492,18 @@ class Session:
             end = "done" if status in ("ok", "finished") else "failed"
             out_text = str(res.get("stdout") or (res.get("report") or {}).get("text")
                            or res.get("error") or "").strip()
+            had_tools = self._cell_tool_steps > 0
+            self._cell_tool_steps = 0
+            if had_tools:
+                # Structured workspace/search/MCP steps were already emitted for this cell:
+                # only record a cell step when it failed or produced stdout/error output.
+                if end != "done" or out_text:
+                    self._event(
+                        "task_step", kind="cell", code=snippet or "python", status=status,
+                        **({"output": out_text[:600]} if out_text else {}),
+                        **({"seconds": res.get("seconds")} if res.get("seconds") is not None else {}),
+                    )
+                return
             self._event("action", verb="python", args={"code": code[:2000]}, goal=snippet)
             self._event("outcome", verb="python", end=end,
                         **({"reason": out_text[:600]} if out_text else {}),
@@ -496,6 +525,12 @@ class Session:
         if ev == "execution_event":
             execution = row.get("execution") or {}
             happened = execution.get("event") or {}
+            if callable(self.on_trace_step):
+                self.on_trace_step(row)
+                skill = str(execution.get("skill") or "").strip()
+                if happened.get("kind") != "SHIELD_REJECTED" and skill and skill not in ("output", "status"):
+                    self._cell_tool_steps += 1
+                return
             if happened.get("kind") == "SHIELD_REJECTED":
                 reasons = (happened.get("detail") or {}).get("reasons") or [{}]
                 owner = any(r.get("check") == "user_input" for r in reasons)

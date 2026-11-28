@@ -322,10 +322,12 @@ export async function syncTerminal(app) {
 }
 
 // Jump directly from a chat message or Changes card into the syntax-highlighted file preview.
-export async function openFile(app, relPath) {
+export async function openFile(app, relPath, line = null) {
     const clean = String(relPath || '').replace(/^\.\//, '').replace(/\\/g, '/')
     if (!clean) return
+    const targetLine = line != null && Number.isFinite(Number(line)) && Number(line) > 0 ? Math.floor(Number(line)) : null
     const st = getFileState(app.chat)
+    st.targetLine = targetLine
     open(app, 'files')
     const data = await get('/api/app/place_file', { identity: app.identity.id, chat: app.chat, path: clean })
     if (!data) {
@@ -334,6 +336,7 @@ export async function openFile(app, relPath) {
         return
     }
     st.viewing = data
+    st.targetLine = targetLine
     render(app, { force: true })
 }
 
@@ -868,6 +871,21 @@ function highlightCode(text, lang) {
     return esc(text)
 }
 
+function splitHighlightedLines(html) {
+    const lines = String(html || '').split('\n')
+    const open = []
+    return lines.map((raw) => {
+        const prefix = open.join('')
+        const re = /<(\/?)(span\b[^>]*)>/gi
+        let m
+        while ((m = re.exec(raw))) {
+            if (m[1]) open.pop()
+            else open.push(`<${m[2]}>`)
+        }
+        return prefix + raw + '</span>'.repeat(open.length)
+    })
+}
+
 function renderTreeRows(st, relPath, depth) {
     const entries = st.children.get(relPath) || []
     if (!entries.length && depth === 0) return empty(tt('这个文件夹是空的', 'Empty folder'))
@@ -1100,10 +1118,20 @@ const VIEWS = {
             </div>`
             if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size))
             const highlighted = highlightCode(f.text || '', f.language)
-            const lineCount = Math.max(1, f.lines || 1)
-            const nums = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')
-            return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
-                + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${highlighted}</code></pre></div>`
+            const codeLines = splitHighlightedLines(highlighted)
+            const lineCount = Math.max(1, f.lines || codeLines.length || 1)
+            const hl = st.targetLine && st.targetLine <= lineCount ? st.targetLine : null
+            const nums = Array.from({ length: lineCount }, (_, i) => {
+                const n = i + 1
+                return `<span class="fv-ln${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${n}</span>`
+            }).join('')
+            const bodyLines = Array.from({ length: lineCount }, (_, i) => {
+                const n = i + 1
+                const content = codeLines[i] !== undefined ? codeLines[i] : ''
+                return `<span class="fv-line${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${content || ' '}</span>`
+            }).join('')
+            return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${hl ? ` · L${hl}` : ''}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
+                + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
         }
         const got = await get('/api/app/place_tree', { identity: app.identity.id, chat: app.chat, path: '' })
         if (!got) return broke('/api/app/place_tree')
@@ -1282,11 +1310,19 @@ function wireView(app, pane, shown) {
     }
     if (shown === 'files') {
         const st = getFileState(app.chat)
+        if (st.viewing && st.targetLine) {
+            const hlEl = pane.querySelector(`.fv-body .fv-line[data-line="${st.targetLine}"]`) || pane.querySelector('.fv-code .fv-line-hl')
+            if (hlEl && typeof hlEl.scrollIntoView === 'function') {
+                const scroll = () => hlEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
+                if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll)
+                else scroll()
+            }
+        }
         pane.onclick = async (e) => {
             const fv = e.target.closest('[data-fv]')
             if (fv) {
                 const act = fv.dataset.fv
-                if (act === 'back') { st.viewing = null; render(app, { force: true }) }
+                if (act === 'back') { st.viewing = null; st.targetLine = null; render(app, { force: true }) }
                 else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
                 else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))
                 else if (act === 'code' && fv.dataset.full) {

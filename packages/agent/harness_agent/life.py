@@ -1590,6 +1590,8 @@ class Life:
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
+            session.on_live_step = lambda step, chat=chat: self._set_live_step(chat, step)
+            session.on_trace_step = self.task_rows(chat)
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
             session.approval_handler = self._session_approval(chat, row)
             session.extras = {"intend": lambda request, chat=chat: self.intend(chat, request),
@@ -1801,6 +1803,29 @@ class Life:
                 row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
                                          "since": self.clock()}
             row["text"], row["reasoning"] = text, reasoning
+            if text:
+                row.pop("step", None)
+            self.chats.notify()
+
+    def _set_live_step(self, chat, step) -> None:
+        """Set or clear the active in-flight tool step on `self.live[chat]['step']`."""
+        with self.chats.together():
+            row = self.live.get(chat)
+            if step is None:
+                if row is None or "step" not in row:
+                    return
+                row.pop("step", None)
+                if not row.get("text") and not row.get("reasoning"):
+                    self.live.pop(chat, None)
+                self.chats.notify()
+                return
+            job = self.current.get(chat)
+            if row is None:
+                row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
+                                         "since": self.clock()}
+            step_obj = dict(step)
+            step_obj.setdefault("since", self.clock())
+            row["step"] = step_obj
             self.chats.notify()
 
     def _next(self, chat):
@@ -2332,8 +2357,12 @@ class Life:
 
     def task_rows(self, chat):
         """What a task's records tell the chat: live sub-step progress (status, model calls,
-        executed cells, skills, errors) so the user sees what a running task is doing, plus
-        an outcome "refused" when the safety layer refuses an input."""
+        executed cells, structured skills, web searches, MCP calls, errors) and in-flight
+        `live.step` updates so frontends show real-time progress and expandable details."""
+        from harness.runtime.events import sanitize_skill_args, summarize_skill_result
+
+        active_span_id = None
+
         def _code_summary(code: str) -> str:
             for raw in str(code or "").splitlines():
                 line = raw.strip()
@@ -2344,9 +2373,80 @@ class Life:
                     return raw.strip()[:140]
             return ""
 
+        def _cmd_preview(cmd) -> str:
+            if isinstance(cmd, (list, tuple)):
+                return " ".join(str(part) for part in cmd)
+            return str(cmd or "")
+
+        def _step_label(skill: str, args: dict | None = None, result: dict | None = None, *, live: bool = False) -> str:
+            sk = str(skill or "").strip()
+            low = sk.lower()
+            a = args if isinstance(args, dict) else {}
+            r = result if isinstance(result, dict) else {}
+            if low in ("read", "read_file") or low.endswith(".read"):
+                path = str(a.get("path") or a.get("file") or r.get("path") or "").strip()
+                s_ln, e_ln = r.get("start_line") or a.get("start_line"), r.get("end_line") or a.get("end_line")
+                span = f"#L{s_ln}-{e_ln}" if s_ln and e_ln and e_ln != s_ln else (f"#L{s_ln}" if s_ln else "")
+                return f"Read {path}{span}".strip() if path else "Read"
+            if low in ("write", "write_file", "edit", "edit_file") or low.endswith((".write", ".edit")):
+                path = str(a.get("path") or a.get("file") or r.get("path") or "").strip()
+                verb = "Write" if live else ("Create" if r.get("created") is True else "Edit")
+                return f"{verb} {path}".strip() if path else verb
+            if low in ("run", "start", "run_command", "start_process") or low.endswith((".run", ".start")):
+                cmd = _cmd_preview(a.get("command") or a.get("cmd") or r.get("command") or "").strip()
+                cmd = " ".join(cmd.split())
+                return f"Run {cmd[:100]}".strip() if cmd else "Run"
+            if low in ("web_search", "search") or low.endswith((".web_search", ".search")):
+                q = str(a.get("query") or a.get("q") or r.get("query") or "").strip()
+                return f"Search {q[:100]}".strip() if q else "Search"
+            if low == "mcp" or low.startswith(("mcp.", "mcp:")):
+                tool = str(a.get("tool") or a.get("name") or (sk[4:] if low.startswith(("mcp.", "mcp:")) else "")).strip()
+                server = str(a.get("server") or "").strip()
+                full = f"{server}/{tool}" if server and tool and server not in tool else (tool or server)
+                return f"MCP {full}".strip() if full else "MCP"
+            return sk or "skill"
+
+        def _clear_live():
+            nonlocal active_span_id
+            active_span_id = None
+            self._set_live_step(chat, None)
+
         def seen(row):
+            nonlocal active_span_id
             ev = row.get("event")
+            if ev == "span_start" and row.get("lane") == "skill":
+                skill = str(row.get("name") or "").strip()
+                if not skill or skill in ("output", "status"):
+                    return
+                safe_args = sanitize_skill_args(skill, row.get("parameters") or {})
+                span_id = row.get("id")
+                active_span_id = span_id
+                self._set_live_step(chat, {
+                    "skill": skill,
+                    "label": _step_label(skill, safe_args, live=True)[:160],
+                    "since": self.clock(),
+                    **({"span_id": span_id} if span_id else {}),
+                    **({"args": safe_args} if safe_args else {}),
+                })
+                return
+            if ev == "span_end":
+                if active_span_id is not None and row.get("id") == active_span_id:
+                    _clear_live()
+                return
+            if ev in ("mcp_submitted", "mcp_dispatched"):
+                tool = str(row.get("tool") or "").strip()
+                if tool and (ev == "mcp_dispatched" or row.get("method") == "call"):
+                    server = str(row.get("server") or "").strip()
+                    args = {"tool": tool, **({"server": server} if server else {})}
+                    self._set_live_step(chat, {
+                        "skill": "mcp",
+                        "label": _step_label("mcp", args, live=True)[:160],
+                        "since": self.clock(),
+                        "args": args,
+                    })
+                return
             if ev == "execution_event":
+                _clear_live()
                 execution = row.get("execution") or {}
                 happened = execution.get("event") or {}
                 if happened.get("kind") == "SHIELD_REJECTED":
@@ -2359,18 +2459,110 @@ class Life:
                 skill = str(execution.get("skill") or "").strip()
                 if skill:
                     ev_kind = str(happened.get("kind") or "")
+                    args = sanitize_skill_args(skill, execution.get("args") or execution.get("parameters") or {})
+                    res = summarize_skill_result(skill, execution.get("result"))
                     ok = bool(execution["ok"]) if "ok" in execution else ev_kind in ("COMPLETED", "PREDICATE_SATISFIED", "")
+                    if ok and isinstance(res, dict):
+                        if res.get("status") in ("error", "refused", "timeout", "output_limit", "output_error", "cancelled", "failed"):
+                            ok = False
+                        elif res.get("error"):
+                            ok = False
+                        elif isinstance(res.get("exit_code"), int) and not isinstance(res.get("exit_code"), bool) and res.get("exit_code") != 0:
+                            ok = False
                     # Skip noisy internal polling calls (read_output / process_status) when they succeed.
                     if ok and skill in ("output", "status"):
                         return
-                    self.chats.record(chat, "task_step", kind="skill", label=skill[:120],
-                                      ok=ok, run_seq=row.get("seq"))
+                    sec = execution.get("seconds")
+                    if sec is None and isinstance(res, dict):
+                        sec = res.get("seconds")
+                    self.chats.record(
+                        chat, "task_step", kind="skill", skill=skill,
+                        label=_step_label(skill, args, res)[:160],
+                        ok=ok,
+                        **({"seconds": sec} if isinstance(sec, (int, float)) and not isinstance(sec, bool) else {}),
+                        **({"args": args} if args else {}),
+                        **({"result": res} if res else {}),
+                        **({"event_kind": ev_kind} if ev_kind else {}),
+                        run_seq=row.get("seq"),
+                    )
+                return
+            if ev == "web_search":
+                _clear_live()
+                query = str(row.get("query") or "")
+                err = str(row.get("error") or "").strip()
+                raw_items = row.get("items") if isinstance(row.get("items"), list) else []
+                items = [{"title": str(it.get("title") or "")[:200], "url": str(it.get("url") or "")[:500]}
+                         for it in raw_items if isinstance(it, dict) and (it.get("title") or it.get("url"))]
+                res = {}
+                if isinstance(row.get("results"), int) and not isinstance(row.get("results"), bool):
+                    res["results"] = row["results"]
+                if items:
+                    res["items"] = items
+                if err:
+                    res["error"] = err[:500]
+                ok = not err
+                sec = row.get("seconds")
+                args = {"query": query[:500]}
+                self.chats.record(
+                    chat, "task_step", kind="skill", skill="web_search",
+                    label=_step_label("web_search", args, res)[:160],
+                    ok=ok,
+                    **({"seconds": sec} if isinstance(sec, (int, float)) and not isinstance(sec, bool) else {}),
+                    args=args,
+                    result=res,
+                    event_kind="ERROR" if err else "COMPLETED",
+                    run_seq=row.get("seq"),
+                )
+                return
+            if ev == "mcp_receipt":
+                _clear_live()
+                tool = str(row.get("tool") or "").strip()
+                if not tool:
+                    return
+                server = str(row.get("server") or "").strip()
+                outcome = str(row.get("outcome") or "").strip()
+                err = str(row.get("error") or "").strip()
+                args = {"tool": tool}
+                if server:
+                    args["server"] = server
+                if isinstance(row.get("arguments"), dict) and row["arguments"]:
+                    args["arguments"] = sanitize_skill_args("mcp", row["arguments"])
+                res = {}
+                if outcome:
+                    res["outcome"] = outcome
+                if "value" in row and row["value"] is not None:
+                    val = row["value"]
+                    if isinstance(val, str):
+                        res["value"] = val[:2000]
+                    else:
+                        summarized = summarize_skill_result("mcp", val)
+                        res["value"] = summarized.get("value", summarized) if isinstance(summarized, dict) and list(summarized.keys()) == ["value"] else summarized
+                if err:
+                    res["error"] = err[:500]
+                ok = (outcome == "returned" or (not outcome and not err)) and not err
+                sec = row.get("seconds")
+                self.chats.record(
+                    chat, "task_step", kind="skill", skill="mcp",
+                    label=_step_label("mcp", args, res)[:160],
+                    ok=ok,
+                    **({"seconds": sec} if isinstance(sec, (int, float)) and not isinstance(sec, bool) else {}),
+                    args=args,
+                    result=res,
+                    event_kind=outcome or ("ERROR" if err else "COMPLETED"),
+                    run_seq=row.get("seq"),
+                )
                 return
             if ev == "state":
+                status = row.get("status")
+                if status in ("FINISHED", "ERROR", "STOPPED", "WAITING_FOR_CONFIRMATION"):
+                    _clear_live()
                 reason = str(row.get("reason") or "").strip()
                 if reason:
                     self.chats.record(chat, "task_step", kind="status", label=reason[:160],
-                                      status=row.get("status"), run_seq=row.get("seq"))
+                                      status=status, run_seq=row.get("seq"))
+                return
+            if ev in ("turn_result", "finish", "interrupted"):
+                _clear_live()
                 return
             if ev == "model_request":
                 call = row.get("call")
@@ -2378,18 +2570,21 @@ class Life:
                                   model=row.get("model"), run_seq=row.get("seq"))
                 return
             if ev == "cell":
+                _clear_live()
                 res = row.get("result") or {}
                 snippet = _code_summary(row.get("code") or "")
-                out_text = str(res.get("stdout") or (res.get("report") or {}).get("text")
-                               or res.get("error") or "").strip()
+                out_text = str(res.get("stdout") or res.get("output") or (res.get("report") or {}).get("text") or "").strip()
+                err_text = str(res.get("error") or "").strip()
                 self.chats.record(chat, "task_step", kind="cell", number=row.get("number"),
                                   status=str(res.get("status") or "ok"),
                                   seconds=res.get("seconds"),
                                   code=snippet,
-                                  output=out_text[:240] if out_text else "",
+                                  output=out_text[:2000] if out_text else "",
+                                  **({"error": err_text[:1000]} if err_text else {}),
                                   run_seq=row.get("seq"))
                 return
             if ev == "error":
+                _clear_live()
                 msg = str(row.get("message") or row.get("error") or "").strip()
                 if msg:
                     self.chats.record(chat, "task_step", kind="error", label=msg[:240],

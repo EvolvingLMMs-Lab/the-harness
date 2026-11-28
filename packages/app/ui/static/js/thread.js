@@ -105,7 +105,8 @@ export function draw(app) {
     const recs = app.records[chat] || []
     const pending = (app.pending && app.pending[chat]) || []
     const busy = app.busy(chat)
-    const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking: prefs.get('thinking.show', true), busy }
+    const live = app.live[chat]
+    const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking: prefs.get('thinking.show', true), busy, live }
     let html
     if (!app.loaded[chat] && !pending.length) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('这个对话没有加载出来', 'This chat did not load'), retry: 'refresh' }) : loading()]
@@ -116,10 +117,12 @@ export function draw(app) {
         if (hasUnrepliedArtifact(all)) {
             while (insertAt > 0 && html[insertAt - 1].startsWith('<div class="pe card artifact"')) insertAt--
         }
-        const live = app.live[chat]
-        if (live) html.splice(insertAt, 0, liveRow(live, ctx))
+        const stepInTask = !!(live && live.step && /ts-live-step/.test(html[insertAt - 1] || ''))
+        const liveHasVisibleContent = Boolean(live && (live.text || (live.reasoning && ctx.thinking)))
+        const liveInTask = stepInTask && !liveHasVisibleContent
+        if (live && !liveInTask) html.splice(insertAt, 0, liveRow(stepInTask ? { ...live, step: null } : live, ctx))
         // at work with nothing of it to show yet; an action in progress or a request waiting for the owner says so itself
-        else if (busy && !/class="oc pending"|card ask waiting/.test(html[insertAt - 1] || '')) html.splice(insertAt, 0, working())
+        else if (busy && !liveInTask && !/class="oc pending"|card ask waiting/.test(html[insertAt - 1] || '')) html.splice(insertAt, 0, working())
         if (!html.length) html.push(emptyState(app))
     }
     // only rows that are new or changed are drawn again; the others stay as they are

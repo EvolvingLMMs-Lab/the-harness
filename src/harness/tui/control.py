@@ -2,7 +2,7 @@
 written, the messages that wait their turn, stopping a turn, and a chat's name. Every call
 of that part of the host's /api/agent routes is here and nowhere else in the terminal.
 
-    live(answer)                          GET chat's "live": {job, text, reasoning, since} or None
+    live(answer)                          GET chat's "live": {job, text, reasoning, since, step} or None
     context(answer)                       GET chat's "context": the last call's tokens, the model's window
     compact(client, chat, instructions)   POST compact -> {compacted, messages, summary}
     queue(client, chat)                   GET queue  -> {chat, held, running, queued: [{id, text, queued}]}
@@ -25,8 +25,16 @@ def live(answer: dict):
     found = answer.get("live")
     if not isinstance(found, dict):
         return None
+    raw_step = found.get("step")
+    if isinstance(raw_step, dict):
+        step = dict(raw_step)
+    elif isinstance(raw_step, str) and raw_step.strip():
+        step = {"label": raw_step.strip()}
+    else:
+        step = None
     return {"job": found.get("job"), "text": str(found.get("text") or ""),
-            "reasoning": str(found.get("reasoning") or ""), "since": found.get("since")}
+            "reasoning": str(found.get("reasoning") or ""), "since": found.get("since"),
+            "step": step}
 
 
 def context(answer: dict):

@@ -65,6 +65,8 @@ class ExecutionTrace:
     # How often a unit of higher priority took the embodiment and the harness started
     # this execution again.
     restarts: int = 0
+    # Wall-clock duration in seconds of this bounded execution.
+    seconds: float | None = None
 
     @property
     def ok(self) -> bool:
@@ -83,6 +85,8 @@ class ExecutionTrace:
         data["ok"] = self.ok
         if self.restarts:
             data["restarts"] = self.restarts
+        if self.seconds is not None:
+            data["seconds"] = self.seconds
         return data
 
     def __repr__(self) -> str:
@@ -240,3 +244,166 @@ def step_of(start: dict, end: dict, call: str | None = None) -> dict:
     return {"skill": start.get("name"), "call": call, "ok": event in NOMINAL, "event": event,
             "seconds": float(end.get("time") or 0.0) - float(start.get("time") or 0.0),
             "reason": end.get("reason") or end.get("error")}
+
+
+_SENSITIVE_ARG_KEYS = frozenset({
+    "env", "password", "passwd", "token", "secret", "api_key", "apikey",
+    "authorization", "credentials", "cookie", "cookies", "private_key",
+})
+_READ_SKILLS = frozenset({"read", "read_file"})
+_WRITE_SKILLS = frozenset({"write", "write_file", "edit", "edit_file"})
+_RUN_SKILLS = frozenset({"run", "start", "run_command", "start_process"})
+
+
+def _clip_json(value, limit: int = 500, depth: int = 0):
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "…"
+    if depth >= 3:
+        text = repr(value)
+        return text if len(text) <= limit else text[:limit] + "…"
+    if isinstance(value, (list, tuple)):
+        return [_clip_json(item, limit, depth + 1) for item in list(value)[:32]]
+    if isinstance(value, dict):
+        out = {}
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= 24:
+                break
+            ks = str(k)
+            if ks.lower() in _SENSITIVE_ARG_KEYS:
+                continue
+            out[ks] = _clip_json(v, limit, depth + 1)
+        return out
+    text = repr(value)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _skill_kind(skill: str) -> str:
+    sk = str(skill or "").strip().lower()
+    if sk in _READ_SKILLS or sk.endswith(".read"):
+        return "read"
+    if sk in _WRITE_SKILLS or sk.endswith((".write", ".edit")):
+        return "write"
+    if sk in _RUN_SKILLS or sk.endswith((".run", ".start")):
+        return "run"
+    return sk
+
+
+def sanitize_skill_args(skill: str, parameters: Any) -> dict:
+    """Sanitize skill parameters for traces/spans/task_step: never leak raw file text/content or env values."""
+    if not isinstance(parameters, dict):
+        return {}
+    kind = _skill_kind(skill)
+    if kind == "read":
+        out = {}
+        for key in ("path", "file", "offset", "limit", "start_line", "end_line"):
+            if key in parameters and parameters[key] is not None:
+                out[key] = _clip_json(parameters[key], 500)
+        return out
+    if kind == "write":
+        out = {}
+        for key in ("path", "file"):
+            if key in parameters and parameters[key] is not None:
+                out[key] = _clip_json(parameters[key], 500)
+        return out
+    if kind == "run":
+        out = {}
+        cmd = parameters.get("command") if "command" in parameters else parameters.get("cmd")
+        if cmd is not None:
+            if isinstance(cmd, (list, tuple)):
+                out["command"] = [str(part)[:500] for part in list(cmd)[:64]]
+            else:
+                out["command"] = str(cmd)[:2000]
+        if parameters.get("cwd") is not None:
+            out["cwd"] = str(parameters["cwd"])[:500]
+        if parameters.get("timeout") is not None:
+            out["timeout"] = parameters["timeout"]
+        env = parameters.get("env")
+        if isinstance(env, dict) and env:
+            out["env_keys"] = sorted(str(k) for k in env.keys())[:64]
+        elif isinstance(parameters.get("env_keys"), (list, tuple)) and parameters["env_keys"]:
+            out["env_keys"] = [str(k) for k in list(parameters["env_keys"])[:64]]
+        return out
+    out = {}
+    for idx, (k, v) in enumerate(parameters.items()):
+        if idx >= 24:
+            break
+        ks = str(k)
+        low = ks.lower()
+        if low == "type" or v is None:
+            continue
+        if low == "env":
+            if isinstance(v, dict) and v:
+                out["env_keys"] = sorted(str(ek) for ek in v.keys())[:64]
+            continue
+        if low in _SENSITIVE_ARG_KEYS:
+            continue
+        out[ks] = _clip_json(v, 500)
+    return out
+
+
+def summarize_skill_result(skill: str, result: Any) -> dict:
+    """Produce a bounded, safe summary of a skill result for traces/task_step (no raw read text, bounded diff/output)."""
+    if result is None:
+        return {}
+    if not isinstance(result, dict):
+        return {"value": _clip_json(result, 1000)}
+    kind = _skill_kind(skill)
+    if kind == "read":
+        out = {}
+        for key in ("start_line", "end_line", "total_lines", "offset", "next_offset", "bytes", "truncated",
+                    "status", "error", "message", "path"):
+            if key in result and result[key] is not None:
+                val = result[key]
+                out[key] = val[:500] if isinstance(val, str) else val
+        return out
+    if kind == "write":
+        out = {}
+        for key in ("created", "lines", "bytes", "added", "removed", "diff_truncated", "conflict",
+                    "status", "error", "message", "path"):
+            if key in result and result[key] is not None:
+                val = result[key]
+                out[key] = val[:500] if isinstance(val, str) else val
+        if isinstance(result.get("diff"), str):
+            diff_text = result["diff"]
+            if len(diff_text) > 8000:
+                diff_text = diff_text[:8000]
+                out["diff_truncated"] = True
+            out["diff"] = diff_text
+            out.setdefault("diff_truncated", bool(result.get("diff_truncated", False)))
+        return out
+    if kind == "run":
+        out = {}
+        for key in ("exit_code", "cwd", "status", "process_id", "output_file", "seconds", "error", "message"):
+            if key in result and result[key] is not None:
+                val = result[key]
+                out[key] = val[:500] if isinstance(val, str) else val
+        if "command" in result and result["command"] is not None:
+            cmd = result["command"]
+            out["command"] = [str(p)[:500] for p in list(cmd)[:64]] if isinstance(cmd, (list, tuple)) else str(cmd)[:2000]
+        if "output" in result:
+            raw_out = result["output"]
+            if isinstance(raw_out, dict):
+                out_text = str(raw_out.get("text") or "")
+                truncated = bool(raw_out.get("truncated")) or int(raw_out.get("offset") or 0) > 0
+            else:
+                out_text = str(raw_out or "")
+                truncated = bool(result.get("output_truncated"))
+            if len(out_text) > 4000:
+                out_text = out_text[-4000:]
+                truncated = True
+            out["output"] = out_text
+            out["output_truncated"] = truncated
+        elif "output_truncated" in result:
+            out["output_truncated"] = bool(result["output_truncated"])
+        return out
+    out = {}
+    for idx, (k, v) in enumerate(result.items()):
+        if idx >= 24:
+            break
+        ks = str(k)
+        if ks.lower() in _SENSITIVE_ARG_KEYS or v is None:
+            continue
+        out[ks] = _clip_json(v, 1000)
+    return out

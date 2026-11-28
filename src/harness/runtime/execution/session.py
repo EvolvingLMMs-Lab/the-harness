@@ -759,7 +759,8 @@ class EpisodeCore:
         does not act (entries.py acts)."""
         if not kwargs.pop("reads", False):
             self._entries.acts(skill)
-        with spans.span("skill", skill, parameters=parameters, tick=self.state.get("step")) as end:
+        safe_params = ev.sanitize_skill_args(skill, parameters)
+        with spans.span("skill", skill, parameters=safe_params, tick=self.state.get("step")) as end:
             try:
                 trace = self._bounded(skill, parameters, *args, **kwargs)
             except (Escalation, EpisodeEnded) as stopped:
@@ -776,6 +777,7 @@ class EpisodeCore:
         inside `region` (the embodiment's scope), until `until(view)` holds. It runs on the
         tick as a program entry (_steps) and returns its trace once that ended."""
         max_seconds = self.default_max_seconds if max_seconds is None else float(max_seconds)
+        started = time.monotonic()
 
         def steps():
             # (Made anew each time the harness starts the execution again: runtime/tick.py.)
@@ -789,6 +791,8 @@ class EpisodeCore:
             step = self.state["step"]
             trace = ExecutionTrace(skill, parameters, step, step, Event(
                 ev.SKILL_ERROR, skill, {"reason": result.reason, **result.detail}, step))
+        if trace.seconds is None:
+            trace.seconds = round(time.monotonic() - started, 3)
         return self._finish(trace)
 
     def _refuses(self, skill):

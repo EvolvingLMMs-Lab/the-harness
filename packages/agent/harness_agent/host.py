@@ -244,10 +244,27 @@ def chats(server, body):
             **({"rewound": rewound} if rewound is not None else {})}
 
 
+def _live_copy(raw):
+    if not isinstance(raw, dict):
+        return None
+    out = dict(raw)
+    if isinstance(out.get("step"), dict):
+        out["step"] = dict(out["step"])
+    return out
+
+
+def _step_sig(step):
+    if step is None:
+        return None
+    if isinstance(step, dict):
+        return (step.get("skill"), step.get("label"), step.get("since"), step.get("span_id"))
+    return str(step)
+
+
 def chat(server, body):
     """GET {chat, after, all?, limit?}: the chat's record after that number (every frontend polls
-    the same), and `live`: the reply the model is writing there now ({job, text, reasoning, since};
-    null when none is being written; text stays empty for a model that does not stream). With
+    the same), and `live`: the reply or active tool step there now ({job, text, reasoning, since,
+    step?}; null when none is active; text stays empty for a model that does not stream). With
     `all=1` (or `limit=0`), returns every record after `after` without the 500-record tail cap;
     when `after <= 0` and unbounded, `complete` is true."""
     found = _life(server, body)
@@ -268,7 +285,7 @@ def chat(server, body):
     with found.chats.together():
         # Together: a reply is either still being written or in the records, never both or neither.
         records = found.chats.read(name, after=after, limit=limit)
-        live = dict(found.live[name]) if name in found.live else None
+        live = _live_copy(found.live.get(name))
     complete = after <= 0 and limit is None
     return {"chat": name, "meta": found.chats.meta(name), "records": records, "live": live,
             "context": found.context(name), **({"complete": True} if complete else {})}
@@ -300,11 +317,11 @@ def stream(server, body):
             while found.alive:
                 with found.chats.together():
                     records = found.chats.read(name, after=cursor)
-                    live = dict(found.live[name]) if name in found.live else None
+                    live = _live_copy(found.live.get(name))
                     meta = found.chats.meta(name)
                 q = found.queue(name)
                 is_busy = name in found.busy
-                live_sig = (live.get("text"), live.get("reasoning"), live.get("job")) if live else None
+                live_sig = (live.get("text"), live.get("reasoning"), live.get("job"), _step_sig(live.get("step"))) if live else None
                 meta_sig = (meta.get("title"), meta.get("title_source"), meta.get("mode"), meta.get("model"))
                 queue_sig = (is_busy, (q.get("running") or {}).get("id"), len(q.get("queued") or ()), bool(q.get("held")))
                 if records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or seen < 0:

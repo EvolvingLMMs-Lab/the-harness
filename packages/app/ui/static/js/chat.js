@@ -11,6 +11,7 @@ import { esc, tt, outcome, when } from './i18n.js'
 import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
+import { diffHtml } from './panel.js'
 
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
     'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue',
@@ -130,7 +131,20 @@ export function rows(records, ctx) {
     const pendingArtifacts = new Map()
     let group = null // the run of actions being gathered
     let lastLimit = -1
-    const push = (row) => { group = null; out.push(row) }
+    let sawUser = false
+    const settleSynthetic = () => {
+        if (!group) return
+        for (const a of group.actions) {
+            if (a.synthetic && !a.end) {
+                const steps = Array.isArray(a.steps) ? a.steps : []
+                const failed = steps.some((s) => s && (s.ok === false || (s.kind === 'cell' && s.status && s.status !== 'ok' && s.status !== 'finished')))
+                a.end = failed ? 'failed' : 'done'
+                const lastStep = steps[steps.length - 1]
+                if (lastStep && lastStep.time) a.stop = lastStep.time
+            }
+        }
+    }
+    const push = (row) => { settleSynthetic(); group = null; out.push(row) }
     const flushArtifacts = () => {
         if (!pendingArtifacts.size) return
         for (const { rec, idx } of pendingArtifacts.values()) {
@@ -147,11 +161,23 @@ export function rows(records, ctx) {
             if (!group) { group = { actions: [] }; out.push(group) }
             group.actions.push({ seq: r.seq, verb: r.verb, call: call(r), args: r.verb === 'task' ? { goal: r.goal, ...(r.send ? { send: r.send } : {}) } : r.args, object: r.object, start: r.time, steps: [] })
         } else if (ev === 'task_step') {
-            const open = group && [...group.actions].reverse().find((a) => a.verb === 'task' && !a.end)
-            if (open) {
-                open.steps = open.steps || []
-                open.steps.push(r)
+            let open = group && [...group.actions].reverse().find((a) => a.verb === 'task' && !a.end)
+            if (!open) {
+                if (!group) { group = { actions: [] }; out.push(group) }
+                open = {
+                    seq: r.seq,
+                    verb: 'task',
+                    call: sawUser ? tt('工具执行', 'Tool steps') : tt('任务 ·（早期步骤）', 'Task · (earlier steps)'),
+                    args: null,
+                    object: null,
+                    start: r.time,
+                    steps: [],
+                    synthetic: true,
+                }
+                group.actions.push(open)
             }
+            open.steps = open.steps || []
+            open.steps.push(r)
         } else if (ev === 'outcome') {
             let open = group && [...group.actions].reverse().find((a) => a.verb === r.verb && !a.end)
             if (!open) {
@@ -173,6 +199,7 @@ export function rows(records, ctx) {
             const last = group && group.actions[group.actions.length - 1]
             if (last && last.result === undefined) last.result = r.result
         } else if (ev === 'user') {
+            sawUser = true
             flushArtifacts()
             const via = r.channel ? ` · ${esc(r.channel)}` : ''
             const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
@@ -270,6 +297,7 @@ export function rows(records, ctx) {
             flushArtifacts()
         }
     }
+    if (!ctx.busy) settleSynthetic()
     flushArtifacts()
     let last = null
     for (let i = out.length - 1; i >= 0; i--) {
@@ -279,7 +307,7 @@ export function rows(records, ctx) {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)
         if (row.failed) return failedCard(row.failed, row.hadActions)
-        return activity(row.actions, ctx.busy && row === last, rowIdx)
+        return activity(row.actions, ctx.busy && row === last, rowIdx, ctx)
     })
 }
 
@@ -296,24 +324,384 @@ function thought(text, ctx, dk = '') {
 
 const badge = (end) => (end ? `<span class="oc ${esc(end)}">${outcome(end)}</span>` : `<span class="oc pending"><span class="spin"></span>${outcome('pending')}</span>`)
 
-function stepLine(s, isLastLive) {
+function fmtDur(sec) {
+    if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return ''
+    if (sec < 0.05) return ''
+    if (sec < 1) return `${Math.round(sec * 1000)}ms`
+    if (sec < 10) return `${sec.toFixed(1)}s`
+    if (sec < 60) return `${Math.round(sec)}s`
+    return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`
+}
+
+function durSpan(s) {
+    const raw = typeof s.seconds === 'number'
+        ? s.seconds
+        : (typeof s.duration === 'number' ? s.duration : (s.result && typeof s.result.seconds === 'number' ? s.result.seconds : null))
+    const d = fmtDur(raw)
+    return d ? `<span class="ts-dur">${esc(d)}</span>` : ''
+}
+
+function safeHttpUrl(url) {
+    const raw = String(url || '').trim()
+    return /^https?:\/\//i.test(raw) ? raw : ''
+}
+
+function formatCmd(cmd) {
+    if (Array.isArray(cmd)) {
+        return cmd.map((part) => {
+            const s = String(part ?? '')
+            return /\s/.test(s) && !/^["'].*["']$/.test(s) ? JSON.stringify(s) : s
+        }).join(' ')
+    }
+    return String(cmd || '')
+}
+
+function clipSingleLine(text, limit = 84) {
+    const one = String(text || '').replace(/\s+/g, ' ').trim()
+    return one.length > limit ? one.slice(0, limit - 1) + '…' : one
+}
+
+function fileLink(path, line = null, labelText = null) {
+    const clean = String(path || '').trim()
+    if (!clean) return ''
+    const ln = line != null && Number(line) > 0 ? Math.floor(Number(line)) : null
+    return `<button type="button" class="ts-file" data-act="open-file" data-path="${esc(clean)}"${ln ? ` data-line="${esc(String(ln))}"` : ''} title="${esc(clean)}">${esc(labelText || clean)}</button>`
+}
+
+function skillCategory(skill) {
+    const sk = String(skill || '').trim().toLowerCase()
+    if (!sk) return ''
+    if (sk === 'read' || sk === 'read_file' || sk.endsWith('.read')) return 'read'
+    if (sk === 'write' || sk === 'write_file' || sk === 'edit' || sk === 'edit_file' || sk.endsWith('.write') || sk.endsWith('.edit')) return 'write'
+    if (sk === 'run' || sk === 'start' || sk === 'run_command' || sk === 'start_process' || sk === 'shell' || sk === 'bash' || sk.endsWith('.run') || sk.endsWith('.start')) return 'run'
+    if (sk === 'web_search' || sk === 'search' || sk.endsWith('.web_search') || sk.endsWith('.search')) return 'web_search'
+    if (sk === 'fetch' || sk === 'navigate' || sk.startsWith('browser') || ['click', 'type', 'screenshot', 'scroll', 'open_url', 'snapshot', 'hover', 'press'].includes(sk)) return 'browser'
+    if (sk === 'mcp' || sk.startsWith('mcp.') || sk.startsWith('mcp:')) return 'mcp'
+    return 'other'
+}
+
+function readRangeInfo(s) {
+    const a = s.args && typeof s.args === 'object' ? s.args : {}
+    const r = s.result && typeof s.result === 'object' ? s.result : {}
+    const startLine = r.start_line ?? a.start_line ?? null
+    const endLine = r.end_line ?? a.end_line ?? null
+    if (startLine != null) {
+        const sNum = Number(startLine), eNum = endLine != null ? Number(endLine) : sNum
+        const span = Number.isFinite(sNum) && Number.isFinite(eNum) && eNum !== sNum ? `#L${sNum}-${eNum}` : `#L${startLine}`
+        return { startLine: Number.isFinite(sNum) ? sNum : null, endLine: Number.isFinite(eNum) ? eNum : null, text: span }
+    }
+    const off = r.offset ?? a.offset
+    const nxt = r.next_offset
+    const bytes = r.bytes
+    if (typeof off === 'number' && typeof nxt === 'number' && nxt >= off) {
+        return { startLine: null, endLine: null, offset: off, endOffset: nxt, text: `${off}–${nxt} B` }
+    }
+    if (typeof bytes === 'number') {
+        return { startLine: null, endLine: null, offset: typeof off === 'number' ? off : 0, endOffset: (typeof off === 'number' ? off : 0) + bytes, text: `${bytes} B` }
+    }
+    return { startLine: null, endLine: null, text: '' }
+}
+
+function readPathOf(s) {
+    const a = s.args && typeof s.args === 'object' ? s.args : {}
+    const r = s.result && typeof s.result === 'object' ? s.result : {}
+    return String(a.path || a.file || r.path || '').trim()
+}
+
+export function formatSkillStep(s, dk = '') {
+    const ok = s.ok !== false
+    const mark = `<span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span>`
+    const dur = durSpan(s)
+    const hasStructured = Boolean(s.skill || (s.args && typeof s.args === 'object') || (s.result && typeof s.result === 'object'))
+    // Legacy bare task_step (no skill/args/result): single clean row, no empty disclosure.
+    if (!hasStructured) {
+        return `<div class="ts-row ${ok ? '' : 'err'}">${mark}<span class="ts-t">${esc(s.label || 'skill')}</span>${dur}</div>`
+    }
+
+    const a = s.args && typeof s.args === 'object' ? s.args : {}
+    const r = s.result && typeof s.result === 'object' ? s.result : {}
+    const cat = skillCategory(s.skill)
+    const errText = String(r.error || r.message || s.error || '').trim()
+    const dkAttr = dk ? ` data-dk="${esc(dk)}"` : ''
+
+    if (cat === 'read') {
+        const path = readPathOf(s)
+        const range = readRangeInfo(s)
+        const head = `${mark}<span class="ts-verb">${esc(tt('读取', 'Read'))}</span>`
+            + (path ? fileLink(path, range.startLine) : `<span class="ts-t">${esc(s.label || 'read')}</span>`)
+            + (range.text ? `<span class="ts-meta">${esc(range.text)}</span>` : '')
+            + dur
+        if (!ok) {
+            const msg = errText || s.label || tt('读取失败', 'Read failed')
+            return `<details class="ts-det err"${dkAttr}><summary>${head}</summary><div class="ts-body"><pre class="ts-err-msg">${esc(pretty(msg))}</pre></div></details>`
+        }
+        return `<div class="ts-row ts-skill">${head}</div>`
+    }
+
+    if (cat === 'write') {
+        const path = String(a.path || a.file || r.path || '').trim()
+        const verb = r.created === true ? tt('新建', 'Create') : tt('编辑', 'Edit')
+        let statHtml = ''
+        if (typeof r.added === 'number' || typeof r.removed === 'number') {
+            const parts = []
+            if (typeof r.added === 'number') parts.push(`<span class="ts-add">+${r.added}</span>`)
+            if (typeof r.removed === 'number') parts.push(`<span class="ts-del">-${r.removed}</span>`)
+            statHtml = `<span class="ts-diff-stat">${parts.join(' ')}</span>`
+        } else if (typeof r.lines === 'number') {
+            statHtml = `<span class="ts-meta">${esc(tt(`${r.lines} 行`, `${r.lines} lines`))}</span>`
+        }
+        const head = `${mark}<span class="ts-verb">${esc(verb)}</span>`
+            + (path ? fileLink(path) : `<span class="ts-t">${esc(s.label || verb)}</span>`)
+            + statHtml + dur
+        const bodyParts = []
+        if (!ok) {
+            const conflictNote = r.conflict ? tt('冲突：文件已被修改', 'Conflict: file changed on disk') : ''
+            const msg = [conflictNote, errText].filter(Boolean).join('\n') || tt('写入失败', 'Write failed')
+            bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(msg))}</pre>`)
+        }
+        if (r.diff) {
+            bodyParts.push(`<div class="pg-diff ts-diff">${diffHtml(String(r.diff))}</div>`)
+            if (r.diff_truncated || r.truncated) {
+                bodyParts.push(`<div class="ts-note">${esc(tt('差异已截断', 'Diff truncated'))}</div>`)
+            }
+        }
+        if (bodyParts.length) {
+            return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+        }
+        return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
+    }
+
+    if (cat === 'run') {
+        const cmdFull = formatCmd(a.command ?? a.cmd ?? r.command ?? s.label ?? '')
+        const preview = clipSingleLine(cmdFull || s.label || 'run', 84)
+        const exitCode = typeof r.exit_code === 'number' ? r.exit_code : null
+        const exitBadge = exitCode !== null && exitCode !== 0
+            ? `<span class="ts-exit err">exit ${esc(String(exitCode))}</span>`
+            : ''
+        const head = `${mark}<span class="ts-verb">${esc(tt('运行', 'Run'))}</span><code class="ts-cmd-prev">${esc(preview)}</code>${exitBadge}${dur}`
+
+        const bodyParts = []
+        if (cmdFull) bodyParts.push(`<pre class="ts-cmd">$ ${esc(pretty(cmdFull))}</pre>`)
+        const kv = []
+        if (a.cwd) kv.push(`<span><b>cwd</b> ${esc(String(a.cwd))}</span>`)
+        if (exitCode !== null) kv.push(`<span><b>exit_code</b> ${esc(String(exitCode))}</span>`)
+        else if (r.status) kv.push(`<span><b>status</b> ${esc(String(r.status))}</span>`)
+        if (Array.isArray(a.env_keys) && a.env_keys.length) {
+            kv.push(`<span><b>env</b> ${esc(a.env_keys.map(String).join(', '))}</span>`)
+        }
+        if (r.process_id) kv.push(`<span><b>pid</b> ${esc(String(r.process_id))}</span>`)
+        if (kv.length) bodyParts.push(`<div class="ts-kv">${kv.join(' · ')}</div>`)
+
+        const outRaw = r.output ?? r.stdout ?? r.stderr ?? ''
+        if (outRaw) {
+            bodyParts.push(`<pre class="ts-out">${esc(pretty(String(outRaw)))}</pre>`)
+        }
+        if (r.output_truncated || r.truncated || r.output_file) {
+            const notes = []
+            if (r.output_truncated || r.truncated) notes.push(tt('输出已截断', 'Output truncated'))
+            if (r.output_file) notes.push(`${tt('完整输出', 'Full output')}: ${r.output_file}`)
+            bodyParts.push(`<div class="ts-note">${esc(notes.join(' · '))}</div>`)
+        }
+        if (!ok && errText && !String(outRaw).includes(errText)) {
+            bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(errText))}</pre>`)
+        }
+        if (bodyParts.length) {
+            return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+        }
+        return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
+    }
+
+    if (cat === 'web_search') {
+        const query = String(a.query || a.q || r.query || s.label || '').trim()
+        const items = Array.isArray(r.items) ? r.items : []
+        const count = typeof r.count === 'number' ? r.count : (typeof r.results === 'number' ? r.results : items.length)
+        const countHtml = ok && (items.length > 0 || typeof r.count === 'number' || typeof r.results === 'number')
+            ? `<span class="ts-meta">(${esc(tt(`${count} 条结果`, `${count} results`))})</span>`
+            : ''
+        const head = `${mark}<span class="ts-verb">${esc(tt('搜索', 'Search'))}</span><span class="ts-t">${esc(query)}</span>${countHtml}${dur}`
+        const bodyParts = []
+        if (items.length) {
+            const list = items.map((it) => {
+                const title = String((it && it.title) || (it && it.url) || '').trim()
+                const rawUrl = String((it && it.url) || '').trim()
+                const safe = safeHttpUrl(rawUrl)
+                if (safe) {
+                    return `<li><a class="ts-link" href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(title || safe)}</a><span class="ts-meta">${esc(safe)}</span></li>`
+                }
+                return `<li><span class="ts-link-plain">${esc(title || rawUrl)}</span></li>`
+            }).join('')
+            bodyParts.push(`<ul class="ts-links">${list}</ul>`)
+        }
+        if (!ok || errText) {
+            bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(errText || tt('搜索失败', 'Search failed')))}</pre>`)
+        }
+        if (bodyParts.length) {
+            return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+        }
+        return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
+    }
+
+    if (cat === 'browser') {
+        const sk = String(s.skill || '').toLowerCase()
+        const verb = sk === 'fetch'
+            ? tt('抓取', 'Fetch')
+            : (sk === 'navigate' || sk.endsWith('.navigate') ? tt('打开', 'Navigate') : (sk.startsWith('browser.') ? `${tt('浏览器', 'Browser')} · ${sk.slice(8)}` : tt('浏览器', 'Browser')))
+        const target = String(a.url || r.url || a.target || a.selector || a.text || '').trim()
+        const status = r.status_code ?? r.status
+        const title = String(r.title || '').trim()
+        const metaParts = []
+        if (status != null && status !== '') metaParts.push(String(status))
+        if (title) metaParts.push(clipSingleLine(title, 48))
+        const head = `${mark}<span class="ts-verb">${esc(verb)}</span><span class="ts-t">${esc(clipSingleLine(target || s.label || verb, 72))}</span>`
+            + (metaParts.length ? `<span class="ts-meta">${esc(metaParts.join(' · '))}</span>` : '')
+            + dur
+        const bodyParts = []
+        const safe = safeHttpUrl(a.url || r.url || '')
+        if (safe) bodyParts.push(`<div class="ts-kv"><a class="ts-link" href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${esc(safe)}</a></div>`)
+        if (title) bodyParts.push(`<div class="ts-kv"><b>title</b> ${esc(title)}</div>`)
+        const extra = r.content || r.text || r.preview || ''
+        if (extra) bodyParts.push(`<pre class="ts-out">${esc(pretty(String(extra)))}</pre>`)
+        if (!ok || errText) bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(errText || tt('操作失败', 'Action failed')))}</pre>`)
+        if (bodyParts.length) {
+            return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+        }
+        return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
+    }
+
+    if (cat === 'mcp') {
+        const sk = String(s.skill || '')
+        const toolRaw = a.tool || a.name || (sk.toLowerCase().startsWith('mcp.') ? sk.slice(4) : (sk.toLowerCase().startsWith('mcp:') ? sk.slice(4) : '')) || s.label || 'tool'
+        const toolName = a.server && !String(toolRaw).includes(a.server) ? `${a.server}/${toolRaw}` : String(toolRaw)
+        const outcomeHint = !ok && errText ? clipSingleLine(errText, 56) : (typeof r.summary === 'string' ? clipSingleLine(r.summary, 56) : '')
+        const head = `${mark}<span class="ts-verb">MCP</span><span class="ts-t">${esc(toolName)}</span>`
+            + (outcomeHint ? `<span class="ts-meta">${esc(outcomeHint)}</span>` : '')
+            + dur
+        const bodyParts = []
+        const callArgs = a.arguments ?? a.args
+        if (callArgs && typeof callArgs === 'object' && Object.keys(callArgs).length) {
+            bodyParts.push(`<div class="dk">${esc(tt('参数', 'Arguments'))}</div><pre class="ts-out">${esc(pretty(callArgs))}</pre>`)
+        }
+        if (r.value !== undefined && r.value !== null && r.value !== '') {
+            bodyParts.push(`<pre class="ts-out">${esc(pretty(r.value))}</pre>`)
+        } else if (r.output !== undefined && r.output !== null && r.output !== '') {
+            bodyParts.push(`<pre class="ts-out">${esc(pretty(r.output))}</pre>`)
+        }
+        if (!ok || errText) {
+            bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(errText || tt('调用失败', 'MCP call failed')))}</pre>`)
+        }
+        if (bodyParts.length) {
+            return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+        }
+        return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
+    }
+
+    // Structured unknown skill
+    const verb = String(s.skill || 'skill')
+    const lbl = s.label && String(s.label) !== verb ? clipSingleLine(String(s.label), 72) : ''
+    const head = `${mark}<span class="ts-verb">${esc(verb)}</span>${lbl ? `<span class="ts-t">${esc(lbl)}</span>` : ''}${dur}`
+    const bodyParts = []
+    if (s.args && typeof s.args === 'object' && Object.keys(s.args).length) {
+        bodyParts.push(`<div class="dk">${esc(tt('参数', 'Args'))}</div><pre class="ts-out">${esc(pretty(s.args))}</pre>`)
+    }
+    if (s.result && typeof s.result === 'object' && Object.keys(s.result).length) {
+        bodyParts.push(`<div class="dk">${esc(tt('结果', 'Result'))}</div><pre class="ts-out">${esc(pretty(s.result))}</pre>`)
+    }
+    if (!ok && errText && !bodyParts.length) {
+        bodyParts.push(`<pre class="ts-err-msg">${esc(pretty(errText))}</pre>`)
+    }
+    if (bodyParts.length) {
+        return `<details class="ts-det${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+    }
+    return `<div class="ts-row ts-skill${ok ? '' : ' err'}">${head}</div>`
+}
+
+function formatMergedRead(chunks, dk = '') {
+    const path = readPathOf(chunks[0])
+    const ranges = chunks.map(readRangeInfo)
+    const starts = ranges.map((x) => x.startLine).filter((n) => n != null)
+    const ends = ranges.map((x) => x.endLine ?? x.startLine).filter((n) => n != null)
+    const minLine = starts.length ? Math.min(...starts) : null
+    const maxLine = ends.length ? Math.max(...ends) : null
+    let combinedSpan = ''
+    if (minLine != null) {
+        combinedSpan = maxLine != null && maxLine !== minLine ? `#L${minLine}-${maxLine}` : `#L${minLine}`
+    } else {
+        const offs = ranges.map((x) => x.offset).filter((n) => typeof n === 'number')
+        const endOffs = ranges.map((x) => x.endOffset).filter((n) => typeof n === 'number')
+        if (offs.length && endOffs.length) combinedSpan = `${Math.min(...offs)}–${Math.max(...endOffs)} B`
+    }
+    const totalSec = chunks.reduce((acc, c) => {
+        const v = typeof c.seconds === 'number' ? c.seconds : (c.result && typeof c.result.seconds === 'number' ? c.result.seconds : 0)
+        return acc + (Number.isFinite(v) ? v : 0)
+    }, 0)
+    const totalDur = fmtDur(totalSec)
+    const meta = [combinedSpan, tt(`${chunks.length} 次`, `${chunks.length} chunks`)].filter(Boolean).join(' · ')
+    const head = `<span class="ts-ok">✓</span><span class="ts-verb">${esc(tt('读取', 'Read'))}</span>`
+        + fileLink(path, minLine)
+        + `<span class="ts-meta">${esc(meta)}</span>`
+        + (totalDur ? `<span class="ts-dur">${esc(totalDur)}</span>` : '')
+    const items = chunks.map((c, idx) => {
+        const r = ranges[idx]
+        const cdur = durSpan(c)
+        return `<div class="ts-row ts-chunk"><span class="ts-ok">·</span>${fileLink(path, r.startLine, r.text || tt(`第 ${idx + 1} 段`, `chunk ${idx + 1}`))}${cdur}</div>`
+    }).join('')
+    return `<details class="ts-det ts-merged-read"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${head}</summary><div class="ts-body ts-chunks">${items}</div></details>`
+}
+
+function groupTaskSteps(steps) {
+    const out = []
+    for (let i = 0; i < steps.length; ) {
+        const s = steps[i]
+        const isOkRead = s && s.kind === 'skill' && s.ok !== false && skillCategory(s.skill) === 'read' && readPathOf(s)
+        if (isOkRead) {
+            const path = readPathOf(s)
+            let j = i + 1
+            while (
+                j < steps.length
+                && steps[j]
+                && steps[j].kind === 'skill'
+                && steps[j].ok !== false
+                && skillCategory(steps[j].skill) === 'read'
+                && readPathOf(steps[j]) === path
+            ) j++
+            if (j - i > 1) {
+                out.push({ mergedRead: true, chunks: steps.slice(i, j), keyIdx: i })
+                i = j
+                continue
+            }
+        }
+        out.push({ step: s, keyIdx: i })
+        i++
+    }
+    return out
+}
+
+function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     const k = s.kind || 'status'
     if (k === 'think') {
         const n = s.call ? tt(`第 ${s.call} 步`, `Step ${s.call}`) : tt('思考中', 'Thinking')
         const m = s.model ? ` · ${s.model}` : ''
         const mark = isLastLive ? '<span class="spin"></span>' : '<span class="ts-ok">·</span>'
-        return `<div class="ts-row ${isLastLive ? 'live' : 'dim'}">${mark}<span class="ts-t">${esc(n)} · ${isLastLive ? tt('模型思考中…', 'thinking…') : tt('已思考', 'thought')}${esc(m)}</span></div>`
+        const cls = isLastLive ? 'live' : (hasSkills ? 'dim ts-quiet' : 'dim')
+        return `<div class="ts-row ${cls}">${mark}<span class="ts-t">${esc(n)} · ${isLastLive ? tt('模型思考中…', 'thinking…') : tt('已思考', 'thought')}${esc(m)}</span></div>`
     }
     if (k === 'cell') {
         const ok = !s.status || s.status === 'ok' || s.status === 'finished'
         const dur = typeof s.seconds === 'number' ? ` (${s.seconds < 10 ? s.seconds.toFixed(1) : Math.round(s.seconds)}s)` : ''
         const num = s.number != null ? `#${s.number} ` : ''
         const text = s.code || tt('执行代码', 'Run cell')
-        return `<div class="ts-row ${ok ? '' : 'err'}"><span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span><span class="ts-t">${esc(num + text)}</span>${dur ? `<span class="ts-dur">${esc(dur)}</span>` : ''}</div>`
+        const outText = [s.output, s.error].map((v) => String(v || '').trim()).filter(Boolean).join('\n')
+        const head = `<span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span><span class="ts-t">${esc(num + text)}</span>${dur ? `<span class="ts-dur">${esc(dur)}</span>` : ''}`
+        if (!ok || outText) {
+            const dkAttr = dk ? ` data-dk="${esc(dk)}"` : ''
+            const body = outText ? `<pre class="${ok ? 'ts-out' : 'ts-err-msg'}">${esc(pretty(outText))}</pre>` : `<pre class="ts-err-msg">${esc(s.status || tt('执行失败', 'Cell failed'))}</pre>`
+            return `<details class="ts-det ts-cell${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${body}</div></details>`
+        }
+        const quietCls = hasSkills ? ' dim ts-quiet ts-cell-wrap' : ''
+        return `<div class="ts-row${quietCls}">${head}</div>`
     }
     if (k === 'skill') {
-        const ok = s.ok !== false
-        return `<div class="ts-row ${ok ? '' : 'err'}"><span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span><span class="ts-t">${esc(s.label || 'skill')}</span></div>`
+        return formatSkillStep(s, dk)
     }
     if (k === 'error') {
         return `<div class="ts-row err"><span class="ts-err">×</span><span class="ts-t">${esc(s.label || tt('出错', 'Error'))}</span></div>`
@@ -323,12 +711,66 @@ function stepLine(s, isLastLive) {
     return `<div class="ts-row dim"><span class="ts-ok">·</span><span class="ts-t">${esc(txt)}</span></div>`
 }
 
+function renderLiveStep(step, now = Date.now() / 1000) {
+    if (!step) return ''
+    const labelText = typeof step === 'string' ? step.trim() : String(step.label || step.skill || '').trim()
+    if (!labelText) return ''
+    const since = typeof step === 'object' ? (step.since ?? step.started_at) : null
+    const elapsed = since ? Math.max(0, now - Number(since)) : 0
+    const durHtml = elapsed >= 1 ? `<span class="ts-dur">${esc(fmtDur(elapsed))}</span>` : ''
+    return `<div class="ts-row live ts-live-step"><span class="spin"></span><span class="ts-t">${esc(labelText)}</span>${durHtml}</div>`
+}
+
+function taskSummaryBadge(steps) {
+    let reads = 0, edits = 0, cmds = 0, searches = 0, otherSkills = 0, cells = 0
+    for (const s of steps) {
+        if (!s) continue
+        if (s.kind === 'skill') {
+            const cat = skillCategory(s.skill)
+            if (cat === 'read') reads++
+            else if (cat === 'write') edits++
+            else if (cat === 'run') cmds++
+            else if (cat === 'web_search') searches++
+            else otherSkills++
+        } else if (s.kind === 'cell') {
+            cells++
+        }
+    }
+    const totalSkills = reads + edits + cmds + searches + otherSkills
+    if (totalSkills > 0) {
+        const parts = []
+        if (reads) parts.push(tt(`${reads} 读`, reads === 1 ? '1 read' : `${reads} reads`))
+        if (edits) parts.push(tt(`${edits} 改`, edits === 1 ? '1 edit' : `${edits} edits`))
+        if (cmds) parts.push(tt(`${cmds} 运行`, cmds === 1 ? '1 cmd' : `${cmds} cmds`))
+        if (searches) parts.push(tt(`${searches} 搜索`, searches === 1 ? '1 search' : `${searches} searches`))
+        if (otherSkills) parts.push(tt(`${otherSkills} 工具`, otherSkills === 1 ? '1 tool' : `${otherSkills} tools`))
+        return `<span class="tk ts-sum">${esc(parts.join(' · '))}</span>`
+    }
+    if (cells > 0) {
+        return `<span class="tk">${esc(tt(`${cells} 步`, `${cells} steps`))}</span>`
+    }
+    return ''
+}
+
 // One action, opening to its structured input and output.
-function action(a, dk = '') {
+function action(a, dk = '', liveStep = null, now = Date.now() / 1000) {
     const given = a.args && typeof a.args === 'object' && Object.keys(a.args).length ? a.args : a.object
     const steps = Array.isArray(a.steps) ? a.steps : []
-    const stepLog = steps.length
-        ? `<div class="dk">${esc(tt(`执行步骤 (${steps.length})`, `Steps (${steps.length})`))}</div><div class="ts-list">${steps.map((s, idx) => stepLine(s, !a.end && idx === steps.length - 1)).join('')}</div>`
+    const hasSkills = steps.some((s) => s && s.kind === 'skill')
+    const grouped = groupTaskSteps(steps)
+    const stepDk = (item) => {
+        const ref = item.mergedRead ? item.chunks[0] : item.step
+        const seq = ref && ref.seq != null ? ref.seq : item.keyIdx
+        return `${dk || 'act'}:s:${seq}`
+    }
+    const renderItem = (item, isLastLive) => (
+        item.mergedRead
+            ? formatMergedRead(item.chunks, stepDk(item))
+            : stepLine(item.step, isLastLive, { hasSkills, dk: stepDk(item) })
+    )
+    const liveRowHtml = !a.end && liveStep ? renderLiveStep(liveStep, now) : ''
+    const stepLog = grouped.length || liveRowHtml
+        ? `<div class="dk">${esc(tt(`执行步骤 (${steps.length})`, `Steps (${steps.length})`))}</div><div class="ts-list">${grouped.map((it, idx) => renderItem(it, !a.end && !liveRowHtml && idx === grouped.length - 1)).join('')}${liveRowHtml}</div>`
         : ''
     const body = [
         given !== undefined && given !== null && given !== '' ? `<div class="dk">${esc(tt('输入', 'Input'))}</div><pre>${esc(pretty(given))}</pre>` : '',
@@ -337,24 +779,33 @@ function action(a, dk = '') {
         a.result !== undefined && a.result !== null ? `<div class="dk">${esc(tt('输出', 'Output'))}</div><pre>${esc(pretty(a.result))}</pre>` : '',
         a.run ? `<div class="dk">${esc(tt('任务', 'Task'))}</div><pre>${esc(a.run)}</pre>` : '',
     ].join('')
-    const cells = steps.filter((s) => s.kind === 'cell' || s.kind === 'skill').length
-    const stepBadge = a.end && cells ? `<span class="tk">${esc(tt(`${cells} 步`, `${cells} steps`))}</span>` : ''
+    const stepBadge = (a.end || hasSkills) ? taskSummaryBadge(steps) : ''
     const took = a.end && a.stop && a.start ? `<span class="tk">${seconds(a.stop - a.start)}</span>` : ''
     const head = `<span class="k action">${L('action')}</span><span class="t">${esc(a.call)}</span>${stepBadge}${took}${badge(a.end)}`
     // While a task is running, show a live compact stream of its latest sub-steps right underneath
     // without requiring the user to expand the card.
-    const liveSteps = !a.end && steps.length
-        ? `<div class="task-live">${steps.length > 5 ? `<div class="ts-more">${esc(tt(`前面还有 ${steps.length - 5} 步`, `+${steps.length - 5} earlier steps`))}</div>` : ''}${steps.slice(-5).map((s, i, arr) => stepLine(s, i === arr.length - 1)).join('')}</div>`
+    const recentGrouped = grouped.slice(-5)
+    const hiddenCount = Math.max(0, grouped.length - recentGrouped.length)
+    const liveSteps = !a.end && (grouped.length || liveRowHtml)
+        ? `<div class="task-live">${hiddenCount ? `<div class="ts-more">${esc(tt(`前面还有 ${hiddenCount} 步`, `+${hiddenCount} earlier steps`))}</div>` : ''}${recentGrouped.map((it, i, arr) => renderItem(it, !liveRowHtml && i === arr.length - 1)).join('')}${liveRowHtml}</div>`
         : ''
     return body ? `<details class="act"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${head}</summary><div class="ad">${body}</div></details>${liveSteps}` : `<div class="act"><div class="sum">${head}</div></div>${liveSteps}`
 }
 
 // A run of actions. While the turn is at work on it, each action shows as it happens; once it
 // is over, one line says how it went (how many, how they ended, how long) and opens to the list.
-function activity(actions, live, rowIdx = 0) {
+function activity(actions, live, rowIdx = 0, ctx = {}) {
     const actKey = (a, i) => (a.seq != null ? `act:${a.seq}` : `act:${rowIdx}:${i}`)
-    if (actions.length === 1) return `<div class="pe acts one">${action(actions[0], actKey(actions[0], 0))}</div>`
-    const list = actions.map((a, i) => action(a, actKey(a, i))).join('')
+    const now = typeof ctx.now === 'number' ? ctx.now : Date.now() / 1000
+    const liveStep = live && ctx.live && ctx.live.step ? ctx.live.step : null
+    let lastOpenIdx = -1
+    if (liveStep) {
+        for (let i = actions.length - 1; i >= 0; i--) {
+            if (!actions[i].end) { lastOpenIdx = i; break }
+        }
+    }
+    if (actions.length === 1) return `<div class="pe acts one">${action(actions[0], actKey(actions[0], 0), lastOpenIdx === 0 ? liveStep : null, now)}</div>`
+    const list = actions.map((a, i) => action(a, actKey(a, i), i === lastOpenIdx ? liveStep : null, now)).join('')
     if (live) return `<div class="pe acts">${list}</div>`
     const counts = {}
     for (const a of actions) counts[a.end || 'pending'] = (counts[a.end || 'pending'] || 0) + 1
@@ -438,7 +889,17 @@ export function liveRow(live, ctx, now = Date.now() / 1000) {
     const dots = `<span class="dots"><b></b><b></b><b></b></span>`
     const thinking = live.reasoning && ctx.thinking
         ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${esc(tt('正在想', 'Thinking'))}${live.text ? '' : dots}</summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
+    const stepObj = live.step
+        ? (typeof live.step === 'string'
+            ? { label: live.step, since: live.since }
+            : { ...live.step, since: live.step.since ?? live.step.started_at ?? live.since })
+        : null
+    const stepHtml = stepObj ? renderLiveStep(stepObj, now) : ''
     if (!live.text) {
+        if (stepHtml) {
+            if (thinking) return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="task-live" role="status">${stepHtml}</div></div>`
+            return `<div class="pe think task-live" role="status">${stepHtml}</div>`
+        }
         return thinking ? `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}</div>`
             : `<div class="pe think" role="status">${tt('思考中', 'Thinking')}${dots}${waited >= 3 ? `<span class="tk">${seconds(waited)}</span>` : ''}</div>`
     }

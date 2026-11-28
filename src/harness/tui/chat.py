@@ -242,12 +242,28 @@ class Chat(Commands):
         if self.status == "starting":
             words, stop = (self.starting or "Starting") + "…", ""
         else:
-            thinking = self.live and not self.live["text"]
-            words = "Compacting…" if (self.queue["running"] or {}).get("kind") == "compact" else \
-                "Thinking…" if thinking else "Working…"
+            step = (self.live or {}).get("step")
+            step_label = ""
+            step_since = None
+            if isinstance(step, dict):
+                step_label = str(step.get("label") or "").strip()
+                step_since = step.get("since") or step.get("started_at")
+            elif isinstance(step, str):
+                step_label = step.strip()
+            thinking = self.live and not self.live.get("text")
+            if (self.queue["running"] or {}).get("kind") == "compact":
+                words = "Compacting…"
+            elif step_label and not (self.live or {}).get("text"):
+                words = formats.clip(step_label, 100)
+            elif thinking:
+                words = "Thinking…"
+            else:
+                words = "Working…"
             key = self.keymap.key("chat:cancel")
             stop = f" · {key} to interrupt" if key else ""
-        since = (self.live or {}).get("since") or (self.queue["running"] or {}).get("since") or self.since
+        step_obj = (self.live or {}).get("step")
+        step_since = (step_obj.get("since") or step_obj.get("started_at")) if isinstance(step_obj, dict) else None
+        since = step_since or (self.live or {}).get("since") or (self.queue["running"] or {}).get("since") or self.since
         if since is None:
             since = self.since = now
         return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]

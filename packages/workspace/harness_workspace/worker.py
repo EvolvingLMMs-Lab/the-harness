@@ -1,4 +1,5 @@
 """Files and bounded processes in an explicitly bound, trusted-local target."""
+import difflib
 import hashlib
 import json
 import math
@@ -23,6 +24,10 @@ OUTPUT_LIMIT = 16 * 1024 * 1024
 UMASK = os.umask(0o022)
 os.umask(UMASK)
 PROCESS_LIMIT = 16
+DIFF_MAX_CHARS = 8000
+DIFF_MAX_LINES = 200
+DIFF_MAX_FILE_BYTES = 2 * 1024 * 1024
+LINE_COUNT_MAX_BYTES = 20 * 1024 * 1024
 
 
 def create_environment(**options):
@@ -34,24 +39,110 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def window(path, offset=0, limit=12000):
+def _count_newlines(stream, start, length):
+    """Count newline bytes in stream[start:start+length] and return (count, last_byte)."""
+    if length <= 0:
+        return 0, b""
+    stream.seek(start)
+    remaining = length
+    total = 0
+    last = b""
+    while remaining > 0:
+        chunk = stream.read(min(65536, remaining))
+        if not chunk:
+            break
+        total += chunk.count(b"\n")
+        last = chunk[-1:]
+        remaining -= len(chunk)
+    return total, last
+
+
+def _write_diff(rel_path, old_text, new_text, created):
+    """Compute bounded unified diff metadata for a workspace file write."""
+    new_bytes = new_text.encode("utf-8")
+    new_lines = new_text.splitlines()
+    rel = str(rel_path or "").replace("\\", "/")
+    diff_truncated = False
+    added = None
+    removed = None
+    raw_diff = []
+    if created:
+        added = len(new_lines)
+        removed = 0
+        if len(new_bytes) <= DIFF_MAX_FILE_BYTES:
+            if new_lines:
+                raw_diff = list(difflib.unified_diff(
+                    [], new_lines, fromfile="/dev/null", tofile=f"b/{rel}", lineterm="", n=3))
+        else:
+            diff_truncated = True
+    elif old_text is not None and len(new_bytes) <= DIFF_MAX_FILE_BYTES:
+        old_lines = old_text.splitlines()
+        raw_diff = list(difflib.unified_diff(
+            old_lines, new_lines, fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm="", n=3))
+        added = sum(1 for ln in raw_diff if ln.startswith("+") and not ln.startswith("+++"))
+        removed = sum(1 for ln in raw_diff if ln.startswith("-") and not ln.startswith("---"))
+    else:
+        diff_truncated = True
+    kept = []
+    chars = 0
+    for ln in raw_diff:
+        if len(kept) >= DIFF_MAX_LINES or (chars + len(ln) + 1 > DIFF_MAX_CHARS and kept):
+            diff_truncated = True
+            break
+        kept.append(ln)
+        chars += len(ln) + 1
+    diff_text = "\n".join(kept)
+    if len(diff_text) > DIFF_MAX_CHARS:
+        diff_text = diff_text[:DIFF_MAX_CHARS]
+        diff_truncated = True
+    meta = {
+        "created": created,
+        "lines": len(new_lines),
+        "bytes": len(new_bytes),
+        "diff": diff_text,
+        "diff_truncated": diff_truncated,
+    }
+    if added is not None:
+        meta["added"] = added
+    if removed is not None:
+        meta["removed"] = removed
+    return meta
+
+
+def window(path, offset=0, limit=12000, *, include_lines=False):
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 64000:
         raise ValueError("offset must be nonnegative and limit between 1 and 64000 bytes")
     with path.open("rb") as stream:
         stream.seek(offset)
         raw = stream.read(limit)
         size = os.fstat(stream.fileno()).st_size
-    # Do not split a UTF-8 character between successive windows. Invalid bytes are
-    # explicitly replaced; arbitrary binary work should use target commands.
-    if offset + len(raw) < size:
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError as error:
-            if error.reason == "unexpected end of data" and error.start > 0:
-                raw = raw[:error.start]
-    end = offset + len(raw)
+        # Do not split a UTF-8 character between successive windows. Invalid bytes are
+        # explicitly replaced; arbitrary binary work should use target commands.
+        if offset + len(raw) < size:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError as error:
+                if error.reason == "unexpected end of data" and error.start > 0:
+                    raw = raw[:error.start]
+        end = offset + len(raw)
+        line_meta = {}
+        if include_lines:
+            if size == 0:
+                line_meta = {"start_line": None, "end_line": None, "total_lines": 0}
+            elif size <= LINE_COUNT_MAX_BYTES:
+                before_nl, before_last = _count_newlines(stream, 0, min(offset, size))
+                in_nl = raw.count(b"\n")
+                after_nl, after_last = _count_newlines(stream, end, max(0, size - end))
+                last_byte = after_last if end < size else (raw[-1:] if raw else before_last)
+                total_lines = (before_nl + in_nl + after_nl) + (0 if last_byte == b"\n" else 1)
+                if raw:
+                    start_line = before_nl + 1
+                    end_line = start_line + max(0, in_nl - (1 if raw.endswith(b"\n") else 0))
+                else:
+                    start_line, end_line = None, None
+                line_meta = {"start_line": start_line, "end_line": end_line, "total_lines": total_lines}
     return {"text": raw.decode("utf-8", errors="replace"), "offset": offset,
-            "next_offset": end, "bytes": size, "truncated": end < size}
+            "next_offset": end, "bytes": size, "truncated": end < size, **line_meta}
 
 
 class Process:
@@ -328,22 +419,33 @@ class WorkspaceEnvironment(BenchWorker):
         op = command["type"]
         if op == "read":
             path = self.path(command["path"])
-            return {**window(path, command.get("offset", 0), command.get("limit", 12000)), "sha256": digest(path)}
+            return {**window(path, command.get("offset", 0), command.get("limit", 12000), include_lines=True),
+                    "sha256": digest(path)}
         if op == "write":
             path = self.path(command["path"])
-            actual = digest(path) if path.exists() else None
+            existed = path.exists()
+            actual = digest(path) if existed else None
             if actual != command.get("expected"):
-                return {"status": "error", "error": "conflict", "message": "file changed; read before replacing", "sha256": actual}
+                return {"status": "error", "error": "conflict", "conflict": True,
+                        "message": "file changed; read before replacing", "sha256": actual}
+            old_text = None
+            if existed:
+                try:
+                    if path.stat().st_size <= DIFF_MAX_FILE_BYTES:
+                        old_text = path.read_bytes().decode("utf-8", errors="replace")
+                except OSError:
+                    old_text = None
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
                 temporary = Path(stream.name)
                 stream.write(command["text"].encode("utf-8"))
             try:
-                os.chmod(temporary, path.stat().st_mode if path.exists() else 0o666 & ~UMASK)
+                os.chmod(temporary, path.stat().st_mode if existed else 0o666 & ~UMASK)
                 os.replace(temporary, path)
             finally:
                 temporary.unlink(missing_ok=True)
-            return {"path": str(path), "sha256": digest(path)}
+            meta = _write_diff(command.get("path"), old_text, command["text"], created=not existed)
+            return {"path": str(path), "sha256": digest(path), **meta}
         if op in ("run", "start"):
             seconds = float(command.get("timeout", 120))
             if not math.isfinite(seconds) or not 0 < seconds <= 3600:

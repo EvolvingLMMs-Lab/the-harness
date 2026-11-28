@@ -826,7 +826,17 @@ class Tree:
                       file=sys.stderr)
 
     def record_event(self, trace, entry=None):
-        record = {"skill": trace.skill, "event": trace.event.to_dict(), "ticks": trace.ticks}
+        args = ev.sanitize_skill_args(trace.skill, trace.parameters)
+        result = ev.summarize_skill_result(trace.skill, trace.result)
+        record = {
+            "skill": trace.skill,
+            "ok": trace.ok,
+            "event": trace.event.to_dict(),
+            "ticks": trace.ticks,
+            **({"seconds": trace.seconds} if trace.seconds is not None else {}),
+            **({"args": args} if args else {}),
+            **({"result": result} if result else {}),
+        }
         if entry is not None:
             record["entry"] = entry.id
         # Events still pass through the same handlers. History streams to the host;

@@ -380,7 +380,7 @@ async function openChat(chat) {
     if (app.chat === chat) { agent.opened(app.identity.id, chat); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
-app.openFile = (rel) => panel.openFile(app, rel)
+app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.newChat = () => newChat()
 app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
@@ -819,7 +819,7 @@ function actions() {
     on('find-close', () => thread.closeFind())
     on('latest', () => thread.toLatest())
     on('copy-code', (n) => copy(n.closest('.cb').querySelector('pre').textContent))
-    on('open-file', (n) => panel.openFile(app, n.dataset.arg))
+    on('open-file', (n) => panel.openFile(app, n.dataset.path || n.dataset.arg, n.dataset.line ? Number(n.dataset.line) : null))
     on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))

@@ -947,11 +947,14 @@ class TaskRun:
         """Make a host-owned worker or MCP call without blocking the kernel reader."""
         from harness.services.mcp import ToolAccess
 
+        started = time.monotonic()
         action = None
         dispatched = False
+        dispatched_server = None
         def mark_dispatched(server):
-            nonlocal dispatched
+            nonlocal dispatched, dispatched_server
             dispatched = True
+            dispatched_server = server
             self.trace.emit("mcp_dispatched", id=request["id"], server=server, tool=request.get("tool"))
         if not worker:
             self.trace.emit("mcp_submitted", **request)
@@ -1039,7 +1042,13 @@ class TaskRun:
             slot.release()
         with self._condition:
             if not worker:
+                from harness.runtime.events import sanitize_skill_args
+                req_args = sanitize_skill_args("mcp", request.get("arguments")) if isinstance(request.get("arguments"), dict) else {}
                 self.trace.emit("mcp_receipt", id=request["id"], tool=request.get("tool"),
+                                method=request.get("method"),
+                                **({"server": dispatched_server} if dispatched_server else {}),
+                                **({"arguments": req_args} if req_args else {}),
+                                seconds=round(time.monotonic() - started, 3),
                                 late=not still_current(), dispatched=dispatched,
                                 outcome="unknown" if dispatched and "error" in reply else
                                         "not_dispatched" if "error" in reply else "returned", **reply)
@@ -1178,31 +1187,38 @@ class TaskRun:
 
         config, query = self.config.runtime.get("search"), str(request.get("query") or "")
         count = max(1, min(10, int(request.get("results") or 5)))
-        try:
-            if not isinstance(config, dict) or not config.get("model"):
-                raise ValueError("this conversation has no search (runtime.search names none); fetch(url) reads a "
-                                 "page whose address you know")
-            plugin = {"id": "web", "max_results": count, **({"engine": config["engine"]} if config.get("engine") else {})}
-            chat = ChatModel({"backend": "openrouter", "max_output_tokens": 512,
-                              **{key: value for key, value in config.items() if key != "engine"},
-                              "extra_body": {"plugins": [plugin]}})
-            reply = self._ask_role("search", chat, SEARCHER, [{"role": "user", "content": [
-                {"type": "input_text", "text": query}]}])
-            found, seen = [], set()
-            for item in reply.annotations:
-                cited = item.get("url_citation") if isinstance(item, dict) and item.get("type") == "url_citation" else None
-                if cited and cited.get("url") and cited["url"] not in seen:
-                    seen.add(cited["url"])
-                    found.append({"title": str(cited.get("title") or ""), "url": str(cited["url"]),
-                                  "text": str(cited.get("content") or "")[:2000]})
-            if not found and reply.text.strip():
-                # (A search that cites nothing: what it said is the one result.)
-                found = [{"title": "", "url": "", "text": reply.text.strip()[:4000]}]
-            answer = {"value": found[:count]}
-            self.trace.emit("web_search", query=query, results=len(found[:count]))
-        except Exception as error:
-            answer = {"error": str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"}
-            self.trace.emit("web_search", query=query, error=answer["error"][:300])
+        started = time.monotonic()
+        with self._span("skill", "web_search", parameters={"query": query[:200]}):
+            try:
+                if not isinstance(config, dict) or not config.get("model"):
+                    raise ValueError("this conversation has no search (runtime.search names none); fetch(url) reads a "
+                                     "page whose address you know")
+                plugin = {"id": "web", "max_results": count, **({"engine": config["engine"]} if config.get("engine") else {})}
+                chat = ChatModel({"backend": "openrouter", "max_output_tokens": 512,
+                                  **{key: value for key, value in config.items() if key != "engine"},
+                                  "extra_body": {"plugins": [plugin]}})
+                reply = self._ask_role("search", chat, SEARCHER, [{"role": "user", "content": [
+                    {"type": "input_text", "text": query}]}])
+                found, seen = [], set()
+                for item in reply.annotations:
+                    cited = item.get("url_citation") if isinstance(item, dict) and item.get("type") == "url_citation" else None
+                    if cited and cited.get("url") and cited["url"] not in seen:
+                        seen.add(cited["url"])
+                        found.append({"title": str(cited.get("title") or ""), "url": str(cited["url"]),
+                                      "text": str(cited.get("content") or "")[:2000]})
+                if not found and reply.text.strip():
+                    # (A search that cites nothing: what it said is the one result.)
+                    found = [{"title": "", "url": "", "text": reply.text.strip()[:4000]}]
+                sliced = found[:count]
+                answer = {"value": sliced}
+                items = [{"title": str(item.get("title") or "")[:200], "url": str(item.get("url") or "")[:500]}
+                         for item in sliced if item.get("title") or item.get("url")]
+                self.trace.emit("web_search", query=query, results=len(sliced), items=items,
+                                seconds=round(time.monotonic() - started, 3))
+            except Exception as error:
+                answer = {"error": str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"}
+                self.trace.emit("web_search", query=query, error=answer["error"][:300],
+                                seconds=round(time.monotonic() - started, 3))
         if self.kernel is not None:
             self.kernel.answer(request.get("id"), answer)
 
