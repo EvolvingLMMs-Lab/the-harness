@@ -367,22 +367,145 @@ def _digest(path):
             h.update(chunk)
     return h.hexdigest()
 
-def _window(path, offset=0, limit=12000):
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 64000:
-        raise ValueError("offset must be nonnegative and limit between 1 and 64000 bytes")
+_DEFAULT_READ_LIMIT = 48000
+_DEFAULT_OUTPUT_LIMIT = 32000
+_MAX_READ_LIMIT = 64000
+_LINE_COUNT_MAX_BYTES = 20 * 1024 * 1024
+
+def _count_newlines(stream, start, length):
+    if length <= 0:
+        return 0, b""
+    stream.seek(start)
+    remaining = length
+    total = 0
+    last = b""
+    while remaining > 0:
+        chunk = stream.read(min(65536, remaining))
+        if not chunk:
+            break
+        total += chunk.count(b"\n")
+        last = chunk[-1:]
+        remaining -= len(chunk)
+    return total, last
+
+def _trim_utf8(raw):
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as err:
+        if err.reason == "unexpected end of data" and err.start > 0:
+            raw = raw[:err.start]
+    return raw
+
+def _window(path, offset=0, limit=_DEFAULT_READ_LIMIT, *, start_line=None, end_line=None, include_lines=False):
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= _MAX_READ_LIMIT:
+        raise ValueError(f"offset must be nonnegative and limit between 1 and {_MAX_READ_LIMIT} bytes")
+    if start_line is not None and (type(start_line) is not int or start_line < 1):
+        raise ValueError("start_line must be a positive integer")
+    if end_line is not None and (type(end_line) is not int or end_line < 1):
+        raise ValueError("end_line must be a positive integer")
+    if start_line is not None and end_line is not None and end_line < start_line:
+        raise ValueError("end_line must be greater than or equal to start_line")
+    if (start_line is not None or end_line is not None) and offset != 0:
+        raise ValueError("cannot combine offset with start_line or end_line")
+
     with path.open("rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if start_line is not None or end_line is not None:
+            req_start = 1 if start_line is None else start_line
+            if size == 0:
+                line_meta = {"start_line": None, "end_line": None, "total_lines": 0} if include_lines else {}
+                return {"text": "", "offset": 0, "next_offset": 0, "bytes": 0, "truncated": False, **line_meta}
+            start_offset = 0
+            found_start = True
+            newlines_seen = 0
+            last_byte = b""
+            if req_start > 1:
+                found_start = False
+                target_nl = req_start - 1
+                pos = 0
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    last_byte = chunk[-1:]
+                    cnt = chunk.count(b"\n")
+                    if newlines_seen + cnt >= target_nl:
+                        idx = -1
+                        for _ in range(target_nl - newlines_seen):
+                            idx = chunk.find(b"\n", idx + 1)
+                        start_offset = pos + idx + 1
+                        found_start = True
+                        break
+                    newlines_seen += cnt
+                    pos += len(chunk)
+            if not found_start or start_offset >= size:
+                line_meta = {}
+                if include_lines:
+                    total_lines = (req_start - 1) if found_start else (
+                        newlines_seen + (0 if last_byte == b"\n" else 1)
+                    )
+                    line_meta = {"start_line": None, "end_line": None, "total_lines": total_lines}
+                return {"text": "", "offset": size, "next_offset": size, "bytes": size,
+                        "truncated": False, **line_meta}
+            f.seek(start_offset)
+            raw = f.read(limit)
+            if end_line is not None:
+                wanted_lines = end_line - req_start + 1
+                nl_in_raw = raw.count(b"\n")
+                if nl_in_raw >= wanted_lines:
+                    idx = -1
+                    for _ in range(wanted_lines):
+                        idx = raw.find(b"\n", idx + 1)
+                    raw = raw[:idx + 1]
+                    hit_limit = False
+                elif start_offset + len(raw) < size:
+                    raw = _trim_utf8(raw)
+                    hit_limit = True
+                else:
+                    hit_limit = False
+            else:
+                if start_offset + len(raw) < size:
+                    raw = _trim_utf8(raw)
+                    hit_limit = True
+                else:
+                    hit_limit = False
+            end = start_offset + len(raw)
+            line_meta = {}
+            if include_lines:
+                before_nl = req_start - 1
+                in_nl = raw.count(b"\n")
+                actual_end = req_start + max(0, in_nl - (1 if raw.endswith(b"\n") else 0))
+                line_meta = {"start_line": req_start, "end_line": actual_end}
+                if size <= _LINE_COUNT_MAX_BYTES:
+                    after_nl, after_last = _count_newlines(f, end, max(0, size - end))
+                    tail_byte = after_last if end < size else raw[-1:]
+                    line_meta["total_lines"] = (before_nl + in_nl + after_nl) + (0 if tail_byte == b"\n" else 1)
+            return {"text": raw.decode("utf-8", errors="replace"), "offset": start_offset, "next_offset": end,
+                    "bytes": size, "truncated": hit_limit, **line_meta}
+
         f.seek(offset)
         raw = f.read(limit)
-        size = os.fstat(f.fileno()).st_size
-    if offset + len(raw) < size:
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError as err:
-            if err.reason == "unexpected end of data" and err.start > 0:
-                raw = raw[:err.start]
-    end = offset + len(raw)
+        if offset + len(raw) < size:
+            raw = _trim_utf8(raw)
+        end = offset + len(raw)
+        line_meta = {}
+        if include_lines:
+            if size == 0:
+                line_meta = {"start_line": None, "end_line": None, "total_lines": 0}
+            elif size <= _LINE_COUNT_MAX_BYTES:
+                before_nl, before_last = _count_newlines(f, 0, min(offset, size))
+                in_nl = raw.count(b"\n")
+                after_nl, after_last = _count_newlines(f, end, max(0, size - end))
+                last_byte = after_last if end < size else (raw[-1:] if raw else before_last)
+                total_lines = (before_nl + in_nl + after_nl) + (0 if last_byte == b"\n" else 1)
+                if raw:
+                    actual_start = before_nl + 1
+                    actual_end = actual_start + max(0, in_nl - (1 if raw.endswith(b"\n") else 0))
+                else:
+                    actual_start, actual_end = None, None
+                line_meta = {"start_line": actual_start, "end_line": actual_end, "total_lines": total_lines}
     return {"text": raw.decode("utf-8", errors="replace"), "offset": offset, "next_offset": end,
-            "bytes": size, "truncated": end < size}
+            "bytes": size, "truncated": end < size, **line_meta}
 
 def _run_tool(cwd, argv, timeout=8.0):
     try:
@@ -698,9 +821,11 @@ def _handle(req):
             return {"path": str(target.relative_to(root).as_posix()), "name": target.name, "full_path": str(target),
                     "binary": is_bin, "size": size, "text": text, "lines": text.count("\n") + (1 if text else 0),
                     "truncated": size > _FILE_LIMIT, "language": _LANG_BY_EXT.get(target.suffix.lower(), "")}
-        offset = int(p.get("offset", 0))
-        limit = int(p.get("limit", 12000))
-        return {**_window(target, offset, limit), "sha256": _digest(target)}
+        offset = p.get("offset", 0)
+        limit = p.get("limit", _DEFAULT_READ_LIMIT)
+        return {**_window(target, offset, limit,
+                          start_line=p.get("start_line"), end_line=p.get("end_line"), include_lines=True),
+                "sha256": _digest(target)}
     if m == "write":
         root = _resolve_root(p["root"])
         target = _safe_inside(root, p["path"])
@@ -816,7 +941,7 @@ def _handle(req):
     if m == "proc_output":
         with _PROCS_LOCK:
             pr = _PROCS[p["process_id"]]
-        return _window(pr.output, int(p.get("offset", 0)), int(p.get("limit", 12000)))
+        return _window(pr.output, p.get("offset", 0), p.get("limit", _DEFAULT_OUTPUT_LIMIT))
     if m == "proc_cancel":
         with _PROCS_LOCK:
             pr = _PROCS[p["process_id"]]

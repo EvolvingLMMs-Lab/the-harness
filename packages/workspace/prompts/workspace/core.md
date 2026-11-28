@@ -12,7 +12,10 @@ user's OS authority, not a filesystem or network sandbox.
 
 Compose coherent phases in Python. Combine related read-only checks (such as GPU,
 system, git, or process status) into one command or one Python program rather than
-splitting them across many sequential `run_command` calls. Inspect exit codes and
+splitting them across many sequential `run_command` calls. Read ordinary files in a
+single `read_file` call; for large files, locate target line numbers first (for example
+with `git grep -n`) and read exact slices via `read_file(path, start_line=..., end_line=...)`
+instead of paging sequentially from offset 0. Inspect exit codes and
 outputs, make changes, then verify the actual changed files. A nonzero exit is evidence,
 not a transport error. Use read_output with offsets to recover omitted output.
 Background processes belong to this conversation and have a deadline; cancel them when

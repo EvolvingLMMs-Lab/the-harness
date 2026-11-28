@@ -106,9 +106,14 @@ class WorkspaceSkills:
                               reads=command["type"] in READ_OPERATIONS)
         return trace.result
 
-    def read_file(self, path, offset=0, limit=12000):
-        """Read a UTF-8 window with next_offset, total bytes and whole-file sha256."""
-        return self._operation(dict(type="read", path=path, offset=offset, limit=limit))
+    def read_file(self, path, offset=0, limit=48000, start_line=None, end_line=None):
+        """Read a UTF-8 window (by byte offset or 1-based inclusive line range) with sha256."""
+        command = dict(type="read", path=path, offset=offset, limit=limit)
+        if start_line is not None:
+            command["start_line"] = start_line
+        if end_line is not None:
+            command["end_line"] = end_line
+        return self._operation(command)
 
     def write_file(self, path, text, expected=None):
         """Replace a UTF-8 file atomically, requiring its last-read hash (None creates)."""
@@ -129,7 +134,7 @@ class WorkspaceSkills:
     def process_status(self, process_id):
         return self._operation(dict(type="status", process_id=process_id))
 
-    def read_output(self, process_id, offset=0, limit=12000):
+    def read_output(self, process_id, offset=0, limit=32000):
         return self._operation(dict(type="output", process_id=process_id, offset=offset, limit=limit))
 
     def cancel_process(self, process_id):

@@ -28,6 +28,9 @@ DIFF_MAX_CHARS = 8000
 DIFF_MAX_LINES = 200
 DIFF_MAX_FILE_BYTES = 2 * 1024 * 1024
 LINE_COUNT_MAX_BYTES = 20 * 1024 * 1024
+DEFAULT_READ_LIMIT = 48000
+DEFAULT_OUTPUT_LIMIT = 32000
+MAX_READ_LIMIT = 64000
 
 
 def create_environment(**options):
@@ -109,21 +112,108 @@ def _write_diff(rel_path, old_text, new_text, created):
     return meta
 
 
-def window(path, offset=0, limit=12000, *, include_lines=False):
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 64000:
-        raise ValueError("offset must be nonnegative and limit between 1 and 64000 bytes")
+def _trim_utf8(raw):
+    # Do not split a UTF-8 character between successive windows. Invalid bytes are
+    # explicitly replaced; arbitrary binary work should use target commands.
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        if error.reason == "unexpected end of data" and error.start > 0:
+            raw = raw[:error.start]
+    return raw
+
+
+def window(path, offset=0, limit=DEFAULT_READ_LIMIT, *, start_line=None, end_line=None, include_lines=False):
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= MAX_READ_LIMIT:
+        raise ValueError(f"offset must be nonnegative and limit between 1 and {MAX_READ_LIMIT} bytes")
+    if start_line is not None and (type(start_line) is not int or start_line < 1):
+        raise ValueError("start_line must be a positive integer")
+    if end_line is not None and (type(end_line) is not int or end_line < 1):
+        raise ValueError("end_line must be a positive integer")
+    if start_line is not None and end_line is not None and end_line < start_line:
+        raise ValueError("end_line must be greater than or equal to start_line")
+    if (start_line is not None or end_line is not None) and offset != 0:
+        raise ValueError("cannot combine offset with start_line or end_line")
+
     with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if start_line is not None or end_line is not None:
+            req_start = 1 if start_line is None else start_line
+            if size == 0:
+                line_meta = {"start_line": None, "end_line": None, "total_lines": 0} if include_lines else {}
+                return {"text": "", "offset": 0, "next_offset": 0, "bytes": 0, "truncated": False, **line_meta}
+            start_offset = 0
+            found_start = True
+            newlines_seen = 0
+            last_byte = b""
+            if req_start > 1:
+                found_start = False
+                target_nl = req_start - 1
+                pos = 0
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    last_byte = chunk[-1:]
+                    cnt = chunk.count(b"\n")
+                    if newlines_seen + cnt >= target_nl:
+                        idx = -1
+                        for _ in range(target_nl - newlines_seen):
+                            idx = chunk.find(b"\n", idx + 1)
+                        start_offset = pos + idx + 1
+                        found_start = True
+                        break
+                    newlines_seen += cnt
+                    pos += len(chunk)
+            if not found_start or start_offset >= size:
+                line_meta = {}
+                if include_lines:
+                    total_lines = (req_start - 1) if found_start else (
+                        newlines_seen + (0 if last_byte == b"\n" else 1)
+                    )
+                    line_meta = {"start_line": None, "end_line": None, "total_lines": total_lines}
+                return {"text": "", "offset": size, "next_offset": size, "bytes": size,
+                        "truncated": False, **line_meta}
+            stream.seek(start_offset)
+            raw = stream.read(limit)
+            if end_line is not None:
+                wanted_lines = end_line - req_start + 1
+                nl_in_raw = raw.count(b"\n")
+                if nl_in_raw >= wanted_lines:
+                    idx = -1
+                    for _ in range(wanted_lines):
+                        idx = raw.find(b"\n", idx + 1)
+                    raw = raw[:idx + 1]
+                    hit_limit = False
+                elif start_offset + len(raw) < size:
+                    raw = _trim_utf8(raw)
+                    hit_limit = True
+                else:
+                    hit_limit = False
+            else:
+                if start_offset + len(raw) < size:
+                    raw = _trim_utf8(raw)
+                    hit_limit = True
+                else:
+                    hit_limit = False
+            end = start_offset + len(raw)
+            line_meta = {}
+            if include_lines:
+                before_nl = req_start - 1
+                in_nl = raw.count(b"\n")
+                actual_end = req_start + max(0, in_nl - (1 if raw.endswith(b"\n") else 0))
+                line_meta = {"start_line": req_start, "end_line": actual_end}
+                if size <= LINE_COUNT_MAX_BYTES:
+                    after_nl, after_last = _count_newlines(stream, end, max(0, size - end))
+                    tail_byte = after_last if end < size else raw[-1:]
+                    line_meta["total_lines"] = (before_nl + in_nl + after_nl) + (0 if tail_byte == b"\n" else 1)
+            return {"text": raw.decode("utf-8", errors="replace"), "offset": start_offset,
+                    "next_offset": end, "bytes": size, "truncated": hit_limit, **line_meta}
+
         stream.seek(offset)
         raw = stream.read(limit)
-        size = os.fstat(stream.fileno()).st_size
-        # Do not split a UTF-8 character between successive windows. Invalid bytes are
-        # explicitly replaced; arbitrary binary work should use target commands.
         if offset + len(raw) < size:
-            try:
-                raw.decode("utf-8")
-            except UnicodeDecodeError as error:
-                if error.reason == "unexpected end of data" and error.start > 0:
-                    raw = raw[:error.start]
+            raw = _trim_utf8(raw)
         end = offset + len(raw)
         line_meta = {}
         if include_lines:
@@ -136,11 +226,11 @@ def window(path, offset=0, limit=12000, *, include_lines=False):
                 last_byte = after_last if end < size else (raw[-1:] if raw else before_last)
                 total_lines = (before_nl + in_nl + after_nl) + (0 if last_byte == b"\n" else 1)
                 if raw:
-                    start_line = before_nl + 1
-                    end_line = start_line + max(0, in_nl - (1 if raw.endswith(b"\n") else 0))
+                    actual_start = before_nl + 1
+                    actual_end = actual_start + max(0, in_nl - (1 if raw.endswith(b"\n") else 0))
                 else:
-                    start_line, end_line = None, None
-                line_meta = {"start_line": start_line, "end_line": end_line, "total_lines": total_lines}
+                    actual_start, actual_end = None, None
+                line_meta = {"start_line": actual_start, "end_line": actual_end, "total_lines": total_lines}
     return {"text": raw.decode("utf-8", errors="replace"), "offset": offset,
             "next_offset": end, "bytes": size, "truncated": end < size, **line_meta}
 
@@ -372,10 +462,15 @@ class WorkspaceEnvironment(BenchWorker):
     def _operate_ssh(self, command, identity):
         op = command["type"]
         if op == "read":
-            return self.ssh_client.call("read", {
+            params = {
                 "root": self.remote_root, "path": command["path"],
-                "offset": command.get("offset", 0), "limit": command.get("limit", 12000),
-            })
+                "offset": command.get("offset", 0), "limit": command.get("limit", DEFAULT_READ_LIMIT),
+            }
+            if command.get("start_line") is not None:
+                params["start_line"] = command["start_line"]
+            if command.get("end_line") is not None:
+                params["end_line"] = command["end_line"]
+            return self.ssh_client.call("read", params)
         if op == "write":
             return self.ssh_client.call("write", {
                 "root": self.remote_root, "path": command["path"],
@@ -400,7 +495,8 @@ class WorkspaceEnvironment(BenchWorker):
         pid = command["process_id"]
         if op == "output":
             return self.ssh_client.call("proc_output", {
-                "process_id": pid, "offset": command.get("offset", 0), "limit": command.get("limit", 12000),
+                "process_id": pid, "offset": command.get("offset", 0),
+                "limit": command.get("limit", DEFAULT_OUTPUT_LIMIT),
             })
         if op == "cancel":
             res = self.ssh_client.call("proc_cancel", {"process_id": pid, "reason": "cancelled"})
@@ -419,7 +515,9 @@ class WorkspaceEnvironment(BenchWorker):
         op = command["type"]
         if op == "read":
             path = self.path(command["path"])
-            return {**window(path, command.get("offset", 0), command.get("limit", 12000), include_lines=True),
+            return {**window(path, command.get("offset", 0), command.get("limit", DEFAULT_READ_LIMIT),
+                             start_line=command.get("start_line"), end_line=command.get("end_line"),
+                             include_lines=True),
                     "sha256": digest(path)}
         if op == "write":
             path = self.path(command["path"])
@@ -459,7 +557,7 @@ class WorkspaceEnvironment(BenchWorker):
             return process.result()
         process = self.processes[command["process_id"]]
         if op == "output":
-            return window(process.output, command.get("offset", 0), command.get("limit", 12000))
+            return window(process.output, command.get("offset", 0), command.get("limit", DEFAULT_OUTPUT_LIMIT))
         if op == "cancel":
             process.stop()
             process.done.wait(5)
