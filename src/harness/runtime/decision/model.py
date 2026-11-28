@@ -516,7 +516,7 @@ class ScriptedChat:
         self.waits = 0
         self._waits = waits
 
-    def complete(self, system: str, messages: list[dict]) -> ChatReply:
+    def complete(self, system: str, messages: list[dict], **_options) -> ChatReply:
         """The next scripted reply (a `<finish>` block once they run out), with zero usage."""
         if self._waits and still_running(messages):
             self.waits += 1

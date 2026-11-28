@@ -52,7 +52,11 @@ class Thought:
     def complete(self):
         self.cancellation.check()
         if self.account is not None:
-            self.account.check(self.chat)  # SpendingLimit: the model is not called
+            whose = (self.source or {}).get("whose", "owner") if isinstance(self.source, dict) else "owner"
+            try:
+                self.account.check(self.chat, whose=whose)  # SpendingLimit: the model is not called
+            except TypeError:
+                self.account.check(self.chat)
         reply = self._complete()
         if self.account is not None and reply is not None:
             # A call that was made is charged, even one that ends over the budget.

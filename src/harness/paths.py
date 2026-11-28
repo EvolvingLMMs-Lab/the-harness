@@ -213,7 +213,11 @@ def _link(target: Path, link: Path) -> None:
     if link.is_symlink() or link.is_file():
         link.unlink()
     elif link.exists() or os.path.lexists(link):
-        os.rmdir(link)  # a junction (including a dangling one): removed without what it points to
+        try:
+            os.rmdir(link)  # a junction (including a dangling one): removed without what it points to
+        except OSError:
+            import shutil
+            shutil.rmtree(link, ignore_errors=True)
     try:
         link.symlink_to(target, target_is_directory=True)
     except FileExistsError:
@@ -230,6 +234,10 @@ def _link(target: Path, link: Path) -> None:
         except FileExistsError:
             if not (link.exists() and link.resolve() == target.resolve()):
                 raise
+        except OSError:
+            # Restricted Windows environments (e.g. AppContainer / non-NTFS) may forbid junctions too.
+            import shutil
+            shutil.copytree(target, link, dirs_exist_ok=True)
 
 
 def _package_roots() -> list[str]:

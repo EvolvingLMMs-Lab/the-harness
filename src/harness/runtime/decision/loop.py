@@ -291,15 +291,15 @@ COMPACTED = (
 
 # What a reply of the model does: the method of TaskRun for each output. A reply that is
 # text (message) and a <finish> block are the same answer.
-OUTPUTS = {"program": "_out_program", "verify": "_out_verify", "finish": "_out_answer", "wait": "_out_wait",
-           "answer": "_out_decision",
+OUTPUTS = {"program": "_out_program", "verify": "_out_verify", "finish": "_out_answer", "done": "_out_done",
+           "wait": "_out_wait", "answer": "_out_decision",
            "message": "_out_answer", "invalid": "_out_invalid", "empty": "_out_empty"}
 
 
 # How a turn ends (the reason of its turn_result record and of the IDLE state after it), and
 # the status the summary keeps for it (what a benchmark's caller reads). Model calls and
 # wall time are the turn's and begin anew with the next one; cost is the conversation's.
-TURN_ENDS = {"answer": "finished", "budget": "budget_exhausted", "wall_time": "wall_time_exhausted",
+TURN_ENDS = {"answer": "finished", "done": "finished", "budget": "budget_exhausted", "wall_time": "wall_time_exhausted",
              "cost": "cost_exhausted", "error": "error", "interrupted": "interrupted",
              "episode_ended": "episode_ended", "spending": "spending_exhausted"}
 # The ends after which only a new message starts a turn: what reached the model before

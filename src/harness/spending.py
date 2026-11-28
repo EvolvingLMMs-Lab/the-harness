@@ -303,9 +303,9 @@ class Account:
                     "0:00, or raise agent.daily_calls")
         return None
 
-    def check(self, chat=None) -> None:
+    def check(self, chat=None, whose="owner") -> None:
         """SpendingLimit when a model call (of `chat`) may not start now."""
-        why = self.refusal(chat)
+        why = self.refusal(chat, whose=whose)
         if why is not None:
             raise SpendingLimit(why)
 

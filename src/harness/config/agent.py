@@ -92,6 +92,7 @@ ROLE_DOCS = {
 # itself (skills, skills_dropped, layers, the service configs).
 RUNTIME_KEYS = {
     "bootstrap": "the kernel's session factory, \"module:function\" (default the program runtime's)",
+    "lazy_kernel": "start the Python kernel subprocess only when the model first runs a program (default false)",
     "cameras": "a standing watch declared by the configuration: these cameras' images reach the model with the "
                "opening message and after every program, as an evaluation's observation contract hands them to a "
                "policy. Without it the model gets text every turn and looks on its own demand (look, watch)",

@@ -173,6 +173,8 @@ EVENTS = {
     "stuck": {"source": "harness", "shown": False},
     "policy_to_end": {"source": "program", "shown": False},
     "finish": {"source": "agent", "shown": False},
+    "done": {"source": "agent", "shown": False},
+    "host_tool": {"source": "program", "shown": False},
     "turn_result": {"source": "harness", "shown": False},
     "spending_limit": {"source": "harness", "shown": False},
     "resumed": {"source": "harness", "shown": True},

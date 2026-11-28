@@ -125,6 +125,33 @@ TRIAL_SECONDS = 10.0
 FACTORY_REACTIONS = {"addressed": "on", "failed": "on", "approval": "on"}
 
 
+class _HostTools:
+    """Kernel-side proxy namespace for host-owned capabilities (e.g. resident life tools).
+    Every call crosses to the host via control.ask_host("host_tool", ...) so authority,
+    safety and persistence stay exclusively in the host process."""
+
+    def __init__(self, namespace: str, names):
+        self._namespace = namespace
+        self._names = tuple(str(name) for name in names)
+
+    def __getattr__(self, name: str):
+        if name not in self._names:
+            raise AttributeError(f"{self._namespace} has no tool {name!r}; available: {', '.join(self._names)}")
+
+        def call(*args, **kwargs):
+            return control.ask_host("host_tool", namespace=self._namespace, name=name,
+                                    args=list(args), kwargs=dict(kwargs))
+
+        call.__name__ = name
+        return call
+
+    def __dir__(self):
+        return list(self._names)
+
+    def __repr__(self):
+        return f"HostTools({self._namespace}: {', '.join(self._names)})"
+
+
 def _space(options):
     """The session's environment as a space (harness.space): the space a conversation entered
     (its address, with the token programs enter with), or a worker's endpoint, whose
@@ -275,6 +302,11 @@ class EpisodeCore:
         if self.profile.get("senses"):
             # The environment computes values the model defines, in its own language (senses).
             self.namespace.update(sense=self.sense, senses=self.senses, drop_sense=self.drop_sense)
+        # Host-owned tool namespaces (e.g. resident life capabilities): every call crosses to
+        # the host via control.ask_host("host_tool", ...) where authority and safety live.
+        for ns_name, tool_names in (options.get("host_tools") or {}).items():
+            if isinstance(ns_name, str) and ns_name.isidentifier() and tool_names:
+                self.namespace[ns_name] = _HostTools(ns_name, tool_names)
         self._embodiment_ready(options)
         self.reactive.wake_observer = self._ticker.judge
 

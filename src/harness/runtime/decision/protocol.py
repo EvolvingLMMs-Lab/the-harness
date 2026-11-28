@@ -8,8 +8,8 @@ import re
 # <wait> (optionally with a number of seconds, and with the <check> it runs when it ends):
 # the model waits by choice until something reaches it (runtime/task/run.py). <answer>: the
 # model's answer to the question a program of its own asked with decide().
-KINDS = ("python", "verify", "finish", "wait", "answer")
-DIRECT_KINDS = ("action", "finish", "wait")
+KINDS = ("python", "verify", "finish", "wait", "answer", "done")
+DIRECT_KINDS = ("action", "finish", "wait", "done")
 _SECONDS = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -47,7 +47,7 @@ _INVOKE = re.compile(rf"<\s*{_MARK}\s*invoke\s+name=\"(\w+)\"\s*>(.*?)(?:<\s*/\s
 _PARAMETER = re.compile(rf"<\s*{_MARK}\s*parameter\b[^>]*>(.*?)(?:<\s*/\s*{_MARK}\s*parameter\s*>|$)",
                         re.DOTALL)
 _CALLS = re.compile(rf"<\s*/?\s*{_MARK}\s*(?:function_)?calls\s*>")
-_TOOL_MARKUP = re.compile(r"<\s*/?\s*(?:python|verify|finish|action|wait|plan|step_done|search_web|navigate|read_page|tools)\b",
+_TOOL_MARKUP = re.compile(r"<\s*/?\s*(?:python|verify|finish|done|action|wait|plan|step_done|search_web|navigate|read_page|tools)\b",
                           re.IGNORECASE)
 
 

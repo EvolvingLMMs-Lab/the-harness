@@ -41,7 +41,7 @@ CONVERSATION = ROOT / "configs" / "assistant.toml"
 # `identity`: the agent identity whose conversation it is (its id; the agent package's);
 # `account`: the folder of the spending account its model calls are charged to (spending.py).
 RUN_KEYS = ("physical", "privacy", "granted", "think_while_acting", "think_interval", "learn", "managed_workspace", "agents",
-            "instructions", "identity", "account")
+            "instructions", "identity", "account", "lazy_kernel")
 # The keys of a conversation profile's file (profiles()).
 PROFILE_KEYS = {
     "description": "one line: what conversations of this profile are for",
@@ -917,6 +917,92 @@ class TaskHost:
 
         threading.Thread(target=begin, name=f"start-{name}", daemon=True).start()
         return run
+
+    def build_conversation(self, server, directory: Path, *, workspace: str = "none", folder=None, ssh=None,
+                           space=None, model_entry=None, reasoning_effort=None, model_options=None,
+                           runtime: dict | None = None, library: dict | None = None,
+                           restore: dict | None = None, chat=None, account=None,
+                           allow_environments: bool = True, allow_agents: bool = True):
+        """Construct an interactive TaskRun bound to `directory` and its workspace, returning
+        (conversation, prepare_env, release_env) without starting a thread. Used by resident
+        chats so one brain drives the workspace directly without spawning nested /api/tasks."""
+        from .. import model_list
+        from harness.runtime.task.run import TaskRun
+        from harness.runtime.task.environments import Environments
+
+        directory = Path(directory)
+        choice = None
+        if model_entry:
+            choice = next((row for row in self.models() if row["id"] == model_entry and row["enabled"]), None)
+        clean_options = model_list.validate_model_options(choice, model_options) if (choice and model_options) else {}
+        if space and workspace in (None, "auto", "none"):
+            workspace = "space"
+        if ssh and workspace in (None, "auto", "none"):
+            workspace = "ssh"
+        kind, resolved_folder = self.environment(workspace, folder, model_entry=model_entry)
+        request = {**({"folder": resolved_folder} if resolved_folder is not None else {}),
+                   **({"space": space} if space else {}),
+                   **({"ssh": ssh} if ssh else {})}
+        self.workspaces.require_choices(kind, runtime)
+        if kind != "space" and self.workspaces.environment(kind) is None:
+            self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
+        config = self.config(None, kind, None, choice=choice, effort=reasoning_effort,
+                             model_options=clean_options or None, agents=allow_agents)
+        extra_rt = dict(runtime or {})
+        extra_rt.setdefault("purpose", "optional")
+        extra_rt.setdefault("lazy_kernel", True)
+        config.runtime = {**config.runtime, **extra_rt}
+        if library is not None:
+            from harness.runtime.learning.learner import settings as library_settings
+            library_settings(library)
+            config.runtime = {**config.runtime, "library": dict(library)}
+        if reasoning_effort:
+            config.main = {**config.main, "reasoning_effort": reasoning_effort}
+        elif reasoning_effort == "":
+            config.main.pop("reasoning_effort", None)
+        options, metadata = self.workspaces.bind(kind, directory, request)
+        lease_key = f"resident/{directory.parent.name}/{directory.name}-{secrets.token_hex(4)}"
+        models = {**self._models, **({"chat": chat} if chat is not None else {})}
+        conversation = TaskRun(config, 0, directory, interactive=True, confirmation="never",
+                               instruction="",
+                               agents=self.sub_agents(server, kind, assistant=True) if allow_agents else None,
+                               restore=restore, **models)
+        from ..extensions import hosts
+
+        conversation.account = account
+        conversation.workspace_kind = kind
+        conversation.workspace_options = options
+        conversation.library_admission = self.settings.get()["learning"]["admission"]
+        if allow_environments:
+            place = AttachPlace(self, server, run_name=lease_key)
+            place.kind = kind
+            conversation.environments = Environments(conversation, place)
+        conversation.session_metadata = {"workspace": metadata} if metadata else {}
+        conversation.mcp_resources = self._mcp_resources
+        conversation.mcp_authorize = self.authorize_mcp
+        conversation.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
+                                         for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
+
+        def prepare_env():
+            local = self.workspaces.environment(kind, conversation.workspace_options)
+            if local is not None:
+                conversation.env = local
+                return
+            worker = self.workspaces.acquire(lease_key, kind, log=lambda message: None,
+                                             evict=lambda runs: self._evict(server, runs, lease_key),
+                                             cancelled=lambda: conversation._closing,
+                                             options=conversation.workspace_options)
+            conversation.config.environment = {**conversation.config.environment, "endpoint": worker.endpoint}
+            conversation.env = SpaceEnvironment.for_worker(
+                worker.endpoint, timeout=600, approval_key=getattr(worker, "approval_key", None),
+                python=worker.python)
+            if worker.python and worker.python != sys.executable:
+                conversation.config.runtime = {**conversation.config.runtime, "python": worker.python}
+
+        def release_env():
+            self.workspaces.release(lease_key)
+
+        return conversation, prepare_env, release_env
 
     def resume(self, server, identifier=None) -> str:
         """Continue a session of the Harness agent in its own id: `identifier` (a session id,

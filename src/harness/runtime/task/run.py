@@ -245,6 +245,17 @@ class TaskRun:
         # below the folder whose files a program's touch brought in (_instructions_touched).
         self.instructions, self._instructions_told = [], set()
         self.kernel = None
+        self._lazy_kernel = bool(config.runtime.get("lazy_kernel", False))
+        self._kernel_factory = None
+        self._kernel_lock = threading.Lock()
+        self.host_tools = None
+        self.system_extra = None
+        self.on_live = None
+        self.on_turn_done = None
+        self.turn_whose = "owner"
+        self.spending_source = None
+        self.approval_handler = None
+        self.idle_hibernate_seconds = None
         self.episode = None
         self.summary = None
         self._condition = threading.Condition()
@@ -670,6 +681,18 @@ class TaskRun:
                 return
             self._physical = request
             self._set_status(WAITING_FOR_CONFIRMATION, reason="physical", request=request)
+            handler = self.approval_handler
+        if callable(handler):
+            def _ask_physical():
+                try:
+                    accepted, reason = handler(request)
+                except Exception as error:
+                    accepted, reason = False, str(error)
+                try:
+                    self.confirm(bool(accepted), str(reason or ""), request_id=request.get("id"))
+                except RuntimeError:
+                    pass
+            threading.Thread(target=_ask_physical, name="approval-delegate", daemon=True).start()
 
     def _answer_physical(self, request: dict, accept: bool, remember: str, reason: str = "",
                          *, update_status=True, host_only=False) -> None:
@@ -757,6 +780,8 @@ class TaskRun:
                                  daemon=True).start()
             elif note == "web":
                 threading.Thread(target=self._web_request, args=(record,), name="web", daemon=True).start()
+            elif note == "host_tool":
+                threading.Thread(target=self._host_tool_request, args=(record,), name="host-tool", daemon=True).start()
             elif note == "program":
                 # A step of a program on the machine (runtime/safety/permissions.py): answered
                 # through the kernel, on a thread of its own (the user may be asked).
@@ -1025,6 +1050,32 @@ class TaskRun:
             if still_current() or worker and self.kernel is kernel:
                 kernel.answer(request["id"], {"worker" if worker else "mcp": True, **reply})
 
+    def _host_tool_request(self, request: dict) -> None:
+        """Execute a host-owned tool call requested from the kernel namespace via ask_host."""
+        identifier = request.get("id")
+        namespace = str(request.get("namespace") or "")
+        name = str(request.get("name") or "")
+        args = list(request.get("args") or ())
+        kwargs = dict(request.get("kwargs") or {})
+        tools = (self.host_tools or {}).get(namespace) or {}
+        fn = tools.get(name) if isinstance(tools, dict) else None
+        if not callable(fn):
+            reply = {"error": f"unknown host tool {namespace}.{name}"}
+            self.trace.emit("host_tool", namespace=namespace, name=name, ok=False, error=reply["error"])
+        else:
+            try:
+                value = fn(*args, **kwargs)
+                reply = {"value": value}
+                self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=True,
+                                result=value)
+            except Exception as error:
+                reply = {"error": str(error) or type(error).__name__}
+                self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=False,
+                                error=reply["error"])
+        kernel = self.kernel
+        if kernel is not None and identifier is not None:
+            kernel.answer(identifier, reply)
+
     def _approve_host_tool(self, tool, target, still_current):
         """Await and claim a decision for one operation already bound by the host."""
         from harness.runtime.safety import approval
@@ -1036,6 +1087,14 @@ class TaskRun:
         """Put a request of the host's own to the user as every frontend shows an approval,
         and wait for their answer: (accepted, their reason). Refused without asking when
         nobody is there, another approval is pending or the asking program has stopped."""
+        if callable(self.approval_handler):
+            if not still_current():
+                return False, "the question was interrupted"
+            self.trace.emit("physical_request", **request)
+            accepted, reason = self.approval_handler(request)
+            self.trace.emit("physical_answer", id=request.get("id"), accepted=bool(accepted),
+                            remember="once", reason=str(reason or ""))
+            return bool(accepted) and still_current(), str(reason or "")
         with self._condition:
             if (not self.interactive or not still_current() or self._physical is not None
                     or self._host_tool is not None):
@@ -1745,8 +1804,10 @@ class TaskRun:
         with self._condition:
             if self._pause or self._closing or not can_switch():
                 return {"status": "cancelled"}
-            kernel = self.kernel
             interrupt = self._activation_interrupt
+        kernel = self._ensure_kernel()
+        if kernel is None:
+            return {"status": "cancelled"}
         for item, _ in selected:
             item.save(self.directory)
         entries = [(item, startup and row.get("origin", "hand") == "hand") for item, row in selected]
@@ -2064,15 +2125,24 @@ class TaskRun:
         """Between turns: the conversation waits, IDLE with the reason its last turn ended
         for, with everything it has (messages, the kernel and its units, rules, facts, the
         environment) until something reaches the model. Closed when the user or the host
-        ends the conversation meanwhile."""
+        ends the conversation meanwhile, or hibernated after idle_hibernate_seconds."""
         self.waiting_since = time.time()
         # No turn runs: the next one has its whole time.
         self._turn_began = None
         try:
             self._set_status(IDLE, reason=reason)
+            idle_since = time.monotonic()
             with self._condition:
                 while not self._closing and not self._woken():
-                    self._condition.wait()
+                    hib = self.idle_hibernate_seconds
+                    if hib is not None:
+                        left = (idle_since + float(hib)) - time.monotonic()
+                        if left <= 0 and not self._busy():
+                            self._save()
+                            raise Closed()
+                        self._condition.wait(timeout=max(0.05, min(left, 1.0)) if left > 0 else 0.5)
+                    else:
+                        self._condition.wait()
                 # (An interrupt asked for when the turn was over ends nothing.)
                 closing, self._interrupt = self._closing, False
             if closing:
@@ -2452,6 +2522,23 @@ class TaskRun:
                             what=key[0][:200] if key[0] else list(key[1]))
             self._recent = []
 
+    def _ensure_kernel(self):
+        """Start the kernel on first need (idempotent). When lazy_kernel is False the kernel is
+        already started during run() setup."""
+        if self.kernel is not None:
+            return self.kernel
+        with self._kernel_lock:
+            if self.kernel is not None:
+                return self.kernel
+            factory = self._kernel_factory
+            if factory is None:
+                return None
+            self.kernel = factory()
+            if self.profile.get("private_paths"):
+                self.trace.emit("private_paths", paths=list(self.profile["private_paths"]),
+                                guarded=self.kernel.private)
+            return self.kernel
+
     def run(self) -> dict:
         """Run the conversation to its end and return its summary (the status of its last
         turn, evaluator outcome, model calls, tokens, cost, times), also written with the
@@ -2585,10 +2672,11 @@ class TaskRun:
                 scope = f"\nThis isolated workspace exposes only these operations: {operations}.\n"
                 config.system_prompt += scope
                 config.base_prompt += scope
-                self.kernel = Kernel(DEFAULT_BOOTSTRAP, {}, managed=self._managed_dispatcher,
-                                     managed_launcher=self._managed_workspace.program_command,
-                                     log_path=directory / "kernel.log", start_timeout=30,
-                                     on_span=self._kernel_span)
+                self._kernel_factory = lambda: Kernel(
+                    DEFAULT_BOOTSTRAP, {}, managed=self._managed_dispatcher,
+                    managed_launcher=self._managed_workspace.program_command,
+                    log_path=directory / "kernel.log", start_timeout=30,
+                    on_span=self._kernel_span)
             else:
                 # (The verifier is asked through the conversation, a thought: control.think.)
                 services = model_services(runtime, roles)
@@ -2596,7 +2684,9 @@ class TaskRun:
                                  if client else None for role, client in image_roles(services).items()}
                 kernel_services = {key: value for key, value in services.items()
                                    if key not in ("vlm", "pointer", "verifier", "mcp")}
-                self.kernel = Kernel(runtime.get("bootstrap", DEFAULT_BOOTSTRAP), {
+                host_tool_specs = ({ns: sorted(funcs) for ns, funcs in self.host_tools.items() if funcs}
+                                   if isinstance(self.host_tools, dict) else {})
+                kernel_opts = {
                     # Programs enter the same space as members (harness.space).
                     "endpoint": getattr(env, "address", None) or config.environment["endpoint"],
                     **({"space": True, "space_presences": [env.presence],
@@ -2617,6 +2707,7 @@ class TaskRun:
                     **({"host_controls": sorted(env.host_controls), "timeout_seconds": env.timeout}
                        if getattr(env, "approval_key", None) and env.host_controls else {}),
                     "skills": skills,
+                    **({"host_tools": host_tool_specs} if host_tool_specs else {}),
                     **kernel_services, **image_clients,
                     "memory": self._recall_library,
                     # The facts an earlier process of this conversation kept.
@@ -2645,11 +2736,14 @@ class TaskRun:
                     **({"sending": _sending(self.config.embodiment)} if _sending(self.config.embodiment) else {}),
                     # Sending commands the owner approved for this conversation (exact lines).
                     **({"granted": list(runtime["granted"])} if runtime.get("granted") else {}),
-                }, python=kernel_python(runtime), cwd=str(self.program_directory) if self.program_directory else None,
-                    log_path=directory / "kernel.log",
-                    on_span=self._kernel_span)
-            if self.profile.get("private_paths"):
-                trace.emit("private_paths", paths=list(self.profile["private_paths"]), guarded=self.kernel.private)
+                }
+                self._kernel_factory = lambda: Kernel(
+                    runtime.get("bootstrap", DEFAULT_BOOTSTRAP), kernel_opts,
+                    python=kernel_python(runtime),
+                    cwd=str(self.program_directory) if self.program_directory else None,
+                    log_path=directory / "kernel.log", on_span=self._kernel_span)
+            if not self._lazy_kernel:
+                self._ensure_kernel()
             holdings = ""
             if startup is not None:
                 self._library_version = startup.version
@@ -2671,7 +2765,7 @@ class TaskRun:
                 # A managed workspace's programs reach only its listed operations: its views
                 # come with every turn, as before.
                 self._standing = True
-            instruction = self.instruction or observation.instruction
+            instruction = "" if (self.interactive and self.instruction == "") else (self.instruction or observation.instruction)
             from harness.runtime.learning import active
 
             if active.is_active(runtime):
@@ -2681,7 +2775,7 @@ class TaskRun:
             self._said.insert(0, instruction)
             # The user's and the project's instruction files (AGENTS.md, instructions.py), before
             # the task, as Codex gives them; compaction keeps this first message.
-            opening = self._instruction_files() + f"Instruction: {instruction}\n"
+            opening = self._instruction_files() + (f"Instruction: {instruction}\n" if instruction else "")
             if config.task_description:
                 opening += f"\nTask description:\n{config.task_description}\n\n"
             # What the library holds, from the first call on.
@@ -2706,9 +2800,11 @@ class TaskRun:
                 self._continue(self._restore, f"{told['state_label']}: "
                                f"{state_text(observation.state, embodiment, self._steps_shown())}")
                 self._idle("resumed")
+            elif self.interactive and (self.instruction == "" or (self.instruction is None and not observation.instruction)):
+                self._idle("ready")
             while True:
                 reason = self._turn(skills, told)
-                if self.kernel.process.poll() is not None:
+                if self.kernel is not None and self.kernel.process.poll() is not None:
                     # The kernel died with what it held.
                     break
                 if self.interactive:
@@ -2716,17 +2812,17 @@ class TaskRun:
                     self._idle(reason)
                     continue
                 # Nobody is there to start another turn: what the model's programs bring does.
-                if reason != "answer" or not self._busy():
+                if reason not in ("answer", "done") or not self._busy():
                     break
                 self._turn_result(reason, open=True)
                 self._turn_told = True
                 reason = self._await_programs()
                 if reason is not None:
                     summary["status"] = decisions.TURN_ENDS[reason]
-                    if reason != "answer":
+                    if reason not in ("answer", "done") and self.kernel is not None:
                         self.kernel.cancel()
                     break
-            if reason == "answer":
+            if reason in ("answer", "done") and self.kernel is not None:
                 # The benchmark's convention at the end of an episode that was answered.
                 self.kernel.cancel()
                 _wrap_up(self.kernel, trace)
@@ -2829,7 +2925,7 @@ class TaskRun:
                 if parts:
                     self._say(parts)
         summary["status"] = decisions.TURN_ENDS[reason]
-        if reason not in ("answer", "spending"):
+        if reason not in ("answer", "done", "spending") and self.kernel is not None:
             self.kernel.cancel()
         return reason
 
@@ -2851,6 +2947,11 @@ class TaskRun:
             seconds=round(time.perf_counter() - began - self._waited, 3) if began is not None else 0.0,
             **({"result": self.result} if reason == "answer" and self.result is not None else {}),
             **({"error": summary["error"]} if summary.get("error") else {}))
+        if callable(self.on_turn_done):
+            try:
+                self.on_turn_done(reason, self.result)
+            except Exception:
+                pass
 
     def _write_summary(self, open: bool = False) -> None:
         """Write the summary as it stands, and what continues the conversation; its
@@ -2939,7 +3040,7 @@ class TaskRun:
                         continue
                     reply = current.wait()
                     self._replied_at = time.time()
-                    self._reply_pace = (float(reply.seconds or 0.0), max(0.0, self._still() - self._still_at_call))
+                    self._reply_pace = (float(getattr(reply, "seconds", 0.0) or 0.0), max(0.0, self._still() - self._still_at_call))
                     if reply.usage.get("context_window"):
                         self._context_window = int(reply.usage["context_window"])
                     self._context_tokens = (
@@ -3068,6 +3169,17 @@ class TaskRun:
         else:
             self.trace.emit("finish", text=text, **({"source": source} if source else {}))
         return "answer"
+
+    def _out_done(self, reply, parsed, loop):
+        """Silent turn completion (<done>note</done>): the model decided nothing needs to be
+        said to the user (e.g. a proactive wake with nothing worth reporting)."""
+        with self._condition:
+            if not self._current_output(loop):
+                return None
+        self.result = None
+        note = str(getattr(parsed, "body", "") or "").strip()[:500]
+        self.trace.emit("done", note=note)
+        return "done"
 
     def _decide_request(self, record):
         """A program asks the model with decide(): the question is told at once, and the
@@ -3293,7 +3405,7 @@ class TaskRun:
         """Start the reply's program as a unit of the model. The turn comes back at once:
         with the program's result when it was over within the grace, else with its handle;
         the result then reaches the model when the unit ends (_unit_arrived)."""
-        trace, summary, kernel = self.trace, self.summary, self.kernel
+        trace, summary = self.trace, self.summary
         program = parsed.program
         if self._purpose_required and not loop.direct and not decisions.says_purpose(program):
             trace.emit("program_refused", reason="no_purpose")
@@ -3302,6 +3414,7 @@ class TaskRun:
             return None
         if not self._approved(program):
             return None
+        kernel = self._ensure_kernel()
         self._load_due_skills()
         with self._condition:
             waiting = self._pause or self._closing
@@ -3642,7 +3755,12 @@ class TaskRun:
             self._still_at_call = self._still()
         from copy import deepcopy
         history = deepcopy(messages)
-        system = config.system_prompt
+        extra_sys = ""
+        if callable(self.system_extra):
+            extra_sys = str(self.system_extra() or "")
+        elif isinstance(self.system_extra, str):
+            extra_sys = self.system_extra
+        system = config.system_prompt + (("\n\n" + extra_sys) if extra_sys else "")
         thought = Thought("main", trigger, self.chat, system, request,
                           timeout=max(0, self.seconds_left()), owner=self._who().get("who"),
                           revision=self._revision, call=call, invoke=self._complete, **self._spending())
@@ -3671,18 +3789,29 @@ class TaskRun:
         account = getattr(root, "account", None)
         if account is None:
             return {}
-        return {"account": account, "source": {"kind": "task", "id": Path(root.directory).name,
-                                               **({"title": root.instruction[:60]} if getattr(root, "instruction", None)
-                                                  else {})}}
+        whose = getattr(root, "turn_whose", "owner") or "owner"
+        custom = getattr(root, "spending_source", None)
+        if isinstance(custom, dict):
+            source = {**custom, "whose": whose}
+        else:
+            source = {"kind": "task", "id": Path(root.directory).name, "whose": whose,
+                      **({"title": root.instruction[:60]} if getattr(root, "instruction", None) else {})}
+        return {"account": account, "source": source}
 
     def _spending_refused(self) -> bool:
         """Whether the account allows no model call now: said once in the trace, and the turn
         ends; the units that run go on (the model is not called until the day turns, or the
         budget is raised for today)."""
         account = self._spending().get("account")
-        why = account.refusal(self.chat) if account is not None else None
+        whose = getattr(self, "turn_whose", "owner") or "owner"
+        if account is None:
+            return False
+        try:
+            why = account.refusal(self.chat, whose=whose)
+        except TypeError:
+            why = account.refusal(self.chat)
         if why is not None:
-            self.trace.emit("spending_limit", reason=why)
+            self.trace.emit("spending_limit", reason=why, whose=whose)
         return why is not None
 
     def _within_budget(self):
@@ -3752,6 +3881,7 @@ class TaskRun:
 
     def _complete(self, thought):
         """The main transport."""
+        import inspect
         from harness.runtime.decision.model import ChatModel
 
         chat = thought.chat
@@ -3759,6 +3889,13 @@ class TaskRun:
             chat, "streams_text", False) else {}
         if isinstance(chat, ChatModel):
             options["cancellation"] = thought.cancellation
+        else:
+            try:
+                params = inspect.signature(chat.complete).parameters
+                if "cancellation" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                    options["cancellation"] = thought.cancellation
+            except (TypeError, ValueError):
+                pass
         name = decisions._model_of(chat).get("model") or str(self.config.main.get("model", "model"))
         with self._span("model", name, call=thought.call + 1,
                         thought=thought.id, role="main", reason=thought.trigger) as end:
@@ -3779,6 +3916,11 @@ class TaskRun:
                 raise Preempted()
             if not text:
                 return
+            if callable(self.on_live):
+                try:
+                    self.on_live(kind, text)
+                except Exception:
+                    pass
             pending[kind] = pending.get(kind, "") + text
             now = time.monotonic()
             if kind not in sent or now - sent[kind] >= every:

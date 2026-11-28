@@ -255,6 +255,7 @@ _NAMES = {
     "active": "harness.runtime.learning.active",
     "learning_settings": "harness.runtime.learning.learner:settings",
     "TaskRun": "harness.runtime.task.run:TaskRun",
+    "NoEnvironment": "harness.runtime.execution.noenv:NoEnvironment",
     "saved_conversation": "harness.runtime.task.run:saved",
     "think": "harness.runtime.decision.thoughts:think",
     "ChatModel": "harness.runtime.decision.model:ChatModel",
