@@ -42,8 +42,13 @@ from . import cards, keys
 FORMAT = 2
 # learning.admission's level that only an identity has: as each environment says.
 OWN_ADMISSION = "by_environment"
-# Characters of one memory entry written from now on, and of all of them.
+# Characters of one memory entry, the active store ceiling, and the bounded hot prompt budget.
 ENTRY_CHARS, MEMORY_CHARS = 1200, 64000
+HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
+HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
+HOT_INDEX_CHARS = 2000
+MEMORY_SCOPES = ("private", "project", "chat")
+RECALL_HALF_LIFE_DAYS = 30.0
 TEMPLATES = {
     "SOUL.md": "# Soul\n\n<!-- Personality, tone and limits. Read at the start of every turn; edit freely. -->\n",
     "USER.md": "# User\n\n<!-- What it knows about you, its owner. Read at the start of every turn. -->\n",
@@ -199,14 +204,43 @@ def _identity_md(name, avatar=None):
             f"- Name: {name}\n" + (f"- Avatar: {avatar}\n" if avatar else ""))
 
 
-def _memory_file(key):
+def _norm_memory_scope(scope) -> str:
+    value = str(scope or "private").strip().lower()
+    if value == "global":
+        return "private"
+    if value not in MEMORY_SCOPES:
+        raise ValueError("a memory's scope is private (global), project, or chat")
+    return value
+
+
+def _memory_target(scope, *, place=None, chat=None) -> str:
+    if scope == "project":
+        return str(place or "").strip()
+    if scope == "chat":
+        return str(chat or "").strip()
+    return ""
+
+
+def _memory_file(key, *, scope="private", place=None, chat=None):
     slug = re.sub(r"[^\w-]+", "-", key, flags=re.U).strip("-").lower()[:48] or "entry"
-    return f"{slug}-{sha256(key)[:8]}.md"
+    if scope == "private":
+        digest = sha256(key)[:8]
+    else:
+        digest = sha256(f"{scope}:{_memory_target(scope, place=place, chat=chat)}:{key}")[:8]
+    return f"{slug}-{digest}.md"
 
 
 def _entry_text(key, entry):
-    head = {"key": key, "scope": entry.get("scope", "private"), "source": entry.get("source"),
-            "updated": entry.get("updated"), **({"chat": entry["chat"]} if entry.get("chat") else {})}
+    scope = entry.get("scope", "private")
+    head = {"key": key, "scope": scope, "source": entry.get("source"), "updated": entry.get("updated")}
+    if scope == "project" and entry.get("place"):
+        head["place"] = entry["place"]
+    if scope == "chat" and entry.get("chat"):
+        head["chat"] = entry["chat"]
+    if entry.get("archived_at") is not None:
+        head["archived_at"] = entry["archived_at"]
+    if entry.get("archive_reason"):
+        head["archive_reason"] = entry["archive_reason"]
     return "---\n" + "".join(f"{name}: {json.dumps(value, ensure_ascii=False)}\n" for name, value in head.items()) \
         + "---\n" + entry["text"].rstrip("\n") + "\n"
 
@@ -218,14 +252,50 @@ def _parse_entry(text):
     entry = {}
     for line in head.splitlines():
         name, _, value = line.partition(":")
+        if not name.strip():
+            continue
         try:
             entry[name.strip()] = json.loads(value.strip())
         except ValueError:
             entry[name.strip()] = value.strip()
     if not isinstance(entry.get("key"), str):
         return None
+    raw_scope = entry.get("scope", "private")
+    entry["scope"] = "private" if raw_scope == "global" else (raw_scope if raw_scope in MEMORY_SCOPES else "private")
     entry["text"] = rest.rstrip("\n")
     return entry
+
+
+def _preview_line(text, limit=240) -> str:
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= limit:
+        return flat
+    cut = flat[:limit].rsplit(" ", 1)[0]
+    floor = max(24, limit // 2)
+    return (cut if len(cut) >= floor else flat[:limit]).rstrip(" ,;:-(") + "…"
+
+
+def _memory_tokens(text) -> set[str]:
+    low = str(text or "").casefold()
+    tokens = set(re.findall(r"[a-z0-9][a-z0-9_.-]*", low))
+    for run in re.findall(r"[\u4e00-\u9fff]+", low):
+        tokens.update(run)
+        for i in range(len(run) - 1):
+            tokens.add(run[i:i + 2])
+    return tokens
+
+
+def _entry_visible(entry, *, chat=None, place=None, private=True) -> bool:
+    if chat is None and place is None:
+        return True
+    scope = entry.get("scope", "private")
+    if scope == "private":
+        return bool(private)
+    if scope == "project":
+        return bool(private) and place is not None and entry.get("place") == place
+    if scope == "chat":
+        return chat is not None and entry.get("chat") == chat
+    return False
 
 
 class Identity:
@@ -432,80 +502,400 @@ class Identity:
             atomic_write(self.directory / "SOUL.md", TEMPLATES["SOUL.md"] + "\n" + text + "\n")
         return card
 
-    # Memory: memory/<entry>.md, MEMORY.md its index.
+    # Memory: memory/<entry>.md (active), memory/archive/<entry>.md (cold), MEMORY.md its index.
+
+    def _all_entries(self, *, archived=False) -> list[dict]:
+        found = []
+        folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
+        for path in sorted(folder.glob("*.md")) if folder.is_dir() else ():
+            try:
+                entry = _parse_entry(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+            if entry is not None:
+                found.append({**entry, "file": path.name, "tier": "archive" if archived else "core"})
+        return found
 
     def _entries(self) -> dict:
         found = {}
-        folder = self.directory / "memory"
-        for path in sorted(folder.glob("*.md")) if folder.is_dir() else ():
-            entry = _parse_entry(path.read_text(encoding="utf-8"))
-            if entry is not None:
-                key = entry.pop("key")
-                found[key] = {**entry, "file": path.name}
+        for row in self._all_entries(archived=False):
+            key = row["key"]
+            found[key] = {k: v for k, v in row.items() if k not in ("key", "tier")}
         return found
 
-    def _index(self, entries) -> None:
+    def _index(self, entries, *, archived_count=0) -> None:
+        rows = list(entries) if isinstance(entries, list) else [
+            {"key": key, **entry} for key, entry in entries.items()
+        ]
         lines = ["# Memory", "", "<!-- The index of memory/: one line per entry, written by the agent. Edit the "
                  "entries in memory/; a change here is replaced on the next write. -->", ""]
-        for key, entry in sorted(entries.items(), key=lambda item: str(item[1].get("updated") or "")):
-            flat = " ".join(str(entry.get("text") or "").split())
-            if len(flat) > 240:
-                cut = flat[:240].rsplit(" ", 1)[0]
-                preview = (cut if len(cut) >= 120 else flat[:240]).rstrip(" ,;:-(") + "…"
+        by_group: dict[tuple[int, str], list[dict]] = {}
+        for row in rows:
+            scope = row.get("scope", "private")
+            if scope == "private":
+                bucket = (0, "Global")
+            elif scope == "project":
+                bucket = (1, f"Project: {row.get('place') or 'unknown'}")
             else:
-                preview = flat
-            lines.append(f"- [{key}](memory/{entry['file']}) ({entry.get('scope', 'private')}) {preview}")
-        atomic_write(self.directory / "MEMORY.md", "\n".join(lines) + "\n")
+                bucket = (2, f"Chat: {row.get('chat') or 'unknown'}")
+            by_group.setdefault(bucket, []).append(row)
+        multiple_groups = len(by_group) > 1
+        for (_, heading), group_rows in sorted(by_group.items()):
+            if multiple_groups:
+                lines.append(f"## {heading}")
+                lines.append("")
+            for row in sorted(group_rows, key=lambda item: float(item.get("updated") or 0)):
+                scope = row.get("scope", "private")
+                tag = f"project:{row['place']}" if scope == "project" and row.get("place") else scope
+                preview = _preview_line(row.get("text") or "", 240)
+                lines.append(f"- [{row['key']}](memory/{row['file']}) ({tag}) {preview}")
+            if multiple_groups:
+                lines.append("")
+        if archived_count:
+            lines.append(f"<!-- {archived_count} archived entries in memory/archive/ (searchable via recall) -->")
+        atomic_write(self.directory / "MEMORY.md", "\n".join(lines).rstrip() + "\n")
+
+    def _bump_and_index(self) -> int:
+        state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+        rev = int(state.get("revision") or 0) + 1
+        (self.directory / "memory").mkdir(exist_ok=True)
+        save(self.directory / "memory" / ".state.json", {"revision": rev})
+        active = self._all_entries(archived=False)
+        archived = self._all_entries(archived=True)
+        self._index(active, archived_count=len(archived))
+        return rev
 
     def rebuild_memory_index(self) -> dict:
         """Rebuild MEMORY.md and bump memory revision after direct edits/deletes in memory/."""
         with file_lock(self.directory / ".memory.lock"):
-            entries = self._entries()
-            state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            (self.directory / "memory").mkdir(exist_ok=True)
-            save(self.directory / "memory" / ".state.json", {"revision": int(state.get("revision") or 0) + 1})
-            self._index(entries)
+            self._bump_and_index()
             return self.memory()
 
-    def memory(self, chat=None, *, private=True):
-        """Its memory entries. For one chat: the entries scoped to that chat, and the private
-        ones where `private` (a chat whose only participants are the owner and it)."""
+    def memory(self, chat=None, *, place=None, private=True, include_archive=False):
+        """Visible memory entries. For a chat/place: private (global) + that place's project
+        entries (when private) + that chat's entries. Without chat/place: all entries."""
         state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+        rows = self._all_entries(archived=False)
+        if include_archive:
+            rows.extend(self._all_entries(archived=True))
         entries = {}
-        for key, entry in self._entries().items():
-            scope = entry.get("scope", "private")
-            if chat is not None and not ((scope == "private" and private) or (scope == "chat" and entry.get("chat") == chat)):
+        # Prefer active over archived and project over private if keys ever collide in a project view.
+        rank = {"private": 1, "chat": 2, "project": 3}
+        scored = []
+        for row in rows:
+            if not _entry_visible(row, chat=chat, place=place, private=private):
                 continue
-            entries[key] = {name: value for name, value in entry.items() if name != "file"}
+            tier_rank = 1 if row.get("tier") != "archive" else 0
+            scored.append((tier_rank, rank.get(row.get("scope", "private"), 0), float(row.get("updated") or 0), row))
+        for _, _, _, row in sorted(scored, key=lambda item: (item[0], item[1], item[2])):
+            entries[row["key"]] = {name: value for name, value in row.items() if name not in ("key", "file")}
         return {"schema": 1, "revision": int(state.get("revision") or 0), "entries": entries}
 
-    def remember(self, key, text, *, source, expected, scope="private", chat=None):
+    def memory_context(
+        self,
+        chat=None,
+        *,
+        place=None,
+        private=True,
+        global_chars=HOT_GLOBAL_CHARS,
+        project_chars=HOT_PROJECT_CHARS,
+        index_chars=HOT_INDEX_CHARS,
+    ) -> dict:
+        """Bounded hot memory view for dialogue prompts: capped in-context entries (global +
+        current project) plus compact 1-line index stubs for overflow and an archive count."""
+        state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+        rev = int(state.get("revision") or 0)
+        visible_active = [r for r in self._all_entries(archived=False)
+                          if _entry_visible(r, chat=chat, place=place, private=private)]
+        archived_count = sum(1 for r in self._all_entries(archived=True)
+                             if _entry_visible(r, chat=chat, place=place, private=private))
+
+        proj_rows = sorted((r for r in visible_active if r.get("scope") == "project"),
+                           key=lambda r: float(r.get("updated") or 0), reverse=True)
+        glob_rows = sorted((r for r in visible_active if r.get("scope") != "project"),
+                           key=lambda r: float(r.get("updated") or 0), reverse=True)
+
+        hot_limit = (global_chars + project_chars) if place is not None else global_chars
+
+        def _pack(rows_list, cap):
+            kept, spill, used = [], [], 0
+            for r in rows_list:
+                cost = len(r["key"]) + len(r["text"]) + 8
+                if used + cost <= cap:
+                    kept.append(r)
+                    used += cost
+                else:
+                    spill.append(r)
+            return kept, spill, used
+
+        if place is not None:
+            hot_proj, spill_proj, used_proj = _pack(proj_rows, project_chars)
+            hot_glob, spill_glob, used_glob = _pack(glob_rows, global_chars)
+            # Let unused budget from one side serve overflow from the other while staying <= hot_limit.
+            spare_for_proj = max(0, hot_limit - used_proj - used_glob)
+            if spill_proj and spare_for_proj > 0:
+                extra, spill_proj, added = _pack(spill_proj, spare_for_proj)
+                hot_proj.extend(extra)
+                used_proj += added
+            spare_for_glob = max(0, hot_limit - used_proj - used_glob)
+            if spill_glob and spare_for_glob > 0:
+                extra, spill_glob, added = _pack(spill_glob, spare_for_glob)
+                hot_glob.extend(extra)
+                used_glob += added
+            overflow = spill_proj + spill_glob
+            hot_chars = used_proj + used_glob
+        else:
+            hot_proj = []
+            hot_glob, overflow, hot_chars = _pack(glob_rows, global_chars)
+
+        global_map = {r["key"]: r["text"] for r in hot_glob if r.get("scope") == "private"}
+        chat_map = {r["key"]: r["text"] for r in hot_glob if r.get("scope") == "chat"}
+        project_map = {r["key"]: r["text"] for r in hot_proj}
+
+        more_lines, used_idx = [], 0
+        for r in overflow:
+            tag = "project" if r.get("scope") == "project" else ("chat" if r.get("scope") == "chat" else "global")
+            stub = f"[{tag}] {r['key']}: {_preview_line(r.get('text') or '', 80)}"
+            if used_idx + len(stub) + 2 > index_chars:
+                break
+            more_lines.append(stub)
+            used_idx += len(stub) + 2
+
+        out = {
+            "schema": 2,
+            "revision": rev,
+            **({"place": place} if place is not None else {}),
+            **({"global": global_map} if global_map else {}),
+            **({"project": project_map} if project_map else {}),
+            **({"chat": chat_map} if chat_map else {}),
+            **({"more": more_lines} if more_lines else {}),
+            **({"archived_count": archived_count} if archived_count else {}),
+            "stats": {
+                "hot_chars": hot_chars,
+                "hot_limit": hot_limit,
+                "index_chars": used_idx,
+                "total_active": len(visible_active),
+                "overflow": len(overflow),
+                "archived": archived_count,
+            },
+        }
+        return out
+
+    def recall(self, query, *, chat=None, place=None, private=True, include_archive=True, limit=8, now=None) -> list[dict]:
+        """Scoped lexical + recency search across active and archived memory entries."""
+        raw_q = str(query or "").strip()
+        if not raw_q:
+            return []
+        q_low = raw_q.casefold()
+        q_tokens = _memory_tokens(raw_q)
+        clock_now = float(now if now is not None else time.time())
+        candidates = [r for r in self._all_entries(archived=False)
+                      if _entry_visible(r, chat=chat, place=place, private=private)]
+        if include_archive:
+            candidates.extend(r for r in self._all_entries(archived=True)
+                              if _entry_visible(r, chat=chat, place=place, private=private))
+        hits = []
+        for row in candidates:
+            key_low = row["key"].casefold()
+            text_low = str(row.get("text") or "").casefold()
+            score = 0.0
+            if q_low in key_low:
+                score += 3.0
+            if q_low in text_low:
+                score += 1.5
+            if q_tokens:
+                k_toks = _memory_tokens(row["key"])
+                t_toks = _memory_tokens(row.get("text") or "")
+                k_overlap = len(q_tokens & k_toks) / len(q_tokens)
+                t_overlap = len(q_tokens & t_toks) / len(q_tokens)
+                score += 2.5 * k_overlap + 1.5 * t_overlap
+            if score <= 0.0:
+                continue
+            age_days = max(0.0, (clock_now - float(row.get("updated") or clock_now)) / 86400.0)
+            recency = 0.5 + 0.5 * (0.5 ** (age_days / RECALL_HALF_LIFE_DAYS))
+            tier_mult = 1.0 if row.get("tier") != "archive" else 0.85
+            final_score = round(score * recency * tier_mult, 4)
+            hits.append({
+                "key": row["key"],
+                "scope": "global" if row.get("scope") == "private" else row.get("scope"),
+                **({"place": row["place"]} if row.get("place") else {}),
+                "tier": row.get("tier", "core"),
+                "text": row.get("text") or "",
+                "updated": row.get("updated"),
+                "score": final_score,
+            })
+        hits.sort(key=lambda item: (-item["score"], -float(item.get("updated") or 0)))
+        return hits[:max(1, min(int(limit), 20))]
+
+    def _find_entry_row(self, rows, key, *, scope=None, place=None, chat=None, file=None):
+        if file:
+            for r in rows:
+                if r.get("file") == file:
+                    return r
+            return None
+        if scope is not None:
+            norm = _norm_memory_scope(scope)
+            target = _memory_target(norm, place=place, chat=chat)
+            for r in rows:
+                if r["key"] == key and r.get("scope", "private") == norm and _memory_target(norm, place=r.get("place"), chat=r.get("chat")) == target:
+                    return r
+            return None
+        # Forgiving lookup order when scope is omitted: current project -> global -> current chat -> unique key.
+        if place is not None:
+            for r in rows:
+                if r["key"] == key and r.get("scope") == "project" and r.get("place") == place:
+                    return r
+        for r in rows:
+            if r["key"] == key and r.get("scope", "private") == "private":
+                return r
+        if chat is not None:
+            for r in rows:
+                if r["key"] == key and r.get("scope") == "chat" and r.get("chat") == chat:
+                    return r
+        matches = [r for r in rows if r["key"] == key]
+        return matches[0] if len(matches) == 1 else None
+
+    def remember(self, key, text, *, source, expected, scope="private", place=None, chat=None):
         if not isinstance(key, str) or not key.strip() or len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
         if text is not None and (not isinstance(text, str) or len(text) > ENTRY_CHARS):
             raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters")
         with file_lock(self.directory / ".memory.lock"):
-            state = self.memory()
-            if state["revision"] != expected:
+            state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+            if int(state.get("revision") or 0) != expected:
                 raise ValueError("memory changed; read the current revision before updating")
-            entries = self._entries()
-            path = self.directory / "memory" / (entries[key]["file"] if key in entries else _memory_file(key))
+            active = self._all_entries(archived=False)
             if text is None:
-                entries.pop(key, None)
-                path.unlink(missing_ok=True)
+                found = self._find_entry_row(active, key, scope=scope if scope is not None else None, place=place, chat=chat)
+                if found is None and scope == "private" and (place is not None or chat is not None):
+                    found = self._find_entry_row(active, key, scope=None, place=place, chat=chat)
+                if found is not None:
+                    (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
             else:
-                if scope not in ("private", "chat"):
-                    raise ValueError("a memory's scope is private or chat")
-                entry = {"text": text, "source": source, "updated": time.time(), "scope": scope, "file": path.name,
-                         **({"chat": chat} if scope == "chat" else {})}
-                if len(json.dumps({**{k: v["text"] for k, v in entries.items()}, key: text},
-                                  ensure_ascii=False)) > MEMORY_CHARS:
+                norm_scope = _norm_memory_scope(scope)
+                if norm_scope == "project" and not str(place or "").strip():
+                    raise ValueError("project memory requires a place")
+                if norm_scope == "chat" and not str(chat or "").strip():
+                    raise ValueError("chat memory requires a chat")
+                found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+                filename = found["file"] if found is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
+                path = self.directory / "memory" / filename
+                entry = {
+                    "text": text,
+                    "source": source,
+                    "updated": time.time(),
+                    "scope": norm_scope,
+                    "file": filename,
+                    **({"place": str(place).strip()} if norm_scope == "project" else {}),
+                    **({"chat": str(chat).strip()} if norm_scope == "chat" else {}),
+                }
+                projected = {r["file"]: r["text"] for r in active}
+                projected[filename] = text
+                if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
                     raise ValueError("memory capacity reached; consolidate or forget an entry")
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
-                entries[key] = entry
-            save(self.directory / "memory" / ".state.json", {"revision": state["revision"] + 1})
-            self._index(entries)
+            self._bump_and_index()
+            return self.memory()
+
+    def archive_memory(self, key=None, *, expected, scope=None, place=None, chat=None, reason="archived", file=None) -> dict:
+        """Move an active memory entry into memory/archive/ (recoverable and still searchable via recall)."""
+        with file_lock(self.directory / ".memory.lock"):
+            state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+            if int(state.get("revision") or 0) != expected:
+                raise ValueError("memory changed; read the current revision before updating")
+            active = self._all_entries(archived=False)
+            found = self._find_entry_row(active, key, scope=scope, place=place, chat=chat, file=file)
+            if found is None:
+                raise ValueError(f"no active memory {key or file!r}")
+            src = self.directory / "memory" / found["file"]
+            arch_dir = self.directory / "memory" / "archive"
+            arch_dir.mkdir(parents=True, exist_ok=True)
+            archived_entry = {**found, "archived_at": time.time(), "archive_reason": str(reason or "archived")}
+            atomic_write(arch_dir / found["file"], _entry_text(found["key"], archived_entry))
+            src.unlink(missing_ok=True)
+            self._bump_and_index()
+            return self.memory()
+
+    def restore_memory(self, key=None, *, expected, scope=None, place=None, chat=None, file=None) -> dict:
+        """Restore an archived memory entry from memory/archive/ back into active memory/."""
+        with file_lock(self.directory / ".memory.lock"):
+            state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+            if int(state.get("revision") or 0) != expected:
+                raise ValueError("memory changed; read the current revision before updating")
+            archived = self._all_entries(archived=True)
+            found = self._find_entry_row(archived, key, scope=scope, place=place, chat=chat, file=file)
+            if found is None:
+                raise ValueError(f"no archived memory {key or file!r}")
+            active = self._all_entries(archived=False)
+            projected = {r["file"]: r["text"] for r in active}
+            projected[found["file"]] = found["text"]
+            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
+                raise ValueError("memory capacity reached; consolidate or forget an entry")
+            restored = {k: v for k, v in found.items() if k not in ("key", "tier", "archived_at", "archive_reason")}
+            restored["updated"] = time.time()
+            atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
+            (self.directory / "memory" / "archive" / found["file"]).unlink(missing_ok=True)
+            self._bump_and_index()
+            return self.memory()
+
+    def save_memory_file(self, filename, raw_text, *, scope=None, place=None, chat=None, source="owner") -> dict:
+        """Validated single gateway for UI/file edits to memory/*.md (enforces limits & frontmatter)."""
+        name = Path(str(filename or "")).name
+        if not name or not name.endswith(".md") or name.startswith("."):
+            raise ValueError(f"invalid memory file {filename!r}")
+        raw = str(raw_text or "")
+        parsed = _parse_entry(raw)
+        if parsed is not None:
+            key = str(parsed["key"]).strip()
+            body = parsed["text"]
+            eff_scope = _norm_memory_scope(scope if scope is not None else parsed.get("scope", "private"))
+            eff_place = place if place is not None else parsed.get("place")
+            eff_chat = chat if chat is not None else parsed.get("chat")
+            eff_source = parsed.get("source") or source
+        else:
+            key = Path(name).stem.strip() or "note"
+            body = raw.rstrip("\n")
+            eff_scope = _norm_memory_scope(scope or "private")
+            eff_place = place
+            eff_chat = chat
+            eff_source = source
+        if not key or len(key) > 160:
+            raise ValueError("memory key must be 1-160 characters")
+        if len(body) > ENTRY_CHARS:
+            raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters")
+        if eff_scope == "project" and not str(eff_place or "").strip():
+            raise ValueError("project memory requires a place")
+        if eff_scope == "chat" and not str(eff_chat or "").strip():
+            raise ValueError("chat memory requires a chat")
+        with file_lock(self.directory / ".memory.lock"):
+            active = self._all_entries(archived=False)
+            projected = {r["file"]: r["text"] for r in active}
+            projected[name] = body
+            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
+                raise ValueError("memory capacity reached; consolidate or forget an entry")
+            entry = {
+                "text": body,
+                "source": eff_source,
+                "updated": time.time(),
+                "scope": eff_scope,
+                **({"place": str(eff_place).strip()} if eff_scope == "project" else {}),
+                **({"chat": str(eff_chat).strip()} if eff_scope == "chat" else {}),
+            }
+            mem_dir = self.directory / "memory"
+            mem_dir.mkdir(exist_ok=True)
+            atomic_write(mem_dir / name, _entry_text(key, entry))
+            self._bump_and_index()
+            return {"file": name, "key": key, "scope": eff_scope, "place": entry.get("place")}
+
+    def delete_memory_file(self, filename, *, archived=False) -> dict:
+        name = Path(str(filename or "")).name
+        if not name or not name.endswith(".md") or name.startswith("."):
+            raise ValueError(f"invalid memory file {filename!r}")
+        with file_lock(self.directory / ".memory.lock"):
+            folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
+            (folder / name).unlink(missing_ok=True)
+            self._bump_and_index()
             return self.memory()
 
     # Conversations.

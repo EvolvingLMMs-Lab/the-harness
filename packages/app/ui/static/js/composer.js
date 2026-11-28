@@ -485,17 +485,31 @@ async function loadScopedMention(app, scope, q, mySeq) {
     } else if (scope === 'memory') {
         const got = await get('/api/app/rules', { identity: app.identity.id, chat: app.chat })
         if (mySeq !== ac.seq) return
+        const placeId = (got && got.place) || null
+        const visibleMem = (f) => {
+            if (f.scope === 'persona' && f.name === 'MEMORY.md') return true
+            if (f.scope !== 'memory' && f.scope !== 'memory_archive') return false
+            const ms = f.mem_scope || 'private'
+            if (ms === 'private') return true
+            if (ms === 'project') return !!placeId && f.place === placeId
+            return false
+        }
         const files = ((got && got.files) || [])
-            .filter((f) => f.scope === 'memory' || (f.scope === 'persona' && f.name === 'MEMORY.md'))
+            .filter(visibleMem)
             .filter((f) => f.exists)
             .filter((f) => !ql || `${f.title || ''} ${f.name} ${f.text || ''}`.toLowerCase().includes(ql))
-        rows = files.slice(0, 14).map((f) => ({
-            icon: 'context',
-            label: f.name === 'MEMORY.md' ? tt('记忆总览 (MEMORY.md)', 'Memory Index (MEMORY.md)') : (f.title || f.name),
-            sub: memorySnippet(f.text) || f.name,
-            insert: `@memory:${f.name} `,
-        }))
-        if (!rows.length) rows = [{ icon: 'context', label: tt('暂无匹配的记忆条目', 'No matching memory entries'), sub: q || tt('对话中记住的偏好与事实会显示在这里', 'Saved preferences and facts appear here'), hint: true }]
+        rows = files.slice(0, 14).map((f) => {
+            const isArch = f.scope === 'memory_archive'
+            const tag = f.name === 'MEMORY.md' ? '' : (isArch ? tt('归档', 'Archive') : (f.mem_scope === 'project' ? tt('项目', 'Project') : tt('全局', 'Global')))
+            const snip = memorySnippet(f.text) || f.name
+            return {
+                icon: 'context',
+                label: f.name === 'MEMORY.md' ? tt('记忆总览 (MEMORY.md)', 'Memory Index (MEMORY.md)') : (f.title || f.name),
+                sub: tag ? `${tag} · ${snip}` : snip,
+                insert: `@memory:${isArch ? `archive/${f.name}` : f.name} `,
+            }
+        })
+        if (!rows.length) rows = [{ icon: 'context', label: tt('暂无匹配的记忆条目', 'No matching memory entries'), sub: q || tt('无匹配项', 'Empty'), hint: true }]
     } else if (scope === 'chat') {
         let list = Array.isArray(app.chats) ? app.chats.slice() : []
         if (ql) {

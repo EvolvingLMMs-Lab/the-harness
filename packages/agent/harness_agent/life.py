@@ -366,25 +366,28 @@ class Life:
                 except OSError:
                     pass
 
-        # 3. Memory files (MEMORY.md + memory/*.md)
+        # 3. Memory files (actual bounded hot slice injected for this chat/project)
+        try:
+            meta = self.chats.meta(chat_name)
+        except (OSError, ValueError):
+            meta = {}
+        bound_place = meta.get("place")
+        is_private = not bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))
         memory_items: list[dict] = []
-        mem_idx = self.identity.directory / "MEMORY.md"
-        if mem_idx.is_file():
-            try:
-                tok = _est_tokens(mem_idx.read_text(encoding="utf-8", errors="replace"))
+        try:
+            mem_ctx = self.identity.memory_context(chat=chat_name, place=bound_place, private=is_private)
+            for label_key, section in (("Global memory", "global"), ("Project memory", "project"), ("Chat memory", "chat")):
+                mapping = mem_ctx.get(section) or {}
+                if mapping:
+                    tok = _est_tokens(mapping)
+                    if tok:
+                        memory_items.append({"name": f"{label_key} ({len(mapping)})", "tokens": tok})
+            if mem_ctx.get("more"):
+                tok = _est_tokens(mem_ctx["more"])
                 if tok:
-                    memory_items.append({"name": "MEMORY.md", "tokens": tok})
-            except OSError:
-                pass
-        mem_dir = self.identity.directory / "memory"
-        if mem_dir.is_dir():
-            for mf in sorted(mem_dir.glob("*.md")):
-                if mf.is_file() and not mf.is_symlink():
-                    try:
-                        tok = _est_tokens(mf.read_text(encoding="utf-8", errors="replace"))
-                        memory_items.append({"name": f"memory/{mf.name}", "tokens": tok})
-                    except OSError:
-                        pass
+                    memory_items.append({"name": f"Overflow index ({len(mem_ctx['more'])})", "tokens": tok})
+        except (OSError, ValueError, AttributeError):
+            pass
         memory_tokens = sum(i["tokens"] for i in memory_items)
 
         # 4. Skills (enabled / non-archived)
@@ -1583,7 +1586,7 @@ class Life:
                     )
                 bound_factory = _make_runner
             session = Session(self.identity, self._model(chat), session=chat,
-                              chats=self.chats, place=place,
+                              chats=self.chats, place=place, bound_place=meta.get("place"),
                               actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
                               runner_factory=bound_factory)
             session.notes = lambda chat=chat: self.notes(chat)
@@ -2229,17 +2232,35 @@ class Life:
                         if target is not None and not target.is_symlink():
                             body = _read_bounded_file(target, remaining)
                 elif kind == "memory":
+                    from .state import _entry_visible, _parse_entry
+                    chat_meta = self.chats.meta(chat)
+                    chat_place = chat_meta.get("place")
+                    chat_private = not bool(chat_meta.get("thing") and not str(chat_meta["thing"]).startswith("private:"))
                     if ref == "MEMORY.md":
-                        target = self.identity.directory / "MEMORY.md"
-                        if not target.is_symlink():
-                            body = _read_bounded_file(target, remaining)
-                    elif "/" not in ref and "\\" not in ref and ".." not in ref and not ref.startswith(".") and ref.lower().endswith(".md"):
-                        mem_dir = self.identity.directory / "memory"
-                        raw_target = mem_dir / ref
-                        if not raw_target.is_symlink():
-                            target = raw_target.resolve()
-                            if mem_dir.is_dir() and mem_dir.resolve() in target.parents:
+                        if chat_private:
+                            target = self.identity.directory / "MEMORY.md"
+                            if not target.is_symlink():
                                 body = _read_bounded_file(target, remaining)
+                    elif "\\" not in ref and ".." not in ref and not ref.startswith(".") and ref.lower().endswith(".md"):
+                        mem_dir = self.identity.directory / "memory"
+                        arch_dir = mem_dir / "archive"
+                        if ref.startswith("archive/") and "/" not in ref[8:]:
+                            candidates = [(arch_dir, ref[8:])]
+                        elif "/" not in ref:
+                            candidates = [(mem_dir, ref), (arch_dir, ref)]
+                        else:
+                            candidates = []
+                        for base_dir, fname in candidates:
+                            raw_target = base_dir / fname
+                            if raw_target.is_file() and not raw_target.is_symlink():
+                                target = raw_target.resolve()
+                                if base_dir.is_dir() and base_dir.resolve() in target.parents:
+                                    raw_text = target.read_text(encoding="utf-8", errors="replace")
+                                    parsed = _parse_entry(raw_text)
+                                    if parsed is not None and not _entry_visible(parsed, chat=chat, place=chat_place, private=chat_private):
+                                        break
+                                    body = _clip(raw_text, remaining)
+                                    break
                 elif kind == "artifact":
                     if "/" not in ref and "\\" not in ref and ".." not in ref and ref.lower().endswith(".md"):
                         art_dir = self.chats.folder(chat) / "artifacts"

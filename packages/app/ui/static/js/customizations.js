@@ -308,23 +308,60 @@ async function renderRules(app, body) {
     }
 }
 
-// ── 3. Memory (dedicated first-class tab with search, + New, edit, delete confirm, MEMORY.md preview) ──
+// ── 3. Memory (scoped project/global/archive view with hot budget, search, + New, archive/restore, edit, delete) ──
+let memoryFilter = 'all'
+
 async function renderMemory(app, body) {
     const got = await get('/api/app/rules', { identity: app.identity.id, chat: app.chat })
     if (!got) { body.innerHTML = problem(failed.get('/api/app/rules'), { retry: 'customizations' }); return }
-    const memFiles = (got.files || []).filter((f) => f.scope === 'memory' || (f.scope === 'persona' && f.name === 'MEMORY.md'))
+    const placeId = got.place || null
+    const placeTitle = got.place_title || got.project || placeId || ''
+    const stats = got.memory_stats || {}
+    const memFiles = (got.files || []).filter((f) => f.scope === 'memory' || f.scope === 'memory_archive' || (f.scope === 'persona' && f.name === 'MEMORY.md'))
     const keyOf = (f) => `${f.scope}:${f.name}`
-    const entries = memFiles.filter((f) => f.scope === 'memory')
+    const activeEntries = memFiles.filter((f) => f.scope === 'memory')
+    const archivedEntries = memFiles.filter((f) => f.scope === 'memory_archive')
+    const projectEntries = placeId ? activeEntries.filter((f) => f.mem_scope === 'project' && f.place === placeId) : []
+    const globalEntries = activeEntries.filter((f) => (f.mem_scope || 'private') === 'private')
     const indexFile = memFiles.find((f) => f.name === 'MEMORY.md') || null
+
+    if (memoryFilter === 'project' && !placeId) memoryFilter = 'all'
     if (!selectedMemory || !memFiles.some((f) => keyOf(f) === selectedMemory)) {
-        selectedMemory = entries[0] ? keyOf(entries[0]) : (indexFile ? keyOf(indexFile) : null)
+        const first = projectEntries[0] || globalEntries[0] || activeEntries[0] || archivedEntries[0] || indexFile
+        selectedMemory = first ? keyOf(first) : null
     }
+
+    const fmtChars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n || 0))
+    const budgetText = stats.hot_limit ? `${fmtChars(stats.hot_chars || 0)} / ${fmtChars(stats.hot_limit)}` : ''
+
+    const scopeLabel = (f) => {
+        if (f.scope === 'memory_archive') return tt('已归档', 'Archived')
+        if (f.mem_scope === 'project') {
+            if (placeId && f.place === placeId) return tt('当前项目', 'Project')
+            return f.place_title || f.place || tt('项目', 'Project')
+        }
+        if (f.mem_scope === 'chat') return tt('对话', 'Chat')
+        return tt('全局', 'Global')
+    }
+
+    const filterBtns = [
+        ...(placeId ? [['project', `${tt('项目', 'Project')} ${projectEntries.length}`]] : []),
+        ['global', `${tt('全局', 'Global')} ${globalEntries.length}`],
+        ['archive', `${tt('归档', 'Archive')} ${archivedEntries.length}`],
+        ['all', `${tt('全部', 'All')}`],
+    ]
 
     body.innerHTML = `<div class="cu-split">
         <div class="cu-left">
             <div class="cu-bar">
                 <input class="field" type="search" data-mem-q value="${esc(memoryQuery)}" placeholder="${tt('搜索记忆…', 'Search memory…')}">
                 <button type="button" class="b" data-mem-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
+            </div>
+            <div class="cu-scope-bar">
+                <div class="cu-scope-pills">${filterBtns.map(([id, label]) =>
+                    `<button type="button" class="cu-scope-pill${memoryFilter === id ? ' on' : ''}" data-mem-filter="${id}">${esc(label)}</button>`
+                ).join('')}</div>
+                ${budgetText ? `<span class="cu-mem-budget" title="${tt('热记忆字符预算', 'Hot memory budget')}">${esc(budgetText)}</span>` : ''}
             </div>
             <div class="cu-list" data-mem-list></div>
         </div>
@@ -334,21 +371,36 @@ async function renderMemory(app, body) {
     const listEl = body.querySelector('[data-mem-list]')
     const detailEl = body.querySelector('[data-mem-detail]')
 
+    const poolForFilter = () => {
+        if (memoryFilter === 'project') return projectEntries
+        if (memoryFilter === 'global') return globalEntries
+        if (memoryFilter === 'archive') return archivedEntries
+        return activeEntries
+    }
+
     const drawList = () => {
         const q = memoryQuery.trim().toLowerCase()
+        const pool = poolForFilter()
         const filtered = q
-            ? entries.filter((f) => `${f.title || ''} ${f.name} ${f.text || ''}`.toLowerCase().includes(q))
-            : entries
-        const idxHtml = indexFile
-            ? `<div class="cu-sec">${tt('摘要索引', 'Index')}</div>`
+            ? pool.filter((f) => `${f.title || ''} ${f.name} ${f.place_title || ''} ${f.text || ''}`.toLowerCase().includes(q))
+            : pool
+        const idxHtml = (memoryFilter === 'all' && indexFile)
+            ? `<div class="cu-sec">${tt('索引', 'Index')}</div>`
                 + `<button type="button" class="cu-item${keyOf(indexFile) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(indexFile))}">`
-                + `${icon('context', 14)}<span class="cu-it-main"><b>MEMORY.md</b><small>${tt('自动生成的记忆索引', 'Auto-generated index')}</small></span></button>`
+                + `${icon('context', 14)}<span class="cu-it-main"><b>MEMORY.md</b><small>${esc(budgetText || tt('只读', 'Read-only'))}</small></span></button>`
             : ''
-        const entHtml = `<div class="cu-sec">${tt(`记忆条目 (${filtered.length})`, `Memory Entries (${filtered.length})`)}</div>`
+        const secLabel = memoryFilter === 'project'
+            ? `${placeTitle || tt('当前项目', 'Project')} (${filtered.length})`
+            : memoryFilter === 'global'
+                ? `${tt('全局', 'Global')} (${filtered.length})`
+                : memoryFilter === 'archive'
+                    ? `${tt('已归档', 'Archived')} (${filtered.length})`
+                    : `${tt('记忆', 'Memory')} (${filtered.length})`
+        const entHtml = `<div class="cu-sec">${esc(secLabel)}</div>`
             + (filtered.length
-                ? filtered.map((f) => `<button type="button" class="cu-item${keyOf(f) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(f))}">`
-                    + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${esc(f.name)}</small></span></button>`).join('')
-                : empty(q ? tt('没有匹配的记忆', 'No matching memory') : tt('暂无记忆条目', 'No memory entries yet'), ''))
+                ? filtered.map((f) => `<button type="button" class="cu-item${f.scope === 'memory_archive' ? ' dim' : ''}${keyOf(f) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(f))}">`
+                    + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${esc(scopeLabel(f))} · ${esc(f.name)}</small></span></button>`).join('')
+                : empty(q ? tt('没有匹配', 'No matches') : tt('暂无条目', 'Empty'), ''))
         listEl.innerHTML = idxHtml + entHtml
     }
 
@@ -356,34 +408,61 @@ async function renderMemory(app, body) {
         editorDirty = false
         const cur = memFiles.find((f) => keyOf(f) === selectedMemory) || null
         if (!cur) {
-            detailEl.innerHTML = empty(tt('选择或新建一条记忆', 'Select or create a memory entry'), '')
+            detailEl.innerHTML = empty(tt('未选择记忆', 'No memory selected'), '')
             return
         }
         const ro = !!cur.readonly
+        const isArch = cur.scope === 'memory_archive'
+        const isMem = cur.scope === 'memory'
+        const curScopeVal = cur.mem_scope === 'project' ? 'project' : 'private'
+        const scopeSelect = (isMem && placeId && cur.mem_scope !== 'chat')
+            ? `<select class="cu-scope-sel" data-mem-scope aria-label="${tt('作用域', 'Scope')}">
+                <option value="project"${curScopeVal === 'project' ? ' selected' : ''}>${esc(tt('当前项目', 'Project'))}</option>
+                <option value="private"${curScopeVal === 'private' ? ' selected' : ''}>${esc(tt('全局', 'Global'))}</option>
+              </select>`
+            : ''
+        const subLine = [scopeLabel(cur), cur.archive_reason || '', cur.path].filter(Boolean).join(' · ')
         detailEl.innerHTML = `<div class="cu-ins-head">
-            <div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path)}</p></div>
+            <div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(subLine)}</p></div>
             <div class="cu-ins-acts">
                 ${ro ? '' : `<span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span>`}
-                ${cur.scope === 'memory' ? `<button type="button" class="b quiet danger" data-mem-del>${tt('删除', 'Delete')}</button>` : ''}
+                ${scopeSelect}
+                ${isMem ? `<button type="button" class="b quiet" data-mem-archive>${tt('归档', 'Archive')}</button>` : ''}
+                ${isArch ? `<button type="button" class="b" data-mem-restore>${tt('恢复', 'Restore')}</button>` : ''}
+                ${(isMem || isArch) ? `<button type="button" class="b quiet danger" data-mem-del>${tt('删除', 'Delete')}</button>` : ''}
                 ${ro ? '' : `<button type="button" class="b" data-mem-save>${tt('保存', 'Save')}</button>`}
             </div>
         </div>
-        ${ro ? `<div class="cu-ro-note">${tt('MEMORY.md 是自动生成的记忆索引，保存或删除左侧记忆条目后会自动刷新。', 'MEMORY.md is an auto-generated summary index; it updates automatically when entries are saved or deleted.')}</div>` : ''}
-        <textarea class="cu-editor" data-mem-text spellcheck="false"${ro ? ' readonly' : ''} placeholder="${tt('输入需要长期记住的偏好、事实或项目约定…', 'Write preferences, facts, or conventions to remember…')}">${esc(cur.text || '')}</textarea>`
+        <textarea class="cu-editor" data-mem-text spellcheck="false"${ro ? ' readonly' : ''} placeholder="${tt('输入记忆内容…', 'Memory content…')}">${esc(cur.text || '')}</textarea>`
         const ta = detailEl.querySelector('[data-mem-text]'), dirty = detailEl.querySelector('[data-dirty]')
-        if (ta && dirty && !ro) {
-            ta.oninput = () => { editorDirty = ta.value !== (cur.text || ''); dirty.hidden = !editorDirty }
+        const scSel = detailEl.querySelector('[data-mem-scope]')
+        const syncDirty = () => {
+            if (!dirty) return
+            const textChanged = ta ? ta.value !== (cur.text || '') : false
+            const scopeChanged = scSel ? scSel.value !== curScopeVal : false
+            editorDirty = textChanged || scopeChanged
+            dirty.hidden = !editorDirty
         }
+        if (ta && !ro) ta.oninput = syncDirty
+        if (scSel) scSel.onchange = syncDirty
     }
 
     const openNewMemoryDialog = () => {
+        const defaultScope = (memoryFilter === 'global' || !placeId) ? 'private' : 'project'
+        const scopeRow = placeId
+            ? `<label><span>${tt('作用域', 'Scope')}</span><select class="field" data-m-scope>
+                <option value="project"${defaultScope === 'project' ? ' selected' : ''}>${esc(`${tt('当前项目', 'Project')} · ${placeTitle}`)}</option>
+                <option value="private"${defaultScope === 'private' ? ' selected' : ''}>${tt('全局', 'Global')}</option>
+              </select></label>`
+            : ''
         const d = dialog(`<h5>${tt('新建记忆', 'New Memory')}</h5>
-            <label><span>${tt('标题', 'Title')}</span><input class="field" data-m-title placeholder="${tt('例如：代码风格偏好', 'e.g. Code style preferences')}" autofocus></label>
-            <label><span>${tt('文件名', 'Filename')}</span><input class="field" data-m-slug placeholder="code-style.md" spellcheck="false"></label>
-            <label><span>${tt('内容', 'Content')}</span><textarea class="field" data-m-body rows="5" placeholder="${tt('写下希望 Agent 长期记住的内容…', 'What should the agent remember?')}"></textarea></label>
+            <label><span>${tt('标题', 'Title')}</span><input class="field" data-m-title placeholder="${tt('例如：测试命令', 'e.g. Test command')}" autofocus></label>
+            ${scopeRow}
+            <label><span>${tt('文件名', 'Filename')}</span><input class="field" data-m-slug placeholder="test-command.md" spellcheck="false"></label>
+            <label><span>${tt('内容', 'Content')}</span><textarea class="field" data-m-body rows="5" placeholder="${tt('记忆正文…', 'Content…')}"></textarea></label>
             <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('创建', 'Create')}</button></div>`)
         const titleIn = d.querySelector('[data-m-title]'), slugIn = d.querySelector('[data-m-slug]')
-        const bodyIn = d.querySelector('[data-m-body]'), res = d.querySelector('.res')
+        const bodyIn = d.querySelector('[data-m-body]'), scopeIn = d.querySelector('[data-m-scope]'), res = d.querySelector('.res')
         titleIn.oninput = () => {
             if (slugIn.dataset.touched) return
             const base = titleIn.value.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '')
@@ -398,14 +477,21 @@ async function renderMemory(app, body) {
             if (!file.endsWith('.md')) file += '.md'
             if (file.startsWith('.')) { res.innerHTML = `<span class="c-failed">✕ ${tt('文件名不能以点开头', 'Filename cannot start with a dot')}</span>`; return }
             const content = bodyIn.value.trim()
-            const md = titleVal
-                ? `---\nkey: ${JSON.stringify(titleVal)}\n---\n\n${content || titleVal}\n`
-                : `${content}\n`
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory', file, text: md })
+            const chosenScope = scopeIn ? scopeIn.value : 'private'
+            const keyVal = titleVal || file.replace(/\.md$/i, '')
+            const md = `---\nkey: ${JSON.stringify(keyVal)}\nscope: ${JSON.stringify(chosenScope)}\n`
+                + (chosenScope === 'project' && placeId ? `place: ${JSON.stringify(placeId)}\n` : '')
+                + `---\n${content || keyVal}\n`
+            const r = await post('/api/app/rules', {
+                identity: app.identity.id, chat: app.chat, scope: 'memory',
+                mem_scope: chosenScope, ...(chosenScope === 'project' && placeId ? { place: placeId } : {}),
+                file, text: md,
+            })
             if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>`; return }
             closeDialog()
             selectedMemory = `memory:${file}`
-            toast(tt(`已创建记忆 ${titleVal || file}`, `Created memory ${titleVal || file}`))
+            if (memoryFilter === 'archive') memoryFilter = chosenScope === 'project' ? 'project' : 'global'
+            toast(tt(`已创建 ${keyVal}`, `Created ${keyVal}`))
             renderMemory(app, body)
         }
     }
@@ -413,6 +499,20 @@ async function renderMemory(app, body) {
     const qIn = body.querySelector('[data-mem-q]')
     if (qIn) qIn.oninput = () => { memoryQuery = qIn.value; drawList() }
     body.onclick = async (e) => {
+        const flt = e.target.closest('[data-mem-filter]')
+        if (flt) {
+            if (flt.dataset.memFilter === memoryFilter) return
+            if (!(await guardUnsaved())) return
+            memoryFilter = flt.dataset.memFilter
+            body.querySelectorAll('[data-mem-filter]').forEach((b) => b.classList.toggle('on', b.dataset.memFilter === memoryFilter))
+            const pool = poolForFilter()
+            if (!pool.some((f) => keyOf(f) === selectedMemory)) {
+                selectedMemory = pool[0] ? keyOf(pool[0]) : (memoryFilter === 'all' && indexFile ? keyOf(indexFile) : null)
+            }
+            drawList()
+            drawDetail()
+            return
+        }
         if (e.target.closest('[data-mem-new]')) {
             if (!(await guardUnsaved())) return
             openNewMemoryDialog()
@@ -427,18 +527,47 @@ async function renderMemory(app, body) {
             drawDetail()
             return
         }
+        const arch = e.target.closest('[data-mem-archive]')
+        if (arch) {
+            const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
+            if (!cur || cur.scope !== 'memory') return
+            arch.disabled = true
+            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory', file: cur.name, action: 'archive' })
+            arch.disabled = false
+            if (!r.ok) return said(r)
+            selectedMemory = null
+            editorDirty = false
+            toast(tt(`已归档 ${cur.title || cur.name}`, `Archived ${cur.title || cur.name}`))
+            renderMemory(app, body)
+            return
+        }
+        const rest = e.target.closest('[data-mem-restore]')
+        if (rest) {
+            const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
+            if (!cur || cur.scope !== 'memory_archive') return
+            rest.disabled = true
+            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory_archive', file: cur.name, action: 'restore' })
+            rest.disabled = false
+            if (!r.ok) return said(r)
+            selectedMemory = `memory:${cur.name}`
+            memoryFilter = 'all'
+            editorDirty = false
+            toast(tt(`已恢复 ${cur.title || cur.name}`, `Restored ${cur.title || cur.name}`))
+            renderMemory(app, body)
+            return
+        }
         const del = e.target.closest('[data-mem-del]')
         if (del) {
             const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
-            if (!cur || cur.scope !== 'memory') return
+            if (!cur || (cur.scope !== 'memory' && cur.scope !== 'memory_archive')) return
             if (!(await confirm({
-                title: tt(`删除记忆“${cur.title || cur.name}”？`, `Delete memory "${cur.title || cur.name}"?`),
-                text: tt('删除后该条记忆将从索引中移除，无法恢复。', 'This memory entry will be permanently deleted.'),
+                title: tt(`删除“${cur.title || cur.name}”？`, `Delete "${cur.title || cur.name}"?`),
+                text: tt('此操作无法撤销。', 'This cannot be undone.'),
                 yes: tt('删除', 'Delete'),
                 danger: true,
             }))) return
             del.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory', file: cur.name, action: 'delete' })
+            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: cur.scope, file: cur.name, action: 'delete' })
             del.disabled = false
             if (!r.ok) return said(r)
             selectedMemory = null
@@ -450,16 +579,20 @@ async function renderMemory(app, body) {
         const save = e.target.closest('[data-mem-save]')
         if (save) {
             const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
-            const ta = detailEl.querySelector('[data-mem-text]'), dirty = detailEl.querySelector('[data-dirty]')
+            const ta = detailEl.querySelector('[data-mem-text]'), scSel = detailEl.querySelector('[data-mem-scope]')
             if (!cur || !ta) return
+            const nextScope = scSel ? scSel.value : undefined
             save.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory', file: cur.name, text: ta.value })
+            const r = await post('/api/app/rules', {
+                identity: app.identity.id, chat: app.chat, scope: 'memory', file: cur.name, text: ta.value,
+                ...(nextScope ? { mem_scope: nextScope, ...(nextScope === 'project' && placeId ? { place: placeId } : {}) } : {}),
+            })
             save.disabled = false
             if (!r.ok) return said(r)
-            cur.text = ta.value
             editorDirty = false
-            if (dirty) dirty.hidden = true
             toast(tt(`已保存 ${cur.title || cur.name}`, `Saved ${cur.title || cur.name}`))
+            renderMemory(app, body)
+            return
         }
     }
     drawList()

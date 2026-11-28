@@ -671,16 +671,35 @@ def pick_folder(server, body):
 
 
 def rules(server, body):
-    """GET/POST {identity, chat?, scope?, file?, text?}: read or edit Global, Project, and Persona rule files."""
+    """GET/POST {identity, chat?, scope?, file?, text?, action?, mem_scope?, place?}:
+    read or edit Global, Project, Persona, and Scoped Memory files."""
     from harness import paths as harness_paths
+    from harness_agent.state import Identity
 
     row = _identity_row(server, _one(body, "identity"))
     chat = _one(body, "chat") or "main"
     identity_dir = Path(row["folder"])
     global_dir = harness_paths.home()
     project_dir = _place_folder(server, row["id"], chat)
+    life = _life(server, row["id"])
+    meta = life.chats.meta(chat) if (life is not None and hasattr(life, "chats")) else {}
+    place_id = meta.get("place") if isinstance(meta, dict) else None
+    places_map = getattr(life, "places", None) or {}
+    place_titles = {}
+    for pid, pobj in places_map.items():
+        prow = getattr(pobj, "row", None) or {}
+        raw_title = str(prow.get("title") or pid)
+        place_titles[pid] = raw_title.split("·", 1)[1].strip() if raw_title.lower().startswith("folder") and "·" in raw_title else raw_title
+    place_title = place_titles.get(place_id) or (project_dir.name if project_dir else place_id)
+    identity_obj = getattr(life, "identity", None) if life is not None else None
+    if identity_obj is None:
+        try:
+            identity_obj = Identity(row["id"], root=identity_dir.parent, create=False)
+        except Exception:
+            identity_obj = None
 
-    if body.get("file") is not None and (body.get("text") is not None or body.get("action") == "delete"):
+    action = str(body.get("action") or "").strip().lower()
+    if body.get("file") is not None and (body.get("text") is not None or action in ("delete", "archive", "restore")):
         scope = str(body.get("scope") or "")
         name = Path(str(body.get("file"))).name
         if scope == "global" and name == "AGENTS.md":
@@ -688,22 +707,22 @@ def rules(server, body):
             (global_dir / name).write_text(str(body["text"]), encoding="utf-8")
         elif scope == "persona" and name in PERSONA:
             (identity_dir / name).write_text(str(body["text"]), encoding="utf-8")
-        elif scope == "memory" and name.endswith(".md") and not name.startswith("."):
-            mem_dir = identity_dir / "memory"
-            mem_dir.mkdir(parents=True, exist_ok=True)
-            target = (mem_dir / name).resolve()
-            if mem_dir.resolve() not in target.parents:
-                raise ValueError(f"invalid memory file {name!r}")
-            if body.get("action") == "delete":
-                target.unlink(missing_ok=True)
+        elif scope in ("memory", "memory_archive") and name.endswith(".md") and not name.startswith("."):
+            if identity_obj is None:
+                raise ValueError(f"identity {row['id']!r} is not initialized")
+            is_arch = (scope == "memory_archive") or bool(body.get("archived"))
+            if action == "delete":
+                identity_obj.delete_memory_file(name, archived=is_arch)
+            elif action == "archive":
+                identity_obj.archive_memory(file=name, expected=identity_obj.memory()["revision"], reason="owner")
+            elif action == "restore":
+                identity_obj.restore_memory(file=name, expected=identity_obj.memory()["revision"])
             else:
-                target.write_text(str(body["text"]), encoding="utf-8")
-            try:
-                from harness_agent.state import Identity
-
-                Identity(row["id"], root=identity_dir.parent, create=False).rebuild_memory_index()
-            except Exception:
-                pass
+                mem_scope = body.get("mem_scope")
+                mem_place = body.get("place")
+                if mem_scope == "project" and not mem_place:
+                    mem_place = place_id
+                identity_obj.save_memory_file(name, str(body["text"]), scope=mem_scope, place=mem_place)
         elif scope == "project" and name in ("AGENTS.md", "CLAUDE.md"):
             if project_dir is None:
                 raise ValueError("this chat has no project folder")
@@ -711,12 +730,13 @@ def rules(server, body):
         else:
             raise ValueError(f"cannot write rule {name!r} in scope {scope!r}")
 
-    def _entry(scope, folder, name, *, title=None, readonly=False):
+    def _entry(scope, folder, name, *, title=None, readonly=False, extra=None):
         path = folder / name
         exists = path.is_file()
         return {"scope": scope, "name": name, "path": str(path), "exists": exists,
                 **({"title": title} if title else {}),
                 **({"readonly": True} if readonly else {}),
+                **(extra or {}),
                 "text": path.read_text(encoding="utf-8", errors="replace") if exists else ""}
 
     items = [_entry("global", global_dir, "AGENTS.md")]
@@ -725,31 +745,47 @@ def rules(server, body):
             items.append(_entry("project", project_dir, name))
     for name in PERSONA:
         items.append(_entry("persona", identity_dir, name, readonly=(name == "MEMORY.md")))
+
     mem_dir = identity_dir / "memory"
-    if mem_dir.is_dir():
+    arch_dir = mem_dir / "archive"
+    for archived_flag, scope_name, folder in ((False, "memory", mem_dir), (True, "memory_archive", arch_dir)):
+        if not folder.is_dir():
+            continue
+        parsed_rows = identity_obj._all_entries(archived=archived_flag) if hasattr(identity_obj, "_all_entries") else []
+        by_file = {r["file"]: r for r in parsed_rows}
         mem_rows = []
-        for path in sorted(mem_dir.glob("*.md")):
-            raw = path.read_text(encoding="utf-8", errors="replace")
-            title, updated = path.stem, path.stat().st_mtime
-            if raw.startswith("---\n"):
-                head, _, _ = raw[4:].partition("\n---\n")
-                for line in head.splitlines():
-                    k, _, v = line.partition(":")
-                    ks = k.strip()
-                    if ks == "key":
-                        try:
-                            title = str(json.loads(v.strip()))
-                        except ValueError:
-                            title = v.strip()
-                    elif ks == "updated":
-                        try:
-                            updated = float(json.loads(v.strip()))
-                        except (ValueError, TypeError):
-                            pass
-            mem_rows.append((updated, _entry("memory", mem_dir, path.name, title=title)))
+        for path in sorted(folder.glob("*.md")):
+            info = by_file.get(path.name) or {}
+            title = info.get("key") or path.stem
+            updated = float(info.get("updated") or path.stat().st_mtime)
+            mscope = info.get("scope", "private")
+            mplace = info.get("place")
+            extra = {
+                "mem_scope": mscope,
+                "tier": "archive" if archived_flag else "core",
+                **({"place": mplace, "place_title": place_titles.get(mplace) or mplace} if mplace else {}),
+                **({"archived": True} if archived_flag else {}),
+                **({"archive_reason": info["archive_reason"]} if info.get("archive_reason") else {}),
+                "updated": updated,
+            }
+            mem_rows.append((updated, _entry(scope_name, folder, path.name, title=title, readonly=archived_flag, extra=extra)))
         mem_rows.sort(key=lambda pair: -pair[0])
         items.extend(entry for _, entry in mem_rows)
-    return {"identity": row["id"], "project": project_dir.name if project_dir else None, "files": items}
+
+    mem_stats = {}
+    if hasattr(identity_obj, "memory_context"):
+        try:
+            mem_stats = identity_obj.memory_context(chat=chat, place=place_id, private=True).get("stats") or {}
+        except Exception:
+            mem_stats = {}
+    return {
+        "identity": row["id"],
+        "project": project_dir.name if project_dir else None,
+        "place": place_id,
+        "place_title": place_title,
+        "memory_stats": mem_stats,
+        "files": items,
+    }
 
 
 def _artifacts_dir_from_row(row: dict, chat: str) -> Path:

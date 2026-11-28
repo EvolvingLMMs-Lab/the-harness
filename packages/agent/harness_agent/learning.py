@@ -45,6 +45,10 @@ from .state import read, save
 MODES = ("on", "review_first", "frozen", "off", "replay_always")
 PROMOTE_USES, PROMOTE_RATE = 5, 0.8
 ARCHIVE_DAYS = 30
+MEMORY_ARCHIVE_COUNT = 24
+MEMORY_ARCHIVE_CHARS = 16000
+MEMORY_KEEP_RECENT = 12
+MEMORY_CONSOLIDATE_MIN_COUNT = 12
 REVIEW_QUIET = 600
 DREAM_AT = (0, 30)
 TEST_SECONDS = 120
@@ -56,13 +60,23 @@ SKILL.md","code":"Python defining a function named like the skill","test":"Pytho
 outside the standard library, calls the function and raises when it does not work"}
 {"propose":"reaction","name":"short","about":"condition -> answer","when":CONDITION,"do":ANSWER,"under":"learned_reactive"}
 {"propose":"tree_evolve","op":"add|edit|move|enable|disable|remove","name":"short","about":"...","when":CONDITION,"do":ANSWER,"under":"learned_reactive"}
-{"propose":"memory","key":"specific fact","text":"what to remember"}
+{"propose":"memory","key":"specific fact","text":"what to remember","scope":"project|global"}
 {"propose":"practice","what":"what you did badly and want to practise","minutes":20}
 {"propose":"nothing","why":"..."}
 A skill records a reusable way of doing something, not a one-off change: it must help again in a different
 situation of the same kind. A reaction is only for an objective condition needed even when you are passive
 (CONDITION and ANSWER as in your tree; attach learned nodes under learned_reactive or learned_proactive).
-Do not propose what is already in your skills or tree."""
+Do not propose what is already in your skills, tree, or you_know.memory: to update or supersede an existing
+memory fact, reuse its exact key instead of creating a duplicate. Use scope "project" for repository or
+workspace-specific facts when in a project chat, and "global" only for cross-project user preferences."""
+
+MEMORY_CONSOLIDATE = """You consolidate an assistant's active memory entries during nightly dreaming.
+Given active entries grouped by scope/place, identify exact/semantic duplicates or superseded/obsolete facts.
+Return one JSON object:
+{"merge":[{"into":"surviving key","scope":"private|project","place":null,"from":["old key"],"text":"concise merged fact (<= 1200 chars)"}],
+ "archive":[{"key":"stale key","scope":"private|project","place":null,"reason":"brief reason"}]}
+Only merge entries within the SAME scope and place. Never invent facts or drop distinct useful information.
+If nothing needs consolidation, return {"merge":[],"archive":[]}."""
 
 
 def _slug(name) -> str:
@@ -233,12 +247,26 @@ class Learning:
                    if r["event"] not in ("model_request", "model_reply", "queued", "wake_queued", "turn_started")]
         if not records:
             return {"propose": "nothing"}
-        known = {"skills": [row["name"] for row in self.skills()], "tree": self.life.tree.describe()}
+        meta = self.life.chats.meta(chat) if hasattr(self.life.chats, "meta") else {}
+        bound_place = meta.get("place") if isinstance(meta, dict) else None
+        is_private = not bool(isinstance(meta, dict) and meta.get("thing") and not str(meta["thing"]).startswith("private:"))
+        mem_known = []
+        if is_private and hasattr(self.identity, "memory"):
+            visible = self.identity.memory(chat=chat, place=bound_place, private=True).get("entries") or {}
+            for k, v in list(visible.items())[:60]:
+                sc = "project" if v.get("scope") == "project" else ("chat" if v.get("scope") == "chat" else "global")
+                mem_known.append({"key": k, "scope": sc, "preview": " ".join(str(v.get("text") or "").split())[:100]})
+        known = {
+            "skills": [row["name"] for row in self.skills()],
+            "tree": self.life.tree.describe(),
+            "memory": mem_known,
+            **({"place": bound_place} if bound_place else {}),
+        }
         content = json.dumps({"what_happened": records[-80:], "you_know": known}, ensure_ascii=False)[-60000:]
         proposal = self._ask(REVIEW, content, chat)
-        return self.take(chat, proposal)
+        return self.take(chat, proposal, place=bound_place, private=is_private)
 
-    def take(self, chat, proposal) -> dict:
+    def take(self, chat, proposal, *, place=None, private=True) -> dict:
         kind = proposal.get("propose")
         if kind == "skill":
             return self.learn_skill(chat, proposal)
@@ -270,10 +298,21 @@ class Learning:
                 return {"learned": row["name"], "op": op}
             return {"evolved": proposal.get("name"), "op": op}
         if kind == "memory" and proposal.get("key") and proposal.get("text"):
+            raw_scope = str(proposal.get("scope") or "").strip().lower()
+            if not private:
+                eff_scope, eff_place = "chat", None
+            elif raw_scope in ("global", "private"):
+                eff_scope, eff_place = "private", None
+            elif place:
+                eff_scope, eff_place = "project", place
+            else:
+                eff_scope, eff_place = "private", None
             self.identity.remember(str(proposal["key"])[:160], str(proposal["text"])[:1200], source=chat,
-                                   expected=self.identity.memory()["revision"])
-            self.life.chats.record(chat, "learned", kind="memory", name=proposal["key"])
-            return {"learned": proposal["key"]}
+                                   expected=self.identity.memory()["revision"], scope=eff_scope, place=eff_place, chat=chat)
+            self.life.chats.record(chat, "learned", kind="memory", name=proposal["key"],
+                                   scope="global" if eff_scope == "private" else eff_scope,
+                                   **({"place": eff_place} if eff_place else {}))
+            return {"learned": proposal["key"], "scope": eff_scope, **({"place": eff_place} if eff_place else {})}
         if kind == "practice" and proposal.get("what") and self.life.proactive_allows("learn"):
             self.life.intend(chat, {"what": f"practise: {proposal['what']}", "kind": "practice",
                                     "in_minutes": 60})
@@ -505,13 +544,122 @@ class Learning:
                 seen[digest] = path.stem
         return gone
 
+    def consolidate_memory(self, now) -> dict:
+        """Nightly memory hygiene inside T_0's builtin.dream:
+        1) 0-LLM deterministic dedup (identical text within same scope/place) + stale cold archival;
+        2) Bounded 1-call LLM consolidation when active memory grows large."""
+        from .state import HOT_MEMORY_CHARS
+
+        merged: list[str] = []
+        archived: list[str] = []
+        if not hasattr(self.identity, "_all_entries") or not hasattr(self.identity, "archive_memory"):
+            return {"merged": merged, "archived": archived}
+
+        # 1a. Exact-text duplicate dedup within same (scope, place, chat): keep newest, archive older.
+        active = self.identity._all_entries(archived=False)
+        seen_body: dict[tuple[str, str, str], dict] = {}
+        for row in sorted(active, key=lambda r: float(r.get("updated") or 0), reverse=True):
+            norm_text = " ".join(str(row.get("text") or "").split()).casefold()
+            bucket = (row.get("scope", "private"), str(row.get("place") or row.get("chat") or ""), norm_text)
+            if not norm_text:
+                continue
+            if bucket in seen_body:
+                try:
+                    self.identity.archive_memory(file=row["file"], expected=self.identity.memory()["revision"],
+                                                 reason=f"duplicate of {seen_body[bucket]['key']}")
+                    archived.append(row["key"])
+                except ValueError:
+                    pass
+            else:
+                seen_body[bucket] = row
+
+        # 1b. Cold overflow archival: when active store is large, archive stale entries (> ARCHIVE_DAYS old)
+        # while always keeping the newest MEMORY_KEEP_RECENT entries hot.
+        active = self.identity._all_entries(archived=False)
+        total_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in active)
+        if len(active) > MEMORY_ARCHIVE_COUNT or total_chars > MEMORY_ARCHIVE_CHARS:
+            by_newest = sorted(active, key=lambda r: float(r.get("updated") or 0), reverse=True)
+            for row in by_newest[MEMORY_KEEP_RECENT:]:
+                updated = float(row.get("updated") or 0)
+                if updated and (now - updated) > ARCHIVE_DAYS * 86400:
+                    try:
+                        self.identity.archive_memory(file=row["file"], expected=self.identity.memory()["revision"],
+                                                     reason="stale")
+                        archived.append(row["key"])
+                    except ValueError:
+                        pass
+
+        # 2. Bounded LLM consolidation only when active entries are numerous or exceed hot budget.
+        active = self.identity._all_entries(archived=False)
+        total_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in active)
+        if (
+            self.mode() in ("on", "review_first", "replay_always")
+            and self.life.proactive_allows("learn")
+            and (len(active) >= MEMORY_CONSOLIDATE_MIN_COUNT or total_chars > HOT_MEMORY_CHARS)
+        ):
+            payload = [
+                {
+                    "key": r["key"],
+                    "scope": r.get("scope", "private"),
+                    **({"place": r["place"]} if r.get("place") else {}),
+                    "updated": r.get("updated"),
+                    "text": r.get("text") or "",
+                }
+                for r in active if r.get("scope", "private") in ("private", "project")
+            ]
+            if len(payload) >= 2:
+                try:
+                    plan = self._ask(MEMORY_CONSOLIDATE, json.dumps({"entries": payload}, ensure_ascii=False)[-48000:], MAIN)
+                except Exception:
+                    plan = {}
+                if isinstance(plan, dict):
+                    for item in (plan.get("merge") or [])[:8]:
+                        if not isinstance(item, dict):
+                            continue
+                        into = str(item.get("into") or "").strip()[:160]
+                        text = str(item.get("text") or "").strip()[:1200]
+                        raw_sc = str(item.get("scope") or "private").strip().lower()
+                        sc = "private" if raw_sc == "global" else raw_sc
+                        pl = item.get("place") if sc == "project" else None
+                        sources = [str(k).strip() for k in (item.get("from") or []) if str(k).strip() and str(k).strip() != into]
+                        if not into or not text or not sources or sc not in ("private", "project") or (sc == "project" and not pl):
+                            continue
+                        try:
+                            self.identity.remember(into, text, source="dream", expected=self.identity.memory()["revision"],
+                                                   scope=sc, place=pl)
+                            for src_key in sources:
+                                try:
+                                    self.identity.archive_memory(src_key, expected=self.identity.memory()["revision"],
+                                                                 scope=sc, place=pl, reason=f"merged into {into}")
+                                except ValueError:
+                                    pass
+                            merged.append(into)
+                        except ValueError:
+                            pass
+                    for item in (plan.get("archive") or [])[:12]:
+                        if not isinstance(item, dict):
+                            continue
+                        akey = str(item.get("key") or "").strip()
+                        raw_sc = str(item.get("scope") or "private").strip().lower()
+                        sc = "private" if raw_sc == "global" else raw_sc
+                        pl = item.get("place") if sc == "project" else None
+                        if not akey or sc not in ("private", "project"):
+                            continue
+                        try:
+                            self.identity.archive_memory(akey, expected=self.identity.memory()["revision"],
+                                                         scope=sc, place=pl, reason=str(item.get("reason") or "superseded")[:120])
+                            archived.append(akey)
+                        except ValueError:
+                            pass
+        return {"merged": merged, "archived": archived}
+
     def dream(self) -> dict:
         if self.mode() in ("frozen", "off"):
             return {"frozen": True, "merged": [], "archived": [], "promoted": [],
-                    "tree_audit": {"promoted": [], "demoted": []}}
+                    "tree_audit": {"promoted": [], "demoted": []}, "memory": {"merged": [], "archived": []}}
         now = self.life.clock()
         result = {"merged": self.merge(), "archived": self.archive(now), "promoted": self.promote(),
-                  "tree_audit": self.life.tree.audit()}
+                  "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now)}
         # What it often did by hand today becomes a skill: one review over the day's turns.
         if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
@@ -528,6 +676,11 @@ class Learning:
         for key, label in (("merged", "Merged"), ("archived", "Archived"), ("promoted", "Now effective")):
             if result[key]:
                 lines.append(f"- {label}: {', '.join(result[key])}")
+        mem_res = result.get("memory") or {}
+        if mem_res.get("merged"):
+            lines.append(f"- Memory merged: {', '.join(mem_res['merged'])}")
+        if mem_res.get("archived"):
+            lines.append(f"- Memory archived: {', '.join(mem_res['archived'])}")
         audit = result.get("tree_audit") or {}
         if audit.get("promoted"):
             lines.append(f"- Tree nodes promoted: {', '.join(audit['promoted'])}")
