@@ -186,7 +186,7 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, reconcilePending } = await import('./chat.js')
+const { rows, reconcilePending, mergeChatRecords } = await import('./chat.js')
 
 function makeApp({ chat = 'c1', records = [], pending = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
     return {
@@ -787,4 +787,33 @@ test('interrupted preserves trailing artifact, new user flushes prior artifact, 
     assert.ok(hostFlush.children[4].classList.contains('artifact'))
     assert.equal(hostFlush.children[4].getAttribute('data-artifact'), 'plan2.md')
     assert.ok(hostFlush.children[4].querySelector('[data-act="artifact-approve"]'), 'latest artifact with no later user renders approve button')
+})
+
+test('mergeChatRecords preserves earliest dialogue and artifacts when long tasks exceed 800 steps', () => {
+    let records = mergeChatRecords([], [
+        { seq: 1, event: 'user', text: 'First prompt', time: 100 },
+        { seq: 2, event: 'checkpoint', target_seq: 1, checkpoint: { sha: 'abc123' }, time: 100.1 },
+        { seq: 3, event: 'artifact', name: 'audit.md', title: 'Audit Report', time: 101 },
+        { seq: 4, event: 'reply', text: 'Initial reply', time: 102 },
+        { seq: 5, event: 'user', text: 'Approve and execute all waves', time: 103 },
+        { seq: 6, event: 'action', verb: 'task', goal: 'Wave 1', time: 104 },
+    ])
+    // Stream 1,100 task_step records in incremental batches (far exceeding legacy KEPT = 800)
+    for (let start = 7; start <= 1106; start += 100) {
+        const batch = []
+        for (let seq = start; seq < start + 100; seq++) {
+            batch.push({ seq, event: 'task_step', kind: 'skill', skill: 'read', label: `Read file_${seq}.py`, ok: true, time: 104 + seq * 0.1 })
+        }
+        records = mergeChatRecords(records, batch)
+    }
+    assert.equal(records.length, 1106)
+    assert.equal(records[0].seq, 1)
+    assert.equal(records[0].text, 'First prompt')
+    assert.deepEqual(records[0].checkpoint, { sha: 'abc123' })
+    const rendered = rows(records, { name: 'Harness', identity: 'default', chat: 'c-long', titles: {}, thinking: true, busy: true }).join('')
+    assert.match(rendered, /First prompt/)
+    assert.match(rendered, /Audit Report/)
+    assert.match(rendered, /Initial reply/)
+    assert.match(rendered, /Approve and execute all waves/)
+    assert.match(rendered, /Wave 1/)
 })

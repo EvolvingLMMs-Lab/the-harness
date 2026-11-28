@@ -24,7 +24,7 @@ import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
-import { reconcilePending } from './chat.js'
+import { reconcilePending, mergeChatRecords } from './chat.js'
 import * as composer from './composer.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
@@ -43,8 +43,6 @@ import { exportChatMarkdown } from './export.js'
 const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 10000
 // After something was sent or stopped, the chat is read at the fast pace this long whatever it says.
 const EXPECT_MS = 4000
-// Records of a chat kept in the page.
-const KEPT = 800
 
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [] }, chats: [], chat: 'main',
@@ -261,14 +259,7 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
         const lastSeq = app.last[chat] || 0
         unseen = fresh.filter((r) => r.seq > lastSeq)
         if (unseen.length) {
-            const merged = [...(app.records[chat] || []), ...unseen].slice(-KEPT)
-            for (const r of unseen) {
-                if (r.event === 'checkpoint' && r.target_seq != null && r.checkpoint) {
-                    const u = merged.find((x) => x.event === 'user' && String(x.seq) === String(r.target_seq))
-                    if (u) u.checkpoint = r.checkpoint
-                }
-            }
-            app.records[chat] = merged
+            app.records[chat] = mergeChatRecords(app.records[chat], unseen)
             app.last[chat] = unseen[unseen.length - 1].seq
             addedRecords = true
         }
@@ -312,7 +303,7 @@ function ensureChatStream() {
     closeChatStream()
     streamKey = want
     const tok = sessionKey()
-    const u = `/api/agent/stream?identity=${encodeURIComponent(id)}&chat=${encodeURIComponent(chat)}&after=${app.last[chat] || 0}`
+    const u = `/api/agent/stream?identity=${encodeURIComponent(id)}&chat=${encodeURIComponent(chat)}&after=${app.last[chat] || 0}&slim=1`
         + (tok ? `&token=${encodeURIComponent(tok)}` : '')
     const es = new EventSource(u)
     chatStream = es
@@ -328,7 +319,9 @@ function ensureChatStream() {
 async function read({ initial = false } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id) return
-    const [got, queue] = await Promise.all([agent.chat(id, chat, app.last[chat] || 0), app.hasQueue ? agent.queue(id, chat) : null])
+    const after = app.last[chat] || 0
+    const query = after === 0 ? { all: 1, slim: 1 } : { limit: 0, slim: 1 }
+    const [got, queue] = await Promise.all([agent.chat(id, chat, after, query), app.hasQueue ? agent.queue(id, chat) : null])
     if (app.chat !== chat || app.identity.id !== id) return
     // a host without the queue is asked once, not four times a second
     if (app.hasQueue && queue === null && (failed.get('/api/agent/queue') || {}).status === 404) app.hasQueue = false

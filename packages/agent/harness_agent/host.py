@@ -271,6 +271,7 @@ def chat(server, body):
     name = _one(body.get("chat")) or "main"
     after = int(_one(body.get("after")) or 0)
     full = body.get("all") is True or _flag(body.get("all"))
+    slim = body.get("slim") is True or _flag(body.get("slim"))
     raw_limit = _one(body.get("limit"))
     if full:
         limit = None
@@ -284,7 +285,7 @@ def chat(server, body):
         limit = 500
     with found.chats.together():
         # Together: a reply is either still being written or in the records, never both or neither.
-        records = found.chats.read(name, after=after, limit=limit)
+        records = found.chats.read(name, after=after, limit=limit, slim=slim)
         live = _live_copy(found.live.get(name))
     complete = after <= 0 and limit is None
     return {"chat": name, "meta": found.chats.meta(name), "records": records, "live": live,
@@ -292,13 +293,14 @@ def chat(server, body):
 
 
 def stream(server, body):
-    """GET {identity, chat, after}: Server-Sent Events stream pushing chat records and live reply chunks."""
+    """GET {identity, chat, after, slim?}: Server-Sent Events stream pushing chat records and live reply chunks."""
     import json
     import time
 
     found = _life(server, body)
     name = _one(body.get("chat")) or "main"
     cursor = int(_one(body.get("after")) or 0)
+    slim = body.get("slim") is True or _flag(body.get("slim"))
 
     def _serve(handler):
         nonlocal cursor
@@ -316,7 +318,7 @@ def stream(server, body):
         try:
             while found.alive:
                 with found.chats.together():
-                    records = found.chats.read(name, after=cursor)
+                    records = found.chats.read(name, after=cursor, limit=0 if cursor > 0 else 500, slim=slim)
                     live = _live_copy(found.live.get(name))
                     meta = found.chats.meta(name)
                 q = found.queue(name)

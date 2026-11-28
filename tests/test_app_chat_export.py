@@ -221,6 +221,32 @@ assert.doesNotMatch(errToasts[0].text, /Exported conversation Markdown/)
     def test_host_export_js_static_path_exists(self):
         self.assertTrue((app_host.STATIC / "js" / "export.js").is_file())
 
+    def test_slim_full_history_strips_model_blobs_and_preserves_earliest_turns(self):
+        # Add heavy model_request/model_reply payloads and verify slim=True keeps timing for timeline
+        # while dropping bulky messages/system/text blobs and preserving all turns.
+        chat_id = self.chats.new("Long Multi-Wave Chat")
+        folder = self.chats.folder(chat_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"seq": 1, "event": "user", "time": 100.0, "text": "FIRST_TURN_MUST_STAY"},
+            {"seq": 2, "event": "model_request", "time": 101.0, "system": "S" * 20000, "messages": [{"role": "user", "content": "M" * 20000}]},
+            {"seq": 3, "event": "model_reply", "time": 102.0, "text": "R" * 10000, "usage": {"input_tokens": 9000}},
+            {"seq": 4, "event": "reply", "time": 103.0, "text": "FIRST_REPLY_MUST_STAY"},
+        ]
+        for seq in range(5, 910):
+            rows.append({"seq": seq, "event": "task_step", "kind": "skill", "skill": "read", "label": f"Read f{seq}.py", "ok": True, "time": 103.0 + seq})
+        (folder / "events.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        slim_all = self.chats.read(chat_id, after=0, limit=0, slim=True)
+        self.assertEqual(len(slim_all), 909)
+        self.assertEqual(slim_all[0]["text"], "FIRST_TURN_MUST_STAY")
+        self.assertEqual(slim_all[3]["text"], "FIRST_REPLY_MUST_STAY")
+        # Heavy model_request / model_reply blobs stripped down to {seq, event, time}
+        self.assertEqual(slim_all[1], {"seq": 2, "event": "model_request", "time": 101.0})
+        self.assertEqual(slim_all[2], {"seq": 3, "event": "model_reply", "time": 102.0})
+        self.assertNotIn("messages", slim_all[1])
+        self.assertNotIn("text", slim_all[2])
+
 
 if __name__ == "__main__":
     import unittest

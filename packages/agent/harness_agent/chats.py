@@ -378,7 +378,7 @@ class Chats:
             self.notify()
             return row
 
-    def read(self, chat, after=0, limit=500) -> list:
+    def read(self, chat, after=0, limit=500, *, slim=False) -> list:
         path = self.folder(chat) / "events.jsonl"
         if not path.exists():
             return []
@@ -390,6 +390,9 @@ class Chats:
                 continue  # a line cut off by a crash
             row.setdefault("seq", number)
             if row["seq"] > after:
+                if slim and row.get("event") in ("model_request", "model_reply"):
+                    row = {"seq": row["seq"], "event": row["event"],
+                           **({"time": row["time"]} if "time" in row else {})}
                 rows.append(row)
         result = rows if (limit is None or limit <= 0) else rows[-limit:]
         # Attach separate checkpoint records onto matching user rows present in this window.

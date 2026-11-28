@@ -124,6 +124,21 @@ export function reconcilePending(pendingList, incomingRecords = [], queue = null
     return remaining
 }
 
+// Merge incoming chat records without truncating earlier dialogue turns when long tasks emit many steps.
+export function mergeChatRecords(existing = [], incoming = []) {
+    const base = Array.isArray(existing) ? existing.slice() : []
+    const unseen = Array.isArray(incoming) ? incoming : []
+    if (!unseen.length) return base
+    const merged = [...base, ...unseen]
+    for (const r of unseen) {
+        if (r && r.event === 'checkpoint' && r.target_seq != null && r.checkpoint) {
+            const u = merged.find((x) => x && x.event === 'user' && String(x.seq) === String(r.target_seq))
+            if (u) u.checkpoint = r.checkpoint
+        }
+    }
+    return merged
+}
+
 // The rows of a chat, as HTML, from its records in order.
 // ctx: {name, titles, thinking (show thinking), busy (a turn is running in this chat)}
 export function rows(records, ctx) {
