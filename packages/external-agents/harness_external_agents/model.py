@@ -40,7 +40,13 @@ NO_IMAGE = "[an image was left out: this agent reads none]"
 # Session modes that ask before the agent acts, by the names agents give them; the first one
 # an agent offers is set. A model role's `mode` names another.
 ASKING_MODES = ("read-only", "readonly", "ask", "default", "manual", "plan")
-SESSIONS = 4
+SESSIONS = 16
+STORED_SESSIONS = 32
+# Format-agnostic single-prompt character ceiling when an agent cannot resume/load an existing
+# ACP session and must replay history into a fresh session/new. Keeps msg[0] and the newest tail
+# so downstream ACP backends cannot silently truncate the latest turn.
+REPLAY_MAX_CHARS = 120_000
+OMITTED_TURNS = "\n[... {count} earlier message(s) omitted to fit session replay budget; most recent turns follow ...]\n"
 # Corrective retries inside one completion when an ACP agent tries to invoke a native tool
 # despite ROLE and session mode. Each retry starts a fresh session after cancelling the tool call
 # and appends an explicit reminder right before generation.
@@ -142,6 +148,79 @@ def _blocks(content, images: bool) -> list:
     return blocks
 
 
+def _blocks_chars(blocks: list) -> int:
+    return sum(len(block.get("text") or "") for block in blocks if block.get("type") == "text")
+
+
+def _clip_tail(text: str, budget: int) -> str:
+    if len(text) <= budget:
+        return text
+    if budget <= 80:
+        return text[-budget:]
+    marker = "[... earlier text omitted ...]\n"
+    return marker + text[-(budget - len(marker)):]
+
+
+def _clip_head_tail(text: str, budget: int) -> str:
+    if len(text) <= budget:
+        return text
+    if budget <= 120:
+        return text[:budget]
+    marker = "\n[... omitted to fit session replay budget ...]\n"
+    avail = budget - len(marker)
+    head = avail // 2
+    return text[:head] + marker + text[-(avail - head):]
+
+
+def _fit_replay(messages: list, images: bool, budget: int) -> list[tuple[str, list]]:
+    """Format-agnostic fallback guard when replaying history into a fresh session/new exceeds
+    `budget` chars: preserves msg[0] and walks backwards from the newest message so the latest
+    turns are never silently truncated by the downstream ACP agent."""
+    entries = [(str(m.get("role") or "user"), _blocks(m.get("content"), images)) for m in messages]
+    entry_size = lambda role, blocks: len(f"\n[{role}]\n") + _blocks_chars(blocks)
+    if sum(entry_size(role, blocks) for role, blocks in entries) <= budget:
+        return entries
+
+    last_role, last_blocks = entries[-1]
+    last_max = max(4000, budget - 4000)
+    if _blocks_chars(last_blocks) > last_max:
+        last_text = "".join(b.get("text") or "" for b in last_blocks if b.get("type") == "text")
+        last_blocks = [{"type": "text", "text": _clip_tail(last_text, last_max)},
+                       *[b for b in last_blocks if b.get("type") != "text"]]
+    last_entry = (last_role, last_blocks)
+    used = entry_size(*last_entry)
+
+    first_role, first_blocks = entries[0]
+    first_cap = max(2000, min(24_000, (budget - used) // 3))
+    if _blocks_chars(first_blocks) > first_cap:
+        first_text = "".join(b.get("text") or "" for b in first_blocks if b.get("type") == "text")
+        first_blocks = [{"type": "text", "text": _clip_head_tail(first_text, first_cap)},
+                        *[b for b in first_blocks if b.get("type") != "text"]]
+    first_entry = (first_role, first_blocks)
+    used += entry_size(*first_entry) + 120
+
+    kept_rev = [last_entry]
+    omitted = 0
+    single_cap = max(4000, budget // 4)
+    for idx in range(len(entries) - 2, 0, -1):
+        role, blocks = entries[idx]
+        if _blocks_chars(blocks) > single_cap:
+            txt = "".join(b.get("text") or "" for b in blocks if b.get("type") == "text")
+            blocks = [{"type": "text", "text": _clip_head_tail(txt, single_cap)},
+                      *[b for b in blocks if b.get("type") != "text"]]
+        sz = entry_size(role, blocks)
+        if used + sz <= budget:
+            kept_rev.append((role, blocks))
+            used += sz
+        else:
+            omitted = idx
+            break
+    kept_tail = list(reversed(kept_rev))
+    if omitted > 0:
+        return [first_entry, ("", [{"type": "text", "text": OMITTED_TURNS.format(count=omitted)}]), *kept_tail]
+    return [first_entry, *kept_tail]
+
+
 def _text(message) -> str:
     """A message's text, without its images."""
     content = message.get("content")
@@ -197,7 +276,8 @@ def _close(holder):
     peer, holder["peer"] = holder.get("peer"), None
     if peer is not None:
         peer.close()
-    shutil.rmtree(holder["directory"], ignore_errors=True)
+    if holder.get("ephemeral", True):
+        shutil.rmtree(holder["directory"], ignore_errors=True)
 
 
 class AcpModel:
@@ -212,7 +292,7 @@ class AcpModel:
     # as cost is the list price of the call, which a spending account does not charge.
     plan = True
 
-    def __init__(self, config, argv, environment=None, auth_method=None):
+    def __init__(self, config, argv, environment=None, auth_method=None, *, session_store=None):
         self.agent = str(config.get("agent") or "acp")
         self.model = config.get("model") or None
         self.effort = config.get("reasoning_effort") or None
@@ -234,8 +314,15 @@ class AcpModel:
         self.sessions = {}
         self.capabilities = {}
         self.available_commands = []
-        # The agent works nowhere: an empty directory of this model's own.
-        self.holder = {"peer": None, "directory": tempfile.mkdtemp(prefix="harness-acp-model-")}
+        raw_store = session_store if session_store is not None else config.get("session_store")
+        self.store_dir = Path(raw_store) if raw_store else None
+        if self.store_dir is not None:
+            cwd = self.store_dir / "cwd"
+            cwd.mkdir(parents=True, exist_ok=True)
+            self.holder = {"peer": None, "directory": str(cwd), "ephemeral": False}
+        else:
+            # The agent works nowhere: an empty directory of this model's own.
+            self.holder = {"peer": None, "directory": tempfile.mkdtemp(prefix="harness-acp-model-"), "ephemeral": True}
         weakref.finalize(self, _close, self.holder)
 
     def close(self):
@@ -308,11 +395,126 @@ class AcpModel:
 
     # ------------------------------------------------------------ sessions
 
+    def _resume_method(self) -> str | None:
+        """Standard ACP v1 session resumption method advertised by the agent: prefer lightweight
+        `session/resume` (no history replay), falling back to `session/load`."""
+        lifecycle = self.capabilities.get("sessionCapabilities") or {}
+        if lifecycle.get("resume") is not None:
+            return "session/resume"
+        if self.capabilities.get("loadSession") or lifecycle.get("load") is not None:
+            return "session/load"
+        return None
+
+    def _store_path(self) -> Path | None:
+        return (self.store_dir / "sessions.json") if self.store_dir is not None else None
+
+    def _read_store(self) -> list[dict]:
+        path = self._store_path()
+        if path is None or not path.is_file():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        rows = data.get("sessions") if isinstance(data, dict) else None
+        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("keys"), list)] \
+            if isinstance(rows, list) else []
+
+    def _write_store(self, rows: list[dict]) -> None:
+        path = self._store_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            kept = sorted(rows, key=lambda r: float(r.get("used") or 0.0), reverse=True)[:STORED_SESSIONS]
+            payload = json.dumps({"schema": 1, "sessions": kept}, ensure_ascii=False)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _save_stored(self, conversation: _Conversation) -> None:
+        if self.store_dir is None or not conversation.keys:
+            return
+        with self.lock:
+            rows = [r for r in self._read_store() if r.get("id") != conversation.id]
+            rows.append({
+                "id": conversation.id,
+                "cwd": self.holder["directory"],
+                "keys": list(conversation.keys),
+                "system": conversation.system,
+                "native_system": bool(conversation.native_system),
+                "window": conversation.window,
+                "cost": float(conversation.cost or 0.0),
+                "used": time.time(),
+            })
+            self._write_store(rows)
+
+    def _forget_stored(self, session_id: str) -> None:
+        if self.store_dir is None:
+            return
+        with self.lock:
+            rows = self._read_store()
+            kept = [r for r in rows if r.get("id") != session_id]
+            if len(kept) != len(rows):
+                self._write_store(kept)
+
+    def _try_resume_stored(self, peer, keys) -> _Conversation | None:
+        method = self._resume_method()
+        if method is None or self.store_dir is None:
+            return None
+        with self.lock:
+            active_ids = set(self.sessions)
+            candidates = []
+            for row in self._read_store():
+                sid = row["id"]
+                if sid in active_ids:
+                    continue
+                match = _follows(row["keys"], keys)
+                if match is not None:
+                    candidates.append((match, float(row.get("used") or 0.0), row))
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for found, _, row in candidates:
+            sid = row["id"]
+            cwd = str(row.get("cwd") or self.holder["directory"])
+            os.makedirs(cwd, exist_ok=True)
+            conversation = _Conversation(sid, str(row.get("system") or ""), bool(row.get("native_system")))
+            conversation.window = row.get("window")
+            conversation.cost = float(row.get("cost") or 0.0)
+            conversation.keys = list(row["keys"][:found])
+            conversation.dropped = len(row["keys"]) - found
+            conversation.sent = found
+            with self.lock:
+                if sid in self.sessions:
+                    continue
+                self.sessions[sid] = conversation
+            try:
+                answer = peer.request(method, {
+                    "sessionId": sid, "cwd": cwd, "mcpServers": [], "_meta": self.meta,
+                }).result(45)
+                # Per ACP spec, session/load replays prior turns via session/update before returning.
+                while True:
+                    try:
+                        conversation.updates.get_nowait()
+                    except Empty:
+                        break
+                self._configure(peer, conversation, answer if isinstance(answer, dict) else {})
+                with self.lock:
+                    idle = sorted((r for r in self.sessions.values() if not r.busy), key=lambda r: r.used)
+                    for stale in idle[:max(0, len(idle) - SESSIONS)]:
+                        self._evict(stale, peer)
+                return conversation
+            except BaseException:
+                with self.lock:
+                    self.sessions.pop(sid, None)
+                self._forget_stored(sid)
+        return None
+
     def _session(self, system, keys, *, fresh=False):
         """The idle session that can go on with `keys`, or a new one: (conversation, whether
-        it is new). A session goes on when the request follows from what it saw (_follows):
-        it begins and goes on as the session did, possibly without a reply at its end. What
-        changed is told (_prompt). Among several, the one that shares most with the request."""
+        it is new). Checks in-memory sessions first, then resumes persisted ACP sessions via
+        standard `session/resume` or `session/load` before falling back to `session/new`."""
         peer = self._peer()
         if not fresh:
             with self.lock:
@@ -327,6 +529,9 @@ class AcpModel:
                     best.keys = best.keys[:found]
                     best.sent = found          # the request's messages from here on are new to it
                     return best, False
+            resumed = self._try_resume_stored(peer, keys)
+            if resumed is not None:
+                return resumed, False
             self._why_new(system, keys)
         native = bool((((self.capabilities.get("sessionCapabilities") or {}).get("systemPrompt") or {})
                        .get("mode") or {}).get("override") is not None) and bool(system)
@@ -339,7 +544,7 @@ class AcpModel:
             self.sessions[conversation.id] = conversation
             idle = sorted((row for row in self.sessions.values() if not row.busy), key=lambda row: row.used)
             for stale in idle[:max(0, len(idle) - SESSIONS)]:
-                self._drop(stale, peer)
+                self._evict(stale, peer)
         try:
             self._configure(peer, conversation, answer)
         except BaseException:
@@ -370,6 +575,17 @@ class AcpModel:
                              "had_at": conversation.shapes.get(seen[same]) if same < len(seen) else None})
         with open(path, "a", encoding="utf-8") as file:
             file.write(json.dumps({"time": time.time(), "sessions": rows}) + "\n")
+
+    def _evict(self, conversation, peer):
+        """Evict an idle session from RAM. When the agent supports resume/load, keep the server-side
+        session intact so it can be re-attached later via session/resume or session/load."""
+        self.sessions.pop(conversation.id, None)
+        if self._resume_method() is None and self.store_dir is None:
+            if (self.capabilities.get("sessionCapabilities") or {}).get("close") is not None and not peer.closed:
+                try:
+                    peer.request("session/close", {"sessionId": conversation.id})
+                except (RuntimeError, ValueError):
+                    pass
 
     def _drop(self, conversation, peer):
         self.sessions.pop(conversation.id, None)
@@ -492,9 +708,17 @@ class AcpModel:
         if len(messages) == 1 and messages[0].get("role") == "user":
             return prompt + _blocks(messages[0].get("content"), images)
         prompt.append({"type": "text", "text": HISTORY})
-        for message in messages:
-            prompt.append({"type": "text", "text": f"\n[{message.get('role')}]\n"})
-            prompt.extend(_blocks(message.get("content"), images))
+        if new:
+            header_chars = _blocks_chars(prompt)
+            msg_budget = max(24_000, REPLAY_MAX_CHARS - header_chars)
+            entries = _fit_replay(messages, images, msg_budget)
+        else:
+            entries = [(str(message.get("role") or "user"), _blocks(message.get("content"), images))
+                       for message in messages]
+        for role, blocks in entries:
+            if role:
+                prompt.append({"type": "text", "text": f"\n[{role}]\n"})
+            prompt.extend(blocks)
         return prompt
 
     def __call__(self, url, headers, payload, timeout, on_text=None, *, cancellation=None):
@@ -587,6 +811,7 @@ class AcpModel:
                 conversation.shapes = {**self._shapes, conversation.keys[-1]: _shape({"role": "assistant", "content": reply})}
                 conversation.used = time.monotonic()
                 kept = True
+                self._save_stored(conversation)
                 usage = answer.get("usage") or {}
                 spent = prior_cost + (conversation.cost - cost)
                 return {"id": conversation.id,
@@ -605,3 +830,5 @@ class AcpModel:
                         conversation.busy = False
                     else:  # what the session holds is no longer known
                         self._drop(conversation, peer)
+                if not kept:
+                    self._forget_stored(conversation.id)

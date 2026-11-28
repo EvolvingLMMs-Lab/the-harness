@@ -18,7 +18,14 @@ from harness.runtime.decision.model import ChatModel
 
 sys.path.insert(0, str(helpers.ROOT / "packages" / "external-agents"))
 from harness_external_agents import host as agents_host
-from harness_external_agents.model import HISTORY, NO_IMAGE, ROLE, AcpModel
+from harness_external_agents.model import (
+    HISTORY,
+    NO_IMAGE,
+    REPLAY_MAX_CHARS,
+    ROLE,
+    SESSIONS,
+    AcpModel,
+)
 
 
 # An ACP agent that answers each prompt with the number of the turn in its session and what
@@ -46,9 +53,29 @@ for line in sys.stdin:
     log.write(json.dumps(message) + "\n")
     log.flush()
     if method == "initialize":
+        session_caps = {}
+        if "system" in features:
+            session_caps["systemPrompt"] = {"mode": {"override": {}}}
+        if "resume" in features:
+            session_caps["resume"] = {}
         capabilities = {"promptCapabilities": {"image": "image" in features},
-                        "sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}} if "system" in features else {}}
+                        **({"loadSession": True} if "load" in features else {}),
+                        **({"sessionCapabilities": session_caps} if session_caps else {})}
         send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": capabilities})
+    elif method in ("session/resume", "session/load"):
+        sid = params["sessionId"]
+        if "reject_resume" in features:
+            send(id=message["id"], error={"code": -32000, "message": f"unknown session {sid}"})
+        else:
+            sessions.setdefault(sid, 1)
+            if method == "session/load":
+                # Per ACP spec, session/load replays prior turns via session/update before returning.
+                say(sid, "REPLAYED_OLD_CHUNK_MUST_BE_IGNORED")
+            send(id=message["id"], result={"sessionId": sid, "configOptions": [] if "plain" in features else [
+                {"id": "mode", "category": "mode", "currentValue": "auto", "options": [{"value": "auto"}, {"value": "default"}]},
+                {"id": "model", "category": "model", "currentValue": "small", "options": [{"value": "small"}, {"value": "large"}]},
+                {"id": "effort", "category": "thought_level", "currentValue": "default", "options": [{"value": "default"}, {"value": "high"}]},
+            ]})
     elif method == "session/new":
         name = f"s{len(sessions) + 1}"
         sessions[name] = 0
@@ -430,6 +457,87 @@ for line in sys.stdin:
         with patch("harness.extensions.modules", return_value=[SimpleNamespace()]):
             with self.assertRaisesRegex(ValueError, "harness install external-agents"):
                 ChatModel({"backend": "acp", "agent": "acp:test", "model": "large"})
+
+    def test_persisted_session_resumes_across_process_restart_via_session_resume(self):
+        store = Path(self.temporary.name) / "acp-store-resume"
+        m1 = self.model("resume,load", session_store=store)
+        first = m1("", {}, request(user("turn-1-big-context " + ("X" * 2000))), 5)
+        self.assertEqual(first["usage"]["session"], "new")
+        sid = first["id"]
+        m1.close()  # simulate desktop app restart / TaskRun hibernation & process exit
+
+        # Brand-new AcpModel process sharing the same persistent store resumes via standard session/resume
+        # (preferring lightweight resume over load) and sends ONLY the new message (zero history replay!).
+        m2 = self.model("resume,load", session_store=store)
+        second = m2("", {}, request(user("turn-1-big-context " + ("X" * 2000)),
+                                    assistant(self.text(first)),
+                                    user("turn-2-followup")), 5)
+        self.assertEqual(second["usage"]["session"], "continued")
+        self.assertEqual(second["id"], sid)
+        self.assertEqual(len(self.sent("session/resume")), 1)
+        self.assertEqual(self.sent("session/resume")[0]["sessionId"], sid)
+        self.assertEqual(len(self.sent("session/load")), 0)
+        self.assertEqual(len(self.sent("session/new")), 1)
+        self.assertEqual(self.sent("session/prompt")[-1]["prompt"], [{"type": "text", "text": "turn-2-followup"}])
+        self.assertEqual(os.listdir(store / "cwd"), [])
+
+    def test_persisted_session_resumes_via_session_load_draining_replay_updates(self):
+        store = Path(self.temporary.name) / "acp-store-load"
+        m1 = self.model("load", session_store=store)
+        first = m1("", {}, request(user("initial")), 5)
+        sid = first["id"]
+        m1.close()
+
+        # Agent advertises only loadSession (no resume): resumes via session/load and discards replayed updates.
+        m2 = self.model("load", session_store=store)
+        second = m2("", {}, request(user("initial"), assistant(self.text(first)), user("after-load")), 5)
+        self.assertEqual(second["usage"]["session"], "continued")
+        self.assertEqual(second["id"], sid)
+        self.assertEqual(len(self.sent("session/load")), 1)
+        self.assertNotIn("REPLAYED_OLD_CHUNK_MUST_BE_IGNORED", self.text(second))
+        self.assertEqual(self.sent("session/prompt")[-1]["prompt"], [{"type": "text", "text": "after-load"}])
+
+    def test_rejected_session_resume_forgets_stale_handle_and_falls_back_to_session_new(self):
+        store = Path(self.temporary.name) / "acp-store-stale"
+        m1 = self.model("resume", session_store=store)
+        first = m1("", {}, request(user("first-turn")), 5)
+        stale_sid = first["id"]
+        m1.close()
+
+        # Server no longer knows stale_sid -> AcpModel forgets stale handle and falls back cleanly to session/new.
+        m2 = self.model("resume,reject_resume", session_store=store)
+        second = m2("", {}, request(user("first-turn"), assistant(self.text(first)), user("second-turn")), 5)
+        self.assertEqual(second["usage"]["session"], "new")
+        self.assertEqual(len(self.sent("session/resume")), 1)
+        self.assertEqual(self.sent("session/resume")[0]["sessionId"], stale_sid)
+        self.assertTrue(self.text(second).endswith("second-turn"))
+        # Stale handle replaced by the new session in the persistent store.
+        stored = json.loads((store / "sessions.json").read_text(encoding="utf-8"))["sessions"]
+        self.assertEqual([row["id"] for row in stored], [second["id"]])
+
+    def test_non_resumable_oversized_replay_preserves_first_and_latest_tail_and_continues(self):
+        self.assertGreaterEqual(SESSIONS, 16)
+        model = self.model()
+        history = [user("INITIAL_ANCHOR_MSG")]
+        for i in range(1, 30):
+            history.append(user(f"TURN_{i:02d} " + ("U" * 3500)))
+            history.append(assistant(f"REPLY_{i:02d} " + ("A" * 3500)))
+        history.append(user("BRAND_NEW_LATEST_PROMPT"))
+
+        first = model("", {}, request(*history, system="SYSTEM"), 10)
+        self.assertEqual(first["usage"]["session"], "new")
+        sent = "".join(block["text"] for block in self.sent("session/prompt")[0]["prompt"])
+        self.assertLessEqual(len(sent), REPLAY_MAX_CHARS + 2000)
+        self.assertIn("INITIAL_ANCHOR_MSG", sent)
+        self.assertIn("earlier message(s) omitted to fit session replay budget", sent)
+        self.assertNotIn("TURN_02", sent)
+        self.assertIn("REPLY_29", sent)
+        self.assertTrue(sent.endswith("BRAND_NEW_LATEST_PROMPT"))
+
+        # Next turn still matches full conversation.keys and continues incrementally.
+        second = model("", {}, request(*history, assistant(self.text(first)), user("NEXT_MSG"), system="SYSTEM"), 10)
+        self.assertEqual(second["usage"]["session"], "continued")
+        self.assertEqual(self.sent("session/prompt")[1]["prompt"], [{"type": "text", "text": "NEXT_MSG"}])
 
 
 class AcpModelEntryTests(unittest.TestCase):
