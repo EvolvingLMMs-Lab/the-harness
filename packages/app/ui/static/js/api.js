@@ -100,6 +100,8 @@ export const agent = {
     chat: (identity, chat, after) => get('/api/agent/chat', { identity, chat, after }),
     // The owner's words into the chat's queue: {queued: id, chat}. `more`: {place, files}.
     say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
+    // Live mid-turn steering into the active chat brain: {steered: true, chat} or queued fallback.
+    steer: (identity, chat, text, more = {}) => post('/api/agent/steer', { identity, chat, text, ...more }),
     // What waits in the chat: {chat, held, running: null | {id, text, since}, queued: [{id, text, queued}]}.
     queue: (identity, chat) => get('/api/agent/queue', { identity, chat }),
     // action: edit {id, text} | remove {id} | clear | send_now {id} | resume → the queue after it.

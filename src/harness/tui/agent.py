@@ -269,7 +269,29 @@ class AgentChat:
         raise ValueError("an identity's chat does not end: /clear starts another one, /exit leaves")
 
     def steer(self, text, files=()):
-        raise ValueError("an identity's turn is not steered: send the message, it is queued for its next turn")
+        """Deliver a live mid-turn message directly into the running single-brain chat."""
+        uploaded, fallback = [], []
+        for raw in files or ():
+            path = Path(str(raw)).expanduser()
+            if not path.is_file():
+                fallback.append(str(raw))
+                continue
+            try:
+                encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+                mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+                res = self.client.post("attach", {"chat": self.chat, "name": path.name, "type": mime, "data": encoded})
+                if isinstance(res, dict) and res.get("id"):
+                    uploaded.append(res["id"])
+                else:
+                    fallback.append(str(raw))
+            except Exception:
+                fallback.append(str(raw))
+        body = {"chat": self.chat, "text": message(text, fallback)}
+        if uploaded:
+            body["files"] = uploaded
+        answer = self.client.post("steer", body)
+        self.nudge()
+        return answer
 
     terminal_input = steer
 
@@ -327,10 +349,17 @@ def lines(record) -> list:
     if kind == "reply":
         return [("answer", str(record.get("text") or ""))]
     if kind == "action":
+        verb = str(record.get("verb") or "action")
         args = record.get("args") or {}
+        if verb == "python":
+            what = record.get("goal") or str(args.get("code") or "").splitlines()[0] if args.get("code") else ""
+            return [(f"▸ run · {_text(what, 100)}" if what else "▸ run", "#5f87ff")]
+        if verb == "delegate":
+            what = record.get("goal") or args.get("task") or ""
+            return [(f"▸ sub-agent · {_text(what, 100)}" if what else "▸ sub-agent", "#5f87ff")]
         what = record.get("goal") or args.get("text") or args.get("command") or ""
         target = f" {record['object']}" if record.get("object") else ""
-        return [(f"▸ {record.get('verb')}{target}" + (f" · {_text(what, 100)}" if what else ""), "#5f87ff")]
+        return [(f"▸ {verb}{target}" + (f" · {_text(what, 100)}" if what else ""), "#5f87ff")]
     if kind == "outcome":
         end = record.get("end") or "unknown"
         mark, colour = MARKS.get(end, ("·", "dim"))

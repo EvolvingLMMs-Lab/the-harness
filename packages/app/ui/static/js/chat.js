@@ -38,6 +38,14 @@ export function call(r) {
         const g = String(r.goal || (a && a.goal) || '').trim()
         return g ? `${tt('任务', 'Task')} · ${g.length > 90 ? g.slice(0, 89) + '…' : g}` : tt('任务', 'Task')
     }
+    if (verb === 'python') {
+        const g = String(r.goal || (a && a.code) || '').trim().split('\n')[0]
+        return g ? `${tt('运行', 'Run')} ${g.length > 72 ? g.slice(0, 71) + '…' : g}` : tt('运行代码', 'Run code')
+    }
+    if (verb === 'delegate') {
+        const g = String(r.goal || (a && a.task) || '').trim()
+        return g ? `${tt('子代理', 'Sub-agent')} · ${g.length > 80 ? g.slice(0, 79) + '…' : g}` : tt('子代理', 'Sub-agent')
+    }
     const short = (s) => { const t = String(s || '').trim(); return t.length > 72 ? t.slice(0, 71) + '…' : t }
     if (verb.endsWith('.read') || verb === 'read_file') return `${tt('读取', 'Read')} ${short((a && (a.path || a.file)) || r.object || args(r.args))}`
     if (verb.endsWith('.write') || verb.endsWith('.edit') || verb === 'edit_file') return `${tt('编辑', 'Edit')} ${short((a && (a.path || a.file)) || r.object || args(r.args))}`
