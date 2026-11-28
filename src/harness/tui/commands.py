@@ -438,15 +438,17 @@ class Commands:
             rows = (await self._request(client.get, "chats"))["chats"]
             mine = next((row for row in rows if row["chat"] == conversation.chat), {})
             where = f"{place}" + (" (an isolated copy)" if isolation else "") if place else "nowhere in particular: it decides per task"
-            if mine.get("kind") == "new":
+            if mine.get("kind") == "new" and not mine.get("workspace_locked"):
                 await self._request(client.post, "chats", {"action": "place", "chat": conversation.chat, "place": place,
                                                            "isolation": isolation})
                 self.note(f"This chat works in {where}")
             elif place:
-                # the main conversation is tied to no place: a chat of its own is opened on the project
+                # A started conversation stays bound to its workspace; open a new chat on the chosen project.
                 chat = (await self._request(client.post, "new_chat", {"title": "New chat", "place": place,
                                                                       **({"isolation": isolation} if isolation else {})}))["chat"]
                 self._switch(conversation.host, chat, f"New chat · {where}")
+            elif mine.get("workspace_locked"):
+                self.note("This conversation is bound to its workspace; start a new conversation with /new", "yellow")
             else:
                 self.note("The main conversation is tied to no place already: it decides per task")
 

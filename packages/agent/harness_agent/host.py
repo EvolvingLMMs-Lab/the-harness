@@ -236,6 +236,7 @@ def chats(server, body):
         rewound = found.chat_change(_one(body.get("chat")), action, title=body.get("title"), model=body.get("model"),
                                     effort=body.get("effort"), model_options=body.get("model_options"),
                                     place=body.get("place"), isolation=body.get("isolation"),
+                                    base_branch=body.get("base_branch"), worktree_path=body.get("worktree_path"),
                                     mode=body.get("mode"), seq=body.get("seq"),
                                     restore_files=bool(body.get("restore_files")))
     archived = body.get("archived")
@@ -388,7 +389,8 @@ def new_chat(server, body):
         found.chats.update(chat, mode=body["mode"])
     if body.get("place"):
         try:
-            found.work_in(chat, body["place"], body.get("isolation"))
+            found.work_in(chat, body["place"], body.get("isolation"),
+                          base_branch=body.get("base_branch"), worktree_path=body.get("worktree_path"))
         except Problem:
             found.chats.delete(chat)
             raise
@@ -725,7 +727,7 @@ def commands(server, body):
 
 
 def worktree(server, body):
-    """GET/POST {identity, chat, action: status | merge | discard}: manage a chat's isolated git worktree."""
+    """GET/POST {identity, chat, action: status | list | merge | discard}: inspect or manage a chat's git worktree."""
     from . import places as places_module
 
     found = _life(server, body)
@@ -733,15 +735,27 @@ def worktree(server, body):
     action = str(_one(body.get("action")) or "status")
     meta = found.chats.meta(name)
     if action == "status":
-        return places_module.worktree_status(meta)
+        return {**places_module.worktree_status(meta), "workspace_locked": found.chats.has_started(name)}
+    if action == "list":
+        place_id = _one(body.get("place")) or meta.get("place")
+        place = found.places.get(place_id) if place_id else None
+        folder = place.row.get("folder") if (place is not None and place.kind == "folder") else None
+        info = places_module.git_workspace_info(folder) if folder else {"git": False, "root": "", "current_branch": "", "branches": [], "worktrees": []}
+        return {**info, **places_module.worktree_status(meta), "place": place_id, "workspace_locked": found.chats.has_started(name)}
     if action == "merge":
-        return places_module.merge_copy(meta)
+        try:
+            return places_module.merge_copy(meta)
+        except ValueError as error:
+            raise Problem(str(error), "resolve working tree changes and try again", code="worktree_merge") from None
     if action == "discard":
-        res = places_module.discard_copy(meta)
+        try:
+            res = places_module.discard_copy(meta)
+        except ValueError as error:
+            raise Problem(str(error), "only Harness-created worktrees can be discarded automatically", code="worktree_discard") from None
         found.chats.update(name, isolation=None, copy=None)
         found.sessions.pop(name, None)
         return res
-    raise Problem(f"no worktree action {action!r}", "the actions are status, merge and discard", code="no_action")
+    raise Problem(f"no worktree action {action!r}", "the actions are status, list, merge and discard", code="no_action")
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,

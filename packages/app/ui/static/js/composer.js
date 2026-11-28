@@ -307,7 +307,7 @@ async function runSlashAction(app, name, arg = '') {
         pickModel(app)
         return true
     }
-    if (cmd === 'project' || cmd === 'where') { pickWhere(app); return true }
+    if (cmd === 'project' || cmd === 'where') { pickWhere(app, null, { fromSlash: true }); return true }
     if (cmd === 'diff') { app.openPanel && app.openPanel('changes'); return true }
     if (cmd === 'context') { app.openContext && app.openContext(); return true }
     if (cmd === 'usage' || cmd === 'cost' || cmd === 'stats') { app.openSettings && app.openSettings('usage'); return true }
@@ -1429,16 +1429,42 @@ async function describe(app, m) {
 // each message, and remembered by this window.
 const mainWhere = perChat('where')
 const placeOf = (app, id) => (app.life.places || []).find((p) => p.id === id) || null
+export function isWorkspaceLocked(app) {
+    const row = chatRow(app)
+    if (!row || row.kind !== 'new') return false
+    if (row.workspace_locked) return true
+    return (app.records[app.chat] || []).some((r) => r.event === 'user' || r.event === 'reply' || r.event === 'turn_started')
+}
 export function whereOf(app) {
     const row = chatRow(app)
-    if (row.kind === 'new') return { kind: 'new', place: placeOf(app, row.place) ? row.place : null, isolation: row.isolation || null, branch: row.branch || '' }
-    if (row.kind === 'main') { const kept = mainWhere.get(app, ''); return { kind: 'main', place: placeOf(app, kept) ? kept : null, isolation: null } }
+    if (row.kind === 'new') {
+        return {
+            kind: 'new',
+            place: placeOf(app, row.place) ? row.place : null,
+            isolation: row.isolation || null,
+            branch: row.branch || '',
+            base_branch: row.base_branch || '',
+            folder: row.folder || '',
+            managed: row.worktree_managed !== false,
+            locked: isWorkspaceLocked(app),
+        }
+    }
+    if (row.kind === 'main') { const kept = mainWhere.get(app, ''); return { kind: 'main', place: placeOf(app, kept) ? kept : null, isolation: null, locked: false } }
     return null
 }
-async function setWhere(app, place, isolation = null) {
+async function setWhere(app, place, isolation = null, extra = {}) {
     const row = chatRow(app)
     if (row.kind === 'main') { mainWhere.set(app, place || ''); return draw(app) }
-    const r = await agent.chatsAct(app.identity.id, 'place', app.chat, { place: place || null, isolation })
+    if (isWorkspaceLocked(app)) {
+        if (place && app.newProjectChat) return app.newProjectChat(place, isolation, extra)
+        return toast(tt('该对话已绑定当前工作空间，请新建对话切换项目', 'This conversation is bound to its workspace; start a new conversation to switch projects'))
+    }
+    const r = await agent.chatsAct(app.identity.id, 'place', app.chat, {
+        place: place || null,
+        isolation,
+        ...(extra.base_branch ? { base_branch: extra.base_branch } : {}),
+        ...(extra.worktree_path ? { worktree_path: extra.worktree_path } : {}),
+    })
     if (!r.ok) return said(r, tt('没改成', 'It was not changed'))
     if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
     draw(app); app.kick()
@@ -1465,32 +1491,167 @@ export function pickMode(app, anchor) {
         { label: tt('权限设置…', 'Permissions…'), icon: 'settings', run: () => app.openSettings('permissions') },
     ], { side: 'top', align: 'start', label: tt('权限模式', 'Permission mode') })
 }
-export function pickWhere(app, anchor) {
+export function pickWhere(app, anchor, { fromSlash = false } = {}) {
     const at = whereOf(app)
     if (!at) return
+    const locked = !!at.locked
+    // Started project conversations are immutably bound to their workspace (Codex / Claude Code / Antigravity).
+    // Clicking the read-only badge does nothing; `/project` opens a new conversation on the chosen project.
+    if (locked && !fromSlash) return
     const places = app.life.places || [], own = at.kind === 'new'
     const projects = places.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
     const others = places.filter((p) => ['browser', 'desktop'].includes(p.kind))
     const clean = (p) => (p.title || p.id).replace(/^folder\s*·\s*/i, '')
+    const pick = (placeId, iso = null) => (locked && app.newProjectChat ? app.newProjectChat(placeId, iso) : setWhere(app, placeId, iso))
     const items = [
-        { head: tt('项目', 'Project') },
-        { label: tt('无项目', 'No project'), sub: '', checked: !at.place, run: () => setWhere(app, null) },
+        { head: locked ? tt('在新对话打开项目', 'New conversation in project') : tt('项目', 'Project') },
+        ...(!locked ? [{ label: tt('无项目', 'No project'), sub: '', checked: !at.place, run: () => setWhere(app, null) }] : []),
         ...projects.flatMap((p) => [
             {
                 label: clean(p),
                 sub: p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || ''),
                 icon: p.kind === 'ssh' ? 'server' : 'folder',
-                checked: at.place === p.id && at.isolation !== 'worktree',
-                run: () => setWhere(app, p.id),
+                checked: !locked && at.place === p.id && at.isolation !== 'worktree',
+                run: () => pick(p.id),
             },
-            ...(own && p.kind === 'folder' && p.git ? [{ label: `${clean(p)} · Worktree`, sub: '', icon: 'branch', checked: at.place === p.id && at.isolation === 'worktree', run: () => setWhere(app, p.id, 'worktree') }] : []),
+            ...(own && p.kind === 'folder' && p.git ? [{ label: `${clean(p)} · Worktree`, sub: '', icon: 'branch', checked: !locked && at.place === p.id && at.isolation === 'worktree', run: () => pick(p.id, 'worktree') }] : []),
         ]),
         { label: tt('打开本地文件夹…', 'Open local folder…'), icon: 'folderPlus', run: () => openFolder(app) },
         { label: tt('连接 SSH 远程项目…', 'Connect SSH project…'), icon: 'server', run: () => openSshProject(app) },
-        ...(others.length ? [{ head: tt('环境', 'Places') }] : []),
-        ...others.map((p) => ({ label: p.title || p.id, icon: p.kind === 'browser' ? 'browser' : 'terminal', checked: at.place === p.id, run: () => setWhere(app, p.id) })),
+        ...(!locked && others.length ? [{ head: tt('环境', 'Places') }] : []),
+        ...(!locked ? others.map((p) => ({ label: p.title || p.id, icon: p.kind === 'browser' ? 'browser' : 'terminal', checked: at.place === p.id, run: () => setWhere(app, p.id) })) : []),
     ]
     menu(anchor && document.contains(anchor) ? anchor : $('.pick.where'), items, { side: 'top', align: 'start', label: tt('项目', 'Project'), filter: projects.length > 8 ? tt('搜索项目', 'Find project') : '' })
+}
+
+export async function pickWorktree(app, anchor) {
+    const at = whereOf(app)
+    if (!at || !at.place || at.kind !== 'new') return
+    const p = placeOf(app, at.place)
+    if (!p || p.kind !== 'folder' || !p.git) return
+    const trigger = anchor && document.contains(anchor) ? anchor : ($('.pick.wt:not([hidden])') || $('.sb-branch') || $('.pick.where'))
+    const info = (await agent.worktree(app.identity.id, app.chat, { action: 'list', place: at.place })) || {}
+    const locked = !!(info.workspace_locked || at.locked)
+    const branches = Array.isArray(info.branches) ? info.branches : []
+    const worktrees = Array.isArray(info.worktrees) ? info.worktrees : []
+    const secondaryWts = worktrees.filter((w) => !w.main)
+    const curPath = (info.root || at.folder || '').toLowerCase()
+    const items = []
+
+    if (!locked) {
+        const isManagedWt = at.isolation === 'worktree' && at.managed !== false
+        items.push({ head: tt('工作空间', 'Workspace') })
+        items.push({
+            label: tt('本地目录', 'Local'),
+            sub: info.current_branch ? `${info.current_branch}` : (p.folder || ''),
+            icon: 'folder',
+            checked: at.isolation !== 'worktree',
+            run: () => setWhere(app, at.place, null),
+        })
+        items.push({
+            label: tt('新建隔离 Worktree', 'New worktree'),
+            sub: info.current_branch ? `${tt('基于', 'from')} ${info.current_branch}` : '',
+            icon: 'branch',
+            checked: isManagedWt && !at.base_branch,
+            run: () => setWhere(app, at.place, 'worktree'),
+        })
+        const otherBranches = branches.filter((b) => b && b !== info.current_branch && !b.startsWith('harness/')).slice(0, 8)
+        if (otherBranches.length) {
+            items.push({ head: tt('基于其他分支新建 Worktree', 'New worktree from branch') })
+            for (const b of otherBranches) {
+                items.push({
+                    label: b,
+                    icon: 'branch',
+                    checked: isManagedWt && at.base_branch === b,
+                    run: () => setWhere(app, at.place, 'worktree', { base_branch: b }),
+                })
+            }
+        }
+        if (secondaryWts.length) {
+            items.push({ head: tt('已有 Worktree', 'Existing worktrees') })
+            for (const wt of secondaryWts) {
+                const isThis = at.isolation === 'worktree' && curPath && String(wt.path || '').toLowerCase() === curPath
+                items.push({
+                    label: wt.name || wt.branch || wt.path,
+                    sub: wt.branch || wt.path,
+                    icon: 'branch',
+                    checked: isThis,
+                    run: () => setWhere(app, at.place, 'worktree', { worktree_path: wt.path }),
+                })
+            }
+        }
+    } else if (at.isolation === 'worktree') {
+        const metaLine = [info.ahead ? `+${info.ahead}` : '', info.dirty ? tt(`${info.dirty} 项未提交`, `${info.dirty} uncommitted`) : ''].filter(Boolean).join(' · ')
+        items.push({ head: `Worktree · ${info.branch || at.branch || ''}${metaLine ? ` (${metaLine})` : ''}` })
+        if (info.base_branch) {
+            items.push({
+                label: tt(`合并到 ${info.base_branch}`, `Merge into ${info.base_branch}`),
+                icon: 'branch',
+                run: async () => {
+                    const r = await agent.worktreeAct(app.identity.id, app.chat, 'merge')
+                    if (!r.ok) return said(r, tt('合并失败', 'Merge failed'))
+                    toast(tt(`已合并到 ${info.base_branch}`, `Merged into ${info.base_branch}`))
+                    app.kick()
+                },
+            })
+        }
+        if (info.root || at.folder) {
+            items.push({
+                label: tt('打开 Worktree 目录', 'Open worktree folder'),
+                icon: 'folder',
+                run: async () => {
+                    const r = await post('/api/app/open_path', { path: info.root || at.folder })
+                    if (!r.ok) said(r)
+                },
+            })
+        }
+        if (info.managed !== false && at.managed !== false) {
+            items.push({
+                label: tt('丢弃 Worktree', 'Discard worktree'),
+                icon: 'trash',
+                danger: true,
+                run: async () => {
+                    if (!(await confirm({
+                        title: tt('丢弃该 Worktree？', 'Discard this worktree?'),
+                        text: tt('隔离工作目录与分支将被删除，无法恢复。', 'The isolated directory and its branch will be permanently deleted.'),
+                        yes: tt('丢弃', 'Discard'),
+                        danger: true,
+                    }))) return
+                    const r = await agent.worktreeAct(app.identity.id, app.chat, 'discard')
+                    if (!r.ok) return said(r, tt('丢弃失败', 'Discard failed'))
+                    await app.refreshList()
+                    draw(app)
+                    toast(tt('已丢弃 Worktree', 'Worktree discarded'))
+                },
+            })
+        }
+        items.push('-')
+        items.push({
+            label: tt('新建 Worktree 对话', 'New worktree conversation'),
+            icon: 'plus',
+            run: () => app.newProjectChat && app.newProjectChat(at.place, 'worktree'),
+        })
+    } else {
+        items.push({ head: `${info.current_branch || tt('本地目录', 'Local')}` })
+        items.push({
+            label: tt('新建 Worktree 对话', 'New worktree conversation'),
+            icon: 'branch',
+            run: () => app.newProjectChat && app.newProjectChat(at.place, 'worktree'),
+        })
+        if (secondaryWts.length) {
+            items.push({ head: tt('在已有 Worktree 新建对话', 'New conversation in worktree') })
+            for (const wt of secondaryWts.slice(0, 6)) {
+                items.push({
+                    label: wt.name || wt.branch || wt.path,
+                    sub: wt.branch || wt.path,
+                    icon: 'branch',
+                    run: () => app.newProjectChat && app.newProjectChat(at.place, 'worktree', { worktree_path: wt.path }),
+                })
+            }
+        }
+    }
+
+    menu(trigger, items, { side: 'top', align: 'start', label: tt('工作空间与 Worktree', 'Workspace & Worktree') })
 }
 
 export async function openSshProject(app, { then, initialHost = '', initialPort = null, initialPath = '', skipHostStep = false } = {}) {
@@ -1864,19 +2025,33 @@ export function draw(app) {
         modeBtn.classList.toggle('mode-full', curMode === 'full')
         modeBtn.classList.toggle('own', curMode !== 'auto')
     }
-    const where = $('.pick.where'), at = whereOf(app)
+    const where = $('.pick.where'), wtBtn = $('.pick.wt'), at = whereOf(app)
     where.hidden = !at
+    if (wtBtn) wtBtn.hidden = true
     if (at) {
         const p = placeOf(app, at.place)
+        const locked = !!at.locked
         const name = p ? (p.title || p.id).replace(/^folder\s*·\s*/i, '') : ''
-        const label = !p ? tt('无项目', 'No project') : `${name}${at.isolation === 'worktree' ? ' · Worktree' : ''}`
-        const html = `${icon(p ? (at.isolation === 'worktree' ? 'branch' : ({ folder: 'folder', ssh: 'server', browser: 'browser', desktop: 'terminal' })[p.kind] || 'folder') : 'folder', 13)}<span>${esc(label)}</span>`
+        const showWtPicker = !!(at.kind === 'new' && !locked && p && p.kind === 'folder' && p.git)
+        const label = !p ? tt('无项目', 'No project')
+            : (!showWtPicker && at.isolation === 'worktree') ? `${name} · Worktree` : name
+        const html = `${icon(p ? (!showWtPicker && at.isolation === 'worktree' ? 'branch' : ({ folder: 'folder', ssh: 'server', browser: 'browser', desktop: 'terminal' })[p.kind] || 'folder') : 'folder', 13)}<span>${esc(label)}</span>`
         if (where._html !== html) { where.innerHTML = html; where._html = html }
         where.classList.toggle('own', !!p)
+        where.classList.toggle('is-locked', locked)
+        where.disabled = locked
         where.dataset.tip = !p ? tt('项目', 'Project')
             : p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}`
-                : at.isolation === 'worktree' ? `Worktree · ${at.branch || ''}`
+                : at.isolation === 'worktree' ? `Worktree · ${at.folder || at.branch || ''}`
                     : p.folder || name
+        if (wtBtn && showWtPicker) {
+            wtBtn.hidden = false
+            const wtLabel = at.isolation === 'worktree' ? 'Worktree' : tt('本地', 'Local')
+            const wtHtml = `${icon(at.isolation === 'worktree' ? 'branch' : 'terminal', 12)}<span>${esc(wtLabel)}</span>`
+            if (wtBtn._html !== wtHtml) { wtBtn.innerHTML = wtHtml; wtBtn._html = wtHtml }
+            wtBtn.classList.toggle('own', at.isolation === 'worktree')
+            wtBtn.dataset.tip = at.isolation === 'worktree' ? (at.folder || at.branch || 'Worktree') : tt('本地目录 / Worktree', 'Local / Worktree')
+        }
     }
     a.disabled = row.kind === 'earlier'
     a.placeholder = row.kind === 'earlier' ? tt('只读对话', 'Read-only') : busy ? tt('继续补充…', 'Add a follow-up…') : tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')

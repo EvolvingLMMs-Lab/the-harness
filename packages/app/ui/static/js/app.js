@@ -439,17 +439,25 @@ app.showSide = () => {
     if (narrow()) root.classList.add('side-open')
     else if (root.classList.contains('side-hidden')) sideToggle()
 }
-async function newChat({ place = null, isolation = null, loose = false } = {}) {
+async function newChat({ place = null, isolation = null, loose = false, base_branch = null, worktree_path = null } = {}) {
     if (!place && !loose && app.view === 'chat' && row().kind === 'new' && app.loaded[app.chat] && !(app.records[app.chat] || []).length && !app.section) return composer.focus()
     const here = composer.whereOf(app)
     const targetPlace = loose ? null : (place || (here && here.kind === 'new' ? here.place : null))
     const targetIso = loose ? null : (isolation || (!place && here && here.kind === 'new' ? here.isolation : null))
-    const r = await agent.newChat(app.identity.id, tt('新对话', 'New conversation'), { title_source: 'default', ...(targetPlace ? { place: targetPlace, ...(targetIso ? { isolation: targetIso } : {}) } : {}) })
+    const r = await agent.newChat(app.identity.id, tt('新对话', 'New conversation'), {
+        title_source: 'default',
+        ...(targetPlace ? {
+            place: targetPlace,
+            ...(targetIso ? { isolation: targetIso } : {}),
+            ...(base_branch ? { base_branch } : {}),
+            ...(worktree_path ? { worktree_path } : {}),
+        } : {}),
+    })
     if (!r.ok) return said(r)
     await refreshList()
     await openChat(r.data.chat)
 }
-app.newProjectChat = (place, isolation = null) => { sidebar.expandProject(place); return newChat({ place, isolation }) }
+app.newProjectChat = (place, isolation = null, extra = {}) => { sidebar.expandProject(place); return newChat({ place, isolation, ...extra }) }
 app.openSshFolder = (placeRow) => composer.openSshProject(app, {
     initialHost: placeRow && (placeRow.target || placeRow.host),
     initialPort: placeRow && placeRow.port ? Number(placeRow.port) : null,
@@ -798,6 +806,7 @@ function actions() {
     on('effort-pick', (n) => composer.pickEffort(app, n))
     on('mode-pick', (n) => composer.pickMode(app, n))
     on('where-pick', (n) => composer.pickWhere(app, n))
+    on('worktree-pick', (n) => composer.pickWorktree(app, n))
     on('approvals-level', (n) => statusbar.approvalsMenu(app, n))
     on('reload', () => location.reload())
     on('refresh', () => app.refresh())

@@ -119,6 +119,8 @@ export const agent = {
     places: (identity, body = {}) => post('/api/agent/places', { identity, ...body }),
     opened: (identity, chat) => post('/api/agent/opened', { identity, chat }),
     commands: (identity, chat) => get('/api/agent/commands', { identity, chat }),
+    worktree: (identity, chat, more = {}) => get('/api/agent/worktree', { identity, chat, ...more }),
+    worktreeAct: (identity, chat, action, more = {}) => post('/api/agent/worktree', { identity, chat, action, ...more }),
     approvals: (identity) => get('/api/agent/approvals', { identity }),
     // The owner's answer to an approval request; the first answer wins. `scope`: 'once' | 'session'.
     answer: (identity, code, accept, reason = '', scope = 'once') => post('/api/agent/approvals', { identity, code, accept, reason, scope }),

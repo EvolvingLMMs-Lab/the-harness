@@ -185,6 +185,32 @@ class Chats:
         return sorted(path.name for path in self.root.iterdir() if path.is_dir()
                       and ((path / "meta.json").exists() or (path / "state.json").exists()))
 
+    def has_started(self, chat) -> bool:
+        """Whether `chat` has started (at least one user/assistant turn recorded or locked)."""
+        meta = self.meta(chat)
+        if meta.get("kind") != "new":
+            return False
+        if meta.get("workspace_locked"):
+            return True
+        path = self.folder(chat) / "events.jsonl"
+        if not path.exists():
+            return False
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                if '"event": "user"' in line or '"event": "reply"' in line or '"event": "turn_started"' in line:
+                    return True
+                try:
+                    ev = json.loads(line).get("event")
+                except ValueError:
+                    continue
+                if ev in ("user", "reply", "turn_started", "action"):
+                    return True
+        except OSError:
+            return False
+        return False
+
     def listing(self, busy=(), *, archived=False, q=None) -> list:
         """The list: the main conversation first, then the pinned, then by the last record,
         newest first. Without `archived` the chats that are not archived, with it the
@@ -215,6 +241,9 @@ class Chats:
                          # of a project its folder and branch
                          "isolation": meta.get("isolation"), "folder": (meta.get("copy") or {}).get("folder"),
                          "branch": (meta.get("copy") or {}).get("branch"),
+                         "base_branch": (meta.get("copy") or {}).get("base_branch"),
+                         "worktree_managed": (meta.get("copy") or {}).get("managed", True) if meta.get("isolation") == "worktree" else None,
+                         "workspace_locked": self.has_started(chat),
                          "archived": bool(meta.get("archived")), **({"match": match} if match is not None else {})})
         rows.sort(key=lambda row: (row["chat"] != MAIN, not row["pinned"], -row["updated"]))
         return rows

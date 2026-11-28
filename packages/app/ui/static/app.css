@@ -1019,6 +1019,11 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .pg-tools .pick.mode-full { color: var(--ar-outcome-refused); background: color-mix(in srgb, var(--ar-outcome-refused) 14%, transparent); font-weight: 500; }
 .pg-tools .pick.warn { color: var(--ar-outcome-failed); border-color: var(--ar-outcome-failed); }
 .pg-tools button.pick::after, .pg-status button.pick::after { content: '▾'; font-size: 10px; color: var(--ar-dim); margin-left: 1px; flex: none; }
+.pg-status button.pick.is-locked { cursor: default; color: var(--ar-muted); }
+.pg-status button.pick.is-locked:hover { background: transparent; color: var(--ar-muted); }
+.pg-status button.pick.is-locked::after { display: none; }
+.pg-status button.sb-branch { cursor: pointer; border-radius: var(--r-sm, 6px); padding: 2px 6px; }
+.pg-status button.sb-branch:hover { background: var(--ar-raise); color: var(--ar-fg); }
 
 
 /* Right panel: clean borderless surface hierarchy matching the left sidebar (no stacked double hairlines) */

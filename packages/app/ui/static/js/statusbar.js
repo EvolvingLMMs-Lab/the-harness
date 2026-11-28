@@ -9,6 +9,7 @@ import { choicesOf } from './names.js'
 
 export const frameHtml = () => `<div class="pg-status" aria-label="${tt('工作区与状态', 'Workspace and status')}">`
     + `<button type="button" class="pick where" data-act="where-pick" data-tip="${tt('工作项目', 'Project')}"></button>`
+    + `<button type="button" class="pick wt" data-act="worktree-pick" data-tip="${tt('工作空间', 'Workspace')}" hidden></button>`
     + `<span class="pg-status-meta" role="status"></span></div>`
 
 function fmtTokens(n) {
@@ -60,7 +61,13 @@ export function draw(app) {
 
     const leftParts = []
     if (branch) {
-        leftParts.push(`<span class="sb sb-branch" data-tip="${esc(ws.folder || row.folder || branch)}">${icon('branch', 12)}<span>${esc(branch)}</span></span>`)
+        const place = row.place ? (app.life.places || []).find((p) => p.id === row.place) : null
+        const canPickWt = !!(place && place.kind === 'folder' && place.git && row.kind === 'new')
+        if (canPickWt) {
+            leftParts.push(`<button type="button" class="sb sb-branch" data-act="worktree-pick" data-tip="${esc(ws.folder || row.folder || branch)}">${icon('branch', 12)}<span>${esc(branch)}</span></button>`)
+        } else {
+            leftParts.push(`<span class="sb sb-branch" data-tip="${esc(ws.folder || row.folder || branch)}">${icon('branch', 12)}<span>${esc(branch)}</span></span>`)
+        }
     }
     const rightParts = []
     const ctxTip = used

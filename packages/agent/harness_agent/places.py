@@ -150,35 +150,123 @@ def repository(folder) -> Path | None:
     return Path(found.stdout.strip()) if found.returncode == 0 and found.stdout.strip() else None
 
 
-def copy(identity, chat, folder) -> dict:
-    """An isolated copy of the project `folder` for one chat: a git worktree of its
-    repository on the branch harness/<chat>, kept with the identity (worktrees/<chat>).
-    {"folder": where the chat works (the same folder inside the copy), "root": the copy,
-    "origin": the project's folder, "branch"}. Made once; a ValueError says why it cannot be."""
+def git_workspace_info(folder) -> dict:
+    """Inspect a local git repository: current branch, local branches, and registered worktrees."""
+    root = repository(folder)
+    if root is None:
+        return {"git": False, "root": "", "current_branch": "", "branches": [], "worktrees": []}
+    cur = _git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if cur == "HEAD":
+        cur = ""
+    raw_branches = _git(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").stdout.splitlines()
+    branches = [b.strip() for b in raw_branches if b.strip()][:60]
+    if cur and cur not in branches:
+        branches.insert(0, cur)
+    worktrees: list[dict] = []
+    wt_out = _git(root, "worktree", "list", "--porcelain")
+    if wt_out.returncode == 0:
+        entry: dict = {}
+        for line in [*wt_out.stdout.splitlines(), ""]:
+            if not line.strip():
+                if entry.get("path") and not entry.get("bare"):
+                    p = Path(entry["path"])
+                    try:
+                        rp = str(p.resolve())
+                    except OSError:
+                        rp = str(p)
+                    worktrees.append({
+                        "path": rp,
+                        "name": p.name or rp,
+                        "branch": entry.get("branch", ""),
+                        "head": entry.get("head", "")[:12],
+                        "main": len(worktrees) == 0,
+                    })
+                entry = {}
+                continue
+            key, _, val = line.partition(" ")
+            val = val.strip()
+            if key == "worktree":
+                entry["path"] = val
+            elif key == "HEAD":
+                entry["head"] = val
+            elif key == "branch":
+                entry["branch"] = val.removeprefix("refs/heads/")
+            elif key == "bare":
+                entry["bare"] = True
+    return {"git": True, "root": str(root.resolve()), "current_branch": cur, "branches": branches, "worktrees": worktrees}
+
+
+def copy(identity, chat, folder, *, base_branch: str | None = None, existing_path: str | None = None) -> dict:
+    """Bind a chat to an isolated git worktree of `folder`:
+    - When `existing_path` is provided, verifies it is a registered worktree of the same git
+      repository and binds it with `managed=False` (never deleted when the chat is removed).
+    - Otherwise creates a managed worktree at `worktrees/<chat>` on branch `harness/<chat>`,
+      optionally branched from `base_branch`."""
     root = repository(folder)
     if root is None:
         raise ValueError("an isolated copy needs a git repository, and this folder is in none")
+    resolved_folder = Path(folder).resolve()
+    inside = resolved_folder.relative_to(root.resolve())
+
+    if existing_path:
+        wanted = Path(existing_path).expanduser().resolve()
+        if not wanted.is_dir():
+            raise ValueError("the chosen worktree directory does not exist")
+        info = git_workspace_info(root)
+        matched = next((wt for wt in info["worktrees"] if Path(wt["path"]).resolve() == wanted), None)
+        if matched is None:
+            raise ValueError("the chosen path is not a registered git worktree of this repository")
+        branch = matched.get("branch") or _git(wanted, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        target_folder = (wanted / inside) if (wanted / inside).is_dir() else wanted
+        return {
+            "folder": str(target_folder),
+            "root": str(wanted),
+            "origin": str(resolved_folder),
+            "branch": branch,
+            "managed": False,
+        }
+
+    base = str(base_branch or "").strip()
+    if base:
+        if base.startswith("-") or ".." in base or any(ch.isspace() for ch in base):
+            raise ValueError(f"invalid base branch {base!r}")
+        verified = _git(root, "rev-parse", "--verify", "--quiet", base)
+        if verified.returncode != 0:
+            raise ValueError(f"base branch {base!r} does not exist in this repository")
+
     target = Path(identity.directory) / "worktrees" / identifier(chat)
     branch = f"harness/{identifier(chat)}"
     if not target.is_dir():
         target.parent.mkdir(parents=True, exist_ok=True)
-        made = _git(root, "worktree", "add", "-b", branch, str(target))
-        if made.returncode != 0:  # the branch is there already (the copy was removed): on it again
+        cmd = ["worktree", "add", "-b", branch, str(target), *([base] if base else [])]
+        made = _git(root, *cmd)
+        if made.returncode != 0 and not base:  # the branch is there already (the copy was removed): on it again
             made = _git(root, "worktree", "add", str(target), branch)
         if made.returncode != 0:
             raise ValueError("git could not make the copy: " + " ".join((made.stderr or made.stdout).split())[:300])
-    inside = Path(folder).resolve().relative_to(root.resolve())
-    return {"folder": str(target / inside), "root": str(target), "origin": str(Path(folder).resolve()), "branch": branch}
+    return {
+        "folder": str(target / inside),
+        "root": str(target),
+        "origin": str(resolved_folder),
+        "branch": branch,
+        **({"base_branch": base} if base else {}),
+        "managed": True,
+    }
 
 
 def drop_copy(meta: dict) -> bool:
-    """Remove a chat's isolated copy when nothing in it is uncommitted (git refuses to remove
-    one with changes: it stays then, and its branch stays either way). Whether it went."""
+    """Remove a chat's managed isolated copy when nothing in it is uncommitted (git refuses to
+    remove one with changes; unmanaged pre-existing user worktrees are never removed)."""
     copied = meta.get("copy") or {}
+    if copied.get("managed") is False:
+        return False
     if not copied.get("root") or not copied.get("origin"):
         return False
     try:
-        return _git(copied["origin"], "worktree", "remove", copied["root"]).returncode == 0
+        removed = _git(copied["origin"], "worktree", "remove", copied["root"]).returncode == 0
+        if removed and str(copied.get("branch") or "").startswith("harness/"):
+            _git(copied["origin"], "branch", "-d", copied["branch"])
+        return removed
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -189,12 +277,12 @@ def worktree_status(meta: dict) -> dict:
     root, origin, branch = copied.get("root"), copied.get("origin"), copied.get("branch")
     if not root or not origin or not branch or not Path(root).is_dir():
         return {"is_worktree": False}
-    base = _git(origin, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+    base = copied.get("base_branch") or _git(origin, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
     status = _git(root, "status", "--porcelain").stdout.splitlines()
     ahead_out = _git(origin, "rev-list", "--count", f"{base}..{branch}").stdout.strip()
     ahead = int(ahead_out) if ahead_out.isdigit() else 0
     return {"is_worktree": True, "branch": branch, "base_branch": base, "root": root,
-            "origin": origin, "ahead": ahead, "dirty": len(status)}
+            "origin": origin, "ahead": ahead, "dirty": len(status), "managed": copied.get("managed", True)}
 
 
 def merge_copy(meta: dict) -> dict:
@@ -217,10 +305,12 @@ def merge_copy(meta: dict) -> dict:
 
 
 def discard_copy(meta: dict) -> dict:
-    """Force-remove a chat's isolated worktree and delete its harness/* branch."""
+    """Force-remove a chat's managed isolated worktree and delete its harness/* branch."""
     info = worktree_status(meta)
     if not info.get("is_worktree"):
         raise ValueError("this chat does not work in a git worktree")
+    if info.get("managed") is False:
+        raise ValueError("this worktree belongs to your repository and was not created by The Harness")
     origin, root, branch = info["origin"], info["root"], info["branch"]
     removed = _git(origin, "worktree", "remove", "--force", root)
     if removed.returncode != 0:

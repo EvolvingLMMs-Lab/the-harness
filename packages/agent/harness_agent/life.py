@@ -732,6 +732,9 @@ class Life:
         )
         if expanded is not None and expanded.mode and self._chat_mode(chat) != expanded.mode:
             self.chats.update(chat, mode=expanded.mode)
+        meta = self.chats.meta(chat)
+        if meta.get("kind") == "new" and not meta.get("workspace_locked"):
+            self.chats.update(chat, workspace_locked=True)
         if not self.paused:
             self.tree.judge(self._view({"kind": "owner.message", "data": {"text": text, "channel": channel}}))
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
@@ -877,46 +880,69 @@ class Life:
             raise Problem(f"no chat {chat!r}", "the chats are listed by harness sessions", code="no_chat")
         return chat
 
-    def work_in(self, chat, place=None, isolation=None) -> dict:
+    def work_in(self, chat, place=None, isolation=None, *, base_branch=None, worktree_path=None) -> dict:
         """Give a chat the owner started the place it works in, as a session of Claude Code
         or Codex is opened on a project: `place` is a folder, a browser or the desktop that is
         connected (None: none in particular, the agent decides per task). `isolation`
         "worktree": an isolated copy of the project folder for this chat alone (a git
-        worktree on its own branch, places.copy); else the folder itself. The chat's work is
-        done there from its next turn on. Its meta."""
+        worktree on its own branch, places.copy); else the folder itself. Once a chat has
+        started (has messages), its workspace binding is immutable."""
         chat = self._chat(chat)
         meta = self.chats.meta(chat)
         if meta.get("kind") != "new":
             raise Problem("only a chat you started is given a place of its own",
                           "in the main conversation say where with the message; a place's chat is its place",
                           code="chat_kind")
+        if isolation not in (None, "", "folder", "worktree"):
+            raise Problem(f"no way of working {isolation!r}", "it is folder (the folder itself) or worktree (an "
+                          "isolated copy)", code="no_isolation")
+        next_place = place or None
+        next_iso = "worktree" if isolation == "worktree" else None
+        cur_copy = meta.get("copy") or {}
+        if self.chats.has_started(chat):
+            same_place = (meta.get("place") or None) == next_place
+            same_iso = (meta.get("isolation") or None) == next_iso
+            same_wt = not worktree_path or (cur_copy.get("root") and Path(cur_copy["root"]).resolve() == Path(worktree_path).expanduser().resolve())
+            if not (same_place and same_iso and same_wt):
+                raise Problem("this conversation is bound to its workspace",
+                              "start a new conversation to work in another folder or worktree",
+                              code="workspace_locked")
+            return meta
         found = self.places.get(place) if place else None
         if place and (found is None or found.kind not in ("folder", "ssh", "browser", "desktop")):
             raise Problem(f"no folder, ssh project, browser or desktop {place!r} is connected",
                           "the places are listed by harness agent places; a folder or SSH project can be connected from the sidebar",
                           code="no_place")
-        if isolation not in (None, "", "folder", "worktree"):
-            raise Problem(f"no way of working {isolation!r}", "it is folder (the folder itself) or worktree (an "
-                          "isolated copy)", code="no_isolation")
         with self._ready:
             if chat in self.current or chat in self.busy:
                 raise Problem("a turn is running in this chat", "stop it first, then say where it works", code="busy")
+            # Clean up a previously created managed worktree on this unstarted chat if switching away
+            # or rebuilding from a different base branch / existing worktree path.
+            if cur_copy and cur_copy.get("managed", True):
+                switching_away = (next_iso != "worktree") or (meta.get("place") != next_place)
+                rebuilding = bool(worktree_path) or (base_branch and base_branch != cur_copy.get("base_branch"))
+                if switching_away or rebuilding:
+                    places_module.drop_copy(meta)
             copied = None
-            if isolation == "worktree":
+            if next_iso == "worktree":
                 if found is None or found.kind != "folder":
                     raise Problem("an isolated copy is a copy of a project folder", "choose a project first",
                                   code="no_project")
                 try:
-                    copied = places_module.copy(self.identity, chat, found.row["folder"])
+                    copied = places_module.copy(
+                        self.identity, chat, found.row["folder"],
+                        base_branch=base_branch, existing_path=worktree_path,
+                    )
                 except ValueError as error:
                     raise Problem(str(error), "work in the folder itself, or make the folder a git repository "
                                   "(git init) first", code="no_repository") from None
             # the session is made again with the place's work (its tasks run there)
             self.sessions.pop(chat, None)
-        return self.chats.update(chat, place=place or None, isolation="worktree" if copied else None, copy=copied)
+        return self.chats.update(chat, place=next_place, isolation="worktree" if copied else None, copy=copied)
 
     def chat_change(self, chat, action, *, title=None, model=None, effort=None, model_options=None,
-                    place=None, isolation=None, mode=None, seq=None, restore_files=False):
+                    place=None, isolation=None, base_branch=None, worktree_path=None,
+                    mode=None, seq=None, restore_files=False):
         """What the owner does to a chat in the list: rename (to `title`), pin, unpin,
         archive, unarchive, delete, rewind (to before `seq`, optionally restoring its git checkpoint),
         place (work_in: where a chat the owner started works), mode (plan, ask, auto or full),
@@ -945,7 +971,7 @@ class Life:
             result["files_restored"] = restored
             return result
         elif action == "place":
-            self.work_in(chat, place, isolation)
+            self.work_in(chat, place, isolation, base_branch=base_branch, worktree_path=worktree_path)
         elif action == "model":
             from harness.sdk import data, model_list
 
