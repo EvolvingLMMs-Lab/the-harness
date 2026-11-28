@@ -619,3 +619,172 @@ test('optimistic user messages stay isolated per chat across switching and roll 
     draw(makeApp({ chat: 'chat-a', records: [], pending, busy: false }))
     assert.equal(feed.querySelectorAll('.pe-user-wrap').length, 0)
 })
+
+test('artifact card renders at turn footer after reply and merges surrounding actions', () => {
+    const ctx = { name: 'Harness', identity: 'default', chat: 'c1', titles: {}, thinking: true, busy: false }
+
+    // (a) user -> action -> artifact -> reply renders user -> activity -> reply -> artifact
+    const standardRecs = [
+        { seq: 1, event: 'user', text: 'Write a plan', time: 100 },
+        { seq: 2, event: 'action', verb: 'read_file', args: { path: 'a.js' }, time: 101 },
+        { seq: 3, event: 'outcome', verb: 'read_file', end: 'done', time: 102 },
+        { seq: 4, event: 'artifact', name: 'implementation_plan.md', title: 'Plan', summary: 'v1', time: 103 },
+        { seq: 5, event: 'reply', text: 'Here is the plan.', time: 104 },
+    ]
+    const hostA = new MockElement('div')
+    hostA.innerHTML = rows(standardRecs, ctx).join('')
+    assert.equal(hostA.children.length, 4)
+    assert.ok(hostA.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(hostA.children[1].classList.contains('acts'))
+    assert.ok(hostA.children[2].classList.contains('say'))
+    assert.ok(hostA.children[3].classList.contains('artifact'))
+
+    // (b) user -> action1 -> artifact -> action2 -> reply keeps one merged activity group and places artifact after reply
+    const mergedRecs = [
+        { seq: 1, event: 'user', text: 'Inspect and plan', time: 200 },
+        { seq: 2, event: 'action', verb: 'read_file', args: { path: 'a.js' }, time: 201 },
+        { seq: 3, event: 'outcome', verb: 'read_file', end: 'done', time: 202 },
+        { seq: 4, event: 'artifact', name: 'implementation_plan.md', title: 'Plan', summary: 'draft', time: 203 },
+        { seq: 5, event: 'action', verb: 'read_file', args: { path: 'b.js' }, time: 204 },
+        { seq: 6, event: 'outcome', verb: 'read_file', end: 'done', time: 205 },
+        { seq: 7, event: 'reply', text: 'Done.', time: 206 },
+    ]
+    const hostB = new MockElement('div')
+    hostB.innerHTML = rows(mergedRecs, ctx).join('')
+    assert.equal(hostB.children.length, 4)
+    assert.ok(hostB.children[0].classList.contains('pe-user-wrap'))
+    assert.equal(hostB.querySelectorAll('.pe.acts').length, 1, 'actions around artifact stay in one merged activity group')
+    assert.ok(hostB.children[1].classList.contains('sumup'))
+    assert.equal(hostB.children[1].querySelectorAll('.act').length, 2)
+    assert.ok(hostB.children[2].classList.contains('say'))
+    assert.ok(hostB.children[3].classList.contains('artifact'))
+
+    // CSS rule anchors artifact card under reply
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+    assert.match(css, /\.pe\.say\s*\+\s*\.pe\.card\.artifact\s*\{\s*margin-top:\s*-4px;?\s*\}/)
+})
+
+test('artifact cards deduplicate same filename to latest record and preserve distinct filename order', () => {
+    const ctx = { name: 'Harness', identity: 'default', chat: 'c1', titles: {}, thinking: true, busy: false }
+    const recs = [
+        { seq: 1, event: 'user', text: 'Draft specs', time: 100 },
+        { seq: 2, event: 'artifact', name: 'plan.md', title: 'Plan v1', summary: 'old summary', time: 101 },
+        { seq: 3, event: 'artifact', name: 'notes.md', title: 'Notes', summary: 'notes summary', time: 102 },
+        { seq: 4, event: 'artifact', name: 'plan.md', title: 'Plan v2', summary: 'latest summary', time: 103 },
+        { seq: 5, event: 'reply', text: 'Updated both.', time: 104 },
+    ]
+    const host = new MockElement('div')
+    host.innerHTML = rows(recs, ctx).join('')
+    const cards = host.querySelectorAll('.pe.card.artifact')
+    assert.equal(cards.length, 2)
+    assert.equal(cards[0].getAttribute('data-artifact'), 'plan.md')
+    assert.match(cards[0].textContent, /Plan v2/)
+    assert.match(cards[0].textContent, /latest summary/)
+    assert.doesNotMatch(cards[0].textContent, /old summary/)
+    assert.equal(cards[1].getAttribute('data-artifact'), 'notes.md')
+    assert.match(cards[1].textContent, /Notes/)
+})
+
+test('thread.draw keeps streaming liveRow before trailing artifact and marks settled reply and artifact .still', () => {
+    const recs = [
+        { seq: 1, event: 'action', verb: 'read_file', args: { path: 'a.js' }, time: 100 },
+        { seq: 2, event: 'outcome', verb: 'read_file', end: 'done', time: 101 },
+        { seq: 3, event: 'artifact', name: 'implementation_plan.md', title: 'Plan', summary: 'Steps', time: 102 },
+    ]
+    draw(makeApp({ chat: 'chat-art-stream', records: recs, live: { text: 'Writing summary...' }, busy: true }))
+    assert.equal(feed.children.length, 3)
+    assert.ok(feed.children[0].classList.contains('acts'))
+    assert.ok(feed.children[1].classList.contains('say') && feed.children[1].classList.contains('live'))
+    assert.ok(feed.children[2].classList.contains('artifact'))
+
+    // Reply lands and live clears: reply stays at index 1, artifact stays at index 2, both get .still
+    recs.push({ seq: 4, event: 'reply', text: 'Writing summary... done.', time: 103 })
+    draw(makeApp({ chat: 'chat-art-stream', records: recs, live: null, busy: false }))
+    assert.equal(feed.children.length, 3)
+    assert.ok(feed.children[0].classList.contains('acts'))
+    assert.ok(feed.children[1].classList.contains('say') && !feed.children[1].classList.contains('live'))
+    assert.ok(feed.children[1].classList.contains('still'), 'settled reply should get .still')
+    assert.ok(feed.children[2].classList.contains('artifact'))
+    assert.ok(feed.children[2].classList.contains('still'), 'trailing artifact already shown should get .still')
+})
+
+test('active action followed by un-replied artifact stays live and omits working()', () => {
+    // Multiple actions with an active (pending) action + trailing artifact: group stays live and no working()
+    const recs = [
+        { seq: 1, event: 'user', text: 'Run work', time: 100 },
+        { seq: 2, event: 'action', verb: 'read_file', args: { path: 'a.js' }, time: 101 },
+        { seq: 3, event: 'outcome', verb: 'read_file', end: 'done', time: 102 },
+        { seq: 4, event: 'action', verb: 'run_command', args: { cmd: 'npm test' }, time: 103 },
+        { seq: 5, event: 'artifact', name: 'implementation_plan.md', title: 'Plan', summary: 'WIP', time: 104 },
+    ]
+    draw(makeApp({ chat: 'chat-art-pending', records: recs, live: null, busy: true }))
+    assert.equal(feed.children.length, 3)
+    assert.ok(feed.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(feed.children[1].classList.contains('acts'))
+    assert.equal(feed.children[1].tagName, 'DIV', 'active action group before trailing artifact stays live, not collapsed sumup')
+    assert.ok(!feed.children[1].classList.contains('sumup'))
+    assert.ok(feed.children[2].classList.contains('artifact'))
+    assert.equal(feed.querySelector('.pe.think'), null, 'pending action already indicates activity; working() must not be appended')
+})
+
+test('completed turn with artifact places next turn working() and liveRow after previous artifact', () => {
+    const recs = [
+        { seq: 1, event: 'user', text: 'Plan it', time: 100 },
+        { seq: 2, event: 'artifact', name: 'implementation_plan.md', title: 'Plan 1', summary: 'Done', time: 101 },
+        { seq: 3, event: 'reply', text: 'Plan ready.', time: 102 },
+    ]
+    // Next turn busy (no live text yet): working() renders AFTER artifact1
+    draw(makeApp({ chat: 'chat-art-next', records: recs, live: null, busy: true }))
+    assert.equal(feed.children.length, 4)
+    assert.ok(feed.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(feed.children[1].classList.contains('say'))
+    assert.ok(feed.children[2].classList.contains('artifact'))
+    assert.ok(feed.children[3].classList.contains('think'), 'working() must appear after completed turn artifact')
+
+    // Next turn streaming liveRow: liveRow also renders AFTER artifact1
+    draw(makeApp({ chat: 'chat-art-next', records: recs, live: { text: 'Next reply...' }, busy: true }))
+    assert.equal(feed.children.length, 4)
+    assert.ok(feed.children[1].classList.contains('say') && !feed.children[1].classList.contains('live'))
+    assert.ok(feed.children[2].classList.contains('artifact'))
+    assert.ok(feed.children[3].classList.contains('say') && feed.children[3].classList.contains('live'), 'liveRow must appear after completed turn artifact')
+})
+
+test('interrupted preserves trailing artifact, new user flushes prior artifact, and approval button obeys later user', () => {
+    const ctx = { name: 'Harness', identity: 'default', chat: 'c1', titles: {}, thinking: true, busy: false }
+
+    // Interrupted turn keeps trailing artifact after cut text and stopped line
+    const intRecs = [
+        { seq: 1, event: 'user', text: 'Make plan', time: 100 },
+        { seq: 2, event: 'artifact', name: 'plan.md', title: 'Plan', request_approval: true, time: 101 },
+        { seq: 3, event: 'interrupted', text: 'Partial answer', reason: 'Stopped by user', time: 102 },
+    ]
+    const hostInt = new MockElement('div')
+    hostInt.innerHTML = rows(intRecs, ctx).join('')
+    assert.equal(hostInt.children.length, 4)
+    assert.ok(hostInt.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(hostInt.children[1].classList.contains('cut'))
+    assert.ok(hostInt.children[2].classList.contains('line'))
+    assert.ok(hostInt.children[3].classList.contains('artifact'))
+    assert.ok(hostInt.children[3].querySelector('[data-act="artifact-approve"]'), 'approve button renders when no later user exists')
+
+    // Subsequent user flushes prior un-replied artifact before the new user and removes its approve button
+    const flushRecs = [
+        { seq: 1, event: 'user', text: 'First turn', time: 200 },
+        { seq: 2, event: 'artifact', name: 'plan.md', title: 'Plan 1', request_approval: true, time: 201 },
+        { seq: 3, event: 'user', text: 'Actually do something else', time: 202 },
+        { seq: 4, event: 'artifact', name: 'plan2.md', title: 'Plan 2', request_approval: true, time: 203 },
+        { seq: 5, event: 'reply', text: 'Here is plan 2.', time: 204 },
+    ]
+    const hostFlush = new MockElement('div')
+    hostFlush.innerHTML = rows(flushRecs, ctx).join('')
+    assert.equal(hostFlush.children.length, 5)
+    assert.ok(hostFlush.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(hostFlush.children[1].classList.contains('artifact'))
+    assert.equal(hostFlush.children[1].getAttribute('data-artifact'), 'plan.md')
+    assert.equal(hostFlush.children[1].querySelector('[data-act="artifact-approve"]'), null, 'prior artifact before later user must not render approve button')
+    assert.ok(hostFlush.children[2].classList.contains('pe-user-wrap'))
+    assert.ok(hostFlush.children[3].classList.contains('say'))
+    assert.ok(hostFlush.children[4].classList.contains('artifact'))
+    assert.equal(hostFlush.children[4].getAttribute('data-artifact'), 'plan2.md')
+    assert.ok(hostFlush.children[4].querySelector('[data-act="artifact-approve"]'), 'latest artifact with no later user renders approve button')
+})

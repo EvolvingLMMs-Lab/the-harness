@@ -1287,6 +1287,7 @@ details.act[open] + .task-live { display: none; }
 .ts-dur { flex: none; color: var(--ar-dim); font-size: 11px; }
 .ts-more { font-size: 11px; color: var(--ar-dim); margin-bottom: 1px; }
 .pe.card.artifact { border-color: color-mix(in srgb, var(--ar-accent) 45%, var(--ar-line)); }
+.pe.say + .pe.card.artifact { margin-top: -4px; }
 .art-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 12px; }
 .art-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 1px solid var(--ar-line); background: var(--ar-surface); color: var(--ar-fg); text-align: left; }
 .art-item:hover { border-color: var(--ar-accent); background: var(--ar-raise); }

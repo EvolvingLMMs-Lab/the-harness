@@ -119,10 +119,20 @@ export function reconcilePending(pendingList, incomingRecords = [], queue = null
 // ctx: {name, titles, thinking (show thinking), busy (a turn is running in this chat)}
 export function rows(records, ctx) {
     const out = [], approvals = new Map()
+    const pendingArtifacts = new Map()
     let group = null // the run of actions being gathered
     let lastLimit = -1
     const push = (row) => { group = null; out.push(row) }
-    for (const r of records) {
+    const flushArtifacts = () => {
+        if (!pendingArtifacts.size) return
+        for (const { rec, idx } of pendingArtifacts.values()) {
+            const awaiting = !!rec.request_approval && !records.slice(idx + 1).some((x) => x.event === 'user')
+            push({ html: artifactCard(rec, awaiting), artifact: true })
+        }
+        pendingArtifacts.clear()
+    }
+    for (let ri = 0; ri < records.length; ri++) {
+        const r = records[ri]
         const ev = r.event
         if (HIDDEN.has(ev)) continue
         if (ev === 'action') {
@@ -155,6 +165,7 @@ export function rows(records, ctx) {
             const last = group && group.actions[group.actions.length - 1]
             if (last && last.result === undefined) last.result = r.result
         } else if (ev === 'user') {
+            flushArtifacts()
             const via = r.channel ? ` · ${esc(r.channel)}` : ''
             const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
             const acts = r.optimistic ? '' : `<span class="msg-acts">`
@@ -175,6 +186,7 @@ export function rows(records, ctx) {
                 + `<button type="button" class="ma" data-act="msg-regen" data-arg="${r.seq}" aria-label="${tt('重新生成', 'Regenerate')}" data-tip="${tt('重新生成', 'Regenerate')}">${icon('retry', 12)}</button>`
                 + `</span></div>`
             push({ html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
+            flushArtifacts()
         } else if (ev === 'event') {
             const d = r.data || {}
             if (d.text && (d.name || d.from)) {
@@ -198,9 +210,7 @@ export function rows(records, ctx) {
         } else if (ev === 'summary') {
             push({ html: summaryCard(r) })
         } else if (ev === 'artifact') {
-            const idx = records.indexOf(r)
-            const awaiting = !!r.request_approval && !records.slice(idx + 1).some((x) => x.event === 'user')
-            push({ html: artifactCard(r, awaiting) })
+            pendingArtifacts.set(String(r.name || 'implementation_plan.md'), { rec: r, idx: ri })
         } else if (ev === 'channel' && r.owner_code) {
             // binding the owner in a channel: the words are the channel package's own (text: {en, zh})
             const how = (r.text && (typeof r.text === 'object' ? tt(r.text.zh || r.text.en, r.text.en || r.text.zh) : r.text))
@@ -249,9 +259,14 @@ export function rows(records, ctx) {
             const canResume = !!r.resumable_run && !ctx.busy && !records.slice(idx + 1).some((x) => x.event === 'user')
             const resumeBtn = canResume ? ` <button type="button" class="b" data-act="turn-continue">${icon('play', 12)}${tt('继续未完成任务', 'Continue task')}</button>` : ''
             push({ html: line('quiet', tt('已停下', 'stopped'), esc(r.reason || tt('这一回合被停下了；做完的部分保留。', 'This turn was stopped; what was done is kept.')) + resumeBtn, 'quiet') })
+            flushArtifacts()
         }
     }
-    const last = out[out.length - 1]
+    flushArtifacts()
+    let last = null
+    for (let i = out.length - 1; i >= 0; i--) {
+        if (!out[i].artifact) { last = out[i]; break }
+    }
     return out.map((row, rowIdx) => {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)

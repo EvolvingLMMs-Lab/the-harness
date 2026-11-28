@@ -81,6 +81,15 @@ function emptyState(app) {
     return `<div class="pg-empty start"><b>${esc(heading)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`
 }
 
+function hasUnrepliedArtifact(recs) {
+    for (let i = recs.length - 1; i >= 0; i--) {
+        const ev = recs[i].event
+        if (ev === 'artifact') return true
+        if (ev === 'user' || ev === 'reply' || ev === 'interrupted') return false
+    }
+    return false
+}
+
 // Draw the open chat from what the app holds of it (records, the live reply, whether a turn runs).
 export function draw(app) {
     const feed = $('.pg-feed'), chat = app.chat, tl = $('.tl'), chatKey = key(app)
@@ -101,11 +110,16 @@ export function draw(app) {
     if (!app.loaded[chat] && !pending.length) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('这个对话没有加载出来', 'This chat did not load'), retry: 'refresh' }) : loading()]
     } else {
-        html = rows(pending.length ? [...recs, ...pending] : recs, ctx)
+        const all = pending.length ? [...recs, ...pending] : recs
+        html = rows(all, ctx)
+        let insertAt = html.length
+        if (hasUnrepliedArtifact(all)) {
+            while (insertAt > 0 && html[insertAt - 1].startsWith('<div class="pe card artifact"')) insertAt--
+        }
         const live = app.live[chat]
-        if (live) html.push(liveRow(live, ctx))
+        if (live) html.splice(insertAt, 0, liveRow(live, ctx))
         // at work with nothing of it to show yet; an action in progress or a request waiting for the owner says so itself
-        else if (busy && !/class="oc pending"|card ask waiting/.test(html[html.length - 1] || '')) html.push(working())
+        else if (busy && !/class="oc pending"|card ask waiting/.test(html[insertAt - 1] || '')) html.splice(insertAt, 0, working())
         if (!html.length) html.push(emptyState(app))
     }
     // only rows that are new or changed are drawn again; the others stay as they are
@@ -136,7 +150,16 @@ export function draw(app) {
                 })
             }
         }
-        if (still && feed.children[k]) feed.children[k].classList.add('still')
+        if (still) {
+            if (feed.children[k]) feed.children[k].classList.add('still')
+            const prior = new Set(old.slice(k))
+            for (let j = k + 1; j < html.length && j < feed.children.length; j++) {
+                const child = feed.children[j]
+                if (child.classList.contains('pe') && child.classList.contains('card') && child.classList.contains('artifact') && prior.has(html[j])) {
+                    child.classList.add('still')
+                }
+            }
+        }
         feed._rows = html
         if (!first && !follow && grew) unseen = true
         if (findOpen()) refind()
