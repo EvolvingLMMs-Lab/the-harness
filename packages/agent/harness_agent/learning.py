@@ -188,9 +188,17 @@ class Learning:
                 self.state["last_activity"] = now
                 self._save()
 
+    def _memory_revision(self) -> int:
+        if hasattr(self.identity, "memory"):
+            try:
+                return int((self.identity.memory() or {}).get("revision") or 0)
+            except Exception:
+                return 0
+        return 0
+
     def consolidate_ready(self, now) -> bool:
         """State-driven consolidation readiness: true when unconsolidated experience pressure has
-        accumulated (turns or memory count) AND the agent/owner is idle past cooldown. Zero
+        accumulated (turns or new memory growth) AND the agent/owner is idle past cooldown. Zero
         activity never triggers consolidation (0 idle burn)."""
         if self._dreaming or self.life.busy or self.life.facts.get("owner_active"):
             return False
@@ -207,9 +215,12 @@ class Learning:
             return True
         if hasattr(self.identity, "_all_entries"):
             try:
-                active_mem = self.identity._all_entries(archived=False)
-                if len(active_mem) >= MEMORY_CONSOLIDATE_MIN_COUNT:
-                    return True
+                mem_rev = self._memory_revision()
+                last_rev = self.state.get("last_consolidated_memory_rev")
+                if last_rev is None or mem_rev != int(last_rev):
+                    active_mem = self.identity._all_entries(archived=False)
+                    if len(active_mem) >= MEMORY_CONSOLIDATE_MIN_COUNT:
+                        return True
             except Exception:
                 pass
         return False
@@ -255,6 +266,8 @@ class Learning:
                 self._quietly(self.dream)
             finally:
                 with self._lock:
+                    self.state["last_consolidated_memory_rev"] = self._memory_revision()
+                    self._save()
                     self._dreaming = False
 
         threading.Thread(target=_run, daemon=True).start()
@@ -738,6 +751,11 @@ class Learning:
         if audit.get("demoted"):
             lines.append(f"- Tree nodes demoted: {', '.join(audit['demoted'])}")
         atomic_write(dreams, old.rstrip("\n") + "\n" + "\n".join(lines) + "\n")
+        with self._lock:
+            self.state["last_consolidated"] = now
+            self.state["unconsolidated_turns"] = 0
+            self.state["last_consolidated_memory_rev"] = self._memory_revision()
+            self._save()
         self.life.chats.record(MAIN, "dreamed", **{k: v for k, v in result.items() if k != "proposal"})
         return result
 

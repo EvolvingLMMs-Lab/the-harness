@@ -114,6 +114,19 @@ class TreeTests(TestCase):
         life.facts["owner_active"] = False
         self.assertTrue(life.learning.consolidate_ready(later))
         self.assertEqual(life.tree.judge(life._view(ev))["node"], "dreaming")
+        # Memory pressure (>=12 active entries) triggers consolidation once, then stops re-triggering
+        # if memory does not change (0 idle burn even when >=12 distinct memories remain active).
+        for i in range(learning.MEMORY_CONSOLIDATE_MIN_COUNT):
+            self.identity.remember(f"fact-{i}", f"stable fact {i}", source="owner", expected=self.identity.memory()["revision"])
+        life.learning.state["unconsolidated_turns"] = 0
+        life.learning.state["last_consolidated"] = clock.now
+        self.assertTrue(life.learning.consolidate_ready(later))
+        clock.now = later
+        life.learning.dream()
+        self.assertFalse(life.learning.consolidate_ready(later + 24 * 3600))
+        # Adding one more new memory re-arms memory-pressure consolidation after cooldown.
+        self.identity.remember("fact-new", "fresh insight", source="owner", expected=self.identity.memory()["revision"])
+        self.assertTrue(life.learning.consolidate_ready(later + learning.CONSOLIDATE_COOLDOWN + 60))
         life.close()
 
     def test_midday_budget_raise_wakes_asleep_agent_and_releases_deferred_without_midnight(self):
