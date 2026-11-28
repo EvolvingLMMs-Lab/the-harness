@@ -1887,7 +1887,7 @@ class Commands:
             query = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat})
             got = await self._request(conversation.host.get, f"/api/app/rules?{query}")
             files = [row for row in (got or {}).get("files") or ()
-                     if row.get("scope") != "memory" and row.get("name") != "MEMORY.md"]
+                     if row.get("scope") not in ("memory", "memory_archive") and row.get("name") != "MEMORY.md"]
             if not files:
                 self.note("No rules.")
                 return

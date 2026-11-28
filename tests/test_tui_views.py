@@ -287,11 +287,11 @@ class LibraryTests(unittest.TestCase):
         self.assertRegex(rows[0], r"^• 1\. ▸ safety +2 nodes$")
         self.assertRegex(rows[1], r"^  2\.   ping -> pong +added by owner \(disabled\)$")
 
-    def test_empty_extension_slots_and_gates_render_as_folders_and_multi_level_count_matches_23(self):
+    def test_empty_extension_slots_and_gates_render_as_folders_and_multi_level_count_matches_builtin(self):
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
-        from harness_agent.reactions import Tree
+        from harness_agent.reactions import BUILTIN, Tree
 
         # Empty extension slot and empty gate both render as folders, never as leaf rules
         rows = library.tree_rows({"nodes": [
@@ -303,7 +303,7 @@ class LibraryTests(unittest.TestCase):
         self.assertRegex(rows[1], r"^  2\. ▸ Empty gate +0 nodes$")
         self.assertRegex(rows[2], r"^  3\.   Leaf rule +built in$")
 
-        # Multi-level nested tree count (depth 0 -> 1 -> 2 -> 3) AND real 23-node builtin tree
+        # Multi-level nested tree count (depth 0 -> 1 -> 2 -> 3) AND real builtin T_0 tree (21 nodes)
         nested = {"nodes": [
             {"name": "root_gate", "do": None, "children": [
                 {"name": "mid_gate", "do": None, "children": [
@@ -320,8 +320,9 @@ class LibraryTests(unittest.TestCase):
             tree = Tree(SimpleNamespace(directory=Path(tmp)))
             rows_full, _, _ = library.listing({"skills": [], "memory": {}}, tree.full())
             rows_lvl, _, _ = library.listing({"skills": [], "memory": {}}, tree.level())
-        self.assertRegex("\n".join(rows_full), r"▸ root +23 nodes")
-        self.assertRegex("\n".join(rows_lvl), r"▸ root +23 nodes")
+        expected = len(BUILTIN)
+        self.assertRegex("\n".join(rows_full), rf"▸ root +{expected} nodes")
+        self.assertRegex("\n".join(rows_lvl), rf"▸ root +{expected} nodes")
 
     def test_tree_view_opens_empty_slot_and_gate_folders_on_enter(self):
         visited = []

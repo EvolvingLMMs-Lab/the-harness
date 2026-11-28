@@ -521,7 +521,7 @@ class SettingsAndLibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rules", [rows[i] for i in headers])
         self.assertIn(("rules",), items)
 
-        # Core nodes display [core] and disallow disable (x) and remove (u)
+        # Core nodes display [core], allow owner disable/enable (x) like App/reactions.py, and disallow remove (u)
         core_node = {"name": "safety_root", "about": "Safety root", "core": True, "source": "builtin", "enabled": True, "children": 0}
         tree_text = library.tree_rows({"nodes": [core_node]})
         self.assertIn("[core]", tree_text[0])
@@ -529,13 +529,14 @@ class SettingsAndLibraryTests(unittest.IsolatedAsyncioTestCase):
         host = FakeHost()
         client = life.Client(host, "main")
         read_msgs = []
+        posted_tree = []
         actions = iter([("x", 0), ("u", 0), None])
         with mock.patch.object(client, "get", return_value={"nodes": [core_node]}), \
-                mock.patch.object(client, "post", side_effect=AssertionError("must not mutate core node")), \
+                mock.patch.object(client, "post", side_effect=lambda ep, body: posted_tree.append((ep, body))), \
                 mock.patch.object(views, "browse", new=mock.AsyncMock(side_effect=lambda *a, **kw: next(actions))), \
                 mock.patch.object(views, "read", new=mock.AsyncMock(side_effect=lambda *a, **kw: read_msgs.append(a))):
             await library.tree_view(client)
-        self.assertTrue(any("cannot be disabled" in str(m[1]) for m in read_msgs))
+        self.assertEqual(posted_tree, [("tree", {"action": "disable", "name": "safety_root"})])
         self.assertTrue(any("cannot be removed" in str(m[1]) for m in read_msgs))
 
         # library_view opening Rules item calls /api/app/rules and reads chosen rule

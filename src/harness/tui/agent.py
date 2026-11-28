@@ -139,7 +139,7 @@ class AgentChat:
         return bool(getattr(self.host, "url", None) and getattr(self.host, "token", None))
 
     def _open_stream(self, after: int, cancellation):
-        query = urlencode({"identity": self.identity["id"], "chat": self.chat, "after": int(after)})
+        query = urlencode({"identity": self.identity["id"], "chat": self.chat, "after": int(after), "slim": 1})
         path = f"/api/agent/stream?{query}"
         custom = getattr(self.host, "stream", None)
         if callable(custom):
@@ -248,7 +248,7 @@ class AgentChat:
         """Its record from the last HISTORY shown records on, then as it grows via
         /api/agent/stream SSE (falling back cleanly to HTTP polling when unavailable);
         every LOOK seconds refreshes life (spending) and cross-chat notices."""
-        initial = self.client.get("chat", chat=self.chat, after=0)
+        initial = self.client.get("chat", chat=self.chat, after=0, all=1, slim=1)
         if self._sync_meta(initial.get("meta")):
             yield self._meta_record()
         rows = initial["records"]
@@ -318,7 +318,7 @@ class AgentChat:
                 looked = time.monotonic()
                 yield from self._look(seen, first)
                 first = False
-            answer = self.client.get("chat", chat=self.chat, after=after)
+            answer = self.client.get("chat", chat=self.chat, after=after, slim=1)
             saw_turn_end = False
             for row in answer["records"]:
                 seq = int(row.get("seq") or 0)
@@ -679,8 +679,9 @@ def lines(record) -> list:
         return [(f"  {record.get('code')} {state}" + (f" · {record['reason']}" if record.get("reason") and
                                                      record.get("reason") != state else ""), "dim")]
     if kind in ("asleep", "spending_limit"):
-        return [("— today's limit is reached: you still get answers; everything else waits for 0:00; reactions "
-                 "keep running.", "#ff8700"), (f"  {record.get('fix') or '/usage raise DOLLARS raises today' + chr(39) + 's limit'}", "dim")]
+        return [("— today's limit is reached: you still get answers; everything else waits until budget replenishes; "
+                 "reactions keep running.", "#ff8700"),
+                (f"  {record.get('fix') or '/usage raise DOLLARS raises today' + chr(39) + 's limit'}", "dim")]
     if kind == "awake":
         return [(f"— awake: {record.get('reason') or ''}", "dim")]
     if kind == "summary":

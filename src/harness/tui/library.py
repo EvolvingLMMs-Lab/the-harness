@@ -299,11 +299,8 @@ async def tree_view(client) -> None:
                         ("enabled", "yes" if node.get("enabled", True) else "no"),
                         ("last", formats.timestamp(node["last"]) if node.get("last") else "never"))))
             elif key == "x":
-                if node.get("core"):
-                    await views.read("Protected", "Core nodes cannot be disabled.")
-                else:
-                    await asyncio.to_thread(client.post, "tree", {"action": "disable" if node.get("enabled", True) else "enable",
-                                                                  "name": node["name"]})
+                await asyncio.to_thread(client.post, "tree", {"action": "disable" if node.get("enabled", True) else "enable",
+                                                              "name": node["name"]})
             elif key == "u":
                 if node.get("core"):
                     await views.read("Not removed", "Core nodes cannot be removed.")
