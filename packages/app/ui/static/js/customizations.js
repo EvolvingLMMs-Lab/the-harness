@@ -514,8 +514,9 @@ function nodeLabel(n) {
 function renderTreeNodesHtml(nodes, depth, q) {
     const visible = (nodes || []).filter((n) => matchesFilter(n, q))
     return visible.map((n, idx) => {
-        const isFolder = n.situation || (n.children && n.children.length > 0)
-        const isOpen = isFolder && (treeExpanded.has(n.name) || !!q)
+        const hasChildren = !!(n.children && n.children.length > 0)
+        const isFolder = hasChildren || !n.do || !!n.slot
+        const isOpen = isFolder && (treeExpanded.has(n.name) || (!!q && hasChildren))
         const pad = 8 + depth * 16
         const selected = !addingNode && selectedNode === n.name
         const rowHtml = `<div class="bt-row${selected ? ' on' : ''}${n.enabled === false ? ' dim' : ''}${n.lit ? ' lit' : ''}" draggable="true" data-bt-node="${esc(n.name)}" data-bt-folder="${isFolder ? '1' : '0'}" style="padding-left:${pad}px">
@@ -524,6 +525,7 @@ function renderTreeNodesHtml(nodes, depth, q) {
                 <span class="bt-ord">${idx + 1}</span>
                 ${icon(isFolder ? 'folder' : 'file', 14)}
                 <span class="bt-name">${esc(nodeLabel(n))}</span>
+                ${isFolder && !hasChildren ? '<em class="bt-off">0</em>' : ''}
                 ${n.lit ? '<i class="bt-dot" title="Active"></i>' : ''}
                 ${n.enabled === false ? `<em class="bt-off">${tt('停用', 'off')}</em>` : ''}
             </button>
@@ -532,7 +534,12 @@ function renderTreeNodesHtml(nodes, depth, q) {
                 ${idx < visible.length - 1 ? `<button type="button" class="pa" data-bt-down="${esc(n.name)}" data-after="${esc(visible[idx + 1].name)}" data-tip="${tt('下移优先级', 'Move down')}">${icon('down', 12)}</button>` : ''}
             </span>
         </div>`
-        return rowHtml + (isOpen && n.children && n.children.length ? renderTreeNodesHtml(n.children, depth + 1, q) : '')
+        const childrenHtml = isOpen
+            ? (hasChildren
+                ? renderTreeNodesHtml(n.children, depth + 1, q)
+                : `<div class="bt-row dim" style="padding-left:${pad + 24}px"><span class="bt-off">${tt('空', 'Empty')}</span></div>`)
+            : ''
+        return rowHtml + childrenHtml
     }).join('')
 }
 
@@ -587,9 +594,13 @@ function inspectorHtml(node, situations) {
     const ans = answerParts(node.do)
     const builtin = node.source === 'builtin'
     const actLabels = { wake: tt('唤醒 Agent', 'Wake agent'), remind: tt('提醒用户', 'Remind owner'), skill: tt('运行技能', 'Run skill'), stop: tt('停止当前任务', 'Stop task'), stop_remind: tt('停止并提醒', 'Stop & remind'), nothing: tt('忽略', 'Do nothing'), none: tt('仅作为目录', 'Folder only') }
+    const hasChildren = !!(node.children && node.children.length > 0)
+    const kindLabel = node.slot
+        ? tt('扩展挂点', 'Extension slot')
+        : (!node.do || hasChildren ? tt('目录分组', 'Folder') : tt('规则', 'Rule'))
     return `<form class="bt-form" data-bt-edit="${esc(node.name)}">
         <div class="cu-ins-head">
-            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${node.situation ? tt('目录分组', 'Folder / Situation') : tt('规则', 'Rule')}${builtin ? ' · ' + tt('内置规则', 'Built-in') : ''}</p></div>
+            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel}${builtin ? ' · ' + tt('内置规则', 'Built-in') : ''}</p></div>
             <div class="cu-ins-acts">
                 ${mark(e.text, e.cls)}
                 <span class="fv">${tt(`触发 ${node.uses ?? 0} 次`, `${node.uses ?? 0} triggers`)}</span>
