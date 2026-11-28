@@ -24,6 +24,12 @@ _PR_CACHE_TTL = 60.0
 _PR_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _PR_INFLIGHT: set[str] = set()
 _PR_LOCK = threading.Lock()
+_GIT_LOCAL_TTL = 4.0
+_GIT_SSH_TTL = 12.0
+_GIT_CACHE: dict[str, tuple[float, dict]] = {}
+_GIT_INFLIGHT: set[str] = set()
+_GIT_LOCK = threading.Lock()
+_EMPTY_GIT = {"is_git": False, "branch": "", "dirty_count": 0, "diff_added": 0, "diff_removed": 0}
 _CHECKLIST_RE = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$")
 _ENDED_STATUSES = {"ENDED", "DONE", "CLOSED", "FAILED", "CANCELLED", "STOPPED"}
 
@@ -50,34 +56,52 @@ def _git_quick(folder: Path, *args: str, timeout: float = 2.5) -> subprocess.Com
         return None
 
 
+def _parse_branch_header(header: str) -> str:
+    """Parse the `## ...` header line from `git status --porcelain -b`."""
+    if not header.startswith("## "):
+        return ""
+    body = header[3:].strip()
+    if not body or body.startswith("HEAD ("):
+        return ""
+    for prefix in ("No commits yet on ", "Initial commit on "):
+        if body.startswith(prefix):
+            return body[len(prefix):].strip()
+    if "..." in body:
+        return body.split("...", 1)[0].strip()
+    return body.split(" ", 1)[0].strip()
+
+
 def _git_info(folder: Path | None) -> dict:
-    empty = {"is_git": False, "branch": "", "dirty_count": 0, "diff_added": 0, "diff_removed": 0}
     if folder is None or not folder.is_dir():
-        return empty
-    inside = _git_quick(folder, "rev-parse", "--is-inside-work-tree")
-    if inside is None or inside.returncode != 0 or inside.stdout.strip().lower() != "true":
-        return empty
-    br = _git_quick(folder, "branch", "--show-current")
-    branch = br.stdout.strip() if br and br.returncode == 0 else ""
-    st = _git_quick(folder, "status", "--porcelain", "-uall")
+        return dict(_EMPTY_GIT)
+    st = _git_quick(folder, "status", "--porcelain", "-b", "-uall")
+    if st is None or st.returncode != 0:
+        return dict(_EMPTY_GIT)
+    raw_lines = st.stdout.splitlines()
+    branch = ""
+    status_lines = raw_lines
+    if raw_lines and raw_lines[0].startswith("## "):
+        branch = _parse_branch_header(raw_lines[0])
+        status_lines = raw_lines[1:]
     st_lines = [
-        ln for ln in (st.stdout.splitlines() if st and st.returncode == 0 else [])
+        ln for ln in status_lines
         if len(ln) >= 4 and not ln[3:].strip().strip('"').endswith("/")
     ]
     dirty = len(st_lines)
     added = removed = 0
     if dirty:
-        ns = _git_quick(folder, "diff", "HEAD", "--numstat")
-        if ns is None or ns.returncode != 0:
-            ns = _git_quick(folder, "diff", "--numstat")
-        if ns and ns.returncode == 0:
-            for ln in ns.stdout.splitlines():
-                parts = ln.split("\t")
-                if len(parts) >= 2:
-                    if parts[0].isdigit():
-                        added += int(parts[0])
-                    if parts[1].isdigit():
-                        removed += int(parts[1])
+        if any(not ln.startswith("?? ") for ln in st_lines):
+            ns = _git_quick(folder, "diff", "HEAD", "--numstat")
+            if ns is None or ns.returncode != 0:
+                ns = _git_quick(folder, "diff", "--numstat")
+            if ns and ns.returncode == 0:
+                for ln in ns.stdout.splitlines():
+                    parts = ln.split("\t")
+                    if len(parts) >= 2:
+                        if parts[0].isdigit():
+                            added += int(parts[0])
+                        if parts[1].isdigit():
+                            removed += int(parts[1])
         # Count lines of untracked text files (capped for speed)
         untracked = [ln[3:].strip().strip('"') for ln in st_lines if ln.startswith("?? ")][:20]
         for rel in untracked:
@@ -90,6 +114,40 @@ def _git_info(folder: Path | None) -> dict:
                 except OSError:
                     pass
     return {"is_git": True, "branch": branch, "dirty_count": dirty, "diff_added": added, "diff_removed": removed}
+
+
+def _cached_git_info(folder: Path | None) -> tuple[dict, bool]:
+    """Cached local git status with stale-while-revalidate; cold miss runs synchronously."""
+    if folder is None:
+        return dict(_EMPTY_GIT), False
+    try:
+        key = f"local:{folder.resolve()}"
+    except OSError:
+        key = f"local:{folder}"
+    now = time.monotonic()
+    with _GIT_LOCK:
+        cached = _GIT_CACHE.get(key)
+        if cached and (now - cached[0]) < _GIT_LOCAL_TTL:
+            return dict(cached[1]), False
+        if cached is not None:
+            if key not in _GIT_INFLIGHT:
+                _GIT_INFLIGHT.add(key)
+
+                def _refresh():
+                    try:
+                        data = _git_info(folder)
+                    except Exception:
+                        data = dict(cached[1])
+                    with _GIT_LOCK:
+                        _GIT_CACHE[key] = (time.monotonic(), dict(data))
+                        _GIT_INFLIGHT.discard(key)
+
+                threading.Thread(target=_refresh, name="overview-git-refresh", daemon=True).start()
+            return dict(cached[1]), False
+    data = _git_info(folder)
+    with _GIT_LOCK:
+        _GIT_CACHE[key] = (time.monotonic(), dict(data))
+    return dict(data), False
 
 
 def _fetch_prs_sync(folder: Path) -> list[dict]:
@@ -316,7 +374,6 @@ def _cached_ssh_prs_with_state(ssh_row: dict, *, is_git: bool) -> tuple[list[dic
 
 
 def _ssh_git_info(ssh_row: dict) -> tuple[dict, str]:
-    empty = {"is_git": False, "branch": "", "dirty_count": 0, "diff_added": 0, "diff_removed": 0}
     try:
         from harness.sdk import ssh as harness_ssh
 
@@ -329,7 +386,57 @@ def _ssh_git_info(ssh_row: dict) -> tuple[dict, str]:
             "diff_removed": int(got.get("diff_removed") or 0),
         }, ""
     except Exception as err:
-        return empty, str(err)
+        return dict(_EMPTY_GIT), str(err)
+
+
+def _cached_ssh_git_info(ssh_row: dict) -> tuple[dict, bool]:
+    """Non-blocking cached SSH git status: cold miss returns empty with git_pending=True."""
+    if not ssh_row:
+        return dict(_EMPTY_GIT), False
+    key = f"ssh://{ssh_row.get('target')}:{ssh_row.get('port') or ''}:{ssh_row.get('folder') or '~'}"
+    now = time.monotonic()
+    with _GIT_LOCK:
+        cached = _GIT_CACHE.get(key)
+        if cached and (now - cached[0]) < _GIT_SSH_TTL:
+            return dict(cached[1]), False
+        if key not in _GIT_INFLIGHT:
+            _GIT_INFLIGHT.add(key)
+
+            def _refresh():
+                try:
+                    data, _err = _ssh_git_info(ssh_row)
+                except Exception:
+                    data = dict(_EMPTY_GIT)
+                with _GIT_LOCK:
+                    _GIT_CACHE[key] = (time.monotonic(), dict(data))
+                    _GIT_INFLIGHT.discard(key)
+
+            threading.Thread(target=_refresh, name="overview-ssh-git-refresh", daemon=True).start()
+        if cached is not None:
+            return dict(cached[1]), False
+        return dict(_EMPTY_GIT), True
+
+
+def _read_context_summary(life, chat_id: str) -> dict:
+    if life is None:
+        return {}
+    if callable(getattr(life, "context_summary", None)):
+        try:
+            return life.context_summary(chat_id) or {}
+        except ValueError:
+            return {}
+    sessions = getattr(life, "sessions", None)
+    if isinstance(sessions, dict):
+        sess = sessions.get(chat_id)
+        state = getattr(sess, "state", None) if sess is not None else None
+        last = state.get("context") if isinstance(state, dict) else None
+        if isinstance(last, dict):
+            return {
+                "input_tokens": last.get("input_tokens"),
+                "window": last.get("window"),
+                "model": last.get("model"),
+            }
+    return {}
 
 
 def overview(server, body):
@@ -351,9 +458,14 @@ def overview(server, body):
 
     ssh_row = app_host._place_ssh(server, identity_id, chat_id)
     folder = None if ssh_row is not None else app_host._place_folder(server, identity_id, chat_id)
-    ssh_error = ""
+    git_pending = False
     if ssh_row is not None:
-        git, ssh_error = _ssh_git_info(ssh_row)
+        if _ssh_git_info is _ORIGINAL_SSH_GIT_INFO:
+            git, git_pending = _cached_ssh_git_info(ssh_row)
+        else:
+            git, _ssh_error = _ssh_git_info(ssh_row)
+    elif _git_info is _ORIGINAL_GIT_INFO:
+        git, git_pending = _cached_git_info(folder)
     else:
         git = _git_info(folder)
     place = (getattr(life, "places", None) or {}).get(meta.get("place")) if life is not None and meta.get("place") else None
@@ -377,12 +489,12 @@ def overview(server, body):
     )
 
     try:
-        artifacts_dir = app_host._artifacts_dir(server, identity_id, chat_id)
+        artifacts_dir = app_host._artifacts_dir_from_row(row, chat_id)
     except ValueError:
         artifacts_dir = None
 
     try:
-        artifacts_list = app_host.artifacts(server, {"identity": identity_id, "chat": chat_id}).get("artifacts", [])
+        artifacts_list = app_host._list_artifacts(artifacts_dir) if artifacts_dir is not None else []
     except (OSError, ValueError):
         artifacts_list = []
 
@@ -396,12 +508,7 @@ def overview(server, body):
     if browser_active:
         tools.append({"id": "browser", "label": "Browser", "available": True, "active": True})
 
-    ctx = {}
-    if life is not None and callable(getattr(life, "context", None)):
-        try:
-            ctx = life.context(chat_id) or {}
-        except ValueError:
-            ctx = {}
+    ctx = _read_context_summary(life, chat_id)
 
     # Preserve `_cached_prs` patch point for tests while exposing cold-cache pending state
     if ssh_row is not None:
@@ -436,6 +543,7 @@ def overview(server, body):
         "artifacts": artifacts_list,
         "pull_requests": prs,
         "pull_requests_pending": prs_pending,
+        "git_pending": git_pending,
         "context": {
             "used": int(ctx.get("input_tokens") or 0),
             "limit": int(ctx.get("window") or 0),
@@ -446,3 +554,5 @@ def overview(server, body):
 
 
 _ORIGINAL_CACHED_PRS = _cached_prs
+_ORIGINAL_GIT_INFO = _git_info
+_ORIGINAL_SSH_GIT_INFO = _ssh_git_info

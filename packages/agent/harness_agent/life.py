@@ -304,6 +304,24 @@ class Life:
             return job.result
         return {"queued": job.id, "chat": chat}
 
+    def context_summary(self, chat) -> dict:
+        """Lightweight context summary (input_tokens, window, model) without file scans."""
+        chat_name = self._chat(chat)
+        state = getattr(self.sessions.get(chat_name), "state", None)
+        if state is None:
+            try:
+                state = read(self.identity.directory / "sessions" / chat_name / "state.json", {})
+            except (OSError, ValueError):
+                state = {}
+        last = state.get("context") if isinstance(state, dict) else None
+        if not isinstance(last, dict):
+            last = {}
+        return {
+            "input_tokens": last.get("input_tokens"),
+            "window": last.get("window"),
+            "model": last.get("model"),
+        }
+
     def context(self, chat) -> dict:
         """How full `chat`'s context is, with real per-category token breakdown and expandable details."""
         chat_name = self._chat(chat)

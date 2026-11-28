@@ -86,9 +86,18 @@ class AppSshParityTests(unittest.TestCase):
             probed2 = app_host.ssh_probe(self.server, {"host": "gpu-node", "identity": "default"})
             self.assertIn(str(self.repo), probed2["recent_folders"])
 
-            # 3. Overview reports real remote git branch, dirty count, +/- lines, and changes tool available
+            # 3. Overview is non-blocking on cold SSH git miss, then reports real remote git once refreshed
+            with overview_mod._GIT_LOCK:
+                overview_mod._GIT_CACHE.clear()
+                overview_mod._GIT_INFLIGHT.clear()
             snap = app_host.overview(self.server, {"identity": "default", "chat": chat})
             self.assertTrue(snap["workspace"]["ssh"])
+            self.assertTrue(snap["git_pending"])
+            deadline = __import__("time").monotonic() + 5.0
+            while snap.get("git_pending") and __import__("time").monotonic() < deadline:
+                __import__("time").sleep(0.05)
+                snap = app_host.overview(self.server, {"identity": "default", "chat": chat})
+            self.assertFalse(snap["git_pending"])
             self.assertTrue(snap["workspace"]["is_git"])
             self.assertEqual(snap["workspace"]["branch"], "main")
             self.assertEqual(snap["workspace"]["dirty_count"], 1)

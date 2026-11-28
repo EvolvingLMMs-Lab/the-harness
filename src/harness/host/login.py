@@ -55,7 +55,9 @@ COMMAND_ENV = "HARNESS_HOST_COMMAND"
 # Seconds a read of the system stands for autostart() (Settings reads it often).
 CACHE_SECONDS = 60.0
 _cache: list = [0.0, None]
+_refresh_lock = threading.Lock()
 _refreshing = threading.Event()
+_refresh_done: threading.Event | None = None
 
 
 def system() -> str:
@@ -337,13 +339,36 @@ def uninstall() -> dict:
     return status()
 
 
-def _refresh() -> None:
+def _refresh(done: threading.Event | None = None) -> None:
+    global _refresh_done
     try:
         status()
     except Exception:
         pass
     finally:
-        _refreshing.clear()
+        with _refresh_lock:
+            _refreshing.clear()
+            if done is not None and _refresh_done is done:
+                _refresh_done = None
+        if done is not None:
+            done.set()
+
+
+def _start_refresh_locked() -> bool:
+    global _refresh_done
+    done = threading.Event()
+    _refresh_done = done
+    _refreshing.set()
+    threading.Thread(target=_refresh, args=(done,), name="login-item", daemon=True).start()
+    return True
+
+
+def warm() -> bool:
+    """Pre-warm the login-item status cache in a background thread when still cold."""
+    with _refresh_lock:
+        if _cache[1] is not None or _refreshing.is_set():
+            return False
+        return _start_refresh_locked()
 
 
 def autostart(value=None) -> bool:
@@ -354,9 +379,17 @@ def autostart(value=None) -> bool:
     if value is None:
         if _cache[1] is not None:
             if time.monotonic() - _cache[0] >= CACHE_SECONDS and not _refreshing.is_set():
-                _refreshing.set()
-                threading.Thread(target=_refresh, name="login-item", daemon=True).start()
+                with _refresh_lock:
+                    if not _refreshing.is_set():
+                        _start_refresh_locked()
             return bool(_cache[1])
+        with _refresh_lock:
+            if _cache[1] is not None:
+                return bool(_cache[1])
+            wait_event = _refresh_done if _refreshing.is_set() else None
+        if wait_event is not None:
+            wait_event.wait(timeout=35.0)
+            return bool(_cache[1]) if _cache[1] is not None else False
         try:
             return bool(status()["on"])
         except (OSError, RuntimeError, ValueError):

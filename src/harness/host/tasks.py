@@ -1279,7 +1279,7 @@ class TaskHandler(Handler):
         except (OSError, ValueError):
             elsewhere = []
         try:
-            background = bool(login.status().get("on"))
+            background = bool(login.autostart())
         except (OSError, RuntimeError, ValueError):
             background = None
         self._json({**onboarding.found(directory, wait=False), "needed": onboarding.needed(directory), "elsewhere": elsewhere,

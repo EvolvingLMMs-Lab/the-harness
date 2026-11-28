@@ -77,10 +77,12 @@ class HostServer(TaskServer):
         import threading
 
         from .. import onboarding
+        from . import login
 
         directory = getattr(getattr(self, "app", None), "directory", None)
         if directory is not None:
             threading.Thread(target=lambda: onboarding.found(directory), name="found-here", daemon=True).start()
+            login.warm()
         for package, module in hosts():
             factory = getattr(module, "background", None)
             if factory is None:

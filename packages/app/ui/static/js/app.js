@@ -206,11 +206,11 @@ function drawChat() {
 
 // Read the open chat: its record after what is held, the reply being written, its queue.
 let pulling = null
-function pull() {
-    if (!pulling) pulling = read().finally(() => { pulling = null })
+function pull(opts = {}) {
+    if (!pulling) pulling = read(opts).finally(() => { pulling = null })
     return pulling
 }
-function applyChatPayload(id, chat, got, { fromStream = false } = {}) {
+function applyChatPayload(id, chat, got, { fromStream = false, initial = false } = {}) {
     if (app.chat !== chat || app.identity.id !== id) return
     delete app.problems[chat]
     app.loaded[chat] = true
@@ -252,7 +252,7 @@ function applyChatPayload(id, chat, got, { fromStream = false } = {}) {
     const curCtx = app.context[chat] || {}
     const ctxChanged = prevCtx.input_tokens !== curCtx.input_tokens || prevCtx.window !== curCtx.window
     drawChat()
-    if (wasBusy !== nowBusy || addedRecords || ctxChanged) {
+    if (!initial && (wasBusy !== nowBusy || addedRecords || ctxChanged)) {
         panel.scheduleOverviewRefresh(app)
     }
     if (fresh.length) {
@@ -287,7 +287,7 @@ function ensureChatStream() {
     es.onerror = () => { if (chatStream === es) streamUp = false }
 }
 
-async function read() {
+async function read({ initial = false } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id) return
     const [got, queue] = await Promise.all([agent.chat(id, chat, app.last[chat] || 0), app.hasQueue ? agent.queue(id, chat) : null])
@@ -299,7 +299,7 @@ async function read() {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
     }
-    applyChatPayload(id, chat, got)
+    applyChatPayload(id, chat, got, { initial })
 }
 const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect
     || !!(app.queue[app.chat] && app.queue[app.chat].queued.length && !app.queue[app.chat].held))
@@ -336,7 +336,7 @@ async function openChat(chat) {
     composer.show(app)
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
     if (pulling) await pulling
-    await pull()
+    await pull({ initial: true })
     ensureChatStream()
     loop()
     if (app.chat === chat) { agent.opened(app.identity.id, chat); if (!document.querySelector('.pg-layer.open')) composer.focus() }
@@ -471,8 +471,8 @@ async function find() {
 }
 
 // ── the identity ──
-async function loadIdentity() {
-    const rows = (await get('/api/agent/identities')) || []
+async function loadIdentity(preloaded) {
+    const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     app.identities = Array.isArray(rows) ? rows : rows.identities || []
     const current = app.identities.find((i) => i.current) || app.identities[0]
     if (current) app.identity = { id: current.id, name: current.name || current.id }
@@ -918,7 +918,8 @@ function shortcuts() {
 }
 
 async function main() {
-    const set = (await get('/api/app/settings')) || {}
+    const [setRaw, idRows] = await Promise.all([get('/api/app/settings'), get('/api/agent/identities')])
+    const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}
     setLanguage((app.values.general || {}).language)
     theme((app.values.general || {}).theme)
@@ -930,7 +931,7 @@ async function main() {
     frame()
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
-    await loadIdentity()
+    await loadIdentity(idRows)
     if (!app.identity.id) {
         // No identity to show: the host says why (a package it left out, or the request's own failure).
         const host = (await get('/api/host')) || {}
@@ -940,7 +941,6 @@ async function main() {
         { title: tt('它现在起不来', 'It could not start'), retry: 'reload' })
         return
     }
-    const slowInit = slow()
     await tick()
     const view = new URLSearchParams(location.search).get('view')
     const chat = new URLSearchParams(location.search).get('chat')
@@ -950,6 +950,7 @@ async function main() {
         else if (view && view.startsWith('customizations')) openCustomizations(view.split(':')[1] || null)
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }
+    const slowInit = slow()
     await slowInit
     setInterval(tick, LIST_MS); setInterval(slow, SLOW_MS)
     document.addEventListener('visibilitychange', () => { if (!document.hidden && app.view === 'chat') app.kick() })

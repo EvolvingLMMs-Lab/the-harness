@@ -752,19 +752,20 @@ def rules(server, body):
     return {"identity": row["id"], "project": project_dir.name if project_dir else None, "files": items}
 
 
-def _artifacts_dir(server, identity_id: str, chat: str) -> Path:
-    row = _identity_row(server, identity_id)
+def _artifacts_dir_from_row(row: dict, chat: str) -> Path:
     chat_id = str(chat or "main").strip() or "main"
     if "/" in chat_id or "\\" in chat_id or ".." in chat_id:
         raise ValueError("invalid chat id")
     return Path(row["folder"]) / "sessions" / chat_id / "artifacts"
 
 
-def artifacts(server, body):
-    """GET {identity, chat}: list local Markdown artifacts for a chat, newest first."""
-    directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
+def _artifacts_dir(server, identity_id: str, chat: str) -> Path:
+    return _artifacts_dir_from_row(_identity_row(server, identity_id), chat)
+
+
+def _list_artifacts(directory: Path) -> list[dict]:
     if not directory.is_dir():
-        return {"artifacts": []}
+        return []
     rows = []
     for path in directory.iterdir():
         if not path.is_file() or path.suffix.lower() != ".md":
@@ -782,7 +783,13 @@ def artifacts(server, body):
                 break
         rows.append({"name": path.name, "title": title, "path": str(path), "size": st.st_size, "updated": st.st_mtime})
     rows.sort(key=lambda r: -r["updated"])
-    return {"artifacts": rows}
+    return rows
+
+
+def artifacts(server, body):
+    """GET {identity, chat}: list local Markdown artifacts for a chat, newest first."""
+    directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
+    return {"artifacts": _list_artifacts(directory)}
 
 
 def artifact(server, body):

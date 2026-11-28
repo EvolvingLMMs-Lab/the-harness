@@ -189,6 +189,12 @@ const getArtifactState = (chat) => {
 }
 
 export function syncOpen(app) {
+    const nextKey = overviewCacheKey(app, app.chat)
+    if (lastOverviewChatKey && lastOverviewChatKey !== nextKey) {
+        pendingRetryCount.delete(lastOverviewChatKey)
+        pendingRetryCount.delete(nextKey)
+    }
+    lastOverviewChatKey = nextKey
     const t = tabs.get(app.chat) || { on: 'home' }
     tabs.set(app.chat, t)
     render(app)
@@ -355,9 +361,72 @@ function detachLiveTerminal(container) {
     }
 }
 
+const OV_CACHE_KEY = 'harness.overview.cache.v1'
+const OV_CACHE_MAX = 20
+const overviewSnapCache = new Map() // `${identity}:${chat}` -> snap
+let overviewCacheLoaded = false
+
+function overviewCacheKey(app, chat = app.chat) {
+    return `${(app.identity && app.identity.id) || ''}:${chat || 'main'}`
+}
+
+function loadOverviewCacheOnce() {
+    if (overviewCacheLoaded) return
+    overviewCacheLoaded = true
+    try {
+        const raw = localStorage.getItem(OV_CACHE_KEY)
+        if (!raw) return
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') {
+            for (const [k, v] of Object.entries(parsed)) {
+                if (v && typeof v === 'object') overviewSnapCache.set(k, v)
+            }
+        }
+    } catch { /* ignore storage errors */ }
+}
+
+function getCachedOverview(key) {
+    loadOverviewCacheOnce()
+    const hit = overviewSnapCache.get(key)
+    if (!hit) return null
+    overviewSnapCache.delete(key)
+    overviewSnapCache.set(key, hit)
+    return hit
+}
+
+function saveCachedOverview(key, snap) {
+    if (!key || !snap || typeof snap !== 'object') return
+    loadOverviewCacheOnce()
+    const stored = {
+        identity: snap.identity,
+        chat: snap.chat,
+        workspace: snap.workspace || {},
+        tools: Array.isArray(snap.tools) ? snap.tools : [],
+        background_tasks: Array.isArray(snap.background_tasks) ? snap.background_tasks : [],
+        goals: Array.isArray(snap.goals) ? snap.goals : [],
+        artifacts: Array.isArray(snap.artifacts) ? snap.artifacts : [],
+        pull_requests: Array.isArray(snap.pull_requests) ? snap.pull_requests : [],
+        context: snap.context || {},
+    }
+    overviewSnapCache.delete(key)
+    overviewSnapCache.set(key, stored)
+    while (overviewSnapCache.size > OV_CACHE_MAX) {
+        const oldest = overviewSnapCache.keys().next().value
+        overviewSnapCache.delete(oldest)
+    }
+    try {
+        localStorage.setItem(OV_CACHE_KEY, JSON.stringify(Object.fromEntries(overviewSnapCache)))
+    } catch { /* ignore storage errors */ }
+}
+
 let renderSeq = 0
 let overviewRefreshTimer = null
-const prRetryDone = new Set()
+let overviewInflightKey = ''
+let overviewInflightSeq = 0
+let overviewTrailingRefresh = false
+let lastOverviewChatKey = ''
+const PENDING_BACKOFF_MS = [500, 1000, 1500, 2000]
+const pendingRetryCount = new Map() // `${identity}:${chat}` -> retries used
 export function scheduleOverviewRefresh(app, delayMs = 600) {
     if (overviewRefreshTimer) clearTimeout(overviewRefreshTimer)
     overviewRefreshTimer = setTimeout(() => {
@@ -382,14 +451,35 @@ export async function openViewingArtifactExternal(fullPath) {
 }
 
 export async function render(app, { force = false } = {}) {
-    const seq = ++renderSeq
     const main = $('.pg-main')
     const panel = $('.pg-panel')
     const ovFloat = $('.pg-ov-float')
     if (!panel) return
-    const t = tabs.get(app.chat) || { on: 'home' }
+    const chat = app.chat
+    const t = tabs.get(chat) || { on: 'home' }
     const shown = t.on || 'home'
-    const viewingArt = shown === 'artifact' ? getArtifactState(app.chat).viewing : null
+    const viewingArt = shown === 'artifact' ? getArtifactState(chat).viewing : null
+    const ovKey = overviewCacheKey(app, chat)
+    const isFloatingOverview = !sidePanelOpen && !!ovFloat && isWideViewport() && overviewCardVisible
+    const isSideHome = sidePanelOpen && shown === 'home'
+    const inflightKey = (isFloatingOverview || isSideHome) ? `${sidePanelOpen ? 'panel' : 'float'}:${ovKey}` : ''
+
+    if (!force && inflightKey && overviewInflightKey === inflightKey) {
+        overviewTrailingRefresh = true
+        return
+    }
+
+    const seq = ++renderSeq
+    if (force) pendingRetryCount.delete(ovKey)
+    if (inflightKey) {
+        overviewInflightKey = inflightKey
+        overviewInflightSeq = seq
+        overviewTrailingRefresh = false
+    } else {
+        overviewInflightKey = ''
+        overviewInflightSeq = 0
+        overviewTrailingRefresh = false
+    }
 
     if (main) {
         main.classList.toggle('has-panel', sidePanelOpen)
@@ -406,7 +496,6 @@ export async function render(app, { force = false } = {}) {
 
     const head = panel.querySelector('.pg-panel-head')
     const pane = panel.querySelector('.pg-pane')
-    const chat = app.chat
 
     if (!sidePanelOpen) {
         // STATE 1: Right Side Panel CLOSED -> hide .pg-panel completely; show compact fit-content Overview float inside .pg-canvas
@@ -418,13 +507,38 @@ export async function render(app, { force = false } = {}) {
         if (ovFloat) {
             if (isWideViewport() && overviewCardVisible) {
                 ovFloat.hidden = false
-                const html = await renderOverviewCard(app)
-                if (seq !== renderSeq || app.chat !== chat || sidePanelOpen) return
-                ovFloat.innerHTML = html
-                wireOverviewHost(app, ovFloat)
+                if (ovFloat.dataset.chatKey !== ovKey || !ovFloat.innerHTML) {
+                    const cached = getCachedOverview(ovKey)
+                    if (cached) {
+                        ovFloat.innerHTML = buildOverviewCardHtml(app, cached)
+                        wireOverviewHost(app, ovFloat)
+                    } else {
+                        ovFloat.innerHTML = buildOverviewSkeletonHtml()
+                    }
+                    ovFloat.dataset.chatKey = ovKey
+                }
+                let html = ''
+                try {
+                    html = await renderOverviewCard(app, { force })
+                    if (seq !== renderSeq || app.chat !== chat || sidePanelOpen) return
+                    ovFloat.innerHTML = html
+                    ovFloat.dataset.chatKey = ovKey
+                    wireOverviewHost(app, ovFloat)
+                } finally {
+                    if (overviewInflightSeq === seq) {
+                        overviewInflightKey = ''
+                        overviewInflightSeq = 0
+                        const runTrailing = overviewTrailingRefresh
+                        overviewTrailingRefresh = false
+                        if (runTrailing && seq === renderSeq && app.chat === chat && !sidePanelOpen) {
+                            render(app, { force: false })
+                        }
+                    }
+                }
             } else {
                 ovFloat.hidden = true
                 ovFloat.innerHTML = ''
+                ovFloat.dataset.chatKey = ''
                 refreshWorkspaceStats(app)
             }
         }
@@ -435,6 +549,7 @@ export async function render(app, { force = false } = {}) {
     if (ovFloat) {
         ovFloat.hidden = true
         ovFloat.innerHTML = ''
+        ovFloat.dataset.chatKey = ''
     }
     panel.hidden = false
     panel.classList.add('open')
@@ -462,11 +577,23 @@ export async function render(app, { force = false } = {}) {
     if (force || pane.dataset.view !== viewKey) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
     pane.dataset.view = viewKey
     const fn = VIEWS[shown] || VIEWS.home
-    const html = await fn(app)
-    if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || ((tabs.get(chat) || {}).on || 'home') !== shown) return
-    pane.innerHTML = `<div class="pg-view">${html}</div>`
-    wireView(app, pane, shown)
-    syncNativeBrowser(app)
+    try {
+        const html = await fn(app, { force })
+        if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || ((tabs.get(chat) || {}).on || 'home') !== shown) return
+        pane.innerHTML = `<div class="pg-view">${html}</div>`
+        wireView(app, pane, shown)
+        syncNativeBrowser(app)
+    } finally {
+        if (overviewInflightSeq === seq) {
+            overviewInflightKey = ''
+            overviewInflightSeq = 0
+            const runTrailing = overviewTrailingRefresh
+            overviewTrailingRefresh = false
+            if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && ((tabs.get(chat) || {}).on || 'home') === 'home') {
+                render(app, { force: false })
+            }
+        }
+    }
 }
 
 function runs(app) {
@@ -760,16 +887,24 @@ function formatSize(n) {
     return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
 }
 
-async function fetchOverviewSnap(app) {
-    const snap = await get('/api/app/overview', { identity: app.identity.id, chat: app.chat }) || {}
+async function fetchOverviewSnap(app, { force = false } = {}) {
+    const id = app.identity.id
+    const chat = app.chat
+    const cacheKey = overviewCacheKey(app, chat)
+    if (force) pendingRetryCount.delete(cacheKey)
+    const snap = await get('/api/app/overview', { identity: id, chat })
+    if (!snap) return {}
+    saveCachedOverview(cacheKey, snap)
     const ws = snap.workspace || {}
-    if (app.updateWorkspaceStats) app.updateWorkspaceStats(app.chat, ws)
-    if (snap.pull_requests_pending) {
-        const prKey = `${app.identity.id}:${app.chat}:${ws.folder || ''}`
-        if (!prRetryDone.has(prKey)) {
-            prRetryDone.add(prKey)
-            scheduleOverviewRefresh(app, 1800)
+    if (app.updateWorkspaceStats) app.updateWorkspaceStats(chat, ws)
+    if (snap.pull_requests_pending || snap.git_pending) {
+        const tries = pendingRetryCount.get(cacheKey) || 0
+        if (tries < PENDING_BACKOFF_MS.length) {
+            pendingRetryCount.set(cacheKey, tries + 1)
+            scheduleOverviewRefresh(app, PENDING_BACKOFF_MS[tries])
         }
+    } else {
+        pendingRetryCount.delete(cacheKey)
     }
     return snap
 }
@@ -862,15 +997,26 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
     return { toolsHtml, prHtml, tasksHtml, goalsHtml, artHtml }
 }
 
-async function renderOverviewCard(app) {
-    const snap = await fetchOverviewSnap(app)
-    const cardHead = `<div class="ov-card-head">`
+function buildOverviewCardHead() {
+    return `<div class="ov-card-head">`
         + `<span class="ov-card-title">${esc(tt('概览', 'Overview'))}</span>`
         + `<span class="ov-card-acts">`
         + ic('moreVert', tt('概览操作', 'Overview actions'), { act: 'overview-menu' })
         + `</span></div>`
+}
+
+function buildOverviewCardHtml(app, snap) {
     const { toolsHtml, prHtml, tasksHtml, goalsHtml, artHtml } = buildOverviewSections(app, snap, { mode: 'card' })
-    return `<div class="ov-card">${cardHead}<div class="ov-body">${toolsHtml}${prHtml}${tasksHtml}${goalsHtml}${artHtml}</div></div>`
+    return `<div class="ov-card">${buildOverviewCardHead()}<div class="ov-body">${toolsHtml}${prHtml}${tasksHtml}${goalsHtml}${artHtml}</div></div>`
+}
+
+function buildOverviewSkeletonHtml() {
+    return `<div class="ov-card">${buildOverviewCardHead()}<div class="ov-body">${loading()}</div></div>`
+}
+
+async function renderOverviewCard(app, { force = false } = {}) {
+    const snap = await fetchOverviewSnap(app, { force })
+    return buildOverviewCardHtml(app, snap)
 }
 
 function wireOverviewHost(app, host) {
@@ -888,8 +1034,8 @@ function wireOverviewHost(app, host) {
 }
 
 const VIEWS = {
-    async home(app) {
-        const snap = await fetchOverviewSnap(app)
+    async home(app, { force = false } = {}) {
+        const snap = await fetchOverviewSnap(app, { force })
         const { toolsHtml, prHtml, tasksHtml, goalsHtml, artHtml } = buildOverviewSections(app, snap, { mode: 'full' })
         return `<div class="pane-scroll sp-home"><div class="sp-home-in">`
             + `<div class="sp-search-row"><form class="sp-search-box">${icon('search', 14)}`
