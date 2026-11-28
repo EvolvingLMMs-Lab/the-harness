@@ -28,9 +28,12 @@ ORDER = ("General", "Model", "Permissions and limits", "What it learned", "Perso
 # own section (its environment on this computer) on Computer.
 PAGES = {"general": "General", "terminal": "General", "session": "General", "model": "Model",
          "approvals": "Permissions and limits", "limits": "Permissions and limits", "agent": "Permissions and limits",
-         "environments": "Permissions and limits", "physical": "Computer", "privacy": "Computer", "computer": "Computer",
+         "environments": "Permissions and limits", "spaces": "Permissions and limits",
+         "physical": "Computer", "privacy": "Computer", "computer": "Computer",
          "learning": "What it learned", "instructions": "Personalization", "personal": "Personalization",
          "packages": "Packages", "data": "Data", "app": "About"}
+PROACTIVE_CHOICES = ("off", "learn", "do")
+PROACTIVE_LABELS = {"off": {"en": "Off"}, "learn": {"en": "Learn only"}, "do": {"en": "Act"}}
 KEYS = {"agent.autostart": "General", "agent.keep_days": "Data", "agent.model": "Model"}
 # The page's own looks: nothing of the terminal.
 LEFT_OUT = ("general.language", "general.theme", "general.open_browser")
@@ -95,21 +98,51 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
     return sorted(out, key=lambda row: (rank.get(row["page"], len(ORDER)), row["page"], row["advanced"]))
 
 
-async def config_view(directory, client=None, pages=None, title="Settings") -> list[str]:
+async def config_view(directory, client=None, pages=None, title="Settings", host=None) -> list[str]:
     """Change settings one at a time until closed; what changed, as lines. `client`: the
-    identity's routes, for the settings an identity has of its own."""
+    identity's routes, for the settings an identity has of its own; `host`: session host
+    for /api/app/settings (falls back to local Settings when unavailable)."""
     from ..settings import SCHEMA, Settings
 
+    resolved_host = host if host is not None else getattr(client, "host", None)
     store, changed, at = Settings(directory), [], 0
     while True:
-        values, schema, own = store.get(), described(), None
+        values, schema, own = None, None, None
+        via_host = False
+        if resolved_host is not None:
+            try:
+                remote = await asyncio.to_thread(resolved_host.get, "/api/app/settings")
+                if isinstance(remote, dict) and isinstance(remote.get("values"), dict):
+                    values = remote["values"]
+                    raw_schema = remote.get("schema")
+                    schema = {sec: dict(keys) for sec, keys in raw_schema.items()} if isinstance(raw_schema, dict) else described()
+                    via_host = True
+            except Exception:  # noqa: BLE001 - fall back to local Settings
+                values = None
+        if values is None:
+            values, schema = store.get(), described()
         if client is not None:
             try:
                 answer = await asyncio.to_thread(client.get, "settings")
-                own = answer.get("values") or {}
+                own = dict(answer.get("values") or {})
                 for name, description in (answer.get("schema") or {}).items():
                     section, _, key = name.partition(".")
                     schema.setdefault(section, {})[key] = description
+                for place_id, proactive in sorted((answer.get("spaces") or {}).items()):
+                    key = f"{place_id}.proactive"
+                    full_name = f"spaces.{key}"
+                    own[full_name] = proactive
+                    schema.setdefault("spaces", {})[key] = {
+                        "name": full_name,
+                        "title": {"en": f"{place_id} · proactive"},
+                        "about": {"en": f"Autonomous behavior in {place_id}"},
+                        "type": "choice",
+                        "choices": list(PROACTIVE_CHOICES),
+                        "labels": PROACTIVE_LABELS,
+                        "default": proactive,
+                        "scope": "identity",
+                        "shown": True,
+                    }
             except Exception:  # noqa: BLE001 - a host without them: the computer's settings alone
                 own = None
         found = settings_rows(schema, values, own, pages)
@@ -134,8 +167,12 @@ async def config_view(directory, client=None, pages=None, title="Settings") -> l
                                             hint="↑↓ move · Enter choose · Esc keep it as it is")
                 value = None if picked is None else choices[picked]
             elif kind == "rules":
+                spec = (SCHEMA.get(row["section"]) or {}).get(row["key"])
+                if spec is None:
+                    await views.read(row["title"], f"{row['name']} rules cannot be edited in this view.")
+                    continue
                 value = await views._rules({"setting": row["name"], "about": row["about"], "value": row["value"] or [],
-                                            "section": row["section"], "key": row["key"]}, SCHEMA[row["section"]][row["key"]])
+                                            "section": row["section"], "key": row["key"]}, spec)
             else:
                 typed = await views.ask(f"{row['title']} ({row['about']})", "" if row["value"] is None else str(row["value"]),
                                         hint="Enter save · Esc keep it as it is")
@@ -144,6 +181,8 @@ async def config_view(directory, client=None, pages=None, title="Settings") -> l
                 continue
             if row["scope"] == "identity":
                 await asyncio.to_thread(client.post, "settings", {"key": row["name"], "value": value})
+            elif via_host and resolved_host is not None:
+                await asyncio.to_thread(resolved_host.post, "/api/app/settings", {row["section"]: {row["key"]: value}})
             else:
                 store.update({row["section"]: {row["key"]: value}})
             changed.append(f"{row['title']} ({row['name']}) = {shown(description, value)}")

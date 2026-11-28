@@ -309,7 +309,9 @@ class Chat(Commands):
         if isinstance(self.conversation, life.AgentChat):
             title = self.conversation.title if self.conversation.chat != "main" else None
             effort = getattr(self.conversation, "effort", None) or self.model_effort
-            parts = [self._identity_part(), self.model, effort, title]
+            opts = getattr(self.conversation, "model_options", None) or self.model_options
+            opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
+            parts = [self._identity_part(), self.model, effort, opts_label, title]
         else:
             # Learning the environment first: the line is cut at the terminal's width.
             parts = [progress_line(self.learning, short=True) if self.learning else None, self._identity_part(),
@@ -808,13 +810,23 @@ class Chat(Commands):
     # The approval level and the settings the chat reads.
 
     def _read_settings(self):
-        """What config.toml says of the chat: the approval level, execution mode, and editing mode."""
+        """What settings say of the chat (via /api/app/settings when host is connected, else config.toml)."""
         from ..settings import Settings
 
-        try:
-            values = Settings(data()).get()
-        except (OSError, ValueError):
-            return
+        values = None
+        host = getattr(self.conversation, "host", None) or getattr(self, "host", None)
+        if host is not None:
+            try:
+                remote = host.get("/api/app/settings")
+                if isinstance(remote, dict) and isinstance(remote.get("values"), dict):
+                    values = remote["values"]
+            except Exception:  # noqa: BLE001
+                values = None
+        if values is None:
+            try:
+                values = Settings(data()).get()
+            except (OSError, ValueError):
+                return
         approvals = values.get("approvals") or {}
         self.level = approvals.get("programs", self.level)
         self.exec_mode = approvals.get("mode", self.exec_mode)
@@ -847,8 +859,8 @@ class Chat(Commands):
             order = [name for name, _ in EXEC_MODES]
             nxt = order[(order.index(self.exec_mode) + 1) % len(order)] if self.exec_mode in order else order[0]
             try:
-                Settings(data()).update({"approvals": {"mode": nxt}})
-            except (OSError, ValueError) as error:
+                self._update_settings({"approvals": {"mode": nxt}})
+            except Exception as error:  # noqa: BLE001
                 self.problem(error)
                 return
             self.exec_mode = nxt
@@ -858,13 +870,26 @@ class Chat(Commands):
         names = [name for name, _ in LEVELS]
         level = names[(names.index(self.level) + 1) % len(names)] if self.level in names else names[0]
         try:
-            Settings(data()).update({"approvals": {"programs": level}})
-        except (OSError, ValueError) as error:
+            self._update_settings({"approvals": {"programs": level}})
+        except Exception as error:  # noqa: BLE001
             self.problem(error)
             return
         self.level = level
         self.stamps = (self.stamps[0], _stamp(data() / "config.toml"))
         self.app.invalidate()
+
+    def _update_settings(self, patch: dict) -> None:
+        """Persist global settings via Host API /api/app/settings when available, else local Settings."""
+        from ..settings import Settings
+
+        host = getattr(self.conversation, "host", None) or getattr(self, "host", None)
+        if host is not None:
+            try:
+                host.post("/api/app/settings", patch)
+                return
+            except Exception:  # noqa: BLE001 - fall back to local store when host lacks route
+                pass
+        Settings(data()).update(patch)
 
     async def _watch(self):
         """Take the keybindings file and the settings again when they change on disk."""
@@ -1057,6 +1082,10 @@ class Chat(Commands):
                 self._state(record["status"])
             if record["status"] != "RUNNING" or still_busy:
                 self.answered = False
+            if record.get("status") != "RUNNING":
+                flushed = self._flush_artifacts()
+                if flushed:
+                    self._print(*flushed)
         elif kind == "turn_started" and live:
             self._state("RUNNING")
             self.answered = False
@@ -1066,14 +1095,25 @@ class Chat(Commands):
         elif kind in ("done", "error", "asleep", "spending_limit", "deferred", "interrupted") and live:
             self._state("IDLE")
             self.interrupted, self.answered = False, True
+        if kind == "artifact":
+            name = str(record.get("name") or "implementation_plan.md")
+            self._pending_artifacts()[name] = record
+            self.app.invalidate()
+            return
         if kind == "model_reply" and record.get("role") in (None, "dialogue") and getattr(conversation, "context", None) is None:
             # A host that does not say the context in use: the last call's tokens are it.
             usage = record.get("usage") or {}
             tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
             if tokens:
                 self.context = {"tokens": tokens, "window": usage.get("context_window")}
-        if kind == "user" and live and self._pop_echo(record.get("text")):
-            return
+        out = []
+        if kind == "user":
+            out.extend(self._flush_artifacts(awaiting_approval=False))
+            if live and self._pop_echo(record.get("text")):
+                if out:
+                    self._print(*out)
+                    self.app.invalidate()
+                return
         if kind == "approval":
             code = record.get("code")
             if record.get("state") == "waiting" and code in getattr(conversation, "pending", {}):
@@ -1084,14 +1124,33 @@ class Chat(Commands):
             self.answers.append(str(record.get("text") or ""))
         if kind == "error" and live:
             self._give_back()
-        out = []
         for line in life.lines(record):
             if line[0] == "answer":
                 out += [Answer(line[1]), Text("")]
             else:
                 out.append(Text(line[0], style=line[1]))
+        if kind in ("reply", "done", "error", "asleep", "spending_limit", "deferred", "interrupted"):
+            out.extend(self._flush_artifacts())
         self._print(*out)
         self.app.invalidate()
+
+    def _pending_artifacts(self) -> dict:
+        buf = self.__dict__.get("pending_artifacts")
+        if not isinstance(buf, dict):
+            buf = {}
+            self.pending_artifacts = buf
+        return buf
+
+    def _flush_artifacts(self, *, awaiting_approval: bool | None = None) -> list:
+        buf = self._pending_artifacts()
+        if not buf:
+            return []
+        out = []
+        for rec in buf.values():
+            for text, style in life.artifact_lines(rec, awaiting_approval=awaiting_approval):
+                out.append(Text(text, style=style))
+        buf.clear()
+        return out
 
     def _echo_queue(self) -> list:
         cur = getattr(self, "echoed", None)
@@ -1146,7 +1205,12 @@ class Chat(Commands):
                     from ..model_list import select
                     from ..onboarding import model_name
 
-                    row = select(data(), str(model_id), native=True)
+                    row = None
+                    host_rows = self._model_catalog(prefer_host=True, fallback=False)
+                    if host_rows:
+                        row = next((r for r in host_rows if r.get("id") == str(model_id)), None)
+                    if row is None:
+                        row = select(data(), str(model_id), native=True)
                     if row is not None:
                         label = model_name(row)
                 except (OSError, ValueError):
@@ -1286,6 +1350,7 @@ class Chat(Commands):
 
     def _reset(self):
         self.names, self.program, self.last_program, self.programs, self.said = {}, None, None, 0, None
+        self.pending_artifacts = {}
 
     def _follow(self, conversation, records=None):
         """Show `conversation` from its first record (or `records`, a local one's), in place of
@@ -2028,6 +2093,22 @@ class Chat(Commands):
         if self.conversation is None or isinstance(self.conversation, life.AgentChat):
             self.model = label
         return problem is None
+
+    def _model_catalog(self, *, prefer_host: bool = True, fallback: bool = True) -> list:
+        """Read model list from Host API /api/app/models when connected, falling back to local model_list."""
+        host = getattr(self.conversation, "host", None) or getattr(self, "host", None)
+        if prefer_host and host is not None:
+            try:
+                res = host.get("/api/app/models")
+                if isinstance(res, dict) and isinstance(res.get("models"), list):
+                    return res["models"]
+            except Exception:  # noqa: BLE001
+                pass
+        if not fallback:
+            return []
+        from ..model_list import models
+
+        return models(data())
 
     def _host(self, start=True):
         if self.host is None:

@@ -16,6 +16,7 @@ Everything is the host's learned and tree routes."""
 
 import asyncio
 import time
+from urllib.parse import urlencode
 
 from ..core import format as formats
 from . import views
@@ -62,7 +63,7 @@ def _is_folder(node: dict) -> bool:
     return bool(node.get("children") or node.get("slot") or ("do" in node and not node.get("do")))
 
 
-def listing(learned: dict, level: dict) -> tuple[list, list, list]:
+def listing(learned: dict, level: dict, rules: list | None = None) -> tuple[list, list, list]:
     """(rows, headers, items) of the library's first view."""
     rows, headers, items = [], [], []
 
@@ -78,7 +79,7 @@ def listing(learned: dict, level: dict) -> tuple[list, list, list]:
         items.append(("skill", skill))
     if not learned.get("skills"):
         headers.append(len(rows))
-        rows.append("  none yet: what it learns to do becomes a skill, and a skill source (/mcp) brings others")
+        rows.append("  none yet: what it learns to do becomes a skill, and a skill source (/skills sources) brings others")
         items.append(("group", "skills"))
     group("tree of reactions")
     total = _count_nodes(level.get("nodes"))
@@ -96,14 +97,50 @@ def listing(learned: dict, level: dict) -> tuple[list, list, list]:
         headers.append(len(rows))
         rows.append("  nothing yet: tell it \"remember …\"")
         items.append(("group", "memory"))
+    group("rules")
+    if rules is not None:
+        active_rules = sum(1 for r in rules if r.get("exists"))
+        rows.append(f"▸ rules{'':<27} {active_rules} of {len(rules)}")
+    else:
+        rows.append("▸ rules")
+    items.append(("rules",))
     group("shared libraries (read only)")
     rows.append("▸ libraries and this conversation's memory")
     items.append(("libraries",))
     return rows, headers, items
 
 
-async def library_view(client, note, libraries=None, group=None) -> None:
-    """`group` ("skills", "memory"): the group it opens on (/skills, /memory)."""
+async def rules_view(client, chat: str = "main") -> None:
+    """View global, project, and persona rules via /api/app/rules."""
+    host = getattr(client, "host", None)
+    if host is None:
+        await views.read("Rules", "Host unavailable.")
+        return
+    query = urlencode({"identity": client.identity, "chat": chat})
+    got = await asyncio.to_thread(host.get, f"/api/app/rules?{query}")
+    files = [row for row in (got or {}).get("files") or ()
+             if row.get("scope") != "memory" and row.get("name") != "MEMORY.md"]
+    if not files:
+        await views.read("Rules", "No rules.")
+        return
+    rows = [
+        f"{str(row.get('scope') or ''):<10} {str(row.get('name') or ''):<18} "
+        + ("" if row.get("exists") else "not created  ")
+        + str(row.get("path") or "")
+        for row in files
+    ]
+    picked = await views.choose("Rules", rows, empty="No rules.",
+                                hint="↑↓ move · Enter open · type filter · Esc back")
+    if picked is None:
+        return
+    chosen = files[picked]
+    title = f"{chosen.get('scope')}/{chosen.get('name')}"
+    text = str(chosen.get("text") or "") if chosen.get("exists") else "(not created)"
+    await views.read(title, text)
+
+
+async def library_view(client, note, libraries=None, group=None, rules=None, chat: str = "main") -> None:
+    """`group` ("skills", "memory", "rules"): the group it opens on (/skills, /memory)."""
     at = None
     while True:
         try:
@@ -112,7 +149,17 @@ async def library_view(client, note, libraries=None, group=None) -> None:
         except Exception as error:  # noqa: BLE001
             await views.failed("The library could not be read", error)
             return
-        rows, headers, items = listing(learned, level)
+        rule_files = None
+        host = getattr(client, "host", None)
+        if host is not None:
+            try:
+                q = urlencode({"identity": client.identity, "chat": chat})
+                got = await asyncio.to_thread(host.get, f"/api/app/rules?{q}")
+                rule_files = [row for row in (got or {}).get("files") or ()
+                              if row.get("scope") != "memory" and row.get("name") != "MEMORY.md"]
+            except Exception:  # noqa: BLE001
+                rule_files = None
+        rows, headers, items = listing(learned, level, rules=rule_files)
         if at is None:
             start = next((index for index, item in enumerate(items) if item == ("group", group)), -1)
             at = next((index for index in range(start + 1, len(rows)) if index not in headers), 0)
@@ -128,6 +175,11 @@ async def library_view(client, note, libraries=None, group=None) -> None:
         try:
             if item[0] == "tree":
                 await tree_view(client)
+            elif item[0] == "rules":
+                if rules is not None:
+                    await rules()
+                else:
+                    await rules_view(client, chat=chat)
             elif item[0] == "libraries" and libraries is not None:
                 await libraries()
             elif item[0] == "skill":
@@ -189,7 +241,8 @@ def tree_rows(level):
     for number, node in enumerate(level.get("nodes") or (), 1):
         lit = "•" if node.get("lit") else " "
         label = node.get("about") or node["name"]
-        off = " (disabled)" if not node.get("enabled", True) else ""
+        tags = (" [core]" if node.get("core") else "") + (" (disabled)" if not node.get("enabled", True) else "")
+        off = tags
         if _is_folder(node):
             count = _child_count(node)
             if count:
@@ -242,13 +295,19 @@ async def tree_view(client) -> None:
                         ("name", node["name"]), ("when", node.get("when")), ("do", node.get("do")),
                         ("source", node.get("source")), ("evidence", EVIDENCE.get(node.get("evidence"), node.get("evidence"))),
                         ("uses", f"{node.get('uses') or 0} · {node.get('done') or 0} done"),
+                        *([("protected", "core")] if node.get("core") else []),
                         ("enabled", "yes" if node.get("enabled", True) else "no"),
                         ("last", formats.timestamp(node["last"]) if node.get("last") else "never"))))
             elif key == "x":
-                await asyncio.to_thread(client.post, "tree", {"action": "disable" if node.get("enabled", True) else "enable",
-                                                              "name": node["name"]})
+                if node.get("core"):
+                    await views.read("Protected", "Core nodes cannot be disabled.")
+                else:
+                    await asyncio.to_thread(client.post, "tree", {"action": "disable" if node.get("enabled", True) else "enable",
+                                                                  "name": node["name"]})
             elif key == "u":
-                if node.get("source") == "builtin":
+                if node.get("core"):
+                    await views.read("Not removed", "Core nodes cannot be removed.")
+                elif node.get("source") == "builtin":
                     await views.read("Not removed", "A built-in reaction can only be disabled (x).")
                 elif await views.confirm(f"Remove the reaction {node.get('about') or node['name']}?", yes="Yes, remove it"):
                     await asyncio.to_thread(client.post, "tree", {"action": "remove", "name": node["name"]})

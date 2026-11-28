@@ -569,7 +569,8 @@ async def _rules(row, spec) -> list | None:
     from ..settings import SCHEMA
 
     rules = list(row["value"])
-    levels = list(getattr(SCHEMA[row["section"]].get("level"), "bounds", None) or ())
+    section_schema = SCHEMA.get(row["section"]) or {}
+    levels = list(getattr(section_schema.get("level"), "bounds", None) or ())
     picked = await choose(f"{row['setting']}: {row['about']}", [_rule(rule) for rule in rules] + ["+ add a rule"],
                           hint="Enter on a rule removes it · Esc back")
     if picked is None:
@@ -580,7 +581,7 @@ async def _rules(row, spec) -> list | None:
     if level is None:
         return None
     rule = {"level": levels[level]}
-    fields = {**(spec.fields or {}), **(spec.fields_when or {}).get(rule["level"], {})}
+    fields = {**(getattr(spec, "fields", None) or {}), **(getattr(spec, "fields_when", None) or {}).get(rule["level"], {})}
     while True:
         names = list(fields)
         labels = [f"{name}: {rule[name]}" if name in rule else name for name in names]

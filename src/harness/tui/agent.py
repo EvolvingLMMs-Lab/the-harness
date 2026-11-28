@@ -475,6 +475,22 @@ class AgentChat:
         self.nudge()
         return answer
 
+    def worktree_status(self) -> dict:
+        return self.client.get("worktree", chat=self.chat, action="status")
+
+    def worktree_list(self, place: str | None = None) -> dict:
+        return self.client.get("worktree", chat=self.chat, action="list", place=place)
+
+    def merge_worktree(self) -> dict:
+        answer = self.client.post("worktree", {"chat": self.chat, "action": "merge"})
+        self.nudge()
+        return answer
+
+    def discard_worktree(self) -> dict:
+        answer = self.client.post("worktree", {"chat": self.chat, "action": "discard"})
+        self.nudge()
+        return answer
+
     def confirm(self, accept=True, reason=None, request_id=None, remember=None):
         code = request_id or (next(iter(self.pending)) if len(self.pending) == 1 else None)
         if code is None:
@@ -572,6 +588,21 @@ def notice(title, records):
     return None
 
 
+def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> list:
+    """Format one artifact turn-footer entry."""
+    name = str(record.get("name") or "artifact.md")
+    title = str(record.get("title") or name)
+    summary = _text(record.get("summary"), 120)
+    awaiting = bool(record.get("request_approval")) if awaiting_approval is None else bool(awaiting_approval)
+    suffix = " · awaiting approval" if awaiting else ""
+    out = [(f"📄 artifact  {title} ({name}){suffix}", "cyan")]
+    if summary:
+        out.append((f"  {summary}", "dim"))
+    hint = f"  /artifacts {name} to review & approve" if awaiting else f"  /artifacts {name} to read"
+    out.append((hint, "dim"))
+    return out
+
+
 def lines(record) -> list:
     """A record of a chat as (text, style) lines; ("", "answer", text) for a reply in Markdown."""
     kind = record.get("event")
@@ -667,15 +698,7 @@ def lines(record) -> list:
         first, *rest = problem_lines(Problem.of(record, str(record.get("error") or "the turn failed")))
         return [(first, "red"), *[(f"  {line}", "dim") for line in rest]]
     if kind == "artifact":
-        name = str(record.get("name") or "artifact.md")
-        title = str(record.get("title") or name)
-        summary = _text(record.get("summary"), 120)
-        suffix = " · awaiting approval" if record.get("request_approval") else ""
-        out = [(f"📄 artifact  {title} ({name}){suffix}", "cyan")]
-        if summary:
-            out.append((f"  {summary}", "dim"))
-        out.append((f"  /artifacts {name} to read", "dim"))
-        return out
+        return artifact_lines(record)
     if kind == "task_step":
         step_kind = record.get("kind") or "status"
         if step_kind == "think":

@@ -268,7 +268,7 @@ class LibraryTests(unittest.TestCase):
                    "memory": {"prs": {"text": "pull requests in English", "scope": "private", "updated": "1"}}}
         rows, headers, items = library.listing(learned, {"nodes": [{"name": "safety", "children": 2}, {"name": "ping"}]})
         self.assertEqual([rows[index] for index in headers], ["skills", "tree of reactions", "memory",
-                                                              "shared libraries (read only)"])
+                                                              "rules", "shared libraries (read only)"])
         text = "\n".join(rows)
         self.assertRegex(text, r"tidy-notes +own test +3 uses +main · .*\(record expired\)")
         self.assertRegex(text, r"old-way +archived +9 uses")

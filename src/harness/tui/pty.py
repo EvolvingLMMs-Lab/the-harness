@@ -8,6 +8,15 @@ import sys
 import threading
 from urllib.parse import quote
 
+from ..problems import Problem
+
+try:
+    import termios
+    import tty
+except ImportError:
+    termios = None
+    tty = None
+
 
 def replay_text(records):
     """Replay drawing, but never ask the local terminal historical device queries.
@@ -27,8 +36,12 @@ def attach(conversation, host):
     PTY output is terminal data, not Markdown or a line-oriented transcript.
     Raw records remain the source of truth, including across reconnects.
     """
-    import termios
-    import tty
+    if termios is None or tty is None:
+        raise Problem(
+            "hosted terminal attach is unavailable on this platform (POSIX termios/tty required)",
+            "use the web app terminal or run from a POSIX shell",
+            code="pty_unavailable",
+        )
 
     input_fd, output_fd = sys.stdin.fileno(), sys.stdout.fileno()
     if not os.isatty(input_fd) or not os.isatty(output_fd):
