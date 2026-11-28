@@ -181,12 +181,18 @@ class Agent:
             return self._client().say(text, chat, wait, timeout)
         from .cli import model as chat_model
         from .session import Session
-        from .tasks import Tasks
 
         self._identity.live()
-        tasks = Tasks(model=model, workspace=workspace, folder=str(folder) if folder else None, identity=self._identity)
-        dialogue = Session(self._identity, chat_model(model), tasks, session=session)
-        return {"identity": self.id, "session": dialogue.id, "answer": dialogue.turn(text)}
+        dialogue = Session(self._identity, chat_model(model), session=session)
+        try:
+            return {"identity": self.id, "session": dialogue.id, "answer": dialogue.turn(text)}
+        finally:
+            dialogue.close()
+
+    def steer(self, text, *, chat="main", files=()) -> dict:
+        """Deliver a live mid-turn message directly into the running chat brain without
+        interrupting active programs; queues normally if idle."""
+        return self._client().steer(text, chat, files)
 
     def compact(self, chat="main", instructions="") -> dict:
         """Compact a chat's context now: what was said before its last messages becomes a

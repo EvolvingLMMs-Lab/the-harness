@@ -38,7 +38,6 @@ from harness.sdk import SpendingLimit, spending
 from . import state
 from .state import Identity, IdentityError
 from .session import Session
-from .tasks import Tasks
 
 COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact")
 # Taking it with you (take.py).
@@ -394,14 +393,13 @@ def _dialogue(args, identity):
     def approval(request):
         print(json.dumps(request, ensure_ascii=False, indent=2))
         try:
-            accepted = input("Allow this task action? [y/N] ").strip().lower() in ("y", "yes")
+            accepted = input("Allow this action? [y/N] ").strip().lower() in ("y", "yes")
         except EOFError:
             accepted = False
         return accepted, "user approved" if accepted else "user declined"
     identity.live()
-    tasks = Tasks(model=args.model, workspace=args.workspace,
-                  folder=str(args.folder.resolve()) if args.folder else None, approval=approval, identity=identity)
-    session = Session(identity, model(args.model), tasks, session=args.session)
+    session = Session(identity, model(args.model), session=args.session)
+    session.approval_handler = approval
     try:
         if args.command == "say":
             answer = session.turn(args.text)
@@ -411,8 +409,7 @@ def _dialogue(args, identity):
                 print(f"[{identity.id} · {identity.name}]", file=sys.stderr)
                 print(answer)
             return 0
-        print(f"Agent {identity.id} ({identity.name}); session {session.id}. /exit ends chat; task runs remain "
-              "separately recorded.")
+        print(f"Agent {identity.id} ({identity.name}); session {session.id}. /exit ends chat.")
         while True:
             text = input("You: ").strip()
             if text == "/exit":
@@ -425,10 +422,10 @@ def _dialogue(args, identity):
     except EOFError:
         return 0
     except KeyboardInterrupt:
-        pending = getattr(session, "state", {}).get("pending")
-        if pending and pending.get("run"):
-            tasks.cancel(pending["run"])
+        session.interrupt("interrupted")
         return 130
+    finally:
+        session.close()
 
 
 def _take_parsers(commands, common):

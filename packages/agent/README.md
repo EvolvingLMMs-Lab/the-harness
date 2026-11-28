@@ -203,28 +203,34 @@ copied to `identity.v1.json`), `memory.json` and
 `sessions/` stay, and the earlier version still opens them. Global libraries stay where
 they are; use `--library PATH` in a task to bind one explicitly.
 
-## Dialogue and tasks
+## Single-brain dialogue and execution
 
-The agent handles ordinary dialogue itself and submits complete tasks through `Host.task`.
-Tasks keep their own program/controller loop, budget, evidence and resource cleanup, and
-carry the identity they belong to. A finished task is not automatically a verified
-success. Learning writes the identity's library only when explicitly enabled;
-remembering a preference does not activate executable code. A session stores raw
-dialogue events plus a bounded working context and explicit summary; new sessions keep
-memory but do not concatenate earlier conversations; history search is an explicit
-action. Memory entries have a scope: `private` entries appear only where the owner and it
-are alone (the main conversation, new chats, the places the owner connected); `chat` entries
-only in the chat they were written in. What other people say can only become `chat` memory.
+Each chat of an identity runs as one continuous single-brain `TaskRun` (`session.py`) inside the
+four-layer architecture (language model, programs and learned policies, reactive layer, safety
+layer). There is no outer JSON dispatcher spawning amnesiac nested `/api/tasks` runs:
+- Plain text from the model streams directly to the user and ends the turn.
+- `<python>` blocks execute directly in the chat's own `Kernel` (started lazily on first program),
+  with access to the bound workspace/environment, attached environments, sub-agents (`delegate`),
+  and host-owned `life.*` tools (`remember`, `forget`, `history`, `intend`, `calendar`, `persona`,
+  `tree_evolve`, `write_artifact`, `read_skill`, `act`) guarded at the host safety boundary.
+- `<done>note</done>` silently ends a proactive wake turn when nothing needs to be said.
+- Between turns, an idle chat persists `run/conversation.json` and hibernates to zero processes,
+  restoring seamlessly on the next message or restart.
+- `POST /api/agent/steer` (and `/steer` in the terminal) delivers live mid-turn user input into
+  the running brain without killing active programs.
 
-The host extension exposes `POST /api/agent/dialogue` with `text`, optional `identity`,
-`session`, `model`, `workspace` and `folder`; `/api/agent/identities` lists the identities and
-`/api/agent/identity` creates, chooses, renames or deletes one. `/api/tasks`
-remains the bounded task endpoint. With the host running, every writer to a chat joins its life's
-one queue.
-Memory updates use revision checks; an uncertain task submission is preserved and never
-blindly retried. User approvals are answered through the task interface, not by the
-dialogue model. `harness.sdk.Agent` gives the same in Python: `Agent(id)`, `Agent.new`,
-`Agent.list`, `Agent.use`, `say`, `memory`, `chats`, `rename`, `delete`.
+Learning writes the identity's library only when explicitly enabled; remembering a preference does
+not activate executable code. Memory entries have a scope: `private` entries appear only where the
+owner and it are alone (the main conversation, new chats, the places the owner connected); `chat`
+entries only in the chat they were written in. What other people say can only become `chat` memory.
+
+The host extension exposes `/api/agent/say`, `/api/agent/steer`, `/api/agent/dialogue`,
+`/api/agent/identities` and `/api/agent/identity`; `/api/tasks` remains the standalone bounded task
+endpoint. With the host running, every writer to a chat joins its life's one queue. Memory updates
+use revision checks; user approvals are answered through the host approval system (cards, system
+notifications, or private-channel short codes), never by the model. `harness.sdk.Agent` gives the
+same in Python: `Agent(id)`, `Agent.new`, `Agent.list`, `Agent.use`, `say`, `steer`, `memory`,
+`chats`, `rename`, `delete`.
 
 Session schemas are checked on opening; incompatible data is not silently reinterpreted.
 Credentials are not stored in identity data.

@@ -104,6 +104,11 @@ class Client:
         seconds = float(timeout or 900)
         return self.post("dialogue", {"chat": chat, "text": text, "timeout": seconds}, timeout=seconds + 30)
 
+    def steer(self, text, chat="main", files=()) -> dict:
+        ids = [self.attach(path, chat)["id"] for path in files] if files else []
+        body = {"chat": chat, "text": text, **({"files": ids} if ids else {})}
+        return self.post("steer", body)
+
     def new_chat(self, title=None, place=None, isolation=None) -> str:
         return self.post("new_chat", {**({"title": title} if title else {}), **({"place": place} if place else {}),
                                       **({"isolation": isolation} if isolation else {})})["chat"]

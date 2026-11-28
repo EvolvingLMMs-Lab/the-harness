@@ -93,13 +93,15 @@ class Job:
 class Life:
     """One identity's life (see the module)."""
 
-    def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None, clock=time.time, is_run_alive=None):
+    def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
+                 runner_factory=None, clock=time.time, is_run_alive=None):
         self.identity = identity
-        self.connection = connection          # the host (harness.sdk.Host) its tasks go to
+        self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
         self.model_factory = model            # () -> ChatModel of this identity
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
-        self.tasks_factory = tasks            # (place row or None) -> Tasks
+        self.tasks_factory = tasks            # retained optional parameter (unused in single-brain mode)
+        self.runner_factory = runner_factory  # (chat, row, meta, authority, mode) -> runner_factory for Session
         self.clock = clock
         self.chats = Chats(identity)
         self.state_path = identity.directory / "life-state.json"
@@ -603,32 +605,10 @@ class Life:
         if loop_t is not None and loop_t.is_alive() and loop_t is not threading.current_thread():
             loop_t.join(timeout=2.0)
         for chat, session in list(self.sessions.items()):
-            state = getattr(session, "state", None)
-            pending = state.get("pending") if isinstance(state, dict) else None
-            if pending and pending.get("run") and chat in self.busy:
-                run_id = pending["run"]
-                goal = str(pending.get("goal") or "")
-                steps_done = self._interrupted_steps(chat)
-                state["interrupted_task"] = {
-                    "run": run_id,
-                    "goal": goal,
-                    **({"place": pending["place"]} if pending.get("place") else {}),
-                    "after": pending.get("after", -1),
-                    **({"steps_done": steps_done} if steps_done else {}),
-                }
-                state["pending"] = None
-                try:
-                    save(self.chats.folder(chat) / "state.json", state)
-                except Exception:
-                    pass
-                if not self._has_task_outcome(chat, run_id):
-                    try:
-                        session.tasks.cancel(run_id)
-                        self.chats.record(chat, "outcome", verb="task", run=run_id, end="cancelled",
-                                          reason="the host quit")
-                    except Exception:
-                        self.chats.record(chat, "outcome", verb="task", run=run_id, end="cancelled",
-                                          reason="the host quit")
+            try:
+                session.close()
+            except Exception:
+                pass
         for chat in list(self.busy):
             state = read(self.chats.folder(chat) / "state.json", {})
             it = state.get("interrupted_task") if isinstance(state, dict) else None
@@ -765,6 +745,18 @@ class Life:
             job.done.wait(timeout)
             return job.result
         return {"queued": job.id, "chat": chat, **({"command": expanded.name} if expanded is not None else {})}
+
+    def steer(self, chat, text, *, files=()) -> dict:
+        """Deliver a live mid-turn message straight into the active chat brain's Notices queue
+        without interrupting running programs. Falls back to normal say() if no turn is active."""
+        chat = self._chat(chat)
+        if not isinstance(text, str) or (not text.strip() and not files):
+            raise ValueError("say something to the agent")
+        attached = self.chats.attachments(chat, list(files)) if files else []
+        session = self.sessions.get(chat)
+        if session is not None and chat in self.busy and session.steer(text, files=attached):
+            return {"steered": True, "chat": chat}
+        return self.say(chat, text, wait=False, files=files)
 
     def tell(self, place, entry) -> None:
         """What a place pushed (a space's record entry, a folder's change, an outcome)."""
@@ -954,8 +946,10 @@ class Life:
                 except ValueError as error:
                     raise Problem(str(error), "work in the folder itself, or make the folder a git repository "
                                   "(git init) first", code="no_repository") from None
-            # the session is made again with the place's work (its tasks run there)
-            self.sessions.pop(chat, None)
+            # the session is made again with the place's work (its single brain runs there)
+            old_session = self.sessions.pop(chat, None)
+            if old_session is not None:
+                old_session.close()
         return self.chats.update(chat, place=next_place, isolation="worktree" if copied else None, copy=copied)
 
     def chat_change(self, chat, action, *, title=None, model=None, effort=None, model_options=None,
@@ -980,7 +974,14 @@ class Life:
                 raise Problem("seq is required to rewind", "choose a message to rewind to", code="no_record")
             self.stop(chat, hold=True)
             result = self.chats.rewind(chat, int(seq))
-            self.sessions.pop(chat, None)
+            old_session = self.sessions.pop(chat, None)
+            if old_session is not None:
+                old_session.close()
+            # Clear saved TaskRun checkpoint so the rewound chat starts cleanly from the rewound state.
+            run_dir = self.chats.folder(chat) / "run"
+            if run_dir.exists():
+                import shutil
+                shutil.rmtree(run_dir, ignore_errors=True)
             restored = False
             if restore_files and result.get("checkpoint"):
                 folder = self._chat_folder(chat)
@@ -1027,7 +1028,9 @@ class Life:
                     job.result = {"removed": True, "chat": chat}
                     job.done.set()
                 self.holding.discard(chat)
-                self.sessions.pop(chat, None)
+                old_session = self.sessions.pop(chat, None)
+                if old_session is not None:
+                    old_session.close()
                 self.waiting.pop(chat, None)
                 self.live.pop(chat, None)
                 self._ready.notify_all()
@@ -1528,6 +1531,27 @@ class Life:
 
     # A chat's worker: one job at a time.
 
+    def _session_approval(self, chat, row):
+        """Route every workspace, environment-attach, MCP, or physical-input approval from
+        this chat's single TaskRun straight through the identity's short-code approval system."""
+        def approve(request: dict) -> tuple[bool, str]:
+            level = self.levels.get(chat, "own")
+            if level == "other":
+                return False, "other participants cannot request owner approvals"
+            kind = str(request.get("kind") or "action")
+            mode = self._chat_mode(chat)
+            if mode == "plan" and kind.lower() not in ("read",):
+                return False, "Plan mode is read-only; switch to Ask, Auto, or Full Access to make changes"
+            if mode == "full" and level == "owner" and kind.lower() not in safety.LOGIN:
+                return True, "full access"
+            what = (request.get("description") or request.get("what") or request.get("target")
+                    or json.dumps(request, ensure_ascii=False)[:200])
+            state, why = self.approvals.ask(chat, str(what), verb=kind, place=(row or {}).get("id"))
+            if state == "cancelled":
+                self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
+            return state == "approved", f"approval {state}" + (f": {why}" if why else "")
+        return approve
+
     def _session(self, chat):
         session = self.sessions.get(chat)
         if session is None:
@@ -1548,22 +1572,27 @@ class Life:
                         verbs = {}
                 place = {"id": meta.get("place"), "title": meta.get("title"), "thing": meta.get("thing"),
                          "verbs": verbs, "others": bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))}
-            tasks = self.tasks_factory(row)
-            if hasattr(tasks, "approval"):
-                tasks.guard, tasks.approval = self.task_guard(chat, row)
-                tasks.on_event = self.task_rows(chat)
-            session = Session(self.identity, self._model(chat), tasks, session=chat,
+            bound_factory = None
+            if callable(self.runner_factory):
+                def _make_runner(run_dir, *, restore=None, chat=None, account=None, authority="owner",
+                                 _chat_id=chat, _row=row, _meta=meta):
+                    return self.runner_factory(
+                        _chat_id, _row, _meta, run_dir,
+                        restore=restore, chat=chat, account=account,
+                        authority=authority, mode=self._chat_mode(_chat_id),
+                    )
+                bound_factory = _make_runner
+            session = Session(self.identity, self._model(chat), session=chat,
                               chats=self.chats, place=place,
-                              actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)))
+                              actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
+                              runner_factory=bound_factory)
             session.notes = lambda chat=chat: self.notes(chat)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
-            if meta.get("kind") in ("main", "new"):
-                session.tasks_for = lambda place, chat=chat: self._tasks_in(chat, place)
+            session.approval_handler = self._session_approval(chat, row)
             session.extras = {"intend": lambda request, chat=chat: self.intend(chat, request),
-                              "approve_send": lambda request, chat=chat: self.approve_send(chat, request),
                               "persona": lambda request, chat=chat: self.persona(chat, request),
                               "reaction": lambda request, chat=chat: self.owner_reaction(chat, request),
                               "tree_evolve": lambda request, chat=chat: self.tree_evolve(chat, request),
@@ -1604,26 +1633,16 @@ class Life:
         if chat == MAIN and not (self.identity.directory / "named.json").exists():
             lines.append(FIRST_CHAT)
         meta = self.chats.meta(chat)
-        if meta.get("kind") == "new" and (
-            meta.get("title_source") == "default"
-            or (meta.get("title_source") == "auto" and meta.get("title_fallback"))
-        ):
-            lines.append(
-                'This chat does not have a model-generated title yet: include a concise "chat_title" field '
-                '(3 to 7 words, max 48 characters, in the EXACT same language as the user\'s message, plain text '
-                'with no quotes or trailing punctuation) inside your JSON action object, e.g. '
-                '{"action":"task","goal":"...","chat_title":"..."} or {"action":"reply","text":"...","chat_title":"..."}.'
-            )
         if self._chat_mode(chat) == "plan":
-            lines.append('Mode: Plan. Inspect if needed, then write the full design/implementation plan as a local '
-                         'Markdown artifact with {"action":"write_artifact","name":"implementation_plan.md",'
-                         '"title":"short title","summary":"1-2 sentence summary","content":"# ...","request_approval":true}, '
-                         'and follow with a concise reply asking the owner to review and approve it. '
+            lines.append('Mode: Plan. Read-only: inspect if needed, then write the full design/implementation plan '
+                         'as a local Markdown artifact by calling life.write_artifact(name="implementation_plan.md", '
+                         'title="short title", summary="1-2 sentence summary", content="# ...", request_approval=True), '
+                         'and reply concisely asking the owner to review and approve it. '
                          'Do not edit project source files or run commands with side effects until approved.')
         else:
             lines.append('For a full design/implementation plan or spec before coding, save it as a local Markdown '
-                         'artifact with {"action":"write_artifact","name":"implementation_plan.md","title":"...",'
-                         '"summary":"...","content":"# ...","request_approval":true} so the owner can review the .md '
+                         'artifact with life.write_artifact(name="implementation_plan.md", title="...", '
+                         'summary="...", content="# ...", request_approval=True) so the owner can review the .md '
                          'file directly (do not create artifacts for short Q&A).')
         bound = self.places.get(meta.get("place")) if meta.get("kind") == "new" else None
         if bound is not None:
@@ -1833,15 +1852,6 @@ class Life:
                 session = self._session(chat)
                 # The model as it is chosen now: the identity's, or this chat's own.
                 session.chat = self._model(chat)
-                meta = self.chats.meta(chat)
-                if hasattr(session.tasks, "model") and hasattr(self.identity, "model_entry"):
-                    session.tasks.model = meta.get("model") or self.identity.model_entry()
-                if hasattr(session.tasks, "effort"):
-                    session.tasks.effort = meta.get("effort")
-                if hasattr(session.tasks, "model_options"):
-                    session.tasks.model_options = meta.get("model_options")
-                if hasattr(session.tasks, "full_access"):
-                    session.tasks.full_access = (self._chat_mode(chat) == "full" and self.levels.get(chat, "owner") == "owner")
                 started = self.clock()
                 with self._ready:
                     # The session is this job's from here on: a stop that came before reaches it now.
@@ -2041,6 +2051,7 @@ class Life:
                 else:
                     sources.append("own")
             self.levels[chat] = safety.turn_level(sources or ["owner" if session.whose == "owner" else "own"])
+        session.authority = self.levels[chat]
         if job.kind == "compact":
             try:
                 return {**session.compact(job.data.get("instructions") or ""), "chat": chat}
@@ -2441,28 +2452,28 @@ class Life:
 
 WAKE = """You were woken because there is something worth thinking about. Decide whether to do something and
 what: a piece of work, learning something, following something up, replying, or nothing. {budget} Acting on your own: {proactive}.
-Before you end with done or reply, leave what you still want to do later and when to be woken for it:
-{{"action":"intend","what":"what you will do","at":"HH:MM or ISO time"}} (or "in_minutes":N, or
-"after_event":"an event kind or verb", or "op":"cancel","id":"..."). Then only your tree of reactions runs until then."""
+Before you finish (plain-text reply or <done>note</done>), leave any follow-up intentions inside a <python> block with
+life.intend(what="...", at="HH:MM") (or in_minutes=N, or after_event="...", or op="cancel", id="...").
+Then only your tree of reactions runs until then."""
 
 FIRST_CHAT = """This is your first conversation with your owner. In your first reply, also ask what you should be
-called and what personality you should have. When they answer, write it down with
-{"action":"persona","name":"the name they gave","soul":"the personality, tone and limits they described"};
-if they do not want to choose, use {"action":"persona"} and keep the defaults."""
+called and what personality you should have. When they answer, record it inside a <python> block with
+life.persona(name="the name they gave", soul="the personality, tone and limits they described");
+if they do not want to choose, call life.persona() and keep the defaults."""
 
-CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Put something on it with
-{"action":"calendar","title":"...","at":"ISO time or HH:MM","until":null,"kind":"goal|task|reminder|plan",
-"repeat":null|"daily"|"weekly","mine":true for your own plans}; you are woken when it comes due. When your owner
-says not to do some kind of thing, remember it as a private memory and do not do that kind of thing on your own."""
+CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Add entries inside a <python> block with
+life.calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|reminder|plan",
+repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
+store it with life.remember(...) and do not do that kind of thing on your own."""
 
 OWNER_REACTION = """When your owner tells you how to react to something and it is an objective condition needed even when
-you are passive (an event, an outcome, a fact such as the battery below 20%), add or evolve it in your tree:
-{"action":"tree_evolve","op":"add|edit|move|enable|disable|remove","name":"short name","about":"condition -> answer",
-"when":CONDITION,"do":ANSWER,"under":"the node it fits under best (learned_reactive or learned_proactive for learned
-nodes, or null for root when asked by owner)"}. (Legacy {"action":"reaction",...} adds a node.) CONDITION is
-{"event":KIND,"match":{...}}, {"outcome":["failed"]}, {"fact":"battery|owner_active|working_in|asleep|pace_ok|proactive_mode|learning_mode",
-"below|above|is|in|has":VALUE}, or all/any/not of these. ANSWER is one of {"wake":true}, {"stop":true|{"place_kind":"desktop"}},
-{"remind":"text"}, {"skill":"name"}, {"nothing":true}. Anything else your owner prefers is a memory, not a node."""
+you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree inside a <python> block:
+life.tree_evolve(op="add|edit|move|enable|disable|remove", name="short name", about="condition -> answer",
+when=CONDITION, do=ANSWER, under="learned_reactive|learned_proactive|None").
+CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]},
+{"fact":"battery|owner_active|working_in|asleep|pace_ok|proactive_mode|learning_mode","below|above|is|in|has":VALUE},
+or all/any/not of these. ANSWER is one of {"wake":True}, {"stop":True|{"place_kind":"desktop"}},
+{"remind":"text"}, {"skill":"name"}, {"nothing":True}. Preferences belong in life.remember(...), not the tree."""
 
 
 class Service:
@@ -2480,7 +2491,6 @@ class Service:
 
     def make(self, identity) -> Life:
         from .cli import model_config
-        from .tasks import Tasks
 
         connection = self._connection()
         models = {}
@@ -2501,24 +2511,48 @@ class Service:
                 models[key] = ChatModel(config)
             return models[key]
 
-        def tasks(row):
-            kind = (row or {}).get("kind")
-            workspace = {"folder": "project", "ssh": "ssh", "browser": "browser", "desktop": "desktop"}.get(kind, "none")
-            ssh_spec = ({"host": row.get("host"), "target": row.get("target"), "user": row.get("user"),
-                         "port": row.get("port"), "folder": row.get("folder") or "~"} if kind == "ssh" else None)
-            return Tasks(connection, workspace=workspace,
-                         folder=None if kind == "ssh" else (row or {}).get("folder"),
-                         ssh=ssh_spec,
-                         identity=identity,
-                         model=identity.model_entry(),
-                         # The owner connected the desktop: its input needs no asking, and is
-                         # refused while the owner uses it (the safety layer's rule).
-                         runtime=({"physical": {"level": "when_idle", "yield_on_user_input": True},
-                                   "privacy": {"level": "presence"}} if kind == "desktop" else None))
+        def runner_factory(chat_id, row, meta, run_dir, *, restore=None, chat=None, account=None,
+                           authority="owner", mode="auto"):
+            app = getattr(self.server, "app", None)
+            if app is None or not hasattr(app, "build_conversation"):
+                raise RuntimeError("session host lacks TaskHost.build_conversation")
+            # Hard provenance boundary: other participants can never bind local workspaces,
+            # attach host environments, or spawn sub-agents.
+            if authority == "other":
+                workspace, folder, ssh_spec, extra_rt = "none", None, None, {}
+                allow_envs, allow_agents = False, False
+            else:
+                kind = (row or {}).get("kind")
+                workspace = {"folder": "project", "ssh": "ssh", "browser": "browser", "desktop": "desktop"}.get(kind, "none")
+                ssh_spec = ({"host": row.get("host"), "target": row.get("target"), "user": row.get("user"),
+                             "port": row.get("port"), "folder": row.get("folder") or "~"} if kind == "ssh" else None)
+                folder = None if kind == "ssh" else (row or {}).get("folder")
+                extra_rt = ({"physical": {"level": "when_idle", "yield_on_user_input": True},
+                             "privacy": {"level": "presence"}} if kind == "desktop" else {})
+                if mode == "full" and authority == "owner":
+                    extra_rt["granted"] = ["*"]
+                allow_envs = (mode != "plan")
+                allow_agents = (mode != "plan")
+            lmode = (identity.settings_section("learning") or {}).get("mode", "on")
+            library = None if lmode == "off" else {
+                "path": str(identity.library),
+                "learn": "off",
+                "reflect": False,
+            }
+            return app.build_conversation(
+                self.server, run_dir,
+                workspace=workspace, folder=folder, ssh=ssh_spec,
+                model_entry=(meta or {}).get("model") or identity.model_entry(),
+                reasoning_effort=(meta or {}).get("effort"),
+                model_options=(meta or {}).get("model_options"),
+                runtime={"identity": identity.id, "lazy_kernel": True, **extra_rt},
+                library=library, restore=restore, chat=chat, account=account,
+                allow_environments=allow_envs, allow_agents=allow_agents,
+            )
 
         return Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
-                    tasks=tasks,
+                    runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None)
 
     def start(self) -> None:

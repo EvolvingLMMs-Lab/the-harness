@@ -18,7 +18,6 @@ from .cli import model
 from .sdk import Agent  # noqa: F401  (harness.sdk.Agent)
 from .state import Identity
 from .session import Session
-from .tasks import Tasks
 
 
 def _identity(body):
@@ -69,12 +68,11 @@ def dialogue(server, body):
                 **({"removed": True} if result.get("removed") else {})}
     identity = _identity(body)
     identity.live()
-    host, port = server.server_address[:2]
-    connection = Host(f"http://127.0.0.1:{port}", server.token)
-    tasks = Tasks(connection, model=body.get("model"), workspace=body.get("workspace", "auto"),
-                  folder=body.get("folder"), identity=identity)
-    session = Session(identity, model(body.get("model")), tasks, session=body.get("session"))
-    return {"identity": identity.id, "session": session.id, "answer": session.turn(body["text"])}
+    session = Session(identity, model(body.get("model")), session=body.get("session"))
+    try:
+        return {"identity": identity.id, "session": session.id, "answer": session.turn(body["text"])}
+    finally:
+        session.close()
 
 
 def memory(server, body):
@@ -368,6 +366,13 @@ def say(server, body):
         # The composer's choice of where the work is done (the main conversation's picker).
         text = f"{text}\n\n(Work in the place {body['place']}.)"
     return found.say(body.get("chat") or "main", text, wait=bool(body.get("wait")), files=body.get("files") or ())
+
+
+def steer(server, body):
+    """POST {chat, text, files}: deliver a live mid-turn message directly into the running
+    chat brain without killing active programs; falls back to queuing if idle."""
+    found = _life(server, body)
+    return found.steer(body.get("chat") or "main", body["text"], files=body.get("files") or ())
 
 
 def attach(server, body):
@@ -774,7 +779,7 @@ def worktree(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "opened": opened,
+       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "opened": opened,
        "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "usage": usage}
 
@@ -787,7 +792,7 @@ def identity(name=None, ask=None) -> dict:
     the chat closes."""
     chosen = Identity(state.resolve(name, ask=ask), create=False)
     claimed = chosen.live()
-    runtime = Tasks(identity=chosen).runtime()
+    runtime = {"identity": chosen.id, "account": str(chosen.account().directory)}
     return {"id": chosen.id, "name": chosen.name, "runtime": runtime, "account": runtime["account"],
             "release": (lambda: None) if claimed["attached"] else (lambda: state.release(chosen))}
 
