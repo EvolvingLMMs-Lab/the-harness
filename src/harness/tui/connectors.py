@@ -14,8 +14,8 @@ classes the app's Connectors page has, each listed, added, removed and tested th
 
 a adds to the group the cursor is in, t tests, x removes (asked first), Enter opens a row
 with what can be done to it. The host's routes do the work (channels, skill_sources of the
-identity; /api/app/mcp and /api/app/acp of the computer), as `harness channels`, `harness
-mcp`, `harness agents` and `harness skills` do."""
+identity; /api/app/mcp and /api/app/acp of the computer), as `the-harness channels`,
+`the-harness mcp`, `the-harness agents` and `the-harness skills` do."""
 
 import asyncio
 from shlex import split
@@ -56,7 +56,7 @@ def listing(found: dict) -> tuple[list, list, list]:
         return False
 
     channels = found.get("channels")
-    group("channels", "" if channels is not None else "of an agent identity: harness --identity ID")
+    group("channels", "" if channels is not None else "of an agent identity: the-harness --identity ID")
     if channels is not None and not problem("channels"):
         kinds = {kind["kind"]: kind for kind in channels.get("kinds") or ()}
         for row in channels.get("channels") or ():
@@ -87,7 +87,12 @@ def listing(found: dict) -> tuple[list, list, list]:
     group("acp")
     if not problem("acp"):
         for row in (found.get("acp") or {}).get("agents") or ():
-            signed = {True: "signed in", False: f"not signed in: {row.get('sign_in') or ''}", None: ""}[row.get("signed_in")]
+            sign_in_hint = row.get("sign_in") or ""
+            signed = {
+                True: "signed in",
+                False: f"not signed in: {sign_in_hint}" if sign_in_hint else "not signed in",
+                None: "",
+            }.get(row.get("signed_in"), "")
             # Where it comes from, and its state when that says more than the source does.
             state = "" if row.get("state") == row.get("source") else row.get("state", "")
             rows.append(f"{str(row.get('name') or row['id'])[:22]:<22} {row.get('source', ''):<9} {state:<10} "
@@ -96,7 +101,7 @@ def listing(found: dict) -> tuple[list, list, list]:
         rows.append("＋ Add an external agent")
         items.append(("add", "acp"))
     sources = found.get("skills")
-    group("skills", "" if sources is not None else "of an agent identity: harness --identity ID")
+    group("skills", "" if sources is not None else "of an agent identity: the-harness --identity ID")
     if sources is not None and not problem("skills"):
         for row in sources.get("sources") or ():
             names = ", ".join(skill["name"] for skill in row.get("skills") or ())
@@ -182,7 +187,7 @@ async def _add_channel(host, client, channels, note):
         return
     which = 0 if len(kinds) == 1 else await views.choose(
         "Which kind of channel", [f"{en(kind.get('name'))} — {en(kind.get('about'))}" for kind in kinds],
-        text=f"The account will belong to the identity {client.identity} (harness --identity picks another).")
+        text=f"Identity: {client.identity}")
     if which is None:
         return
     kind, values = kinds[which], {}
@@ -385,8 +390,7 @@ async def _server(host, row, key, note):
 # -- external agents -------------------------------------------------------------------------
 
 async def _add_agent(host, client, agents, note):
-    how = await views.choose("Add an external agent", ["From the public registry of ACP agents", "A command of your own"],
-                             text="An external agent runs under its own sign-in: nothing of it is installed or signed in for you.")
+    how = await views.choose("Add an external agent", ["From the public registry of ACP agents", "A command of your own"])
     if how is None:
         return
     if how == 0:
@@ -420,8 +424,8 @@ async def _agent(host, row, key, note):
                            f"version   {row.get('version') or '—'}",
                            f"sign-in   {'signed in' if row.get('signed_in') else row.get('sign_in') or 'unknown'}",
                            f"paid by   {row.get('plan') or '—'}"])
-        action = await _menu(name, about, [("test", "Test it: have it answer one word (this uses its own plan)"),
-                                           ("remove", "Remove it")])
+        action = await _menu(name, about, [("test", "Test"),
+                                           ("remove", "Remove")])
     if action == "test":
         if key == "t" and not await views.confirm(f"Have {name} answer one word?", "The call is made under its own sign-in and plan.",
                                                   yes="Yes, test it"):

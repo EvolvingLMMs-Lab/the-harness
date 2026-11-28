@@ -284,7 +284,7 @@ class InputTests(Driven):
         self.assertTrue(chat.help)
         self.assertEqual(chat.buffer.text, "")
         panel = self.text(chat._keys())
-        for expected in ("! for shell mode", "/ for commands", "@ for file paths", "shift+tab to cycle approval levels",
+        for expected in ("! for shell mode", "/ for commands", "@ for file paths", "shift+tab to cycle execution mode",
                          "ctrl+o to see the transcript", "ctrl+t to see the timeline", "ctrl+_ to undo",
                          "alt+p to switch model", "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR",
                          "/keybindings to customize"):

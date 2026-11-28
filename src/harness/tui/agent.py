@@ -266,8 +266,12 @@ class AgentChat:
         shown = [row for row in rows if row["seq"] >= first]
         # What still waits for the owner, however far back it was asked.
         shown = [row for row in self.pending.values() if row not in shown] + shown
-        for row in shown:
-            yield {**row, "agent_chat": self.chat, "history": True}
+        last_shown_idx = max((idx for idx, row in enumerate(shown) if row.get("event") not in QUIET), default=-1)
+        for idx, row in enumerate(shown):
+            extra = {"agent_chat": self.chat, "history": True}
+            if row.get("event") == "interrupted" and idx == last_shown_idx:
+                extra["is_latest"] = True
+            yield {**row, **extra}
         seen, looked, first = {}, 0.0, True
         cursor = [after]
         if self._can_stream() and not stop.is_set():
@@ -496,7 +500,13 @@ class AgentChat:
         if code is None:
             raise ValueError("nothing waits for your approval here" if not self.pending else
                              "several requests wait: answer the one shown, or say its code (A7 approve)")
-        scope = "session" if remember == "session" else "once"
+        raw_scope = str(remember or "").strip().lower()
+        if raw_scope in ("", "once", "step"):
+            scope = "once"
+        elif raw_scope in ("session", "always", "app"):
+            scope = raw_scope
+        else:
+            raise ValueError(f"unknown approval scope {remember!r}: use once, session, or always")
         answer = self.client.post("approvals", {"code": code, "accept": bool(accept), "reason": reason or "",
                                                 "scope": scope})
         self.pending.pop(code, None)
@@ -701,30 +711,45 @@ def lines(record) -> list:
         return artifact_lines(record)
     if kind == "task_step":
         step_kind = record.get("kind") or "status"
+        sec = record.get("seconds")
+        dur = f" · {float(sec):.1f}s" if isinstance(sec, (int, float)) and sec >= 0 else ""
         if step_kind == "think":
-            return []
+            if record.get("history"):
+                return []
+            call = record.get("call")
+            model = str(record.get("model") or "").rsplit("/", 1)[-1]
+            parts = [f"Thinking #{call}" if call is not None else "Thinking"]
+            if model:
+                parts.append(model)
+            return [(f"  · {' · '.join(parts)}{dur}", "dim")]
         if step_kind == "cell":
             num = f"#{record['number']} " if record.get("number") is not None else ""
             code = _text(record.get("code") or "run cell", 90)
             ok = record.get("status") in (None, "ok", "finished")
-            return [(f"  {'✓' if ok else '✗'} {num}{code}", "dim" if ok else "red")]
+            return [(f"  {'✓' if ok else '✗'} {num}{code}{dur}", "dim" if ok else "red")]
         if step_kind == "skill":
             ok = record.get("ok") is not False
             label = _text(_skill_label(record), 120)
-            dur = _fmt_step_duration(record)
-            dur_str = f" ({dur})" if dur else ""
+            skill_dur = _fmt_step_duration(record)
+            dur_str = f" ({skill_dur})" if skill_dur else ""
             hint = _skill_failure_hint(record, label) if not ok else ""
             hint_str = f" — {hint}" if hint else ""
             return [(f"  {'✓' if ok else '✗'} {label}{dur_str}{hint_str}", "dim" if ok else "red")]
         if step_kind == "error":
             return [(f"  ✗ {_text(record.get('label') or 'error', 100)}", "red")]
         label = _text(record.get("label"), 90)
-        return [(f"  · {label}", "dim")] if label else []
+        return [(f"  · {label}{dur}", "dim")] if label else []
     if kind == "interrupted":
         # What it had written when it was stopped stays on the screen (it is not what the model is told).
         why = _text(record.get("reason"), 120)
         written = [("answer", str(record["text"]))] if record.get("text") else []
-        tail = " · Send \"Continue\" to resume from checkpoint" if record.get("resumable_run") else " · What should it do instead?"
+        historical = bool(record.get("history")) and not bool(record.get("is_latest"))
+        if historical:
+            tail = ""
+        elif record.get("resumable_run"):
+            tail = ' · Send "Continue" to resume from checkpoint'
+        else:
+            tail = " · What should it do instead?"
         return [*written, ("⎿  Interrupted" + (f" ({why})" if why and why != "stopped" else "") + tail, "dim")]
     if kind == "compacted" and not record.get("history"):
         count = record.get("messages")

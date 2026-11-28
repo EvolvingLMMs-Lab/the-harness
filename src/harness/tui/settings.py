@@ -205,7 +205,7 @@ async def identities_view(host, current: str | None):
         picked = await views.browse("Identities", rows, keys=["n", "r", "x"], current=at,
                                     top="● the current one: what harness opens",
                                     hint="↑ ↓ move · Enter use · n new · r rename · x delete · esc back",
-                                    empty="No identity yet. n makes one.")
+                                    empty="No identities.")
         if picked is None:
             return None
         key, index = picked
@@ -265,5 +265,5 @@ def _goes_with(host, identity: str) -> str:
                  if channels else "  channels        (could not be read)")
     lines.append(f"  spent           ${float(usage.get('cost_usd') or 0):.2f} in the last 30 days, {int((usage.get('calls') or {}).get('total') or 0)} calls"
                  if usage and "calls" in usage else "  spent           (could not be read)")
-    lines.append("  and its persona, memory, skills and tree of reactions. harness agent backup keeps a copy first.")
+    lines.append("  and its persona, memory, skills and tree of reactions. the-harness agent backup keeps a copy first.")
     return "\n".join(lines)

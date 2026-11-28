@@ -17,7 +17,7 @@ keys.py; the editing itself is editing.py, the history history.py, the commands 
 Nothing starts until the first message: then `start(text, files, log)` gives the host and a
 conversation of the app's agent.
 
-With an agent identity (the agent package; harness --identity) the chat is the identity's: its
+With an agent identity (the agent package; the-harness --identity) the chat is the identity's: its
 main conversation on the session host (tui/agent.py), the same life the app, the command line
 and Python show; /sessions switches among its chats, and what happens in its other chats is
 told in lines starting with "—", which are not written into the main conversation's record.
@@ -246,17 +246,18 @@ class Chat(Commands):
         else:
             step = (self.live or {}).get("step")
             step_label = ""
-            step_since = None
             if isinstance(step, dict):
                 step_label = str(step.get("label") or "").strip()
-                step_since = step.get("since") or step.get("started_at")
             elif isinstance(step, str):
                 step_label = step.strip()
+            task_step = self.__dict__.get("task_step")
             thinking = self.live and not self.live.get("text")
             if (self.queue["running"] or {}).get("kind") == "compact":
                 words = "Compacting…"
             elif step_label and not (self.live or {}).get("text"):
                 words = formats.clip(step_label, 100)
+            elif task_step and not (self.live or {}).get("text"):
+                words = f"{task_step}…"
             elif thinking:
                 words = "Thinking…"
             else:
@@ -435,7 +436,7 @@ class Chat(Commands):
         first = ["! for shell mode", "!! to run without sending", "/ for commands", "@ for file paths",
                  "\\⏎ for newline"]
         second = ["esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None,
-                  row("chat:cycleMode", "cycle approval levels"), row("app:toggleTranscript", "see the transcript"),
+                  row("chat:cycleMode", "cycle execution mode"), row("app:toggleTranscript", "see the transcript"),
                   row("app:toggleTimeline", "see the timeline"),
                   (" or ".join(newline[:2]) + " for newline") if newline else None,
                   "shift+enter: /terminal-setup" if reported == "setup" else None,
@@ -763,12 +764,16 @@ class Chat(Commands):
         """The image on the clipboard as a chip in the draft; its file goes with the message."""
         from . import clipboard
 
+        generation = self.generation
+
         def read():
             found = clipboard.image(data() / "pasted", time.strftime("image-%Y%m%d-%H%M%S"))
+            if generation != self.generation:
+                return
             if found is None:
                 self.note("No image on the clipboard.", "yellow")
             else:
-                self._later(lambda: self.buffer.insert_text(self.attachments.image(found)))
+                self._later(lambda: generation == self.generation and self.buffer.insert_text(self.attachments.image(found)))
 
         self._background(read)
 
@@ -974,11 +979,11 @@ class Chat(Commands):
         conversation = self.conversation
         if isinstance(conversation, life.AgentChat) and self.host is not None:
             name = (self.identity or {}).get("name") or "The agent"
-            lines = [f"{name} goes on in the background.", "  harness             come back to it",
-                     "  harness host stop   stop it (and what runs in it)"]
+            lines = [f"{name} goes on in the background.", "  the-harness             come back to it",
+                     "  the-harness host stop   stop it (and what runs in it)"]
         elif conversation is not None and self.status not in (*ENDED, LOST, None) and self.host is not None:
-            lines = ["The conversation goes on in the background.", "  harness -c          come back to it",
-                     "  harness host stop   stop the session host (and what runs in it)"]
+            lines = ["The conversation goes on in the background.", "  the-harness -c          come back to it",
+                     "  the-harness host stop   stop the session host (and what runs in it)"]
         else:
             return
         for line in lines:
@@ -1083,18 +1088,26 @@ class Chat(Commands):
             if record["status"] != "RUNNING" or still_busy:
                 self.answered = False
             if record.get("status") != "RUNNING":
+                self.task_step = None
+                self._last_task_step = None
                 flushed = self._flush_artifacts()
                 if flushed:
                     self._print(*flushed)
         elif kind == "turn_started" and live:
             self._state("RUNNING")
             self.answered = False
+            self.task_step = None
+            self._last_task_step = None
         elif kind == "reply" and live:
             self._state("IDLE")
             self.interrupted = False
+            self.task_step = None
+            self._last_task_step = None
         elif kind in ("done", "error", "asleep", "spending_limit", "deferred", "interrupted") and live:
             self._state("IDLE")
             self.interrupted, self.answered = False, True
+            self.task_step = None
+            self._last_task_step = None
         if kind == "artifact":
             name = str(record.get("name") or "implementation_plan.md")
             self._pending_artifacts()[name] = record
@@ -1124,7 +1137,21 @@ class Chat(Commands):
             self.answers.append(str(record.get("text") or ""))
         if kind == "error" and live:
             self._give_back()
-        for line in life.lines(record):
+        rendered_lines = None
+        if kind == "task_step":
+            step_kind = record.get("kind") or "status"
+            rendered_lines = life.lines(record)
+            if live and rendered_lines:
+                label = rendered_lines[0][0].lstrip(" ·✓✗").strip()
+                self.task_step = formats.clip(label, 60)
+            if (live and step_kind == "think") or not rendered_lines:
+                self.app.invalidate()
+                return
+            if rendered_lines == self.__dict__.get("_last_task_step"):
+                self.app.invalidate()
+                return
+            self._last_task_step = rendered_lines
+        for line in (rendered_lines if rendered_lines is not None else life.lines(record)):
             if line[0] == "answer":
                 out += [Answer(line[1]), Text("")]
             else:
@@ -1255,7 +1282,7 @@ class Chat(Commands):
     def _client(self):
         """The identity's /api/agent routes on the host; None (and a note) without an identity."""
         if not getattr(self, "identity", None):
-            self.note("This is an agent identity's: harness --identity ID (the agent package)", "yellow")
+            self.note("This is an agent identity's: the-harness --identity ID", "yellow")
             return None
         return life.Client(self._host(), self.identity["id"])
 
@@ -1337,12 +1364,16 @@ class Chat(Commands):
             function(*args)
 
     def _background(self, function, *args):
-        """`function` on a thread of its own (the host's calls block); an error is noted."""
+        """`function` on a thread of its own (the host's calls block); an error is noted
+        only if this chat has not switched since it was started."""
+        generation = self.generation
+
         def run():
             try:
                 function(*args)
             except Exception as error:
-                self.problem(error)
+                if generation == self.generation:
+                    self.problem(error)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -1351,6 +1382,8 @@ class Chat(Commands):
     def _reset(self):
         self.names, self.program, self.last_program, self.programs, self.said = {}, None, None, 0, None
         self.pending_artifacts = {}
+        self.task_step = None
+        self._last_task_step = None
 
     def _follow(self, conversation, records=None):
         """Show `conversation` from its first record (or `records`, a local one's), in place of
@@ -1439,7 +1472,7 @@ class Chat(Commands):
         if kind in ("physical_request", "confirmation_request"):
             self._ask(record, items)
         if kind in ("library", "cell", "state") and self.host is not None:
-            self._background(self._learning_now, self.conversation)
+            self._background(self._learning_now, self.conversation, self.generation)
         self._print(*out)
         self.app.invalidate()
 
@@ -1634,7 +1667,16 @@ class Chat(Commands):
             if self.conversation is None:
                 self.note("No conversation yet: send a message first", "red")
             else:
-                values = {found.takes[0]: rest} if found.takes else {}
+                if name == "approve" and rest:
+                    first_word, _, reason_rest = rest.strip().partition(" ")
+                    if first_word.lower() in ("once", "step", "app", "session", "always"):
+                        values = {"remember": first_word.lower()}
+                        if reason_rest.strip():
+                            values["reason"] = reason_rest.strip()
+                    else:
+                        values = {"remember": rest.strip()}
+                else:
+                    values = {found.takes[0]: rest} if found.takes else {}
                 if self.ask is not None and "request_id" in found.takes:
                     values["request_id"] = self.ask["request_id"]
                     self._asked(None)
@@ -1658,7 +1700,7 @@ class Chat(Commands):
                 from ..extensions import first
 
                 self._eval = first("doctor_experiment") is not None
-            return None if self._eval else "it comes with the eval package (harness install eval)"
+            return None if self._eval else "it comes with the eval package (the-harness install eval)"
         return None
 
     def _unknown(self, name: str) -> str:
@@ -1668,16 +1710,16 @@ class Chat(Commands):
         near = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
         return f"Unknown command: /{name}" + (f". Did you mean /{near[0]}?" if near else "")
 
-    def _learning_now(self, conversation):
+    def _learning_now(self, conversation, generation=None):
         """Where the conversation stands, if it learns its environment (the status line's)."""
         run = getattr(conversation, "run", None)
-        if run is None or conversation is not self.conversation:
+        if run is None or conversation is not self.conversation or (generation is not None and generation != self.generation):
             return
         now = self._host().learning(run)
-        self._later(self._learned, conversation, now)
+        self._later(self._learned, conversation, now, generation)
 
-    def _learned(self, conversation, now):
-        if conversation is self.conversation:
+    def _learned(self, conversation, now, generation=None):
+        if conversation is self.conversation and (generation is None or generation == self.generation):
             self.learning = now if now.get("active") else None
             self.app.invalidate()
 
@@ -1719,7 +1761,7 @@ class Chat(Commands):
             self._background(_message, self.conversation, text, files)
         elif self.conversation is not None and self.parked:
             # The host parked it for its workspace: the message continues it.
-            self._background(self._continue, self.conversation.run, text, files)
+            self._background(self._continue, self.conversation.run, text, files, self.generation)
         elif self.start is None:
             self.note("The conversation has ended", "red")
         else:
@@ -1781,7 +1823,7 @@ class Chat(Commands):
     def _take_back(self):
         """Up with messages queued: out of the host's queue and into the input box, one per
         line, ahead of what was typed (Claude Code's "Take back what you queued")."""
-        conversation, rows = self.conversation, list(self.queue["queued"])
+        conversation, rows, generation = self.conversation, list(self.queue["queued"]), self.generation
 
         def take():
             taken = []
@@ -1794,12 +1836,12 @@ class Chat(Commands):
                         raise
                     # Its turn began meanwhile: it is no longer the owner's to take back.
             conversation.nudge()
-            self._later(self._taken, conversation, taken)
+            self._later(self._taken, conversation, taken, generation)
 
         self._background(take)
 
-    def _taken(self, conversation, texts):
-        if conversation is self.conversation and texts:
+    def _taken(self, conversation, texts, generation=None):
+        if conversation is self.conversation and texts and (generation is None or generation == self.generation):
             self.queue = {**self.queue, "queued": [row for row in self.queue["queued"] if row["text"] not in texts]}
             self._put("\n".join([*texts, *([self.buffer.text] if self.buffer.text else [])]))
 
@@ -1823,16 +1865,17 @@ class Chat(Commands):
                 control.change(conversation.client, conversation.chat, "send_now", id=found[0])
             conversation.nudge()
 
-        self._background(self._controlled, now)
+        self._background(self._controlled, now, self.generation)
 
-    def _controlled(self, call):
+    def _controlled(self, call, generation=None):
         """`call()`, a call of the host's conversation control; a host without it is said."""
         try:
             call()
         except Problem as error:
             if not control.missing(error):
                 raise
-            self.note("This session host is from an earlier version and cannot do that: harness update", "yellow")
+            if generation is None or generation == self.generation:
+                self.note("This session host is from an earlier version and cannot do that: the-harness update", "yellow")
 
     def interrupt(self):
         """Esc or Ctrl+C while it works: the turn stops, what it did is kept, and what is
@@ -1842,12 +1885,13 @@ class Chat(Commands):
             return
         if isinstance(conversation, life.AgentChat):
             self.interrupted = True
+            generation = self.generation
 
             def stop():
                 try:
-                    self._controlled(lambda: control.stop(conversation.client, conversation.chat))
+                    self._controlled(lambda: control.stop(conversation.client, conversation.chat), generation)
                 finally:
-                    self._later(setattr, self, "interrupted", False)
+                    self._later(lambda: generation == self.generation and setattr(self, "interrupted", False))
                     conversation.nudge()
 
             self._background(stop)
@@ -2027,10 +2071,11 @@ class Chat(Commands):
             self._background(_message, conversation, text, files)
         self.pending = []
 
-    def _continue(self, session, text=None, files=()):
+    def _continue(self, session, text=None, files=(), generation=None):
         """Go on with the ended session `session` in its own id (the host starts it again
         from what it kept), then send it `text`."""
-        generation = self.generation
+        if generation is None:
+            generation = self.generation
         conversation = self._host().resume_session(session)
         if text is not None:
             _message(conversation, text, files)

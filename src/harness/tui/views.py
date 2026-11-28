@@ -1,6 +1,6 @@
 """The full-screen views of the terminal chat, each opened over it and closed back to it:
 a picker (sessions, conversations, models), the settings (settings.SCHEMA, whatever the
-packages add), the packages (packages/describe.py, as harness install / remove / list),
+packages add), the packages (packages/describe.py, as the-harness install / remove / list),
 the libraries of what the agent learned (runtime/learning/learner.py) and the timeline
 (core/lanes.py: the GUI's lanes, as bars under an axis).
 
@@ -536,8 +536,7 @@ async def library_view(memory=None) -> None:
         lines = [f"{row['name']:<28} {row['entries']:>4} entries   version {row['version'][:12]}" for row in found]
         picked = await choose("Memory: this conversation's and the libraries'",
                               (["this conversation: what it saw and where, and its library"] if memory else []) + lines,
-                              text="" if found or memory else "No library yet: a run with [runtime.library] learn = "
-                                                              "\"on\" keeps what it learns there.")
+                              text="" if found or memory else "No library entries.")
         if picked is None:
             return
         if memory and picked == 0:

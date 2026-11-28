@@ -1,0 +1,6 @@
+---
+core: minor
+---
+The terminal chat (`the-harness`) now aligns with the desktop app's execution and session model: live SSE streaming with polling fallback, 4-level execution modes (`/mode`, `/plan`, `/ask`, `/auto`, `/full`, `Shift+Tab`), unified slash commands (`/init`, `/learn`, `/rules`, `/customizations`, `/rewind`, `/export`, `/artifacts` with Approve & Proceed), per-chat `/model` and external-agent model options, git worktree and Remote-SSH `/project` / `/merge` / `/diff` flows, `@file:` / `@skill:` / `@rule:` / `@memory:` / `@chat:` / `@artifact:` mentions, concise deduplicated live task progress, stale background-callback guards, clean historical interruption replay, and updated `the-harness` naming and interface text.
+<!-- zh -->
+终端聊天（`the-harness`）现已与桌面端的执行与会话模型对齐：支持 SSE 实时流（不可用时回退轮询）、四档执行模式（`/mode`、`/plan`、`/ask`、`/auto`、`/full`、`Shift+Tab`）、统一斜杠命令（`/init`、`/learn`、`/rules`、`/customizations`、`/rewind`、`/export`、支持 Approve & Proceed 的 `/artifacts`）、单对话 `/model` 与外部 agent 模型选项、git worktree 与 Remote-SSH 的 `/project` / `/merge` / `/diff` 流程、`@file:` / `@skill:` / `@rule:` / `@memory:` / `@chat:` / `@artifact:` 引用、精简去重的实时任务进度、切会话后台回调防串台保护、历史中断记录清晰展示，以及统一的 `the-harness` 命令名与界面文案。

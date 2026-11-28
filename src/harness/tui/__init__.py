@@ -1,4 +1,4 @@
-"""The terminal chat (`harness` in a terminal): the conversation printed into
+"""The terminal chat (`the-harness` in a terminal): the conversation printed into
 the terminal's own scrollback, under it one status line and a multiline input box, as in
 the coding agents' terminals; pickers and the timeline open full screen and close back to
 the chat (tui/chat.py, tui/views.py). Records are read as every frontend reads them

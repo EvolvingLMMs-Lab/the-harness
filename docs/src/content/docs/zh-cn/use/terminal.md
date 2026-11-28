@@ -7,7 +7,7 @@ description: "终端聊天：输入和发送、它做事时显示什么、批准
 the-harness
 ```
 
-`harness` 在你的终端里打开一个对话，也可以通过 SSH 使用。用过 Claude Code 的话，你已经会用了：The Harness 有同样功能的地方，按键、命令和它们的名字都一样。第一次运行会问用哪个模型（[安装](/docs/zh-cn/getting-started/install/#连接模型)）；之后对话打开，输入框上方是版本、模型和目录，在你发出消息之前什么都不会开始。
+`the-harness` 在你的终端里打开一个对话，也可以通过 SSH 使用。用过 Claude Code 的话，你已经会用了：The Harness 有同样功能的地方，按键、命令和它们的名字都一样。第一次运行会问用哪个模型（[安装](/docs/zh-cn/getting-started/install/#连接模型)）；之后对话打开，输入框上方是版本、模型和目录，在你发出消息之前什么都不会开始。
 
 ## 输入和发送
 
@@ -17,7 +17,7 @@ the-harness
 | 换行 | Shift+Enter、Ctrl+J、Alt+Enter，或者 `\` 加 Enter |
 | 粘贴多行 | 直接粘贴：粘贴不会触发发送。超过三行或 800 个字符时显示成 `[Pasted text #1 +120 lines]`，发送时带上全文 |
 | 附上剪贴板里的图片 | Windows 上 Alt+V，其它系统 Ctrl+V：显示成 `[Image #1]` |
-| 附上文件 | `@` 加路径（Tab 补全） |
+| 引用文件、技能、规则、记忆、对话或产物 | `@`（或 `@file:`、`@skill:`、`@rule:`、`@memory:`、`@chat:`、`@artifact:`；Tab 补全） |
 | 在这里运行一条命令并把输出交给 agent | `!command`（`!!command` 只运行） |
 | 运行对话的命令 | `/` 加名字：列表随输入过滤，Tab 或 Enter 选中 |
 | 查看按键 | 在空的输入框里按 `?` |
@@ -37,12 +37,12 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 - **Ctrl+C** 停下这一回合；没有在做事时清空输入，再按一次退出。**Ctrl+D** 在有文字时删除光标后的字符；输入框为空时按第二次退出。
 - **Ctrl+O** 打开详细记录：每一步的全部内容，带时间、每次调用用的模型和 token 数、程序的代码和完整输出。打开时显示最近几个回合，Ctrl+E 显示全部。`q`、Esc、Ctrl+C 或 Ctrl+O 关闭。
 - **Ctrl+T** 打开时间线：每个独立做事的部分一行，上方是时间轴。`+`、`-` 缩放，`0` 显示整次运行。
-- **Shift+Tab** 在批准档位之间切换（`approvals.programs`：每次都问、每个对话问一次、允许、不允许）。当前档位显示在输入框下方。
+- **Shift+Tab** 在当前对话的四档执行模式（`plan`、`ask`、`auto`、`full`）之间切换；非身份会话中切换 `approvals.programs`。当前模式显示在输入框下方。
 - **Alt+P** 换模型，不清空已经输入的内容。
 
-退出对话不会停掉 agent。退出时会说明这一点，以及怎么回来（`harness`）、怎么停掉它（`the-harness host stop`）。
+退出对话不会停掉 agent。退出时会说明这一点，以及怎么回来（`the-harness`）、怎么停掉它（`the-harness host stop`）。
 
-输入框下方：左边是提示，右边是身份和它今天的花费、模型。再下一行是批准档位，以及对话用了模型上下文的多少。agent 的一步是一行（`▸ Program 3 · ok · 2.1 s`），其余的在详细记录里。
+输入框下方：左边是提示，右边是身份和它今天的花费、当前对话的模型（以及思考强度和外部 agent 选项）和标题。再下一行是当前执行模式，以及对话用了模型上下文的多少。实时进度在状态行更新，已完成步骤保持精简（`▸ Program 3 · ok · 2.1 s`），其余的在详细记录里。
 
 ## 批准
 
@@ -54,8 +54,9 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
   It waits for you because it is a step of the kind "send" · A7 · cancelled in 30 min if nobody answers
 
   Do you want to proceed?
-  ❯ 1. Yes
-    2. No
+  ❯ 1. Allow once
+    2. Allow for this session
+    3. Deny
   Enter to answer · esc to decline · tab to add a note
 ```
 
@@ -78,7 +79,7 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 | Ctrl+L | 重画终端 |
 | Ctrl+O | 详细记录 |
 | Ctrl+T | 时间线 |
-| Shift+Tab | 下一个批准档位 |
+| Shift+Tab | 切换执行模式（`plan`、`ask`、`auto`、`full`） |
 | Alt+P | 换模型 |
 | Ctrl+S | 暂存输入；输入框为空时取回（发送之后也会自动回来） |
 | Ctrl+G、Ctrl+X Ctrl+E | 用你的编辑器编辑输入（`VISUAL`、`EDITOR`） |
@@ -100,26 +101,32 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 | `/resume [conversation]`（`/continue`） | 接着以前的对话：指定的那个，或者从列表里选 |
 | `/sessions` | 正在运行的会话，或一个身份的各个对话：切换到其中一个 |
 | `/rename [name]` | 给当前对话改名；不带名字时按它开头说的话起名 |
-| `/project [folder]`（`/where`） | 这个对话在哪里做：一个项目文件夹（`.` 是当前终端所在的文件夹）、git 项目的隔离副本，或者由它自己定；在主对话里用时，会在这个项目上开一个新对话 |
-| `/model [model]`（`/models`） | 切换到指定的模型（按名字或 id），或者从列表里选；模型下面每个来源有一行，打开这个来源提供的其它全部模型，再下面一行添加来源，最后一行编辑模型列表 |
-| `/effort [level]` | 思考强度，选项是当前模型有的档位 |
+| `/project [folder]`（`/where`） | 这个对话在哪里做：本地文件夹（`.` 是当前终端所在的文件夹）、git worktree（新建分支或已有 worktree）、Remote-SSH 远程主机，或者由它自己定；在主对话里用时，会在这个项目上开一个新对话 |
+| `/model [model]`（`/models`） | 为当前对话切换模型（按名字或 id）、配置外部 agent 的 `model_options`，或从列表里选；下面可查看各来源的其它模型、添加来源或编辑模型列表 |
+| `/effort [level]` | 为当前对话设置思考强度，选项是当前模型有的档位 |
 | `/login`、`/logout` | 添加或移除一个模型来源：本机已登录的 agent、提供商的 key、本机模型 |
 | `/status [stop]`（`/host`） | 版本、模型、身份、提供商和后台服务是否有应答；`stop` 停掉后台服务 |
 | `/usage [week \| month \| raise DOLLARS]`（`/cost`、`/stats`） | 这个身份花了多少：今天、7 天、30 天；`raise` 提高今天的额度 |
 | `/context` | 对话用了模型上下文的多少 |
 | `/compact [instructions]` | 腾出上下文：把对话较早的部分合成摘要；说明里写要保留什么 |
 | `/config [key=value ...]`（`/settings`） | 设置，或者直接设一项：`/config terminal.editor_mode=vim` |
+| `/mode [plan \| ask \| auto \| full]` | 查看或切换当前对话的执行模式（`plan`、`ask`、`auto`、`full`）；也可以直接用 `/plan`、`/ask`、`/auto`、`/full` |
 | `/permissions`（`/allowed-tools`） | 批准规则 |
 | `/keybindings` | 打开你的快捷键文件 |
 | `/terminal-setup` | 让 Shift+Enter 在 VS Code、Cursor、Windsurf、Alacritty 或 Zed 里换行 |
 | `/memory [N]`（`/instructions`） | 指令文件（`AGENTS.md`）和它记住的东西；`N` 打开对应的文件 |
+| `/rules [name]` | 查看全局、项目和身份规则 |
+| `/customizations` | 在一个视图里查看记忆库、技能、记忆、规则和 MCP |
+| `/artifacts [name]`（`/artifact`） | 浏览和阅读当前对话的 Markdown 产物（计划、规格），并对等待批准的计划执行 **Approve & Proceed** |
+| `/rewind [N]`（`/undo`） | 回退到当前对话中较早的某条消息（可选恢复项目文件） |
 | `/skills [sources]` | 它有的技能；每个技能也是一条命令 `/名字`；`sources`：技能从哪里来 |
 | `/mcp`、`/acp`（`/external-agents`） | MCP 服务和外部 agent：列出、添加、测试、删除 |
 | `/agent`（`/profile`） | 身份：切换、新建、改名、删除 |
 | `/library` | 它学到的东西：技能、反射树、记忆 |
 | `/agents [on]` | 这个对话的子 agent：打开其中一个、停掉其中一个；`on` 允许它启动子 agent |
-| `/init` | 让 agent 写这个项目的 `AGENTS.md` |
-| `/diff` | 编程会话的改动 |
+| `/init [guidance]` | 扫描项目并创建或完善 `AGENTS.md` |
+| `/diff` | 查看当前项目或编程会话中未提交的改动 |
+| `/merge [status \| merge \| discard]` | 查看、合并或丢弃当前对话的 git worktree（或合并编程会话） |
 | `/copy [N]` | 复制最近一条回复（倒数第 N 条）；有代码块时可以选其中一块 |
 | `/export [file]` | 把对话导出成纯文本：写到文件，或者选择复制或保存 |
 | `/doctor` | 检查这次安装 |
@@ -129,12 +136,13 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 | `/bg <prompt>`（`/background`） | 让它在另一个对话里做一件事，当前对话不受影响 |
 | `/approve [app \| session \| always]`、`/deny [why]`（`/reject`） | 回答等你决定的事 |
 | `/calendar`、`/channels`（`/platforms`）、`/timeline`、`/transcript` | 这个身份的日历、它的渠道、时间线、详细记录 |
-| `/environment`、`/packages`（`/plugin`）、`/learn`、`/import`、`/end` | 对话在哪里工作、扩展包、一个用来熟悉当前环境的对话、别的 agent 的记录、结束 app 的 agent 的一个对话 |
-| `/steer`、`/terminal`、`/answer`、`/merge`、`/handoff` | 只在与其它 agent 的会话里可用 |
+| `/learn [minutes \| topic]` | 在当前对话里沉淀经验或技能；带分钟数时启动一次熟悉环境的练习运行 |
+| `/environment`、`/packages`（`/plugin`）、`/import`、`/end` | 对话在哪里工作、扩展包、别的 agent 的记录、结束 app 的 agent 的一个对话 |
+| `/steer`、`/terminal`、`/answer`、`/handoff` | 只在与其它 agent 的会话里可用 |
 | `/experiment` | 只在装了 eval 包时可用 |
 | `/exit`（`/quit`、`/detach`） | 退出；正在运行的继续 |
 
-不是命令的名字会得到 `Unknown command: /name`，有相近的命令时一并给出。`/learn` 和 `/handoff` 保持 The Harness 自己的含义，和 Hermes 的同名命令不同：`/learn` 开一个用来熟悉当前环境的对话，`/handoff` 带着你给的上下文启动另一个 agent。
+不是命令的名字会得到 `Unknown command: /name`，有相近的命令时一并给出。`/learn` 在身份对话里用于沉淀经验或技能（带分钟数时启动环境学习运行），`/handoff` 带着你给的上下文启动另一个 agent。
 
 ## 各个视图
 
@@ -198,7 +206,7 @@ Shift+Enter 能不能到达对话取决于终端。Ctrl+J 和 `\` 加 Enter 始�
 
 ## 让它继续运行
 
-**后台服务**在 `/exit`、关闭终端或 SSH 断开之后继续运行对话。重新打开 `harness`，用 `/resume` 或 `/sessions` 回去。`/status` 显示后台进程；`/status stop` 停掉它和其中的对话。
+**后台服务**在 `/exit`、关闭终端或 SSH 断开之后继续运行对话。重新打开 `the-harness`，用 `/resume` 或 `/sessions` 回去。`/status` 显示后台进程；`/status stop` 停掉它和其中的对话。
 
 `the-harness --continue` 打开你最近发过消息或恢复过的对话；`the-harness --resume ID` 明确选一个。已结束的会话带着它的消息和事实在新的内核里恢复（[会话](/docs/zh-cn/use/sessions/)）。只跑一个脚本任务时用 `the-harness run "task"`（[CLI](/docs/zh-cn/use/cli/)）。
 

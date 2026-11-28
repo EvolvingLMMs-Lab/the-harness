@@ -17,7 +17,7 @@ the-harness
 | start a new line | Shift+Enter, Ctrl+J, Alt+Enter, or `\` then Enter |
 | paste several lines | paste: a paste never sends. More than three lines or 800 characters show as `[Pasted text #1 +120 lines]` and are sent whole |
 | attach an image from the clipboard | Alt+V on Windows, Ctrl+V elsewhere: it shows as `[Image #1]` |
-| attach a file | `@` and its path (Tab completes it) |
+| mention a file, skill, rule, memory, chat, or artifact | `@` (or `@file:`, `@skill:`, `@rule:`, `@memory:`, `@chat:`, `@artifact:`; Tab completes it) |
 | run a command here and give its output to the agent | `!command` (`!!command` only runs it) |
 | run a command of the chat | `/` and its name: the list filters as you type, Tab or Enter takes one |
 | see the keys | `?` on an empty input |
@@ -37,12 +37,12 @@ A line over the input box says that it works, for how long, and how to stop it. 
 - **Ctrl+C** stops the turn; when nothing runs it clears the input, and a second press leaves. **Ctrl+D** deletes the character after the cursor when there is text; on an empty input a second press leaves.
 - **Ctrl+O** opens the transcript: every step in full, with its time, the model of each call and its tokens, a program's code and whole output. It opens on the last turns; Ctrl+E shows them all. `q`, Esc, Ctrl+C or Ctrl+O closes it.
 - **Ctrl+T** opens the timeline: a row for each part that works on its own under an axis of the time. `+` and `-` zoom, `0` shows the whole run.
-- **Shift+Tab** goes through the approval levels (`approvals.programs`: ask each time, ask once per conversation, allow, never). The level in use is under the input box.
+- **Shift+Tab** cycles the 4-level execution mode for this chat (`plan`, `ask`, `auto`, `full`) in Agent mode, or `approvals.programs` in non-agent sessions. The active mode is shown under the input box.
 - **Alt+P** switches the model without clearing what you typed.
 
-Leaving the chat does not stop the agent. It says so when you leave, with how to come back (`harness`) and how to stop it (`the-harness host stop`).
+Leaving the chat does not stop the agent. It says so when you leave, with how to come back (`the-harness`) and how to stop it (`the-harness host stop`).
 
-Under the input box: a hint at the left, and at the right the identity with what it spent today, and the model. The line below has the approval level and how much of the model's context the conversation uses. A step of the agent is one line (`▸ Program 3 · ok · 2.1 s`); the transcript has the rest.
+Under the input box: a hint at the left, and at the right the identity with what it spent today, the model (plus active effort and external-agent model options), and the chat title. The line below has the active mode and how much of the model's context the conversation uses. Live progress updates on the status line and completed steps stay concise (`▸ Program 3 · ok · 2.1 s`); the transcript has the rest.
 
 ## Approvals
 
@@ -54,8 +54,9 @@ When a step waits for you, the chat asks above the input box: what it is about t
   It waits for you because it is a step of the kind "send" · A7 · cancelled in 30 min if nobody answers
 
   Do you want to proceed?
-  ❯ 1. Yes
-    2. No
+  ❯ 1. Allow once
+    2. Allow for this session
+    3. Deny
   Enter to answer · esc to decline · tab to add a note
 ```
 
@@ -78,7 +79,7 @@ Move with Up and Down and press Enter, or press the number. Esc declines. Tab op
 | Ctrl+L | draw the terminal again |
 | Ctrl+O | the transcript |
 | Ctrl+T | the timeline |
-| Shift+Tab | the next approval level |
+| Shift+Tab | cycle execution mode (`plan`, `ask`, `auto`, `full`) |
 | Alt+P | switch the model |
 | Ctrl+S | put the input aside; on an empty input, bring it back (it also comes back after you send) |
 | Ctrl+G, Ctrl+X Ctrl+E | edit the input in your editor (`VISUAL`, `EDITOR`) |
@@ -100,26 +101,32 @@ The lists that open over the whole terminal (`/model`, `/resume`, `/config`, `/s
 | `/resume [conversation]` (`/continue`) | go on with an earlier conversation: the one named, or pick one |
 | `/sessions` | the sessions that run, or an identity's chats: switch to one |
 | `/rename [name]` | rename this conversation; without a name, by what it began with |
-| `/project [folder]` (`/where`) | where this chat works: a project folder (`.` is this terminal's), a git project's isolated copy, or wherever it decides; from the main conversation, a new chat is opened on the project |
-| `/model [model]` (`/models`) | switch to the model named (by its name or id), or pick one; under the models, a row for each source opens every other model that source offers, then one adds a source and the last edits the model list |
-| `/effort [level]` | the reasoning effort, from the levels the model in use has |
+| `/project [folder]` (`/where`) | where this chat works: a local folder (`.` is this terminal's), a git worktree (new branch or existing worktree), a Remote-SSH host, or wherever it decides; from the main conversation, a new chat is opened on the project |
+| `/model [model]` (`/models`) | set this chat's model (by name or id), configure external-agent `model_options`, or pick from enabled models, extra models per source, add a source, or edit the model list |
+| `/effort [level]` | set this chat's reasoning effort from the levels the active model offers |
 | `/login`, `/logout` | add or remove a source of models: an agent signed in on this computer, a provider's key, a local model |
 | `/status [stop]` (`/host`) | version, model, identity, whether the provider and the session host answer; `stop` ends the session host |
 | `/usage [week \| month \| raise DOLLARS]` (`/cost`, `/stats`) | what the identity spent: today, 7 days, 30 days; `raise` lifts today's limit |
 | `/context` | how much of the model's context the conversation uses |
 | `/compact [instructions]` | free context: the earlier part of the conversation becomes a summary; the instructions say what it must keep |
 | `/config [key=value ...]` (`/settings`) | the settings, or set one directly: `/config terminal.editor_mode=vim` |
+| `/mode [plan \| ask \| auto \| full]` | show or switch this chat's execution mode (`plan`, `ask`, `auto`, `full`); `/plan`, `/ask`, `/auto`, and `/full` switch directly |
 | `/permissions` (`/allowed-tools`) | the approval rules |
 | `/keybindings` | open your keyboard shortcuts file |
 | `/terminal-setup` | make Shift+Enter a new line in VS Code, Cursor, Windsurf, Alacritty or Zed |
 | `/memory [N]` (`/instructions`) | the instruction files (`AGENTS.md`) and what it remembers; `N` opens that file |
+| `/rules [name]` | view global, project, and persona rules |
+| `/customizations` | open library, skills, memory, rules, and MCP in one view |
+| `/artifacts [name]` (`/artifact`) | browse and read this chat's Markdown artifacts (plans, specs) and **Approve & Proceed** on plans awaiting approval |
+| `/rewind [N]` (`/undo`) | rewind this chat to an earlier message (optionally restoring project files) |
 | `/skills [sources]` | the skills it has; each skill is also a command, `/name`; `sources`: where skills come from |
 | `/mcp`, `/acp` (`/external-agents`) | the MCP servers and the external agents: list, add, test, remove |
 | `/agent` (`/profile`) | the identities: use, new, rename, delete |
 | `/library` | what it learned: skills, its tree of reactions, memory |
 | `/agents [on]` | the sub-agents of this conversation: open one, stop one; `on` lets it start them |
-| `/init` | have the agent write the project's `AGENTS.md` |
-| `/diff` | the changes of a coding session |
+| `/init [guidance]` | scan the project and create or refine `AGENTS.md` |
+| `/diff` | inspect uncommitted changes in this chat's project or coding session |
+| `/merge [status \| merge \| discard]` | inspect, merge, or discard this chat's git worktree (or merge a coding session) |
 | `/copy [N]` | copy the last response (the Nth latest); with code blocks, pick one |
 | `/export [file]` | the conversation as plain text: to the file, or copy or save from a choice |
 | `/doctor` | check this installation |
@@ -129,12 +136,13 @@ The lists that open over the whole terminal (`/model`, `/resume`, `/config`, `/s
 | `/bg <prompt>` (`/background`) | have it do something in a chat of its own while this one stays free |
 | `/approve [app \| session \| always]`, `/deny [why]` (`/reject`) | answer what waits for you |
 | `/calendar`, `/channels` (`/platforms`), `/timeline`, `/transcript` | the identity's calendar, its channels, the timeline, the transcript |
-| `/environment`, `/packages` (`/plugin`), `/learn`, `/import`, `/end` | where a conversation works, the packages, a conversation that learns this environment, another agent's transcript, ending a conversation of the app's agent |
-| `/steer`, `/terminal`, `/answer`, `/merge`, `/handoff` | in a session with another agent only |
+| `/learn [minutes \| topic]` | persist lessons or skills from this chat, or with a minute budget start an environment-learning run |
+| `/environment`, `/packages` (`/plugin`), `/import`, `/end` | where a conversation works, the packages, another agent's transcript, ending a conversation of the app's agent |
+| `/steer`, `/terminal`, `/answer`, `/handoff` | in a session with another agent only |
 | `/experiment` | with the eval package only |
 | `/exit` (`/quit`, `/detach`) | leave; what runs goes on |
 
-A name that is no command is answered `Unknown command: /name`, with the nearest command when there is one. `/learn` and `/handoff` keep The Harness's meaning, which is not that of Hermes's commands of the same names: `/learn` starts a conversation that gets to know this environment, `/handoff` starts another agent with the context you give.
+A name that is no command is answered `Unknown command: /name`, with the nearest command when there is one. `/learn` persists lessons/skills in an identity chat (or with a minute budget starts an environment-learning run), and `/handoff` starts another agent with the context you give.
 
 ## The views
 
@@ -198,7 +206,7 @@ Whether Shift+Enter reaches the chat depends on the terminal. Ctrl+J and `\` the
 
 ## Leave it running
 
-The **session host** keeps conversations running after `/exit`, terminal closure or SSH disconnection. Reopen `harness` and select `/resume` or `/sessions`. `/status` shows the background process; `/status stop` ends it and its conversations.
+The **session host** keeps conversations running after `/exit`, terminal closure or SSH disconnection. Reopen `the-harness` and select `/resume` or `/sessions`. `/status` shows the background process; `/status stop` ends it and its conversations.
 
 `the-harness --continue` opens the conversation you last messaged or resumed; `the-harness --resume ID` selects one explicitly. Ended sessions restore their messages and facts with a new kernel ([Sessions](/docs/use/sessions/)). For one scripted task, use `the-harness run "task"` ([CLI](/docs/use/cli/)).
 

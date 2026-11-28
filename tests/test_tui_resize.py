@@ -85,7 +85,10 @@ def child(directory):
 @unittest.skipUnless(sys.platform == 'win32', 'requires real Windows console reflow')
 class ResizeTests(unittest.TestCase):
     def setUp(self):
-        from winpty import PtyProcess
+        try:
+            from winpty import PtyProcess
+        except ImportError:
+            self.skipTest('pywinpty is required on Windows')
 
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)

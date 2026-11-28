@@ -186,7 +186,7 @@ async def calendar_view(client, note) -> None:
                  "month": time.strftime("%B %Y", time.localtime(start))}[mode]
         picked = await views.browse(f"Calendar · {mode} · {title}", listed, top=top, headers=headers, keys=KEYS,
                                     current=at, hint=HINT,
-                                    empty=f"Nothing on the calendar this {mode}. c puts something on it.")
+                                    empty=f"Nothing on the calendar this {mode}.")
         if picked is None:
             return
         key, index = picked

@@ -119,7 +119,7 @@ async def rules_view(client, chat: str = "main") -> None:
     query = urlencode({"identity": client.identity, "chat": chat})
     got = await asyncio.to_thread(host.get, f"/api/app/rules?{query}")
     files = [row for row in (got or {}).get("files") or ()
-             if row.get("scope") != "memory" and row.get("name") != "MEMORY.md"]
+             if row.get("scope") not in ("memory", "memory_archive") and row.get("name") != "MEMORY.md"]
     if not files:
         await views.read("Rules", "No rules.")
         return
@@ -156,7 +156,7 @@ async def library_view(client, note, libraries=None, group=None, rules=None, cha
                 q = urlencode({"identity": client.identity, "chat": chat})
                 got = await asyncio.to_thread(host.get, f"/api/app/rules?{q}")
                 rule_files = [row for row in (got or {}).get("files") or ()
-                              if row.get("scope") != "memory" and row.get("name") != "MEMORY.md"]
+                              if row.get("scope") not in ("memory", "memory_archive") and row.get("name") != "MEMORY.md"]
             except Exception:  # noqa: BLE001
                 rule_files = None
         rows, headers, items = listing(learned, level, rules=rule_files)
