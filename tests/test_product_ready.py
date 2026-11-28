@@ -165,6 +165,80 @@ class DefaultsAndApprovalsTests(TestCase):
         self.assertTrue((repo / "keep.txt").is_file())
         self.assertFalse((repo / "created_later.txt").exists())
 
+    def test_session_turn_emits_user_before_checkpoint_and_preserves_rewind(self):
+        from harness.tui import agent as tui_agent
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        repo = _init_repo(Path(tmp.name) / "repo")
+        (repo / "app.py").write_text("def greet():\n    return 'before-turn'\n", encoding="utf-8")
+        (repo / "keep.txt").write_text("keep me\n", encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {"HARNESS_DATA": tmp.name, "HARNESS_HOME": tmp.name}):
+            identity = Identity("default")
+            chats = agent_chats.Chats(identity)
+            chat = chats.new("Ordering test")
+            order = []
+            seen_at_checkpoint = []
+            seen_at_model = []
+
+            class _FakeChat:
+                model = "fake-model"
+                streams_text = False
+
+                def complete(self, system, messages, **kwargs):
+                    order.append("model")
+                    seen_at_model.extend(r["event"] for r in chats.read(chat))
+                    # Simulate the agent modifying files during the turn
+                    (repo / "app.py").write_text("def greet():\n    return 'mutated'\n", encoding="utf-8")
+                    (repo / "after_turn.txt").write_text("temp\n", encoding="utf-8")
+                    return SimpleNamespace(
+                        text='{"action": "reply", "text": "Done"}',
+                        reasoning="",
+                        usage={"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.0},
+                        seconds=0.01,
+                    )
+
+            tasks = SimpleNamespace(running=lambda: [], status=lambda run: None)
+            session = Session(identity, _FakeChat(), tasks, session=chat, chats=chats)
+
+            def _make_cp():
+                order.append("checkpoint")
+                seen_at_checkpoint.extend(r["event"] for r in chats.read(chat))
+                return agent_places.snapshot_folder(repo)
+
+            session.make_checkpoint = _make_cp
+            reply = session.turn("Fix greet")
+            self.assertEqual(reply, "Done")
+
+            # User event must already be recorded before make_checkpoint() executes,
+            # and make_checkpoint() must complete before the model is called.
+            self.assertEqual(order, ["checkpoint", "model"])
+            self.assertIn("user", seen_at_checkpoint)
+            self.assertNotIn("checkpoint", seen_at_checkpoint)
+            self.assertIn("checkpoint", seen_at_model)
+
+            # Checkpoint record stays quiet (no unread increment, hidden in TUI)
+            self.assertEqual(int(chats.meta(chat).get("unread") or 0), 1)  # only the assistant reply
+            recs = chats.read(chat)
+            user_rec = next(r for r in recs if r["event"] == "user")
+            cp_rec = next(r for r in recs if r["event"] == "checkpoint")
+            self.assertEqual(cp_rec["target_seq"], user_rec["seq"])
+            self.assertEqual(user_rec.get("checkpoint"), cp_rec["checkpoint"])
+            self.assertEqual(tui_agent.lines(cp_rec), [])
+
+            # Rewinding to the user message returns its checkpoint and restores files cleanly
+            rw = chats.rewind(chat, user_rec["seq"])
+            self.assertEqual(rw["text"], "Fix greet")
+            self.assertEqual(rw["checkpoint"], cp_rec["checkpoint"])
+            self.assertEqual(chats.read(chat), [])
+            self.assertTrue(agent_places.restore_folder(repo, rw["checkpoint"]))
+            self.assertIn("'before-turn'", (repo / "app.py").read_text(encoding="utf-8"))
+            self.assertTrue((repo / "keep.txt").is_file())
+            self.assertFalse((repo / "after_turn.txt").exists())
+
     def test_session_scoped_approval_remembers_normal_verb_but_never_credentials(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)

@@ -24,6 +24,7 @@ import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
+import { reconcilePending } from './chat.js'
 import * as composer from './composer.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
@@ -47,7 +48,7 @@ const KEPT = 800
 
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [] }, chats: [], chat: 'main',
-    records: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
+    records: {}, pending: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
     usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
     showTimeline: prefs.get('timeline.show', false), expect: 0, hasQueue: true,
     workspaceStats: {},
@@ -204,6 +205,30 @@ function drawChat() {
     if (app.view !== 'chat') return
     drawBar(); drawDiffBar(); thread.draw(app); composer.draw(app); statusbar.draw(app)
 }
+app.drawChat = drawChat
+app.addPending = (chat, entry) => {
+    app.pending[chat] = [...(app.pending[chat] || []), entry]
+    if (app.view === 'chat' && app.chat === chat) { drawChat(); thread.toLatest() }
+}
+app.dropPending = (chat, clientId) => {
+    const cur = app.pending[chat]
+    if (!cur || !cur.length) return
+    const next = cur.filter((p) => p.clientId !== clientId)
+    if (next.length) app.pending[chat] = next; else delete app.pending[chat]
+    if (app.view === 'chat' && app.chat === chat) drawChat()
+}
+app.markPendingJob = (chat, clientId, jobId) => {
+    const cur = app.pending[chat]
+    if (!cur || !cur.length || !jobId) return
+    const hit = cur.find((p) => p.clientId === clientId)
+    if (!hit) return
+    hit.jobId = jobId
+    const next = reconcilePending(cur, [], app.queue[chat])
+    if (next.length !== cur.length) {
+        if (next.length) app.pending[chat] = next; else delete app.pending[chat]
+        if (app.view === 'chat' && app.chat === chat) drawChat()
+    }
+}
 
 // Read the open chat: its record after what is held, the reply being written, its queue.
 let pulling = null
@@ -230,12 +255,20 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
     const wasBusy = app.busy(chat)
     const prevCtx = app.context[chat] || {}
     const fresh = got.records || []
+    let unseen = []
     let addedRecords = false
     if (fresh.length) {
         const lastSeq = app.last[chat] || 0
-        const unseen = fresh.filter((r) => r.seq > lastSeq)
+        unseen = fresh.filter((r) => r.seq > lastSeq)
         if (unseen.length) {
-            app.records[chat] = [...(app.records[chat] || []), ...unseen].slice(-KEPT)
+            const merged = [...(app.records[chat] || []), ...unseen].slice(-KEPT)
+            for (const r of unseen) {
+                if (r.event === 'checkpoint' && r.target_seq != null && r.checkpoint) {
+                    const u = merged.find((x) => x.event === 'user' && String(x.seq) === String(r.target_seq))
+                    if (u) u.checkpoint = r.checkpoint
+                }
+            }
+            app.records[chat] = merged
             app.last[chat] = unseen[unseen.length - 1].seq
             addedRecords = true
         }
@@ -243,6 +276,10 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
     app.live[chat] = got.live || null
     if (got.context) app.context[chat] = got.context
     if (got.queue) app.queue[chat] = got.queue
+    if (app.pending[chat] && app.pending[chat].length) {
+        const nextPending = reconcilePending(app.pending[chat], unseen, app.queue[chat])
+        if (nextPending.length) app.pending[chat] = nextPending; else delete app.pending[chat]
+    }
     if (typeof got.busy === 'boolean') {
         if (fromStream) lastSseBusyAt[chat] = Date.now()
         const curBusy = Array.isArray(app.life.busy) ? app.life.busy : []
@@ -501,7 +538,7 @@ async function useIdentity(id) {
     if (!r.ok) return said(r)
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
-    Object.assign(app, { records: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { records: {}, pending: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
     settings.follow()
     await loadIdentity(); await refreshList(); await slow()
     openChat('main')
@@ -631,7 +668,8 @@ const record = (seq) => (app.records[app.chat] || []).find((r) => String(r.seq) 
 async function rewindTo(seq, { resend = false } = {}) {
     const r = record(seq)
     if (!r) return
-    const hasCp = !!(r.checkpoint && r.checkpoint.sha)
+    const cpRec = (app.records[app.chat] || []).find((x) => x.event === 'checkpoint' && String(x.target_seq) === String(seq) && x.checkpoint && x.checkpoint.sha)
+    const hasCp = !!((r.checkpoint && r.checkpoint.sha) || cpRec)
     let restoreFiles = hasCp
     if (!resend) {
         const go = await new Promise((resolve) => {
@@ -656,6 +694,7 @@ async function rewindTo(seq, { resend = false } = {}) {
     if (res.data && Array.isArray(res.data.chats)) app.chats = res.data.chats
     const kept = Array.isArray(rw.records) ? rw.records : []
     app.records[chat] = kept
+    delete app.pending[chat]
     app.last[chat] = kept.length ? kept[kept.length - 1].seq : 0
     app.live[chat] = null
     closeChatStream()

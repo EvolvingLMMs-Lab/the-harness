@@ -28,7 +28,7 @@ from . import control
 
 # Records that are the life's own bookkeeping: not shown.
 QUIET = {"queued", "wake_queued", "turn_started", "model_request", "model_reply", "model_cancelled",
-         "opened", "intention", "action_result", "dreamed", "approval_answer", "queue"}
+         "opened", "intention", "action_result", "dreamed", "approval_answer", "queue", "checkpoint"}
 # The mark of each of the five outcomes (and a request waiting), and its colour.
 MARKS = {"done": ("✓", "green"), "refused": ("⊘", "#ff8700"), "failed": ("✗", "red"), "unknown": ("?", "yellow"),
          "cancelled": ("–", "dim"), "waiting": ("●", "#ff8700")}

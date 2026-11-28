@@ -210,6 +210,8 @@ class Commands:
         if not isinstance(conversation, life.AgentChat):
             self.note("/rewind is for an identity's chat: harness --identity ID", "yellow")
             return
+        checkpoints = {r.get("target_seq"): r.get("checkpoint") for r in self.seen
+                       if r.get("event") == "checkpoint" and r.get("target_seq") is not None and r.get("checkpoint")}
         users = [r for r in self.seen if r.get("event") == "user" and r.get("seq") is not None]
         if not users:
             self.note("Nothing to rewind in this conversation yet.", "yellow")
@@ -226,7 +228,7 @@ class Commands:
             else:
                 newest = list(reversed(users))
                 rows = [f"{idx}. {formats.clip(' '.join(str(r.get('text') or '').split()), 72)}"
-                        + ("  [checkpoint]" if (r.get("checkpoint") or {}).get("sha") else "")
+                        + ("  [checkpoint]" if ((r.get("checkpoint") or checkpoints.get(r.get("seq")) or {}).get("sha")) else "")
                         for idx, r in enumerate(newest, 1)]
                 picked = await self._view(views.choose("Rewind to before which message?", rows,
                                                        hint="↑↓ move · Enter rewind · Esc cancel"))
@@ -234,7 +236,7 @@ class Commands:
                     return
                 target = newest[picked]
             restore_files = False
-            if (target.get("checkpoint") or {}).get("sha"):
+            if ((target.get("checkpoint") or checkpoints.get(target.get("seq")) or {}).get("sha")):
                 restore_files = bool(await self._view(views.confirm(
                     "Also restore project files to the checkpoint before this message?",
                     yes="Yes, restore files")))

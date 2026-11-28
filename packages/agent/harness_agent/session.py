@@ -374,33 +374,38 @@ class Session:
         with file_lock(self.directory / ".turn.lock", blocking=False):
             self._open()
             msg_index = len(self.state["messages"])
+            stored_text = text if not channel else f"[{channel}] {text}"
+            expanded = (expanded_text if not channel else f"[{channel}] {expanded_text}") if expanded_text else None
+            self.state["messages"].append({"role": "user", "content": stored_text,
+                                           **({"expanded": expanded} if expanded else {}),
+                                           **({"files": list(files)} if files else {})})
+            user_row = self._event("user", text=text, from_owner=True, msg_index=msg_index,
+                                   **({"command": command} if command else {}),
+                                   **({"channel": channel} if channel else {}),
+                                   **({"files": [
+                                       {
+                                           "id": row.get("id"),
+                                           "name": row.get("name"),
+                                           "mime": row.get("mime") or row.get("type") or "",
+                                           "type": row.get("type") or row.get("mime") or "",
+                                           "size": row.get("size"),
+                                           "url": row.get("url") or "",
+                                       }
+                                       for row in files
+                                   ]} if files else {}))
+            self._save()
+            # Capture the git checkpoint after emitting the user event so frontends display
+            # the message immediately, while still snapshotting before any model/tool call.
             checkpoint = None
             if callable(self.make_checkpoint):
                 try:
                     checkpoint = self.make_checkpoint()
                 except Exception:
                     checkpoint = None
-            stored_text = text if not channel else f"[{channel}] {text}"
-            expanded = (expanded_text if not channel else f"[{channel}] {expanded_text}") if expanded_text else None
-            self.state["messages"].append({"role": "user", "content": stored_text,
-                                           **({"expanded": expanded} if expanded else {}),
-                                           **({"files": list(files)} if files else {})})
-            self._event("user", text=text, from_owner=True, msg_index=msg_index,
-                        **({"command": command} if command else {}),
-                        **({"checkpoint": checkpoint} if checkpoint else {}),
-                        **({"channel": channel} if channel else {}),
-                        **({"files": [
-                            {
-                                "id": row.get("id"),
-                                "name": row.get("name"),
-                                "mime": row.get("mime") or row.get("type") or "",
-                                "type": row.get("type") or row.get("mime") or "",
-                                "size": row.get("size"),
-                                "url": row.get("url") or "",
-                            }
-                            for row in files
-                        ]} if files else {}))
-            self._save()
+            if checkpoint:
+                user_seq = user_row.get("seq") if isinstance(user_row, dict) else None
+                self._event("checkpoint", checkpoint=checkpoint,
+                            **({"target_seq": user_seq} if user_seq is not None else {}))
 
             def decide():
                 pending = self.state["pending"]

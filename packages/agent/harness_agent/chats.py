@@ -39,7 +39,7 @@ TITLE_SOURCES = ("default", "auto", "user")
 DEFAULT_TITLES = ("", "New chat", "New conversation", "新对话")
 # Records the list does not count as new for the owner: the model's own bookkeeping.
 QUIET = {"model_request", "model_reply", "model_cancelled", "wake_queued", "compacted", "opened", "intention",
-         "turn_started", "queue", "task_step"}
+         "turn_started", "queue", "task_step", "checkpoint"}
 # The records a search of the chats reads: what was said.
 SAID = ("user", "reply")
 TITLE_LENGTH = 200
@@ -391,9 +391,13 @@ class Chats:
             row.setdefault("seq", number)
             if row["seq"] > after:
                 rows.append(row)
-        if limit is None or limit <= 0:
-            return rows
-        return rows[-limit:]
+        result = rows if (limit is None or limit <= 0) else rows[-limit:]
+        # Attach separate checkpoint records onto matching user rows present in this window.
+        users_by_seq = {row["seq"]: row for row in result if row.get("event") == "user"}
+        for row in result:
+            if row.get("event") == "checkpoint" and row.get("target_seq") in users_by_seq and row.get("checkpoint"):
+                users_by_seq[row["target_seq"]]["checkpoint"] = row["checkpoint"]
+        return result
 
     def prune(self, chat, before) -> int:
         """Drop the chat's records older than `before` (seconds): how many went. Their
@@ -471,19 +475,24 @@ class Chats:
             path = folder / "events.jsonl"
             if not path.exists():
                 raise Problem(f"no record #{target_seq} in this chat", "there is nothing to rewind", code="no_record")
-            kept_lines, kept_rows, target = [], [], None
+            kept_lines, kept_rows, target, checkpoint = [], [], None, None
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 try:
                     row = json.loads(line)
                 except ValueError:
                     continue
                 row.setdefault("seq", number)
-                if int(row["seq"]) == target_seq:
-                    target = row
+                seq_num = int(row["seq"])
+                if target is None:
+                    if seq_num == target_seq:
+                        target = row
+                        checkpoint = row.get("checkpoint")
+                    elif seq_num < target_seq:
+                        kept_lines.append(line)
+                        kept_rows.append(row)
+                elif checkpoint is None and row.get("event") == "checkpoint" and row.get("target_seq") == target_seq:
+                    checkpoint = row.get("checkpoint")
                     break
-                if int(row["seq"]) < target_seq:
-                    kept_lines.append(line)
-                    kept_rows.append(row)
             if target is None:
                 raise Problem(f"no record #{target_seq} in this chat", "pick an earlier message to rewind to", code="no_record")
             atomic_write(path, "".join(line + "\n" for line in kept_lines))
@@ -512,7 +521,7 @@ class Chats:
             self.update(chat, unread=0)
             self.notify()
             return {"chat": chat, "rewound_to": target_seq, "text": target.get("text") or "",
-                    "checkpoint": target.get("checkpoint"), "records": kept_rows}
+                    "checkpoint": checkpoint, "records": kept_rows}
 
 
 def write_meta(path, meta) -> None:

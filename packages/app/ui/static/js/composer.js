@@ -744,6 +744,7 @@ export function leave(app) { closeAc(); clearTimeout(saving); if (shown === key(
 
 // ── sending ──
 const sending = new Set()
+let pendingSeq = 0
 function restoreFailedDraft(app, origin, originKey, text) {
     if (!text) return
     if (key(app) === originKey && shown === originKey) {
@@ -785,6 +786,13 @@ export async function send(app, given) {
     if (files.some((f) => f.state === 'failed')) return toast(tt('有附件没传上去：先去掉它或重试，再发送。', 'An attachment was not uploaded: remove it or retry it, then send.'), { error: true })
     if (files.some((f) => f.state === 'uploading')) return toast(tt('附件还在上传，稍等一下。', 'Attachments are still uploading; one moment.'))
     sending.add(originKey)
+    const sentFiles = files.slice()
+    const q = app.queue && app.queue[chat]
+    const isIdle = !(app.busy && app.busy(chat)) && !(q && (q.held || (Array.isArray(q.queued) && q.queued.length > 0)))
+    // the main conversation says where with each message; a chat opened on a place works there by itself
+    const at = whereOf(app)
+    const place = at && at.kind === 'main' && at.place ? at.place : null
+    let clientId = null
     if (typed) {
         if (key(app) === originKey && shown === originKey) {
             clearTimeout(saving)
@@ -795,23 +803,47 @@ export async function send(app, given) {
             drafts.set(origin, '')
         }
     }
-    // the main conversation says where with each message; a chat opened on a place works there by itself
-    const at = whereOf(app)
+    if (sentFiles.length) {
+        mine.files = mine.files.filter((f) => !sentFiles.includes(f))
+        if (key(app) === originKey) drawFiles(app)
+    }
+    if (isIdle && typeof app.addPending === 'function') {
+        clientId = `p-${++pendingSeq}-${Date.now()}`
+        const pendingFiles = sentFiles.map((f) => ({
+            id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size, url: f.url || '',
+        }))
+        app.addPending(chat, {
+            event: 'user',
+            optimistic: true,
+            clientId,
+            afterSeq: (app.last && app.last[chat]) || 0,
+            text,
+            serverText: place ? `${text}\n\n(Work in the place ${place}.)` : text,
+            time: Date.now() / 1000,
+            ...(pendingFiles.length ? { files: pendingFiles } : {}),
+        })
+    }
     let r
     try {
-        r = await agent.say(identity, chat, text, { ...(at && at.kind === 'main' && at.place ? { place: at.place } : {}), ...(files.length ? { files: files.map((f) => f.id) } : {}) })
+        r = await agent.say(identity, chat, text, { ...(place ? { place } : {}), ...(sentFiles.length ? { files: sentFiles.map((f) => f.id) } : {}) })
     } finally {
         sending.delete(originKey)
     }
     if (!r.ok) {
-        // not sent: the words are back in the composer (or the originating chat's saved draft), to change and send again
+        // not sent: remove optimistic bubble and restore words + attachments to the originating chat
+        if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
+        if (sentFiles.length) {
+            mine.files = [...sentFiles, ...mine.files]
+            if (key(app) === originKey) drawFiles(app)
+        }
         if (typed) restoreFailedDraft(app, origin, originKey, text)
         return said(r, tt('没发出去', 'Not sent'))
     }
+    for (const f of sentFiles) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
+    if (clientId && r.data && r.data.queued && app.identity.id === identity && typeof app.markPendingJob === 'function') {
+        app.markPendingJob(chat, clientId, r.data.queued)
+    }
     if (key(app) === originKey && shown === originKey) recall = null
-    for (const f of files) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
-    mine.files = mine.files.filter((f) => !files.includes(f))
-    if (key(app) === originKey) drawFiles(app)
     if (app.kick) app.kick()
 }
 

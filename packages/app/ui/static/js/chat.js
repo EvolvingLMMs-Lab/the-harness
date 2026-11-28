@@ -13,7 +13,8 @@ import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
 
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
-    'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue'])
+    'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue',
+    'checkpoint'])
 const label = { event: ['事件', 'event'], reaction: ['反应', 'reaction'], action: ['动作', 'action'], learned: ['学会', 'learned'],
     review: ['回看', 'review'], calendar: ['日历', 'calendar'], noted: ['记住', 'noted'] }
 const L = (k) => tt(label[k][0], label[k][1])
@@ -82,6 +83,38 @@ function eventText(r) {
 }
 
 
+// Whether an incoming server user record confirms an optimistic pending user message.
+export function matchesPending(pending, record) {
+    if (!pending || !record || record.event !== 'user') return false
+    if (pending.afterSeq != null && record.seq != null && record.seq <= pending.afterSeq) return false
+    const recText = String(record.text || '').trim()
+    const optText = String(pending.text || '').trim()
+    const optServerText = String(pending.serverText || pending.text || '').trim()
+    if (recText !== optText && recText !== optServerText) return false
+    const optIds = (pending.files || []).map((f) => f && f.id).filter(Boolean)
+    const recIds = (record.files || []).map((f) => f && f.id).filter(Boolean)
+    if (optIds.length || recIds.length) {
+        if (optIds.length !== recIds.length) return false
+        for (let i = 0; i < optIds.length; i++) if (optIds[i] !== recIds[i]) return false
+    }
+    return true
+}
+
+// Drop optimistic user messages that have either arrived in server records or been queued behind another turn.
+export function reconcilePending(pendingList, incomingRecords = [], queue = null) {
+    const list = Array.isArray(pendingList) ? pendingList : []
+    if (!list.length) return []
+    const queuedIds = new Set(((queue && Array.isArray(queue.queued)) ? queue.queued : []).map((m) => m && m.id).filter(Boolean))
+    const remaining = list.filter((p) => !(p && p.jobId && queuedIds.has(p.jobId)))
+    for (const r of (Array.isArray(incomingRecords) ? incomingRecords : [])) {
+        if (!remaining.length) break
+        if (!r || r.event !== 'user') continue
+        const idx = remaining.findIndex((p) => matchesPending(p, r))
+        if (idx >= 0) remaining.splice(idx, 1)
+    }
+    return remaining
+}
+
 // The rows of a chat, as HTML, from its records in order.
 // ctx: {name, titles, thinking (show thinking), busy (a turn is running in this chat)}
 export function rows(records, ctx) {
@@ -124,16 +157,18 @@ export function rows(records, ctx) {
         } else if (ev === 'user') {
             const via = r.channel ? ` · ${esc(r.channel)}` : ''
             const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
-            const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
+            const acts = r.optimistic ? '' : `<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制', 'Copy')}" data-tip="${tt('复制', 'Copy')}">${icon('copy', 12)}</button>`
                 + `<button type="button" class="ma" data-act="msg-rewind" data-arg="${r.seq}" aria-label="${tt('回退到此处', 'Undo to this point')}" data-tip="${tt('回退到此处', 'Undo to this point')}">${icon('rewind', 12)}</button>`
-                + `</span></div>`
+                + `</span>`
+            const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}${acts}</div>`
             const hasBody = !!(r.text || filesHtml)
             const sender = `<small>${tt('你', 'you')}${via}</small>`
             const bubble = hasBody
                 ? `<div class="pe say me">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${foot}</div>`
                 : `<div class="pe say me media-only">${sender}${foot}</div>`
-            push({ html: `<div class="pe pe-user-wrap" data-seq="${r.seq}">${imagesHtml}${bubble}</div>` })
+            const wrapAttr = r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"`
+            push({ html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
         } else if (ev === 'reply') {
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`

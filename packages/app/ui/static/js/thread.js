@@ -94,13 +94,14 @@ export function draw(app) {
         if (tl) tl.innerHTML = ''
     }
     const recs = app.records[chat] || []
+    const pending = (app.pending && app.pending[chat]) || []
     const busy = app.busy(chat)
     const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking: prefs.get('thinking.show', true), busy }
     let html
-    if (!app.loaded[chat]) {
+    if (!app.loaded[chat] && !pending.length) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('这个对话没有加载出来', 'This chat did not load'), retry: 'refresh' }) : loading()]
     } else {
-        html = rows(recs, ctx)
+        html = rows(pending.length ? [...recs, ...pending] : recs, ctx)
         const live = app.live[chat]
         if (live) html.push(liveRow(live, ctx))
         // at work with nothing of it to show yet; an action in progress or a request waiting for the owner says so itself

@@ -186,14 +186,15 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows } = await import('./chat.js')
+const { rows, reconcilePending } = await import('./chat.js')
 
-function makeApp({ chat = 'c1', records = [], live = null, busy = true, showTimeline = false } = {}) {
+function makeApp({ chat = 'c1', records = [], pending = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
     return {
         identity: { id: 'default', name: 'Harness' },
         chat,
         records: { [chat]: records },
-        loaded: { [chat]: true },
+        pending,
+        loaded: { [chat]: loaded },
         problems: {},
         live: { [chat]: live },
         busy: () => busy,
@@ -518,4 +519,103 @@ test('CSS centers .pg-latest with .pg-feed and .pg-composer-dock when .pg-ov-flo
     assert.ok(mediaIdx > wideIdx, 'expected @media (max-width: 1039px) after wide-viewport .pg-latest override')
     const resetRe = /\.pg-chatarea:has\(\s*>\s*\.pg-ov-float:not\(\[hidden\]\)\s*\)\s+\.pg-latest\s*\{\s*left:\s*50%;?\s*\}/
     assert.ok(resetRe.test(css.slice(mediaIdx)), 'expected @media (max-width: 1039px) to reset .pg-latest left to 50%')
+})
+
+test('CSS disables rise animation on .pe.pe-user-wrap and reserves .msg-foot height', () => {
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+    assert.match(css, /\.pe\.still[^{]*\.pe\.pe-user-wrap[^{]*\{\s*animation:\s*none;?\s*\}/)
+    assert.match(css, /\.msg-foot\s*\{[^}]*min-height:\s*22px/)
+})
+
+test('optimistic user message renders above working/thinking and reconciles without duplicates', () => {
+    const chat = 'chat-opt'
+    const now = Date.now() / 1000
+    const pending = {
+        [chat]: [{
+            event: 'user',
+            optimistic: true,
+            clientId: 'p-1',
+            afterSeq: 0,
+            text: 'Hello there',
+            serverText: 'Hello there',
+            time: now,
+            files: [{ id: 'f1', name: 'note.txt', mime: 'text/plain', size: 12 }],
+        }],
+    }
+
+    // 1. Immediately on send (before POST /api/agent/say finishes): optimistic bubble appears
+    draw(makeApp({ chat, records: [], pending, busy: false }))
+    let wraps = feed.querySelectorAll('.pe-user-wrap')
+    assert.equal(wraps.length, 1)
+    assert.equal(wraps[0].getAttribute('data-pending'), 'p-1')
+    assert.equal(wraps[0].querySelector('[data-act="msg-rewind"]'), null, 'optimistic row omits rewind button until confirmed')
+    assert.match(wraps[0].textContent, /Hello there/)
+    assert.match(wraps[0].textContent, /note\.txt/)
+
+    // 2. Turn becomes busy before server user event arrives: user bubble stays above working/thinking
+    draw(makeApp({ chat, records: [], pending, busy: true }))
+    assert.equal(feed.children.length, 2)
+    assert.ok(feed.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(feed.children[1].classList.contains('think'))
+
+    draw(makeApp({ chat, records: [], pending, live: { text: '', reasoning: '', since: now }, busy: true }))
+    assert.equal(feed.children.length, 2)
+    assert.ok(feed.children[0].classList.contains('pe-user-wrap'))
+    assert.ok(feed.children[1].classList.contains('think'))
+
+    // 3. Server user + hidden checkpoint records arrive: deduplicates to 1 confirmed user bubble
+    const serverRecs = [
+        { seq: 1, event: 'user', text: 'Hello there', time: now + 0.1, files: [{ id: 'f1', name: 'note.txt', mime: 'text/plain', size: 12 }] },
+        { seq: 2, event: 'checkpoint', target_seq: 1, checkpoint: { sha: 'abc123' }, time: now + 0.2 },
+    ]
+    pending[chat] = reconcilePending(pending[chat], serverRecs)
+    assert.equal(pending[chat].length, 0)
+    draw(makeApp({ chat, records: serverRecs, pending, busy: true }))
+    wraps = feed.querySelectorAll('.pe-user-wrap')
+    assert.equal(wraps.length, 1, 'no duplicate user bubble after server confirmation')
+    assert.equal(wraps[0].getAttribute('data-seq'), '1')
+    assert.ok(wraps[0].querySelector('[data-act="msg-rewind"]'), 'confirmed row includes rewind button')
+    assert.equal(feed.children.length, 2, 'hidden checkpoint event renders no row')
+})
+
+test('reconcilePending handles place suffix, slash commands, repeated messages, and server-queued jobs', () => {
+    const placePending = [{
+        event: 'user', optimistic: true, clientId: 'p-place', afterSeq: 2,
+        text: 'Fix bug', serverText: 'Fix bug\n\n(Work in the place p1.)',
+    }]
+    assert.equal(reconcilePending(placePending, [{ seq: 2, event: 'user', text: 'Fix bug' }]).length, 1, 'ignores records at or before afterSeq')
+    assert.equal(reconcilePending(placePending, [{ seq: 3, event: 'user', text: 'Fix bug\n\n(Work in the place p1.)' }]).length, 0)
+
+    const slashPending = [{
+        event: 'user', optimistic: true, clientId: 'p-slash', afterSeq: 3,
+        text: '/review src/app.py', serverText: '/review src/app.py',
+    }]
+    assert.equal(reconcilePending(slashPending, [{ seq: 4, event: 'user', text: '/review src/app.py', command: 'review' }]).length, 0)
+
+    const queuedPending = [{
+        event: 'user', optimistic: true, clientId: 'p-q', jobId: 'job-99', afterSeq: 4,
+        text: 'Follow up', serverText: 'Follow up',
+    }]
+    assert.equal(reconcilePending(queuedPending, [], { queued: [{ id: 'job-99', text: 'Follow up' }] }).length, 0)
+})
+
+test('optimistic user messages stay isolated per chat across switching and roll back on failure', () => {
+    const pending = {
+        'chat-a': [{ event: 'user', optimistic: true, clientId: 'p-a', afterSeq: 0, text: 'Only in A', serverText: 'Only in A', time: Date.now() / 1000 }],
+    }
+    draw(makeApp({ chat: 'chat-a', records: [], pending, busy: false }))
+    assert.equal(feed.querySelectorAll('.pe-user-wrap').length, 1)
+
+    // Switch to chat-b: chat-a pending message does not bleed into chat-b
+    draw(makeApp({ chat: 'chat-b', records: [], pending, busy: false }))
+    assert.equal(feed.querySelectorAll('.pe-user-wrap').length, 0)
+
+    // Switch back to chat-a: still visible until reconciled or rolled back
+    draw(makeApp({ chat: 'chat-a', records: [], pending, busy: false }))
+    assert.equal(feed.querySelectorAll('.pe-user-wrap').length, 1)
+
+    // Send failure rollback removes the optimistic bubble
+    delete pending['chat-a']
+    draw(makeApp({ chat: 'chat-a', records: [], pending, busy: false }))
+    assert.equal(feed.querySelectorAll('.pe-user-wrap').length, 0)
 })
