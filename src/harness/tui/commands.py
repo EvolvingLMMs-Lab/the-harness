@@ -210,15 +210,22 @@ class Commands:
         if not isinstance(conversation, life.AgentChat):
             self.note("/rewind is for an identity's chat: harness --identity ID", "yellow")
             return
-        checkpoints = {r.get("target_seq"): r.get("checkpoint") for r in self.seen
-                       if r.get("event") == "checkpoint" and r.get("target_seq") is not None and r.get("checkpoint")}
-        users = [r for r in self.seen if r.get("event") == "user" and r.get("seq") is not None]
-        if not users:
-            self.note("Nothing to rewind in this conversation yet.", "yellow")
-            return
         arg = str(words or "").strip()
 
         async def run():
+            try:
+                loaded = await self._request(conversation.client.get, "chat", chat=conversation.chat, after=0, all=1)
+                records = (loaded or {}).get("records")
+                if not isinstance(records, list):
+                    records = list(self.seen)
+            except Exception:
+                records = list(self.seen)
+            checkpoints = {r.get("target_seq"): r.get("checkpoint") for r in records
+                           if r.get("event") == "checkpoint" and r.get("target_seq") is not None and r.get("checkpoint")}
+            users = [r for r in records if r.get("event") == "user" and r.get("seq") is not None]
+            if not users:
+                self.note("Nothing to rewind in this conversation yet.", "yellow")
+                return
             target = None
             if arg:
                 if not arg.isdigit() or not 1 <= int(arg) <= len(users):
@@ -446,7 +453,8 @@ class Commands:
                 self.note(f"This chat works in {where}")
             elif place:
                 # A started conversation stays bound to its workspace; open a new chat on the chosen project.
-                chat = (await self._request(client.post, "new_chat", {"title": "New chat", "place": place,
+                chat = (await self._request(client.post, "new_chat", {"title": "New chat", "title_source": "default",
+                                                                      "place": place,
                                                                       **({"isolation": isolation} if isolation else {})}))["chat"]
                 self._switch(conversation.host, chat, f"New chat · {where}")
             elif mine.get("workspace_locked"):
@@ -590,7 +598,7 @@ class Commands:
         else:
             def start():
                 title = formats.clip(prompt.splitlines()[0], 40)
-                chat = conversation.client.post("new_chat", {"title": title})["chat"]
+                chat = conversation.client.post("new_chat", {"title": title, "title_source": "default"})["chat"]
                 conversation.client.post("say", {"chat": chat, "text": prompt})
                 self.note(f"— {title}: started in the background · /sessions opens it")
 
@@ -1495,13 +1503,89 @@ class Commands:
 
         self.app.create_background_task(self._guarded(export))
 
-    def do_init(self, _):
-        """Have the agent write the project's AGENTS.md (Claude Code's and Codex's /init)."""
+    def do_rules(self, words):
+        """/rules [name]: view global, project, and persona rules via /api/app/rules."""
+        conversation = self.conversation
+        if not isinstance(conversation, life.AgentChat):
+            self.note("/rules is for an identity's chat: harness --identity ID", "yellow")
+            return
+        wanted = str(words or "").strip()
+
+        async def show():
+            from urllib.parse import urlencode
+
+            query = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat})
+            got = await self._request(conversation.host.get, f"/api/app/rules?{query}")
+            files = [row for row in (got or {}).get("files") or ()
+                     if row.get("scope") != "memory" and row.get("name") != "MEMORY.md"]
+            if not files:
+                self.note("No rules.")
+                return
+            chosen = None
+            if wanted:
+                wl = wanted.lower()
+                chosen = next(
+                    (row for row in files
+                     if f"{row.get('scope')}/{row.get('name')}".lower() == wl
+                     or str(row.get("name") or "").lower() == wl),
+                    None,
+                )
+                if chosen is None:
+                    self.note(f"Rule not found: {wanted}", "red")
+                    return
+            else:
+                rows = [
+                    f"{str(row.get('scope') or ''):<10} {str(row.get('name') or ''):<18} "
+                    + ("" if row.get("exists") else "not created  ")
+                    + str(row.get("path") or "")
+                    for row in files
+                ]
+                picked = await self._view(views.choose(
+                    "Rules", rows, empty="No rules.",
+                    hint="↑↓ move · Enter open · type filter · Esc back",
+                ))
+                if picked is None:
+                    return
+                chosen = files[picked]
+            title = f"{chosen.get('scope')}/{chosen.get('name')}"
+            text = str(chosen.get("text") or "") if chosen.get("exists") else "(not created)"
+            await self._view(views.read(title, lambda: text, keymap=self.keymap))
+
+        self.app.create_background_task(self._guarded(show))
+
+    def do_customizations(self, _):
+        """/customizations: menu for library/behavior tree, skills, memory, rules, and MCP."""
+        items = (
+            ("Library / Behavior tree", lambda: self.do_library("")),
+            ("Skills", lambda: self.do_skills("")),
+            ("Memory", lambda: self.do_memory("")),
+            ("Rules", lambda: self.do_rules("")),
+            ("MCP / Connectors", lambda: self.do_mcp("")),
+        )
+
+        async def pick():
+            picked = await self._view(views.choose(
+                "Customizations",
+                [label for label, _ in items],
+                hint="↑↓ move · Enter open · Esc close",
+            ))
+            if picked is not None:
+                items[picked][1]()
+
+        self.app.create_background_task(self._guarded(pick))
+
+    def do_init(self, words):
+        """/init [guidance]: forward to backend /init workflow in AgentChat, else legacy prompt."""
+        arg = str(words or "").strip()
+        if isinstance(self.conversation, life.AgentChat):
+            self.send(f"/init {arg}".strip())
+            return
         self.send("Write an AGENTS.md at the root of this project for the agents that work in it: how to set it "
                   "up, build, test and lint it, how the code is laid out, its conventions, and what to check "
                   "before a change is done. Read the project first, and keep it short and specific to it. If an "
                   "AGENTS.md or a CLAUDE.md is there already, do not replace it: tell me what you would change "
-                  "and why, and change it only when I agree.")
+                  "and why, and change it only when I agree."
+                  + (f"\n\nAdditional guidance: {arg}" if arg else ""))
 
     async def _edit_models(self):
         """The model list in the user's editor; one saved with a mistake opens again as it is."""

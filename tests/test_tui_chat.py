@@ -93,6 +93,9 @@ class Host:
             else:
                 self.begin(row)
             return {"queued": row["id"], "chat": "main"}
+        if name == "attach":
+            self.number += 1
+            return {"id": f"att{self.number}", "name": body.get("name"), "mime": body.get("type")}
         if name == "opened":
             return {"ok": True}
         if name == "approvals":
@@ -758,6 +761,7 @@ class SettingsTests(Driven):
         chat = await self.open(host)
         long_paste = "line1\nline2\nline3\nline4"
         chip = chat.attachments.paste(long_paste)
+        (self.data / "shot.png").write_bytes(b"\x89PNG")
         img_chip = chat.attachments.image(str(self.data / "shot.png"))
         shown = f"check {chip} {img_chip}"
 
@@ -798,6 +802,202 @@ class SettingsTests(Driven):
         chat.generation = old_gen + 1
         await asyncio.sleep(0.25)
         self.assertEqual(chat.buffer.text, "new chat draft")
+
+    async def test_fifo_echo_dedup_and_attach_failure_restores_draft(self):
+        class AttachFailHost(Host):
+            def __init__(self):
+                super().__init__()
+                self.fail_attach = False
+
+            def post(self, path, body, timeout=None):
+                if urlsplit(path).path.rsplit("/", 1)[1] == "attach" and self.fail_attach:
+                    raise RemoteError("upload failed")
+                return super().post(path, body, timeout=timeout)
+
+        host = AttachFailHost()
+        chat = await self.open(host)
+        # Rapid back-to-back sends before backend user echoes arrive must deduplicate in FIFO order
+        chat.conversation.send = lambda text, files=(): None
+        chat.send("first message")
+        chat.send("second message")
+        self.assertEqual(chat.echoed, ["first message", "second message"])
+        before_count = len(self.printed)
+        chat._agent_show({"event": "user", "text": "first message", "agent_chat": "main"})
+        chat._agent_show({"event": "user", "text": "second message", "agent_chat": "main"})
+        self.assertEqual(len(self.printed), before_count)
+        self.assertEqual(chat.echoed, [])
+
+        # Attachment upload failure raises -> triggers Wave 1 draft + chip restoration and drops echo
+        chat.conversation = life_view.AgentChat(host, {"id": "default", "name": "default"}, "main")
+        img = self.data / "fail.png"
+        img.write_bytes(b"\x89PNG")
+        chip = chat.attachments.image(str(img))
+        shown = f"inspect {chip}"
+        host.fail_attach = True
+        chat.send("inspect", [str(img)], shown=shown)
+        await self.until(lambda: chat.buffer.text == shown)
+        self.assertEqual(chat.echoed, [])
+        self.assertEqual(host.posted("say"), [])
+
+    async def test_wave2_commands_init_rules_customizations_rewind_and_autotitle(self):
+        from harness.terminal import COMMANDS
+
+        self.assertNotIn("Not Hermes's /learn", COMMANDS["learn"].note)
+        self.assertIn("rules", COMMANDS)
+        self.assertIn("customizations", COMMANDS)
+
+        class Wave2Host(Host):
+            def __init__(self):
+                super().__init__()
+                # 50 user turns (> HISTORY=40)
+                for idx in range(1, 51):
+                    self.record("user", text=f"msg {idx}")
+                    self.record("reply", text=f"ans {idx}")
+
+            def get(self, path):
+                parts = urlsplit(path)
+                name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
+                if parts.path == "/api/app/rules":
+                    self.calls.append(("GET", "app_rules", query))
+                    return {"identity": "default", "project": "demo", "files": [
+                        {"scope": "global", "name": "AGENTS.md", "path": "/home/AGENTS.md", "exists": True, "text": "global rule"},
+                        {"scope": "project", "name": "AGENTS.md", "path": "/repo/AGENTS.md", "exists": True, "text": "project rule"},
+                        {"scope": "persona", "name": "MEMORY.md", "path": "/id/MEMORY.md", "exists": True, "text": "mem index"},
+                        {"scope": "memory", "name": "pref.md", "path": "/id/memory/pref.md", "exists": True, "text": "mem"},
+                    ]}
+                if name == "chat":
+                    self.calls.append(("GET", name, query))
+                    if query.get("all") == "1":
+                        return {"records": list(self.records), "live": None, "complete": True}
+                    return {"records": [row for row in self.records if row["seq"] > int(query.get("after") or 0)], "live": None}
+                return super().get(path)
+
+            def post(self, path, body, timeout=None):
+                name = urlsplit(path).path.rsplit("/", 1)[1]
+                if name == "new_chat":
+                    self.calls.append(("POST", name, body))
+                    return {"chat": f"chat-{len(self.calls)}"}
+                if name == "chats":
+                    self.calls.append(("POST", name, body))
+                    if body.get("action") == "rewind":
+                        return {"rewound": {"text": "msg 6", "files_restored": False}}
+                    return {"chats": []}
+                return super().post(path, body, timeout=timeout)
+
+        host = Wave2Host()
+        chat = await self.open(host)
+        await self.until(lambda: len(chat.seen) >= 40)
+
+        # 1. /init forwards cleanly to backend in AgentChat (unshadowed)
+        chat.run_command("init", "focus on tests")
+        await self.until(lambda: any(b.get("text") == "/init focus on tests" for b in host.posted("say")))
+
+        # Non-Agent fallback still uses legacy prompt
+        legacy_sent = []
+        non_agent = Chat.__new__(Chat)
+        non_agent.conversation = SimpleNamespace()
+        non_agent.send = lambda text, *a, **kw: legacy_sent.append(text)
+        non_agent.do_init("")
+        self.assertTrue(legacy_sent and legacy_sent[0].startswith("Write an AGENTS.md"))
+
+        # 2. /rules reads /api/app/rules and excludes memory/MEMORY.md
+        read_opened = []
+        async def fake_view(coro):
+            return await coro
+        chat._view = fake_view
+        with mock.patch.object(views, "choose", new=mock.AsyncMock(return_value=1)) as choose_mock, \
+                mock.patch.object(views, "read", side_effect=lambda title, fn, **kw: read_opened.append((title, fn())) or asyncio.sleep(0)):
+            chat.run_command("rules", "")
+            await self.until(lambda: bool(read_opened))
+        self.assertEqual(read_opened[-1], ("project/AGENTS.md", "project rule"))
+        self.assertEqual(len(choose_mock.call_args.args[1]), 2)  # only global + project (no memory/MEMORY.md)
+
+        # 3. /customizations routes to Rules when index 3 is picked
+        rules_called = []
+        with mock.patch.object(views, "choose", new=mock.AsyncMock(return_value=3)), \
+                mock.patch.object(chat, "do_rules", side_effect=lambda w: rules_called.append(w)):
+            chat.run_command("customizations", "")
+            await self.until(lambda: bool(rules_called))
+        self.assertEqual(rules_called, [""])
+
+        # 4. /rewind 45 queries all=1 beyond initial HISTORY=40 window (51 users incl. /init -> 45th latest is msg 7, seq=13)
+        chat.run_command("rewind", "45")
+        await self.until(lambda: any(b.get("action") == "rewind" for b in host.posted("chats")))
+        rewind_post = next(b for b in host.posted("chats") if b.get("action") == "rewind")
+        self.assertEqual(rewind_post["seq"], 13)
+        self.assertTrue(any(m == "GET" and r == "chat" and q.get("all") == "1" for m, r, q in host.calls))
+
+        # 5. /bg and /project pass title_source="default" on new_chat
+        chat.run_command("bg", "investigate flaky test")
+        await self.until(lambda: any(b.get("title_source") == "default" for b in host.posted("new_chat")))
+        # /project on main opens a new chat with title_source="default"
+        orig_post = host.post
+        def project_post(path, body, timeout=None):
+            if urlsplit(path).path.rsplit("/", 1)[1] == "places":
+                return {"place": "demo"}
+            return orig_post(path, body, timeout=timeout)
+        host.post = project_post
+        chat.run_command("project", str(self.data))
+        await self.until(lambda: any(b.get("place") == "demo" and b.get("title_source") == "default" for b in host.posted("new_chat")))
+
+    async def test_nonblocking_place_search_and_async_mention_cache(self):
+        from harness.tui.chat import Completions
+        import threading
+
+        entered = threading.Event()
+        release = threading.Event()
+        invalidated = []
+
+        class SlowPlaceHost(Host):
+            def get(self, path):
+                parts = urlsplit(path)
+                query = {key: value[0] for key, value in parse_qs(parts.query).items()}
+                if parts.path == "/api/app/place_search":
+                    self.calls.append(("GET", "place_search", query))
+                    entered.set()
+                    release.wait(3)
+                    return {
+                        "folder": "demo-repo",
+                        "matches": [
+                            {"path": "src/app.py", "name": "app.py", "dir": False},
+                            {"path": "src/app_dir", "name": "app_dir", "dir": True},
+                        ],
+                    }
+                return super().get(path)
+
+        host = SlowPlaceHost()
+        chat = await self.open(host)
+        orig_invalidate = chat.app.invalidate
+        chat.app.invalidate = lambda: (invalidated.append(chat.generation), orig_invalidate())
+        comp = Completions(chat)
+
+        # First call returns immediately (non-blocking) before host responds
+        t0 = time.monotonic()
+        first = list(comp.get_completions(Document("@file:app"), None))
+        elapsed = time.monotonic() - t0
+        self.assertEqual(first, [])
+        self.assertLess(elapsed, 0.2)
+        self.assertTrue(entered.wait(2))
+
+        # Once background fetch completes, cache populates and app.invalidate() is triggered
+        release.set()
+        await self.until(lambda: bool(invalidated))
+        second = list(comp.get_completions(Document("@file:app"), None))
+        texts = [c.text for c in second]
+        self.assertIn("file:src/app.py ", texts)
+        self.assertIn("file:src/app_dir", texts)
+        self.assertTrue(any(r == "place_search" and q.get("q") == "app" for _, r, q in host.calls))
+
+        # Generation change suppresses stale invalidation
+        invalidated.clear()
+        entered.clear()
+        release.clear()
+        list(comp.get_completions(Document("@file:other"), None))
+        self.assertTrue(entered.wait(2))
+        chat.generation += 1
+        release.set()
+        await asyncio.sleep(0.15)
+        self.assertEqual(invalidated, [])
 
 
 if __name__ == "__main__":

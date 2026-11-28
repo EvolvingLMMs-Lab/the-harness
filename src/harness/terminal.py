@@ -74,13 +74,15 @@ COMMANDS = {
                                    "Alacritty or Zed"),
     "memory": Command(words="[N]", aliases=("instructions",),
                       note="The instruction files (AGENTS.md) and what it remembers; N: open that file"),
+    "rules": Command(words="[name]", note="View global, project, and persona rules"),
+    "customizations": Command(note="Library, skills, memory, rules, and MCP"),
     "skills": Command(words="[sources]", note="The skills it has: each is also a command, /name; sources: where "
                                              "skills come from"),
     "library": Command(note="What it learned: an identity's skills, its tree of reactions and its memory; this "
                             "conversation's memory and each library's entries"),
     "agents": Command(words="[on]", note="The sub-agents of this conversation: open one, stop one; on: let it "
                                          "start them"),
-    "init": Command(note="Have the agent write the project's AGENTS.md, or suggest improvements to the one there"),
+    "init": Command(words="[guidance]", note="Scan the project and create or refine AGENTS.md"),
     "diff": Command(note="Review uncommitted changes of this project or coding session"),
     "copy": Command(words="[N]", note="Copy the last response to the clipboard (N: the Nth latest)"),
     "export": Command(words="[filename]", note="Export this conversation as plain text: to the file, or pick"),
@@ -104,10 +106,8 @@ COMMANDS = {
                         note="The installed packages and the registry's: install, update, turn off, remove"),
     "experiment": Command(words="<name> [task [seed]] [-- instruction]",
                           note="A conversation of an experiment's task on its worker (the eval package's)"),
-    "learn": Command(words="[minutes] [for what]", note="A new conversation that learns this environment instead of "
-                                                         "doing a task (default: the settings' minutes); during it, where "
-                                                         "it stands. (Not Hermes's /learn, which writes a skill from "
-                                                         "what you point it at: here, ask it to.)"),
+    "learn": Command(words="[minutes | topic]",
+                     note="Persist lessons or skills in this chat, or with minutes start an environment-learning run"),
     "stop": Command(aliases=("pause", "cancel"), note="Stop the turn that runs and keep what it did, as Esc does"),
     "queue": Command(words="[text | list | edit N text | rm N | clear]", aliases=("q",),
                      note="Queue a message for its next turn; list, change or drop what is queued"),
