@@ -374,8 +374,10 @@ class Calendar:
         today = datetime.fromtimestamp(now).date().isoformat()
         return datetime.fromtimestamp(now).hour >= MORNING and self.state.get("morning") != today
 
-    def run_morning_brief(self, now) -> dict:
-        """Write today's morning summary into the main conversation and DREAMS.md (0 LLM cost)."""
+    def record_summary(self, now=None) -> dict:
+        """Write an on-demand or calendar-scheduled digest into the main conversation and
+        DREAMS.md at zero LLM cost."""
+        now = self.life.clock() if now is None else now
         today = datetime.fromtimestamp(now).date().isoformat()
         summary = self.summary()
         self.state.update(morning=today, summarized=now)
@@ -387,8 +389,12 @@ class Calendar:
         atomic_write(dreams, old.rstrip("\n") + f"\n\n## {today}\n\n{summary['text']}\n")
         return summary
 
+    def run_morning_brief(self, now=None) -> dict:
+        """Backward-compatible alias for record_summary."""
+        return self.record_summary(now)
+
     def morning(self, now) -> None:
-        """Once a day, after MORNING o'clock: the summary into the main conversation and DREAMS.md."""
+        """Deprecated helper retained for direct callers; no longer auto-run on a hardcoded 06:00 cron."""
         if not self.morning_due(now):
             return
-        self.run_morning_brief(now)
+        self.record_summary(now)

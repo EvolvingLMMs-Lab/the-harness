@@ -1,6 +1,6 @@
 """An identity's tree of reactions: the minimal initial behaviour tree (T_0) judged all the time.
 
-One behaviour tree per identity, saved in its folder (reactions.json, format 2) and judged by
+One behaviour tree per identity, saved in its folder (reactions.json, format 3) and judged by
 its life whenever the world changes or a time comes, from its root, at zero model cost (the
 core's Reflexes, runtime/reactive/tree.py, judges it: a selector at every place, the earlier
 first; a node whose condition holds is gone into, its narrower nodes first, then what it does
@@ -11,7 +11,7 @@ A node has three parts:
 
     condition   when it takes over:
                   {"event": KIND or [KINDS] or "*", "match": {field: value or [values]}, "place"?: ID}
-                      an event of a place or internal life/clock event (match reads event data first)
+                      an event of a place or internal life event (match reads event data first)
                   {"outcome": [ENDS], "verb"?: VERB, "place"?: ID}   an ASP outcome ended so
                   {"fact": NAME, "is"|"in"|"below"|"above"|"has": VALUE}
                       a fact of the moment: working_in, owner_active, asleep, pace_ok,
@@ -26,10 +26,12 @@ A node has three parts:
                 a situation container node with nodes under it may have do=None (gate / slot).
     position    the node it hangs under (`under`) and its place among the nodes there.
 
-Twenty-three minimal built-in core nodes (T_0: 6 gate/slot containers + 17 leaves) ship with
-every identity and can be disabled by the owner, never deleted. Agent self-evolution (`evolve`
-with authority="own") is restricted to learned nodes inside the canonical extension slots
-(`learned_reactive`, `learned_proactive`) or owner-created non-core branches below
+Twenty-one minimal built-in core nodes (T_0: 6 gate/slot containers + 15 leaves, zero hardcoded
+wall-clock crons) ship with every identity and can be disabled by the owner, never deleted.
+Budget replenishment lives in the accounting/fact layer, experience consolidation is driven by
+unconsolidated pressure while idle, and digests belong on the calendar or on demand. Agent
+self-evolution (`evolve` with authority="own") is restricted to learned nodes inside the canonical
+extension slots (`learned_reactive`, `learned_proactive`) or owner-created non-core branches below
 `owner_message`, and must pass anti-lobotomy, non-shadowing, and evidence-gate checks."""
 from copy import deepcopy
 import json
@@ -40,7 +42,7 @@ from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
 from .state import read
 
-FORMAT = 2
+FORMAT = 3
 ANSWERS = ("skill", "wake", "stop", "remind", "nothing")
 NOTIFY_KINDS = ("approval", "limit", "failed", "login")
 SOURCES = ("builtin", "owner", "learned")
@@ -63,20 +65,20 @@ PROTECTED_EVENTS = frozenset({
     "owner.message",
     "approval.waiting",
     "channel.login_expired",
-    "clock.midnight",
-    "clock.dream",
-    "clock.morning",
+    "learning.consolidate_ready",
     "chat.quiet",
     "sleep.deferred_ready",
 })
 PROMOTE_USES, PROMOTE_RATE = 5, 0.8
 DEMOTE_USES, DEMOTE_RATE = 3, 0.25
 
-# The formally verified 23-node Minimal Initial Behavior Tree (T_0):
-#   Tier 1 (1-4):   Immediate protection & critical alerts (0 LLM cost; active even when asleep)
-#   Tier 2 (5-9):   Owner & passive reactive layer (owner always reachable on reserve)
-#   Tier 3 (10-11): Zero-cost daily clock boundaries
-#   Tier 4 (12-23): Own-budget energy cut-set (awake_own) -> deferred, learning, proactive, learn_only
+# The formally verified 21-node Zero-Cron Minimal Initial Behavior Tree (T_0):
+#   Tier 1 (1-4):  Immediate protection & critical alerts (0 LLM cost; active even when asleep)
+#   Tier 2 (5-9):  Owner & passive reactive layer (owner always reachable on reserve)
+#   Tier 3 (10-21): Own-budget energy cut-set (awake_own) -> deferred, learning, proactive, learn_only
+# Zero hardcoded wall-clock crons: budget replenishment is an accounting/fact-layer invariant,
+# consolidation triggers on experience pressure while idle, and explicit time commitments live
+# as dynamic data in Calendar and Intentions.
 BUILTIN = (
     # --- Tier 1: Immediate Protection & Critical Alerts ---
     {
@@ -110,10 +112,10 @@ BUILTIN = (
         "name": "sleep_notice",
         "under": None,
         "core": True,
-        "about": "own daily budget exhausted -> notify the owner on entering asleep",
+        "about": "own budget exhausted -> notify the owner on entering asleep",
         "when": {"fact": "asleep", "is": True},
         "do": {
-            "remind": "Daily proactive budget reached; asleep until 00:00 (still answering you)",
+            "remind": "Own budget reached; asleep until budget replenishes (still answering you)",
             "notify": "limit",
         },
     },
@@ -159,24 +161,7 @@ BUILTIN = (
         "when": {"outcome": ["failed", "unknown"]},
         "do": {"wake": {"whose": "from_outcome", "mode": "wake"}, "notify": "failed"},
     },
-    # --- Tier 3: Zero-Cost Daily Clock Boundaries ---
-    {
-        "name": "midnight_reset",
-        "under": None,
-        "core": True,
-        "about": "00:00 daily boundary -> reset budget, end sleep, release deferred backlog",
-        "when": {"event": "clock.midnight"},
-        "do": {"skill": "builtin.reset_day"},
-    },
-    {
-        "name": "morning_brief",
-        "under": None,
-        "core": True,
-        "about": "06:00 daily summary -> record 24h brief to main conversation and DREAMS.md",
-        "when": {"event": "clock.morning"},
-        "do": {"skill": "builtin.morning_brief"},
-    },
-    # --- Tier 4: Own-Budget Hard Cut-Set (awake_own) ---
+    # --- Tier 3: Own-Budget Hard Cut-Set (awake_own) ---
     {
         "name": "awake_own",
         "under": None,
@@ -189,7 +174,7 @@ BUILTIN = (
         "name": "deferred_wakeup",
         "under": "awake_own",
         "core": True,
-        "about": "sleep-deferred events released after 00:00 -> wake to catch up",
+        "about": "budget replenished with sleep-deferred events -> wake to catch up",
         "when": {"event": "sleep.deferred_ready"},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -205,8 +190,11 @@ BUILTIN = (
         "name": "dreaming",
         "under": "learning_evolution",
         "core": True,
-        "about": "00:30 consolidation -> merge, archive, extract skills, audit tree, write DREAMS.md",
-        "when": {"event": "clock.dream"},
+        "about": "unconsolidated experience ready while idle -> merge, archive, extract skills, audit tree, write DREAMS.md",
+        "when": {"all": [
+            {"fact": "owner_active", "is": False},
+            {"event": "learning.consolidate_ready"},
+        ]},
         "do": {"skill": "builtin.dream"},
     },
     {
@@ -508,8 +496,9 @@ class Tree:
         self._build()
 
     def _migrate(self, old: dict) -> dict:
-        """Upgrade a format-1 tree to format-2 (23-node T_0), keeping owner/learned nodes and
-        carrying over enabled/disabled states of legacy builtins."""
+        """Upgrade a format-1 or format-2 tree to format-3 (21-node zero-cron T_0), keeping
+        owner/learned nodes and carrying over enabled/disabled states and counters of surviving
+        builtins while dropping retired wall-clock cron builtins."""
         defaults = _default_nodes()
         by_name = {n["name"]: n for n in defaults}
         custom = []
@@ -517,11 +506,12 @@ class Tree:
             if not isinstance(node, dict) or not node.get("name"):
                 continue
             if node.get("source") == "builtin":
-                mapped = _LEGACY_BUILTIN_MAP.get(node["name"])
+                mapped = _LEGACY_BUILTIN_MAP.get(node["name"], node["name"])
                 if mapped and mapped in by_name:
                     by_name[mapped]["enabled"] = bool(node.get("enabled", True))
                     by_name[mapped]["uses"] = int(node.get("uses") or 0)
                     by_name[mapped]["done"] = int(node.get("done") or 0)
+                    by_name[mapped]["failed"] = int(node.get("failed") or 0)
                 continue
             row = dict(node)
             row.setdefault("failed", 0)

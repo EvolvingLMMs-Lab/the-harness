@@ -19,9 +19,11 @@ Anything unused for ARCHIVE_DAYS is archived and can be restored.
 
 Learning has two beats. When a turn of a chat ends and no new event comes for REVIEW_QUIET
 seconds, a background review proposes at most one new thing (a skill with its test, a
-reaction for the tree, a memory, or practice). Every day at 0:30 dreaming merges duplicates,
-archives what is unused, turns what it often does by hand into a skill, and writes the day's
-summary. Both may use learning.review_model and count toward the daily limit.
+reaction for the tree, a memory, or practice). Once unconsolidated experience accumulates
+(enough turns or memory pressure) and the system is idle (no active turns and owner not
+active on the desktop), dreaming merges duplicates, archives what is unused, turns what it
+often does by hand into a skill, audits the tree, and writes DREAMS.md. Both may use
+learning.review_model and count toward the daily limit.
 
 learning.mode (per identity): on (new learning takes effect at once and can be undone),
 review_first (it waits for the owner), frozen (use without learning), off (nothing learned
@@ -50,7 +52,10 @@ MEMORY_ARCHIVE_CHARS = 16000
 MEMORY_KEEP_RECENT = 12
 MEMORY_CONSOLIDATE_MIN_COUNT = 12
 REVIEW_QUIET = 600
-DREAM_AT = (0, 30)
+CONSOLIDATE_MIN_TURNS = 3
+CONSOLIDATE_IDLE = 1800
+CONSOLIDATE_COOLDOWN = 4 * 3600
+CONSOLIDATE_MAX_INTERVAL = 12 * 3600
 TEST_SECONDS = 120
 
 REVIEW = """You review a stretch of your own work, in the background, after it ended. Propose at most one new
@@ -142,11 +147,14 @@ class Learning:
         self.skills_root.mkdir(exist_ok=True)
         self.state_path = self.identity.directory / "learning-state.json"
         self.state = read(self.state_path, {})
-        if "dreamed" not in self.state:
-            # The first night it lives through is the first it dreams.
-            self.state["dreamed"] = datetime.fromtimestamp(life.clock()).date().isoformat()
+        now = life.clock()
+        if "last_consolidated" not in self.state:
+            self.state["last_consolidated"] = now
+            self.state.setdefault("unconsolidated_turns", 0)
+            self.state.setdefault("last_activity", 0.0)
             self._save()
         self.reviews = {}            # chat -> when its last turn ended
+        self._dreaming = False
         self._lock = threading.RLock()
 
     def _save(self) -> None:
@@ -173,10 +181,41 @@ class Learning:
 
     def turn_ended(self, chat) -> None:
         if self.mode() in ("on", "review_first", "replay_always"):
-            self.reviews[chat] = self.life.clock()
+            now = self.life.clock()
+            self.reviews[chat] = now
+            with self._lock:
+                self.state["unconsolidated_turns"] = int(self.state.get("unconsolidated_turns") or 0) + 1
+                self.state["last_activity"] = now
+                self._save()
+
+    def consolidate_ready(self, now) -> bool:
+        """State-driven consolidation readiness: true when unconsolidated experience pressure has
+        accumulated (turns or memory count) AND the agent/owner is idle past cooldown. Zero
+        activity never triggers consolidation (0 idle burn)."""
+        if self._dreaming or self.life.busy or self.life.facts.get("owner_active"):
+            return False
+        last_consolidated = float(self.state.get("last_consolidated") or 0.0)
+        if now - last_consolidated < CONSOLIDATE_COOLDOWN:
+            return False
+        last_activity = float(self.state.get("last_activity") or 0.0)
+        if last_activity and now - last_activity < CONSOLIDATE_IDLE:
+            return False
+        turns = int(self.state.get("unconsolidated_turns") or 0)
+        if turns >= CONSOLIDATE_MIN_TURNS:
+            return True
+        if turns >= 1 and (now - last_consolidated) >= CONSOLIDATE_MAX_INTERVAL:
+            return True
+        if hasattr(self.identity, "_all_entries"):
+            try:
+                active_mem = self.identity._all_entries(archived=False)
+                if len(active_mem) >= MEMORY_CONSOLIDATE_MIN_COUNT:
+                    return True
+            except Exception:
+                pass
+        return False
 
     def due_events(self, now) -> list[tuple[str, dict]]:
-        """Due learning lifecycle events (chat.quiet, clock.dream) to route through T_0."""
+        """Due learning lifecycle events (chat.quiet, learning.consolidate_ready) to route through T_0."""
         events: list[tuple[str, dict]] = []
         if self.mode() not in ("on", "review_first", "replay_always"):
             self.reviews.clear()
@@ -186,10 +225,11 @@ class Learning:
             if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
                 continue
             events.append((chat, {"kind": "chat.quiet", "data": {"chat": chat}}))
-        moment = datetime.fromtimestamp(now)
-        today = moment.date().isoformat()
-        if (moment.hour, moment.minute) >= DREAM_AT and self.state.get("dreamed") != today:
-            events.append((MAIN, {"kind": "clock.dream", "data": {"date": today}}))
+        if self.consolidate_ready(now):
+            events.append((MAIN, {
+                "kind": "learning.consolidate_ready",
+                "data": {"turns": int(self.state.get("unconsolidated_turns") or 0)},
+            }))
         return events
 
     def run_review_async(self, chat) -> None:
@@ -199,14 +239,25 @@ class Learning:
         threading.Thread(target=self._quietly, args=(self.review, chat), daemon=True).start()
 
     def run_dream_async(self) -> None:
-        """Start 00:30 dreaming in the background (called by T_0's builtin.dream skill)."""
-        today = datetime.fromtimestamp(self.life.clock()).date().isoformat()
+        """Start idle consolidation in the background (called by T_0's builtin.dream skill)."""
+        now = self.life.clock()
         with self._lock:
-            if self.state.get("dreamed") == today:
+            if self._dreaming:
                 return
-            self.state["dreamed"] = today
+            self._dreaming = True
+            self.state["last_consolidated"] = now
+            self.state["unconsolidated_turns"] = 0
+            self.state["dreamed"] = datetime.fromtimestamp(now).date().isoformat()
             self._save()
-        threading.Thread(target=self._quietly, args=(self.dream,), daemon=True).start()
+
+        def _run():
+            try:
+                self._quietly(self.dream)
+            finally:
+                with self._lock:
+                    self._dreaming = False
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def tick(self, now) -> None:
         """Route due learning events through the behaviour tree (T_0)."""

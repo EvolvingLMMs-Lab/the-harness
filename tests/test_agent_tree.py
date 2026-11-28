@@ -1,7 +1,9 @@
 """An identity's minimal initial behaviour tree (T_0), always judged, and the model woken on
-objective conditions: the 23 built-in T_0 nodes, format-1 migration, nodes under a situation,
-scoped desktop yield, anti-lobotomy & R11 evidence-gated tree evolution, intentions & calendar
-surviving sleep, frozen-library immutability, anti-livelock auto-demotion, and 0:00 wakeup."""
+objective conditions: the 21 built-in zero-cron T_0 nodes (format 3), format-1/2 migration,
+nodes under a situation, scoped desktop yield, anti-lobotomy & R11 evidence-gated tree
+evolution, intentions & calendar surviving sleep, frozen-library immutability, anti-livelock
+auto-demotion, accounting-layer budget replenishment (day rollover or mid-day raise), and
+pressure+idle consolidation."""
 from datetime import datetime, timedelta
 import json
 import os
@@ -36,17 +38,20 @@ class TreeTests(TestCase):
         self.folder.cleanup()
 
     def test_minimal_initial_tree_nodes_can_be_disabled_not_deleted(self):
-        from harness_agent.reactions import BUILTIN, Tree
+        from harness_agent.reactions import BUILTIN, FORMAT, Tree
 
         tree = Tree(self.identity)
-        self.assertEqual(len(tree.data["nodes"]), 23)
-        self.assertEqual(len(BUILTIN), 23)
+        self.assertEqual(FORMAT, 3)
+        self.assertEqual(len(tree.data["nodes"]), 21)
+        self.assertEqual(len(BUILTIN), 21)
         top_names = [n["name"] for n in tree.level()["nodes"]]
         self.assertEqual(top_names, [
             "desktop_yield", "approval_waiting", "channel_login_expired", "sleep_notice",
             "owner_message", "owner_calendar_due", "learned_reactive", "named",
-            "action_failed", "midnight_reset", "morning_brief", "awake_own",
+            "action_failed", "awake_own",
         ])
+        self.assertIsNone(tree.node("midnight_reset"))
+        self.assertIsNone(tree.node("morning_brief"))
         with self.assertRaises(ValueError):
             tree.remove("named")
         with self.assertRaises(ValueError):
@@ -56,6 +61,81 @@ class TreeTests(TestCase):
         self.assertIsNone(tree.judge({"event": event, "facts": {}}))
         tree.enable("named", True)
         self.assertEqual(tree.judge({"event": event, "facts": {}})["node"], "named")
+
+    def test_format2_tree_migrates_cleanly_to_format3_dropping_cron_builtins(self):
+        from harness_agent.reactions import FORMAT, Tree
+
+        legacy_v2 = {
+            "format": 2,
+            "nodes": [
+                {"name": "midnight_reset", "about": "00:00", "when": {"event": "clock.midnight"},
+                 "do": {"skill": "builtin.reset_day"}, "source": "builtin", "evidence": "builtin",
+                 "enabled": True, "under": None, "uses": 3, "done": 3},
+                {"name": "morning_brief", "about": "06:00", "when": {"event": "clock.morning"},
+                 "do": {"skill": "builtin.morning_brief"}, "source": "builtin", "evidence": "builtin",
+                 "enabled": True, "under": None, "uses": 2, "done": 2},
+                {"name": "dreaming", "about": "00:30", "when": {"event": "clock.dream"},
+                 "do": {"skill": "builtin.dream"}, "source": "builtin", "evidence": "builtin",
+                 "enabled": False, "under": "learning_evolution", "uses": 5, "done": 4, "failed": 1},
+                {"name": "my_learned_rx", "about": "custom", "when": {"event": "pr.opened", "place": "repo"},
+                 "do": {"nothing": True}, "source": "learned", "evidence": "effective",
+                 "enabled": True, "under": "learned_reactive", "uses": 7, "done": 7, "failed": 0},
+            ],
+        }
+        (self.identity.directory / "reactions.json").write_text(json.dumps(legacy_v2), encoding="utf-8")
+        tree = Tree(self.identity)
+        self.assertEqual(tree.data["format"], FORMAT)
+        self.assertIsNone(tree.node("midnight_reset"))
+        self.assertIsNone(tree.node("morning_brief"))
+        self.assertFalse(tree.node("dreaming")["enabled"])
+        self.assertEqual(tree.node("dreaming")["uses"], 5)
+        self.assertEqual(tree.node("dreaming")["when"], {
+            "all": [{"fact": "owner_active", "is": False}, {"event": "learning.consolidate_ready"}],
+        })
+        self.assertIsNotNone(tree.node("my_learned_rx"))
+        self.assertEqual(tree.node("my_learned_rx")["under"], "learned_reactive")
+
+    def test_idle_pressure_consolidation_respects_owner_active_and_zero_idle_burn(self):
+        from harness_agent import learning
+
+        clock = Clock(1_700_000_000.0)
+        life = self.life(Recorder([]), clock)
+        # 72h with zero activity -> never consolidates (zero idle burn)
+        self.assertFalse(life.learning.consolidate_ready(clock.now + 72 * 3600))
+        # Accumulate experience turns -> ready once cooldown + idle elapsed and owner is inactive
+        for _ in range(learning.CONSOLIDATE_MIN_TURNS):
+            life.learning.turn_ended("main")
+        self.assertFalse(life.learning.consolidate_ready(clock.now + 60))
+        later = clock.now + learning.CONSOLIDATE_COOLDOWN + learning.CONSOLIDATE_IDLE + 60
+        life.facts["owner_active"] = True
+        self.assertFalse(life.learning.consolidate_ready(later))
+        ev = {"kind": "learning.consolidate_ready", "data": {"turns": learning.CONSOLIDATE_MIN_TURNS}}
+        self.assertIsNone(life.tree.judge(life._view(ev)))
+        life.facts["owner_active"] = False
+        self.assertTrue(life.learning.consolidate_ready(later))
+        self.assertEqual(life.tree.judge(life._view(ev))["node"], "dreaming")
+        life.close()
+
+    def test_midday_budget_raise_wakes_asleep_agent_and_releases_deferred_without_midnight(self):
+        self.identity.set_setting("daily_budget", 2.0)
+        self.identity.set_setting("reserve", 0.5)
+        self.identity.set_setting("proactive", "on")
+        clock = Clock(time.time())
+        chat = Recorder(["<done>caught up mid-day</done>"])
+        life = self.life(chat, clock)
+        account = self.identity.account()
+        account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
+                       {"input_tokens": 2, "output_tokens": 0}, {"kind": "chat", "id": "x", "whose": "own"})
+        wait_for(lambda: life.status()["asleep"])
+        life.tell("qq", {"type": "folder.changed", "data": {"addressed": True, "text": "ping"}, "source": "outside"})
+        chat_id = wait_for(lambda: [r for r in life.chats.listing() if r["kind"] == "place"])[0]["chat"]
+        wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "deferred"])
+        # Owner raises budget mid-day (no clock rollover!) -> wakes immediately and processes deferred chat
+        self.identity.set_setting("daily_budget", 5.0)
+        wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "done"])
+        self.assertFalse(life.status()["asleep"])
+        self.assertTrue([r for r in life.chats.read("main") if r["event"] == "awake"])
+        life.close()
 
     def test_format1_reactions_migrate_cleanly_to_format2_t0(self):
         from harness_agent.reactions import FORMAT, Tree

@@ -72,15 +72,18 @@ class CalendarTests(TestCase):
         self.assertTrue(any("tidy the group's links" in e["text"] and e["scope"] == "private" for e in memory.values()))
         life.close()
 
-    def test_the_morning_summary(self):
-        now = [datetime.now().replace(hour=7, minute=0).timestamp()]
+    def test_on_demand_summary_writes_main_and_dreams(self):
+        now = [datetime.now().replace(hour=14, minute=30).timestamp()]
         life = self.life(Recorder([]), lambda: now[0])
-        life.calendar.state.update(morning="the day before", summarized=now[0] - 86400)  # a night lived through
+        life.calendar.state.update(summarized=now[0] - 86400)
         life.calendar.log(kind="turn", who="own", title="fixed the failing test", start=now[0] - 3600,
                           end=now[0] - 3000, outcome="done")
-        wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "summary"])
-        summary = [r for r in life.chats.read("main") if r["event"] == "summary"][0]["text"]
-        self.assertIn("fixed the failing test (done)", summary)
-        self.assertIn("Waiting for your approval: nothing", summary)
+        # No hardcoded wall-clock cron fires automatically; summary is generated on demand (or via calendar)
+        res = life.calendar.record_summary(now[0])
+        self.assertIn("fixed the failing test (done)", res["text"])
+        self.assertIn("Waiting for your approval: nothing", res["text"])
+        summaries = [r for r in life.chats.read("main") if r["event"] == "summary"]
+        self.assertEqual(len(summaries), 1)
+        self.assertIn("fixed the failing test (done)", summaries[0]["text"])
         self.assertTrue((life.identity.directory / "DREAMS.md").exists())
         life.close()

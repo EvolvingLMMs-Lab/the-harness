@@ -1230,8 +1230,8 @@ class Life:
             title = "A channel login expired"
             body = f"{place}: log in to it again" if place else str(answer.get("remind") or "")
         elif nkind == "limit":
-            title = "The daily limit is reached"
-            body = f"{self.identity.name} is asleep until 0:00; it still answers you."
+            title = "The own budget limit is reached"
+            body = f"{self.identity.name} is asleep until budget replenishes; it still answers you."
         else:
             title = str(answer.get("remind") or nkind)
             body = str(data.get("what") or answer.get("remind") or "")
@@ -1332,19 +1332,13 @@ class Life:
                     return
         self._submit(Job("wake", chat, why=[why], whose=whose, queued=self.clock(), **data))
 
-    # Time: what comes due.
+    # Time & accounting: budget reconciliation and what comes due.
 
     def _tick(self) -> None:
         now = self.clock()
         today = Date.fromtimestamp(now).isoformat()
         if today != self.day:
-            midnight_ev = {"kind": "clock.midnight", "data": {"date": today}}
-            taken = self.tree.judge(self._view(midnight_ev))
-            if taken is not None:
-                self._answer(MAIN, taken, midnight_ev)
-            else:
-                self.day = today
-                self._persist()
+            self._reset(today)
         if self.paused:
             return
         self._sleep_check()
@@ -1357,18 +1351,8 @@ class Life:
                 hook(now)
         self._piles(now)
 
-    def _reset(self, today) -> None:
-        """0:00: the budget is new; asleep ends; deferred events release through T_0."""
-        self.day = today
-        if self.asleep_since:
-            self.chats.record(MAIN, "awake", since=self.asleep_since, reason="the daily budget was reset at 0:00")
-            hook = self.hooks.get("asleep")
-            if hook:
-                hook(self.asleep_since, self.clock())
-            self.asleep_since = None
-            self.held.discard("sleep_notice")
-        self.chats.record(MAIN, "event", kind="agent.reset", place=None, data={"date": today}, addressed=False)
-        self._persist()
+    def _release_deferred(self) -> None:
+        """Release sleep-deferred chats through T_0's deferred_wakeup node once awake."""
         for chat, events in list(self.waiting.items()):
             deferred = [e for e in events if e.get("deferred")]
             if deferred:
@@ -1376,23 +1360,50 @@ class Life:
                 taken = self.tree.judge(self._view(ev))
                 if taken is not None:
                     self._answer(chat, taken, ev)
+
+    def _wake_from_sleep(self, reason: str) -> None:
+        if not self.asleep_since:
+            return
+        since = self.asleep_since
+        self.asleep_since = None
+        self.held.discard("sleep_notice")
+        self.chats.record(MAIN, "awake", since=since, reason=reason)
+        hook = self.hooks.get("asleep")
+        if hook:
+            hook(since, self.clock())
+        self._persist()
+        self._release_deferred()
+
+    def _reset(self, today) -> None:
+        """Accounting-layer day rollover: clear asleep if set, record reset, release deferred
+        backlog through T_0, and prune expired raw logs (never a disableable BT cron node)."""
+        self.day = today
+        was_asleep = bool(self.asleep_since)
+        if was_asleep:
+            self._wake_from_sleep("the budget window rolled over")
+        else:
+            self._persist()
+            self._release_deferred()
+        self.chats.record(MAIN, "event", kind="agent.reset", place=None, data={"date": today}, addressed=False)
         hook = self.hooks.get("reset")
         if hook:
             hook(today)
         self._prune()
 
     def _sleep_check(self) -> None:
-        """Asleep when the part of today's budget for its own work is gone. The rising-edge
-        sleep_notice node in T_0 handles reminding & notifying the owner."""
+        """Symmetric accounting-layer sleep state: enters asleep when own budget is exhausted
+        (firing sleep_notice on rising edge in T_0) and exits asleep immediately whenever budget
+        replenishes (day rollover, owner raising daily_budget, or removing the limit)."""
         spent = self.identity.account().day()
-        if spent["daily_budget"] <= 0:
-            return
-        gone = spent["cost_usd"] >= spent["daily_budget"] - spent.get("reserve", 0)
+        gone = (spent["daily_budget"] > 0
+                and spent["cost_usd"] >= spent["daily_budget"] - spent.get("reserve", 0))
         if gone and not self.asleep_since:
             self.asleep_since = self.clock()
             self.chats.record(MAIN, "asleep", reason=f"${spent['cost_usd']:.2f} of ${spent['daily_budget']:.2f} spent; "
-                              "only the tree runs until 0:00, and you can still wake it")
+                              "only the tree runs until budget replenishes, and you can still wake it")
             self._persist()
+        elif not gone and self.asleep_since:
+            self._wake_from_sleep("own budget replenished")
 
     def _pace_ok(self) -> bool:
         """Whether hourly own-budget pacing allows another bursty own wake right now."""
@@ -1933,12 +1944,8 @@ class Life:
     def run_skill(self, chat, name, args, event, taken) -> dict:
         """The tree calls a builtin lifecycle skill or a verified learned skill's program.py
         without the model. Where the environment has outside consequences, only an effective skill."""
-        if name == "builtin.reset_day":
-            today = (event.get("data") or {}).get("date") if isinstance(event, dict) else None
-            self._reset(today or Date.fromtimestamp(self.clock()).isoformat())
-            return {"end": "done"}
-        if name == "builtin.morning_brief":
-            self.calendar.run_morning_brief(self.clock())
+        if name in ("builtin.summary", "builtin.morning_brief"):
+            self.calendar.record_summary(self.clock())
             return {"end": "done"}
         if name == "builtin.review":
             target_chat = ((event.get("data") or {}).get("chat") if isinstance(event, dict) else None) or chat
@@ -1992,11 +1999,6 @@ class Life:
             if taken is not None:
                 self.calendar.mark_due(row["id"], now)
                 self._answer(row.get("chat") or MAIN, taken, ev)
-        if self.calendar.morning_due(now):
-            ev = {"kind": "clock.morning", "data": {"date": Date.fromtimestamp(now).isoformat()}}
-            taken = self.tree.judge(self._view(ev))
-            if taken is not None:
-                self._answer(MAIN, taken, ev)
 
     def _calendar_action(self, chat, request) -> dict:
         """Manage shared calendar entries: add (default), update, or remove. Agent (`own`)
