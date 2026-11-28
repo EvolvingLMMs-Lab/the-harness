@@ -39,6 +39,29 @@ def origin(skill: dict) -> str:
     return where + (" (record expired)" if source.get("expired") else "")
 
 
+def _count_nodes(nodes) -> int:
+    total = 0
+    for node in nodes or ():
+        total += 1
+        kids = node.get("children")
+        if isinstance(kids, list):
+            total += _count_nodes(kids)
+        elif isinstance(kids, int):
+            total += kids
+    return total
+
+
+def _child_count(node: dict) -> int:
+    kids = node.get("children")
+    if isinstance(kids, list):
+        return _count_nodes(kids)
+    return int(kids or 0)
+
+
+def _is_folder(node: dict) -> bool:
+    return bool(node.get("children") or node.get("slot") or ("do" in node and not node.get("do")))
+
+
 def listing(learned: dict, level: dict) -> tuple[list, list, list]:
     """(rows, headers, items) of the library's first view."""
     rows, headers, items = [], [], []
@@ -58,7 +81,7 @@ def listing(learned: dict, level: dict) -> tuple[list, list, list]:
         rows.append("  none yet: what it learns to do becomes a skill, and a skill source (/mcp) brings others")
         items.append(("group", "skills"))
     group("tree of reactions")
-    total = sum(1 + (node.get("children") or 0) for node in level.get("nodes") or ())
+    total = _count_nodes(level.get("nodes"))
     rows.append(f"▸ root{'':<28} {total} nodes")
     items.append(("tree",))
     group("memory")
@@ -85,7 +108,7 @@ async def library_view(client, note, libraries=None, group=None) -> None:
     while True:
         try:
             learned = await asyncio.to_thread(client.get, "learned")
-            level = await asyncio.to_thread(client.get, "tree", path="")
+            level = await asyncio.to_thread(client.get, "tree", all=1)
         except Exception as error:  # noqa: BLE001
             await views.failed("The library could not be read", error)
             return
@@ -166,10 +189,17 @@ def tree_rows(level):
     for number, node in enumerate(level.get("nodes") or (), 1):
         lit = "•" if node.get("lit") else " "
         label = node.get("about") or node["name"]
-        if node.get("children"):
-            rows.append(f"{lit}{number:>2}. ▸ {label[:56]:<56} {node['children']} nodes")
+        off = " (disabled)" if not node.get("enabled", True) else ""
+        if _is_folder(node):
+            count = _child_count(node)
+            if count:
+                detail = f"{count} nodes"
+            elif node.get("slot"):
+                detail = "extension slot"
+            else:
+                detail = "0 nodes"
+            rows.append(f"{lit}{number:>2}. ▸ {label[:56]:<56} {detail}{off}")
         else:
-            off = " (disabled)" if not node.get("enabled", True) else ""
             rows.append(f"{lit}{number:>2}.   {label[:56]:<56} "
                         f"{EVIDENCE.get(node.get('evidence') or node.get('source'), node.get('evidence') or '')}{off}")
     return rows
@@ -202,7 +232,7 @@ async def tree_view(client) -> None:
                 at = 0
             elif node is None:
                 continue
-            elif key == "enter" and node.get("children"):
+            elif key == "enter" and _is_folder(node):
                 path.append(node["name"])
                 labels.append(node.get("about") or node["name"])
                 at = 0

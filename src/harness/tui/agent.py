@@ -41,6 +41,7 @@ HISTORY = 40
 POLL = 0.5
 FAST = 0.25
 LOOK = 2.0
+_UNSET = object()
 
 
 class Client:
@@ -68,6 +69,9 @@ class AgentChat:
         self.client = Client(host, identity["id"])
         self.title = title or ("Main conversation" if chat == "main" else chat)
         self.mode = None
+        self.model = None
+        self.effort = None
+        self.model_options = None
         self.meta = {}
         self.status = "IDLE"
         self.life = {}
@@ -99,15 +103,34 @@ class AgentChat:
         if new_mode != self.mode:
             self.mode = new_mode
             changed = True
+        new_model = meta.get("model")
+        if new_model != self.model:
+            self.model = new_model
+            changed = True
+        new_effort = meta.get("effort")
+        if new_effort != self.effort:
+            self.effort = new_effort
+            changed = True
+        raw_options = meta.get("model_options")
+        new_options = dict(raw_options) if isinstance(raw_options, dict) and raw_options else None
+        if new_options != self.model_options:
+            self.model_options = new_options
+            changed = True
         if meta != self.meta:
             self.meta = dict(meta)
         return changed
+
+    def _meta_record(self) -> dict:
+        return {"event": "meta_now", "meta": dict(self.meta), "title": self.title, "mode": self.mode,
+                "model": self.model, "effort": self.effort, "model_options": self.model_options,
+                "agent_chat": self.chat}
 
     def records(self, stop):
         """Its record from the last HISTORY shown records on, then as it grows; every LOOK seconds
         the life (working, spending) and the other chats (a notice for what is new there)."""
         initial = self.client.get("chat", chat=self.chat, after=0)
-        self._sync_meta(initial.get("meta"))
+        if self._sync_meta(initial.get("meta")):
+            yield self._meta_record()
         rows = initial["records"]
         try:
             self.client.post("opened", {"chat": self.chat})
@@ -148,8 +171,7 @@ class AgentChat:
         """What the host's conversation control says now, as records when it changed: the
         reply being written, and what waits in the queue."""
         if self._sync_meta(answer.get("meta")):
-            yield {"event": "meta_now", "meta": dict(self.meta), "title": self.title, "mode": self.mode,
-                   "agent_chat": self.chat}
+            yield self._meta_record()
         now = control.live(answer)
         if now != self.live:
             self.live = now
@@ -251,6 +273,30 @@ class AgentChat:
             except Exception:
                 fallback.append(str(raw))
         return self.say(message(text, fallback), files=uploaded)
+
+    def set_model(self, model=_UNSET, *, reasoning_effort=_UNSET, effort=_UNSET, model_options=_UNSET):
+        """Update this chat's model, effort, and/or model_options via POST /api/agent/chats."""
+        next_model = self.model if model is _UNSET else (model or None)
+        if effort is not _UNSET:
+            next_effort = effort or None
+        elif reasoning_effort is not _UNSET:
+            next_effort = reasoning_effort or None
+        else:
+            next_effort = self.effort
+        next_options = self.model_options if model_options is _UNSET else (
+            dict(model_options) if isinstance(model_options, dict) and model_options else None
+        )
+        body = {"action": "model", "chat": self.chat, "model": next_model, "effort": next_effort}
+        if next_options:
+            body["model_options"] = next_options
+        answer = self.client.post("chats", body)
+        self.model = next_model
+        self.effort = next_effort
+        self.model_options = next_options
+        if isinstance(self.meta, dict):
+            self.meta = {**self.meta, "model": next_model, "effort": next_effort, "model_options": next_options}
+        self.nudge()
+        return answer
 
     def confirm(self, accept=True, reason=None, request_id=None, remember=None):
         code = request_id or (next(iter(self.pending)) if len(self.pending) == 1 else None)

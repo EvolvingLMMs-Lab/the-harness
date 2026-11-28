@@ -156,13 +156,15 @@ class Chat(Commands):
         self.identity = getattr(start, "identity", None)
         self.model_entry = getattr(start, "model_entry", None)
         self.model_effort = getattr(start, "model_effort", None)
+        self.model_options = None
         self.environment = None  # (kind, folder) picked with /environment for the next conversation
         self.agents_on = False  # /agents on before a conversation starts: on in the next one
         self.learning = None  # where a conversation that learns its environment stands (runtime/learning/active.py progress())
         self.lanes = Lanes()
         self.seen = []  # the conversation's records, for the transcript
         self.answers = []  # what it answered, newest last (/copy)
-        self.skills = []  # the skills callable as /name: (name, what it is)
+        self.skills = []  # the skills and slash commands callable as /name: (name, what it is)
+        self.learned_skills = []  # actual skills for @skill: mentions
         self.since = None  # when the turn that runs began
         self._reset()
         self._refresh_next_model(initial_name=getattr(start, "model_name", None))
@@ -306,7 +308,8 @@ class Chat(Commands):
             state = ("class:status.state", "● " + word(status))
         if isinstance(self.conversation, life.AgentChat):
             title = self.conversation.title if self.conversation.chat != "main" else None
-            parts = [self._identity_part(), self.model, title]
+            effort = getattr(self.conversation, "effort", None) or self.model_effort
+            parts = [self._identity_part(), self.model, effort, title]
         else:
             # Learning the environment first: the line is cut at the terminal's width.
             parts = [progress_line(self.learning, short=True) if self.learning else None, self._identity_part(),
@@ -1001,7 +1004,7 @@ class Chat(Commands):
             return
         self.host, self.starting = host, None
         self._follow(chat)
-        self._background(self._load_skills)
+        self._background(self._load_skills, self.generation)
         self._first_message()
 
     def _first_message(self):
@@ -1041,8 +1044,8 @@ class Chat(Commands):
             self.app.invalidate()
             return
         if kind == "meta_now":
-            if record.get("mode"):
-                self.exec_mode = record["mode"]
+            self._sync_agent_meta(record.get("meta") or record)
+            self._background(self._load_skills, self.generation)
             self.app.invalidate()
             return
         if kind not in ("agent_state", "notice"):
@@ -1099,12 +1102,62 @@ class Chat(Commands):
         if len(self.seen) > KEPT:
             del self.seen[:len(self.seen) - KEPT]
 
+    def _sync_agent_meta(self, meta) -> None:
+        """Reflect AgentChat metadata (mode, model, effort, model_options) in chat status state."""
+        if not isinstance(meta, dict):
+            return
+        if meta.get("mode"):
+            self.exec_mode = meta["mode"]
+        if "model" in meta:
+            model_id = meta.get("model")
+            self.model_entry = model_id
+            if model_id:
+                label = str(model_id)
+                try:
+                    from ..model_list import select
+                    from ..onboarding import model_name
+
+                    row = select(data(), str(model_id), native=True)
+                    if row is not None:
+                        label = model_name(row)
+                except (OSError, ValueError):
+                    pass
+                self.model = label
+            else:
+                self._refresh_next_model()
+        if "effort" in meta:
+            self.model_effort = meta.get("effort") or None
+        if "model_options" in meta:
+            opts = meta.get("model_options")
+            self.model_options = dict(opts) if isinstance(opts, dict) and opts else None
+
+    def _restore_draft(self, text: str, kept=None):
+        """Put a failed draft and its attachment chips back ahead of any newly typed input."""
+        if not text:
+            return
+        current = self.buffer.text
+        if current:
+            combined = f"{text}\n{current}"
+            merged = self.attachments.kept(current)
+            if kept:
+                pastes = {**(kept.get("pastes") or {}), **(merged.get("pastes") or {})}
+                images = {**(kept.get("images") or {}), **(merged.get("images") or {})}
+                merged = {**({"pastes": pastes} if pastes else {}), **({"images": images} if images else {})}
+            self._put(combined, merged or None)
+        else:
+            self._put(text, kept)
+        self.note("  Your message is back in the input box.")
+
     def _give_back(self):
         """After a failed turn: the message it was about back in the input box, to change and send again."""
-        text, self.last_sent = self.last_sent, None
-        if text and not self.buffer.text and not self.queue["queued"]:
-            self._put(text)
-            self.note("  Your message is back in the input box.")
+        saved, self.last_sent = self.last_sent, None
+        if not saved or self.queue["queued"]:
+            return
+        if isinstance(saved, tuple):
+            text, kept = saved
+        else:
+            text, kept = saved, None
+        self._restore_draft(text, kept)
 
     def _client(self):
         """The identity's /api/agent routes on the host; None (and a note) without an identity."""
@@ -1543,13 +1596,29 @@ class Chat(Commands):
         shown = shown or text
         if isinstance(self.conversation, life.AgentChat):
             conversation = self.conversation
+            generation = self.generation
+            kept = self.attachments.kept(shown)
+            draft = (shown, kept)
             if self.status != "RUNNING" and not self.queue["queued"]:
                 self._print(Text("› " + shown, style="bold"))
                 self.echoed = text
-            self.last_sent = shown
+            self.last_sent = draft
 
             def tell():
-                conversation.send(text, files)
+                try:
+                    conversation.send(text, files)
+                except Exception as error:
+                    def failed(err=error):
+                        if generation != self.generation:
+                            return
+                        if self.last_sent == draft:
+                            self.last_sent = None
+                        if self.echoed == text:
+                            self.echoed = None
+                        self.problem(err)
+                        self._restore_draft(shown, kept)
+
+                    self._later(failed)
 
             self._background(tell)
         elif self.status == "starting":
@@ -1942,6 +2011,7 @@ class Chat(Commands):
     def _switch(self, host, chat, title):
         self._print(Text(f"── {title} " + "─" * 40, style="dim"))
         self._follow(life.AgentChat(host, self.identity, chat, title))
+        self._background(self._load_skills, self.generation)
 
     async def _edit(self, path, say=True):
         """`path` in the user's editor ($VISUAL, $EDITOR; notepad on Windows, vi elsewhere), until it closes."""
@@ -2071,7 +2141,8 @@ class Completions(Completer):
         ql = query.lower()
         chat = self.chat
         if scope == "skill":
-            for name, about in getattr(chat, "skills", ()) or ():
+            rows = chat.learned_skills if hasattr(chat, "learned_skills") else getattr(chat, "skills", ())
+            for name, about in rows or ():
                 if not ql or ql in name.lower() or ql in str(about or "").lower():
                     yield Completion(f"skill:{name} ", -replace_len, display=f"@skill:{name}", display_meta=str(about or "skill")[:60])
             return
@@ -2123,6 +2194,18 @@ class Completions(Completer):
         if name == "mode":
             return ["plan", "ask", "auto", "full"]
         if name == "effort":
+            try:
+                from ..model_list import select
+
+                chat = self.chat
+                conv = getattr(chat, "conversation", None)
+                entry_id = (getattr(conv, "model", None) if isinstance(conv, life.AgentChat) else None) or getattr(chat, "model_entry", None)
+                row = select(data(), entry_id, native=True)
+                efforts = [str(level) for level in ((row or {}).get("efforts") or ()) if level and level != "default"]
+                if efforts:
+                    return ["default", *efforts]
+            except (OSError, ValueError):
+                pass
             return ["default", "low", "medium", "high"]
         if name == "model":
             try:

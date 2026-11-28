@@ -574,6 +574,231 @@ class SettingsTests(Driven):
         await self.press("i", "more ", ENTER)               # INSERT again; Enter still sends
         self.assertEqual(self.sent, [("more words", [])])
 
+    async def test_unified_slash_commands_load_dispatch_and_isolate_at_skill(self):
+        from harness.tui.chat import Completions
+
+        class CommandHost(Host):
+            def __init__(self):
+                super().__init__()
+                self.commands_by_chat = {
+                    "main": [
+                        {"kind": "workflow", "name": "goal", "description_en": "Goal loop"},
+                        {"kind": "skill", "name": "deploy-app", "description_en": "Deploy service"},
+                        {"kind": "custom", "name": "release", "description_en": "Custom release"},
+                        {"kind": "acp", "name": "review-pr", "description_en": "ACP review"},
+                        {"kind": "action", "name": "clear", "description_en": "Clear"},
+                    ],
+                    "other": [
+                        {"kind": "workflow", "name": "grill-me", "description_en": "Interview plan"},
+                        {"kind": "skill", "name": "db-migrate", "description_en": "Run migrations"},
+                    ],
+                }
+
+            def get(self, path):
+                parts = urlsplit(path)
+                name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
+                if name == "commands":
+                    self.calls.append(("GET", name, query))
+                    return {"chat": query.get("chat", "main"), "commands": self.commands_by_chat.get(query.get("chat", "main"), [])}
+                return super().get(path)
+
+        host = CommandHost()
+        chat = await self.open(host)
+        await self.until(lambda: any(name == "goal" for name, _ in chat.skills))
+        cmd_calls = [q for m, r, q in host.calls if m == "GET" and r == "commands"]
+        self.assertTrue(any(q.get("chat") == "main" for q in cmd_calls))
+        # Slash completion includes workflow, skill, custom, acp
+        slash_names = {name for name, _ in chat.skills}
+        self.assertTrue({"goal", "deploy-app", "release", "review-pr"}.issubset(slash_names))
+        self.assertNotIn("clear", slash_names)
+        # @skill: only exposes learned_skills (never workflows/custom/acp)
+        at_skills = [c.text for c in Completions(chat).get_completions(Document("@skill:"), None)]
+        self.assertEqual(at_skills, ["skill:deploy-app "])
+        # Dispatching a workflow sends /goal ... directly
+        chat.run_command("goal", "ship it")
+        await self.until(lambda: host.posted("say"))
+        self.assertEqual(host.posted("say")[0]["text"], "/goal ship it")
+        # _switch refreshes commands for the new chat
+        chat._switch(host, "other", "Other chat")
+        await self.until(lambda: any(name == "grill-me" for name, _ in chat.skills))
+        self.assertEqual([name for name, _ in chat.learned_skills], ["db-migrate"])
+        # Stale generation responses are ignored
+        stale_gen = chat.generation
+        chat.generation += 1
+        host.commands_by_chat["other"] = [{"kind": "workflow", "name": "stale-cmd", "description_en": "Stale"}]
+        chat._load_skills(generation=stale_gen)
+        self.assertNotIn("stale-cmd", {name for name, _ in chat.skills})
+        # meta_now refreshes commands for the current generation
+        chat._agent_show({"event": "meta_now", "meta": {"mode": "plan"}, "agent_chat": "other"})
+        await self.until(lambda: any(name == "stale-cmd" for name, _ in chat.skills))
+
+    async def test_agent_chat_effort_model_fast_and_completions(self):
+        from harness.tui.chat import Completions
+
+        class ModelHost(Host):
+            def __init__(self):
+                super().__init__()
+                self.meta = {"model": "entry-a", "effort": "low", "model_options": {"thinking": "on"}}
+
+            def get(self, path, timeout=None):
+                parts = urlsplit(path)
+                if parts.path == "/api/app/models/catalog":
+                    self.calls.append(("GET", "catalog", {}))
+                    return {"models": [{"id": "claude-opus-4", "name": "Opus 4", "description": "Flagship"}], "current": "claude-opus-4"}
+                if parts.path.endswith("/chat"):
+                    res = super().get(path)
+                    res["meta"] = dict(self.meta)
+                    return res
+                return super().get(path)
+
+            def post(self, path, body, timeout=None):
+                if path == "/api/agent/chats":
+                    self.calls.append(("POST", "chats", body))
+                    self.meta["model"] = body.get("model")
+                    self.meta["effort"] = body.get("effort")
+                    self.meta["model_options"] = body.get("model_options")
+                    return {"chats": []}
+                if path == "/api/app/models":
+                    self.calls.append(("POST", "app_models", body))
+                    return {"entry": {"id": "entry-b", "provider": "acp:claude", "model": body["model"],
+                                      "name": body.get("name") or body["model"], "base_url": None,
+                                      "enabled": True, "efforts": ["minimal", "high", "max"]}}
+                return super().post(path, body, timeout=timeout)
+
+        entry_a = {"id": "entry-a", "provider": "openai", "model": "gpt-5", "name": "GPT-5", "base_url": None,
+                   "enabled": True, "efforts": ["low", "high", "max"]}
+        entry_b = {"id": "entry-b", "provider": "acp:claude", "model": "claude-opus-4", "name": "Opus 4", "base_url": None,
+                   "enabled": True, "efforts": ["minimal", "high", "max"]}
+        host = ModelHost()
+        with mock.patch("harness.model_list.select", side_effect=lambda d, ident=None, **kw: entry_b if ident == "entry-b" else entry_a),                 mock.patch("harness.model_list.models", return_value=[entry_a, entry_b]),                 mock.patch("harness.providers.save") as global_save:
+            chat = await self.open(host)
+            await self.until(lambda: chat.conversation.model == "entry-a" and chat.model_effort == "low")
+            self.assertEqual(chat.model_options, {"thinking": "on"})
+            self.assertIn("low", self.text(chat._status()))
+            # Completions.words("effort") reflects active model's declared efforts
+            self.assertEqual(Completions(chat).words("effort"), ["default", "low", "high", "max"])
+            # /effort posts to /api/agent/chats preserving model and model_options
+            chat.do_effort("high")
+            await self.until(lambda: any(b.get("effort") == "high" for b in host.posted("chats")))
+            self.assertEqual(host.posted("chats")[-1], {
+                "identity": "default", "action": "model", "chat": "main",
+                "model": "entry-a", "effort": "high", "model_options": {"thinking": "on"},
+            })
+            # _use_model posts to /api/agent/chats and never mutates global providers.save()
+            chat._use_model(entry_b, [entry_a, entry_b])
+            await self.until(lambda: any(b.get("model") == "entry-b" for b in host.posted("chats")))
+            global_save.assert_not_called()
+            self.assertEqual(Completions(chat).words("effort"), ["default", "minimal", "high", "max"])
+            # _more_models passes fast: True on POST /api/app/models {"action": "use", ...}
+            async def fake_view(coro):
+                return await coro
+            chat._view = fake_view
+            with mock.patch.object(views, "_load", side_effect=lambda title, fn: fn()),                     mock.patch.object(views, "choose", new=mock.AsyncMock(return_value=0)):
+                await chat._more_models("acp:claude")
+            use_posts = [b for m, r, b in host.calls if m == "POST" and r == "app_models"]
+            self.assertTrue(use_posts and use_posts[-1].get("fast") is True)
+            self.assertEqual(use_posts[-1].get("action"), "use")
+        # Fallback when select raises ValueError
+        with mock.patch("harness.model_list.select", side_effect=ValueError("none")):
+            self.assertEqual(Completions(chat).words("effort"), ["default", "low", "medium", "high"])
+
+    async def test_export_requests_all_records_and_rejects_incomplete_history(self):
+        from harness.problems import Problem
+
+        class ExportHost(Host):
+            def __init__(self, complete):
+                super().__init__()
+                self.complete = complete
+                self.record("user", text="hello")
+                self.record("reply", text="world")
+
+            def get(self, path):
+                parts = urlsplit(path)
+                name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
+                if name == "chat":
+                    self.calls.append(("GET", name, query))
+                    res = {"records": list(self.records), "live": None}
+                    if self.complete:
+                        res["complete"] = True
+                    return res
+                return super().get(path)
+
+        # Complete response passes all=1 and returns formatted transcript
+        host_ok = ExportHost(complete=True)
+        chat_ok = await self.open(host_ok)
+        exported = chat_ok._plain()
+        self.assertIn("› hello", exported)
+        self.assertIn("world", exported)
+        chat_calls = [q for m, r, q in host_ok.calls if m == "GET" and r == "chat" and q.get("all") == "1"]
+        self.assertTrue(chat_calls)
+
+        # Incomplete response raises Problem and refuses to write a truncated file
+        host_bad = ExportHost(complete=False)
+        chat_bad = await self.open(host_bad)
+        with self.assertRaises(Problem) as raised:
+            chat_bad._plain()
+        self.assertEqual(raised.exception.code, "incomplete_history")
+        out_file = self.data / "should_not_exist.txt"
+        chat_bad.do_export(str(out_file))
+        await self.until(lambda: any("complete conversation history" in line for line in self.printed))
+        self.assertFalse(out_file.exists())
+
+    async def test_failed_send_and_error_record_restore_draft_chips_ahead_of_new_input(self):
+        class FailingHost(Host):
+            def __init__(self):
+                super().__init__()
+                self.fail_say = False
+
+            def post(self, path, body, timeout=None):
+                if urlsplit(path).path.rsplit("/", 1)[1] == "say" and self.fail_say:
+                    raise RemoteError("host busy")
+                return super().post(path, body, timeout=timeout)
+
+        host = FailingHost()
+        chat = await self.open(host)
+        long_paste = "line1\nline2\nline3\nline4"
+        chip = chat.attachments.paste(long_paste)
+        img_chip = chat.attachments.image(str(self.data / "shot.png"))
+        shown = f"check {chip} {img_chip}"
+
+        # 1. Backend error record restores draft + chips prepended ahead of newly typed text
+        chat.buffer.set_document(Document("newly typed"))
+        chat.send("expanded text", [str(self.data / "shot.png")], shown=shown)
+        await self.until(lambda: chat.status == "RUNNING")
+        # Clear attachments map to prove _put(..., kept) restores chip mappings
+        chat.attachments.pastes.clear()
+        chat.attachments.images.clear()
+        host.running = None
+        host.record("error", error="rate limited", fix="try again")
+        await self.until(lambda: chat.buffer.text.startswith(shown))
+        self.assertEqual(chat.buffer.text, f"{shown}\nnewly typed")
+        expanded, imgs = chat.attachments.expand(chat.buffer.text)
+        self.assertIn(long_paste, expanded)
+        self.assertEqual(imgs, [str(self.data / "shot.png")])
+
+        # 2. Direct send() failure restores draft + chips ahead of newly typed text
+        host.fail_say = True
+        chat.buffer.set_document(Document("typed after"))
+        chat.send("expanded text", [], shown=shown)
+        await self.until(lambda: chat.buffer.text == f"{shown}\ntyped after")
+        # 3. Stale generation failure does NOT overwrite switched chat's input
+        chat.buffer.set_document(Document("new chat draft"))
+        old_gen = chat.generation
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        def slow_fail(text, files=()):
+            chat.app.loop.call_soon_threadsafe(started.set)
+            time.sleep(0.15)
+            raise RemoteError("late failure")
+
+        chat.conversation.send = slow_fail
+        chat.send("stale text", [], shown="stale draft")
+        await asyncio.wait_for(started.wait(), 3)
+        chat.generation = old_gen + 1
+        await asyncio.sleep(0.25)
+        self.assertEqual(chat.buffer.text, "new chat draft")
+
 
 if __name__ == "__main__":
     unittest.main()

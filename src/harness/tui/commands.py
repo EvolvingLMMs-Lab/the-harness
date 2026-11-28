@@ -263,7 +263,7 @@ class Commands:
                 self.identity = picked
                 self._print(Text(f"── {picked['name']} " + "─" * 40, style="dim"))
                 self._follow(life.AgentChat(host, picked))
-                self._background(self._load_skills)
+                self._background(self._load_skills, self.generation)
 
         self.app.create_background_task(self._guarded(manage))
 
@@ -272,7 +272,7 @@ class Commands:
             host = await self._request(self._host)
             client = life.Client(host, self.identity["id"]) if getattr(self, "identity", None) else None
             await self._view(connectors.connectors_view(host, client, self.note, group))
-            self._background(self._load_skills)
+            self._background(self._load_skills, self.generation)
 
         self.app.create_background_task(self._guarded(show))
 
@@ -840,12 +840,19 @@ class Commands:
 
         async def pick():
             conversation = self.conversation
-            active = conversation is not None and self.status not in ENDED and hasattr(conversation, "set_model")
+            agent_chat = isinstance(conversation, life.AgentChat)
+            active = not agent_chat and conversation is not None and self.status not in ENDED and hasattr(conversation, "set_model")
             level = str(words or "").strip()
             if active and not level:
                 self.note("Use /effort LEVEL or /effort default for the open conversation.")
                 return
-            row = None if active else select(data(), self.model_entry)
+            if agent_chat:
+                try:
+                    row = select(data(), conversation.model or self.model_entry, native=True)
+                except (OSError, ValueError):
+                    row = None
+            else:
+                row = None if active else select(data(), self.model_entry)
             if not level:
                 levels = [value for value in (row or {}).get("efforts", []) if value != "default"]
                 if not levels:
@@ -858,6 +865,25 @@ class Commands:
             effort = "" if level == "default" else level
             if not valid_effort(effort):
                 raise ValueError("invalid reasoning effort ID")
+            if agent_chat:
+                if effort and row and row.get("efforts") and effort not in row["efforts"]:
+                    raise ValueError("this model does not offer that reasoning effort")
+                generation = self.generation
+
+                def update():
+                    conversation.set_model(reasoning_effort=effort)
+
+                    def applied():
+                        if generation != self.generation or self.conversation is not conversation:
+                            return
+                        self.model_effort = effort or None
+                        self.note(f"Effort: {level}")
+                        self.app.invalidate()
+
+                    self._later(applied)
+
+                self._background(update)
+                return
             if active:
                 self._background(lambda: conversation.set_model(reasoning_effort=effort))
             elif row:
@@ -1019,9 +1045,10 @@ class Commands:
                         self.problem(Problem(f"{'several enabled models are' if named else 'no enabled model is'} called {name}",
                                              "/model lists the models; /login adds a source of models"))
                 return
+            current_entry = (self.conversation.model if isinstance(self.conversation, life.AgentChat) else None) or self.model_entry
             try:
-                current = select(data(), self.model_entry) if any(
-                    row["id"] == self.model_entry for row in options) else select(data())
+                current = select(data(), current_entry) if any(
+                    row["id"] == current_entry for row in options) else select(data())
             except ValueError:
                 current = None  # an invalid default must not prevent choosing a valid route
             rows = [f"{model_name(row)}  ·  {source_name(row['provider'])}"
@@ -1074,8 +1101,12 @@ class Commands:
                                         hint="↑↓ move · Enter use it · type filter · Esc back")
             if picked is None:
                 return None
-            kept = await views._load(f"Keeping {listed[picked].get('name') or listed[picked]['id']}", lambda: host.post(
-                "/api/app/models", {"action": "use", "provider": provider, "model": listed[picked]["id"]}, timeout=120))
+            chosen = listed[picked]
+            body = {"action": "use", "provider": provider, "model": chosen["id"], "fast": True}
+            if chosen.get("name"):
+                body["name"] = chosen["name"]
+            kept = await views._load(f"Keeping {chosen.get('name') or chosen['id']}", lambda: host.post(
+                "/api/app/models", body, timeout=120))
             return kept.get("entry")
 
         entry = await self._view(flow())
@@ -1161,20 +1192,37 @@ class Commands:
             await self._more_models(done["provider"], keep=done)
 
     def _use_model(self, row, rows=None):
-        """Make `row` (of the model list) the model: the identity's from its next turn, an open
+        """Make `row` (of the model list) the model: this chat's from its next turn, an open
         conversation's from its next call where it can change, and every new conversation's."""
         from ..onboarding import model_name, source_name
-        from ..providers import save
 
         # the model by its own name, and where it comes from: "Opus 5.5 (Claude Code)"
         name = model_name(row)
         named = f"{name} ({source_name(row['provider'])})"
         conversation = self.conversation
+        if isinstance(conversation, life.AgentChat):
+            generation = self.generation
+            next_options = conversation.model_options if conversation.model == row["id"] else None
+
+            def switch():
+                conversation.set_model(model=row["id"], effort=None, model_options=next_options)
+
+                def applied():
+                    if generation != self.generation or self.conversation is not conversation:
+                        return
+                    self.model_entry, self.model_effort, self.model_options = row["id"], None, next_options
+                    self._refresh_next_model(rows=rows)
+                    self.model = name
+                    self.note(f"Model: {named}")
+                    self.app.invalidate()
+
+                self._later(applied)
+
+            self._background(switch)
+            return
         self.model_entry, self.model_effort = row["id"], None
         self._refresh_next_model(rows=rows)
-        if isinstance(conversation, life.AgentChat) or conversation is None and self._agent_mode():
-            # The identity thinks with the model in use: this makes it that one.
-            save(data(), {"provider": row["provider"], "model": row["model"], "base_url": row.get("base_url")})
+        if conversation is None and self._agent_mode():
             self.model = name
             self.note(f"Model: {named}")
         elif conversation is not None and self.status not in ENDED and hasattr(conversation, "set_model"):
@@ -1236,35 +1284,44 @@ class Commands:
 
         self.app.create_background_task(self._guarded(show))
 
-    def _load_skills(self):
+    def _load_skills(self, generation=None):
         """The skills and unified slash commands callable as /name."""
+        expected = self.generation if generation is None else generation
         workflow_names = set()
+        learned = []
         try:
             if self._agent_mode():
-                client = life.Client(self._host(), self.identity["id"])
+                client = self.conversation.client if isinstance(self.conversation, life.AgentChat) else life.Client(self._host(), self.identity["id"])
                 chat = getattr(self.conversation, "chat", None) or "main"
                 found = []
                 try:
-                    cmd_rows = (client.get("commands", {"chat": chat}) or {}).get("commands") or ()
+                    cmd_rows = (client.get("commands", chat=chat) or {}).get("commands") or ()
                 except Exception:  # noqa: BLE001 - older host fallback
                     cmd_rows = ()
                 for row in cmd_rows:
                     kind = row.get("kind")
                     name = str(row.get("name") or "").strip()
+                    desc = str(row.get("description_en") or row.get("description") or "").strip()
+                    if kind == "skill" and name:
+                        learned.append((name, formats.clip(desc or "a skill it learned", 80)))
                     if kind in ("workflow", "skill", "custom", "acp") and name and name not in COMMANDS:
-                        desc = str(row.get("description_en") or row.get("description") or "").strip()
                         found.append((name, formats.clip(desc or f"{kind} command", 80)))
                         workflow_names.add(name)
-                if not found:
+                if not cmd_rows and not found:
                     found = [(row["name"], formats.clip(str(row.get("description") or "a skill it learned"), 80))
                              for row in client.get("learned").get("skills") or () if row.get("evidence") != "undone"]
+                    learned = list(found)
             else:
                 host = self._host(start=False)
                 rows = host.get("/api/app/skills").get("skills") or () if host is not None else ()
                 found = [(row["name"], formats.clip(str(row.get("summary") or ""), 80)) for row in rows if row.get("on")]
+                learned = list(found)
         except Exception:  # noqa: BLE001 - the list of commands goes on without them
             return
+        if expected != self.generation:
+            return
         self.skills = [(name, about) for name, about in found if re.fullmatch(r"[\w][\w.:-]*", name)]
+        self.learned_skills = [(name, about) for name, about in learned if re.fullmatch(r"[\w][\w.:-]*", name)]
         self._agent_slash = workflow_names
 
     def do_packages(self, _):
@@ -1381,7 +1438,11 @@ class Commands:
         """The conversation as plain text (/export)."""
         conversation = self.conversation
         if isinstance(conversation, life.AgentChat):
-            records = conversation.client.get("chat", chat=conversation.chat, after=0)["records"]
+            ans = conversation.client.get("chat", chat=conversation.chat, after=0, all=1)
+            if not isinstance(ans, dict) or not isinstance(ans.get("records"), list) or ans.get("complete") is not True:
+                raise Problem("Could not load complete conversation history",
+                              "Update and restart the host, then try again.", code="incomplete_history")
+            records = ans["records"]
             out = []
             for record in records:
                 for line in life.lines(record):
@@ -1487,7 +1548,7 @@ class Commands:
                 client = await self._request(self._client)
                 await self._view(library.library_view(client, self.note, libraries=lambda: views.library_view(memory),
                                                       group=group))
-                self._background(self._load_skills)
+                self._background(self._load_skills, self.generation)
 
             self.app.create_background_task(self._guarded(show))
             return

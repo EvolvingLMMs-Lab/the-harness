@@ -157,6 +157,34 @@ class AgentChatTests(Base):
         self.assertEqual(printed, ["  ✓ git push done", "＋ noted  pull requests in English · private",
                                    "— QQ · Weekend hike 14 new · /sessions"])
 
+    def test_agent_chat_set_model_preserves_options_and_syncs_meta(self):
+        posted = []
+
+        class StubHost:
+            def get(self, path):
+                return {"chat": "main", "held": False, "running": None, "queued": []}
+
+            def post(self, path, body):
+                posted.append((path, body))
+                return {"chats": []}
+
+        conv = life_view.AgentChat(StubHost(), {"id": "default", "name": "default"}, "main")
+        self.assertTrue(conv._sync_meta({"model": "opus-4", "effort": "medium", "model_options": {"thinking": "on"}}))
+        self.assertEqual((conv.model, conv.effort, conv.model_options), ("opus-4", "medium", {"thinking": "on"}))
+        # Updating effort preserves model and model_options via POST /api/agent/chats
+        conv.set_model(reasoning_effort="high")
+        self.assertEqual(posted[-1], ("/api/agent/chats", {
+            "identity": "default", "action": "model", "chat": "main",
+            "model": "opus-4", "effort": "high", "model_options": {"thinking": "on"},
+        }))
+        # _control emits meta_now when meta changes
+        emitted = list(conv._control({"meta": {"model": "sonnet-4", "effort": "low", "model_options": {"speed": "fast"}},
+                                      "live": None}))
+        meta_events = [row for row in emitted if row.get("event") == "meta_now"]
+        self.assertEqual(len(meta_events), 1)
+        self.assertEqual((meta_events[0]["model"], meta_events[0]["effort"], meta_events[0]["model_options"]),
+                         ("sonnet-4", "low", {"speed": "fast"}))
+
 
 class BrowseTests(unittest.IsolatedAsyncioTestCase):
     async def browse(self, typed, **options):
