@@ -192,40 +192,49 @@ class ConversationTests(TestCase):
 
 class DialogueTests(TestCase):
     def test_the_dialogue_stops_calling_the_model_at_the_limit(self):
-        with tempfile.TemporaryDirectory() as root, \
-                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data")}):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, \
+                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data"), "HARNESS_HOME": str(Path(root) / "home")}):
             identity = state.create("work", root=Path(root) / "agents")
             identity.set_setting("daily_budget", 0.5)
             self.assertEqual(identity.settings()["daily_budget"], 0.5)
-            chat = Counting([json.dumps({"action": "reply", "text": "hi"})] * 3, usage={"cost_usd": 0.6},
-                            provider="openrouter")
-            session = Session(identity, chat, tasks=None)
-            self.assertEqual(session.turn("hello"), "hi")  # the call that crosses the limit finishes
-            with self.assertRaisesRegex(SpendingLimit, r"budget of \$0.50 is used up"):
-                session.turn("again")
-            self.assertEqual(chat.asked, 1)
-            events = [json.loads(line) for line in (session.directory / "events.jsonl").read_text(
-                encoding="utf-8").splitlines()]
-            self.assertEqual([row["event"] for row in events if row["event"] in ("user", "spending_limit")],
-                             ["user", "user", "spending_limit"])
-            account = identity.account()
-            self.assertEqual(account.day()["by_source"], [{"kind": "chat", "id": session.id, "whose": "owner", "cost_usd": 0.6,
-                                                           "calls": 1}])
-            account.raise_today(2.0)
-            self.assertEqual(Session(identity, chat, tasks=None, session=session.id).turn("now?"), "hi")
+            chat = Counting(["hi"] * 3, usage={"cost_usd": 0.6}, provider="openrouter")
+            session = Session(identity, chat)
+            try:
+                self.assertEqual(session.turn("hello"), "hi")  # the call that crosses the limit finishes
+                with self.assertRaisesRegex(SpendingLimit, r"budget of \$0.50 is used up"):
+                    session.turn("again")
+                self.assertEqual(chat.asked, 1)
+                events = [json.loads(line) for line in (session.directory / "events.jsonl").read_text(
+                    encoding="utf-8").splitlines()]
+                self.assertEqual([row["event"] for row in events if row["event"] in ("user", "spending_limit")],
+                                 ["user", "user", "spending_limit"])
+                account = identity.account()
+                self.assertEqual(account.day()["by_source"], [{"kind": "chat", "id": session.id, "whose": "owner", "cost_usd": 0.6,
+                                                               "calls": 1}])
+                account.raise_today(2.0)
+            finally:
+                session.close()
+            resumed = Session(identity, chat, session=session.id)
+            try:
+                self.assertEqual(resumed.turn("now?"), "hi")
+            finally:
+                resumed.close()
             identity.set_setting("daily_budget", None)
             self.assertEqual(identity.settings()["daily_budget"], 0.0)  # the global default (no limit) again
 
     def test_a_local_model_is_capped_by_calls(self):
-        with tempfile.TemporaryDirectory() as root, \
-                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data")}):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, \
+                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data"), "HARNESS_HOME": str(Path(root) / "home")}):
             identity = state.create("work", root=Path(root) / "agents")
             identity.set_setting("daily_calls", 2)
-            chat = Counting([json.dumps({"action": "reply", "text": "ok"})] * 3)
+            chat = Counting(["ok"] * 3)
             chat.base_url = "http://localhost:11434/v1"
-            session = Session(identity, chat, tasks=None)
-            session.turn("one")
-            session.turn("two")
-            with self.assertRaisesRegex(SpendingLimit, "2 model calls without a price"):
-                session.turn("three")
-            self.assertEqual((chat.asked, identity.account().day()["cost_usd"]), (2, 0.0))
+            session = Session(identity, chat)
+            try:
+                session.turn("one")
+                session.turn("two")
+                with self.assertRaisesRegex(SpendingLimit, "2 model calls without a price"):
+                    session.turn("three")
+                self.assertEqual((chat.asked, identity.account().day()["cost_usd"]), (2, 0.0))
+            finally:
+                session.close()

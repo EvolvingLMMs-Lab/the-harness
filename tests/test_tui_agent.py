@@ -86,7 +86,7 @@ class AgentChatTests(Base):
         return conversation, following
 
     def test_the_chat_is_the_main_conversation_and_others_are_notices_only(self):
-        life = self.life([{"action": "reply", "text": "Hello, owner."}])
+        life = self.life(["Hello, owner."])
         conversation, following = self.follow(life)
         wait_for(lambda: conversation.life)
         conversation.send("hi")
@@ -104,6 +104,16 @@ class AgentChatTests(Base):
         self.assertEqual([r for r in life.chats.read("main") if r["event"] in ("notice", "agent_state")], [])
         posted = [call[1] for call in self.host.calls if call[0] == "POST"]
         self.assertEqual(set(posted), {"/api/agent/opened", "/api/agent/say"})
+
+    def test_agent_chat_supports_live_steer_route(self):
+        life = self.life(["Steered reply."])
+        conversation, following = self.follow(life)
+        wait_for(lambda: conversation.life)
+        res = conversation.steer("adjust course")
+        self.assertEqual(res["chat"], "main")
+        wait_for(lambda: [r for r in following.records if r.get("event") == "reply"])
+        posted = [call[1] for call in self.host.calls if call[0] == "POST"]
+        self.assertIn("/api/agent/steer", posted)
 
     def test_an_approval_is_answered_through_the_host(self):
         life = self.life()

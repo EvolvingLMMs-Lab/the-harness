@@ -221,9 +221,10 @@ class TreeTests(TestCase):
 
     def test_the_owner_says_a_reaction_and_it_becomes_a_node_at_once(self):
         when = {"fact": "battery", "below": 20}
-        chat = Recorder([{"action": "reaction", "name": "low battery", "about": "battery below 20% -> stop, remind me",
-                          "when": when, "do": {"stop": True, "remind": "Plug me in"}, "under": None},
-                         {"action": "reply", "text": "Done: I will stop and remind you."}])
+        chat = Recorder([
+            f"<python>\nlife.reaction(name='low battery', about='battery below 20% -> stop, remind me', when={when!r}, do={{'stop': True, 'remind': 'Plug me in'}}, under=None)\n</python>",
+            "Done: I will stop and remind you.",
+        ])
         life = self.life(chat)
         life.say("main", "When the battery is below 20%, stop what you are doing and remind me to plug in", wait=True)
         node = life.tree.node("low battery")
@@ -235,9 +236,11 @@ class TreeTests(TestCase):
     def test_an_intention_wakes_it_when_due_and_only_the_tree_runs_until_then(self):
         self.identity.set_setting("proactive", "on")
         clock = Clock()
-        chat = Recorder([{"action": "intend", "what": "look at the PR again", "in_minutes": 60},
-                         {"action": "reply", "text": "I will look again in an hour"},
-                         {"action": "done", "note": "looked"}])
+        chat = Recorder([
+            "<python>\nlife.intend(what='look at the PR again', in_minutes=60)\n</python>",
+            "I will look again in an hour",
+            "<done>looked</done>",
+        ])
         life = self.life(chat, clock)
         life.say("main", "keep an eye on the PR", wait=True)
         self.assertEqual(len(chat.seen), 2)
@@ -256,7 +259,7 @@ class TreeTests(TestCase):
         self.identity.set_setting("reserve", 0.5)
         self.identity.set_setting("proactive", "on")
         clock = Clock(time.time())
-        chat = Recorder([{"action": "done", "note": "followed up after reset"}])
+        chat = Recorder(["<done>followed up after reset</done>"])
         life = self.life(chat, clock)
         # Cancel op works
         added = life.intend("main", {"what": "temp", "in_minutes": 5})["intended"]
@@ -284,7 +287,7 @@ class TreeTests(TestCase):
         self.identity.set_setting("reserve", 0.5)
         self.identity.set_setting("proactive", "off")
         clock = Clock(time.time())
-        chat = Recorder([{"action": "reply", "text": "owner reminder delivered"}])
+        chat = Recorder(["owner reminder delivered"])
         life = self.life(chat, clock)
         account = self.identity.account()
         account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
@@ -318,7 +321,7 @@ class TreeTests(TestCase):
         self.identity.set_setting("reserve", 0.5)
         self.identity.set_setting("proactive", "on")
         clock = Clock(time.time())
-        chat = Recorder([{"action": "reply", "text": "still here for you"}, {"action": "done", "note": "caught up"}])
+        chat = Recorder(["still here for you", "<done>caught up</done>"])
         life = self.life(chat, clock)
         account = self.identity.account()
         # Its own part of the budget is spent: $1.60 of $2 with $0.50 kept for the owner.

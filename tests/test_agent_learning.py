@@ -38,7 +38,7 @@ class LearningTests(TestCase):
     def test_after_a_fix_review_learns_a_skill_that_passed_its_own_test(self):
         from harness_agent import learning
 
-        chat = Recorder([{"action": "reply", "text": "Fixed: reran only the failing test, then fixed parser.py"}])
+        chat = Recorder(["Fixed: reran only the failing test, then fixed parser.py"])
         review = Recorder([{"propose": "skill", "name": "rerun_failed", "description": "on a CI failure, rerun only "
                             "the failing tests first", "body": "Collect the failing tests from the report.",
                             "code": CODE, "test": TEST}])
@@ -77,7 +77,10 @@ class LearningTests(TestCase):
         with open(os.path.join(source, "SKILL.md"), "w", encoding="utf-8") as stream:
             stream.write("---\nname: weekly-report\ndescription: Draft the weekly report from the template\n---\n\n"
                          "Open the template, fill in this week's items, keep it under a page.\n")
-        chat = Recorder([{"action": "read_skill", "name": "weekly-report"}, {"action": "reply", "text": "drafted"}])
+        chat = Recorder([
+            "<python>\nprint(life.read_skill(name='weekly-report'))\n</python>",
+            "drafted",
+        ])
         life = self.life(chat, Recorder([]))
         self.assertEqual(life.learning.install(source)["evidence"], "proposed")
         row = next(r for r in life.learning.skills() if r["name"] == "weekly_report")

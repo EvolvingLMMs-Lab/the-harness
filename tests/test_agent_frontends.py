@@ -180,7 +180,7 @@ class FrontendTests(Base):
     def test_chats_and_usage_come_from_the_host(self):
         from harness_agent.sdk import Agent
 
-        life = self.life([{"action": "reply", "text": "hello"}])
+        life = self.life(["hello"])
         life.say("main", "hi", wait=True)
         chats = Agent().chats()
         self.assertEqual(chats[0]["chat"], "main")

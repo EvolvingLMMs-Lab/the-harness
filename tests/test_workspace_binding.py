@@ -31,10 +31,11 @@ class _StubModel:
 
     def complete(self, system, messages, **_kw):
         class _Reply:
-            text = json.dumps({"action": "reply", "text": "ok"})
+            text = "ok"
             reasoning = ""
             usage = {"input_tokens": 60, "output_tokens": 10, "cost_usd": 0.0}
             seconds = 0.01
+            response_id = None
 
         return _Reply()
 

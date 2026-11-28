@@ -622,8 +622,9 @@ class BehaviorTreeAndStreamTests(TestCase):
         self.assertEqual(desc["target"], "ubuntu@10.2.3.4")
 
     def test_task_live_steps_and_effort_forwarding(self):
+        from harness.host.tasks import TaskHost
+        from harness.runtime.decision.model import ScriptedChat
         from harness_agent.life import Life
-        from harness_agent.tasks import Tasks
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -659,20 +660,23 @@ class BehaviorTreeAndStreamTests(TestCase):
         self.assertEqual(len(outcomes), 1)
         self.assertTrue(outcomes[0]["owner_input"])
 
-        captured = {}
-
-        class FakeHost:
-            def task(self, goal, workspace, **kwargs):
-                captured["goal"] = goal
-                captured["workspace"] = workspace
-                captured.update(kwargs)
-                return SimpleNamespace(run="run-123")
-
-        tasks = Tasks(FakeHost(), workspace="project", folder=str(tmp.name), model="acp:antigravity/neon", effort="low")
-        run_id = tasks.submit("scan repo")
-        self.assertEqual(run_id, "run-123")
-        self.assertEqual(captured["model_entry"], "acp:antigravity/neon")
-        self.assertEqual(captured["reasoning_effort"], "low")
+        # TaskHost.build_conversation forwards reasoning_effort and lazy_kernel cleanly into TaskRun config.
+        from harness.host.tasks import TaskServer
+        from harness.runtime.decision.model import ScriptedChat
+        from harness import settings as harness_settings
+        host_dir = Path(tmp.name) / "host"
+        with mock.patch.dict(os.environ, {harness_settings.KEY: "test-no-network", "HARNESS_HOME": tmp.name, "HARNESS_DATA": tmp.name}):
+            app = TaskHost(host_dir, chat=ScriptedChat(["ok"]), verifier=ScriptedChat([]))
+            self.addCleanup(app.close)
+            srv = TaskServer(("127.0.0.1", 0), app, token="test")
+            self.addCleanup(srv.server_close)
+            run_dir = Path(tmp.name) / "conv-effort"
+            conv, _prep, _rel = app.build_conversation(
+                srv, run_dir, workspace="none", reasoning_effort="low", chat=ScriptedChat(["ok"]),
+                runtime={"lazy_kernel": True, "purpose": "optional"},
+            )
+            self.assertEqual(conv.config.main.get("reasoning_effort"), "low")
+            self.assertTrue(conv.config.runtime.get("lazy_kernel"))
 
     def test_quiet_workspace_events_and_local_markdown_artifacts(self):
         from harness_agent.life import Life
@@ -724,7 +728,6 @@ class BehaviorTreeAndStreamTests(TestCase):
                 app_host.artifact(srv, {"identity": "default", "chat": "main", "name": "../escape.md"})
 
     def test_reboot_recovery_clears_orphaned_pending_task_and_allows_stop(self):
-        import json
         from harness.runtime.decision.model import ChatReply
         from harness_agent.life import Life
         from harness_agent.session import Interrupted, Session
@@ -734,8 +737,8 @@ class BehaviorTreeAndStreamTests(TestCase):
         self.addCleanup(tmp.cleanup)
         identity = Identity("default", root=tmp.name)
 
-        # 1. Simulate a hard reboot mid-task: state.json has a dead pending.run and life-state.json
-        #    has an already-started owner job + an unstarted waiting job.
+        # 1. Simulate a hard reboot mid-task: legacy state.json has a dead pending.run and
+        #    life-state.json has an already-started owner job + an unstarted waiting job.
         sess_dir = identity.session("main")
         state_save(sess_dir / "state.json", {
             "schema": 1, "identity": "default",
@@ -754,37 +757,13 @@ class BehaviorTreeAndStreamTests(TestCase):
 
         class ReplyModel:
             def complete(self, system, messages, **kwargs):
-                return ChatReply(text=json.dumps({"action": "reply", "text": "recovered ok"}), usage={})
-
-        class DeadTasks:
-            def __init__(self):
-                self.entered = threading.Event()
-                self.stop_seen = threading.Event()
-
-            def status(self, run):
-                raise ValueError(f"this server runs no session {run}")
-
-            def cancel(self, run):
-                raise ValueError("this server does not run that conversation")
-
-            def submit(self, goal, **kwargs):
-                return "run-live"
-
-            def observe(self, run, after=-1, *, stop=None):
-                self.entered.set()
-                if stop is not None:
-                    stop.wait(5.0)
-                    if stop.is_set():
-                        self.stop_seen.set()
-                        return {"run": run, "after": after, "status": "cancelled", "answer": ""}
-                return {"run": run, "after": after, "status": "ended", "answer": "done"}
+                return ChatReply(text="recovered ok", usage={})
 
         # Life.start() clears the orphaned pending run and does NOT duplicate the started job.
-        life = Life(identity, model=lambda *a, **kw: ReplyModel(), tasks=lambda row: DeadTasks(),
-                    is_run_alive=lambda run_id: False)
+        life = Life(identity, model=lambda *a, **kw: ReplyModel(), is_run_alive=lambda run_id: False)
         life.start()
         self.addCleanup(life.close)
-        deadline = time.time() + 5.0
+        deadline = time.time() + 10.0
         while time.time() < deadline:
             if any(r.get("event") == "reply" for r in life.chats.read("main")):
                 break
@@ -798,25 +777,18 @@ class BehaviorTreeAndStreamTests(TestCase):
         self.assertEqual(len(outcomes), 1)
         self.assertEqual(outcomes[0]["end"], "cancelled")
 
-        # 2. Direct Session.turn() also recovers gracefully when pending.run disappeared on the host.
-        sess_dir2 = identity.session("chat-dead")
-        state_save(sess_dir2 / "state.json", {
-            "schema": 1, "identity": "default", "messages": [], "summary": "",
-            "pending": {"run": "conversations/gone-run", "after": -1},
-            "usage": {"model_calls": 0, "cost_usd": 0.0},
-        })
-        dead = DeadTasks()
-        s = Session(identity, ReplyModel(), dead, session="chat-dead")
-        ans = s.turn("继续")
-        self.assertEqual(ans, "recovered ok")
-        self.assertIsNone(s.state["pending"])
+        # 2. Interrupting a running single-brain Session during a long program stops immediately.
+        flag = Path(tmp.name) / "prog_started.flag"
 
-        # 3. Interrupting a running Session._observe() wakes Tasks.observe(stop=...) immediately.
-        class TaskThenReply:
+        class LongProgramModel:
             def complete(self, system, messages, **kwargs):
-                return ChatReply(text=json.dumps({"action": "task", "goal": "long work"}), usage={})
+                return ChatReply(
+                    text=f"<python>\nfrom pathlib import Path; import time\nPath({str(flag)!r}).write_text('1')\ntime.sleep(20)\n</python>",
+                    usage={},
+                )
 
-        s2 = Session(identity, TaskThenReply(), dead, session="chat-stop")
+        s2 = Session(identity, LongProgramModel(), session="chat-stop")
+        self.addCleanup(s2.close)
         err_holder = []
 
         def run_turn():
@@ -827,122 +799,70 @@ class BehaviorTreeAndStreamTests(TestCase):
 
         t = threading.Thread(target=run_turn)
         t.start()
-        self.assertTrue(dead.entered.wait(3.0), "observe() should have started")
+        deadline = time.time() + 15.0
+        while not flag.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(flag.exists(), "kernel program should have started")
         s2.interrupt("owner clicked stop")
-        t.join(timeout=3.0)
-        self.assertFalse(t.is_alive(), "Session.interrupt() must unblock Tasks.observe() immediately")
-        self.assertTrue(dead.stop_seen.is_set())
+        t.join(timeout=10.0)
+        self.assertFalse(t.is_alive(), "Session.interrupt() must cancel the running kernel program immediately")
         self.assertEqual(len(err_holder), 1)
-        self.assertIsNone(s2.state["pending"])
-        self.assertEqual((s2.state.get("interrupted_task") or {}).get("run"), "run-live")
 
     def test_interrupted_subtask_resumes_directly_on_continue_and_clean_close(self):
-        """Typing '继续' after an interrupted sub-task resumes that exact run_id checkpoint,
-        and Life.close() during an active task does not emit a false network error card."""
-        import json
+        """Typing '继续' after restart restores the single-brain TaskRun conversation.json directly,
+        and Life.close() during an active turn never emits a false red error card."""
         from harness.runtime.decision.model import ChatReply
         from harness_agent.life import Life
-        from harness_agent.session import Session
-        from harness_agent.state import Identity, read as state_read, save as state_save
+        from harness_agent.state import Identity
 
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         identity = Identity("default", root=tmp.name)
-        sess_dir = identity.session("chat-resume")
-        state_save(sess_dir / "state.json", {
-            "schema": 1, "identity": "default", "messages": [
-                {"role": "user", "content": "修一下然后开个pr"},
-                {"role": "assistant", "content": json.dumps({"action": "task", "goal": "Fix two UI bugs"})},
-                {"role": "user", "content": "Action result: {\"status\": \"ended\", \"summary\": \"fixed\"}"},
-                {"role": "assistant", "content": json.dumps({"action": "task", "goal": "Push branch and open PR"})},
-            ],
-            "summary": "",
-            "pending": {"run": "conversations/subtask-2", "after": 12, "goal": "Push branch and open PR"},
-            "usage": {"model_calls": 2, "cost_usd": 0.0},
-        })
-        from harness_agent.chats import Chats
-        chats = Chats(identity)
-        chats.ensure("chat-resume", kind="new", title="resume test")
-        chats.record("chat-resume", "action", verb="task", goal="Push branch and open PR")
-        chats.record("chat-resume", "task_step", kind="cell", number=4, code="# Run git push")
 
-        class ResumableTasks:
-            def __init__(self):
-                self.resumed = []
-                self.observed = []
-                self.submitted = []
+        class HistoryModel:
+            def __init__(self, replies):
+                self.replies = list(replies)
+                self.seen = []
 
-            def submit(self, goal, **kwargs):
-                self.submitted.append(goal)
-                return "conversations/new-run"
-
-            def resume_run(self, run, text):
-                self.resumed.append((run, text))
-                return run, 12
-
-            def observe(self, run, after=-1, *, stop=None):
-                self.observed.append((run, after))
-                return {"run": run, "after": 18, "status": "ended", "answer": "PR #999 opened",
-                        "summary": {"status": "completed", "text": "PR #999 opened"}}
-
-            def status(self, run):
-                raise RuntimeError("not found")
-
-            def cancel(self, run):
-                pass
-
-        class ReplyModel:
             def complete(self, system, messages, **kwargs):
-                return ChatReply(text=json.dumps({"action": "reply", "text": "已从断点继续并完成 PR #999"}), usage={})
+                self.seen.append(messages)
+                return ChatReply(text=self.replies.pop(0), usage={})
 
-        tasks_runner = ResumableTasks()
-        life = Life(identity, model=lambda *a, **k: ReplyModel(), tasks=lambda place=None: tasks_runner,
-                    is_run_alive=lambda run_id: False)
-        life.start()
-        try:
-            st = state_read(sess_dir / "state.json", {})
-            self.assertIsNone(st["pending"])
-            self.assertEqual(st["interrupted_task"]["run"], "conversations/subtask-2")
-            self.assertEqual(st["interrupted_task"]["goal"], "Push branch and open PR")
-            self.assertTrue(any("#4 # Run git push" in s for s in st["interrupted_task"].get("steps_done") or []))
-            interrupted_rows = [r for r in life.chats.read("chat-resume") if r.get("event") == "interrupted"]
-            self.assertEqual(interrupted_rows[-1].get("resumable_run"), "conversations/subtask-2")
-        finally:
-            life.close()
+        # 1. Turn 1 persists conversation.json; after restart, typing "继续" restores full history directly.
+        m1 = HistoryModel(["第一步：已修完两个 UI 问题，接下来准备提交 PR。"])
+        life1 = Life(identity, model=lambda *a, **k: m1)
+        life1.start()
+        res1 = life1.say("main", "修一下然后开个pr", wait=True)
+        self.assertIn("第一步", res1["answer"])
+        life1.close()
 
-        # Now user types "继续": Session directly resumes conversations/subtask-2 without submitting a new big task.
-        s = Session(identity, ReplyModel(), tasks_runner, session="chat-resume")
-        ans = s.turn("继续")
-        self.assertIn("PR #999", ans)
-        self.assertEqual(len(tasks_runner.resumed), 1)
-        self.assertEqual(tasks_runner.resumed[0][0], "conversations/subtask-2")
-        self.assertEqual(tasks_runner.observed, [("conversations/subtask-2", 12)])
-        self.assertEqual(tasks_runner.submitted, [])
-        self.assertIsNone(s.state.get("interrupted_task"))
-
-        # Clean shutdown test: Life.close() while a task throws ConnectionRefusedError must not log an error card.
-        entered = threading.Event()
-        release_err = threading.Event()
-
-        class ShutdownDropTasks(ResumableTasks):
-            def observe(self, run, after=-1, *, stop=None):
-                entered.set()
-                if stop is not None:
-                    stop.wait(2.0)
-                release_err.wait(0.2)
-                raise ConnectionRefusedError("[WinError 10061] connection refused")
-
-        class TaskModel:
-            def complete(self, system, messages, **kwargs):
-                return ChatReply(text=json.dumps({"action": "task", "goal": "work during update"}), usage={})
-
-        life2 = Life(identity, model=lambda *a, **k: TaskModel(), tasks=lambda place=None: ShutdownDropTasks())
+        m2 = HistoryModel(["已从断点继续并完成 PR #999"])
+        life2 = Life(identity, model=lambda *a, **k: m2)
         life2.start()
-        life2.say("main", "do work")
-        self.assertTrue(entered.wait(3.0))
-        life2.close()
-        release_err.set()
-        err_rows = [r for r in life2.chats.read("main") if r.get("event") == "error"]
+        try:
+            res2 = life2.say("main", "继续", wait=True)
+            self.assertIn("PR #999", res2["answer"])
+            self.assertTrue(any("修一下然后开个pr" in str(m) for m in m2.seen[0]))
+        finally:
+            life2.close()
+
+        # 2. Clean shutdown test: Life.close() while a turn is mid-execution must not log a red error card.
+        entered = threading.Event()
+        from harness.core.http import Preempted
+
+        class BlockingModel:
+            def complete(self, system, messages, on_text=None, cancellation=None, **kwargs):
+                entered.set()
+                while cancellation is not None and not cancellation.event.wait(0.05):
+                    pass
+                raise Preempted()
+
+        life3 = Life(identity, model=lambda *a, **k: BlockingModel())
+        life3.start()
+        life3.say("main", "do work", wait=False)
+        self.assertTrue(entered.wait(10.0))
+        life3.close()
+        err_rows = [r for r in life3.chats.read("main") if r.get("event") == "error"]
         self.assertEqual(err_rows, [], "Host shutdown should never record a red network error card")
 
     def test_memory_index_and_full_memory_entries_crud(self):

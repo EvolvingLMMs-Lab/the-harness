@@ -32,10 +32,11 @@ class CalendarTests(TestCase):
 
     def test_remind_me_every_day_and_a_missed_one_is_taken_up_once(self):
         now = [time.time()]
-        chat = Recorder([{"action": "calendar", "title": "stand-up notes", "at": "09:00", "repeat": "daily",
-                          "kind": "reminder"},
-                         {"action": "reply", "text": "I'll remind you every day at 9."},
-                         {"action": "reply", "text": "Time for the stand-up notes."}])
+        chat = Recorder([
+            "<python>\nlife.calendar(title='stand-up notes', at='09:00', repeat='daily', kind='reminder')\n</python>",
+            "I'll remind you every day at 9.",
+            "Time for the stand-up notes.",
+        ])
         life = self.life(chat, lambda: now[0])
         life.say("main", "remind me every day at 9 am to write the stand-up notes", wait=True)
         entry = life.calendar.entries[0]
@@ -51,7 +52,7 @@ class CalendarTests(TestCase):
         life.close()
 
     def test_the_week_shows_who_did_what_and_its_outcome(self):
-        chat = Recorder([{"action": "reply", "text": "hello"}])
+        chat = Recorder(["hello"])
         life = self.life(chat)
         life.say("main", "hi", wait=True)
         life.calendar.log(kind="asleep", title="asleep", start=time.time() - 7200, end=time.time() - 3600, who="tree")

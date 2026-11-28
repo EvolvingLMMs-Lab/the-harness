@@ -44,8 +44,8 @@ class _FakeModel:
 
     def complete(self, system, messages, **kwargs):
         self.calls += 1
-        return SimpleNamespace(
-            text=json.dumps({"action": "reply", "text": self.reply_text}),
+        return ChatReply(
+            text=self.reply_text,
             reasoning="",
             usage={},
         )
@@ -75,6 +75,8 @@ class AppUiPolishTests(TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name)
+        self.env_patch = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.root), "HARNESS_DATA": str(self.root)})
+        self.env_patch.start()
         self.ident_dir = self.root / "agents" / "default"
         self.ident_dir.mkdir(parents=True)
         self.identity = Identity("default", root=self.root / "agents")
@@ -88,6 +90,7 @@ class AppUiPolishTests(TestCase):
 
     def tearDown(self):
         self.patch_ident.stop()
+        self.env_patch.stop()
         self.tmp.cleanup()
 
     # ── (a) Attachments edge cases, Session._with_files, and single-bundle offline KaTeX ──
@@ -198,33 +201,32 @@ class AppUiPolishTests(TestCase):
             srv.server_close()
 
     def test_session_with_files_omits_empty_input_text(self):
+        from harness.runtime.decision.messages import attachment_parts
+
         chats = Chats(self.identity)
         chat_id = chats.new()
         png_row = chats.attach(chat_id, "shot.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 8, "image/png")
         pdf_row = chats.attach(chat_id, "notes.pdf", b"%PDF-1.4\n", "application/pdf")
-        sess = Session(self.identity, _FakeModel(), tasks=None, session=chat_id, chats=chats)
+        sess = Session(self.identity, _FakeModel(), session=chat_id, chats=chats)
 
-        # Image-only message (text == "") must omit empty input_text part
-        img_only = sess._with_files([{"role": "user", "content": "", "files": [png_row]}])
-        self.assertEqual(len(img_only), 1)
-        parts = img_only[0]["content"]
-        self.assertIsInstance(parts, list)
-        self.assertEqual(len(parts), 1)
-        self.assertEqual(parts[0]["type"], "input_image")
+        # Image-only message (text == "") produces valid input_image parts with NO empty input_text
+        img_paths, img_notes = sess._prepare_attachments([png_row])
+        self.assertEqual(len(img_paths), 1)
+        self.assertEqual(img_notes, "")
+        parts = attachment_parts(img_paths)
+        self.assertTrue(any(p.get("type") == "input_image" for p in parts))
+        self.assertFalse(any(p.get("type") == "input_text" and p.get("text") == "" for p in parts))
 
-        # Verify real ChatModel.payload accepts image-only parts cleanly
+        # Verify real ChatModel.payload accepts image parts cleanly
         cm = ChatModel({"backend": "openai_chat", "base_url": "http://127.0.0.1:9", "model": "demo"})
-        payload = cm.payload("sys", img_only)
-        self.assertEqual(payload["messages"][1]["content"][0]["type"], "image_url")
+        payload = cm.payload("sys", [{"role": "user", "content": parts}])
+        self.assertTrue(any(p.get("type") == "image_url" for p in payload["messages"][1]["content"]))
 
-        # File-only message (text == "") must produce clean string without leading blank lines
-        file_only = sess._with_files([{"role": "user", "content": "", "files": [pdf_row]}])
-        self.assertIsInstance(file_only[0]["content"], str)
-        self.assertTrue(file_only[0]["content"].startswith("Files your owner attached"))
-
-        # Text + image keeps both input_text and input_image
-        both = sess._with_files([{"role": "user", "content": "Look at this", "files": [png_row]}])
-        self.assertEqual([p["type"] for p in both[0]["content"]], ["input_text", "input_image"])
+        # File-only attachment produces clean path note (non-image file not passed as inline image)
+        file_paths, file_notes = sess._prepare_attachments([pdf_row])
+        self.assertEqual(file_paths, [])
+        self.assertIn("notes.pdf", file_notes)
+        self.assertTrue(file_notes.lstrip().startswith("Files attached"))
 
     # ── (b) Native Auto-Title: UI defaults, one-shot ChatModel + billing, non-HTTP fallback, race guard & SSE ──
 
@@ -511,28 +513,23 @@ class AppUiPolishTests(TestCase):
             self.assertFalse(main_tools["files"]["available"])
 
     def test_auto_title_inline_model_title_upgrades_acp_fallback_and_respects_user_rename(self):
-        """ACP/external-agent chats get real model-generated titles from Turn-1 JSON with zero extra calls."""
+        """ACP/external-agent chats fall back cleanly without extra calls, manual renames always win,
+        and life.write_artifact(title=...) never mutates the chat title."""
         class _AcpLikeModel:
             def __init__(self, payloads):
                 self.payloads = list(payloads)
-                self.systems = []
 
             def complete(self, system, messages, **kwargs):
-                self.systems.append(system)
-                return ChatReply(text=json.dumps(self.payloads.pop(0), ensure_ascii=False), usage={})
+                return ChatReply(text=self.payloads.pop(0), usage={})
 
-        # 1. ACP chat: fallback runs first (title_fallback=True), Life.notes() prompts for chat_title,
-        #    and Turn-1 JSON upgrades the title cleanly before Turn-2 stops asking for chat_title.
-        model = _AcpLikeModel([
-            {"action": "reply", "text": "已定位原因。", "chat_title": "《排查 ACP 对话自动标题》"},
-            {"action": "reply", "text": "第二轮回复。", "chat_title": "不应该覆盖的标题"},
-        ])
+        # 1. ACP chat: fallback runs cleanly without borrowing chat model
+        model = _AcpLikeModel(["已定位原因。"])
         life = Life(
             self.identity,
             model=lambda *a, **k: model,
-            tasks=lambda row=None: None,
             model_config=lambda name=None: {"backend": "acp", "model": "antigravity"},
         )
+        self.addCleanup(life.close)
         chat_id = life.chats.new("新对话")
         self.assertTrue(life._maybe_auto_title(chat_id, "请帮我看看为什么 ACP 后端对话没有模型自动取名"))
         deadline = time.monotonic() + 3.0
@@ -541,36 +538,24 @@ class AppUiPolishTests(TestCase):
         meta_fb = life.chats.meta(chat_id)
         self.assertEqual(meta_fb["title_source"], "auto")
         self.assertTrue(meta_fb.get("title_fallback"))
-        self.assertIn("chat_title", life.notes(chat_id))
 
-        sess = life._session(chat_id)
-        sess.turn("请帮我看看为什么 ACP 后端对话没有模型自动取名")
-        meta_model = life.chats.meta(chat_id)
-        self.assertEqual(meta_model["title"], "排查 ACP 对话自动标题")
-        self.assertEqual(meta_model["title_source"], "auto")
-        self.assertFalse(meta_model.get("title_fallback"))
-        self.assertNotIn("chat_title", life.notes(chat_id))
-
-        # Turn 2 must NOT overwrite the model-generated title even if the model repeats chat_title
-        sess.turn("继续")
-        self.assertEqual(life.chats.meta(chat_id)["title"], "排查 ACP 对话自动标题")
-
-        # 2. Manual user rename wins over Turn-1 inline chat_title
-        manual_model = _AcpLikeModel([{"action": "reply", "text": "好的", "chat_title": "Late Model Title"}])
-        life2 = Life(self.identity, model=lambda *a, **k: manual_model, tasks=lambda row=None: None)
+        # 2. Manual user rename always wins
+        manual_model = _AcpLikeModel(["好的"])
+        life2 = Life(self.identity, model=lambda *a, **k: manual_model)
+        self.addCleanup(life2.close)
         chat_manual = life2.chats.new("New conversation")
         life2.chats.rename(chat_manual, "我的手动标题")
-        self.assertNotIn("chat_title", life2.notes(chat_manual))
         life2._session(chat_manual).turn("hello")
         self.assertEqual(life2.chats.meta(chat_manual)["title"], "我的手动标题")
         self.assertEqual(life2.chats.meta(chat_manual)["title_source"], "user")
 
-        # 3. write_artifact's own `title` field must NEVER be mistaken for chat title
+        # 3. life.write_artifact's own `title` field must NEVER be mistaken for chat title
         art_model = _AcpLikeModel([
-            {"action": "write_artifact", "name": "plan.md", "title": "Artifact Document Heading", "content": "# Plan\nbody"},
-            {"action": "reply", "text": "方案写好了。"},
+            "<python>\nlife.write_artifact(name='plan.md', title='Artifact Document Heading', content='# Plan\\nbody')\n</python>",
+            "方案写好了。",
         ])
-        life3 = Life(self.identity, model=lambda *a, **k: art_model, tasks=lambda row=None: None)
+        life3 = Life(self.identity, model=lambda *a, **k: art_model)
+        self.addCleanup(life3.close)
         chat_art = life3.chats.new("新对话")
         life3._session(chat_art).turn("写一个重构方案")
         self.assertEqual(life3.chats.meta(chat_art)["title"], "新对话")
@@ -662,7 +647,7 @@ class AppUiPolishTests(TestCase):
 
             def complete(self, system, messages, **kwargs):
                 self.seen_messages.append(messages)
-                return ChatReply(text=json.dumps({"action": "reply", "text": "Got all context."}), usage={})
+                return ChatReply(text="Got all context.", usage={})
 
         global_home = self.root / "global_home"
         global_home.mkdir()
@@ -748,9 +733,12 @@ class AppUiPolishTests(TestCase):
             sess.turn(raw_user)
             self.assertEqual(len(cap_model.seen_messages), 1)
             sent_user = [m for m in cap_model.seen_messages[0] if m.get("role") == "user"][-1]
-            self.assertIn("Referenced context (from @mentions", sent_user["content"])
-            self.assertIn("PROJECT_RULE_MARKER", sent_user["content"])
-            self.assertIn("PROJECT_FILE_MARKER", sent_user["content"])
+            sent_text = sent_user["content"] if isinstance(sent_user["content"], str) else "\n".join(
+                p.get("text", "") for p in sent_user["content"] if isinstance(p, dict)
+            )
+            self.assertIn("Referenced context (from @mentions", sent_text)
+            self.assertIn("PROJECT_RULE_MARKER", sent_text)
+            self.assertIn("PROJECT_FILE_MARKER", sent_text)
             stored_user = next(m for m in sess.state["messages"] if m.get("role") == "user")
             self.assertEqual(stored_user["content"], raw_user)
 

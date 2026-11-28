@@ -312,8 +312,7 @@ class ModelTests(Base):
         from test_agent_life import NoTasks, Recorder
 
         asked = []
-        mine, theirs = Recorder([{"action": "reply", "text": "from the identity's model"}]), \
-            Recorder([{"action": "reply", "text": "from the chat's model"}])
+        mine, theirs = Recorder(["from the identity's model"]), Recorder(["from the chat's model"])
 
         def model(name=None):
             asked.append(name)
