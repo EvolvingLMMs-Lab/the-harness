@@ -500,3 +500,22 @@ test('timeline.draw and thread.drawTimeline ignore superseded out-of-order respo
         assert.doesNotMatch(tl.textContent, /dt-lane-a/)
     })
 })
+
+test('CSS centers .pg-latest with .pg-feed and .pg-composer-dock when .pg-ov-float is visible and resets at <=1039px', () => {
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+    const tokens = readFileSync(new URL('../tokens.css', import.meta.url), 'utf8')
+    assert.match(tokens, /--chat-pad-x:\s*24px;/)
+    assert.match(tokens, /--overview-width:\s*284px;/)
+
+    const baseIdx = css.search(/\.pg-latest\s*\{[^}]*left:\s*50%;[^}]*transform:\s*translateX\(-50%\);/)
+    assert.ok(baseIdx >= 0, 'expected base .pg-latest centering rule in app.css')
+
+    const wideRe = /\.pg-chatarea:has\(\s*>\s*\.pg-ov-float:not\(\[hidden\]\)\s*\)\s+\.pg-latest\s*\{\s*left:\s*calc\(50%\s*-\s*\(var\(--overview-width,\s*284px\)\s*\+\s*32px\s*-\s*var\(--chat-pad-x(?:,\s*24px)?\)\)\s*\/\s*2\);?\s*\}/
+    const wideIdx = css.search(wideRe)
+    assert.ok(wideIdx > baseIdx, 'expected wide-viewport .pg-latest centering override after base .pg-latest rule')
+
+    const mediaIdx = css.indexOf('@media (max-width: 1039px)')
+    assert.ok(mediaIdx > wideIdx, 'expected @media (max-width: 1039px) after wide-viewport .pg-latest override')
+    const resetRe = /\.pg-chatarea:has\(\s*>\s*\.pg-ov-float:not\(\[hidden\]\)\s*\)\s+\.pg-latest\s*\{\s*left:\s*50%;?\s*\}/
+    assert.ok(resetRe.test(css.slice(mediaIdx)), 'expected @media (max-width: 1039px) to reset .pg-latest left to 50%')
+})
