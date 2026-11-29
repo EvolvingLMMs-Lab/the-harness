@@ -28,6 +28,7 @@ session of Claude Code or Codex is opened on a project: its work is then done th
 project folder that is a git repository it can be an isolated copy instead (copy): a git
 worktree on a branch of the chat's own, so that nothing changes in the project itself until
 that branch is merged."""
+from collections import deque
 import fnmatch
 import json
 import os
@@ -41,6 +42,7 @@ from pathlib import Path
 from .state import identifier, read, save
 
 KINDS = ("space", "folder", "ssh", "browser", "desktop")
+HOME_PLACE_ID = "home"
 # Environments with one body: one chat at a time.
 SINGLE_BODY = ("desktop",)
 PROACTIVE = ("off", "learn", "do")
@@ -48,6 +50,73 @@ DEFAULT_PROACTIVE = {"folder": "do", "ssh": "do", "browser": "do", "desktop": "l
 # A folder's files are looked at this often; a change is told once nothing changed for QUIET.
 LOOK_SECONDS, QUIET_SECONDS = 3.0, 2.0
 IGNORED = (".git", "__pycache__", ".pytest_cache", "node_modules", ".venv", ".harness")
+
+
+def owner_key(base_dir: Path | None = None):
+    """Persistent Ed25519 key representing the human owner across ASP spaces (distinct from each agent identity key)."""
+    from agent_space.identity import load_or_create_key
+
+    if base_dir is not None:
+        key_dir = Path(base_dir).resolve()
+    else:
+        from harness.sdk import data
+        key_dir = Path(data())
+    key_dir.mkdir(parents=True, exist_ok=True)
+    return load_or_create_key(key_dir / "owner.key")
+
+
+def serialize_outcome(outcome) -> dict:
+    """Serialize an ASP v0 Outcome preserving all five-state fields (reason, effects, known, unconfirmed, seq)."""
+    if isinstance(outcome, dict):
+        return dict(outcome)
+    end = str(getattr(outcome.end, "value", outcome.end))
+    reason = getattr(outcome, "reason", None)
+    reason_obj = None
+    if reason is not None:
+        raw_code = getattr(reason, "code", None)
+        code = str(getattr(raw_code, "value", raw_code)) if raw_code is not None else str(reason)
+        text = getattr(reason, "text", None)
+        data = getattr(reason, "data", None)
+        reason_obj = {
+            "code": code,
+            **({"text": text} if text else {}),
+            **({"data": data} if data is not None else {}),
+        }
+    return {
+        "id": getattr(outcome, "id", None),
+        "end": end,
+        "result": getattr(outcome, "result", None),
+        "reason": reason_obj,
+        "seq": getattr(outcome, "seq", None),
+        "effects": list(getattr(outcome, "effects", None) or []),
+        "events": list(getattr(outcome, "events", None) or []),
+        "known": dict(getattr(outcome, "known", None) or {}),
+        "unconfirmed": list(getattr(outcome, "unconfirmed", None) or []),
+    }
+
+
+def available_spaces() -> list[dict]:
+    """List ASP spaces that installed packages can serve (`spaces/<name>.toml` with an `entry`)."""
+    try:
+        from harness.space.serve import provided
+    except Exception:
+        return []
+    out = []
+    try:
+        items = provided()
+    except Exception:
+        return []
+    for name, (pkg, decl) in sorted(items.items()):
+        if not decl.get("entry"):
+            continue
+        out.append({
+            "name": name,
+            "line": str(decl.get("line") or ""),
+            "package": getattr(pkg, "name", ""),
+            "system": bool(decl.get("system")),
+            "dual_identity": bool(decl.get("dual_identity")),
+        })
+    return out
 
 
 def load(identity) -> list:
@@ -100,8 +169,56 @@ def add(identity, kind, *, id=None, title=None, **fields) -> dict:
     return row
 
 
+def home_row(identity) -> dict:
+    """Built-in persistent Home Space descriptor for an identity (under <identity>/home),
+    expressed purely via generic SpacePlace declarative fields (zero runtime special-cases)."""
+    return {
+        "id": HOME_PLACE_ID,
+        "kind": "space",
+        "title": "Home",
+        "serve": ["home", "--dir", str((identity.directory / "home").resolve())],
+        "proactive": "do",
+        "system": True,
+        "dual_identity": True,
+        "agent_role": "agent",
+        "owner_role": "owner",
+        "context_inject": "main_and_own",
+        "cross_chat": True,
+        "presence_verb": "home.set_status",
+        "presence_object": "actor:agent",
+    }
+
+
+def default_system_rows(identity) -> list[dict]:
+    """Default system space rows to mount automatically for an identity."""
+    if os.environ.get("HARNESS_HOME_SPACE", "").strip().lower() in ("0", "false", "off"):
+        return []
+    if not home_available():
+        return []
+    return [home_row(identity)]
+
+
+def home_available() -> bool:
+    """True when the built-in `home` ASP space package and `agent_space` SDK are available."""
+    try:
+        import agent_space  # noqa: F401
+        from harness.sdk import served_spaces
+    except Exception:
+        return False
+    try:
+        return HOME_PLACE_ID in served_spaces()
+    except Exception:
+        return False
+
+
 def remove(identity, place) -> None:
-    store(identity, [row for row in load(identity) if row["id"] != place])
+    rows = load(identity)
+    target = next((row for row in rows if row["id"] == place), None)
+    if target is not None and target.get("system"):
+        raise ValueError(f"system place {place!r} cannot be removed")
+    if target is None and any(row["id"] == place and row.get("system") for row in default_system_rows(identity)):
+        raise ValueError(f"system place {place!r} cannot be removed")
+    store(identity, [row for row in rows if row["id"] != place])
 
 
 def project_id(rows, folder: Path) -> str:
@@ -386,9 +503,9 @@ def restore_folder(folder: Path | str | None, checkpoint: dict | None) -> bool:
 
 
 def proactive(identity, place: dict) -> str:
-    """spaces.<id>.proactive for this identity: off, learn or do."""
+    """spaces.<id>.proactive for this identity: off, learn or do (explicit user override wins over row default)."""
     own = (identity.settings_section("spaces").get(place["id"]) or {}) if hasattr(identity, "settings_section") else {}
-    value = place.get("proactive") or own.get("proactive")
+    value = own.get("proactive") or place.get("proactive")
     if value in PROACTIVE:
         return value
     if place.get("kind") == "space" and place.get("goal"):
@@ -417,21 +534,103 @@ class Place:
 
 
 class SpacePlace(Place):
-    """A space entered at its address; started first when a package serves it."""
+    """A space entered at its address; started first when a package serves it.
+
+    Maintains:
+      - A persistent agent presence (`self.environment`, authenticated with the identity's key)
+        that receives pushed events, updates the SSE broadcaster, and executes agent actions.
+      - An on-demand human owner presence (`self._owner_env`, authenticated with the host's
+        distinct `owner.key`) so human actions from GUI / TUI / CLI are recorded as a separate
+        ASP participant alongside the agent, with graceful fallback if a space caps participants.
+    """
 
     def __init__(self, row, tell, *, key=None, folder=None):
         super().__init__(row, tell)
         self.key, self.folder = key, folder
+        self.owner_key = None
+        if self.key is not None:
+            try:
+                key_base = Path(folder).resolve().parent if folder else None
+                self.owner_key = owner_key(key_base)
+            except Exception:
+                self.owner_key = None
+        self.address: str | None = row.get("address")
         self.environment = None
+        self.presence: str | None = None
+        self._owner_env = None
+        self._owner_lock = threading.Lock()
+        self._owner_shared = False
         self.child = None
+        self._log_handle = None
         self._closing = False
+        self._stream_cv = threading.Condition()
+        self._stream_version = 0
+        self._stream_entries: deque[dict] = deque(maxlen=500)
+        self._last_seq = 0
+
+    @property
+    def owner_presence(self) -> str | None:
+        if self._owner_env is not None:
+            return getattr(self._owner_env, "presence", None)
+        return self.presence if self._owner_shared else None
+
+    @property
+    def owner_mode(self) -> str:
+        if self._owner_env is not None:
+            return "owner"
+        if self._owner_shared:
+            return "shared"
+        return "lazy"
+
+    def describe(self) -> dict:
+        caps = self.capabilities()
+        return {
+            **super().describe(),
+            "system": bool(self.row.get("system")),
+            "channel": self.row.get("channel"),
+            "has_views": bool((caps.get("views") or {}).get("count")),
+            "seq": self._last_seq,
+            "agent_presence": self.presence,
+            "owner_presence": self.owner_presence,
+            "owner_mode": self.owner_mode,
+        }
+
+    def _notify_stream(self, entry: dict | None = None) -> None:
+        with self._stream_cv:
+            if entry is not None:
+                seq = entry.get("seq")
+                if isinstance(seq, int) and seq > self._last_seq:
+                    self._last_seq = seq
+                self._stream_entries.append(dict(entry))
+            self._stream_version += 1
+            self._stream_cv.notify_all()
+
+    def stream_version(self) -> int:
+        with self._stream_cv:
+            return self._stream_version
+
+    def entries_since(self, after_seq: int = 0) -> list[dict]:
+        with self._stream_cv:
+            return [dict(e) for e in self._stream_entries if int(e.get("seq") or 0) > after_seq]
+
+    def wait_change(self, version: int, timeout: float = 5.0) -> int:
+        with self._stream_cv:
+            if self._stream_version == version and not self._closing:
+                self._stream_cv.wait(timeout=timeout)
+            return self._stream_version
 
     def _serve(self) -> str:
         args = [sys.executable, "-m", "harness.space.serve", *self.row["serve"]]
-        if self.key is not None and "--owner" not in args:
-            # The identity this account belongs to may take the owner role there.
+        dual = bool(self.row.get("dual_identity"))
+        if dual and self.owner_key is not None:
+            if "--owner" not in args:
+                args += ["--owner", self.owner_key.identity]
+            if self.key is not None and "--agent" not in args:
+                args += ["--agent", self.key.identity]
+        elif self.key is not None and "--owner" not in args:
+            # Channel/single-identity served spaces: the identity owns the space.
             args += ["--owner", self.key.identity]
-        from harness.paths import python_path
+        from harness.sdk import python_path
 
         log = Path(self.folder or ".") / "logs" / f"place-{self.id}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -441,7 +640,9 @@ class SpacePlace(Place):
 
             kept = Credentials(data())
             secrets = {name: kept.secret(key) for name, key in self.row["secrets"].items() if kept.secret(key)}
-        self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log.open("ab"), cwd=self.folder,
+        self._log_handle = log.open("ab")
+        self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=self._log_handle,
+                                      stdin=subprocess.DEVNULL, cwd=self.folder,
                                       env={**os.environ, **secrets,
                                            "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))},
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -453,6 +654,10 @@ class SpacePlace(Place):
     def start(self) -> None:
         threading.Thread(target=self._enter, name=f"place-{self.id}", daemon=True).start()
 
+    def _on_space_entry(self, entry: dict) -> None:
+        self._notify_stream(entry)
+        self.tell(self.id, entry)
+
     def _enter(self) -> None:
         from harness.space.environment import SpaceEnvironment
 
@@ -460,48 +665,216 @@ class SpacePlace(Place):
         while not self._closing:
             try:
                 address = self.row.get("address") or self._serve()
-                role = "owner" if self.row.get("serve") and self.key is not None else None
-                self.environment = SpaceEnvironment.connect(address, key=self.key, timeout=60, role=role)
+                self.address = address
+                if self.row.get("agent_role"):
+                    role = self.row["agent_role"]
+                elif self.row.get("role"):
+                    role = self.row["role"]
+                elif self.row.get("serve") and not self.row.get("dual_identity") and self.key is not None:
+                    role = "owner"
+                else:
+                    role = None
+                token = self.row.get("token")
+                self.environment = SpaceEnvironment.connect(address, key=self.key, token=token, timeout=60, role=role)
                 self.presence = self.environment.presence
-                self.environment.listen(lambda entry: self.tell(self.id, entry))
+                head = int((self.environment.joined or {}).get("head") or 0)
+                if head > self._last_seq:
+                    self._last_seq = head
+                self.environment.listen(self._on_space_entry)
                 self.environment.on_outcome(lambda outcome, verb: self.tell(self.id, {
-                    "type": "asp.outcome", "verb": verb, "end": getattr(outcome.end, "value", outcome.end),
-                    "reason": getattr(outcome.reason, "code", None) if outcome.reason else None,
-                    "source": f"presence/{self.presence}"}))
+                    "type": "asp.outcome",
+                    "verb": verb,
+                    **serialize_outcome(outcome),
+                    "source": f"presence/{self.presence}",
+                }))
                 self.online = True
+                self._notify_stream()
                 self.tell(self.id, {"type": "place.online", "data": {"online": True}, "source": "place"})
                 return
             except Exception as error:  # an environment that is not there yet: tried again, less often
                 self.online = False
+                self._notify_stream()
                 reason = f"{type(error).__name__}: {error}"
                 if reason != told:   # told once, not every try
                     told = reason
                     self.tell(self.id, {"type": "place.offline", "data": {"reason": reason}, "source": "place"})
-                if self.child is not None and self.child.poll() is None:
-                    self.child.terminate()
+                self._stop_child()
                 time.sleep(wait)
                 wait = min(wait * 2, 300)
+
+    def _owner_environment(self):
+        """Return a dedicated owner SpaceEnvironment (lazy connect), falling back gracefully
+        to the agent connection only if the target space refuses a second presence."""
+        if self.environment is None:
+            raise RuntimeError("the place is not connected")
+        with self._owner_lock:
+            if self._owner_env is not None:
+                inner = getattr(self._owner_env.participant, "participant", None)
+                if inner is None or getattr(inner, "connected", True):
+                    return self._owner_env
+                try:
+                    self._owner_env.close()
+                except Exception:
+                    pass
+                self._owner_env = None
+            if self._owner_shared or not self.address:
+                return self.environment
+            # Single-identity served spaces (e.g. legacy channel spaces) already use identity key as owner.
+            if self.row.get("serve") and not self.row.get("dual_identity"):
+                self._owner_shared = True
+                return self.environment
+            from harness.space.environment import SpaceEnvironment
+
+            key = self.owner_key
+            token = self.row.get("owner_token") or self.row.get("token")
+            preferred = self.row.get("owner_role") or "owner"
+            for try_role in (preferred, None):
+                try:
+                    env = SpaceEnvironment.connect(
+                        self.address,
+                        key=key if token is None else None,
+                        token=token,
+                        role=try_role,
+                        timeout=15.0,
+                    )
+                    self._owner_env = env
+                    self._owner_shared = False
+                    self._notify_stream()
+                    return env
+                except Exception:
+                    if try_role is None:
+                        break
+            self._owner_shared = True
+            return self.environment
+
+    def _env_for(self, as_owner: bool):
+        if self.environment is None:
+            raise RuntimeError("the place is not connected")
+        return self._owner_environment() if as_owner else self.environment
+
+    def _stop_child(self) -> None:
+        if self.child is not None:
+            if self.child.poll() is None:
+                self.child.terminate()
+                try:
+                    self.child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.child.kill()
+            if self.child.stdout is not None:
+                try:
+                    self.child.stdout.close()
+                except OSError:
+                    pass
+            self.child = None
+        if self._log_handle is not None:
+            try:
+                self._log_handle.close()
+            except OSError:
+                pass
+            self._log_handle = None
 
     def vocabulary(self) -> dict:
         return self.environment.vocabulary() if self.environment is not None else {}
 
-    def act(self, verb, args=None, object=None):
-        """One action in the space: its outcome {end, result, reason}."""
+    def capabilities(self) -> dict:
         if self.environment is None:
-            return {"end": "refused", "reason": "the place is not connected"}
-        outcome = self.environment.participant.act(verb, object, args or {}, id=self.environment.next_id(),
-                                                   timeout=90)
-        end = getattr(outcome.end, "value", outcome.end)
-        reason = outcome.reason
-        return {"end": end, "result": outcome.result,
-                "reason": (getattr(reason, "code", None) or str(reason)) if reason else None}
+            return {}
+        hello = getattr(self.environment.participant, "hello", None)
+        return dict(hello.get("capabilities") or {}) if isinstance(hello, dict) else {}
+
+    def hello(self) -> dict:
+        if self.environment is None:
+            return {}
+        raw = getattr(self.environment.participant, "hello", None)
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def observe(self, forms=None, *, timeout: float = 30.0, as_owner: bool = False) -> dict:
+        env = self._env_for(as_owner)
+        obs = env.participant.observe(forms=forms, timeout=timeout)
+        seq = obs.get("seq") if isinstance(obs, dict) else None
+        if isinstance(seq, int) and seq > self._last_seq:
+            self._last_seq = seq
+        return obs
+
+    def record(self, *, start: int | None = None, limit: int = 50, timeout: float = 30.0, as_owner: bool = False) -> dict:
+        env = self._env_for(as_owner)
+        kw = {"limit": limit}
+        if start is not None:
+            kw["start"] = start
+        return env.participant.record(timeout=timeout, **kw)
+
+    def views(self, *, timeout: float = 30.0) -> list[dict]:
+        if self.environment is None:
+            raise RuntimeError("the place is not connected")
+        part = self.environment.participant
+        req = {"type": "views", "id": self.environment.next_id()}
+
+        async def _ask():
+            return await part.participant.request(req)
+
+        outcome = part._run(_ask(), timeout)
+        end = str(getattr(outcome.end, "value", outcome.end))
+        if end != "done":
+            return []
+        return list((outcome.result or {}).get("views") or [])
+
+    def blob(self, content_hash: str, *, timeout: float = 30.0) -> tuple[str, bytes]:
+        if self.environment is None:
+            raise RuntimeError("the place is not connected")
+        part = self.environment.participant
+
+        async def _fetch():
+            return await part.participant.blob(content_hash)
+
+        return part._run(_fetch(), timeout)
+
+    def act(self, verb, args=None, object=None, *, basis=None, id: str | None = None, as_owner: bool = False):
+        """One action in the space: full serialized five-state ASP Outcome."""
+        if self.environment is None:
+            return {"end": "refused", "result": None, "reason": {"code": "offline", "text": "the place is not connected"},
+                    "effects": [], "events": [], "known": {}, "unconfirmed": []}
+        env = self._env_for(as_owner)
+        kw = {"id": id or env.next_id(), "timeout": 90}
+        if basis is not None:
+            kw["basis"] = int(basis)
+        outcome = env.participant.act(verb, object, args or {}, **kw)
+        serialized = serialize_outcome(outcome)
+        if isinstance(serialized.get("seq"), int) and serialized["seq"] > self._last_seq:
+            self._last_seq = serialized["seq"]
+        return serialized
+
+    def edit(self, changes, *, basis=None, id: str | None = None, as_owner: bool = False):
+        """Edit the space directly (ASP edit message): full serialized five-state ASP Outcome."""
+        if self.environment is None:
+            return {"end": "refused", "result": None, "reason": {"code": "offline", "text": "the place is not connected"},
+                    "effects": [], "events": [], "known": {}, "unconfirmed": []}
+        env = self._env_for(as_owner)
+        kw = {"id": id or env.next_id(), "timeout": 90}
+        if basis is not None:
+            kw["basis"] = int(basis)
+        outcome = env.participant.edit(list(changes or []), **kw)
+        serialized = serialize_outcome(outcome)
+        if isinstance(serialized.get("seq"), int) and serialized["seq"] > self._last_seq:
+            self._last_seq = serialized["seq"]
+        return serialized
 
     def close(self) -> None:
         self._closing = True
+        self._notify_stream()
+        with self._owner_lock:
+            if self._owner_env is not None:
+                try:
+                    self._owner_env.close()
+                except Exception:
+                    pass
+                self._owner_env = None
         if self.environment is not None:
-            self.environment.close()
-        if self.child is not None and self.child.poll() is None:
-            self.child.terminate()
+            try:
+                self.environment.close()
+            except Exception:
+                pass
+            self.environment = None
+        self._stop_child()
         super().close()
 
 
