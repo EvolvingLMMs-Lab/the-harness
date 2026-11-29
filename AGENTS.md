@@ -1,5 +1,24 @@
 # Development conventions
 
+## Five engineering principles
+
+1. **Benchmark established standards first.** Before designing a feature, workflow, or UI,
+   study established desktop applications, developer tools, and official platform or protocol
+   specifications for the same problem instead of inventing ad-hoc patterns.
+2. **First-principles, minimal shared architecture.** Design bottom-up around the smallest
+   clean abstraction that covers the widest set of real use cases. Avoid bolted-on
+   workarounds, special-case patches, or per-page copies.
+3. **High-leverage regression and contract tests.** Every behavior change, architectural
+   invariant, and bug fix ships with targeted tests covering the intended path, boundaries,
+   and failure modes (a bug test must fail before the fix and pass after).
+4. **Real end-to-end verification.** Verify user-facing work against real runtimes—rendered
+   light and dark themes in a real browser/webview for GUI changes, live interactive views
+   for TUI changes, and real task runs for runtime changes—not mocks or static assumptions.
+5. **Project-wide consistency (single source of truth).** Declare shared schemas, navigation
+   catalogs, formatting rules, and UI primitives once and consume them across desktop GUI,
+   terminal TUI, and CLI. Never duplicate page/key registries or diverge interaction
+   semantics across frontends, and lock cross-frontend parity with contract tests.
+
 ## One agent
 
 - There is one agent: `configs/default.toml` with the code it runs. A result identifies it
