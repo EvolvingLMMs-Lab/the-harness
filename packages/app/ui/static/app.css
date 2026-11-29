@@ -567,6 +567,7 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .menu .mi.danger { color: var(--ar-outcome-failed); }
 .menu .mk { width: 14px; flex: none; color: var(--ar-accent); display: grid; place-items: center; }
 .menu .mi.danger .mk { color: inherit; }
+.menu .mi:disabled .mk { color: inherit; opacity: .65; }
 .menu .ml { flex: 1; min-width: 0; } .menu .ml b { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .ml small { display: block; font: 400 11px var(--ar-mono); color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .mr { font: 400 10.5px var(--ar-mono); color: var(--ar-dim); flex: none; white-space: nowrap; }

@@ -172,3 +172,27 @@ test('app.css enforces desktop selection hierarchy (chrome none, content text, t
     assert.match(css, /\.pg-feed \.md-file[\s\S]*?user-select:\s*text/)
     assert.match(css, /\.pg-feed \.md \.cb-h[\s\S]*?\.pg-diff \.dl \.ln[\s\S]*?user-select:\s*none/)
 })
+
+test('every context menu item specifies a registered icon with a non-empty SVG path', async () => {
+    const { icon } = await import('./icons.js')
+    const scenarios = [
+        { terminal: { alive: true, hasSelection: true } },
+        { editable: { readOnly: false, disabled: false, hasSelection: true, valueLength: 10 } },
+        { link: { href: 'https://example.com', external: true }, inSelectableArea: true },
+        { link: { href: 'mailto:a@b.com', mailto: 'a@b.com' } },
+        { image: { src: '/a.png', hasLightbox: true } },
+        { selectionText: 'hello', codeBlock: true, message: { seq: 1, role: 'assistant', hasText: true }, inSelectableArea: true },
+        { message: { seq: 2, role: 'user', hasText: true }, inSelectableArea: true },
+        { fileRef: { path: 'src/a.js', fullPath: '/repo/src/a.js', isDir: true, ssh: false, source: 'tree' }, diffPath: 'src/a.js' },
+        { artifact: { viewing: true, path: '/tmp/plan.md' }, inSelectableArea: true },
+    ]
+    for (const ctx of scenarios) {
+        const items = buildContextMenuSpec(ctx).filter((x) => x !== '-')
+        assert.ok(items.length > 0)
+        for (const it of items) {
+            assert.ok(typeof it.icon === 'string' && it.icon.length > 0, `menu item "${it.id}" is missing an icon`)
+            const svg = icon(it.icon, 14)
+            assert.doesNotMatch(svg, /<path d=""\/>/, `icon "${it.icon}" for "${it.id}" is not defined in icons.js`)
+        }
+    }
+})

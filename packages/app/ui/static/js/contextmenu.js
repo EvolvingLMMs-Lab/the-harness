@@ -78,10 +78,10 @@ export function buildContextMenuSpec(ctx = {}) {
         return [
             { id: 'term-add-to-chat', label: tt('添加到对话', 'Add to chat'), icon: 'chat', disabled: !hasSelection },
             { id: 'term-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k(keys.mac ? 'mod+c' : 'mod+shift+c'), disabled: !hasSelection },
-            { id: 'term-paste', label: tt('粘贴', 'Paste'), icon: 'edit', keys: k(keys.mac ? 'mod+v' : 'mod+shift+v'), disabled: !alive },
+            { id: 'term-paste', label: tt('粘贴', 'Paste'), icon: 'paste', keys: k(keys.mac ? 'mod+v' : 'mod+shift+v'), disabled: !alive },
             '-',
-            { id: 'term-select-all', label: tt('全选', 'Select all') },
-            { id: 'term-clear', label: tt('清屏', 'Clear'), disabled: !alive },
+            { id: 'term-select-all', label: tt('全选', 'Select all'), icon: 'selectAll' },
+            { id: 'term-clear', label: tt('清屏', 'Clear'), icon: 'clear', disabled: !alive },
             { id: 'term-scroll-bottom', label: tt('回到最新', 'Jump to latest'), icon: 'latest' },
         ]
     }
@@ -91,11 +91,11 @@ export function buildContextMenuSpec(ctx = {}) {
         const { readOnly, disabled, hasSelection, valueLength } = ctx.editable
         const canModify = !readOnly && !disabled
         return [
-            { id: 'edit-cut', label: tt('剪切', 'Cut'), keys: k('mod+x'), disabled: !hasSelection || !canModify },
+            { id: 'edit-cut', label: tt('剪切', 'Cut'), icon: 'cut', keys: k('mod+x'), disabled: !hasSelection || !canModify },
             { id: 'edit-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k('mod+c'), disabled: !hasSelection },
-            { id: 'edit-paste', label: tt('粘贴', 'Paste'), keys: k('mod+v'), disabled: !canModify },
+            { id: 'edit-paste', label: tt('粘贴', 'Paste'), icon: 'paste', keys: k('mod+v'), disabled: !canModify },
             '-',
-            { id: 'edit-select-all', label: tt('全选', 'Select All'), keys: k('mod+a'), disabled: valueLength === 0 },
+            { id: 'edit-select-all', label: tt('全选', 'Select All'), icon: 'selectAll', keys: k('mod+a'), disabled: valueLength === 0 },
         ]
     }
 
@@ -184,7 +184,7 @@ export function buildContextMenuSpec(ctx = {}) {
 
     // 10. Scoped Select All inside readable content areas
     if (ctx.inSelectableArea && (!ctx.fileRef || ctx.fileRef.source === 'viewer' || ctx.fileRef.source === 'diff')) {
-        items.push({ id: 'select-all-scope', label: tt('全选', 'Select All'), keys: k('mod+a') })
+        items.push({ id: 'select-all-scope', label: tt('全选', 'Select All'), icon: 'selectAll', keys: k('mod+a') })
     }
 
     return trimSeparators(items)

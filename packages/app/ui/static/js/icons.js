@@ -60,6 +60,10 @@ const PATHS = {
     moreVert: 'M8 3.5h.01M8 8h.01M8 12.5h.01',
     maximize: 'M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3',
     minimize: 'M6 3v3H3M10 3v3h3M13 10h-3v3M3 10h3v3',
+    cut: 'M6.3 4.5a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 0 1 3.6 0M6.3 11.5a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 0 1 3.6 0M6 5.5l7.5 6.5M6 10.5l7.5-6.5',
+    paste: 'M5.5 2h5v2.5h-5zM10.5 3.25H13V14H3V3.25h2.5',
+    selectAll: 'M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3M5.5 5.5h5v5h-5z',
+    clear: 'M2.5 4h11M2.5 8h7M2.5 12h4.5M9.5 9.5l4 4M13.5 9.5l-4 4',
 }
 
 // stop is the one filled shape: the square of a transport control
