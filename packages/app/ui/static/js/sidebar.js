@@ -6,7 +6,7 @@
 // (GET/POST /api/agent/chats), the same ones the terminal shows; one made there appears here
 // with the next reading of the list. The calendar's entry here is the plan's own.
 import { esc, tt, when } from './i18n.js'
-import { agent, failed } from './api.js'
+import { agent, post, failed } from './api.js'
 import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
@@ -101,6 +101,12 @@ export function mount(app) {
         else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') { e.preventDefault(); chatMenu(app, chat, row.querySelector('.more')) }
     })
     list.addEventListener('contextmenu', (e) => {
+        const spRow = e.target.closest('.pg-space-row')
+        if (spRow && spRow.dataset.space) {
+            e.preventDefault()
+            spaceMenu(app, spRow.dataset.space, spRow.querySelector('[data-act="space-menu"]'), { x: e.clientX, y: e.clientY })
+            return
+        }
         const projHead = e.target.closest('.pg-proj-head')
         if (projHead) {
             const proj = projHead.closest('.pg-proj')
@@ -125,6 +131,36 @@ export function actions(app) {
     on('chats-retry', () => app.refreshList())
     on('project-toggle', (n) => { toggleProject(n.dataset.arg); draw(app) })
     on('project-menu', (n) => projectMenu(app, n.dataset.arg, n))
+    on('space-menu', (n) => spaceMenu(app, n.dataset.arg, n))
+}
+
+function spaceMenu(app, placeId, anchor, point) {
+    const p = (app.life.places || []).find((x) => x.id === placeId)
+    if (!p) return
+    const curPro = p.proactive || 'off'
+    const setPro = (val) => async () => {
+        const r = await post('/api/agent/settings', { identity: app.identity.id, key: `spaces.${placeId}.proactive`, value: val })
+        if (!r.ok) return said(r)
+        await app.refreshList()
+        toast(`${p.title || placeId} · ${val}`)
+    }
+    menu(anchor, [
+        { label: tt('在右侧栏打开', 'Open in side panel'), icon: 'overview', run: () => app.openSpace(placeId, { keepChat: true }) },
+        { label: tt('全宽展开', 'Open expanded'), icon: 'maximize', run: () => app.openSpace(placeId, { expand: true }) },
+        { label: tt('打开空间对话', 'Open conversation'), icon: 'chat', run: () => app.openSpace(placeId) },
+        { head: tt('自主权限', 'Autonomous') },
+        { label: tt('关闭 (off)', 'Off'), checked: curPro === 'off', run: setPro('off') },
+        { label: tt('仅学习 (learn)', 'Learn'), checked: curPro === 'learn', run: setPro('learn') },
+        { label: tt('自主行动 (do)', 'Do'), checked: curPro === 'do', run: setPro('do') },
+        ...(!p.system ? [
+            '-',
+            { label: tt('断开空间', 'Disconnect'), icon: 'trash', danger: true, run: async () => {
+                const r = await agent.places(app.identity.id, { action: 'disconnect', place: placeId })
+                if (!r.ok) return said(r)
+                await app.refreshList()
+            } },
+        ] : []),
+    ], { label: p.title || placeId, point })
 }
 
 function filterMenu(app, anchor) {
@@ -237,6 +273,9 @@ export function draw(app) {
         })
         const mainRows = app.chats.filter((c) => c.kind === 'main')
         const nonMain = app.chats.filter((c) => c.kind !== 'main').filter(matchesFilter)
+        // First-class ASP Spaces (excluding messaging channels which live in Connectors)
+        const spacePlaces = (app.life.places || []).filter((p) => p.kind === 'space' && !p.channel)
+        const spaceIds = new Set(spacePlaces.map((p) => p.id))
         // All connected local folders and SSH remote projects are first-class items
         const rawProjects = (app.life.places || []).filter((p) => p.kind === 'folder' || p.kind === 'ssh')
         const byProject = new Map(rawProjects.map((p) => [p.id, []]))
@@ -244,9 +283,9 @@ export function draw(app) {
         const loose = []
         const pinnedFirst = (arr) => [...sortChatsList(arr.filter((c) => c.pinned)), ...sortChatsList(arr.filter((c) => !c.pinned))]
         for (const c of nonMain) {
-            // Permanently hide backend-created folder/ssh place event-log rows unless directly opened
-            if (c.kind === 'place' && c.place && byProject.has(c.place)) {
-                if (c.chat === app.chat) byProject.get(c.place).push(c)
+            // Hide place-level chats for projects and first-class spaces (reachable from their own rows)
+            if (c.kind === 'place' && c.place && (byProject.has(c.place) || spaceIds.has(c.place))) {
+                if (c.chat === app.chat && byProject.has(c.place)) byProject.get(c.place).push(c)
                 continue
             }
             if (c.place && byProject.has(c.place)) byProject.get(c.place).push(c)
@@ -327,7 +366,26 @@ export function draw(app) {
                 + (restLoose.length ? restLoose.map((c) => rowHtml(app, c, busy)).join('') : '')
         }
 
+        const spacesHtml = `<div class="pg-sec"><span>${tt('空间', 'Spaces')}</span>`
+            + `<span class="sec-acts">${ic('plus', tt('连接空间…', 'Connect Space…'), { act: 'space-connect' })}</span></div>`
+            + (spacePlaces.length
+                ? spacePlaces.map((p) => {
+                    const active = app.view === 'chat' && !app.section && (app.chat === `place-${p.id}` || (app.meta[app.chat] || {}).place === p.id)
+                    const label = p.title || p.id
+                    const icName = p.system ? 'home' : 'space'
+                    const metaHtml = p.online
+                        ? `<span class="chat-meta"><span class="sp-side-dot on" aria-label="${tt('在线', 'Online')}"></span></span>`
+                        : `<span class="chat-meta">${tt('离线', 'off')}</span>`
+                    return `<div class="pg-row pg-space-row${active ? ' on' : ''}" data-space="${esc(p.id)}">`
+                        + `<button type="button" class="pg-chat${active ? ' on' : ''}" data-act="space-open" data-arg="${esc(p.id)}"${active ? ' aria-current="page"' : ''}>`
+                        + `<span class="chat-line"><span class="sp-row-ic">${icon(icName, 14)}</span><span class="chat-name">${esc(label)}</span>${metaHtml}</span></button>`
+                        + `<span class="sp-row-acts">${ic('overview', tt('在右侧栏打开', 'Open in side panel'), { act: 'space-panel', cls: 'pa sp-side-open', attrs: `data-arg="${esc(p.id)}"` })}${ic('more', tt(`${label} 菜单`, `${label} menu`), { act: 'space-menu', cls: 'pa', attrs: `data-arg="${esc(p.id)}"` })}</span>`
+                        + `</div>`
+                }).join('')
+                : `<button type="button" class="pg-proj-empty" data-act="space-connect">${icon('space', 13)}<span>${tt('连接空间…', 'Connect Space…')}</span></button>`)
+
         html = mainRows.map((c) => rowHtml(app, c, busy, 'main-row')).join('')
+            + spacesHtml
             + projectsHtml
             + convsHtml
     }

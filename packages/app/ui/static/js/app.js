@@ -31,6 +31,7 @@ import * as panel from './panel.js'
 import * as settings from './settings.js'
 import * as calendar from './calendar.js'
 import * as customizations from './customizations.js'
+import * as spaceView from './space.js'
 import * as onboarding from './onboarding.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
@@ -84,6 +85,7 @@ const row = () => app.row()
 function theme(choice) {
     const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     document.documentElement.dataset.theme = choice === 'light' || choice === 'dark' ? choice : system
+    spaceView.syncHostContext()
 }
 const narrow = () => matchMedia('(max-width: 699px)').matches
 
@@ -384,10 +386,29 @@ app.openSettings = (section) => { settings.open(app, section); panel.syncNativeB
 app.modelHint = async () => { await composer.loadSources({ found: true }); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
+async function openSpace(place = null, { expand = false, keepChat = false } = {}) {
+    userNavigated = true
+    settings.closeSettings(app)
+    const spaces = (app.life.places || []).filter((p) => p.kind === 'space' && !p.channel)
+    const targetPlace = place || (spaces.find((p) => p.system) || spaces[0] || {}).id || null
+    if (!keepChat && targetPlace && app.identity && app.identity.id) {
+        const r = await agent.spaceAct(app.identity.id, { op: 'chat', place: targetPlace })
+        if (r && r.ok && r.data && r.data.chat) {
+            await openChat(r.data.chat)
+        } else if (app.view !== 'chat') {
+            await openChat(app.chat || 'main')
+        }
+    } else if (app.view !== 'chat') {
+        await openChat(app.chat || 'main')
+    }
+    panel.openSpace(app, targetPlace, { expand })
+    sidebar.draw(app)
+}
 function openCalendar() {
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
+    spaceView.unmount()
     closeChatStream()
     app.view = 'calendar'; root.dataset.view = 'calendar'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
@@ -398,12 +419,14 @@ function openCustomizations(tab = null) {
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
+    spaceView.unmount()
     closeChatStream()
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
     return customizations.open(app, tab)
 }
+app.openSpace = openSpace
 app.openCustomizations = openCustomizations
 app.openCalendar = openCalendar
 app.openPanel = (tab) => { if (app.view !== 'chat') return openChat(app.chat).then(() => panel.open(app, tab)); panel.open(app, tab) }
@@ -620,7 +643,7 @@ app.redrawChat = () => drawChat()
 app.applied = (section, key, value) => {
     app.values[section] = { ...(app.values[section] || {}), [key]: value }
     if (section === 'general' && key === 'theme') theme(value)
-    if (section === 'general' && key === 'language') { setLanguage(value); redraw() }
+    if (section === 'general' && key === 'language') { setLanguage(value); redraw(); spaceView.syncHostContext() }
     if (section === 'approvals' && key === 'mode' && app.view === 'chat') {
         composer.draw(app)
         panel.scheduleOverviewRefresh(app, 0)
@@ -779,6 +802,14 @@ function commands() {
         { title: tt('打开或收起概览面板', 'Toggle Overview panel'), group: act, icon: 'overview', keys: keys.keysOf('tools'), run: () => panel.toggle(app) },
         { title: tt('打开或收起底部终端', 'Toggle bottom terminal'), group: act, icon: 'terminal', keys: keys.keysOf('terminal'), run: async () => { if (!inChat) await openChat(app.chat); panel.toggleTerminal(app) } },
         ...panel.RAIL.filter(([id]) => id !== 'terminal').map(([id]) => tool(id)),
+        { title: tt('连接空间…', 'Connect Space…'), group: act, icon: 'space', also: 'space asp ws 空间', run: () => spaceView.connectSpaceDialog(app, { then: (pid) => openSpace(pid) }) },
+        ...(app.life.places || []).filter((p) => p.kind === 'space' && !p.channel).map((p) => ({
+            title: tt(`空间：${p.title || p.id}`, `Space: ${p.title || p.id}`),
+            group: tt('空间', 'Spaces'),
+            icon: p.system ? 'home' : 'space',
+            also: `${p.id} space asp 空间`,
+            run: () => openSpace(p.id),
+        })),
         { title: tt('显示或隐藏时间线', 'Show or hide the timeline'), group: act, icon: 'timeline', run: toggleTimeline },
         { title: thinking ? tt('隐藏思考内容', 'Hide thinking') : tt('显示思考内容', 'Show thinking'), group: look, also: 'thinking reasoning 思考', run: () => app.showThinking(!thinking) },
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
@@ -798,6 +829,10 @@ function actions() {
     on('project-new-chat', (n) => app.newProjectChat(n.dataset.arg))
     on('project-open-folder', () => composer.openFolder(app, { then: (place) => app.newProjectChat(place) }))
     on('project-open-ssh', () => composer.openSshProject(app, { then: (place) => app.newProjectChat(place) }))
+    on('space', (n) => openSpace((n && n.dataset && n.dataset.arg) || null))
+    on('space-open', (n) => openSpace(n.dataset.arg))
+    on('space-panel', (n) => openSpace(n.dataset.arg, { keepChat: true }))
+    on('space-connect', () => spaceView.connectSpaceDialog(app, { then: (pid) => openSpace(pid) }))
     on('calendar', openCalendar)
     on('customizations', (n) => openCustomizations((n && n.dataset && n.dataset.arg) || null))
     settings.actions(app)
@@ -989,6 +1024,7 @@ async function main() {
     if (!userNavigated) {
         await openChat(chat || 'main')
         if (view === 'calendar') openCalendar()
+        else if (view && view.startsWith('space')) openSpace(view.split(':')[1] || null)
         else if (view && view.startsWith('customizations')) openCustomizations(view.split(':')[1] || null)
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }

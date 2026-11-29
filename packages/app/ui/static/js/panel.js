@@ -12,9 +12,11 @@ import { keysOf } from './keys.js'
 import { prefs } from './prefs.js'
 import { insertText } from './composer.js'
 import { markdown } from './markdown.js'
+import * as spaceView from './space.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
+    ['space', '空间', 'Space'],
     ['changes', '审查与改动', 'Review / Changes'],
     ['files', '文件', 'Files'],
     ['terminal', '终端', 'Terminal'],
@@ -41,11 +43,12 @@ export const isExpanded = () => sidePanelExpanded
 export const isOverviewCardVisible = () => overviewCardVisible
 export const isTerminalOpen = () => terminalOpen
 
-const tabs = new Map() // chat -> {on: 'home' | 'changes' | 'files' | 'browser' | 'artifact'}
+const tabs = new Map() // chat -> {on: 'home' | 'space' | 'changes' | 'files' | 'browser' | 'artifact'}
 const terms = new Map() // chat -> {id, cwd, shell, mode, term, fit, ro, es, wrap, host, alive, closing}
 const filesState = new Map() // chat -> {root, folder, expanded: Set, children: Map, viewing: obj|null}
 const browserState = new Map() // chat -> {mode: 'preview'|'agent', url: string, history, index, nonce}
 const artifactState = new Map() // chat -> {viewing: obj|null}
+const spaceState = new Map() // chat -> {place: string|null}
 const expandedLists = new Set() // keys like `${chat}:prs` or `${chat}:tasks`
 
 // Native child WebView controller (Tauri 2 Window::add_child("browser")):
@@ -215,8 +218,20 @@ export function open(app, id = 'home') {
     }
     const target = (id === 'overview' || id === 'context' || !id) ? 'home' : id
     if (target !== 'artifact') getArtifactState(app.chat).viewing = null
+    if (target !== 'space') spaceView.unmount()
     tabs.set(app.chat, { on: target })
     sidePanelOpen = true
+    render(app, { force: true })
+}
+
+export function openSpace(app, place = null, { expand = false } = {}) {
+    const resolved = place || ((app.meta[app.chat] || {}).place) || spaceView.currentPlace() || null
+    spaceState.set(app.chat, { place: resolved })
+    tabs.set(app.chat, { on: 'space' })
+    sidePanelOpen = true
+    sidePanelExpanded = !!expand
+    const main = $('.pg-main')
+    if (main) main.classList.toggle('panel-expanded', sidePanelExpanded)
     render(app, { force: true })
 }
 
@@ -227,12 +242,14 @@ export function close(app, id) {
 }
 
 export function closePanel(app) {
+    spaceView.unmount()
     sidePanelOpen = false
     sidePanelExpanded = false
     render(app, { force: true })
 }
 
 export function backToOverview(app) {
+    spaceView.unmount()
     getArtifactState(app.chat).viewing = null
     tabs.set(app.chat, { on: 'home' })
     render(app, { force: true })
@@ -249,6 +266,7 @@ export function toggleExpand(app) {
     sidePanelExpanded = !sidePanelExpanded
     const main = $('.pg-main')
     if (main) main.classList.toggle('panel-expanded', sidePanelExpanded)
+    spaceView.syncHostContext(sidePanelExpanded ? 'expanded' : 'panel')
     render(app, { force: false })
 }
 
@@ -632,7 +650,13 @@ export async function render(app, { force = false } = {}) {
         }
     }
 
-    const viewKey = `${chat}/${shown}/${viewingArt ? viewingArt.name : ''}`
+    const spPlace = shown === 'space' ? ((spaceState.get(chat) || {}).place || '') : ''
+    const viewKey = `${chat}/${shown}/${viewingArt ? viewingArt.name : ''}/${spPlace}`
+    if (!force && shown === 'space' && pane.dataset.view === viewKey && pane.querySelector('.sp-panel-host')) {
+        spaceView.syncHostContext(sidePanelExpanded ? 'expanded' : 'panel')
+        return
+    }
+    if (shown !== 'space') spaceView.unmount()
     if (force || pane.dataset.view !== viewKey) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
     pane.dataset.view = viewKey
     const fn = VIEWS[shown] || VIEWS.home
@@ -1117,6 +1141,9 @@ const VIEWS = {
         if (!ast.viewing) return VIEWS.home(app)
         return `<div class="pane-scroll"><div class="art-view md">${markdown(ast.viewing.text || '')}</div></div>`
     },
+    async space() {
+        return `<div class="sp-panel-host"></div>`
+    },
 
     async browser(app) {
         const st = getBrowserState(app.chat)
@@ -1300,6 +1327,12 @@ function wireView(app, pane, shown) {
                 }
             }
         }
+    }
+    if (shown === 'space') {
+        const host = pane.querySelector('.sp-panel-host')
+        const st = spaceState.get(app.chat) || {}
+        if (host) spaceView.mount(host, app, st.place || null, { displayMode: sidePanelExpanded ? 'expanded' : 'panel' })
+        return
     }
     if (shown === 'browser') {
         const st = getBrowserState(app.chat)
