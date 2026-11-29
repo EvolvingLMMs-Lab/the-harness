@@ -1,0 +1,6 @@
+# An agent's persistent Home Space:
+#   python -m harness.space.serve home [--dir DIR] [--listen URL] [--owner ID] [--agent ID]
+line = "An agent's persistent Home Space: room, board, draft workbench, shelf, and presence"
+entry = "harness_home.space:main"
+system = true
+dual_identity = true

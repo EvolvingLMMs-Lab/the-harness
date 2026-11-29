@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Home Space</title>
+<style>
+/* Archive Design System (Navy & Pearl) — synced live via ASP hostContext.styles.variables */
+:root {
+  color-scheme: dark;
+  --ar-bg: #09121d;
+  --ar-surface: #112332;
+  --ar-raise: #17304a;
+  --ar-fg: #eaf4f6;
+  --ar-muted: #c3d2d9;
+  --ar-dim: #8ea3b0;
+  --ar-line: #547383;
+  --ar-accent: #69e5f3;
+  --ar-outcome-done: #3ddc97;
+  --ar-outcome-refused: #f5b14c;
+  --ar-outcome-failed: #ff5c7a;
+  --ar-outcome-cancelled: #9aabb8;
+  --ar-outcome-unknown: #b79cff;
+  --ar-display: "Space Grotesk", "Inter", system-ui, -apple-system, sans-serif;
+  --ar-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ar-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace;
+  --r-sm: 6px;
+  --r-md: 10px;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ar-bg: #f1f2f5;
+  --ar-surface: #e5eaf0;
+  --ar-raise: #d8e0e8;
+  --ar-fg: #20233f;
+  --ar-muted: #5a647a;
+  --ar-dim: #6d7890;
+  --ar-line: #92a7b5;
+  --ar-accent: #087f9c;
+  --ar-outcome-done: #1f9a62;
+  --ar-outcome-refused: #b8741a;
+  --ar-outcome-failed: #c8324f;
+  --ar-outcome-cancelled: #6b7c8a;
+  --ar-outcome-unknown: #7a55d6;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--ar-bg);
+  color: var(--ar-fg);
+  font: 400 13.5px/1.5 var(--ar-body);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; text-align: inherit; }
+button:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--ar-accent);
+  outline-offset: 1px;
+}
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: var(--ar-raise); border-radius: 999px; }
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Top room strip — calm, flat, matching .pg-bar / .cu-ins-head */
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ar-line) 50%, transparent);
+  flex: none;
+  flex-wrap: wrap;
+}
+.room-title {
+  font: 500 14px var(--ar-display);
+  color: var(--ar-fg);
+  letter-spacing: -0.01em;
+}
+.presences {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pres {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 400 11.5px var(--ar-mono);
+  color: var(--ar-muted);
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ar-dim);
+  flex: none;
+}
+.dot.awake, .dot.active { background: var(--ar-outcome-done); }
+.dot.idle, .dot.away { background: var(--ar-outcome-refused); }
+
+/* Transient outcome notice — hidden when idle or clean done */
+.notice {
+  display: none;
+  padding: 7px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ar-line) 50%, transparent);
+  background: var(--ar-surface);
+  font: 400 12px var(--ar-mono);
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.notice.on { display: flex; }
+.notice.is-done { color: var(--ar-outcome-done); }
+.notice.is-refused { color: var(--ar-outcome-refused); }
+.notice.is-failed { color: var(--ar-outcome-failed); }
+.notice.is-cancelled { color: var(--ar-outcome-cancelled); }
+.notice.is-unknown { color: var(--ar-outcome-unknown); }
+.notice .detail { color: var(--ar-muted); }
+
+/* Content layout: clean stacked sections in split panel, 3 columns when wide/expanded */
+.board-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+@media (min-width: 780px) {
+  .board-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    overflow: hidden;
+  }
+  .section {
+    min-height: 0;
+    border-bottom: 0;
+    border-right: 1px solid color-mix(in srgb, var(--ar-line) 50%, transparent);
+    display: flex;
+    flex-direction: column;
+  }
+  .section:last-child { border-right: 0; }
+  .sec-body { flex: 1; min-height: 0; overflow-y: auto; }
+}
+
+.section {
+  border-bottom: 1px solid color-mix(in srgb, var(--ar-line) 50%, transparent);
+}
+.section:last-child { border-bottom: 0; }
+
+.sec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  flex: none;
+}
+.sec-name {
+  font: 500 11.5px var(--ar-mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--ar-dim);
+}
+.sec-count {
+  font: 400 11px var(--ar-mono);
+  color: var(--ar-dim);
+  font-variant-numeric: tabular-nums;
+}
+.sec-add {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font: 500 12px var(--ar-body);
+  color: var(--ar-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sec-add:hover, .sec-add.on {
+  color: var(--ar-fg);
+  background: var(--ar-raise);
+}
+
+.sec-body {
+  padding: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.empty {
+  padding: 12px 2px;
+  font: 400 12px var(--ar-mono);
+  color: var(--ar-dim);
+}
+
+/* Rows / Items — flat Archive surface cards matching .art-item / .sched-row */
+.item {
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--ar-line) 55%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--ar-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.item:hover { border-color: var(--ar-line); }
+.item.done { opacity: .62; }
+.item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.item-title {
+  font: 500 13px var(--ar-body);
+  color: var(--ar-fg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-title.mono { font: 500 12.5px var(--ar-mono); }
+.item-body {
+  font: 400 12.5px/1.45 var(--ar-body);
+  color: var(--ar-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font: 400 11px var(--ar-mono);
+  color: var(--ar-dim);
+}
+.item-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.btn-quiet {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--ar-line) 70%, transparent);
+  background: var(--ar-bg);
+  color: var(--ar-muted);
+  font: 400 11.5px var(--ar-body);
+  white-space: nowrap;
+}
+.btn-quiet:hover {
+  color: var(--ar-fg);
+  border-color: var(--ar-accent);
+}
+.btn-primary {
+  height: 28px;
+  padding: 0 13px;
+  border-radius: var(--r-sm);
+  background: var(--ar-fg);
+  color: var(--ar-bg);
+  font: 500 12.5px var(--ar-body);
+  white-space: nowrap;
+}
+.btn-primary:hover { opacity: .9; }
+.btn-primary:disabled { opacity: .45; cursor: default; }
+
+/* Collapsible inline composer — zero permanent clutter */
+.compose {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  margin-bottom: 4px;
+  border: 1px solid var(--ar-line);
+  border-radius: var(--r-sm);
+  background: var(--ar-surface);
+}
+.compose.open { display: flex; }
+.compose input, .compose textarea {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--ar-line) 75%, transparent);
+  border-radius: var(--r-sm);
+  background: var(--ar-bg);
+  color: var(--ar-fg);
+  font: 400 12.5px/1.45 var(--ar-body);
+  outline: 0;
+}
+.compose input.mono, .compose textarea.mono { font-family: var(--ar-mono); font-size: 12px; }
+.compose input:focus, .compose textarea:focus { border-color: var(--ar-accent); }
+.compose textarea { min-height: 60px; resize: vertical; }
+.compose-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="head">
+    <span class="room-title" id="room-name">Studio</span>
+    <div class="presences" id="presences"></div>
+  </header>
+
+  <div class="notice" id="notice" role="status"></div>
+
+  <main class="board-grid">
+    <section class="section" aria-label="Board">
+      <div class="sec-head">
+        <span class="sec-name" data-i18n="board">Board</span>
+        <span class="sec-count" id="notes-count">0</span>
+        <button type="button" class="sec-add" id="note-toggle" aria-expanded="false">+ <span data-i18n="pin">Pin</span></button>
+      </div>
+      <div class="sec-body">
+        <div class="compose" id="note-compose">
+          <input id="note-title" type="text" data-i18n-ph="noteTitle" placeholder="Note title" />
+          <textarea id="note-body" data-i18n-ph="noteBody" placeholder="Body (optional)"></textarea>
+          <div class="compose-foot">
+            <button type="button" class="btn-quiet" id="note-cancel" data-i18n="cancel">Cancel</button>
+            <button type="button" class="btn-primary" id="note-submit" data-i18n="pin">Pin</button>
+          </div>
+        </div>
+        <div id="notes-list"></div>
+      </div>
+    </section>
+
+    <section class="section" aria-label="Workbench">
+      <div class="sec-head">
+        <span class="sec-name" data-i18n="workbench">Workbench</span>
+        <span class="sec-count" id="drafts-count">0</span>
+        <button type="button" class="sec-add" id="draft-toggle" aria-expanded="false">+ <span data-i18n="newDraft">Draft</span></button>
+      </div>
+      <div class="sec-body">
+        <div class="compose" id="draft-compose">
+          <input id="draft-path" class="mono" type="text" placeholder="path.md" />
+          <textarea id="draft-content" class="mono" data-i18n-ph="draftContent" placeholder="Draft content"></textarea>
+          <div class="compose-foot">
+            <button type="button" class="btn-quiet" id="draft-cancel" data-i18n="cancel">Cancel</button>
+            <button type="button" class="btn-primary" id="draft-submit" data-i18n="saveDraft">Save draft</button>
+          </div>
+        </div>
+        <div id="drafts-list"></div>
+      </div>
+    </section>
+
+    <section class="section" aria-label="Shelf">
+      <div class="sec-head">
+        <span class="sec-name" data-i18n="shelf">Shelf</span>
+        <span class="sec-count" id="shelf-count">0</span>
+      </div>
+      <div class="sec-body">
+        <div id="shelf-list"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  const I18N = {
+    en: {
+      roomDefault: 'Studio',
+      board: 'Board',
+      workbench: 'Workbench',
+      shelf: 'Shelf',
+      pin: 'Pin',
+      newDraft: 'Draft',
+      saveDraft: 'Save draft',
+      cancel: 'Cancel',
+      done: 'Done',
+      archive: 'Archive',
+      empty: 'Empty',
+      noteTitle: 'Note title',
+      noteBody: 'Body (optional)',
+      draftContent: 'Draft content',
+      known: 'known',
+      unconfirmed: 'unconfirmed',
+    },
+    zh: {
+      roomDefault: '工作间',
+      board: '便签板',
+      workbench: '工作台',
+      shelf: '书架',
+      pin: '添加',
+      newDraft: '草稿',
+      saveDraft: '保存草稿',
+      cancel: '取消',
+      done: '完成',
+      archive: '归档',
+      empty: '空',
+      noteTitle: '便签标题',
+      noteBody: '内容（可选）',
+      draftContent: '草稿内容',
+      known: '已确认',
+      unconfirmed: '未确认',
+    },
+  };
+
+  let locale = 'en';
+  let seq = 0;
+  let lastObservation = null;
+  let rpcId = 1;
+  const pending = new Map();
+
+  const t = (key) => (I18N[locale] || I18N.en)[key] || I18N.en[key] || key;
+
+  function applyLocale(next) {
+    locale = next && String(next).toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = t(el.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-ph]').forEach((el) => {
+      el.placeholder = t(el.dataset.i18nPh);
+    });
+    if (lastObservation) render(lastObservation);
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme) {
+      document.documentElement.dataset.theme = ctx.theme === 'light' ? 'light' : 'dark';
+    }
+    if (ctx.styles && ctx.styles.variables && typeof ctx.styles.variables === 'object') {
+      const style = document.documentElement.style;
+      for (const [k, v] of Object.entries(ctx.styles.variables)) {
+        if (k.startsWith('--') && typeof v === 'string' && v) style.setProperty(k, v);
+      }
+    }
+    if (ctx.locale) applyLocale(ctx.locale);
+  }
+
+  function sendRequest(method, params) {
+    const id = 'v-' + (rpcId++);
+    return new Promise((resolve) => {
+      pending.set(id, resolve);
+      window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+    });
+  }
+
+  function sendNotification(method, params) {
+    window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+  }
+
+  function act(verb, object, args) {
+    const params = { verb, object: object || null, args: args || {} };
+    if (seq) params.basis = seq;
+    return sendRequest('asp/act', params).then((res) => {
+      if (res && res.outcome) showOutcome(res.outcome);
+      return res;
+    });
+  }
+
+  function showOutcome(outcome) {
+    const el = document.getElementById('notice');
+    if (!el || !outcome) return;
+    const end = String(outcome.end || 'done');
+    if (end === 'done') {
+      el.className = 'notice';
+      el.innerHTML = '';
+      return;
+    }
+    const sym = { done: '✓', refused: '⊘', failed: '✕', cancelled: '■', unknown: '?' }[end] || '·';
+    const reason = outcome.reason;
+    const reasonText = reason && typeof reason === 'object'
+      ? [reason.code, reason.text].filter(Boolean).join(': ')
+      : (reason ? String(reason) : '');
+    const parts = [reasonText];
+    if (outcome.known && typeof outcome.known === 'object' && Object.keys(outcome.known).length) {
+      parts.push(`${t('known')}: ${JSON.stringify(outcome.known)}`);
+    }
+    if (Array.isArray(outcome.unconfirmed) && outcome.unconfirmed.length) {
+      parts.push(`${t('unconfirmed')}: ${outcome.unconfirmed.join(', ')}`);
+    }
+    el.className = `notice on is-${end}`;
+    el.innerHTML = `<strong>${esc(sym + ' ' + end)}</strong>` +
+      (parts.filter(Boolean).length ? `<span class="detail">${esc(parts.filter(Boolean).join(' · '))}</span>` : '');
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function setComposeOpen(which, open) {
+    const box = document.getElementById(which + '-compose');
+    const btn = document.getElementById(which + '-toggle');
+    if (!box || !btn) return;
+    box.classList.toggle('open', open);
+    btn.classList.toggle('on', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      const first = box.querySelector('input, textarea');
+      if (first) first.focus();
+    }
+  }
+
+  function render(obs) {
+    if (!obs) return;
+    lastObservation = obs;
+    if (obs.seq != null) seq = obs.seq;
+    const things = (obs.structure && obs.structure.things) || [];
+    const room = things.find((x) => x.type === 'home.room');
+    const rawName = (room && room.name) || '';
+    document.getElementById('room-name').textContent = (!rawName || rawName === 'Studio') ? t('roomDefault') : rawName;
+
+    const presences = things.filter((x) => x.type === 'home.presence');
+    const presEl = document.getElementById('presences');
+    presEl.innerHTML = presences.map((p) => {
+      const state = p.status || 'awake';
+      const label = [p.role || p.id, state].filter(Boolean).join(' · ');
+      return `<span class="pres"><span class="dot ${esc(state)}"></span>${esc(label)}</span>`;
+    }).join('');
+
+    const notes = things.filter((x) => x.type === 'home.note' && x.status !== 'archived');
+    document.getElementById('notes-count').textContent = String(notes.length);
+    const notesEl = document.getElementById('notes-list');
+    notesEl.innerHTML = notes.length ? notes.map((n) => `
+      <div class="item ${n.status === 'done' ? 'done' : ''}">
+        <div class="item-top">
+          <span class="item-title">${esc(n.title || n.id)}</span>
+          <div class="item-acts">
+            ${n.status !== 'done' ? `<button type="button" class="btn-quiet" data-act="complete" data-id="${esc(n.id)}">${esc(t('done'))}</button>` : ''}
+            <button type="button" class="btn-quiet" data-act="archive" data-id="${esc(n.id)}">${esc(t('archive'))}</button>
+          </div>
+        </div>
+        ${n.body ? `<div class="item-body">${esc(n.body)}</div>` : ''}
+        <div class="item-meta"><span>${esc(n.status || 'open')}</span>${(n.tags || []).map((tg) => `<span>#${esc(tg)}</span>`).join('')}</div>
+      </div>`).join('') : `<div class="empty">${esc(t('empty'))}</div>`;
+
+    const drafts = things.filter((x) => x.type === 'home.draft');
+    document.getElementById('drafts-count').textContent = String(drafts.length);
+    const draftsEl = document.getElementById('drafts-list');
+    draftsEl.innerHTML = drafts.length ? drafts.map((d) => `
+      <div class="item">
+        <div class="item-top"><span class="item-title mono">${esc(d.path || d.id)}</span></div>
+        ${d.preview ? `<div class="item-body">${esc(d.preview)}</div>` : ''}
+      </div>`).join('') : `<div class="empty">${esc(t('empty'))}</div>`;
+
+    const shelf = things.filter((x) => x.type === 'home.shelf_item');
+    document.getElementById('shelf-count').textContent = String(shelf.length);
+    const shelfEl = document.getElementById('shelf-list');
+    shelfEl.innerHTML = shelf.length ? shelf.map((s) => `
+      <div class="item">
+        <div class="item-top"><span class="item-title">${esc(s.title || s.id)}</span></div>
+        ${s.summary ? `<div class="item-body">${esc(s.summary)}</div>` : ''}
+        ${s.source ? `<div class="item-meta"><span>${esc(s.source)}</span></div>` : ''}
+      </div>`).join('') : `<div class="empty">${esc(t('empty'))}</div>`;
+  }
+
+  document.getElementById('note-toggle').addEventListener('click', () => {
+    const box = document.getElementById('note-compose');
+    setComposeOpen('note', !box.classList.contains('open'));
+  });
+  document.getElementById('note-cancel').addEventListener('click', () => setComposeOpen('note', false));
+  document.getElementById('draft-toggle').addEventListener('click', () => {
+    const box = document.getElementById('draft-compose');
+    setComposeOpen('draft', !box.classList.contains('open'));
+  });
+  document.getElementById('draft-cancel').addEventListener('click', () => setComposeOpen('draft', false));
+
+  function submitNote() {
+    const titleEl = document.getElementById('note-title');
+    const bodyEl = document.getElementById('note-body');
+    const title = titleEl.value.trim();
+    if (!title) { titleEl.focus(); return; }
+    act('home.pin', 'container:board', { title, body: bodyEl.value.trim() }).then((res) => {
+      if (!res || !res.outcome || res.outcome.end === 'done') {
+        titleEl.value = '';
+        bodyEl.value = '';
+        setComposeOpen('note', false);
+      }
+    });
+  }
+
+  function submitDraft() {
+    const pathEl = document.getElementById('draft-path');
+    const contentEl = document.getElementById('draft-content');
+    const path = pathEl.value.trim();
+    if (!path) { pathEl.focus(); return; }
+    act('home.save_draft', 'container:workbench', { path, content: contentEl.value }).then((res) => {
+      if (!res || !res.outcome || res.outcome.end === 'done') {
+        pathEl.value = '';
+        contentEl.value = '';
+        setComposeOpen('draft', false);
+      }
+    });
+  }
+
+  document.getElementById('note-submit').addEventListener('click', submitNote);
+  document.getElementById('note-title').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitNote(); }
+    if (e.key === 'Escape') setComposeOpen('note', false);
+  });
+  document.getElementById('draft-submit').addEventListener('click', submitDraft);
+  document.getElementById('draft-path').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitDraft(); }
+    if (e.key === 'Escape') setComposeOpen('draft', false);
+  });
+
+  document.getElementById('notes-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    if (btn.dataset.act === 'complete') act('home.complete', btn.dataset.id, {});
+    if (btn.dataset.act === 'archive') act('home.archive', btn.dataset.id, {});
+  });
+
+  window.addEventListener('message', (e) => {
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.jsonrpc === '2.0') {
+      if (m.id && pending.has(m.id)) {
+        const resolve = pending.get(m.id);
+        pending.delete(m.id);
+        if (m.result && m.result.observation) render(m.result.observation);
+        if (m.error) showOutcome({ end: 'failed', reason: m.error.message || 'error' });
+        resolve(m.result || { error: m.error });
+        return;
+      }
+      if (m.method === 'asp/notifications/hostContext') {
+        applyHostContext(m.params);
+      } else if (m.method === 'asp/notifications/observation') {
+        if (m.params && m.params.observation) render(m.params.observation);
+      } else if (m.method === 'asp/notifications/event') {
+        if (m.params && m.params.entry && m.params.entry.seq != null) seq = m.params.entry.seq;
+      }
+      return;
+    }
+    if (m.type === 'asp.host.observation') render(m.observation);
+  });
+
+  sendRequest('asp/initialize', {
+    protocolVersion: 'asp-view/0.1',
+    clientInfo: { name: 'home-space-view', version: '0.1.0' },
+  }).then((result) => {
+    if (result && result.hostContext) applyHostContext(result.hostContext);
+    if (result && result.observation) render(result.observation);
+    sendNotification('asp/notifications/initialized', {});
+  });
+})();
+</script>
+</body>
+</html>
