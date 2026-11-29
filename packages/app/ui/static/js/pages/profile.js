@@ -1,0 +1,107 @@
+// Settings › Profile & Persona (Identity): display name, id, folder & key fingerprint,
+// per-identity model override (instant save), persona Markdown files, and backup/share/delete.
+import { esc, tt } from '../i18n.js'
+import { post, failed } from '../api.js'
+import { on, flash, lock, row, ic, empty, problem } from '../ui.js'
+import * as models from '../models.js'
+import * as dataPage from './data.js'
+
+export const identity = true
+let c = null
+
+export async function draw(ctx) {
+    c = ctx
+    const [p, about, gotModels, appStatus] = await Promise.all([
+        ctx.get('/api/app/persona', { identity: ctx.id }),
+        ctx.get('/api/app/about', { identity: ctx.id }),
+        ctx.get('/api/app/models'),
+        ctx.get('/api/app'),
+    ])
+    const copy = (text) => (text ? ic('copy', tt('复制', 'Copy'), { act: 'copy-text', attrs: `data-arg="${esc(text)}"` }) : '')
+    const fact = (label, value, more = '') => row({ title: esc(label), actions: `<span class="fv">${esc(value || '—')}</span>${more}` })
+
+    const list = (gotModels && gotModels.models) || []
+    const usable = list.filter((m) => m.enabled !== false)
+    const groups = models.bySource(usable)
+    const llm = (appStatus && appStatus.llm) || {}
+    const defaultLabel = llm.model ? models.modelLabel(llm) : tt('未配置', 'Not set')
+    const mine = ctx.value('agent.model') || ''
+    const grouped = groups.map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => `<option value="${esc(m.id)}"${m.id === mine ? ' selected' : ''}>${esc(models.modelLabel(m))}</option>`).join('')}</optgroup>`).join('')
+
+    const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
+        + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
+        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl"><select aria-labelledby="sr-own-model" data-own-model data-was="${esc(mine)}"><option value="">${esc(tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`))}</option>${grouped}</select></div></div>`
+        + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
+
+    const filesHtml = !p
+        ? problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
+        : `<div class="lg">${tt('人设文件', 'Persona files')}</div>`
+            + ((p.files || []).length
+                ? p.files.map((f) => `<div class="file" data-file="${esc(f.name)}"><div class="fn"><span>${esc(f.name)}</span><span class="fs" role="status"></span><button type="button" data-act="persona-edit" data-arg="${esc(f.name)}">${tt('编辑', 'Edit')}</button></div><pre>${esc(f.text || tt('（空）', '(empty)'))}</pre></div>`).join('')
+                : empty(tt('暂无人设文件', 'No persona files')))
+
+    const dataActions = await dataPage.drawIdentityActions(ctx)
+    return overview + filesHtml + dataActions
+}
+
+export function wire(ctx, pane) {
+    const name = pane.querySelector('[data-rename] input')
+    if (name) {
+        name.dataset.was = name.value
+        name.onchange = () => lock(name, post('/api/agent/identity', { action: 'rename', id: ctx.id, name: name.value }).then((r) => {
+            if (!r.ok) { name.value = name.dataset.was; return flash(name.parentElement, r.error || tt('重命名失败', 'Failed to rename'), { error: true, fix: r.fix || '' }) }
+            name.dataset.was = name.value
+            flash(name.parentElement, tt('已保存', 'Saved'))
+            ctx.app.reloadIdentities()
+        }))
+    }
+    const sel = pane.querySelector('[data-own-model]')
+    if (sel) {
+        sel.onchange = () => {
+            const prev = sel.dataset.was || ''
+            const val = sel.value
+            lock(sel, ctx.save('agent.model', val).then((r) => {
+                if (!r.ok) { sel.value = prev; return flash(sel.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' }) }
+                sel.dataset.was = val
+                flash(sel.parentElement, tt('已保存', 'Saved'))
+                ctx.app.reloadIdentities()
+                ctx.app.modelHint()
+            }))
+        }
+    }
+}
+
+export function actions(app) {
+    on('persona-edit', (n) => {
+        const box = n.closest('.file'), pre = box.querySelector('pre')
+        if (!pre) return
+        const text = pre.textContent === tt('（空）', '(empty)') ? '' : pre.textContent
+        const area = document.createElement('textarea')
+        area.value = text; area.rows = Math.min(24, Math.max(6, text.split('\n').length + 1))
+        area.setAttribute('aria-label', n.dataset.arg)
+        pre.replaceWith(area)
+        box._text = text
+        n.outerHTML = `<button type="button" data-act="persona-cancel" data-arg="${esc(n.dataset.arg)}">${tt('取消', 'Cancel')}</button><button type="button" class="pri" data-act="persona-save" data-arg="${esc(n.dataset.arg)}">${tt('保存', 'Save')}</button>`
+        area.oninput = () => { box.querySelector('.fs').textContent = area.value === box._text ? '' : tt('未保存', 'unsaved') }
+        area.focus()
+    })
+    const closed = (box, text, name) => {
+        const pre = document.createElement('pre')
+        pre.textContent = text || tt('（空）', '(empty)')
+        box.querySelector('textarea').replaceWith(pre)
+        for (const b of box.querySelectorAll('.fn button')) b.remove()
+        box.querySelector('.fn').insertAdjacentHTML('beforeend', `<button type="button" data-act="persona-edit" data-arg="${esc(name)}">${tt('编辑', 'Edit')}</button>`)
+        box.querySelector('.fn button').focus()
+    }
+    on('persona-cancel', (n) => { const box = n.closest('.file'); box.querySelector('.fs').textContent = ''; closed(box, box._text, n.dataset.arg) })
+    on('persona-save', async (n) => {
+        const box = n.closest('.file'), area = box.querySelector('textarea'), name = n.dataset.arg, text = area.value
+        const r = await post('/api/app/persona', { identity: c.id, file: name, text })
+        const status = box.querySelector('.fs')
+        if (!r.ok) { status.innerHTML = `<span class="c-failed">${esc(r.error || tt('保存失败', 'Failed to save'))}${r.fix ? ' ' + esc(r.fix) : ''}</span>`; return }
+        closed(box, text, name)
+        status.innerHTML = `<span class="c-done">${tt('已保存', 'Saved')}</span>`
+        setTimeout(() => { if (status.textContent === tt('已保存', 'Saved')) status.textContent = '' }, 2400)
+    })
+    dataPage.actions(app)
+}

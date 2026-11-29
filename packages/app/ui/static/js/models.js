@@ -7,9 +7,10 @@
 // The host says each entry's `source` and `model_name` (/api/app/models), what a source
 // offers (/api/app/models/catalog: an agent declares its models through ACP, a provider
 // lists its catalog), and keeps a model of a source when it is picked (action "use").
-import { esc, tt, modelName } from './i18n.js'
+import { esc, tt, language, modelName } from './i18n.js'
 import { get, post, failed } from './api.js'
 import { $$, dialog, closeDialog, radios, empty, problem, loading } from './ui.js'
+import { modelVariantTags } from './settings_logic.js'
 
 export const isAgent = (m) => String((typeof m === 'string' ? m : (m && m.provider)) || '').startsWith('acp:')
 
@@ -66,7 +67,9 @@ export function modelLabel(m, { inGroup = false } = {}) {
         return meta.via || meta.vendor
     }
     const name = m.model_name || m.name || ''
-    return name && name !== m.model ? name : modelName(m.model) || name
+    const base = name && name !== m.model ? name : modelName(String(m.model || '').replace(/\[[^\]]*\]/g, '')) || name
+    const variant = modelVariantTags(m.model, language())
+    return variant && !base.includes(variant) ? `${base} · ${variant}` : base
 }
 export const sourceLabel = (m) => {
     if (!m) return ''
@@ -121,6 +124,14 @@ export function bySource(models) {
             groups.push(g = { provider: m.provider, source: meta.vendor, via: meta.via, kind: meta.kind, label: meta.title, models: [] })
         }
         g.models.push(m)
+    }
+    for (const g of groups) {
+        g.models.sort((a, b) => {
+            const aDef = isUnresolvedDefault(a) ? 1 : 0
+            const bDef = isUnresolvedDefault(b) ? 1 : 0
+            if (aDef !== bDef) return aDef - bDef
+            return modelLabel(a, { inGroup: true }).localeCompare(modelLabel(b, { inGroup: true }))
+        })
     }
     return groups
 }

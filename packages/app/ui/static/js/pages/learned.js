@@ -82,9 +82,10 @@ export async function draw(ctx) {
     const review = [{ value: '', label: tt('这个身份的模型', "This identity's model") }, ...entries.map((m) => ({ value: m.id, label: String(m.provider || '').startsWith('acp:') ? m.name || m.provider.slice(4) : modelName(m.model) || m.name }))]
     const rows = await Promise.all(skills.map((s) => skillHtml(ctx, s)))
     return ``
-        + ctx.setting('learning.mode') + ctx.setting('learning.admission') + ctx.setting('learning.review_model', { choices: review }) + ctx.setting('learning.active_minutes')
-        + `<div class="lg">${tt('技能', 'Skills')}</div>` + (rows.length ? rows.join('') : empty(tt('暂无已学习技能', 'No learned skills yet'), ''))
-        + `<div class="btns"><button type="button" class="b" data-act="settings" data-arg="connectors">${tt('技能来源…', 'Skill sources…')}</button></div>`
+        + ctx.group(tt('学习策略', 'Learning'), ['learning.mode', 'learning.admission', 'learning.active_minutes', 'agent.keep_days'])
+        + ctx.setting('learning.review_model', { choices: review })
+        + `<div class="lg">${tt('技能', 'Skills')}</div>` + (rows.length ? rows.join('') : empty(tt('暂无已学习技能', 'No learned skills'), ''))
+        + `<div class="btns"><button type="button" class="b" data-act="settings" data-arg="channels">${tt('管理技能来源…', 'Skill sources…')}</button></div>`
         + `<div class="lg">${tt('行为树', 'Behavior tree')}</div>`
         + (tree ? treeHtml(tree) : problem(failed.get('/api/agent/tree'), { title: tt('无法加载行为树', 'Failed to load behavior tree'), retry: 'settings' }))
         + `<div class="lg">${tt('记忆', 'Memory')}</div>` + (memory.length ? memory.map((m) => {

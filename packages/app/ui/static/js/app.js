@@ -19,6 +19,8 @@ import { get, post, failed, onReach, unreachable, agent, sessionKey } from './ap
 import { esc, tt, usd, setLanguage, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
+import * as models from './models.js'
+import { sortIdentities, slugifyIdentityId } from './settings_logic.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
@@ -691,9 +693,10 @@ async function find() {
 // ── the identity ──
 async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
-    app.identities = Array.isArray(rows) ? rows : rows.identities || []
-    const current = app.identities.find((i) => i.current) || app.identities[0]
+    const raw = Array.isArray(rows) ? rows : rows.identities || []
+    const current = raw.find((i) => i.current) || raw[0]
     if (current) app.identity = { id: current.id, name: current.name || current.id }
+    app.identities = sortIdentities(raw, app.identity.id)
 }
 
 function idMenu(anchor) {
@@ -701,10 +704,12 @@ function idMenu(anchor) {
     menu(anchor, [
         { head: tt('身份', 'Identities') },
         ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
-            sub: i.id === app.identity.id ? `${i.id} · ${tt(`${places} 个环境`, `${places} place${places === 1 ? '' : 's'}`)} · ${usd((app.usage.today || {}).cost_usd)} ${tt('今天', 'today')}` : i.id,
+            sub: i.id === app.identity.id
+                ? `${i.id} · ${tt(`${places} 个环境`, `${places} place${places === 1 ? '' : 's'}`)} · ${usd((app.usage.today || {}).cost_usd)} ${tt('今天', 'today')}`
+                : [i.id, i.model || ''].filter(Boolean).join(' · '),
             run: () => { if (i.id !== app.identity.id) useIdentity(i.id) } })),
         '-', update.menuItem(app),
-        { label: tt('编辑当前身份与人设…', 'Edit identity & persona…'), icon: 'edit', run: () => settings.open(app, 'personalization') },
+        { label: tt('编辑当前身份与人设…', 'Edit identity & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
         { label: tt('新建身份…', 'New identity…'), icon: 'plus', run: newIdentity },
         { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
     ], { side: 'top', label: tt('身份', 'Identities') })
@@ -731,32 +736,88 @@ app.identityGone = async (id) => {
     settings.follow()
     const rows = (await get('/api/agent/identities')) || []
     const left = (Array.isArray(rows) ? rows : rows.identities || []).filter((i) => i.id !== id)
-    if (id !== app.identity.id || !left.length) { await app.reloadIdentities(); return settings.open(app, 'data') }
+    if (id !== app.identity.id || !left.length) { await app.reloadIdentities(); return settings.open(app, 'profile') }
     settings.closeSettings(app)
     return useIdentity((left.find((i) => i.current) || left[0]).id)
 }
 
-function newIdentity() {
+async function newIdentity() {
+    const [gotModels, appStatus] = await Promise.all([get('/api/app/models'), get('/api/app')])
+    const usable = ((gotModels && gotModels.models) || []).filter((m) => m.enabled !== false)
+    const groups = models.bySource(usable)
+    const llm = (appStatus && appStatus.llm) || {}
+    const defaultLabel = llm.model ? models.modelLabel(llm) : tt('未配置', 'Not set')
+    const groupedModels = groups.map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => `<option value="${esc(m.id)}">${esc(models.modelLabel(m))}</option>`).join('')}</optgroup>`).join('')
+    const sortedIds = sortIdentities(app.identities, app.identity.id)
+
     const d = dialog(`<h5>${tt('新建身份', 'New identity')}</h5>
-<label><span>${tt('显示名', 'Display name')}</span><input class="field" data-name></label>
-<label><span>id</span><input class="field" data-id pattern="[A-Za-z0-9_-]+"></label>
-<p class="note">${tt('英文字母、数字、连字符；建好后不能改', 'Letters, digits and hyphens; fixed once made')}</p>
-<label><span>${tt('从现有身份克隆', 'Clone from')}</span><select class="field" data-from><option value="">${tt('不克隆', 'none')}</option>${app.identities.map((i) => `<option value="${esc(i.id)}"${i.id === app.identity.id ? ' selected' : ''}>${esc(i.name)} (${esc(i.id)})</option>`).join('')}</select></label>
-<div class="checks"><span class="ck on fixed">${tt('人设', 'Persona')}</span><span class="ck on fixed">${tt('技能和反应', 'Skills and reactions')}</span><span class="ck fixed">${tt('记忆（不带）', 'Memory (not copied)')}</span></div>
+<div class="dlg-grid2">
+<label><span>${tt('显示名', 'Display name')}</span><input class="field" data-name placeholder="${tt('例如：代码助手', 'e.g. Code Assistant')}"></label>
+<label><span>ID</span><input class="field" data-id pattern="[A-Za-z0-9_-]+" placeholder="code-assistant" spellcheck="false"></label>
+</div>
+<label><span>${tt('默认模型', 'Model')}</span><select class="field" data-model><option value="">${esc(tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`))}</option>${groupedModels}</select></label>
+<div class="dlg-grid2">
+<label><span>${tt('每日额度（美元）', 'Daily budget (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" placeholder="${tt('不限', 'Unlimited')}"></label>
+<label><span>${tt('无计费调用上限', 'Daily unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" placeholder="${tt('不限', 'Unlimited')}"></label>
+</div>
+<label><span>${tt('自主运行', 'Autonomous mode')}</span><select class="field" data-proactive><option value="off" selected>${tt('关闭（仅在被调用时响应）', 'Off (only when invoked)')}</option><option value="learn_only">${tt('只为学习', 'Only to learn')}</option><option value="on">${tt('打开', 'On')}</option></select></label>
+<label><span>${tt('初始化方式', 'Start from')}</span><select class="field" data-from><option value="">${tt('空白创建', 'Blank identity')}</option>${sortedIds.map((i) => `<option value="${esc(i.id)}">${esc(tt('克隆：', 'Clone: '))}${esc(i.name)} (${esc(i.id)})</option>`).join('')}</select></label>
+<div class="checks" data-clone-opts hidden>
+<label class="check"><input type="checkbox" data-clone-persona checked><span>${tt('人设', 'Persona')}</span></label>
+<label class="check"><input type="checkbox" data-clone-skills checked><span>${tt('技能与行为树', 'Skills & reactions')}</span></label>
+<label class="check"><input type="checkbox" data-clone-memory><span>${tt('记忆', 'Memory')}</span></label>
+</div>
+<label data-soul-row><span>${tt('角色说明', 'Role note')}</span><input class="field" data-soul placeholder="${tt('选填，将写入 SOUL.md', 'Optional; added to SOUL.md')}"></label>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('创建', 'Create')}</button></div>`)
-    const name = d.querySelector('[data-name]'), id = d.querySelector('[data-id]'), res = d.querySelector('.res')
-    name.oninput = () => { if (!id.dataset.touched) id.value = name.value.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') }
+    const name = d.querySelector('[data-name]'), id = d.querySelector('[data-id]'), fromSel = d.querySelector('[data-from]'), res = d.querySelector('.res')
+    const cloneBox = d.querySelector('[data-clone-opts]'), soulRow = d.querySelector('[data-soul-row]')
+    name.oninput = () => { if (!id.dataset.touched) id.value = slugifyIdentityId(name.value) }
     id.oninput = () => { id.dataset.touched = '1' }
+    const syncSource = () => {
+        const cloning = !!fromSel.value
+        cloneBox.hidden = !cloning
+        soulRow.hidden = cloning
+    }
+    fromSel.onchange = syncSource
+    syncSource()
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
-        if (!/^[A-Za-z0-9_-]+$/.test(id.value)) { res.innerHTML = `<span class="c-failed">✕ ${tt('id 只能用英文字母、数字和连字符', 'letters, digits and hyphens only')}</span>`; id.focus(); return }
-        const from = d.querySelector('[data-from]').value
-        const r = await post('/api/agent/identity', { action: 'new', id: id.value, name: name.value || id.value, ...(from ? { from } : {}) })
+        const idVal = id.value.trim()
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(idVal)) {
+            res.innerHTML = `<span class="c-failed">✕ ${tt('ID 仅支持字母、数字、下划线和连字符', 'Letters, digits, underscores and hyphens only')}</span>`
+            id.focus(); return
+        }
+        const from = fromSel.value
+        const budgetRaw = d.querySelector('[data-budget]').value.trim()
+        const callsRaw = d.querySelector('[data-calls]').value.trim()
+        const modelVal = d.querySelector('[data-model]').value
+        const proactive = d.querySelector('[data-proactive]').value
+        const soulVal = d.querySelector('[data-soul]').value.trim()
+        const payload = {
+            action: 'new',
+            id: idVal,
+            name: name.value.trim() || idVal,
+            ...(from ? {
+                from,
+                clone: {
+                    persona: d.querySelector('[data-clone-persona]').checked,
+                    skills: d.querySelector('[data-clone-skills]').checked,
+                    memory: d.querySelector('[data-clone-memory]').checked,
+                },
+            } : (soulVal ? { soul: soulVal } : {})),
+            ...(modelVal ? { model: modelVal } : {}),
+            ...(budgetRaw !== '' ? { daily_budget: parseFloat(budgetRaw) } : {}),
+            ...(callsRaw !== '' ? { daily_calls: parseInt(callsRaw, 10) } : {}),
+            ...(proactive && proactive !== 'off' ? { proactive } : {}),
+        }
+        const r = await post('/api/agent/identity', payload)
         if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
-        closeDialog(); toast(tt(`已创建 ${id.value}`, `Created ${id.value}`))
-        await useIdentity(id.value)
+        closeDialog(); toast(tt(`已创建 ${idVal}`, `Created ${idVal}`))
+        await useIdentity(idVal)
+        if (app.section) settings.open(app, app.section)
     })
 }
+app.newIdentity = newIdentity
 
 // ── following the life: the list, the life, the approvals ──
 let ticking = null

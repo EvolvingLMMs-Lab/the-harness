@@ -11,12 +11,30 @@ export function setLanguage(choice) {
 export const language = () => lang
 export const tt = (zh, en) => (lang === 'zh' ? zh : en)
 
-export const SECTIONS = [
-    ['general', '通用', 'General'], ['model', '模型', 'Model'], ['usage', '用量', 'Usage'],
-    ['permissions', '权限与限额', 'Permissions and limits'], ['computer', '电脑', 'Computer'],
-    ['personalization', '个性化', 'Personalization'], ['data', '数据', 'Data'], ['about', '关于', 'About'],
+export const GLOBAL_SECTIONS = [
+    ['general', '通用', 'General'],
+    ['model', '模型与提供方', 'Models & Providers'],
+    ['safety', '权限与安全', 'Safety & Defaults'],
+    ['integrations', '连接与扩展', 'Integrations'],
+    ['about', '数据与关于', 'Data & About'],
 ]
-const ALL_SECTIONS = [...SECTIONS, ['packages', '扩展包', 'Packages'], ['learned', '学习记录', 'Learned'], ['connectors', '连接器', 'Connectors']]
+export const IDENTITY_SECTIONS = [
+    ['profile', '概览与人设', 'Profile & Persona'],
+    ['budget', '额度与自主', 'Budget & Autonomy'],
+    ['usage', '用量', 'Usage'],
+    ['channels', '渠道与技能源', 'Channels & Sources'],
+    ['learned', '学习与记忆', 'Learning & Memory'],
+]
+export const SECTIONS = [...GLOBAL_SECTIONS, ...IDENTITY_SECTIONS]
+const ALL_SECTIONS = [
+    ...SECTIONS,
+    ['permissions', '权限与安全', 'Safety & Defaults'],
+    ['computer', '权限与安全', 'Safety & Defaults'],
+    ['packages', '连接与扩展', 'Integrations'],
+    ['connectors', '连接与扩展', 'Integrations'],
+    ['personalization', '概览与人设', 'Profile & Persona'],
+    ['data', '概览与人设', 'Profile & Persona'],
+]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 
 // the five outcomes, the evidence levels and the scopes, as every frontend names them

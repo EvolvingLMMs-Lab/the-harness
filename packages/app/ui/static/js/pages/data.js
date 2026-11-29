@@ -15,19 +15,24 @@ const line = (title, sub, label, action, danger = false) => row({ title: esc(tit
 const failedIn = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
 const buttons = (yes, danger = false) => `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn${danger ? ' danger' : ''}" data-default>${esc(yes)}</button></div>`
 
-export async function draw(ctx) {
+export async function drawIdentityActions(ctx) {
     c = ctx
-    return `<p>${tt(`“${ctx.name}”的数据在它自己的文件夹里：`, `The data of "${ctx.name}" is in its own folder: `)}<code>agents/${esc(ctx.id)}/</code></p>`
+    return ``
         + `<div class="lg">${tt('导出与备份', 'Export & Backup')}</div>`
         + line(tt('分享', 'Share'), tt('人设、技能和反应', 'Persona, skills and reactions'), tt('分享…', 'Share…'), 'data-share')
         + line(tt('角色卡', 'Character card'), tt('名字、人设和头像', 'Name, persona and avatar'), tt('导出…', 'Export…'), 'data-card')
-        + line(tt('备份', 'Back up'), tt('整个身份，口令加密', 'The whole identity, encrypted with a passphrase'), tt('备份…', 'Back up…'), 'data-backup')
+        + line(tt('备份', 'Back up'), tt('口令加密', 'Encrypted with passphrase'), tt('备份…', 'Back up…'), 'data-backup')
         + line(tt('恢复', 'Restore'), '', tt('恢复…', 'Restore…'), 'data-restore')
-        + line(tt('导入', 'Import'), tt('OpenClaw、Hermes，或别人分享的', 'OpenClaw, Hermes, or one shared with you'), tt('导入…', 'Import…'), 'data-import')
-        + `<div class="lg">${tt('数据保留', 'Retention')}</div>` + ctx.setting('agent.keep_days') + ctx.setting('data.keep_days')
+        + line(tt('导入', 'Import'), tt('OpenClaw、Hermes 或分享包', 'OpenClaw, Hermes, or shared package'), tt('导入…', 'Import…'), 'data-import')
         + `<div class="lg">${tt('停用与删除', 'Retire & Delete')}</div>`
-        + line(tt('在此设备停用', 'Retire on this device'), tt('停止在此设备运行', 'Stop running on this device'), tt('停用…', 'Retire…'), 'data-retire', true)
-        + line(tt('删除这个身份', 'Delete this identity'), tt('永久删除，无法恢复', 'Cannot be undone'), tt('删除…', 'Delete…'), 'data-delete', true)
+        + line(tt('在此设备停用', 'Retire on this device'), tt('保留本地数据', 'Keep local data'), tt('停用…', 'Retire…'), 'data-retire', true)
+        + line(tt('删除此身份', 'Delete identity'), tt('不可恢复', 'Cannot be undone'), tt('删除…', 'Delete…'), 'data-delete', true)
+}
+
+export async function draw(ctx) {
+    c = ctx
+    return (await drawIdentityActions(ctx))
+        + `<div class="lg">${tt('数据保留', 'Retention')}</div>` + ctx.setting('agent.keep_days') + ctx.setting('data.keep_days')
 }
 
 async function saveTo(name) {

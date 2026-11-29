@@ -30,9 +30,16 @@ const pairs = (text, cut) => Object.fromEntries(String(text).split(/\r?\n/).map(
 const STATE = { logged_in: ['已连接', 'connected', 'eff'], waiting_login: ['等待登录', 'waiting for login', 'prop'], starting: ['正在启动', 'starting', 'prop'], unavailable: ['用不了', 'unavailable', 'failed'] }
 const kindOf = (name) => kinds.find((k) => k.kind === name)
 
-export async function draw(ctx) {
+export async function draw(ctx, { only = 'all' } = {}) {
     c = ctx
-    const [ch, mcp, acp, sources] = await Promise.all([ctx.get('/api/agent/channels', { identity: ctx.id }), ctx.get('/api/app/mcp'), ctx.get('/api/app/acp'), ctx.get('/api/agent/skill_sources', { identity: ctx.id })])
+    const wantIdentity = only === 'all' || only === 'identity'
+    const wantGlobal = only === 'all' || only === 'global'
+    const [ch, mcp, acp, sources] = await Promise.all([
+        wantIdentity ? ctx.get('/api/agent/channels', { identity: ctx.id }) : null,
+        wantGlobal ? ctx.get('/api/app/mcp') : null,
+        wantGlobal ? ctx.get('/api/app/acp') : null,
+        wantIdentity ? ctx.get('/api/agent/skill_sources', { identity: ctx.id }) : null,
+    ])
     kinds = (ch && ch.kinds) || []
     // ── channels ──
     let channels
@@ -92,11 +99,14 @@ export async function draw(ctx) {
             more: looked.get(s.id) ? `<div class="ld"><p>${tt('当前包含：', 'Contains:')}</p><ul class="tools">${looked.get(s.id).map((k) => `<li><code>${esc(k.name)}</code> ${esc(k.description || '')}</li>`).join('')}</ul></div>` : '' })).join('')
             : empty(tt('暂无技能来源', 'No skill sources'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="source-add">${icon('plus', 14)}${tt('添加技能来源…', 'Add a skill source…')}</button></div>`
-    return ``
-        + `<div class="lg">${tt('渠道', 'Channels')}</div>${channels}`
-        + `<div class="lg">${tt('MCP 服务', 'MCP servers')}${c.many ? `<span class="tag">${tt('所有身份', 'every identity')}</span>` : ''}</div>${mcpHtml}`
-        + `<div class="lg">${tt('外部 agent（ACP）', 'External agents (ACP)')}${c.many ? `<span class="tag">${tt('所有身份', 'every identity')}</span>` : ''}</div>${acpHtml}`
-        + `<div class="lg">${tt('技能来源', 'Skill sources')}</div>${srcHtml}`
+    let out = ''
+    if (wantIdentity) out += `<div class="lg">${tt('渠道', 'Channels')}</div>${channels}`
+    if (wantGlobal) {
+        out += `<div class="lg">${tt('MCP 服务', 'MCP servers')}</div>${mcpHtml}`
+        out += `<div class="lg">${tt('外部 agent（ACP）', 'External agents (ACP)')}</div>${acpHtml}`
+    }
+    if (wantIdentity) out += `<div class="lg">${tt('技能来源', 'Skill sources')}</div>${srcHtml}`
+    return out
 }
 
 // ── channels: every step drawn from the kind's declaration ──
