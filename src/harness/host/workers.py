@@ -160,11 +160,12 @@ class WorkerPool:
             with same._approval_lock:
                 same.run, same.since = run, time.time()
             return "reuse", same, None
-        cap = max(1, int(limits["workspaces"]))
+        raw_cap = limits.get("workspaces")
+        cap = None if raw_cap is None or int(raw_cap) <= 0 else int(raw_cap)
         kind_cap = self.kind_limit(kind, limits)
         of_kind = [worker for worker in live if worker.kind == kind]
         kind_room = kind_cap is None or len(of_kind) < kind_cap
-        if len(live) < cap and kind_room:
+        if (cap is None or len(live) < cap) and kind_room:
             worker = self.worker_class(next(self._numbers), kind, options, run, reusable=reusable)
             self.workers.append(worker)
             return "start", worker, None
@@ -235,8 +236,10 @@ class WorkerPool:
         with self._changed:
             limits = self.limits()
             live = [worker for worker in self.workers if worker.status in ("starting", "ready")]
-            if any(worker.run is None and worker.kind == kind and worker.options == options for worker in live) or \
-                    len(live) >= max(1, int(limits["workspaces"])):
+            raw_cap = limits.get("workspaces")
+            cap = None if raw_cap is None or int(raw_cap) <= 0 else int(raw_cap)
+            if any(worker.run is None and worker.kind == kind and worker.options == options for worker in live) or (
+                    cap is not None and len(live) >= cap):
                 return None
             worker = self.worker_class(next(self._numbers), kind, options, None)
             self.workers.append(worker)

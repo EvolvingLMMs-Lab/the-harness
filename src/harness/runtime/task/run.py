@@ -2136,7 +2136,7 @@ class TaskRun:
         for, with everything it has (messages, the kernel and its units, rules, facts, the
         environment) until something reaches the model. Closed when the user or the host
         ends the conversation meanwhile, or hibernated after idle_hibernate_seconds."""
-        self.waiting_since = time.time()
+        self.waiting_since = None if reason in ("ready", "resumed") else time.time()
         # No turn runs: the next one has its whole time.
         self._turn_began = None
         try:

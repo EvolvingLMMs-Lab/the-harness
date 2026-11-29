@@ -19,7 +19,7 @@ export async function draw(ctx) {
         + `<div class="lg">${tt('细粒度审批规则', 'Fine-grained rules')}</div>` + ctx.setting('approvals.ask') + ctx.setting('approvals.programs') + ctx.setting('approvals.rules')
         + `<div class="lg">${tt('额度', 'Limits')}</div>` + ctx.setting('agent.daily_budget') + ctx.setting('agent.reserve') + ctx.setting('agent.daily_calls')
         + ctx.setting('limits.max_steps') + ctx.setting('limits.max_minutes')
-        + ctx.group(tt('子代理与并行', 'Sub-agents & concurrency'), ['session.agents', 'limits.agent_depth', 'workspace.workers'])
+        + ctx.group(tt('子代理与并行', 'Sub-agents & concurrency'), ['session.agents', 'limits.agent_depth'])
         + `<div class="lg">${tt('自主运行', 'Autonomous mode')}</div>`
         + `<div class="sr" data-life><div><b>${tt('暂停', 'Paused')}</b></div><div class="ctl">${toggle(paused, tt('暂停', 'Paused'))}</div></div>`
         + ctx.setting('agent.proactive') + ctx.setting('agent.stale_hours')

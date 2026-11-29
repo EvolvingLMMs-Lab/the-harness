@@ -272,5 +272,50 @@ class ChatSessionLifecycleTests(unittest.TestCase):
         self.assertEqual(changes["folder"], "proj-a")
         self.assertEqual(changes["worktree"], {"is_worktree": False})
 
+    def test_session_startup_timeout_closes_run_and_releases_waiting_driver(self):
+        import threading
+        from harness_agent.session import Session
+
+        closed = threading.Event()
+        released = threading.Event()
+
+        class HangingRun:
+            status = "STARTING"
+            _closing = False
+            trace = type("T", (), {"subscribe": lambda self, fn: None})()
+
+            def close(self):
+                self._closing = True
+                closed.set()
+
+            def run(self):
+                pass
+
+        hanging = HangingRun()
+
+        def factory(run_dir, **kwargs):
+            def prepare_env():
+                # Simulate workspaces.acquire(..., cancelled=lambda: run._closing) waiting for a slot.
+                closed.wait(5.0)
+                if hanging._closing:
+                    raise RuntimeError("cancelled")
+
+            def release_env():
+                released.set()
+
+            return hanging, prepare_env, release_env
+
+        sess = Session(self.identity, chat=object(), runner_factory=factory)
+        sess.startup_timeout = 0.15
+        with self.assertRaisesRegex(RuntimeError, "timed out starting chat brain"):
+            sess._ensure_run()
+        self.assertTrue(closed.is_set(), "startup timeout must close the hanging TaskRun")
+        self.assertTrue(released.wait(2.0), "waiting driver must exit and release resources after timeout")
+        self.assertIsNotNone(sess._task_thread)
+        sess._task_thread.join(2.0)
+        self.assertFalse(sess._task_thread.is_alive())
+        self.assertIsNone(sess._task_run)
+
+
 if __name__ == "__main__":
     unittest.main()

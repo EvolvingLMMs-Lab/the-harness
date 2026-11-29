@@ -69,6 +69,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import sys
 import threading
 import time
 import traceback
@@ -187,6 +188,9 @@ def lanes_of(directory: Path) -> dict:
     return snapshot
 
 
+_CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
 class Server(OwnPort, ThreadingHTTPServer):
     """The GUI's HTTP server over the runs directory `root`, with the session key
     `token` (a new random one by default)."""
@@ -195,6 +199,11 @@ class Server(OwnPort, ThreadingHTTPServer):
     # The page at /, and the request handler (the app's server adds routes).
     page = "index.html"
     handler_class = None
+
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], _CLIENT_DISCONNECT):
+            return
+        super().handle_error(request, client_address)
 
     def __init__(self, address, root: Path, token: str | None = None, deploy: str | None = None):
         self.root = Path(root).resolve()
@@ -812,7 +821,10 @@ class FilesHandler(SimpleHTTPRequestHandler):
 
 
 class _FilesServer(OwnPort, ThreadingHTTPServer):
-    pass
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], _CLIENT_DISCONNECT):
+            return
+        super().handle_error(request, client_address)
 
 
 def serve_files(root: Path, host: str = "127.0.0.1", port: int = 8000) -> None:

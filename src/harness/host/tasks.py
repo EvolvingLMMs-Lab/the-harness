@@ -80,6 +80,8 @@ class TaskHost:
         self._kinds = {}
         # One reclaim at a time: conversations waiting for a workspace pick together.
         self._reclaiming = threading.Lock()
+        self._resident_runs = {}
+        self._resident_runs_lock = threading.Lock()
         self._external_start_lock = threading.Lock()
         from ..services.mcp import Resources
         self._mcp_resources = Resources()
@@ -999,6 +1001,8 @@ class TaskHost:
             if local is not None:
                 conversation.env = local
                 return
+            with self._resident_runs_lock:
+                self._resident_runs[lease_key] = conversation
             worker = self.workspaces.acquire(lease_key, kind, log=lambda message: None,
                                              evict=lambda runs: self._evict(server, runs, lease_key),
                                              cancelled=lambda: conversation._closing,
@@ -1011,6 +1015,8 @@ class TaskHost:
                 conversation.config.runtime = {**conversation.config.runtime, "python": worker.python}
 
         def release_env():
+            with self._resident_runs_lock:
+                self._resident_runs.pop(lease_key, None)
             self.workspaces.release(lease_key)
 
         return conversation, prepare_env, release_env
@@ -1141,6 +1147,9 @@ class TaskHost:
             idle = []
             for other in runs:
                 conversation = server.conversations.get(other)
+                if conversation is None:
+                    with self._resident_runs_lock:
+                        conversation = self._resident_runs.get(other)
                 if other == run or conversation is None or conversation.status != "IDLE" or conversation._closing:
                     continue
                 # IDLE before its first turn too, while its workspace starts: only a turn

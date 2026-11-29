@@ -8,6 +8,7 @@ anything. The session skeleton (runtime/execution/session.py EpisodeCore) needs 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import hmac
 import json
+import sys
 import threading
 
 from harness.runtime.safety.approval import APPROVAL_PIPE_FLAG, WORKER_APPROVAL_HEADER, WORKER_APPROVAL_KEY, read_worker_startup, worker_approval_proof
@@ -346,8 +347,14 @@ def create_server(environment, host="127.0.0.1", port=8765, token=None, contract
     return _WorkerServer((host, port), Handler)
 
 
+_CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
 class _WorkerServer(OwnPort, HTTPServer):
-    pass
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], _CLIENT_DISCONNECT):
+            return
+        super().handle_error(request, client_address)
 
 
 def parser():

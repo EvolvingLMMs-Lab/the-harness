@@ -1,8 +1,9 @@
 [workspace.workers]
-default = 4
+default = 0
 kind = "int"
-bounds = [1, 16]
-about = "project workers that may run at once"
-title = { en = "Project workers at once", zh = "同时运行的项目 worker" }
-about_zh = "同时可以运行几个项目 worker。"
+bounds = [0, 64]
+advanced = true
+about = "maximum concurrent project or SSH workspaces (0 = unlimited)"
+title = { en = "Project workspace limit", zh = "项目工作区上限" }
+about_zh = "同时运行的项目或 SSH 工作区上限（0 表示不限）。"
 applies = "now"

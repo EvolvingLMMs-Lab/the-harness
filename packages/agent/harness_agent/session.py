@@ -150,6 +150,7 @@ class Session:
         self.bound_place = bound_place or (place.get("id") if isinstance(place, dict) else None)
         self.runner_factory = runner_factory
         self.idle_hibernate_seconds = idle_hibernate_seconds
+        self.startup_timeout = 60.0
         self.whose = "owner"
         self.authority = "owner"
         self.notes = None
@@ -574,7 +575,15 @@ class Session:
             thread.start()
 
         # Wait until TaskRun reaches IDLE ("ready" or "resumed") or exits on setup error.
-        if not self._ready_event.wait(timeout=60.0):
+        if not self._ready_event.wait(timeout=float(self.startup_timeout)):
+            try:
+                run.close()
+            except Exception:
+                pass
+            with self._lock:
+                if self._task_run is run:
+                    self._task_run = None
+                    self._release_env = None
             if callable(self.on_live_step):
                 self.on_live_step(None)
             raise RuntimeError("timed out starting chat brain")
