@@ -16,14 +16,14 @@ let installed = new Set()
 export async function draw(ctx) {
     c = ctx
     const [st, host] = await Promise.all([ctx.get('/api/app/packages'), ctx.get('/api/host')])
-    if (!st) return problem(failed.get('/api/app/packages'), { title: tt('扩展包没有读出来', 'The packages could not be read'), retry: 'settings' })
+    if (!st) return problem(failed.get('/api/app/packages'), { title: tt('无法加载扩展包', 'Failed to load packages'), retry: 'settings' })
     const rows = st.packages || []
     installed = new Set(rows.map((p) => p.name))
     const left = Object.entries((host && host.problems) || {})
     return ``
         + ctx.setting('packages.auto_install') + ctx.setting('packages.registry')
         + `<div class="lg">${tt('已安装', 'Installed')}</div>`
-        + left.map(([name, why]) => row({ title: esc(name), sub: esc(why), marks: mark(tt('没有加载', 'left out'), 'failed') })).join('')
+        + left.map(([name, why]) => row({ title: esc(name), sub: esc(why), marks: mark(tt('未加载', 'not loaded'), 'failed') })).join('')
         + (rows.length ? rows.map((p) => {
             const shown = p.shown || {}
             return row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(shown.problem || p.summary || shown.summary || ''),
@@ -31,10 +31,10 @@ export async function draw(ctx) {
                 actions: act(p.enabled === false ? tt('打开', 'Enable') : tt('关掉', 'Disable'), 'package-enable', p.name, { more: `data-on="${p.enabled === false ? 1 : 0}"` })
                     + (p.link ? '' : act(tt('更新', 'Update'), 'package-update', p.name)) + act(tt('移除', 'Remove'), 'package-remove', p.name, { danger: true }) })
         }).join('') + (rows.some((p) => !p.link) ? `<div class="btns"><button type="button" class="b" data-act="package-update" data-arg="">${icon('retry', 14)}${tt('全部更新', 'Update all')}</button></div>` : '')
-            : empty(tt('还没有装扩展包', 'No packages are installed yet'), ''))
+            : empty(tt('暂无已安装扩展包', 'No packages installed'), ''))
         + `<div class="lg">${tt('目录', 'Registry')}</div>`
-        + `<div class="finder"><input type="search" id="pkg-q" value="${esc(query)}" placeholder="${tt('按名字或用途找扩展包', 'Find a package by name or by what it is for')}" aria-label="${tt('找扩展包', 'Find packages')}"></div><div id="pkg-results" aria-live="polite">${loading(tt('正在读目录…', 'Reading the registry…'))}</div>`
-        + `<div class="lg">${tt('从别处安装', 'Install from elsewhere')}</div><p>${tt('文件夹、压缩包的地址，或 git 仓库（github:OWNER/REPO）', 'A folder, the address of an archive, or a git repository (github:OWNER/REPO)')}</p>`
+        + `<div class="finder"><input type="search" id="pkg-q" value="${esc(query)}" placeholder="${tt('按名字或用途找扩展包', 'Find a package by name or by what it is for')}" aria-label="${tt('找扩展包', 'Find packages')}"></div><div id="pkg-results" aria-live="polite">${loading(tt('正在加载目录…', 'Loading registry…'))}</div>`
+        + `<div class="lg">${tt('从自定义来源安装', 'Install from custom source')}</div><p>${tt('文件夹、压缩包的地址，或 git 仓库（github:OWNER/REPO）', 'A folder, the address of an archive, or a git repository (github:OWNER/REPO)')}</p>`
         + `<div class="finder"><input type="text" id="pkg-source" spellcheck="false" placeholder="github:OWNER/REPO" aria-label="${tt('来源', 'Source')}"><button type="button" class="b" data-act="package-install-source">${tt('安装…', 'Install…')}</button></div><div id="pkg-status" role="status"></div>`
 }
 
@@ -43,8 +43,8 @@ async function search() {
     const asked = query
     const got = await get('/api/app/packages/search', { q: query })
     if (asked !== query || !box.isConnected) return
-    if (!got) { box.innerHTML = problem(failed.get('/api/app/packages/search'), { title: tt('目录没有读出来', 'The registry could not be read'), retry: 'package-search' }); return }
-    if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者在上面的"目录地址"里换一个。', 'Check the network, or give another registry address above.') }, { title: tt('目录没有读出来', 'The registry could not be read'), retry: 'package-search' }); return }
+    if (!got) { box.innerHTML = problem(failed.get('/api/app/packages/search'), { title: tt('无法加载目录', 'Failed to load registry'), retry: 'package-search' }); return }
+    if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者在上面的"目录地址"里换一个。', 'Check the network, or give another registry address above.') }, { title: tt('无法加载目录', 'Failed to load registry'), retry: 'package-search' }); return }
     const rows = got.results || []
     box.innerHTML = rows.length ? rows.map((p) => row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(p.summary || ''),
         marks: installed.has(p.name) ? mark(tt('已安装', 'installed'), 'eff') : '',
@@ -75,7 +75,7 @@ async function install(source) {
         say(`<span class="spin"></span>${esc(tt(`正在安装 ${source}…`, `Installing ${source}…`))}`)
         r = await post('/api/app/packages/install', { source, trust: true })
     }
-    if (!r.ok) { say(''); return said(r, tt('没装上', 'It was not installed')) }
+    if (!r.ok) { say(''); return said(r, tt('安装失败', 'Installation failed')) }
     const problems = (r.data && r.data.problems) || []
     say('')
     if (problems.length) toast(problems.map((p) => (typeof p === 'string' ? p : p.problem || p.error || JSON.stringify(p))).join(' · '), { error: true })
@@ -94,7 +94,7 @@ export function actions() {
     })
     on('package-update', async (n) => {
         const r = await post('/api/app/packages/update', { names: n.dataset.arg ? [n.dataset.arg] : [] })
-        if (!r.ok) return said(r, tt('没更新成', 'It was not updated'))
+        if (!r.ok) return said(r, tt('更新失败', 'Update failed'))
         toast(tt('已是最新', 'Up to date'))
         return c.reload()
     })

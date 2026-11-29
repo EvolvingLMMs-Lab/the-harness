@@ -43,7 +43,7 @@ export function wireSettings(pane, save, rules) {
         const holder = row.querySelector('.ctl')
         const done = (r) => {
             if (r && r.ok) flash(holder, tt('已保存', 'Saved'))
-            else flash(holder, (r && r.error) || tt('没存上', 'Not saved'), { error: true, fix: (r && r.fix) || '' })
+            else flash(holder, (r && r.error) || tt('保存失败', 'Failed to save'), { error: true, fix: (r && r.fix) || '' })
             return !!(r && r.ok)
         }
         const edit = row.querySelector('[data-rules]')
@@ -63,7 +63,7 @@ export function wireSettings(pane, save, rules) {
             let v = i.value
             if (type === 'int' || type === 'float') {
                 v = type === 'int' ? parseInt(i.value, 10) : parseFloat(i.value)
-                if (Number.isNaN(v)) { i.value = i.dataset.was; done({ ok: false, error: tt('这里要填一个数。', 'This takes a number.') }); return }
+                if (Number.isNaN(v)) { i.value = i.dataset.was; done({ ok: false, error: tt('请输入数字。', 'Enter a number.') }); return }
             }
             lock(i, save(name, v).then((r) => { if (done(r)) i.dataset.was = i.value; else i.value = i.dataset.was }))
         }

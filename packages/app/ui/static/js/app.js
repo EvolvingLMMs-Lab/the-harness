@@ -722,12 +722,12 @@ function retry(seq) {
         i--
     }
     if (hadActions) return composer.send(app, tt('继续', 'Continue'))
-    if (i < 0) return toast(tt('这一回合的那句话不在记录里，没法重试；请再说一遍。', "This turn's message is not in the record, so it cannot be retried; say it again."), { error: true })
+    if (i < 0) return toast(tt('未找到对应消息记录，无法重试，请重新发送。', 'Original message not found; please send it again.'), { error: true })
     return composer.send(app, recs[i].text)
 }
 function copyError(seq) {
     const r = record(seq) || {}, model = composer.modelOf(app)
-    return copy([tt('The Harness：一个回合失败了', 'The Harness: a turn failed'), `${tt('原因', 'reason')}: ${r.error || ''}`, r.fix ? `${tt('怎么修', 'fix')}: ${r.fix}` : '', r.code ? `code: ${r.code}` : '',
+    return copy([tt('The Harness：执行失败', 'The Harness: Turn failed'), `${tt('原因', 'reason')}: ${r.error || ''}`, r.fix ? `${tt('建议', 'suggestion')}: ${r.fix}` : '', r.code ? `code: ${r.code}` : '',
         `${tt('模型', 'model')}: ${model.id || model.name}${model.source ? ` (${model.source})` : ''}`, `${tt('对话', 'chat')}: ${app.chat}`, r.time ? `${tt('时间', 'time')}: ${new Date(r.time * 1000).toISOString()}` : '', r.log ? `${tt('日志', 'log')}: ${r.log}` : ''].filter(Boolean).join('\n'),
     tt('错误已复制', 'Error copied'))
 }
@@ -750,7 +750,7 @@ async function openLogs(seq) {
         const why = failed.get('/api/app/log') || {}
         const missing = why.status === 404
         text = r.log || ''
-        box.innerHTML = problem(missing ? { error: tt('这个后台还不能把日志给窗口看。', 'This host cannot show its log in the window yet.'), fix: tt('日志是数据目录下 logs 文件夹里的 host.log。', 'The log is host.log, in the logs folder of the data folder.') } : why, { title: tt('日志没有读出来', 'The log could not be read') })
+        box.innerHTML = problem(missing ? { error: tt('当前后台版本不支持在窗口查看日志。', 'This host version does not support viewing logs in-app.'), fix: tt('日志文件位于数据目录的 logs/host.log。', 'Log file: logs/host.log in the data directory.') } : why, { title: tt('无法加载日志', 'Failed to load logs') })
             + (r.log ? `<p class="note">${esc(tt('日志文件：', 'Log file: '))}<code>${esc(r.log)}</code></p>` : '')
     }
     copyButton.hidden = !text
@@ -767,10 +767,10 @@ function commands() {
     const thinking = prefs.get('thinking.show', true)
     return [
         { title: tt('新对话', 'New chat'), group: act, icon: 'edit', keys: keys.keysOf('new-chat'), run: newChat },
-        ...(inChat && app.busy(app.chat) ? [{ title: tt('停下这一回合', 'Stop this turn'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
-        { title: tt('在这个对话里查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
+        ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
+        { title: tt('在当前对话中查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
-        { title: tt('换这个对话的模型…', 'Change the model of this chat…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
+        { title: tt('切换当前对话模型…', 'Switch conversation model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...sidebar.commands(app),
         { title: tt('日历', 'Calendar'), group: go, icon: 'calendar', run: openCalendar },
         { title: tt('自定义（技能、规则、记忆、行为树、MCP）', 'Customizations (Skills, Rules, Memory, Tree, MCP)'), group: go, icon: 'sliders', also: 'skills rules memory tree mcp 技能 规则 记忆 行为树', run: () => openCustomizations() },
@@ -804,7 +804,7 @@ function actions() {
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
     on('copy-text', (n) => copy(n.dataset.arg))
     on('identity-menu', (n) => idMenu(n))
-    on('approvals-next', () => (app.approvals.length ? openChat(app.approvals[0].chat || 'main') : toast(tt('没有等你批准的事', 'Nothing waits for you'))))
+    on('approvals-next', () => (app.approvals.length ? openChat(app.approvals[0].chat || 'main') : toast(tt('暂无待批准项', 'No pending approvals'))))
     on('side-toggle', sideToggle)
     on('timeline', toggleTimeline)
     on('find', find)
@@ -979,8 +979,8 @@ async function main() {
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
         $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
-            : failed.get('/api/agent/identities') || { error: tt('后台没有给出身份。', 'The host gave no identity.'), fix: tt('在终端运行 harness doctor 查看原因。', 'Run harness doctor in a terminal to see why.') },
-        { title: tt('它现在起不来', 'It could not start'), retry: 'reload' })
+            : failed.get('/api/agent/identities') || { error: tt('服务未返回身份信息。', 'Host returned no identity.'), fix: tt('在终端运行 harness doctor 查看原因。', 'Run harness doctor in a terminal to see why.') },
+        { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
         return
     }
     await tick()

@@ -142,18 +142,18 @@ export async function use(provider, model, { name = '', fast = false } = {}) {
 // models)` gets the entry the pick was kept as.
 export async function more(provider, source, { current = '', then, title } = {}) {
     const d = dialog(`<h5>${esc(title || tt(`${source} 的模型`, `Models of ${source}`))}</h5>
-<div data-list>${loading(tt(`正在问 ${source} 有哪些模型…`, `Asking ${source} for its models…`))}</div>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default disabled>${tt('用这个', 'Use it')}</button></div>`)
+<div data-list>${loading(tt(`正在获取 ${source} 模型列表…`, `Fetching models from ${source}…`))}</div>
+<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default disabled>${tt('使用此模型', 'Use model')}</button></div>`)
     d.querySelector('[data-no]').onclick = closeDialog
     const box = d.querySelector('[data-list]'), ok = d.querySelector('[data-default]'), res = d.querySelector('.res')
     const got = await offered(provider)
     if (!d.isConnected) return
     const rows = (got && got.models) || []
-    if (!got) { box.innerHTML = problem(failed.get('/api/app/models/catalog'), { title: tt(`${source} 没有答上来`, `${source} did not answer`) }); return }
-    if (!rows.length) { box.innerHTML = empty(tt(`${source} 没有列出可选的模型`, `${source} lists no models to choose from`)); return }
+    if (!got) { box.innerHTML = problem(failed.get('/api/app/models/catalog'), { title: tt(`无法获取 ${source} 模型列表`, `Failed to fetch models from ${source}`) }); return }
+    if (!rows.length) { box.innerHTML = empty(tt(`${source} 未返回可用模型`, `${source} returned no available models`)); return }
     const at = current || got.current || ''
     let chosen = rows.some((m) => m.id === at) ? at : null
-    box.innerHTML = (rows.length > 8 ? `<input class="field" data-find placeholder="${tt('找一个模型', 'Find a model')}" aria-label="${tt('找一个模型', 'Find a model')}">` : '')
+    box.innerHTML = (rows.length > 8 ? `<input class="field" data-find placeholder="${tt('搜索模型', 'Search models')}" aria-label="${tt('搜索模型', 'Search models')}">` : '')
         + `<div class="picks" role="radiogroup" aria-label="${esc(source)}">${rows.map((m) => `<button type="button" class="opt${m.id === chosen ? ' on' : ''}" role="radio" aria-checked="${m.id === chosen}" data-id="${esc(m.id)}"><b>${esc(m.name || modelName(m.id))}${m.id === got.current ? ` <em>${tt('当前', 'current')}</em>` : ''}</b><small>${esc(m.description || m.id)}</small></button>`).join('')}</div>`
     ok.disabled = !chosen
     const group = radios(box.querySelector('.picks'), (b) => { chosen = b.dataset.id; ok.disabled = false }, { enter: true })
@@ -166,9 +166,9 @@ export async function more(provider, source, { current = '', then, title } = {})
     ok.onclick = async () => {
         if (!chosen) return
         ok.disabled = true
-        res.innerHTML = `<span class="spin"></span>${tt('正在记下它和它的思考档位…', 'keeping it with its effort levels…')}`
+        res.innerHTML = `<span class="spin"></span>${tt('正在保存模型配置…', 'Saving model configuration…')}`
         const kept = await use(provider, chosen)
-        if (!kept.entry) { ok.disabled = false; res.innerHTML = `<span class="c-failed">✕ ${esc(kept.error || tt('没记下', 'it was not kept'))}</span>${kept.fix ? `<small class="fix">${esc(kept.fix)}</small>` : ''}`; return }
+        if (!kept.entry) { ok.disabled = false; res.innerHTML = `<span class="c-failed">✕ ${esc(kept.error || tt('保存失败', 'Failed to save'))}</span>${kept.fix ? `<small class="fix">${esc(kept.fix)}</small>` : ''}`; return }
         closeDialog()
         if (then) then(kept.entry, kept.models || [])
     }

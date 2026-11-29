@@ -248,7 +248,8 @@ assert.ok(!recoveredHtml.includes("remote_cmd = r'''"), 'succeeded cell wrapper 
 assert.ok(!recoveredHtml.includes('st = get_state()'), 'trailing ok cell wrapper must be suppressed when skills exist')
 assert.match(recoveredHtml, /<span class="ts-exit err">exit 255<\/span>/, 'individual failed command keeps exit 255 badge')
 assert.ok(!recoveredHtml.includes('class="oc failed"'), 'recovered synthetic turn must not wear Failed card badge')
-assert.match(recoveredHtml, /<span class="t ts-sum">2 cmds<\/span>/, 'compact single-line summary header')
+assert.match(recoveredHtml, /<span class="t ts-sum">Worked for 7 s<\/span><span class="tk">2 steps<\/span>/, 'compact single-line summary header')
+assert.ok(!recoveredHtml.includes('2 cmds'), 'must not render telegraphic per-verb counts in summary header')
 assert.ok(!recoveredHtml.includes('<div class="dk">Steps ('), 'synthetic group omits redundant Steps heading')
 
 // 3. Synthetic turn whose FINAL substantive step failed -> card shows failed badge

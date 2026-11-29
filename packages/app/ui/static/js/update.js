@@ -15,7 +15,7 @@ let timer = null
 
 const readyVersion = () => (st && st.shell && st.shell.phase === 'ready' ? st.shell.version : null)
 const windows = () => !!(st && st.shell && st.shell.os === 'windows')
-const closesNote = () => tt('窗口会关一下再打开', 'The window closes for a moment and reopens')
+const closesNote = () => tt('应用将短暂关闭并自动重启', 'The app will briefly close and reopen')
 
 export async function refresh(app) {
     const got = await get('/api/app/update', { chat: app.view === 'chat' ? app.chat : '' })
@@ -90,11 +90,11 @@ function waiting(app) {
     const titles = Object.fromEntries((app.chats || []).map((c) => [c.chat, c.kind === 'main' ? tt('主对话', 'Main conversation') : c.title || c.chat]))
     const rows = (st.busy || []).map((b) => (b.session ? tt('一个正在运行的会话', 'a running session')
         : `${b.identity === app.identity.id ? '' : esc(b.identity) + ' · '}${esc(titles[b.chat] || b.chat)}`))
-    const body = `<h5>${tt('等它告一段落再更新', 'Updating when it reaches a stopping point')}</h5>`
-        + `<p>${tt('它正在做事：', 'It is at work in:')} ${rows.join(tt('、', ', ')) || '—'}</p>`
-        + `<p class="note">${tt('做完这一段后安装并重启；现在中断的话，进行中的动作记为取消或结果未知。', 'It installs and restarts after this stretch; interrupted now, what is in progress ends as cancelled or unknown.')}</p>`
+    const body = `<h5>${tt('等待当前任务完成后更新', 'Waiting for current tasks to finish')}</h5>`
+        + `<p>${tt('以下会话正在运行：', 'Active sessions:')} ${rows.join(tt('、', ', ')) || '—'}</p>`
+        + `<p class="note">${tt('当前任务完成后将自动安装并重启；若立即中断，进行中的操作将被取消或状态未知。', 'Installs and restarts after current tasks finish; interrupting now cancels in-progress actions.')}</p>`
         + (windows() ? `<p class="note">${esc(closesNote())}</p>` : '')
-        + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-act="update-cancel">${tt('先不更新', 'Not now')}</button><button type="button" class="btn" data-act="update-interrupt">${tt('现在中断并更新', 'Interrupt and update now')}</button></div>`
+        + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-act="update-cancel">${tt('稍后更新', 'Later')}</button><button type="button" class="btn" data-act="update-interrupt">${tt('现在中断并更新', 'Interrupt and update now')}</button></div>`
     show(body, 'wait', { onClose: () => { if (asked && st && st.restart) cancel(app) } })
 }
 // The update's dialog; drawn again only when what it says changed, so the keyboard stays put.
@@ -114,7 +114,7 @@ function installing() {
         show(body, 'installing')
         return
     }
-    const body = `<h5>${tt('正在安装更新', 'Installing the update')}</h5><p>${tt('装好后自动重启', 'It restarts by itself when installed')}</p>`
+    const body = `<h5>${tt('正在安装更新', 'Installing the update')}</h5><p>${tt('安装完成后将自动重启', 'Restarts automatically once installed')}</p>`
     show(body, 'installing')
 }
 
@@ -124,7 +124,7 @@ function aboutState() {
     if (st.installer === 'pip') {
         const p = st.pip || {}
         const line = p.newer ? tt(`PyPI 上有 ${p.version}。`, `PyPI has ${p.version}.`) : p.version ? tt(`已是最新（PyPI：${p.version}）。`, `Up to date (PyPI: ${p.version}).`) : ''
-        return `<p>${esc(line)} ${tt('pip 装的由 pip 更新：在终端运行', 'A pip install is updated by pip: run')} <code>harness update</code>${tt('。', '.')}${p.error ? ` <span class="c-failed">${esc(p.error)}</span>` : ''}</p>`
+        return `<p>${esc(line)} ${tt('通过 pip 安装的版本请在终端运行', 'Installed via pip; update by running')} <code>harness update</code>${tt('。', '.')}${p.error ? ` <span class="c-failed">${esc(p.error)}</span>` : ''}</p>`
     }
     const s = st.shell || {}
     const pct = s.total ? Math.round((s.got / s.total) * 100) : null

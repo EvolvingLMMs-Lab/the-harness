@@ -16,8 +16,8 @@ import { diffHtml } from './panel.js'
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
     'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue',
     'checkpoint'])
-const label = { event: ['事件', 'event'], reaction: ['反应', 'reaction'], action: ['动作', 'action'], learned: ['学会', 'learned'],
-    review: ['回看', 'review'], calendar: ['日历', 'calendar'], noted: ['记住', 'noted'] }
+const label = { event: ['事件', 'event'], reaction: ['反应', 'reaction'], action: ['操作', 'action'], learned: ['已学习', 'learned'],
+    review: ['回顾', 'review'], calendar: ['日历', 'calendar'], noted: ['已记录', 'noted'] }
 const L = (k) => tt(label[k][0], label[k][1])
 // Characters of an action's arguments or result shown when it is opened.
 const DETAIL = 4000
@@ -259,7 +259,7 @@ export function rows(records, ctx) {
             push({ html: line('reaction', L('reaction'), esc(t)) })
         } else if (ev === 'woken') {
             const why = (r.why || []).map((w) => (typeof w === 'string' ? w : w.why || w.kind || JSON.stringify(w))).join(', ')
-            push({ html: line('quiet', tt('叫醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('旧事件合成摘要', 'older events as one summary')}</span>` : ''), 'quiet') })
+            push({ html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet') })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
             push({ html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)) })
@@ -270,14 +270,14 @@ export function rows(records, ctx) {
         } else if (ev === 'channel' && r.owner_code) {
             // binding the owner in a channel: the words are the channel package's own (text: {en, zh})
             const how = (r.text && (typeof r.text === 'object' ? tt(r.text.zh || r.text.en, r.text.en || r.text.zh) : r.text))
-                || tt(`用你自己的账号私聊${ctx.name}在这个渠道里的账号，发送下面的码。`, `From your own account, send the code below to ${ctx.name}'s account on that channel in a private chat.`)
-            push({ html: `<div class="pe card"><div class="ah"><b>${tt('在这个渠道里绑定你自己', 'Bind yourself as the owner in this channel')}</b><span class="code">${esc(r.owner_code)}</span></div><p>${esc(how)}</p>`
-                + (r.expires ? `<small class="exp">${tt(`这个码到 ${clock(r.expires)} 有效。`, `The code is good until ${clock(r.expires)}.`)}</small>` : '') + `</div>` })
+                || tt(`请使用你的账号向 ${ctx.name} 发送下方绑定码。`, `Send the code below to ${ctx.name} from your own account in a private chat.`)
+            push({ html: `<div class="pe card"><div class="ah"><b>${tt('绑定渠道账号', 'Bind your account in this channel')}</b><span class="code">${esc(r.owner_code)}</span></div><p>${esc(how)}</p>`
+                + (r.expires ? `<small class="exp">${tt(`有效期至 ${clock(r.expires)}。`, `Valid until ${clock(r.expires)}.`)}</small>` : '') + `</div>` })
         } else if (ev === 'channel' && r.pairing) {
             // someone the agent does not know wrote to it: the owner lets them in, or lets the code run out
             const who = r.pairing.name || r.pairing.user || tt('有人', 'Someone')
-            push({ html: `<div class="pe card"><div class="ah"><b>${tt(`${esc(who)} 想和${esc(ctx.name)}私聊`, `${esc(who)} wants to message ${esc(ctx.name)}`)}</b><span class="code">${esc(r.pairing.code || '')}</span></div>`
-                + `<p>${''}${r.pairing.expires ? ' ' + tt(`到 ${clock(r.pairing.expires)} 有效。`, `It is good until ${clock(r.pairing.expires)}.`) : ''}</p>`
+            push({ html: `<div class="pe card"><div class="ah"><b>${tt(`${esc(who)} 请求与 ${esc(ctx.name)} 私聊`, `${esc(who)} requested to message ${esc(ctx.name)}`)}</b><span class="code">${esc(r.pairing.code || '')}</span></div>`
+                + `<p>${''}${r.pairing.expires ? ' ' + tt(`有效期至 ${clock(r.pairing.expires)}。`, `Valid until ${clock(r.pairing.expires)}.`) : ''}</p>`
                 + `<div class="na"><button type="button" class="pri" data-act="pair" data-arg="${esc(r.account || '')}" data-code="${esc(r.pairing.code || '')}">${tt('批准', 'Approve')}</button><button type="button" data-act="customizations" data-arg="connectors">${tt('MCP 与连接器…', 'MCP & Connectors…')}</button></div></div>` })
         } else if (ev === 'review') {
             push({ html: line('review', L('review'), esc(r.text || r.note || '')) })
@@ -306,15 +306,15 @@ export function rows(records, ctx) {
             else push({ html: line('failed', tt('出错', 'error'), esc(r.error)) })
         } else if (ev === 'life') {
             if (r.state === 'started' || r.state === 'stopped') continue // the host starting and quitting: bookkeeping
-            const s = { paused: tt('已暂停', 'paused'), resumed: tt('已继续', 'resumed'), 'own paused': tt('不再自己做事', 'no longer acts on its own'), 'own resumed': tt('又自己做事了', 'acts on its own again') }[r.state] || r.state
+            const s = { paused: tt('已暂停', 'paused'), resumed: tt('已继续', 'resumed'), 'own paused': tt('已暂停自主运行', 'autonomous mode paused'), 'own resumed': tt('已恢复自主运行', 'autonomous mode resumed') }[r.state] || r.state
             push({ html: line('quiet', tt('状态', 'state'), esc(s), 'quiet') })
         } else if (ev === 'interrupted') {
             // what it had written when it was stopped stays on the screen
-            if (r.text) push({ html: `<div class="pe say cut" data-seq="${r.seq}"><small>${esc(ctx.name)} · ${tt('写到这里被停下', 'stopped while writing this')}</small><div class="md">${markdown(r.text)}</div></div>` })
+            if (r.text) push({ html: `<div class="pe say cut" data-seq="${r.seq}"><small>${esc(ctx.name)} · ${tt('已停止', 'Stopped')}</small><div class="md">${markdown(r.text)}</div></div>` })
             const idx = records.indexOf(r)
             const canResume = !!r.resumable_run && !ctx.busy && !records.slice(idx + 1).some((x) => x.event === 'user')
             const resumeBtn = canResume ? ` <button type="button" class="b" data-act="turn-continue">${icon('play', 12)}${tt('继续未完成任务', 'Continue task')}</button>` : ''
-            push({ html: line('quiet', tt('已停下', 'stopped'), esc(r.reason || tt('这一回合被停下了；做完的部分保留。', 'This turn was stopped; what was done is kept.')) + resumeBtn, 'quiet') })
+            push({ html: line('quiet', tt('已停止', 'stopped'), esc(r.reason || tt('已停止生成，已完成的操作已保留。', 'Generation stopped; completed actions were kept.')) + resumeBtn, 'quiet') })
             flushArtifacts()
         }
     }
@@ -340,7 +340,7 @@ function line(kind, labelText, html, cls = '') {
 // thinking is hidden in Settings).
 function thought(text, ctx, dk = '') {
     if (!text || !ctx.thinking) return ''
-    return `<details class="thinking"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${icon('right', 12)}${esc(tt('想过的', 'Thinking'))}</summary><div class="tx">${esc(text)}</div></details>`
+    return `<details class="thinking"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${icon('right', 12)}${esc(tt('思考过程', 'Thinking'))}</summary><div class="tx">${esc(text)}</div></details>`
 }
 
 const badge = (end) => (end ? `<span class="oc ${esc(end)}">${outcome(end)}</span>` : `<span class="oc pending"><span class="spin"></span>${outcome('pending')}</span>`)
@@ -716,7 +716,7 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
         const m = s.model ? ` · ${s.model}` : ''
         const mark = isLastLive ? '<span class="spin"></span>' : '<span class="ts-ok">·</span>'
         const cls = isLastLive ? 'live' : (hasSkills ? 'dim ts-quiet' : 'dim')
-        return `<div class="ts-row ${cls}">${mark}<span class="ts-t">${esc(n)} · ${isLastLive ? tt('模型思考中…', 'thinking…') : tt('已思考', 'thought')}${esc(m)}</span></div>`
+        return `<div class="ts-row ${cls}">${mark}<span class="ts-t">${esc(n)} · ${isLastLive ? tt('思考中…', 'thinking…') : tt('已思考', 'thought')}${esc(m)}</span></div>`
     }
     if (k === 'cell') {
         const ok = !s.status || s.status === 'ok' || s.status === 'finished'
@@ -761,31 +761,14 @@ function renderLiveStep(step, now = null) {
 }
 
 function taskSummaryText(steps) {
-    let reads = 0, edits = 0, cmds = 0, searches = 0, otherSkills = 0, cells = 0
+    let skills = 0, cells = 0
     for (const s of steps) {
         if (!s) continue
-        if (s.kind === 'skill') {
-            const cat = skillCategory(s.skill)
-            if (cat === 'read') reads++
-            else if (cat === 'write') edits++
-            else if (cat === 'run') cmds++
-            else if (cat === 'web_search') searches++
-            else otherSkills++
-        } else if (s.kind === 'cell') {
-            cells++
-        }
+        if (s.kind === 'skill') skills++
+        else if (s.kind === 'cell') cells++
     }
-    const totalSkills = reads + edits + cmds + searches + otherSkills
-    if (totalSkills > 0) {
-        const parts = []
-        if (reads) parts.push(tt(`${reads} 读`, reads === 1 ? '1 read' : `${reads} reads`))
-        if (edits) parts.push(tt(`${edits} 改`, edits === 1 ? '1 edit' : `${edits} edits`))
-        if (cmds) parts.push(tt(`${cmds} 运行`, cmds === 1 ? '1 cmd' : `${cmds} cmds`))
-        if (searches) parts.push(tt(`${searches} 搜索`, searches === 1 ? '1 search' : `${searches} searches`))
-        if (otherSkills) parts.push(tt(`${otherSkills} 工具`, otherSkills === 1 ? '1 tool' : `${otherSkills} tools`))
-        return parts.join(' · ')
-    }
-    if (cells > 0) return tt(`${cells} 步`, `${cells} steps`)
+    const count = skills > 0 ? skills : cells
+    if (count > 0) return tt(`${count} 步`, count === 1 ? '1 step' : `${count} steps`)
     return ''
 }
 
@@ -827,16 +810,25 @@ function action(a, dk = '', liveStep = null, now = null) {
         a.result !== undefined && a.result !== null ? `<div class="dk">${esc(tt('输出', 'Output'))}</div><pre>${esc(pretty(a.result))}</pre>` : '',
         a.run ? `<div class="dk">${esc(tt('任务', 'Task'))}</div><pre>${esc(a.run)}</pre>` : '',
     ].join('')
-    const took = a.end && a.stop && a.start ? `<span class="tk">${seconds(a.stop - a.start)}</span>` : ''
+    const dur = a.end && a.stop && a.start ? seconds(a.stop - a.start) : ''
+    const took = dur ? `<span class="tk">${dur}</span>` : ''
     let head
     if (a.synthetic && !a.orphan) {
-        // Compact single-line header (t3code WorkLog / OpenCode BasicTool style): no 3-layer nesting.
-        const summary = taskSummaryText(steps) || a.call
-        const leadIcon = !a.end
-            ? '<span class="spin"></span>'
-            : (a.end === 'failed' ? '<span class="ts-err">×</span>' : '<span class="ts-ok">✓</span>')
-        const stBadge = (!a.end || a.end !== 'done') ? badge(a.end) : ''
-        head = `${leadIcon}<span class="t ts-sum">${esc(summary)}</span>${took}${stBadge}`
+        // Compact single-line header (Codex / T3 Code style): clear status first, step count secondary, no duplicate running badge.
+        const countText = taskSummaryText(steps)
+        const countHtml = countText ? `<span class="tk">${esc(countText)}</span>` : ''
+        if (!a.end) {
+            head = `<span class="spin"></span><span class="t ts-sum">${esc(tt('工作中', 'Working'))}</span>${countHtml}`
+        } else if (a.end === 'done') {
+            const labelText = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done')
+            head = `<span class="ts-ok">✓</span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}`
+        } else {
+            const leadIcon = a.end === 'failed' ? '<span class="ts-err">×</span>' : '<span class="ts-ok">·</span>'
+            const labelText = dur
+                ? tt(`已工作 ${dur}`, `Worked for ${dur}`)
+                : (countText ? tt(`已执行 ${countText}`, `Ran ${countText}`) : tt('工具执行', 'Tool steps'))
+            head = `${leadIcon}<span class="t ts-sum">${esc(labelText)}</span>${dur ? countHtml : ''}${badge(a.end)}`
+        }
     } else {
         const stepBadge = (a.end || hasSkills) ? taskSummaryBadge(steps) : ''
         head = `<span class="k action">${L('action')}</span><span class="t">${esc(a.call)}</span>${stepBadge}${took}${badge(a.end)}`
@@ -871,10 +863,10 @@ function activity(actions, live, rowIdx = 0, ctx = {}) {
     const worst = counts.pending ? null : WORST.find((end) => counts[end])
     const first = actions[0].start, lastStop = Math.max(...actions.map((a) => a.stop || 0))
     const dur = first && lastStop > first ? seconds(lastStop - first) : ''
-    const lead = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成动作', 'Ran actions')
+    const lead = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done')
     const statusNote = worst && worst !== 'done' ? ` · <span class="sum-st is-${esc(worst)}">${esc(outcome(worst))}</span>` : ''
     const sumKey = actions[0].seq != null ? `sumup:${actions[0].seq}` : `sumup:${rowIdx}`
-    return `<details class="pe acts sumup" data-dk="${esc(sumKey)}"><summary><span class="t">${esc(lead)} · ${tt(`${actions.length} 个动作`, `${actions.length} actions`)}${statusNote}</span></summary><div class="al">${list}</div></details>`
+    return `<details class="pe acts sumup" data-dk="${esc(sumKey)}"><summary><span class="t">${esc(lead)} · ${tt(`${actions.length} 项操作`, actions.length === 1 ? '1 action' : `${actions.length} actions`)}${statusNote}</span></summary><div class="al">${list}</div></details>`
 }
 
 // The approval request, asked as Claude Code asks for a permission.
@@ -882,9 +874,9 @@ export function approvalCard(a, ctx) {
     const pending = !a.state || a.state === 'waiting'
     const code = esc(a.code || '')
     const where = [a.verb, ctx.titles && a.in_chat ? ctx.titles[a.in_chat] || a.in_chat : a.place, a.why].filter(Boolean).map(esc).join(' · ')
-    const head = `<div class="ah"><b>${esc(a.what || a.verb || tt('要你批准', 'Needs your approval'))}</b><span class="code">${code}</span></div>` + (where ? `<p>${where}</p>` : '')
+    const head = `<div class="ah"><b>${esc(a.what || a.verb || tt('需要批准', 'Approval required'))}</b><span class="code">${code}</span></div>` + (where ? `<p>${where}</p>` : '')
     if (!pending) {
-        const done = { approved: ['done', tt('已同意', 'Allowed')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('没人批准，已取消', 'Nobody answered: cancelled')],
+        const done = { approved: ['done', tt('已批准', 'Approved')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('超时已取消', 'Timed out · cancelled')],
             elsewhere: ['unknown', tt('已在别处处理', 'Handled elsewhere')] }[a.state] || ['unknown', a.state]
         const why = a.reason && !['approved', 'rejected'].includes(a.reason) ? ` — ${esc(a.reason)}` : ''
         return `<div class="pe card ask" data-code="${code}">${head}<div class="na"><span class="oc ${done[0]}">${esc(done[1])}</span><span class="w">${why}</span></div></div>`
@@ -894,7 +886,7 @@ export function approvalCard(a, ctx) {
         + `<div class="opts"><button type="button" class="ao" data-act="approve" data-arg="${code}"><kbd>1</kbd><span>${tt('允许一次', 'Allow once')}</span></button>`
         + `<button type="button" class="ao" data-act="approve-session" data-arg="${code}"><kbd>2</kbd><span>${tt('本会话始终允许', 'Allow for this session')}</span></button>`
         + `<button type="button" class="ao" data-act="decline-why" data-arg="${code}"><kbd>3</kbd><span>${tt('拒绝并说明', 'Deny and explain')}</span><kbd>Esc</kbd></button></div>`
-        + `<div class="why" hidden><input type="text" aria-label="${tt('换个什么做法', 'What to do differently')}" placeholder="${tt('说明原因或改法（可选）', 'Reason or alternative (optional)')}"><button type="button" class="b" data-act="decline" data-arg="${code}">${tt('拒绝', 'Deny')}</button></div>`
+        + `<div class="why" hidden><input type="text" aria-label="${tt('补充说明或替代方案', 'Reason or alternative')}" placeholder="${tt('说明原因或改法（可选）', 'Reason or alternative (optional)')}"><button type="button" class="b" data-act="decline" data-arg="${code}">${tt('拒绝', 'Deny')}</button></div>`
         + (a.expires ? `<small class="exp">${tt(`到期 ${clock(a.expires)}`, `Expires ${clock(a.expires)}`)}</small>` : '')
         + `</div>`
 }
@@ -903,15 +895,15 @@ export function approvalCard(a, ctx) {
 function failedCard(r, hadActions = false) {
     const act = (name, glyph, zh, en) => `<button type="button" data-act="${name}" data-arg="${r.seq}">${icon(glyph, 14)}${tt(zh, en)}</button>`
     const primary = hadActions ? act('turn-continue', 'play', '继续', 'Continue') : act('turn-retry', 'retry', '重试', 'Retry')
-    return `<div class="pe card fail" role="group" aria-label="${tt('这一回合失败了', 'This turn failed')}"><div class="ah"><b>${icon('alert')}<span>${tt('这一回合失败了', 'This turn failed')}</span></b>${r.code ? `<span class="code">${esc(r.code)}</span>` : ''}</div>`
-        + `<p class="why">${esc(r.error || tt('后台没有说明原因。', 'The host gave no reason.'))}</p>`
+    return `<div class="pe card fail" role="group" aria-label="${tt('执行失败', 'Failed')}"><div class="ah"><b>${icon('alert')}<span>${tt('执行失败', 'Failed')}</span></b>${r.code ? `<span class="code">${esc(r.code)}</span>` : ''}</div>`
+        + `<p class="why">${esc(r.error || tt('未返回具体原因。', 'No details returned.'))}</p>`
         + (r.fix ? `<p class="fix">${esc(r.fix)}</p>` : '')
         + `<div class="na">${primary}${act('turn-model', 'model', '换模型', 'Switch model')}${act('turn-logs', 'log', '打开日志', 'Open logs')}${act('turn-copy', 'copy', '复制错误', 'Copy error')}</div></div>`
 }
 
 function limitCard(fix) {
-    return `<div class="pe card"><div class="ah"><b>${tt('今天的额度用完了', "Today's limit is reached")}</b></div><p>${tt('0:00 重置。', 'It resets at 0:00.')}</p>${fix ? `<p>${esc(fix)}</p>` : ''}`
-        + `<div class="na"><button type="button" class="pri" data-act="settings" data-arg="usage">${tt('提高今天的额度', "Raise today's limit")}</button><button type="button" data-act="card-dismiss">${tt('知道了', 'OK')}</button></div></div>`
+    return `<div class="pe card"><div class="ah"><b>${tt('今日额度已用完', 'Daily limit reached')}</b></div><p>${tt('将于 0:00 重置。', 'Resets at 0:00.')}</p>${fix ? `<p>${esc(fix)}</p>` : ''}`
+        + `<div class="na"><button type="button" class="pri" data-act="settings" data-arg="usage">${tt('调整今日额度', 'Adjust daily limit')}</button><button type="button" data-act="card-dismiss">${tt('知道了', 'OK')}</button></div></div>`
 }
 
 // The summary on return: what it did, learned and spent, and what waits for approval.
@@ -919,7 +911,7 @@ export function summaryCard(s) {
     const lines = String(s.text || '').split(/\r?\n/).filter((x) => x.trim())
     const items = lines.filter((x) => x.startsWith('- ')).map((x) => x.slice(2))
     const head = lines.find((x) => !x.startsWith('- '))
-    return `<div class="pe card"><div class="ah"><b>${s.since ? tt('自从 ', 'Since ') + esc(when(s.since)) : esc(head || tt('摘要', 'Summary'))}</b></div>`
+    return `<div class="pe card"><div class="ah"><b>${s.since ? esc(tt(`自 ${when(s.since)} 起`, `Since ${when(s.since)}`)) : esc(head || tt('摘要', 'Summary'))}</b></div>`
         + (items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '')
         + `<button type="button" class="lnk" data-act="customizations" data-arg="skills">${tt('打开技能与自定义 →', 'Open Skills & Customizations →')}</button></div>`
 }
@@ -947,7 +939,7 @@ export function liveRow(live, ctx, now = null) {
     const waited = sinceNum != null && typeof now === 'number' && Number.isFinite(now) ? Math.max(0, now - sinceNum) : 0
     const dots = `<span class="dots"><b></b><b></b><b></b></span>`
     const thinking = live.reasoning && ctx.thinking
-        ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${esc(tt('正在想', 'Thinking'))}${live.text ? '' : dots}</summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
+        ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${esc(tt('思考中', 'Thinking'))}${live.text ? '' : dots}</summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
     const stepObj = live.step
         ? (typeof live.step === 'string'
             ? { label: live.step, since: live.since }

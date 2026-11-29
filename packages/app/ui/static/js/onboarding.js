@@ -49,7 +49,7 @@ export function signInOffer(holder, provider, ways, again) {
         box.querySelectorAll('button').forEach((x) => { x.disabled = true })
         said.innerHTML = `<span class="spin"></span>${tt('在打开的页面里完成登录…', 'Finish signing in on the page it opens…')}`
         const r = await post('/api/app/acp', { action: 'sign_in', id: provider, method: ways[Number(b.dataset.way)].id })
-        if (!r.ok) { box.querySelectorAll('button').forEach((x) => { x.disabled = false }); said.innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('没登录上', 'the sign-in did not go through'))}</span>${r.fix ? ` ${esc(r.fix)}` : ''}`; return }
+        if (!r.ok) { box.querySelectorAll('button').forEach((x) => { x.disabled = false }); said.innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('登录失败', 'Sign-in failed'))}</span>${r.fix ? ` ${esc(r.fix)}` : ''}`; return }
         said.innerHTML = `<span class="c-done">✓ ${tt('已登录', 'signed in')}</span>`
         again()
     } })
@@ -103,13 +103,13 @@ export async function modelDialog(app, { first = false, after } = {}) {
 <div class="opt-extra"></div>
 <div class="kept" hidden></div>
 
-${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-import>${tt(`在本机发现一个 ${KIND[f.elsewhere[0]] || f.elsewhere[0]} 身份 · 把它接过来`, `A ${KIND[f.elsewhere[0]] || f.elsewhere[0]} agent is on this computer · bring it over`)}</button>` : ''}
-<div class="row"><span class="res" role="status"></span>${first ? `<button type="button" class="btn quiet" data-later>${tt('稍后再选模型', 'Choose a model later')}</button>` : `<button type="button" class="btn quiet" data-cancel>${tt('取消', 'Cancel')}</button>`}<button type="button" class="btn" data-try data-default>${tt('试一下', 'Try it')}</button></div>`)
+${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-import>${tt(`检测到本机已有 ${KIND[f.elsewhere[0]] || f.elsewhere[0]} 身份 · 导入`, `Found local ${KIND[f.elsewhere[0]] || f.elsewhere[0]} agent · Import`)}</button>` : ''}
+<div class="row"><span class="res" role="status"></span>${first ? `<button type="button" class="btn quiet" data-later>${tt('稍后再选模型', 'Choose a model later')}</button>` : `<button type="button" class="btn quiet" data-cancel>${tt('取消', 'Cancel')}</button>`}<button type="button" class="btn" data-try data-default>${tt('测试连接', 'Test connection')}</button></div>`)
     let chosen = start, directory = null
     const extra = d.querySelector('.opt-extra')
     const btn = d.querySelector('[data-try]'), res = d.querySelector('.res'), later = d.querySelector('[data-later]'), cancel = d.querySelector('[data-cancel]')
     const keptBox = d.querySelector('.kept')
-    const reset = () => { delete btn.dataset.next; btn.textContent = tt('试一下', 'Try it'); res.innerHTML = ''; keptBox.hidden = true; keptBox.innerHTML = ''; d.classList.remove('is-kept') }
+    const reset = () => { delete btn.dataset.next; btn.textContent = tt('测试连接', 'Test connection'); res.innerHTML = ''; keptBox.hidden = true; keptBox.innerHTML = ''; d.classList.remove('is-kept') }
     // The source answered and one of its models is kept: which model, and how hard it thinks.
     // The source is the heading; the model and the effort are choices under it, as everywhere.
     const kept = async (entry) => {
@@ -129,15 +129,15 @@ ${effortRow(m)}
                 // another model of the same source: asked for one word too, then it is the default
                 const was = m.model
                 km.disabled = true
-                res.innerHTML = `<span class="spin"></span>${tt('换成它，先问它一个词…', 'switching: asking it for one word first…')}`
+                res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
                 const r = await post('/api/app/onboard', { provider: m.provider, model: km.value })
                 if (r.ok && r.data && r.data.ok) {
-                    res.innerHTML = `<span class="c-done">✓ ${tt(`${models.modelLabel(r.data)} 通了 · ${r.data.seconds} 秒 · 已保存`, `${models.modelLabel(r.data)} answered · ${r.data.seconds} s · saved`)}</span>`
+                    res.innerHTML = `<span class="c-done">✓ ${tt(`${models.modelLabel(r.data)} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${models.modelLabel(r.data)} connected · ${r.data.seconds} s · saved`)}</span>`
                     await post('/api/app/settings', { model: { reasoning_effort: 'default' } })
                     drawKept(r.data, list)
                 } else {
                     km.value = was; km.disabled = false
-                    res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('没通', 'it did not answer'))}</span>${(r.data && r.data.fix) || r.fix ? `<small class="fix">${esc((r.data && r.data.fix) || r.fix)}</small>` : ''}`
+                    res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('连接失败', 'Connection failed'))}</span>${(r.data && r.data.fix) || r.fix ? `<small class="fix">${esc((r.data && r.data.fix) || r.fix)}</small>` : ''}`
                 }
             }
         }
@@ -166,8 +166,8 @@ ${effortRow(m)}
         if (!directory) directory = get('/api/app/acp', { registry: 1 }).then((got) => got && (got.agents || []).filter((a) => a.state === 'available' && a.runs_here !== false && !(f.agents || []).some((x) => x.provider === a.id)))
         const rows = await directory, pick = extra.querySelector('[data-a]')
         if (!pick) return
-        if (!rows) { directory = null; pick.innerHTML = `<option value="">${tt('目录没有读出来；再选一次这一项重试', 'the registry could not be read; choose this row again to retry')}</option>`; return }
-        pick.innerHTML = `<option value="">${tt('选一个 agent', 'Choose an agent')}</option>` + rows.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.id)}</option>`).join('')
+        if (!rows) { directory = null; pick.innerHTML = `<option value="">${tt('无法加载目录，请重新选择重试', 'Failed to load registry; select again to retry')}</option>`; return }
+        pick.innerHTML = `<option value="">${tt('选择代理', 'Select an agent')}</option>` + rows.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.id)}</option>`).join('')
         pick.onchange = reset
     }
     // one of them is chosen, as radio buttons are: a click or the arrow keys move the choice
@@ -197,21 +197,21 @@ ${effortRow(m)}
         const body = { provider: o.provider, model: o.model, ...(o.name ? { name: o.name } : {}) }
         if (o.more) {
             const pick = d.querySelector('[data-a]')
-            if (!pick || !pick.value) { res.innerHTML = `<span class="c-failed">✕ ${tt('先从目录里选一个 agent。', 'Choose an agent of the registry first.')}</span>`; return }
+            if (!pick || !pick.value) { res.innerHTML = `<span class="c-failed">✕ ${tt('请先从目录中选择一个代理。', 'Select an agent from the registry first.')}</span>`; return }
             body.provider = pick.value; body.model = 'default'; body.name = pick.selectedOptions[0].textContent
         } else if (o.fresh) {
             body.provider = d.querySelector('[data-p]').value; body.model = d.querySelector('[data-m]').value
             body.key = d.querySelector('[data-k]').value; body.base_url = d.querySelector('[data-u]').value || null
         } else if (o.ask) body.model = d.querySelector('[data-m]').value || o.model
-        res.innerHTML = `<span class="spin"></span>${tt('正在试一次调用…', 'making one call…')}`
+        res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         const r = await post('/api/app/onboard', body)
         if (r.ok && r.data && r.data.ok) {
-            res.innerHTML = `<span class="c-done">✓ ${tt(`${r.data.source || ''} 通了 · ${r.data.seconds} 秒 · 已保存`, `${r.data.source || 'it'} answered · ${r.data.seconds} s · saved`)}</span>`
+            res.innerHTML = `<span class="c-done">✓ ${tt(`${r.data.source || ''} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${r.data.source || 'Model'} connected · ${r.data.seconds} s · saved`)}</span>`
             btn.textContent = tt('继续', 'Continue'); btn.dataset.next = '1'
             btn.focus()
             kept(r.data)
         } else {
-            const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('没通', 'it did not answer')
+            const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('连接失败', 'Connection failed')
             const fix = (r.data && r.data.fix) || r.fix || ''
             res.innerHTML = `<span class="c-failed">✕ ${esc(why)}</span>${fix ? `<small class="fix">${esc(fix)}</small>` : ''}`
             // not signed in, and it can be signed in to from here: its own ways, then tried again
@@ -291,9 +291,9 @@ export function preferencesStep(app, d, f) {
     d.innerHTML = `${steps(NAMES(), 2)}<h5 id="dlg-title">${tt('使用偏好', 'Preferences')}</h5>
 <label><span>${tt('每日额度（美元）', 'Daily limit (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-budget placeholder="${tt('0 = 不设上限', '0 = no limit')}"></label>
 <label><span>${tt('无价调用每日上限', 'Daily unpriced calls')}</span><input class="field" type="number" min="0" max="1000000" step="10" data-pref-calls placeholder="${tt('0 = 不设上限', '0 = no limit')}"></label>
-<label><span>${tt('留给你的部分（美元）', 'Reserved for you (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-reserve placeholder="${tt('0 = 不预留', '0 = none')}"></label>
+<label><span>${tt('用户预留额度（美元）', 'Reserved for you (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-reserve placeholder="${tt('0 = 不预留', '0 = none')}"></label>
 <label><span>${tt('自主运行', 'Acting on its own')}</span><select class="field" data-pref-proactive>
-  <option value="off" selected>${tt('关：有事找它才醒', 'Off: only when called')}</option>
+  <option value="off" selected>${tt('关闭（仅在被调用时响应）', 'Off (only when invoked)')}</option>
   <option value="learn_only">${tt('只为学习', 'Only to learn')}</option>
   <option value="on">${tt('打开', 'On')}</option>
 </select></label>
@@ -367,7 +367,7 @@ export async function importDialog(app) {
     const here = ((await get('/api/app/elsewhere')) || {}).found || []
     const d = dialog(`<h5>${tt('从 OpenClaw 或 Hermes 导入', 'Import from OpenClaw or Hermes')}</h5>
 ${here.map((f) => `<button type="button" class="opt" data-kind="${esc(f.kind)}"><b>${esc(KIND[f.kind] || f.kind)}</b><small>${esc(f.folder)}</small></button>`).join('') || `<p class="note">${tt('这台电脑上没有找到 OpenClaw 或 Hermes。', 'No OpenClaw or Hermes agent on this computer.')}</p>`}
-<label><span>${tt('或者领养', 'Or adopt')}</span><input class="field" placeholder="${tt('分享链接、文件或角色卡', 'a share link, a file or a character card')}"></label>
+<label><span>${tt('或从外部导入', 'Or import from')}</span><input class="field" placeholder="${tt('分享链接、文件或角色卡', 'a share link, a file or a character card')}"></label>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('关闭', 'Close')}</button><button type="button" class="btn" data-default>${tt('导入', 'Import')}</button></div>`)
     let kind = here.length ? here[0].kind : null
     $$('[data-kind]', d).forEach((b, i) => { b.classList.toggle('on', i === 0); b.onclick = () => { kind = b.dataset.kind; $$('[data-kind]', d).forEach((x) => x.classList.toggle('on', x === b)) } })
@@ -375,7 +375,7 @@ ${here.map((f) => `<button type="button" class="opt" data-kind="${esc(f.kind)}">
     press(d.querySelector('[data-default]'), async () => {
         const source = d.querySelector('input').value.trim(), res = d.querySelector('.res')
         res.innerHTML = '<span class="spin"></span>'
-        const r = source ? await post('/api/agent/take', { action: 'adopt', source }) : kind ? await post('/api/app/elsewhere', { kind }) : { ok: false, error: tt('选一个，或填一个来源', 'choose one, or give a source') }
+        const r = source ? await post('/api/agent/take', { action: 'adopt', source }) : kind ? await post('/api/app/elsewhere', { kind }) : { ok: false, error: tt('请选择一项或输入来源', 'Select an option or enter a source') }
         if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
         const made = r.data.identity || r.data.id
         res.innerHTML = `<span class="c-done">✓ ${tt('新身份', 'new identity')} ${esc(made || '')}</span>`

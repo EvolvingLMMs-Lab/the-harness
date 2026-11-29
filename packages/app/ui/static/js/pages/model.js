@@ -28,7 +28,7 @@ let draft = null
 export async function draw(ctx) {
     c = ctx
     const [s, got, f] = await Promise.all([ctx.get('/api/app'), ctx.get('/api/app/models'), ctx.get('/api/app/found')])
-    if (!got) return problem(failed.get('/api/app/models'), { title: tt('模型列表没有读出来', 'The models could not be read'), retry: 'settings' })
+    if (!got) return problem(failed.get('/api/app/models'), { title: tt('无法加载模型列表', 'Failed to load models'), retry: 'settings' })
     status = s || {}; list = got.models || []; found = f || { agents: [], keys: [], local: [] }
     const llm = status.llm || {}
     const usable = list.filter((m) => m.enabled !== false)
@@ -38,14 +38,14 @@ export async function draw(ctx) {
     // the models under their sources; each source's last row opens every other model it offers
     const grouped = (chosen, more) => groups.map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => option(m, m.id === chosen)).join('')}${more ? `<option value="more:${esc(g.provider)}">${esc(tt('浏览更多模型…', 'Browse more models…'))}</option>` : ''}</optgroup>`).join('')
     const pick = draft && usable.some((m) => m.id === draft) ? draft : llm.id
-    const state = llm.ready === false ? mark(tt('还不能用', 'not usable yet'), 'prop') : llm.model ? mark(tt('可用', 'ready'), 'eff') : ''
+    const state = llm.ready === false ? mark(tt('不可用', 'unavailable'), 'prop') : llm.model ? mark(tt('可用', 'ready'), 'eff') : ''
     const main = `<div class="lg">${tt('主模型', 'Main model')}</div>`
         + (usable.length ? `<div class="apply" data-main>`
-            + `<div class="sr"><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b></div><div class="ctl"><select aria-labelledby="mm-default" data-default-model data-was="${esc(llm.id || '')}">${llm.id && !usable.some((m) => m.id === llm.id) ? `<option value="" selected>${esc(shown(llm) || tt('没有选', 'none chosen'))}</option>` : ''}${grouped(pick, true)}</select></div></div>`
+            + `<div class="sr"><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b></div><div class="ctl"><select aria-labelledby="mm-default" data-default-model data-was="${esc(llm.id || '')}">${llm.id && !usable.some((m) => m.id === llm.id) ? `<option value="" selected>${esc(shown(llm) || tt('未选择', 'none selected'))}</option>` : ''}${grouped(pick, true)}</select></div></div>`
             + `<div class="sr"><div><b id="mm-effort">${tt('思考强度', 'Reasoning effort')}</b></div><div class="ctl"><select aria-labelledby="mm-effort" data-default-effort data-was="${esc(ctx.value('model.reasoning_effort') || 'default')}"></select></div></div>`
             + `<div class="sr"><div><b id="mm-own">${tt(`“${ctx.name}”用的模型`, `Model of "${ctx.name}"`)}</b></div><div class="ctl"><select aria-labelledby="mm-own" data-own-model data-was="${esc(mine)}"><option value="">${tt('跟随默认模型', 'Follow default model')}</option>${grouped(mine, false)}</select></div></div>`
             + `<div class="applyrow"><span class="res" role="status"></span><button type="button" class="b quiet" data-act="model-reset" hidden>${tt('取消', 'Cancel')}</button><button type="button" class="b pri" data-act="model-apply" disabled>${tt('应用', 'Apply')}</button></div></div>`
-            : empty(tt('还没有可用的模型', 'No model is set up yet'), ''))
+            : empty(tt('暂无可用模型', 'No models configured'), ''))
         + ctx.setting('model.max_output_tokens') + ctx.setting('model.checker') + ctx.setting('model.vision')
     // every model that is kept, under its source
     const all = models.bySource(list)
@@ -55,7 +55,7 @@ export async function draw(ctx) {
             actions: act(m.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable'), 'model-enable', m.id, { more: `data-on="${m.enabled === false ? 1 : 0}"` })
                 + act(tt('移除', 'Remove'), 'model-remove', m.id, { danger: true }) })).join('')
         + `<div class="btns"><button type="button" class="b" data-act="model-more" data-arg="${esc(g.provider)}" data-source="${esc(g.label)}">${icon('plus', 14)}${esc(tt('浏览更多模型…', 'Browse more models…'))}</button></div>`).join('')
-        || `<div class="lg">${tt('模型', 'Models')}</div>` + empty(tt('还没有保存任何模型', 'No model is kept yet'))
+        || `<div class="lg">${tt('模型', 'Models')}</div>` + empty(tt('暂无已保存模型', 'No saved models'))
     const source = (title, sub, p, m, note) => row({ title: esc(title), sub: esc(sub), marks: note || '',
         actions: act(tt('添加…', 'Add…'), 'model-add', '', { more: `data-provider="${esc(p)}" data-model="${esc(m || '')}"` }) })
     const agentMark = (a) => a.installed === false && a.standalone ? mark(tt('可安装', 'can be installed'), 'none') : a.installed === false ? mark(tt('未安装', 'not installed'), 'off') : a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('未登录', 'not signed in'), 'prop') : ''
@@ -97,7 +97,7 @@ export function wire(ctx, pane) {
     const drafted = () => {
         const changed = selects.some((x) => x.value !== x.dataset.was)
         apply.disabled = !changed; reset.hidden = !changed
-        res.textContent = changed ? tt('还没应用', 'Not applied yet') : ''
+        res.textContent = changed ? tt('尚未应用', 'Unapplied changes') : ''
     }
     let before = base.value
     for (const s of selects) s.onchange = () => {
@@ -120,17 +120,17 @@ async function apply() {
     const base = box.querySelector('[data-default-model]'), own = box.querySelector('[data-own-model]')
     const busy = ((await c.get('/api/agent/life', { identity: c.id })) || {}).busy || []
     if (busy.length) {
-        const go = await confirm({ title: tt('它正在做事，现在换模型？', 'It is at work. Switch the model now?'),
-            text: tt(`${busy.length} 个对话里的回合正在进行；它们从下一次调用模型起用新模型，整个对话会被重新读一遍。`, `A turn is running in ${busy.length} chat${busy.length === 1 ? '' : 's'}; from their next model call they use the new model, which reads each conversation again.`),
-            yes: tt('仍然切换', 'Switch anyway'), no: tt('保留现在的模型', 'Keep current model') })
+        const go = await confirm({ title: tt('当前有任务正在运行，确定切换模型？', 'Tasks are running. Switch model now?'),
+            text: tt(`${busy.length} 个对话正在运行；下一次调用模型起将切换至新模型，并重新读取完整对话。`, `A turn is running in ${busy.length} chat${busy.length === 1 ? '' : 's'}; the new model will take effect on the next call and re-read each conversation.`),
+            yes: tt('仍然切换', 'Switch anyway'), no: tt('保持当前模型', 'Keep current model') })
         if (!go) return
     }
     if (base.value !== base.dataset.was) {
         const m = list.find((x) => x.id === base.value)
-        res.innerHTML = `<span class="spin"></span>${tt('先问它一个词…', 'asking it for one word first…')}`
+        res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         const r = await post('/api/app/onboard', { provider: m.provider, model: m.model, base_url: m.base_url || null })
         if (!(r.ok && r.data && r.data.ok)) {
-            const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('它没有回答', 'it did not answer')
+            const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('未收到响应', 'No response')
             res.innerHTML = `<span class="c-failed">✕ ${esc(why)}</span><small class="fix">${esc((r.data && r.data.fix) || r.fix || '')}</small>`
             return
         }
@@ -183,8 +183,8 @@ async function add(given = {}) {
     const body = () => ({ provider: p.value, model: m.value.trim() || (p.value.startsWith('acp:') ? 'default' : ''), base_url: u.value.trim() || null, ...(k.value ? { key: k.value } : {}) })
     const answer = (r, kept, again) => {
         const ok = r.ok && r.data && r.data.ok !== false
-        if (ok) res.innerHTML = `<span class="c-done">✓ ${tt(`它回答了${r.data.seconds !== undefined ? ` · ${r.data.seconds} 秒` : ''}${kept ? ' · 已设为默认' : ''}`, `it answered${r.data.seconds !== undefined ? ` · ${r.data.seconds} s` : ''}${kept ? ' · it is the default now' : ''}`)}</span>`
-        else res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('它没有回答', 'it did not answer'))}</span><small class="fix">${esc((r.data && r.data.fix) || r.fix || '')}</small>`
+        if (ok) res.innerHTML = `<span class="c-done">✓ ${tt(`连接成功${r.data.seconds !== undefined ? ` · ${r.data.seconds} 秒` : ''}${kept ? ' · 已设为默认' : ''}`, `it answered${r.data.seconds !== undefined ? ` · ${r.data.seconds} s` : ''}${kept ? ' · it is the default now' : ''}`)}</span>`
+        else res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('未收到响应', 'No response'))}</span><small class="fix">${esc((r.data && r.data.fix) || r.fix || '')}</small>`
         // not signed in, and it can be signed in to from here: its own ways, then the same step again
         if (!ok) signInOffer(res, p.value, r.data && r.data.sign_in, again)
         return ok
@@ -193,12 +193,12 @@ async function add(given = {}) {
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-test]'), async () => {
         if (missing()) return
-        res.innerHTML = `<span class="spin"></span>${tt('正在试一次调用…', 'making one call…')}`
+        res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         answer(await post('/api/app/model/test', body()), false, () => d.querySelector('[data-test]').click()) // one real call; nothing is kept
     })
     press(d.querySelector('[data-default]'), async () => {
         if (missing()) return
-        res.innerHTML = `<span class="spin"></span>${tt('先问它一个词，答得出来才保存…', 'asking it for one word; it is kept only when it answers…')}`
+        res.innerHTML = `<span class="spin"></span>${tt('正在测试连接，通过后保存…', 'Testing connection before saving…')}`
         if (!answer(await post('/api/app/onboard', body()), true, () => d.querySelector('[data-default]').click())) return
         await c.app.modelHint()
         setTimeout(() => { if (d.isConnected) closeDialog(); c.reload() }, 700)

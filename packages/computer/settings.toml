@@ -71,7 +71,7 @@ default = "off"
 kind = "choice"
 choices = ["off", "tiled", "cascade"]
 about = "background browsers headless (off), or as windows on a screen, one per conversation or agent, opening as each starts, to watch or record them: tiled in a grid (tiled), or overlapping in a cascade as a person leaves windows, each agent's pointer shown with its name (cascade)"
-title = { en = "Show the background browsers", zh = "把后台浏览器显示出来" }
+title = { en = "Show background browsers", zh = "显示后台浏览器窗口" }
 about_zh = "后台浏览器是无头的（off），还是作为屏幕上的窗口，每个对话或 agent 一个，方便观看或录制：平铺成网格（tiled），或像人留下的窗口那样层叠，每个 agent 的指针带着它的名字（cascade）。"
 labels = { off = { en = "Hidden (headless)", zh = "不显示（无头）" }, tiled = { en = "Windows in a grid", zh = "窗口平铺" }, cascade = { en = "Windows in a cascade", zh = "窗口层叠" } }
 
@@ -106,7 +106,7 @@ default = 2
 kind = "int"
 bounds = [0, 16]
 about = "displays of their own (display workspaces: a display server or a virtual machine each) that may run at once"
-title = { en = "Displays of its own at once", zh = "同时运行的独立显示器" }
+title = { en = "Concurrent isolated displays", zh = "独立显示并发数" }
 about_zh = "同时可以运行几块它自己的显示器（display 工作区：各自一个显示服务器或一台虚拟机）。"
 applies = "now"
 
@@ -115,7 +115,7 @@ default = "auto"
 kind = "choice"
 choices = ["auto", "local", "vm"]
 about = "what a display workspace runs on: auto (Linux: a display server; Windows and macOS: a virtual machine), local (a display server, Linux), vm (a virtual machine)"
-title = { en = "What a display of its own runs on", zh = "独立显示器用什么运行" }
+title = { en = "Isolated display backend", zh = "独立显示运行后端" }
 about_zh = "display 工作区运行在什么上：auto（Linux 用显示服务器，Windows 和 macOS 用虚拟机）、local（显示服务器，Linux）、vm（虚拟机）。"
 labels = { auto = { en = "Automatic", zh = "自动" }, local = { en = "A display server (Linux)", zh = "显示服务器（Linux）" }, vm = { en = "A virtual machine", zh = "虚拟机" } }
 advanced = true

@@ -29,7 +29,7 @@ async function skillHtml(ctx, s) {
     const open = opened.has(s.name)
     const head = row({ title: `<button type="button" class="disc" data-act="skill-open" data-arg="${esc(s.name)}" aria-expanded="${open}">${icon(open ? 'down' : 'right', 12)}<span>${esc(s.description || s.name)}</span></button>`,
         sub: esc([s.description ? s.name : '', from(ctx.app, s)].filter(Boolean).join(' · ')),
-        marks: mark(e.text, e.cls) + (s.archived ? mark(tt('已归档', 'archived'), 'off') : s.waiting ? mark(tt('等你批准', 'waits for you'), 'prop') : '') + `<span class="fv">${tt(`用过 ${s.uses ?? 0} 次`, `${s.uses ?? 0} use${s.uses === 1 ? '' : 's'}`)}</span>`,
+        marks: mark(e.text, e.cls) + (s.archived ? mark(tt('已归档', 'archived'), 'off') : s.waiting ? mark(tt('待批准', 'pending'), 'prop') : '') + `<span class="fv">${tt(`用过 ${s.uses ?? 0} 次`, `${s.uses ?? 0} use${s.uses === 1 ? '' : 's'}`)}</span>`,
         cls: s.archived ? 'dim' : '' })
     if (!open) return head
     const files = await ctx.get('/api/app/skill', { identity: ctx.id, name: s.name })
@@ -73,7 +73,7 @@ export async function draw(ctx) {
     c = ctx
     const [got, tree, sources, models] = await Promise.all([ctx.get('/api/agent/learned', { identity: ctx.id }), ctx.get('/api/agent/tree', { identity: ctx.id, path: path.join('/') }),
         ctx.get('/api/agent/skill_sources', { identity: ctx.id }), ctx.get('/api/app/models')])
-    if (!got) return problem(failed.get('/api/agent/learned'), { title: tt('学到的东西没有读出来', 'What it learned could not be read'), retry: 'settings' })
+    if (!got) return problem(failed.get('/api/agent/learned'), { title: tt('无法加载学习记录', 'Failed to load learning data'), retry: 'settings' })
     skills = got.skills || []
     const raw = got.memory || {}
     const memory = Array.isArray(raw) ? raw : Object.entries(raw).map(([key, v]) => (typeof v === 'string' ? { key, text: v } : { key, ...v }))
@@ -83,15 +83,15 @@ export async function draw(ctx) {
     const rows = await Promise.all(skills.map((s) => skillHtml(ctx, s)))
     return ``
         + ctx.setting('learning.mode') + ctx.setting('learning.admission') + ctx.setting('learning.review_model', { choices: review }) + ctx.setting('learning.active_minutes')
-        + `<div class="lg">${tt('技能', 'Skills')}</div>` + (rows.length ? rows.join('') : empty(tt('还没有学会技能', 'No skills learned yet'), ''))
+        + `<div class="lg">${tt('技能', 'Skills')}</div>` + (rows.length ? rows.join('') : empty(tt('暂无已学习技能', 'No learned skills yet'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="settings" data-arg="connectors">${tt('技能来源…', 'Skill sources…')}</button></div>`
-        + `<div class="lg">${tt('反射树', 'Tree of reactions')}</div>`
-        + (tree ? treeHtml(tree) : problem(failed.get('/api/agent/tree'), { title: tt('反射树没有读出来', 'The tree could not be read'), retry: 'settings' }))
+        + `<div class="lg">${tt('行为树', 'Behavior tree')}</div>`
+        + (tree ? treeHtml(tree) : problem(failed.get('/api/agent/tree'), { title: tt('无法加载行为树', 'Failed to load behavior tree'), retry: 'settings' }))
         + `<div class="lg">${tt('记忆', 'Memory')}</div>` + (memory.length ? memory.map((m) => {
             const e = evidence(m.scope || 'private')
             return row({ title: esc(m.text || m.key), sub: esc([m.text ? m.key : '', m.chat ? chatTitle(ctx.app, m.chat) : '', m.source, m.updated ? when(m.updated) : ''].filter(Boolean).join(' · ')),
-                marks: mark(e.text, e.cls), actions: m.key ? act(tt('忘掉', 'Forget'), 'memory-forget', m.key, { danger: true }) : '' })
-        }).join('') : empty(tt('还没有记忆', 'Nothing remembered yet'), ''))
+                marks: mark(e.text, e.cls), actions: m.key ? act(tt('删除', 'Delete'), 'memory-forget', m.key, { danger: true }) : '' })
+        }).join('') : empty(tt('暂无记忆', 'No memories yet'), ''))
         + (shared.length ? `<div class="lg">${tt('共享库 · 只读', 'Shared libraries · read only')}</div>` + shared.map((l) => row({ title: esc(l.name || l), sub: esc([l.package, l.folder || l.path].filter(Boolean).join(' · ')),
             marks: l.entries !== undefined ? `<span class="fv">${tt(`${l.entries} 项`, `${l.entries} entries`)}</span>` : '' })).join('') : '')
 }
@@ -126,7 +126,7 @@ export function actions(app) {
         if (await learned('delete', n.dataset.arg)) { opened.delete(n.dataset.arg); return c.reload() }
     })
     on('memory-forget', async (n) => {
-        if (!(await confirm({ title: tt('忘掉这条记忆？', 'Forget this memory?'), text: n.dataset.arg, yes: tt('忘掉', 'Forget'), danger: true }))) return
+        if (!(await confirm({ title: tt('删除这条记忆？', 'Delete this memory?'), text: n.dataset.arg, yes: tt('删除', 'Delete'), danger: true }))) return
         if (await learned('forget', n.dataset.arg)) return c.reload()
     })
     on('tree-up', (n) => { path = path.slice(0, +n.dataset.arg); return c.reload() })
@@ -139,7 +139,7 @@ export function actions(app) {
     on('tree-do', (n) => tree({ action: n.dataset.what, path: [...path, n.dataset.arg].join('/') }))
     on('tree-move', (n) => tree({ action: 'move', name: n.dataset.arg, under: path[path.length - 1] || null, before: n.dataset.before, path: path.join('/') }))
     on('tree-remove', async (n) => {
-        if (!(await confirm({ title: tt('删除这个节点？', 'Delete this node?'), text: tt('它下面的节点一起删掉。出厂的节点只能停用。', 'The nodes under it go with it. Built-in nodes can only be disabled.'), yes: tt('删除', 'Delete'), danger: true }))) return
+        if (!(await confirm({ title: tt('删除这个节点？', 'Delete this node?'), text: tt('子节点将一并删除；内置节点仅支持停用。', 'Child nodes will also be removed; built-in nodes can only be disabled.'), yes: tt('删除', 'Delete'), danger: true }))) return
         return tree({ action: 'remove', path: [...path, n.dataset.arg].join('/') })
     })
 }

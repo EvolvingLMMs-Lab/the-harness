@@ -31,8 +31,8 @@ export const empty = (title, text = '', more = '') => `<div class="st st-empty">
 // p: what api.js keeps of a failure ({error, fix, log}); retry: the action a click runs again.
 export function problem(p, { title, retry, more = '' } = {}) {
     const said = p || {}
-    return `<div class="st st-problem" role="alert"><b>${icon('alert')}<span>${esc(title || tt('这一块没有加载出来', 'This part did not load'))}</span></b>`
-        + `<span class="why">${esc(said.error || tt('后台没有说明原因。', 'The host gave no reason.'))}</span>`
+    return `<div class="st st-problem" role="alert"><b>${icon('alert')}<span>${esc(title || tt('加载失败', 'Failed to load'))}</span></b>`
+        + `<span class="why">${esc(said.error || tt('未返回具体原因。', 'No details returned.'))}</span>`
         + (said.fix ? `<span class="fix">${esc(said.fix)}</span>` : '')
         + (said.log ? `<small>${esc(tt('日志：', 'Log: '))}${esc(said.log)}</small>` : '')
         + (retry || more ? `<div class="st-acts">${retry ? `<button type="button" class="b" data-act="${esc(retry)}">${icon('retry')}${esc(tt('重试', 'Try again'))}</button>` : ''}${more}</div>` : '')
@@ -411,7 +411,7 @@ export function toast(text, { error = false, fix = '', action = null } = {}) {
 }
 // A failed request (api.js post()) as a toast: the reason, and what to do about it.
 export function said(r, fallback = '') {
-    toast((r && r.error) || fallback || tt('没有成功', 'That did not work'), { error: true, fix: (r && r.fix) || '' })
+    toast((r && r.error) || fallback || tt('操作失败', 'Action failed'), { error: true, fix: (r && r.fix) || '' })
 }
 // Beside a control that was just changed: "Saved", or why it was not.
 export function flash(holder, text, { error = false, fix = '' } = {}) {
@@ -433,7 +433,7 @@ export async function copy(text, what = '') {
         let ok = false
         try { ok = document.execCommand('copy') } catch { ok = false }
         area.remove()
-        if (!ok) { toast(tt('没能复制到剪贴板', 'Could not copy to the clipboard'), { error: true }); return false }
+        if (!ok) { toast(tt('复制失败', 'Failed to copy to clipboard'), { error: true }); return false }
     }
     toast(what || tt('已复制', 'Copied'))
     return true

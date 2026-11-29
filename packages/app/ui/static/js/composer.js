@@ -797,8 +797,8 @@ export async function send(app, given) {
             return
         }
     }
-    if (files.some((f) => f.state === 'failed')) return toast(tt('有附件没传上去：先去掉它或重试，再发送。', 'An attachment was not uploaded: remove it or retry it, then send.'), { error: true })
-    if (files.some((f) => f.state === 'uploading')) return toast(tt('附件还在上传，稍等一下。', 'Attachments are still uploading; one moment.'))
+    if (files.some((f) => f.state === 'failed')) return toast(tt('部分附件上传失败，请移除或重试后再发送。', 'An attachment failed to upload. Remove or retry it before sending.'), { error: true })
+    if (files.some((f) => f.state === 'uploading')) return toast(tt('附件上传中，请稍候。', 'Attachments are still uploading.'))
     sending.add(originKey)
     const sentFiles = files.slice()
     const q = app.queue && app.queue[chat]
@@ -851,7 +851,7 @@ export async function send(app, given) {
             if (key(app) === originKey) drawFiles(app)
         }
         if (typed) restoreFailedDraft(app, origin, originKey, text)
-        return said(r, tt('没发出去', 'Not sent'))
+        return said(r, tt('发送失败', 'Failed to send'))
     }
     for (const f of sentFiles) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
     if (clientId && r.data && r.data.queued && app.identity.id === identity && typeof app.markPendingJob === 'function') {
@@ -898,7 +898,7 @@ async function upload(app, item) {
     try {
         data = await new Promise((done, fail) => { const reader = new FileReader(); reader.onload = () => done(String(reader.result).split(',')[1] || ''); reader.onerror = () => fail(reader.error); reader.readAsDataURL(item.file) })
     } catch (error) {
-        item.state = 'failed'; item.problem = { error: tt('这个文件读不出来。', 'This file could not be read.'), fix: String((error && error.message) || '') }
+        item.state = 'failed'; item.problem = { error: tt('无法读取该文件。', 'Could not read this file.'), fix: String((error && error.message) || '') }
         if (key(app) === where) drawFiles(app)
         return
     }
@@ -911,8 +911,8 @@ async function upload(app, item) {
     } else {
         item.state = 'failed'
         item.problem = r.status === 404
-            ? { error: tt('这个后台还不能接收附件。', 'This host cannot receive attachments yet.'), fix: tt('更新 The Harness 后再试；文件没有发出去。', 'Update The Harness and try again; the file was not sent.') }
-            : { error: r.error || tt('没传上去', 'The upload failed'), fix: r.fix || '' }
+            ? { error: tt('当前后台版本不支持上传附件。', 'This host version does not support attachments.'), fix: tt('请更新 The Harness 后重试，文件未发送。', 'Update The Harness and try again; the file was not sent.') }
+            : { error: r.error || tt('上传失败', 'Upload failed'), fix: r.fix || '' }
     }
     if (key(app) === where) drawFiles(app)
 }
@@ -939,12 +939,12 @@ function drawQueue(app) {
     if (!n) { box.hidden = true; box.innerHTML = ''; box._html = ''; return }
     const open = queueOpen || q.held
     const html = `<div class="qh"><button type="button" class="qt" data-act="queue-toggle" aria-expanded="${open}">${icon(open ? 'down' : 'right', 12)}${icon('clock', 14)}<b>${tt(`${n} 条在排队`, `${n} queued`)}</b>`
-        + `<span>${q.held ? tt('停下之后暂停了，点“继续”接着发', 'paused after the stop; Resume sends them on') : open ? '' : esc(q.queued[0].text)}</span></button>`
+        + `<span>${q.held ? tt('队列已暂停，点击“继续”发送', 'Queue paused; click Resume to send') : open ? '' : esc(q.queued[0].text)}</span></button>`
         + (q.held ? `<button type="button" class="b" data-act="queue-resume">${icon('play', 12)}${tt('继续', 'Resume')}</button>` : '')
-        + (n > 1 ? `<button type="button" class="b" data-act="queue-clear">${tt('全部去掉', 'Clear all')}</button>` : '') + `</div>`
+        + (n > 1 ? `<button type="button" class="b" data-act="queue-clear">${tt('清空全部', 'Clear all')}</button>` : '') + `</div>`
         + (open ? `<ol class="ql">${q.queued.map((m) => (m.id === mine.editing
-            ? `<li data-id="${esc(m.id)}" class="editing"><textarea rows="2" aria-label="${tt('改这条排队的消息', 'Edit this queued message')}">${esc(m.text)}</textarea><span class="qa"><button type="button" class="b" data-act="queue-save">${tt('保存', 'Save')}</button><button type="button" class="b quiet" data-act="queue-cancel">${tt('取消', 'Cancel')}</button></span></li>`
-            : `<li data-id="${esc(m.id)}"><span class="qx">${esc(m.text)}</span><span class="qa">${ic('send', tt('现在就发（停下正在做的）', 'Send now (stops what it is doing)'), { act: 'queue-now', attrs: `data-arg="${esc(m.id)}"` })}${ic('edit', tt('编辑', 'Edit'), { act: 'queue-edit', attrs: `data-arg="${esc(m.id)}"` })}${ic('trash', tt('删除', 'Delete'), { act: 'queue-remove', attrs: `data-arg="${esc(m.id)}"` })}</span></li>`)).join('')}</ol>` : '')
+            ? `<li data-id="${esc(m.id)}" class="editing"><textarea rows="2" aria-label="${tt('编辑排队消息', 'Edit queued message')}">${esc(m.text)}</textarea><span class="qa"><button type="button" class="b" data-act="queue-save">${tt('保存', 'Save')}</button><button type="button" class="b quiet" data-act="queue-cancel">${tt('取消', 'Cancel')}</button></span></li>`
+            : `<li data-id="${esc(m.id)}"><span class="qx">${esc(m.text)}</span><span class="qa">${ic('send', tt('立即发送（停止当前任务）', 'Send now (stops current turn)'), { act: 'queue-now', attrs: `data-arg="${esc(m.id)}"` })}${ic('edit', tt('编辑', 'Edit'), { act: 'queue-edit', attrs: `data-arg="${esc(m.id)}"` })}${ic('trash', tt('删除', 'Delete'), { act: 'queue-remove', attrs: `data-arg="${esc(m.id)}"` })}</span></li>`)).join('')}</ol>` : '')
     box.hidden = false
     if (box._html === html) return
     box._html = html; box.innerHTML = html
@@ -987,7 +987,7 @@ export const queueNow = (app, id) => queueDo(app, 'send_now', { id })
 export const queueResume = (app) => queueDo(app, 'resume')
 export async function queueClear(app) {
     const n = queueOf(app).queued.length
-    if (!(await confirm({ title: tt(`去掉排队的 ${n} 条消息？`, `Clear the ${n} queued messages?`), text: tt('它们不会被发出去。', 'They will not be sent.'), yes: tt('全部去掉', 'Clear all'), danger: true }))) return
+    if (!(await confirm({ title: tt(`清空排队的 ${n} 条消息？`, `Clear ${n} queued messages?`), text: tt('这些消息将被移除且不会发送。', 'These messages will be discarded and not sent.'), yes: tt('清空全部', 'Clear all'), danger: true }))) return
     return queueDo(app, 'clear')
 }
 
@@ -997,9 +997,9 @@ export async function stop(app) {
     if (!app.busy(app.chat)) return false
     const chat = app.chat, held = queueOf(app).queued.length > 0
     const r = await agent.stop(app.identity.id, chat, held)
-    if (!r.ok) { said(r, tt('没能停下', 'It could not be stopped')); return true }
+    if (!r.ok) { said(r, tt('停止失败', 'Failed to stop')); return true }
     if (r.data && r.data.held) queueOpen = true
-    if (r.data && r.data.stopped === false) toast(tt('它现在没有在做事。', 'It is not doing anything now.'))
+    if (r.data && r.data.stopped === false) toast(tt('当前没有运行中的任务。', 'No task is currently running.'))
     app.kick()
     return true
 }
@@ -1101,7 +1101,7 @@ export async function pickModel(app, anchor) {
     if (openModelPop && openModelPop.anchor === btn) { closeModelPop(true); return }
     closeModelPop()
     if (sources.read) loadSources({ found: true })
-    else if (!(await loadSources({ found: true }))) return said(failed.get('/api/app/models'), tt('模型列表没有读出来', 'The models could not be read'))
+    else if (!(await loadSources({ found: true }))) return said(failed.get('/api/app/models'), tt('无法加载模型列表', 'Failed to load models'))
     const active = current(app)
     const hasParams = !!(active && ((active.options || []).length > 0 || (active.efforts || []).length > 0))
     if (!hasParams) return openModelCatalogMenu(app, btn)
@@ -1440,9 +1440,9 @@ async function choose(app, id, effort, modelOptions) {
     if (same && effort === undefined && modelOptions === undefined) return
     // in the middle of a chat a switch costs: ask first (Hermes Desktop: "Switch anyway" / "Keep current model")
     if (!same && (app.records[chat] || []).some((r) => r.event === 'reply')) {
-        const go = await confirm({ title: tt('在这个对话中途换模型？', 'Switch the model in the middle of this chat?'),
-            text: tt('下一条消息会让新模型把整个对话从头读一遍，按完整的输入价格算。', 'With the next message the new model reads the whole conversation again, at the full input price.'),
-            yes: tt('仍然切换', 'Switch anyway'), no: tt('保留现在的模型', 'Keep current model') })
+        const go = await confirm({ title: tt('切换当前对话的模型？', 'Switch model for this conversation?'),
+            text: tt('下一条消息将由新模型重新读取完整上下文，并按全量输入计费。', 'The new model will re-read the full conversation on the next message at standard input pricing.'),
+            yes: tt('仍然切换', 'Switch anyway'), no: tt('保持当前模型', 'Keep current model') })
         if (!go) return
     }
     // effort and model_options belong to the chosen model: switching models starts from the new model's defaults
@@ -1463,10 +1463,10 @@ async function choose(app, id, effort, modelOptions) {
         effort: level && (next.efforts || []).includes(level) ? level : null,
         model_options: Object.keys(cleanOpts).length ? cleanOpts : null,
     })
-    if (!r.ok) return said(r, tt('没换成', 'The model was not changed'))
+    if (!r.ok) return said(r, tt('切换模型失败', 'Failed to switch model'))
     if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
     draw(app); app.kick()
-    if (!same) toast(tt(`这个对话现在用 ${shownName(next)}（${models.sourceLabel(next)}）`, `This chat now uses ${shownName(next)} (${models.sourceLabel(next)})`))
+    if (!same) toast(tt(`当前对话已切换至 ${shownName(next)}（${models.sourceLabel(next)}）`, `Switched to ${shownName(next)} (${models.sourceLabel(next)})`))
 }
 // How hard this chat's model thinks: the levels that model has, as its source names them.
 export function pickEffort(app, anchor) {
@@ -1548,7 +1548,7 @@ async function setWhere(app, place, isolation = null, extra = {}) {
         ...(extra.base_branch ? { base_branch: extra.base_branch } : {}),
         ...(extra.worktree_path ? { worktree_path: extra.worktree_path } : {}),
     })
-    if (!r.ok) return said(r, tt('没改成', 'It was not changed'))
+    if (!r.ok) return said(r, tt('修改失败', 'Failed to update'))
     if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
     draw(app); app.kick()
     const p = placeOf(app, place)
@@ -2049,10 +2049,10 @@ export async function openFolder(app, { then } = {}) {
         }
     }
     const d = dialog(`<h5>${tt('打开文件夹', 'Open folder')}</h5>
-<label><span>${tt('路径', 'Path')}</span><input class="field" data-path spellcheck="false" autocomplete="off" aria-label="${tt('文件夹的路径', 'The folder’s path')}"></label>
-<div class="picks folders" data-list role="listbox" aria-label="${tt('里面的文件夹', 'Folders inside')}"></div>
+<label><span>${tt('路径', 'Path')}</span><input class="field" data-path spellcheck="false" autocomplete="off" aria-label="${tt('文件夹路径', 'Folder path')}"></label>
+<div class="picks folders" data-list role="listbox" aria-label="${tt('子文件夹', 'Subfolders')}"></div>
 
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('用这个文件夹', 'Use this folder')}</button></div>`)
+<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('打开此文件夹', 'Open folder')}</button></div>`)
     const path = d.querySelector('[data-path]'), list = d.querySelector('[data-list]'), res = d.querySelector('.res'), ok = d.querySelector('[data-default]')
     d.querySelector('[data-no]').onclick = closeDialog
     let showSeq = 0
@@ -2060,13 +2060,13 @@ export async function openFolder(app, { then } = {}) {
         const mine = ++showSeq
         const got = await get('/api/app/folders', where ? { path: where } : {})
         if (!d.isConnected || mine !== showSeq) return
-        if (!got) { const why = failed.get('/api/app/folders') || {}; res.innerHTML = `<span class="c-failed">✕ ${esc(why.error || tt('这个文件夹读不出来', 'That folder could not be read'))}</span>${why.fix ? `<small class="fix">${esc(why.fix)}</small>` : ''}`; return }
+        if (!got) { const why = failed.get('/api/app/folders') || {}; res.innerHTML = `<span class="c-failed">✕ ${esc(why.error || tt('无法读取该文件夹', 'Could not read folder'))}</span>${why.fix ? `<small class="fix">${esc(why.fix)}</small>` : ''}`; return }
         res.innerHTML = ''
         path.value = got.path
         const rows = [...(got.parent ? [{ name: '..', path: got.parent, up: true }] : (got.roots || []).filter((r) => r !== got.path).map((r) => ({ name: r, path: r, up: true }))), ...got.folders]
-        list.innerHTML = rows.map((f) => `<button type="button" class="opt" role="option" data-go="${esc(f.path)}">${icon(f.up ? 'up' : 'folder', 14)}<b>${esc(f.up && f.name === '..' ? tt('上一级', 'Up one level') : f.name)}</b>${f.git ? `<em>git</em>` : ''}</button>`).join('') || `<p class="note">${tt('里面没有文件夹。', 'No folders inside.')}</p>`
+        list.innerHTML = rows.map((f) => `<button type="button" class="opt" role="option" data-go="${esc(f.path)}">${icon(f.up ? 'up' : 'folder', 14)}<b>${esc(f.up && f.name === '..' ? tt('上一级', 'Up one level') : f.name)}</b>${f.git ? `<em>git</em>` : ''}</button>`).join('') || `<p class="note">${tt('暂无子文件夹', 'No subfolders')}</p>`
         list.scrollTop = 0
-        ok.textContent = got.git ? tt('用这个文件夹（git 项目）', 'Use this folder (a git project)') : tt('用这个文件夹', 'Use this folder')
+        ok.textContent = got.git ? tt('打开此文件夹（Git 项目）', 'Open folder (Git repository)') : tt('打开此文件夹', 'Open folder')
     }
     list.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) show(b.dataset.go) }
     list.onkeydown = (e) => {
@@ -2080,7 +2080,7 @@ export async function openFolder(app, { then } = {}) {
     }
     ok.onclick = async () => {
         ok.disabled = true
-        res.innerHTML = `<span class="spin"></span>${tt('正在接上这个项目…', 'connecting the project…')}`
+        res.innerHTML = `<span class="spin"></span>${tt('正在连接项目…', 'Connecting project…')}`
         const r = await agent.places(app.identity.id, { action: 'project', folder: path.value.trim() })
         if (!r.ok) { ok.disabled = false; res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
         closeDialog()
@@ -2180,8 +2180,8 @@ export function draw(app) {
     // beside the composer: what is still missing before it can answer
     const notice = $('.pg-notice')
     notice.hidden = usable
-    const html = usable ? '' : `${icon('alert', 14)}<span>${esc(tt('还没有可用的模型', 'No model is usable yet'))}</span><button type="button" class="b" data-act="model-choose">${esc(tt('选一个模型', 'Choose a model'))}</button>`
+    const html = usable ? '' : `${icon('alert', 14)}<span>${esc(tt('暂无可用模型', 'No available models'))}</span><button type="button" class="b" data-act="model-choose">${esc(tt('选择模型', 'Select model'))}</button>`
     if (notice._html !== html) { notice.innerHTML = html; notice._html = html }
     drawQueue(app)
 }
-export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready() } : { name: sources.read ? tt('选一个模型', 'Choose a model') : '', id: '', usable: !sources.read } }
+export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready() } : { name: sources.read ? tt('选择模型', 'Select model') : '', id: '', usable: !sources.read } }

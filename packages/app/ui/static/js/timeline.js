@@ -69,7 +69,7 @@ export async function draw(host, records, { isCurrent } = {}) {
         data.lanes.push(...lanes)
     }
     if (!current()) return false
-    if (!data.lanes.length && !data.marks.length) { host.innerHTML = `<div class="tl-empty">${tt('这段时间没有事在跑', 'nothing ran in this chat yet')}</div>`; return true }
+    if (!data.lanes.length && !data.marks.length) { host.innerHTML = `<div class="tl-empty">${tt('暂无运行记录', 'No activity yet')}</div>`; return true }
     const span = data.t1 - data.t0, x = (t) => Math.max(0, Math.min(100, ((t - data.t0) / span) * 100))
     const bar = (s) => { const a = x(s.start), b = x(s.end || data.t1); return `<i class="tl-bar ${s.cls}" style="left:${a}%;width:${Math.max(0.3, b - a)}%"></i>` }
     const clock = (t) => { const d = new Date(t * 1000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }

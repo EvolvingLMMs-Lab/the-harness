@@ -20,14 +20,14 @@ let kinds = [] // the channel kinds the installed packages declare
 const tools = new Map() // MCP server → the tools its last test listed
 const looked = new Map() // skill source → what its last look found
 
-const fail = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('没有成功', 'That did not work'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
+const fail = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
 const busy = (d, text) => { d.querySelector('.res').innerHTML = `<span class="spin"></span>${esc(text)}` }
 const foot = (yes, { back = '' } = {}) => `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${back || tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${esc(yes)}</button></div>`
 // a command line as its words: quotes keep spaces together
 const argv = (text) => (String(text).match(/"[^"]*"|'[^']*'|\S+/g) || []).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
 const pairs = (text, cut) => Object.fromEntries(String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => { const at = l.indexOf(cut); return at < 0 ? [l, ''] : [l.slice(0, at).trim(), l.slice(at + 1).trim()] }))
 
-const STATE = { logged_in: ['已连接', 'connected', 'eff'], waiting_login: ['等登录', 'waiting for login', 'prop'], starting: ['正在启动', 'starting', 'prop'], unavailable: ['用不了', 'unavailable', 'failed'] }
+const STATE = { logged_in: ['已连接', 'connected', 'eff'], waiting_login: ['等待登录', 'waiting for login', 'prop'], starting: ['正在启动', 'starting', 'prop'], unavailable: ['用不了', 'unavailable', 'failed'] }
 const kindOf = (name) => kinds.find((k) => k.kind === name)
 
 export async function draw(ctx) {
@@ -36,61 +36,61 @@ export async function draw(ctx) {
     kinds = (ch && ch.kinds) || []
     // ── channels ──
     let channels
-    if (!ch) channels = problem(failed.get('/api/agent/channels'), { title: tt('渠道没有读出来', 'The channels could not be read'), retry: 'settings' })
+    if (!ch) channels = problem(failed.get('/api/agent/channels'), { title: tt('无法加载渠道列表', 'Failed to load channels'), retry: 'settings' })
     else {
         const accounts = ch.channels || []
         const pending = accounts.flatMap((a) => (a.pending || []).map((p) => ({ ...p, account: a.account, title: a.title || a.account })))
         const broken = Object.entries(ch.problems || {})
-        channels = broken.map(([kind, why]) => row({ title: esc(kind), sub: esc(why), marks: mark(tt('声明读不出来', 'declaration unreadable'), 'failed') })).join('')
+        channels = broken.map(([kind, why]) => row({ title: esc(kind), sub: esc(why), marks: mark(tt('清单解析失败', 'invalid manifest'), 'failed') })).join('')
             + accounts.map((a) => {
                 const k = kindOf(a.kind) || {}, st = STATE[a.state] || [a.state, a.state, 'prop']
                 const entered = Object.keys(a.entered || {}).length
-                return row({ title: esc(a.title || a.account), sub: esc([(words(a.name || k.name) || a.kind) === (a.title || a.account) ? a.account : words(a.name || k.name) || a.kind, a.identity, entered ? tt(`进了 ${entered} 个群`, `in ${entered} group${entered === 1 ? '' : 's'}`) : '',
-                    k.owner ? (a.owner ? tt(`主人：${a.owner}`, `owner: ${a.owner}`) : tt('还没绑定主人', 'owner not bound yet')) : '', a.problem].filter(Boolean).join(' · ')),
+                return row({ title: esc(a.title || a.account), sub: esc([(words(a.name || k.name) || a.kind) === (a.title || a.account) ? a.account : words(a.name || k.name) || a.kind, a.identity, entered ? tt(`已加入 ${entered} 个群组`, `in ${entered} group${entered === 1 ? '' : 's'}`) : '',
+                    k.owner ? (a.owner ? tt(`主人：${a.owner}`, `owner: ${a.owner}`) : tt('未绑定账号', 'owner not bound')) : '', a.problem].filter(Boolean).join(' · ')),
                     marks: mark(tt(st[0], st[1]), st[2]),
                     actions: act(tt('测试', 'Test'), 'channel-test', a.account) + (a.state !== 'logged_in' && k.login ? act(tt('登录…', 'Log in…'), 'channel-step', a.account, { more: 'data-step="login"' }) : '')
                         + (k.groups && a.state === 'logged_in' ? act(tt('群…', 'Groups…'), 'channel-step', a.account, { more: 'data-step="groups"' }) : '')
-                        + (k.owner && !a.owner && a.state === 'logged_in' ? act(tt('绑定主人…', 'Bind the owner…'), 'channel-step', a.account, { more: 'data-step="owner"' }) : '')
+                        + (k.owner && !a.owner && a.state === 'logged_in' ? act(tt('绑定账号…', 'Bind owner…'), 'channel-step', a.account, { more: 'data-step="owner"' }) : '')
                         + ((k.fields || []).length ? act(tt('设置…', 'Settings…'), 'channel-settings', a.account) : '') + act(tt('移除', 'Remove'), 'channel-remove', a.account, { danger: true }) })
             }).join('')
-            + pending.map((p) => row({ title: `${esc(p.name || p.user || tt('有人', 'Someone'))} <span class="code">${esc(p.code)}</span>`, sub: esc(tt(`想在“${p.title}”里和它私聊`, `wants to message it in "${p.title}"`) + (p.expires ? ` · ${tt('到', 'until')} ${when(p.expires, { day: false })}` : '')),
-                marks: mark(tt('等你批准', 'waits for you'), 'prop'), actions: act(tt('批准', 'Approve'), 'channel-pair', p.account, { more: `data-code="${esc(p.code)}"` }) })).join('')
+            + pending.map((p) => row({ title: `${esc(p.name || p.user || tt('有人', 'Someone'))} <span class="code">${esc(p.code)}</span>`, sub: esc(tt(`请求在“${p.title}”中私聊`, `requested to message in "${p.title}"`) + (p.expires ? ` · ${tt('到', 'until')} ${when(p.expires, { day: false })}` : '')),
+                marks: mark(tt('待批准', 'pending'), 'prop'), actions: act(tt('批准', 'Approve'), 'channel-pair', p.account, { more: `data-code="${esc(p.code)}"` }) })).join('')
         if (!accounts.length && !broken.length) {
-            channels = kinds.length ? empty(tt('还没有接上渠道', 'No channel is connected yet'), '')
-                : empty(tt('还没有装提供渠道的扩展包', 'No package that provides a channel is installed'), words(ch.from), `<div class="st-acts"><button type="button" class="b" data-act="settings" data-arg="packages">${tt('去扩展包…', 'Go to Packages…')}</button></div>`)
+            channels = kinds.length ? empty(tt('暂无已连接渠道', 'No channels connected'), '')
+                : empty(tt('尚未安装渠道扩展包', 'No channel packages installed'), words(ch.from), `<div class="st-acts"><button type="button" class="b" data-act="settings" data-arg="packages">${tt('去扩展包…', 'Go to Packages…')}</button></div>`)
         }
         if (kinds.length) channels += `<div class="btns"><button type="button" class="b" data-act="channel-add">${icon('plus', 14)}${tt('添加渠道…', 'Add a channel…')}</button></div>`
     }
     // ── MCP servers ──
     const servers = (mcp && mcp.servers) || []
-    const mcpHtml = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('MCP 服务没有读出来', 'The MCP servers could not be read'), retry: 'settings' })
+    const mcpHtml = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('无法加载 MCP 服务', 'Failed to load MCP servers'), retry: 'settings' })
         : (servers.length ? servers.map((s) => {
             const listed = tools.get(s.name)
             return row({ title: esc(s.title || s.name), sub: esc([s.title && s.title !== s.name ? s.name : '', s.target, (s.env || []).length ? tt(`环境变量 ${s.env.join('、')}`, `env ${s.env.join(', ')}`) : ''].filter(Boolean).join(' · ')),
                 marks: mark(s.transport === 'http' ? tt('远程地址', 'remote') : tt('本机命令', 'local command'), 'none') + mark(s.enabled === false ? tt('关', 'off') : tt('开', 'on'), s.enabled === false ? 'off' : 'eff'),
                 actions: act(tt('测试', 'Test'), 'mcp-test', s.name) + act(s.enabled === false ? tt('打开', 'Enable') : tt('关掉', 'Disable'), 'mcp-enable', s.name, { more: `data-on="${s.enabled === false ? 1 : 0}"` }) + act(tt('移除', 'Remove'), 'mcp-remove', s.name, { danger: true }),
                 more: listed ? `<div class="ld"><p>${tt(`上次测试列出 ${listed.tools.length} 个工具，用了 ${listed.seconds} 秒：`, `The last test listed ${listed.tools.length} tool${listed.tools.length === 1 ? '' : 's'} in ${listed.seconds} s:`)}</p><ul class="tools">${listed.tools.map((t) => `<li><code>${esc(t.name)}</code> ${esc(t.description || '')}</li>`).join('')}</ul></div>` : '' })
-        }).join('') : empty(tt('还没有接上 MCP 服务', 'No MCP server is connected yet'), ''))
+        }).join('') : empty(tt('暂无已连接的 MCP 服务', 'No MCP servers connected'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="mcp-add">${icon('plus', 14)}${tt('添加 MCP 服务…', 'Add an MCP server…')}</button></div>`
     // ── external agents ──
     const agents = (acp && acp.agents) || []
-    const acpHtml = !acp ? problem(failed.get('/api/app/acp'), { title: tt('外部 agent 没有读出来', 'The external agents could not be read'), retry: 'settings' })
-        : (agents.length ? agents.map((a) => row({ title: esc(a.name || a.id), sub: esc([a.id, a.version, a.signed_in === false ? tt(`还没登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${a.plan === 'your Claude plan' ? '你的 Claude 订阅' : a.plan === 'your ChatGPT plan' ? '你的 ChatGPT 订阅' : a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
-            marks: mark({ connected: tt('已接上', 'connected'), found: tt('这台电脑上有', 'found here'), available: tt('目录里有', 'in the directory') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
-                + (a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('没登录', 'not signed in'), 'prop') : ''),
+    const acpHtml = !acp ? problem(failed.get('/api/app/acp'), { title: tt('无法加载外部代理', 'Failed to load external agents'), retry: 'settings' })
+        : (agents.length ? agents.map((a) => row({ title: esc(a.name || a.id), sub: esc([a.id, a.version, a.signed_in === false ? tt(`未登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${a.plan === 'your Claude plan' ? '你的 Claude 订阅' : a.plan === 'your ChatGPT plan' ? '你的 ChatGPT 订阅' : a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
+            marks: mark({ connected: tt('已连接', 'connected'), found: tt('本机已安装', 'installed'), available: tt('目录可用', 'in registry') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
+                + (a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('未登录', 'not signed in'), 'prop') : ''),
             actions: `<button type="button" class="lb" data-act="acp-test" data-arg="${esc(a.id)}" data-tip="${tt('测试：会用一次这个工具的订阅额度', 'Test: uses your plan in this tool once')}">${tt('测试', 'Test')}</button>`
                 + (a.source === 'found' ? '' : act(tt('移除', 'Remove'), 'acp-remove', a.id, { danger: true })) })).join('')
-            : empty(tt('还没有外部 agent', 'No external agent yet'), ''))
+            : empty(tt('暂无外部代理', 'No external agents'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="acp-add">${icon('plus', 14)}${tt('添加外部 agent…', 'Add an external agent…')}</button></div>`
     // ── skill sources ──
     const list = (sources && sources.sources) || []
-    const srcHtml = !sources ? problem(failed.get('/api/agent/skill_sources'), { title: tt('技能来源没有读出来', 'The skill sources could not be read'), retry: 'settings' })
+    const srcHtml = !sources ? problem(failed.get('/api/agent/skill_sources'), { title: tt('无法加载技能来源', 'Failed to load skill sources'), retry: 'settings' })
         : (list.length ? list.map((s) => row({ title: esc(s.from), sub: esc([{ path: tt('这台电脑上的文件夹', 'a folder on this computer'), git: tt('一个仓库', 'a repository'), url: tt('一个地址', 'an address') }[s.kind] || s.kind,
             tt(`${(s.skills || []).length} 个技能：`, `${(s.skills || []).length} skill${(s.skills || []).length === 1 ? '' : 's'}: `) + (s.skills || []).map((k) => k.name + (k.there === false ? tt('（已删）', ' (removed)') : '')).join(tt('、', ', ')),
-            s.checked ? tt(`上次读 ${when(s.checked)}`, `last read ${when(s.checked)}`) : ''].filter(Boolean).join(' · ')),
+            s.checked ? tt(`上次同步 ${when(s.checked)}`, `last synced ${when(s.checked)}`) : ''].filter(Boolean).join(' · ')),
             actions: act(tt('测试', 'Test'), 'source-test', s.id) + act(tt('更新', 'Update'), 'source-update', s.id) + act(tt('移除…', 'Remove…'), 'source-remove', s.id, { danger: true }),
-            more: looked.get(s.id) ? `<div class="ld"><p>${tt('现在那里有：', 'It holds now:')}</p><ul class="tools">${looked.get(s.id).map((k) => `<li><code>${esc(k.name)}</code> ${esc(k.description || '')}</li>`).join('')}</ul></div>` : '' })).join('')
-            : empty(tt('还没有技能来源', 'No skill source yet'), ''))
+            more: looked.get(s.id) ? `<div class="ld"><p>${tt('当前包含：', 'Contains:')}</p><ul class="tools">${looked.get(s.id).map((k) => `<li><code>${esc(k.name)}</code> ${esc(k.description || '')}</li>`).join('')}</ul></div>` : '' })).join('')
+            : empty(tt('暂无技能来源', 'No skill sources'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="source-add">${icon('plus', 14)}${tt('添加技能来源…', 'Add a skill source…')}</button></div>`
     return ``
         + `<div class="lg">${tt('渠道', 'Channels')}</div>${channels}`
@@ -135,7 +135,7 @@ async function connect({ kind = null, account = null, from = null, who = c.id } 
     const go = (step) => (step ? connect({ kind, account, from: step, who }) : done())
     // 0. which channel, of those the installed packages declare
     if (!k) {
-        const d = dialog(`${steps(['kind', 'policies'].map((s) => tt(STEP[s][0], STEP[s][1])).concat('…'), 0)}<h5>${tt('接上哪个渠道？', 'Which channel?')}</h5>
+        const d = dialog(`${steps(['kind', 'policies'].map((s) => tt(STEP[s][0], STEP[s][1])).concat('…'), 0)}<h5>${tt('选择渠道', 'Select channel')}</h5>
 <div role="radiogroup" aria-label="${tt('渠道', 'Channel')}">${kinds.map((x, i) => `<button type="button" class="opt${i === 0 ? ' on' : ''}" role="radio" aria-checked="${i === 0}"${i === 0 ? ' autofocus' : ''} data-kind="${esc(x.kind)}"><b>${esc(words(x.name) || x.kind)}</b><small>${esc(words(x.about))} · ${tt('来自扩展包', 'from the package')} ${esc(x.package)}</small></button>`).join('')}</div>` + foot(tt('下一步', 'Next')))
         let chosen = kinds[0].kind
         radios(d.querySelector('[role="radiogroup"]'), (b) => { chosen = b.dataset.kind }, { enter: true })
@@ -155,7 +155,7 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
         d.querySelector('[data-no]').onclick = closeDialog
         press(d.querySelector('[data-default]'), async () => {
             const owner = d.querySelector('[data-who]').value
-            busy(d, tt('正在添加，并启动它…', 'adding it and starting it…'))
+            busy(d, tt('正在添加并启动…', 'Adding and starting…'))
             const r = await channel({ identity: owner, action: 'add', kind: k.kind, values: values(d, k.fields || []) })
             if (!r.ok) return fail(d, r)
             return connect({ kind, account: r.data.account, from: next('policies'), who: owner })
@@ -165,7 +165,7 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
     if (!step) return done()
     if (step === 'login') {
         // 2. the account logs in, in whatever way its kind says; the page watches until it has
-        const d = dialog(`${names(at)}<h5>${tt('登录', 'Log in')} · ${title}</h5><div data-login><span class="spin"></span>${tt('正在等它启动…', 'waiting for it to start…')}</div>` + foot(tt('下一步', 'Next'), { back: tt('以后再登录', 'Log in later') }))
+        const d = dialog(`${names(at)}<h5>${tt('登录', 'Log in')} · ${title}</h5><div data-login><span class="spin"></span>${tt('正在等待启动…', 'Waiting to start…')}</div>` + foot(tt('下一步', 'Next'), { back: tt('以后再登录', 'Log in later') }))
         const nextButton = d.querySelector('[data-default]')
         nextButton.disabled = true
         d.querySelector('[data-no]').onclick = done
@@ -176,21 +176,21 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
             if (!d.isConnected) return
             const row = got && (got.channels || []).find((x) => x.account === account)
             if (!got) box.innerHTML = problem(failed.get('/api/agent/channels'))
-            else if (!row) { box.innerHTML = problem({ error: tt('这个账号不在了。', 'This account is gone.') }); return }
+            else if (!row) { box.innerHTML = problem({ error: tt('该账号已不存在。', 'This account no longer exists.') }); return }
             else if (row.state === 'logged_in') {
                 box.innerHTML = `<p class="c-done">✓ ${tt('已登录', 'It is logged in')}</p>`
                 nextButton.disabled = false
                 if (!next('login')) nextButton.textContent = tt('完成', 'Done')
                 nextButton.focus()
                 return
-            } else if (row.state === 'unavailable') { box.innerHTML = problem({ error: row.problem || tt('提供它的扩展包不在了。', 'The package that provides it is gone.') }); return }
+            } else if (row.state === 'unavailable') { box.innerHTML = problem({ error: row.problem || tt('对应扩展包已不存在。', 'The providing package is no longer installed.') }); return }
             else {
                 const login = row.login || {}
-                const html = `<p>${esc(words(login.text) || words((k.login || {}).text) || tt('等它登录…', 'Waiting for it to log in…'))}</p>`
+                const html = `<p>${esc(words(login.text) || words((k.login || {}).text) || tt('等待登录…', 'Waiting for login…'))}</p>`
                     + (login.qr ? `<img class="qr" alt="${tt('登录用的二维码', 'The code to scan to log in')}" src="${esc(login.qr)}">` : '')
                     + (login.url ? `<p><a href="${esc(login.url)}" target="_blank" rel="noopener noreferrer">${esc(login.url)}</a></p>` : '')
                     + (login.now ? `<p class="note">${esc(login.now)}</p>` : '')
-                    + `<p class="note"><span class="spin"></span>${row.state === 'starting' ? tt('正在启动…', 'starting…') : tt('等登录…', 'waiting for the login…')}</p>`
+                    + `<p class="note"><span class="spin"></span>${row.state === 'starting' ? tt('正在启动…', 'starting…') : tt('等待登录…', 'Waiting for login…')}</p>`
                 if (box._html !== html) { box._html = html; box.innerHTML = html }
             }
             await new Promise((ok) => setTimeout(ok, 1500))
@@ -199,7 +199,7 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
     }
     if (step === 'groups') {
         // 3. which groups it may enter (none by default), and when it is woken in them
-        const d = dialog(`${names(at)}<h5>${tt('放它进哪些群？', 'Which groups may it enter?')} · ${title}</h5><div data-groups><span class="spin"></span>${tt('正在读群的列表…', 'reading the groups…')}</div>` + foot(next('groups') ? tt('下一步', 'Next') : tt('完成', 'Done'), { back: tt('跳过', 'Skip') }))
+        const d = dialog(`${names(at)}<h5>${tt('允许加入的群组', 'Allowed groups')} · ${title}</h5><div data-groups><span class="spin"></span>${tt('正在加载群组列表…', 'Loading groups…')}</div>` + foot(next('groups') ? tt('下一步', 'Next') : tt('完成', 'Done'), { back: tt('跳过', 'Skip') }))
         d.querySelector('[data-no]').onclick = () => go(next('groups'))
         const got = await get('/api/agent/channels', { identity: who, account })
         if (!d.isConnected) return
@@ -207,13 +207,13 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
         const box = d.querySelector('[data-groups]')
         const groups = row && row.groups
         if (!got) box.innerHTML = problem(failed.get('/api/agent/channels'))
-        else if (!groups) box.innerHTML = empty(tt('它还没登录，读不到群', 'It is not logged in yet, so its groups cannot be read'))
-        else if (!groups.length) box.innerHTML = empty(tt('这个账号不在任何群里', 'This account is in no group'))
+        else if (!groups) box.innerHTML = empty(tt('尚未登录，无法获取群组列表', 'Sign in first to load groups'))
+        else if (!groups.length) box.innerHTML = empty(tt('当前未加入任何群组', 'Not in any groups'))
         else {
             const modes = (k.groups || {}).modes || []
             box.innerHTML = `<p class="note">${tt(`${groups.length} 个群`, `${groups.length} group${groups.length === 1 ? '' : 's'}`)}</p>`
                 + `<div class="checks col">${groups.map((g) => `<label class="check"><input type="checkbox" data-g="${esc(g.id)}"${g.entered ? ' checked' : ''}><span>${esc(g.name || g.id)}</span></label>`).join('')}</div>`
-                + (modes.length ? `<label><span>${tt('什么时候叫醒它', 'When it is woken')}</span><select class="field" data-mode>${modes.map((m) => `<option value="${esc(m.value)}">${esc(words(m) || m.value)}</option>`).join('')}</select></label>` : '')
+                + (modes.length ? `<label><span>${tt('唤醒条件', 'Wake trigger')}</span><select class="field" data-mode>${modes.map((m) => `<option value="${esc(m.value)}">${esc(words(m) || m.value)}</option>`).join('')}</select></label>` : '')
             refocus(d)
         }
         press(d.querySelector('[data-default]'), async () => {
@@ -227,17 +227,17 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
     }
     if (step === 'owner') {
         // 4. binding the owner's own account there with a one-time code
-        const d = dialog(`${names(at)}<h5>${tt('绑定你自己', 'Bind yourself as the owner')} · ${title}</h5><div data-owner><span class="spin"></span>${tt('正在要一个一次性的码…', 'asking for a one-time code…')}</div>` + foot(tt('完成', 'Done'), { back: tt('以后再绑定', 'Bind later') }))
+        const d = dialog(`${names(at)}<h5>${tt('绑定账号', 'Bind owner account')} · ${title}</h5><div data-owner><span class="spin"></span>${tt('正在生成一次性绑定码…', 'Generating one-time code…')}</div>` + foot(tt('完成', 'Done'), { back: tt('以后再绑定', 'Bind later') }))
         d.querySelector('[data-no]').onclick = done
         d.querySelector('[data-default]').onclick = done
         const r = await channel({ identity: who, action: 'owner_code', account })
         if (!d.isConnected) return
         const box = d.querySelector('[data-owner]')
-        if (!r.ok) { box.innerHTML = problem(r, { title: tt('没要到码', 'No code was given') }); return }
+        if (!r.ok) { box.innerHTML = problem(r, { title: tt('获取绑定码失败', 'Failed to generate code') }); return }
         const result = r.data.result || {}
         box.innerHTML = `<p>${esc(words(result.text) || words((k.owner || {}).text))}</p><p class="bigcode">${esc(result.code || '')}</p>`
             + (result.expires ? `<p class="note">${tt(`到 ${when(result.expires, { day: false })} 有效。`, `Good until ${when(result.expires, { day: false })}.`)}</p>` : '')
-            + `<p class="note" data-bound><span class="spin"></span>${tt('等这个码到…', 'waiting for the code to arrive…')}</p>`
+            + `<p class="note" data-bound><span class="spin"></span>${tt('等待验证绑定码…', 'Waiting for verification…')}</p>`
         while (d.isConnected) {
             await new Promise((ok) => setTimeout(ok, 1500))
             const got = await get('/api/agent/channels', { identity: who, account })
@@ -251,7 +251,7 @@ ${(k.fields || []).map((f) => field(f)).join('')}` + foot(tt('添加', 'Add')))
 async function channelSettings(account) {
     const got = await get('/api/agent/channels', { identity: c.id, account })
     const a = got && (got.channels || []).find((x) => x.account === account)
-    if (!a) return said(failed.get('/api/agent/channels') || { error: tt('这个账号不在了。', 'This account is gone.') })
+    if (!a) return said(failed.get('/api/agent/channels') || { error: tt('该账号已不存在。', 'This account no longer exists.') })
     const k = kindOf(a.kind) || { fields: [] }
     const d = dialog(`<h5>${esc([...new Set([a.title || a.account, words(k.name) || a.kind])].join(' · '))}</h5>${(k.fields || []).map((f) => field(f, (a.values || {})[f.id])).join('')}
 <p class="note">${tt('保存后账号重启；密钥留空则不变', 'The account restarts on save; an empty secret stays as it is')}</p>` + foot(tt('保存', 'Save')))
@@ -267,7 +267,7 @@ async function channelSettings(account) {
 function mcpAdd() {
     const d = dialog(`<h5>${tt('添加 MCP 服务', 'Add an MCP server')}</h5>
 <label><span>${tt('名字', 'Name')}</span><input class="field" data-name spellcheck="false" placeholder="units" pattern="[a-z0-9-]+"></label>
-<div role="radiogroup" aria-label="${tt('怎么连', 'How it is reached')}" class="seg wide"><button type="button" role="radio" aria-checked="true" data-way="command">${tt('这台电脑上的一条命令', 'A command on this computer')}</button><button type="button" role="radio" aria-checked="false" data-way="url">${tt('一个地址', 'An address')}</button></div>
+<div role="radiogroup" aria-label="${tt('连接方式', 'Transport')}" class="seg wide"><button type="button" role="radio" aria-checked="true" data-way="command">${tt('本地命令', 'Local command')}</button><button type="button" role="radio" aria-checked="false" data-way="url">${tt('远程地址', 'Remote URL')}</button></div>
 <div data-command><label><span>${tt('命令', 'Command')}</span><input class="field" data-line spellcheck="false" placeholder="npx -y @modelcontextprotocol/server-everything"></label>
 <label><span>${tt('环境变量', 'Environment')}</span><textarea class="field" data-env rows="2" spellcheck="false" placeholder="KEY=value"></textarea></label></div>
 <div data-url hidden><label><span>${tt('地址', 'Address')}</span><input class="field" data-address spellcheck="false" placeholder="https://example.com/mcp"></label>
@@ -283,19 +283,19 @@ function mcpAdd() {
         busy(d, tt('正在添加…', 'adding…'))
         const r = await post('/api/app/mcp', { action: 'add', name, ...body })
         if (!r.ok) return fail(d, r)
-        busy(d, tt('已添加，正在连上去列工具…', 'added; connecting to list its tools…'))
+        busy(d, tt('已添加，正在获取工具列表…', 'Added; fetching tools…'))
         const t = await post('/api/app/mcp', { action: 'test', name })
-        if (!t.ok) { fail(d, { error: tt('已添加，但没连上：', 'It was added, but did not connect: ') + (t.error || ''), fix: t.fix }); d.querySelector('[data-default]').hidden = true; d.querySelector('[data-no]').textContent = tt('关闭', 'Close'); d.querySelector('[data-no]').onclick = () => { closeDialog(); c.reload() }; return }
+        if (!t.ok) { fail(d, { error: tt('已添加，但连接失败：', 'Added, but connection failed: ') + (t.error || ''), fix: t.fix }); d.querySelector('[data-default]').hidden = true; d.querySelector('[data-no]').textContent = tt('关闭', 'Close'); d.querySelector('[data-no]').onclick = () => { closeDialog(); c.reload() }; return }
         tools.set(name, t.data.result)
-        closeDialog(); toast(tt(`已接上 ${name}：${t.data.result.tools.length} 个工具`, `${name} is connected: ${t.data.result.tools.length} tool${t.data.result.tools.length === 1 ? '' : 's'}`)); c.reload()
+        closeDialog(); toast(tt(`已连接 ${name}：${t.data.result.tools.length} 个工具`, `Connected ${name}: ${t.data.result.tools.length} tool${t.data.result.tools.length === 1 ? '' : 's'}`)); c.reload()
     })
 }
 
 // ── external agents ──
 async function acpAdd() {
     const d = dialog(`<h5>${tt('添加外部 agent', 'Add an external agent')}</h5>
-<div role="radiogroup" aria-label="${tt('从哪里来', 'Where it comes from')}" class="seg wide"><button type="button" role="radio" aria-checked="true" autofocus data-way="registry">${tt('从 ACP 公开目录里选', 'From the ACP directory')}</button><button type="button" role="radio" aria-checked="false" data-way="custom">${tt('自己填启动命令', 'A command of my own')}</button></div>
-<div data-registry><div data-list><span class="spin"></span>${tt('正在读公开目录…', 'reading the directory…')}</div></div>
+<div role="radiogroup" aria-label="${tt('来源方式', 'Source')}" class="seg wide"><button type="button" role="radio" aria-checked="true" autofocus data-way="registry">${tt('从 ACP 公开目录里选', 'From the ACP directory')}</button><button type="button" role="radio" aria-checked="false" data-way="custom">${tt('自己填启动命令', 'A command of my own')}</button></div>
+<div data-registry><div data-list><span class="spin"></span>${tt('正在加载目录…', 'Loading directory…')}</div></div>
 <div data-custom hidden><label><span>${tt('名字', 'Name')}</span><input class="field" data-name spellcheck="false"></label>
 <label><span>${tt('启动命令', 'Command')}</span><input class="field" data-line spellcheck="false" placeholder="my-agent --acp"></label>
 <label><span>${tt('环境变量名', 'Environment names')}</span><input class="field" data-env spellcheck="false" placeholder="MY_AGENT_HOME"></label>
@@ -307,7 +307,7 @@ async function acpAdd() {
     press(d.querySelector('[data-default]'), async () => {
         const body = way === 'registry' ? { name: chosen } : { name: d.querySelector('[data-name]').value.trim(), argv: argv(d.querySelector('[data-line]').value), env: argv(d.querySelector('[data-env]').value) }
         if (!body.name) return fail(d, { error: way === 'registry' ? tt('先从目录里选一个。', 'Choose one from the directory first.') : tt('先给它一个名字。', 'Give it a name first.') })
-        busy(d, tt('正在接上（第一次要装它的适配器）…', 'connecting (its adapter installs the first time)…'))
+        busy(d, tt('正在连接（首次使用需安装适配器）…', 'Connecting (installing adapter on first use)…'))
         const r = await post('/api/app/acp', { action: 'add', ...body })
         if (!r.ok) return fail(d, r)
         closeDialog(); toast(tt('已添加', 'Added')); c.reload()
@@ -316,10 +316,10 @@ async function acpAdd() {
     if (!d.isConnected) return
     const box = d.querySelector('[data-list]')
     const rows = ((got && got.agents) || []).filter((a) => a.state === 'available')
-    if (!got) box.innerHTML = problem(failed.get('/api/app/acp'), { title: tt('公开目录没有读出来', 'The directory could not be read') })
-    else if (!rows.length) box.innerHTML = empty(tt('目录里没有还没接上的 agent', 'The directory has no agent that is not connected yet'))
+    if (!got) box.innerHTML = problem(failed.get('/api/app/acp'), { title: tt('无法加载公开目录', 'Failed to load directory') })
+    else if (!rows.length) box.innerHTML = empty(tt('目录中暂无未连接的代理', 'No unconnected agents in directory'))
     else {
-        box.innerHTML = `<input class="field" data-find placeholder="${tt('找一个 agent', 'Find an agent')}" aria-label="${tt('找一个 agent', 'Find an agent')}"><div class="picks" role="radiogroup">${rows.map((a) => `<button type="button" class="opt" role="radio" aria-checked="false" data-id="${esc(a.id)}"><b>${esc(a.name || a.id)}</b><small>${esc([a.id, a.version].filter(Boolean).join(' · '))}</small></button>`).join('')}</div>`
+        box.innerHTML = `<input class="field" data-find placeholder="${tt('搜索代理', 'Search agents')}" aria-label="${tt('搜索代理', 'Search agents')}"><div class="picks" role="radiogroup">${rows.map((a) => `<button type="button" class="opt" role="radio" aria-checked="false" data-id="${esc(a.id)}"><b>${esc(a.name || a.id)}</b><small>${esc([a.id, a.version].filter(Boolean).join(' · '))}</small></button>`).join('')}</div>`
         // the list under the keyboard: Down from the search goes into it, the arrows choose, Enter adds the chosen one
         const group = radios(box.querySelector('.picks'), (b) => { chosen = b.dataset.id }, { enter: true })
         const find = box.querySelector('[data-find]')
@@ -335,33 +335,33 @@ function sourceAdd() {
 <label><span>${tt('来源', 'Source')}</span><input class="field" data-from spellcheck="false" placeholder="github:OWNER/REPO"></label>
 <p class="note">${tt('文件夹、SKILL.md、github:OWNER/REPO[#文件夹]、git 地址，或压缩包的地址', 'A folder, a SKILL.md, github:OWNER/REPO[#folder], a git address, or the address of an archive')}</p>
 <div data-found></div>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn quiet" data-look>${tt('先看看', 'Look first')}</button><button type="button" class="btn" data-default>${tt('添加', 'Add')}</button></div>`)
+<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn quiet" data-look>${tt('预览', 'Preview')}</button><button type="button" class="btn" data-default>${tt('添加', 'Add')}</button></div>`)
     const from = () => d.querySelector('[data-from]').value.trim()
     const need = () => { if (from()) return false; fail(d, { error: tt('先填来源。', 'Give the source first.') }); return true }
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-look]'), async () => {
         if (need()) return
-        busy(d, tt('正在读（仓库可能要几十秒）…', 'reading it (a repository can take a while)…'))
+        busy(d, tt('正在读取（拉取仓库可能需要片刻）…', 'Loading (fetching a repository may take a moment)…'))
         const r = await post('/api/agent/skill_sources', { identity: c.id, action: 'test', from: from() })
         if (!r.ok) return fail(d, r)
         const found = (r.data.result || {}).skills || []
-        d.querySelector('.res').innerHTML = `<span class="c-done">✓ ${tt(`读到 ${found.length} 个技能`, `${found.length} skill${found.length === 1 ? '' : 's'} found`)}</span>`
+        d.querySelector('.res').innerHTML = `<span class="c-done">✓ ${tt(`发现 ${found.length} 个技能`, `${found.length} skill${found.length === 1 ? '' : 's'} found`)}</span>`
         d.querySelector('[data-found]').innerHTML = `<ul class="tools">${found.map((k) => `<li><code>${esc(k.name)}</code> ${esc(k.description || '')}${k.program ? ` · ${tt('带程序', 'has a program')}` : ''}</li>`).join('')}</ul>`
     })
     press(d.querySelector('[data-default]'), async () => {
         if (need()) return
-        busy(d, tt('正在拿进来…', 'taking them in…'))
+        busy(d, tt('正在导入…', 'Importing…'))
         const r = await post('/api/agent/skill_sources', { identity: c.id, action: 'add', from: from() })
         if (!r.ok) return fail(d, r)
         const result = r.data.result || {}
         closeDialog()
-        toast(tt(`拿进来 ${(result.added || []).length} 个技能${(result.skipped || []).length ? `，${result.skipped.length} 个同名的没动` : ''}`, `${(result.added || []).length} skill${(result.added || []).length === 1 ? '' : 's'} taken in${(result.skipped || []).length ? `, ${result.skipped.length} of the same name left as they were` : ''}`))
+        toast(tt(`已导入 ${(result.added || []).length} 个技能${(result.skipped || []).length ? `，跳过 ${result.skipped.length} 个同名技能` : ''}`, `Imported ${(result.added || []).length} skill${(result.added || []).length === 1 ? '' : 's'}${(result.skipped || []).length ? `, skipped ${result.skipped.length} existing` : ''}`))
         c.reload()
     })
 }
 function sourceRemove(id) {
-    const d = dialog(`<h5>${tt('移除这个技能来源？', 'Remove this skill source?')}</h5><p class="say">${tt('以后不再从它那里拿技能。', 'Skills are no longer taken from it.')}</p>
-<label class="check"><input type="checkbox" data-keep><span>${tt('留下它已经带来的技能', 'Keep the skills it already brought')}</span></label>
+    const d = dialog(`<h5>${tt('移除这个技能来源？', 'Remove this skill source?')}</h5><p class="say">${tt('之后不再从此来源同步技能。', 'Skills will no longer be synced from this source.')}</p>
+<label class="check"><input type="checkbox" data-keep><span>${tt('保留已导入的技能', 'Keep already imported skills')}</span></label>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no autofocus>${tt('取消', 'Cancel')}</button><button type="button" class="btn danger" data-default>${tt('移除', 'Remove')}</button></div>`)
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
@@ -376,18 +376,18 @@ export function actions() {
     on('channel-step', async (n) => {
         const got = await get('/api/agent/channels', { identity: c.id })
         const a = got && (got.channels || []).find((x) => x.account === n.dataset.arg)
-        if (!a) return said(failed.get('/api/agent/channels') || { error: tt('这个账号不在了。', 'This account is gone.') })
+        if (!a) return said(failed.get('/api/agent/channels') || { error: tt('该账号已不存在。', 'This account no longer exists.') })
         return connect({ kind: a.kind, account: a.account, from: n.dataset.step, who: a.identity || c.id })
     })
     on('channel-settings', (n) => channelSettings(n.dataset.arg))
     on('channel-test', async (n) => {
         const r = await channel({ identity: c.id, action: 'test', account: n.dataset.arg })
-        if (!r.ok) return said(r, tt('测试没通过', 'The test failed'))
+        if (!r.ok) return said(r, tt('测试失败', 'Test failed'))
         const result = r.data.result || {}
-        toast(tt(`${n.dataset.arg} 连着${result.groups !== undefined && result.groups !== null ? `，在 ${Array.isArray(result.groups) ? result.groups.length : result.groups} 个群里` : ''}${result.owner ? `，主人是 ${result.owner}` : ''}`, `${n.dataset.arg} is connected${result.groups !== undefined && result.groups !== null ? `, in ${Array.isArray(result.groups) ? result.groups.length : result.groups} groups` : ''}${result.owner ? `, owner ${result.owner}` : ''}`))
+        toast(tt(`${n.dataset.arg} 已连接${result.groups !== undefined && result.groups !== null ? `，已加入 ${Array.isArray(result.groups) ? result.groups.length : result.groups} 个群组` : ''}${result.owner ? `，绑定账号 ${result.owner}` : ''}`, `${n.dataset.arg} connected${result.groups !== undefined && result.groups !== null ? `, in ${Array.isArray(result.groups) ? result.groups.length : result.groups} groups` : ''}${result.owner ? `, owner ${result.owner}` : ''}`))
     })
     on('channel-remove', async (n) => {
-        if (!(await confirm({ title: tt(`移除渠道账号 ${n.dataset.arg}？`, `Remove the channel account ${n.dataset.arg}?`), text: tt('它不再在那里收发消息；已有的对话和记录留着。', 'It no longer receives or sends there; the chats and their records stay.'), yes: tt('移除', 'Remove'), danger: true }))) return
+        if (!(await confirm({ title: tt(`移除渠道账号 ${n.dataset.arg}？`, `Remove the channel account ${n.dataset.arg}?`), text: tt('将停止在此渠道收发消息；已有对话和记录会保留。', 'Will stop sending and receiving on this channel; existing chats and history are kept.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await channel({ identity: c.id, action: 'remove', account: n.dataset.arg })
         if (!r.ok) return said(r)
         await c.app.refresh(); return c.reload()
@@ -400,9 +400,9 @@ export function actions() {
     on('mcp-add', mcpAdd)
     on('mcp-test', async (n) => {
         const r = await post('/api/app/mcp', { action: 'test', name: n.dataset.arg })
-        if (!r.ok) { tools.delete(n.dataset.arg); return said(r, tt('没连上', 'It did not connect')) }
+        if (!r.ok) { tools.delete(n.dataset.arg); return said(r, tt('连接失败', 'Connection failed')) }
         tools.set(n.dataset.arg, r.data.result)
-        toast(tt(`连上了，${r.data.result.tools.length} 个工具，${r.data.result.seconds} 秒`, `Connected: ${r.data.result.tools.length} tool${r.data.result.tools.length === 1 ? '' : 's'} in ${r.data.result.seconds} s`))
+        toast(tt(`连接成功，${r.data.result.tools.length} 个工具（${r.data.result.seconds} 秒）`, `Connected: ${r.data.result.tools.length} tool${r.data.result.tools.length === 1 ? '' : 's'} (${r.data.result.seconds} s)`))
         return c.reload()
     })
     on('mcp-enable', async (n) => {
@@ -419,8 +419,8 @@ export function actions() {
     on('acp-add', acpAdd)
     on('acp-test', async (n) => {
         const r = await post('/api/app/acp', { action: 'test', id: n.dataset.arg })
-        if (!r.ok) return said(r, tt('它没有回答', 'It did not answer'))
-        toast(tt(`它回答了（${r.data.result.seconds} 秒）：${r.data.result.reply}`, `It answered (${r.data.result.seconds} s): ${r.data.result.reply}`))
+        if (!r.ok) return said(r, tt('未收到响应', 'No response'))
+        toast(tt(`响应正常（${r.data.result.seconds} 秒）：${r.data.result.reply}`, `Responded (${r.data.result.seconds} s): ${r.data.result.reply}`))
         return c.reload()
     })
     on('acp-remove', async (n) => {
@@ -432,16 +432,16 @@ export function actions() {
     on('source-add', sourceAdd)
     on('source-test', async (n) => {
         const r = await post('/api/agent/skill_sources', { identity: c.id, action: 'test', id: n.dataset.arg })
-        if (!r.ok) return said(r, tt('没读到', 'It could not be read'))
+        if (!r.ok) return said(r, tt('读取失败', 'Failed to load'))
         looked.set(n.dataset.arg, (r.data.result || {}).skills || [])
-        toast(tt(`读到 ${looked.get(n.dataset.arg).length} 个技能`, `${looked.get(n.dataset.arg).length} skill${looked.get(n.dataset.arg).length === 1 ? '' : 's'} read`))
+        toast(tt(`发现 ${looked.get(n.dataset.arg).length} 个技能`, `Found ${looked.get(n.dataset.arg).length} skill${looked.get(n.dataset.arg).length === 1 ? '' : 's'}`))
         return c.reload()
     })
     on('source-update', async (n) => {
         const r = await post('/api/agent/skill_sources', { identity: c.id, action: 'update', id: n.dataset.arg })
-        if (!r.ok) return said(r, tt('没更新成', 'It was not updated'))
+        if (!r.ok) return said(r, tt('更新失败', 'Update failed'))
         const fresh = Object.values(((r.data.result || {}).updated) || {}).flat()
-        toast(fresh.length ? tt(`新拿进来：${fresh.join('、')}`, `Newly taken in: ${fresh.join(', ')}`) : tt('没有新的技能', 'No new skills'))
+        toast(fresh.length ? tt(`新增技能：${fresh.join('、')}`, `Added: ${fresh.join(', ')}`) : tt('暂无新技能', 'No new skills'))
         return c.reload()
     })
     on('source-remove', (n) => sourceRemove(n.dataset.arg))

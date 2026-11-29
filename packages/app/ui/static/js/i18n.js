@@ -16,7 +16,7 @@ export const SECTIONS = [
     ['permissions', '权限与限额', 'Permissions and limits'], ['computer', '电脑', 'Computer'],
     ['personalization', '个性化', 'Personalization'], ['data', '数据', 'Data'], ['about', '关于', 'About'],
 ]
-const ALL_SECTIONS = [...SECTIONS, ['packages', '扩展包', 'Packages'], ['learned', '学到的东西', 'What it learned'], ['connectors', '连接器', 'Connectors']]
+const ALL_SECTIONS = [...SECTIONS, ['packages', '扩展包', 'Packages'], ['learned', '学习记录', 'Learned'], ['connectors', '连接器', 'Connectors']]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 
 // the five outcomes, the evidence levels and the scopes, as every frontend names them
@@ -24,7 +24,7 @@ export const OUTCOME = { done: ['完成', 'done'], refused: ['拒绝', 'refused'
     unknown: ['不确定', 'unknown'], pending: ['进行中', 'in progress'], missed: ['错过', 'missed'] }
 export const outcome = (end) => { const o = OUTCOME[end] || OUTCOME.unknown; return tt(o[0], o[1]) }
 export const EVIDENCE = { proposed: ['提议', 'proposed', 'prop'], own_test: ['自测通过', 'own test', 'own'], replayed: ['重放通过', 'replayed', 'rep'],
-    effective: ['实际有效', 'effective', 'eff'], owner: ['主人添加', 'added by owner', 'owner'], builtin: ['出厂', 'built in', 'builtin'],
+    effective: ['实际有效', 'effective', 'eff'], owner: ['手动添加', 'added by user', 'owner'], builtin: ['内置', 'built-in', 'builtin'],
     private: ['私人', 'private', 'private'], chat: ['本对话', 'this chat', 'chat'] }
 export const evidence = (e) => { const v = EVIDENCE[e]; return v ? { text: tt(v[0], v[1]), cls: v[2] } : { text: e || '—', cls: 'none' } }
 

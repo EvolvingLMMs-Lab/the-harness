@@ -12,22 +12,22 @@ export const identity = true
 let c = null
 
 const line = (title, sub, label, action, danger = false) => row({ title: esc(title), sub: esc(sub), actions: `<button type="button" class="lb${danger ? ' danger' : ''}" data-act="${action}">${esc(label)}</button>` })
-const failedIn = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('没有成功', 'That did not work'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
+const failedIn = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
 const buttons = (yes, danger = false) => `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn${danger ? ' danger' : ''}" data-default>${esc(yes)}</button></div>`
 
 export async function draw(ctx) {
     c = ctx
     return `<p>${tt(`“${ctx.name}”的数据在它自己的文件夹里：`, `The data of "${ctx.name}" is in its own folder: `)}<code>agents/${esc(ctx.id)}/</code></p>`
-        + `<div class="lg">${tt('带走', 'Take it along')}</div>`
+        + `<div class="lg">${tt('导出与备份', 'Export & Backup')}</div>`
         + line(tt('分享', 'Share'), tt('人设、技能和反应', 'Persona, skills and reactions'), tt('分享…', 'Share…'), 'data-share')
         + line(tt('角色卡', 'Character card'), tt('名字、人设和头像', 'Name, persona and avatar'), tt('导出…', 'Export…'), 'data-card')
         + line(tt('备份', 'Back up'), tt('整个身份，口令加密', 'The whole identity, encrypted with a passphrase'), tt('备份…', 'Back up…'), 'data-backup')
         + line(tt('恢复', 'Restore'), '', tt('恢复…', 'Restore…'), 'data-restore')
-        + line(tt('接过来', 'Bring over'), tt('OpenClaw、Hermes，或别人分享的', 'OpenClaw, Hermes, or one shared with you'), tt('导入…', 'Import…'), 'data-import')
-        + `<div class="lg">${tt('保留多久', 'How long things are kept')}</div>` + ctx.setting('agent.keep_days') + ctx.setting('data.keep_days')
-        + `<div class="lg">${tt('离开这台电脑', 'Leaving this computer')}</div>`
-        + line(tt('在这台电脑上停用', 'Retire on this computer'), tt('这台电脑不再运行它', 'This computer stops running it'), tt('停用…', 'Retire…'), 'data-retire', true)
-        + line(tt('删除这个身份', 'Delete this identity'), tt('删掉后找不回来', 'Cannot be brought back'), tt('删除…', 'Delete…'), 'data-delete', true)
+        + line(tt('导入', 'Import'), tt('OpenClaw、Hermes，或别人分享的', 'OpenClaw, Hermes, or one shared with you'), tt('导入…', 'Import…'), 'data-import')
+        + `<div class="lg">${tt('数据保留', 'Retention')}</div>` + ctx.setting('agent.keep_days') + ctx.setting('data.keep_days')
+        + `<div class="lg">${tt('停用与删除', 'Retire & Delete')}</div>`
+        + line(tt('在此设备停用', 'Retire on this device'), tt('停止在此设备运行', 'Stop running on this device'), tt('停用…', 'Retire…'), 'data-retire', true)
+        + line(tt('删除这个身份', 'Delete this identity'), tt('永久删除，无法恢复', 'Cannot be undone'), tt('删除…', 'Delete…'), 'data-delete', true)
 }
 
 async function saveTo(name) {
@@ -52,7 +52,7 @@ function share() {
         const p = r.data || {}
         const names = (list) => (list || []).map((x) => (typeof x === 'string' ? x : x.name || x.file || '')).filter(Boolean)
         box.innerHTML = [[tt('文字', 'Texts'), (p.texts || []).map((t) => String(t.file || '').split('/').slice(2).join('/') || t.file)], [tt('技能', 'Skills'), names(p.skills)], [tt('反应', 'Reactions'), names(p.reactions)],
-            [tt('其他文件', 'Other files'), (p.other_files || []).map((f) => String(f).split('/').slice(2).join('/'))], [tt('留在这里、不带的', 'Left here'), p.left_out || []]]
+            [tt('其他文件', 'Other files'), (p.other_files || []).map((f) => String(f).split('/').slice(2).join('/'))], [tt('仅保留本地（不导出）', 'Kept locally (excluded)'), p.left_out || []]]
             .filter(([, list]) => list.length).map(([name, list]) => `<div><i>${esc(name)}</i> ${list.map(esc).join(' · ')}</div>`).join('')
             + (Object.keys(p.replaced || {}).length ? `<div>${tt('群和人的名字换成了占位符。', 'Names of groups and people are replaced with placeholders.')}</div>` : '')
     }
@@ -114,7 +114,7 @@ function restore() {
         if (!pass) return failedIn(d, { error: tt('先填口令。', 'Give the passphrase first.') })
         d.querySelector('.res').innerHTML = `<span class="spin"></span>${tt('正在恢复…', 'restoring…')}`
         const data = await new Promise((done, fail) => { const reader = new FileReader(); reader.onload = () => done(String(reader.result).split(',')[1] || ''); reader.onerror = () => fail(reader.error); reader.readAsDataURL(file) }).catch(() => null)
-        if (data === null) return failedIn(d, { error: tt('这个文件读不出来。', 'This file could not be read.') })
+        if (data === null) return failedIn(d, { error: tt('无法读取该文件。', 'Could not read this file.') })
         const r = await post('/api/agent/take', { action: 'restore', name: file.name, data, passphrase: pass, replace })
         if (!r.ok) {
             failedIn(d, r)
@@ -131,7 +131,7 @@ function restore() {
 }
 
 function retire() {
-    const d = dialog(`<h5>${tt('在这台电脑上停用', 'Retire on this computer')} · ${esc(c.name)}</h5><p class="note warn">${tt('这台电脑不再运行它；数据留着。', 'This computer stops running it; its data stays.')}</p>` + buttons(tt('停用', 'Retire'), true))
+    const d = dialog(`<h5>${tt('在此设备停用', 'Retire on this device')} · ${esc(c.name)}</h5><p class="note warn">${tt('将停止在此设备运行，本地数据会保留。', 'Stops running on this device; local data is preserved.')}</p>` + buttons(tt('停用', 'Retire'), true))
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         const r = await post('/api/agent/take', { identity: c.id, action: 'retire' })
@@ -142,8 +142,8 @@ function retire() {
 
 // Deleting says what goes with it first: its chats, its channels and what it spent.
 async function remove() {
-    const d = dialog(`<h5>${tt('删除身份', 'Delete the identity')} ${esc(c.name)}</h5><div data-goes><span class="spin"></span>${tt('正在数它有什么…', 'counting what it has…')}</div>
-<p class="note warn">${tt('这些连同它的记忆、技能和私钥都会删掉，找不回来。', 'These go with its memory, skills and private key, and cannot be brought back.')}</p>
+    const d = dialog(`<h5>${tt('删除身份', 'Delete the identity')} ${esc(c.name)}</h5><div data-goes><span class="spin"></span>${tt('正在统计数据…', 'Calculating data…')}</div>
+<p class="note warn">${tt('关联的记忆、技能和私钥将一并永久删除，无法恢复。', 'Associated memory, skills, and private keys will be permanently deleted.')}</p>
 <label><span>${tt('输入它的 id 确认', 'Type its id to confirm')}</span><input class="field" data-confirm spellcheck="false" placeholder="${esc(c.id)}"></label>` + buttons(tt('删除', 'Delete'), true))
     d.querySelector('[data-no]').onclick = closeDialog
     d.querySelector('[data-no]').focus()

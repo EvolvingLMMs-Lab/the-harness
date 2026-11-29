@@ -54,18 +54,18 @@ export async function draw(ctx) {
     c = ctx
     const range = prefs.get('usage.range', 'week')
     const u = await ctx.get('/api/agent/usage', { identity: ctx.id, range })
-    if (!u) return problem(failed.get('/api/agent/usage'), { title: tt('用量没有读出来', 'The usage could not be read'), retry: 'settings' })
+    if (!u) return problem(failed.get('/api/agent/usage'), { title: tt('无法加载用量统计', 'Failed to load usage'), retry: 'settings' })
     const picker = `<div class="seg" role="radiogroup" aria-label="${tt('时间范围', 'Time range')}">${RANGES.map(([id, zh, en]) => `<button type="button" role="radio" aria-checked="${id === range}" data-act="usage-range" data-arg="${id}">${tt(zh, en)}</button>`).join('')}</div>`
     const n = u.calls || { total: 0, priced: 0, plan: 0, unpriced: 0 }
     const days = u.days || []
     let body
     if (!n.total && !days.length) {
-        body = empty(tt('这段时间没有模型调用', 'No model calls in this stretch'), '')
+        body = empty(tt('该时间段内无模型调用', 'No model calls in this period'), '')
     } else {
         const parts = [n.priced ? tt(`${n.priced} 次有价格`, `${n.priced} priced`) : '', n.plan ? tt(`${n.plan} 次在你的订阅下`, `${n.plan} under your plan`) : '', n.unpriced ? tt(`${n.unpriced} 次没有价格`, `${n.unpriced} without a price`) : ''].filter(Boolean).join(' · ')
         const title = (r) => (r.chat === 'main' ? tt('主对话', 'Main conversation') : r.title || r.chat) + (r.there === false ? tt('（已删除）', ' (deleted)') : '')
-        const KIND = { task: tt('任务', 'Task'), learning: tt('后台回看和 dreaming', 'Review and dreaming') }
-        const BASIS = { reported: tt('提供商报的价', 'reported by the provider'), estimated: tt('按价格表估的', 'estimated from the price list'), local: tt('本机模型', 'a model on this computer'),
+        const KIND = { task: tt('任务', 'Task'), learning: tt('后台回顾与整理', 'Background review & consolidation') }
+        const BASIS = { reported: tt('提供商账单价', 'provider reported'), estimated: tt('按价目表估算', 'estimated'), local: tt('本机模型', 'a model on this computer'),
             plan: tt('你的订阅', 'your own plan'), unpriced: tt('没有价格', 'no price') }
         const line = (cells) => `<tr>${cells.map((x, i) => `<td${i ? ' class="num"' : ''}>${x}</td>`).join('')}</tr>`
         body = `<div class="totals"><div><b>${money(u.cost_usd)}</b><span>${tt('花费', 'Spent')}</span></div><div><b>${n.total}</b><span>${tt('模型调用', 'Model calls')}${parts ? ` · ${esc(parts)}` : ''}</span></div>`
@@ -75,7 +75,7 @@ export async function draw(ctx) {
                 + chart(tt('每天的调用', 'Calls by day'), days, [{ key: 'priced_calls', label: tt('有价格', 'Priced'), cls: 's1' }, { key: 'unpriced_calls', label: tt('没有价格', 'No price'), cls: 's2' }, { key: 'plan_calls', label: tt('订阅下', 'Under your plan'), cls: 's3' }], (v) => String(v)) + `</div>` : '')
             + `<div class="lg">${tt('按对话', 'By chat')}</div>` + ((u.by_chat || []).length ? table([tt('对话', 'Chat'), tt('调用', 'Calls'), tt('用时', 'Time'), tt('花费', 'Cost')],
                 u.by_chat.map((r) => line([esc(title(r)), r.calls, esc(took(r.seconds)), cost(r)]))) : `<p>${tt('这段时间对话里没有调用模型。', 'No chat called the model in this stretch.')}</p>`)
-            + `<div class="lg">${tt('按事', 'By kind')}</div>` + ((u.by_task || []).length ? table([tt('做的事', 'What it was for'), tt('调用', 'Calls'), tt('用时', 'Time'), tt('花费', 'Cost')],
+            + `<div class="lg">${tt('按类型', 'By category')}</div>` + ((u.by_task || []).length ? table([tt('用途', 'Category'), tt('调用', 'Calls'), tt('用时', 'Time'), tt('花费', 'Cost')],
                 u.by_task.map((r) => line([`${esc(KIND[r.kind] || r.kind)}${r.title ? `<small>${esc(r.title)}</small>` : ''}`, r.calls, esc(took(r.seconds)), cost(r)]))) : `<p>${tt('这段时间没有任务，也没有后台回看。', 'No tasks and no review in the background in this stretch.')}</p>`)
             + ((u.by_model || []).length ? `<div class="lg">${tt('按模型', 'By model')}</div>` + table([tt('模型', 'Model'), tt('调用', 'Calls'), tt('花费', 'Cost')],
                 u.by_model.map((r) => line([`${esc(r.model)}<small>${esc(BASIS[r.basis] || r.basis || '')}</small>`, r.calls, cost(r)]))) : '')
@@ -87,9 +87,9 @@ export async function draw(ctx) {
         : `${tt('没有价格的调用', 'calls without a price')} ${d.unpriced_calls || 0}（${tt('未设上限', 'no limit')}）`
     const limitSection = budget > 0
         ? `<div class="meter" role="img" aria-label="${esc(tt(`今天花了 ${money(spent)}，额度 ${money(budget)}`, `${money(spent)} spent today of ${money(budget)}`))}"><i style="width:${Math.min(100, (spent / budget) * 100)}%"></i></div>`
-            + `<p>${tt('今天', 'Today')} ${money(spent)} / ${money(budget)} · ${tt('还剩', 'left')} ${money(d.left_usd ?? Math.max(0, budget - spent))} · ${tt('给你留', 'kept for you')} ${money(d.reserve)}`
+            + `<p>${tt('今天', 'Today')} ${money(spent)} / ${money(budget)} · ${tt('还剩', 'left')} ${money(d.left_usd ?? Math.max(0, budget - spent))} · ${tt('预留额度', 'reserved')} ${money(d.reserve)}`
             + ` · ${callsNote}${d.raised ? ' · ' + tt('今天已提高过', 'raised today') : ''}</p>`
-            + `<div class="btns"><button type="button" class="b" data-act="usage-raise" data-arg="${esc(budget)}">${tt('提高今天的额度…', "Raise today's limit…")}</button><button type="button" class="b" data-act="settings" data-arg="permissions">${tt('改每日额度…', 'Change the daily limit…')}</button></div>`
+            + `<div class="btns"><button type="button" class="b" data-act="usage-raise" data-arg="${esc(budget)}">${tt('调整今日额度…', 'Adjust daily limit…')}</button><button type="button" class="b" data-act="settings" data-arg="permissions">${tt('改每日额度…', 'Change the daily limit…')}</button></div>`
         : `<p>${tt('今天', 'Today')} ${money(spent)} · ${tt('未设每日额度上限', 'No daily limit set')} · ${callsNote}</p>`
             + `<div class="btns"><button type="button" class="b" data-act="settings" data-arg="permissions">${tt('设置每日额度…', 'Set a daily limit…')}</button></div>`
     return `<div class="uhead"><p>${esc(day(u.start))}${u.end && u.end !== u.start ? ` – ${esc(day(u.end))}` : ''}</p>${picker}</div>` + body
@@ -97,14 +97,14 @@ export async function draw(ctx) {
 }
 
 function raise(budget) {
-    const d = dialog(`<h5>${tt('提高今天的额度', "Raise today's limit")}</h5><label><span>${tt('今天的额度（美元）', "Today's limit (US$)")}</span><input class="field" type="number" step="0.5" min="0" value="${(Number(budget) || 2) + 1}"></label>`
+    const d = dialog(`<h5>${tt('调整今日额度', 'Adjust daily limit')}</h5><label><span>${tt('今天的额度（美元）', "Today's limit (US$)")}</span><input class="field" type="number" step="0.5" min="0" value="${(Number(budget) || 2) + 1}"></label>`
         + `<p class="note">${tt('只改今天', 'Today only')}</p>`
         + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('提高', 'Raise')}</button></div>`)
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         const r = await post('/api/agent/usage', { identity: c.id, raise_today: parseFloat(d.querySelector('input').value) })
         if (!r.ok) { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
-        closeDialog(); toast(tt('今天的额度已提高', "Today's limit is raised"))
+        closeDialog(); toast(tt('今日额度已更新', 'Daily limit updated'))
         c.app.refresh(); c.reload()
     })
 }

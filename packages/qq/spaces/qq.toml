@@ -47,8 +47,8 @@ list = "qq.groups"
 enter = "qq.enter_group"
 leave = "qq.leave_group"
 modes = [
-    { value = "mention", en = "Woken when it is @-mentioned or replied to", zh = "被 @ 或被回复时才叫醒" },
-    { value = "all", en = "Woken by every message", zh = "每条消息都叫醒" },
+    { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
+    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
 ]
 
 [channel.owner]

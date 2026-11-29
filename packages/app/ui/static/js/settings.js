@@ -127,7 +127,7 @@ export async function open(app, id, again = false) {
     s.querySelector('nav').innerHTML = `<div class="nt">${tt('设置', 'Settings')}</div>`
         + SECTIONS.filter(([sid]) => PAGES[sid]).map(([sid, zh, en]) => `<button type="button" data-act="settings" data-arg="${sid}" class="${sid === id ? 'on' : ''}"${sid === id ? ' aria-current="page"' : ''}>${tt(zh, en)}</button>`).join('')
         // The way back stands in the same primary-rail footer slot as the sidebar's Settings entry.
-        + `<div class="nf"><button type="button" class="back" data-act="settings-close" data-tip="${tt('回到对话', 'Back to the chat')}" data-keys="Esc">${icon('left', 15)}<span>${tt('返回', 'Back')}</span></button></div>`
+        + `<div class="nf"><button type="button" class="back" data-act="settings-close" data-tip="${tt('返回对话', 'Back to chat')}" data-keys="Esc">${icon('left', 15)}<span>${tt('返回', 'Back')}</span></button></div>`
     // Horizontal alignment comes from the shared primary-rail geometry (--w-side & --side-pad-x);
     // only sync the vertical offset below the button when the sidebar is visible so Back lands
     // directly over the Settings entry without transform drift during sash drags.
@@ -160,14 +160,14 @@ export async function open(app, id, again = false) {
     if (!Object.keys(core.schema || {}).length) {
         // the settings themselves were not read: the reason, and a way to try again
         seen.delete('/api/app/settings{}')
-        html = problem(failed.get('/api/app/settings') || {}, { title: tt('设置没有读出来', 'The settings could not be read'), retry: 'settings' })
+        html = problem(failed.get('/api/app/settings') || {}, { title: tt('无法加载设置', 'Failed to load settings'), retry: 'settings' })
     } else {
         try {
             html = await page.draw(ctx)
             if (ctx.advanced.length) html += `<details class="adv"${prefs.get(`settings.advanced.${id}`, false) ? ' open' : ''}><summary>${tt('高级', 'Advanced')}<small>${tt(`${ctx.advanced.length} 项`, `${ctx.advanced.length} setting${ctx.advanced.length === 1 ? '' : 's'}`)}</small></summary>${ctx.advanced.join('')}</details>`
         } catch (error) {
             console.error(error)
-            html = problem({ error: String((error && error.message) || error) }, { title: tt('这一页没有画出来', 'This page could not be drawn'), retry: 'settings' })
+            html = problem({ error: String((error && error.message) || error) }, { title: tt('页面渲染失败', 'Failed to render page'), retry: 'settings' })
         }
     }
     if (app.section !== id || pane.dataset.page !== mark) return

@@ -224,7 +224,7 @@ class SettingTests(Base):
         self.life()
         schema = self.host.get("/api/agent/settings?identity=default")["schema"]
         row = schema["agent.proactive"]
-        self.assertEqual((row["title"], row["type"], row["scope"]), ({"en": "Acting on its own", "zh": "它自己做事"},
+        self.assertEqual((row["title"], row["type"], row["scope"]), ({"en": "Autonomous mode", "zh": "自主运行模式"},
                                                                     "choice", "identity"))
         self.assertEqual((row["choices"], row["labels"]["learn_only"], row["options"][1]),
                          (["on", "learn_only", "off"], {"en": "Only to learn", "zh": "只为学习"},

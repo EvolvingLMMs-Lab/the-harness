@@ -113,7 +113,7 @@ export async function open(given) {
         const r = await post('/api/agent/calendar', { identity: app.identity.id, action: e.target.checked ? 'resume_own' : 'pause_own', ...stretch() })
         if (!r.ok) { e.target.checked = !e.target.checked; return said(r) }
         pausedOwn = !!r.data.paused_own
-        toast(pausedOwn ? tt('它不再自己做事；你的事和点名照常。', 'It no longer acts on its own; what you ask and mentions go on.') : tt('它又会自己做事了。', 'It acts on its own again.'))
+        toast(pausedOwn ? tt('已暂停自主运行；你的消息与 @ 提及仍正常响应。', 'Autonomous mode paused; direct messages and mentions continue.') : tt('已恢复自主运行。', 'Autonomous mode resumed.'))
     }
     const find = host.querySelector('.pc-find')
     let asking = null
@@ -140,7 +140,7 @@ export const refresh = () => load()
 // the entry. `back`: how to take it back (said with "Undo", and done by z).
 async function change(body, saidText, back) {
     const r = await post('/api/agent/calendar', { identity: app.identity.id, ...body, ...stretch() })
-    if (!r.ok) { said(r, tt('没改成', 'It was not changed')); draw(); return null }
+    if (!r.ok) { said(r, tt('修改失败', 'Failed to update')); draw(); return null }
     entries = r.data.entries || entries
     found = null
     const made = r.data.result || {}
@@ -161,7 +161,7 @@ function undoLast() {
 const until = (e) => (e.has_end === false ? null : e.end)
 const move = (e, start, end) => change({ action: 'update', id: e.id, at: start, until: end }, tt('已保存', 'Saved'),
     () => change({ action: 'update', id: e.id, at: e.start, until: until(e) }, tt('已撤销', 'Undone')))
-const remove = (e) => change({ action: 'remove', id: e.id }, tt('已删除', 'Deleted'), () => change({ action: 'restore', id: e.id }, tt('已放回', 'Put back')))
+const remove = (e) => change({ action: 'remove', id: e.id }, tt('已删除', 'Deleted'), () => change({ action: 'restore', id: e.id }, tt('已恢复', 'Restored')))
 const add = (fields) => change({ action: 'add', ...fields }, tt('已保存', 'Saved'), (made) => (made.id ? change({ action: 'remove', id: made.id }, tt('已撤销', 'Undone')) : null))
 
 // ── drawing ──
@@ -260,7 +260,7 @@ function grid(body) {
     const columns = ds.map((d, i) => {
         const start = secs(d), end = secs(plus(d, 1))
         const here = list.filter((e) => !whole(e) || cls(e) === 'sleep').filter((e) => e.start < end && e.end > start)
-        const bands = here.filter((e) => cls(e) === 'sleep').map((e) => { const s = Math.max(e.start, start), f = Math.min(e.end, end); return `<div class="pc-sleep" style="top:${(s - start) / 3600 * HOUR}px;height:${(f - s) / 3600 * HOUR}px" title="${esc(tt('它在睡觉', 'It was asleep'))}"></div>` }).join('')
+        const bands = here.filter((e) => cls(e) === 'sleep').map((e) => { const s = Math.max(e.start, start), f = Math.min(e.end, end); return `<div class="pc-sleep" style="top:${(s - start) / 3600 * HOUR}px;height:${(f - s) / 3600 * HOUR}px" title="${esc(tt('休眠中', 'Asleep'))}"></div>` }).join('')
         const dots = here.filter((e) => cls(e) === 'reflex').map((e) => `<button type="button" class="pc-ev pc-dot" ${attrs(e)} style="top:${(Math.max(e.start, start) - start) / 3600 * HOUR}px"><i></i><span>${esc(e.title)}</span></button>`).join('')
         const blocks = lanes(here.filter((e) => !['sleep', 'reflex'].includes(cls(e))).map((e) => ({ e, s: Math.max(e.start, start), f: Math.max(Math.min(e.end, end), Math.max(e.start, start) + 900) })))
             .map(({ e, s, f, lane, of }) => {
@@ -315,7 +315,7 @@ function year(body) {
                 const d = plus(s, i)
                 if (d.getMonth() !== k) return '<span></span>'
                 const n = count.get(d.getTime()) || 0
-                return `<button type="button" data-act="cal-day" data-arg="${d.getTime()}" class="${d.getTime() === today ? 'on' : ''}${n ? ' has' : ''}" aria-label="${esc(dayName(d) + (n ? tt(`，${n} 件事`, `, ${n} entr${n === 1 ? 'y' : 'ies'}`) : ''))}"${n ? ` data-tip="${esc(tt(`${n} 件事`, `${n} entr${n === 1 ? 'y' : 'ies'}`))}"` : ''}>${d.getDate()}</button>`
+                return `<button type="button" data-act="cal-day" data-arg="${d.getTime()}" class="${d.getTime() === today ? 'on' : ''}${n ? ' has' : ''}" aria-label="${esc(dayName(d) + (n ? tt(`，${n} 项日程`, `, ${n} entr${n === 1 ? 'y' : 'ies'}`) : ''))}"${n ? ` data-tip="${esc(tt(`${n} 项日程`, `${n} entr${n === 1 ? 'y' : 'ies'}`))}"` : ''}>${d.getDate()}</button>`
             }).join('') + `</div></div>`
     }).join('') + `</div>`
 }
@@ -331,10 +331,10 @@ async function search() {
     draw()
 }
 function results(body) {
-    if (!found || found.q !== query) { body.innerHTML = loading(tt('正在找…', 'Searching…')); if (!found) search(); return }
-    if (!found.entries) { body.innerHTML = problem(failed.get('/api/agent/calendar'), { title: tt('没搜成', 'The search failed'), retry: 'cal-refresh' }); return }
+    if (!found || found.q !== query) { body.innerHTML = loading(tt('搜索中…', 'Searching…')); if (!found) search(); return }
+    if (!found.entries) { body.innerHTML = problem(failed.get('/api/agent/calendar'), { title: tt('搜索失败', 'Search failed'), retry: 'cal-refresh' }); return }
     const hits = found.entries.filter((e) => cls(e) !== 'sleep')
-    body.innerHTML = `<div class="pc-found"><p>${tt(`标题或备注里有“${query}”的 ${hits.length} 件事（今天前后各一年）`, `${hits.length} entr${hits.length === 1 ? 'y' : 'ies'} with "${query}" in the title or note, a year either side of today`)}</p>`
+    body.innerHTML = `<div class="pc-found"><p>${tt(`共找到 ${hits.length} 项包含“${query}”的日程（前后一年内）`, `${hits.length} matching entr${hits.length === 1 ? 'y' : 'ies'} for "${query}" (±1 year)`)}</p>`
         + (hits.length ? hits.map((e) => `<button type="button" class="hit" data-act="cal-hit" data-arg="${esc(e.id)}" data-start="${e.start}"><i class="sw ${cls(e)}"></i><span class="when">${esc(span(e))}</span><b>${esc(e.title)}</b>${mark(e)}<span class="who">${esc(who(e))}</span></button>`).join('')
             : `<div class="st st-empty"><b>${tt('没有找到', 'Nothing found')}</b><span>${tt('标题和备注里都没有这段文字。', 'Neither a title nor a note has this text.')}</span></div>`) + `</div>`
 }
@@ -368,18 +368,18 @@ function place(box, rect) {
 function quick(start, end, rect, back) {
     closePop()
     const allDay = end - start >= DAY
-    const box = el('form', 'pc-pop quick', `<input type="text" data-title placeholder="${tt('加个标题', 'Add a title')}" aria-label="${tt('标题', 'Title')}">`
+    const box = el('form', 'pc-pop quick', `<input type="text" data-title placeholder="${tt('添加标题', 'Add title')}" aria-label="${tt('标题', 'Title')}">`
         + `<p>${esc(span({ start, end, has_end: true }))}</p>`
         + `<label><span>${tt('种类', 'Kind')}</span><select data-kind>${KINDS.map(([k, z, e]) => `<option value="${k}"${(allDay ? 'goal' : 'task') === k ? ' selected' : ''}>${tt(z, e)}</option>`).join('')}</select></label>`
         + `<div class="pa"><button type="button" class="b quiet" data-more>${tt('更多选项', 'More options')}</button><button type="submit" class="b pri">${tt('保存', 'Save')}</button></div>`)
-    box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', tt('新建一件事', 'New entry'))
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', tt('新建日程', 'New event'))
     box._back = back
     place(box, rect)
     const name = box.querySelector('[data-title]')
     name.focus()
     box.onsubmit = async (e) => {
         e.preventDefault()
-        const fields = { title: name.value.trim() || tt('（没有标题）', '(No title)'), at: start, until: end, kind: box.querySelector('[data-kind]').value }
+        const fields = { title: name.value.trim() || tt('（无标题）', '(No title)'), at: start, until: end, kind: box.querySelector('[data-kind]').value }
         closePop()
         await add(fields)
     }
@@ -393,18 +393,18 @@ function card(e, target) {
     $$('.pc-ev.sel').forEach((n) => n.classList.remove('sel')); target.classList.add('sel')
     const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome
     const c = cls(e)
-    const what = e.planned ? (e.by === 'owner' ? tt('你放在日历上的', 'You put it on the calendar') : tt('它放在日历上的', 'It put it on the calendar'))
-        : c === 'reflex' ? tt('反射树的一个反应', 'A reaction of the tree') : e.who === 'owner' ? tt('你交代的事，它做了', 'It did this for you') : c === 'learn' ? tt('它在学习', 'It was learning') : tt('它自己做的', 'It did this on its own')
+    const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : tt('由助手创建', 'Created by assistant'))
+        : c === 'reflex' ? tt('行为树触发', 'Behavior tree trigger') : e.who === 'owner' ? tt('受托执行', 'Requested task') : c === 'learn' ? tt('学习任务', 'Learning session') : tt('自主执行', 'Autonomous run')
     const kind = e.planned ? (KINDS.find((k) => k[0] === e.kind) || [e.kind, e.kind === 'plan' ? '它的打算' : e.kind, e.kind === 'plan' ? 'its own plan' : e.kind]) : null
     const box = el('div', 'pc-pop card', `<div class="ph"><i class="sw ${c}"></i><b>${esc(e.title)}</b><span class="pt">`
         + (mine(e) ? ic('edit', tt('编辑', 'Edit'), { keys: 'E', attrs: 'data-edit' }) + ic('trash', tt('删除', 'Delete'), { keys: 'Delete', attrs: 'data-delete' }) : '')
         + ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' }) + `</span></div><p>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'every day') : tt('每周', 'every week')}` : ''}</p>`
         + `<dl><dt>${tt('谁', 'Who')}</dt><dd>${esc(what)}</dd>`
         + (kind ? `<dt>${tt('种类', 'Kind')}</dt><dd>${esc(tt(kind[1], kind[2]))}</dd>` : '')
-        + (oc && oc !== 'waiting' ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(outcome(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('时间已过，没有做', 'its time had passed: not done')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('还没到时间', 'not due yet')}</dd>` : '')
+        + (oc && oc !== 'waiting' ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(outcome(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
         + (e.place ? `<dt>${tt('在哪里', 'Where')}</dt><dd>${esc(e.place)}</dd>` : '')
         + (e.note ? `<dt>${tt('备注', 'Note')}</dt><dd>${esc(e.note)}</dd>` : '') + `</dl>`
-        + (e.chat ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开那个对话', 'Open that chat')}</button></div>` : ''))
+        + (e.chat ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : ''))
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', e.title)
     box._back = target
     place(box, target.getBoundingClientRect())
@@ -419,7 +419,7 @@ function card(e, target) {
 function form({ title: name = '', start, end, kind = 'task', repeat = null, note = '', has_end = true, edit = null }) {
     const a = date(start), b = date(end)
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
-    const d = dialog(`<h5>${edit ? tt('编辑', 'Edit') : tt('放一件事到日历上', 'Put something on the calendar')}</h5>
+    const d = dialog(`<h5>${edit ? tt('编辑', 'Edit') : tt('新建日程', 'New event')}</h5>
 <label><span>${tt('标题', 'Title')}</span><input class="field" data-t value="${esc(name)}"></label>
 <label><span>${tt('种类', 'Kind')}</span><select class="field" data-k>${KINDS.map(([k, z, e]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${tt(z, e)}</option>`).join('')}${KINDS.some((k) => k[0] === kind) ? '' : `<option value="${esc(kind)}" selected>${esc(kind)}</option>`}</select></label>
 <label class="check"><input type="checkbox" data-all${allDay ? ' checked' : ''}><span>${tt('全天', 'All day')}</span></label>
@@ -427,7 +427,7 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
 <label><span>${tt('结束', 'End')}</span><input class="field" type="${allDay ? 'date' : 'datetime-local'}" data-e value="${allDay ? local(plus(b, -1)).slice(0, 10) : local(b)}"></label>
 <label><span>${tt('重复', 'Repeats')}</span><select class="field" data-r><option value="">${tt('不重复', 'Does not repeat')}</option><option value="daily"${repeat === 'daily' ? ' selected' : ''}>${tt('每天', 'Every day')}</option><option value="weekly"${repeat === 'weekly' ? ' selected' : ''}>${tt('每周', 'Every week')}</option></select></label>
 <label><span>${tt('备注', 'Note')}</span><textarea class="field" data-n rows="2">${esc(note || '')}</textarea></label>
-<p class="note">${''}${edit && edit.repeat ? ' ' + tt('这是一件重复的事：改的是它的每一次；改时间的话，从这一次起算。', 'This entry repeats: every occurrence changes, and a new time counts from this one on.') : ''}</p>
+<p class="note">${''}${edit && edit.repeat ? ' ' + tt('此日程为重复项：修改将应用于所有重复实例，改时间则从本次起生效。', 'Recurring event: edits apply to the series; time changes start from this occurrence.') : ''}</p>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
     const all = d.querySelector('[data-all]'), s = d.querySelector('[data-s]'), f = d.querySelector('[data-e]')
     all.onchange = () => {
@@ -440,7 +440,7 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
         const res = d.querySelector('.res')
         const from = all.checked ? new Date(`${s.value}T00:00`) : new Date(s.value), to = all.checked ? plus(new Date(`${f.value}T00:00`), 1) : new Date(f.value)
         if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) { res.innerHTML = `<span class="c-failed">✕ ${tt('开始和结束都要填。', 'Give both a start and an end.')}</span>`; return }
-        const fields = { title: d.querySelector('[data-t]').value.trim() || tt('（没有标题）', '(No title)'), kind: d.querySelector('[data-k]').value, at: secs(from), until: secs(to), repeat: d.querySelector('[data-r]').value || null, note: d.querySelector('[data-n]').value }
+        const fields = { title: d.querySelector('[data-t]').value.trim() || tt('（无标题）', '(No title)'), kind: d.querySelector('[data-k]').value, at: secs(from), until: secs(to), repeat: d.querySelector('[data-r]').value || null, note: d.querySelector('[data-n]').value }
         if (to <= from) { res.innerHTML = `<span class="c-failed">✕ ${tt('结束要晚于开始。', 'The end has to be after the start.')}</span>`; return }
         if (edit) {
             // only what was changed: an occurrence of a repeating entry keeps the times of the others
@@ -517,7 +517,7 @@ function wirePointer(body) {
         if (d.mode === 'new') {
             const a = snap(Math.min(d.from.minutes, p.minutes)), b = Math.max(a + SNAP, snap(Math.max(d.from.minutes, p.minutes)))
             d.start = d.from.day + a * 60; d.end = d.from.day + b * 60
-            ghost(d.from.col, d.start, d.end, tt('（没有标题）', '(No title)'))
+            ghost(d.from.col, d.start, d.end, tt('（无标题）', '(No title)'))
         } else if (d.mode === 'move') {
             const length = d.e.end - d.e.start
             d.start = p.day + snap((p.minutes * 60 - d.grab) / 60) * 60
@@ -542,7 +542,7 @@ function wirePointer(body) {
             if (d.e) return card(d.e, d.node)
             if (d.mode === 'cell') { const day = +d.cell.dataset.day / 1000; return quick(day, day + DAY, d.cell.getBoundingClientRect(), d.cell.querySelector('.num') || null) }
             const start = d.from.day + Math.floor(d.from.minutes / 30) * 30 * 60
-            const g = ghost(d.from.col, start, start + 3600, tt('（没有标题）', '(No title)'))
+            const g = ghost(d.from.col, start, start + 3600, tt('（无标题）', '(No title)'))
             return quick(start, start + 3600, g.getBoundingClientRect(), null)
         }
         if (d.mode === 'new') { const g = body.querySelector('.ghost'); return quick(d.start, d.end, g ? g.getBoundingClientRect() : d.from.col.getBoundingClientRect(), null) }
@@ -608,10 +608,10 @@ function create() {
     form({ start, end: start + 3600 })
 }
 async function goTo() {
-    const text = await ask({ title: tt('去哪一天', 'Go to a date'), label: tt('日期', 'Date'), value: local(anchor).slice(0, 10), yes: tt('去', 'Go'), note: tt('写成 年-月-日，比如 2026-12-24。', 'As year-month-day, for example 2026-12-24.') })
+    const text = await ask({ title: tt('跳转到日期', 'Go to date'), label: tt('日期', 'Date'), value: local(anchor).slice(0, 10), yes: tt('跳转', 'Go'), note: tt('格式：YYYY-MM-DD（如 2026-12-24）', 'Format: YYYY-MM-DD (e.g. 2026-12-24)') })
     if (!text) return
     const d = new Date(`${text}T00:00`)
-    if (Number.isNaN(d.getTime())) return toast(tt('这不是一个日期。', 'That is not a date.'), { error: true })
+    if (Number.isNaN(d.getTime())) return toast(tt('日期格式无效。', 'Invalid date.'), { error: true })
     anchor = startOfDay(d)
     return load()
 }
@@ -639,7 +639,7 @@ const KEYS = {
     },
     'cal-delete': () => {
         if (!chosen) return
-        if (!mine(chosen)) return toast(tt('做过的事是记录，删不了。', 'What was done is a record and cannot be deleted.'))
+        if (!mine(chosen)) return toast(tt('历史执行记录不可删除。', 'Completed history entries cannot be deleted.'))
         const e = chosen; chosen = null; closePop()
         return remove(e)
     },

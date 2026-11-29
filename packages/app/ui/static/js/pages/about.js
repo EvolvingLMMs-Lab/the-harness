@@ -19,14 +19,14 @@ let looks = 0 // how often the page asked again for the terminal's command
 
 export async function draw(ctx) {
     const a = await ctx.get('/api/app/about', { identity: ctx.id })
-    if (!a) return problem(failed.get('/api/app/about'), { title: tt('这一页没有读出来', 'This page could not be read'), retry: 'settings' })
+    if (!a) return problem(failed.get('/api/app/about'), { title: tt('无法加载关于信息', 'Failed to load page'), retry: 'settings' })
     const fact = (label, value, more = '') => row({ title: esc(label), actions: `<span class="fv">${esc(value || '—')}</span>${more}` })
     const copy = (text) => (text ? ic('copy', tt('复制', 'Copy'), { act: 'copy-text', attrs: `data-arg="${esc(text)}"` }) : '')
     // which the-harness a terminal runs: the host looks it up in the background, so the first answer may have none yet
     const command = a.command
     const terminal = command === undefined ? ''
-        : command === null ? (looks < 4 ? fact(tt('终端里的 the-harness', 'the-harness in a terminal'), tt('正在查…', 'looking…')) : '')
-            : fact(tt('终端里的 the-harness', 'the-harness in a terminal'), command.path ? `${command.path}${command.version ? ` · ${command.version}` : ''}` : tt('PATH 上没有 the-harness', 'no the-harness on the PATH'), copy(command.path))
+        : command === null ? (looks < 4 ? fact(tt('终端里的 the-harness', 'the-harness in a terminal'), tt('检测中…', 'Checking…')) : '')
+            : fact(tt('终端里的 the-harness', 'the-harness in a terminal'), command.path ? `${command.path}${command.version ? ` · ${command.version}` : ''}` : tt('PATH 中未找到 the-harness', 'the-harness not found in PATH'), copy(command.path))
             + (command.mine === false || !command.path ? `<div class="warnline" role="alert">${esc(wrong(command))}</div>` : '')
     return `<div class="lg">The Harness</div>` + fact(tt('版本', 'Version'), a.version) + terminal
         + `<div class="lg">${tt('身份', 'Identity')}</div>` + fact(tt('显示名', 'Display name'), a.name || ctx.name) + fact('id', a.identity || ctx.id)

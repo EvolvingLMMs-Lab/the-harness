@@ -53,7 +53,7 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
             const retryBtn = state === 'failed'
                 ? ic('retry', tt('重试上传', 'Retry upload'), { act: 'attach-retry', cls: 'att-retry', attrs: `data-arg="${i}"` })
                 : ''
-            const rmBtn = `<button type="button" class="att-rm" data-act="attach-remove" data-arg="${i}" aria-label="${esc(tt(`去掉 ${f.name}`, `Remove ${f.name}`))}">${icon('close', 11)}</button>`
+            const rmBtn = `<button type="button" class="att-rm" data-act="attach-remove" data-arg="${i}" aria-label="${esc(tt(`移除 ${f.name}`, `Remove ${f.name}`))}">${icon('close', 11)}</button>`
             if (img && url) {
                 return `<div class="att-thumb ${esc(state)}"${tip} title="${esc(f.name || '')}">`
                     + `<img src="${esc(url)}" alt="${esc(f.name || '')}" loading="lazy">`

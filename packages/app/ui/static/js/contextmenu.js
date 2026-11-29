@@ -227,7 +227,7 @@ async function copyImageSrc(src) {
         toast(tt('图片已复制', 'Image copied'))
         return true
     } catch {
-        toast(tt('没能复制图片', 'Could not copy image'), { error: true })
+        toast(tt('复制图片失败', 'Failed to copy image'), { error: true })
         return false
     }
 }

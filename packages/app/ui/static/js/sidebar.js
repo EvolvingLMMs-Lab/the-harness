@@ -52,7 +52,7 @@ export function frameHtml() {
     ${ic('arrowLeft', tt('上一个对话', 'Back'), { act: 'nav-back', keys: keys.keysOf('nav-back'), cls: 'nav-back', attrs: 'disabled' })}
     ${ic('arrowRight', tt('下一个对话', 'Forward'), { act: 'nav-forward', keys: keys.keysOf('nav-forward'), cls: 'nav-fwd', attrs: 'disabled' })}
     <span class="grow"></span>
-    ${ic('bell', tt('等你批准', 'Pending approvals'), { act: 'approvals-next', cls: 'bell' })}
+    ${ic('bell', tt('待批准', 'Pending approvals'), { act: 'approvals-next', cls: 'bell' })}
     ${ic('search', tt('搜索对话', 'Search chats'), { act: 'chats-search', keys: keys.keysOf('search-chats') })}
   </div>
   <div class="pg-nav">
@@ -171,7 +171,7 @@ function compactAge(seconds) {
 }
 
 function rowHtml(app, c, busy, extraCls = '') {
-    const waiting = c.waiting === 'desktop' ? tt('等桌面', 'desktop') : c.waiting === 'approval' ? tt('待批', 'approve') : ''
+    const waiting = c.waiting === 'desktop' ? tt('等待桌面', 'desktop') : c.waiting === 'approval' ? tt('待批准', 'approval') : ''
     const shown = app.view === 'chat' && !app.section && c.chat === app.chat
     const name = title(c)
     const isBusy = !!(c.busy || busy.has(c.chat))
@@ -215,13 +215,13 @@ export function draw(app) {
     let html
     if (filtering()) {
         const hdr = `<div class="pg-sec"><span>${archived ? tt('已归档', 'Archived') : tt('搜索结果', 'Search results')}</span><button type="button" class="sec-txt" data-act="chats-archived" aria-pressed="${archived}">${archived ? tt('返回', 'Back') : tt('已归档', 'Archived')}</button></div>`
-        html = hdr + (found === null ? loading(tt('正在找…', 'Searching…'))
+        html = hdr + (found === null ? loading(tt('搜索中…', 'Searching…'))
             : found.length ? found.map((c) => rowHtml(app, c, busy)).join('')
                 : q ? empty(tt(`没有对话匹配“${q}”`, `No matches for "${q}"`), '')
                     : empty(tt('没有已归档的对话', 'No archived conversations'), ''))
     } else if (!app.chats.length) {
         const why = failed.get('/api/agent/chats')
-        html = why ? problem(why, { title: tt('对话列表没有读出来', 'Could not load conversations'), retry: 'chats-retry' }) : loading()
+        html = why ? problem(why, { title: tt('无法加载对话列表', 'Could not load conversations'), retry: 'chats-retry' }) : loading()
     } else {
         const v = viewPrefs()
         const matchesFilter = (c) => {
@@ -384,14 +384,14 @@ async function change(app, action, chat, more) {
 export async function rename(app, chat) {
     const c = rowOf(app, chat)
     if (c.kind === 'main') return
-    const name = await ask({ title: tt('给对话改名', 'Rename the chat'), label: tt('标题', 'Title'), value: title(c), yes: tt('改名', 'Rename') })
+    const name = await ask({ title: tt('重命名对话', 'Rename conversation'), label: tt('标题', 'Title'), value: title(c), yes: tt('重命名', 'Rename') })
     if (name === null || !name || name === title(c)) return
     if (await change(app, 'rename', chat, { title: name })) app.redrawChat()
 }
 export async function remove(app, chat) {
     const c = rowOf(app, chat)
     if (c.kind === 'main') return
-    const go = await confirm({ title: tt(`删除“${title(c)}”？`, `Delete "${title(c)}"?`), text: tt('这个对话的记录会被删掉，找不回来。', 'The record of this chat is deleted and cannot be brought back.'), yes: tt('删除', 'Delete'), danger: true })
+    const go = await confirm({ title: tt(`删除“${title(c)}”？`, `Delete "${title(c)}"?`), text: tt('该对话记录将被永久删除，无法恢复。', 'This conversation will be permanently deleted.'), yes: tt('删除', 'Delete'), danger: true })
     if (!go) return
     const open = app.chat === chat
     if (await change(app, 'delete', chat) && open) await app.openChat('main')
@@ -399,7 +399,7 @@ export async function remove(app, chat) {
 async function archive(app, chat, away) {
     const open = app.chat === chat
     if (!(await change(app, away ? 'archive' : 'unarchive', chat))) return
-    toast(away ? tt('已归档', 'Archived') : tt('已放回对话列表', 'Back in the list of chats'))
+    toast(away ? tt('已归档', 'Archived') : tt('已取消归档', 'Unarchived'))
     if (away && open) await app.openChat('main')
 }
 function chatMenu(app, chat, anchor, point) {
@@ -407,7 +407,7 @@ function chatMenu(app, chat, anchor, point) {
     if (c.kind === 'main') return
     menu(anchor, [
         c.pinned ? { label: tt('取消置顶', 'Unpin'), icon: 'pin', run: () => change(app, 'unpin', chat) } : { label: tt('置顶', 'Pin'), icon: 'pin', run: () => change(app, 'pin', chat) },
-        { label: tt('改名…', 'Rename…'), icon: 'edit', keys: 'F2', run: () => rename(app, chat) },
+        { label: tt('重命名…', 'Rename…'), icon: 'edit', keys: 'F2', run: () => rename(app, chat) },
         c.archived ? { label: tt('取消归档', 'Unarchive'), icon: 'archive', run: () => archive(app, chat, false) } : { label: tt('归档', 'Archive'), icon: 'archive', run: () => archive(app, chat, true) },
         '-',
         { label: tt('删除…', 'Delete…'), icon: 'trash', keys: keys.label('delete'), danger: true, run: () => remove(app, chat) },
@@ -418,11 +418,11 @@ function chatMenu(app, chat, anchor, point) {
 export function commands(app) {
     const c = rowOf(app, app.chat)
     if (app.view !== 'chat' || c.kind === 'main') return []
-    const group = tt('这个对话', 'This chat')
+    const group = tt('当前对话', 'Current conversation')
     return [
-        { title: tt('给这个对话改名…', 'Rename this chat…'), group, icon: 'edit', run: () => rename(app, c.chat) },
-        { title: c.pinned ? tt('取消置顶这个对话', 'Unpin this chat') : tt('置顶这个对话', 'Pin this chat'), group, icon: 'pin', run: () => change(app, c.pinned ? 'unpin' : 'pin', c.chat) },
-        { title: c.archived ? tt('取消归档这个对话', 'Unarchive this chat') : tt('归档这个对话', 'Archive this chat'), group, icon: 'archive', run: () => archive(app, c.chat, !c.archived) },
-        { title: tt('删除这个对话…', 'Delete this chat…'), group, icon: 'trash', run: () => remove(app, c.chat) },
+        { title: tt('重命名当前对话…', 'Rename conversation…'), group, icon: 'edit', run: () => rename(app, c.chat) },
+        { title: c.pinned ? tt('取消置顶', 'Unpin conversation') : tt('置顶对话', 'Pin conversation'), group, icon: 'pin', run: () => change(app, c.pinned ? 'unpin' : 'pin', c.chat) },
+        { title: c.archived ? tt('取消归档', 'Unarchive conversation') : tt('归档对话', 'Archive conversation'), group, icon: 'archive', run: () => archive(app, c.chat, !c.archived) },
+        { title: tt('删除对话…', 'Delete conversation…'), group, icon: 'trash', run: () => remove(app, c.chat) },
     ]
 }

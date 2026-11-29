@@ -237,7 +237,7 @@ export async function openContextInspector(app, anchor) {
 export function approvalsMenu(app, anchor) {
     const spec = ((app.schema || {}).approvals || {}).ask || {}
     const now = (app.values.approvals || {}).ask
-    menu(anchor, [{ head: tt('哪些事先问你 · 所有对话', 'What it asks first · every chat') },
+    menu(anchor, [{ head: tt('需要确认的操作 · 所有对话', 'Confirmation rules · all chats') },
         ...(choicesOf(spec) || [{ value: now, label: String(now) }]).map(({ value: v, label }) => ({ label, checked: v === now, run: async () => {
             const r = await post('/api/app/settings', { approvals: { ask: v } })
             if (!r.ok) return said(r)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 
 // Minimal DOM implementation for testing thread.draw() and chat.rows() in Node without external deps.
@@ -173,6 +173,7 @@ tl.setAttribute('class', 'tl')
 
 globalThis.location = { search: '' }
 globalThis.document = {
+    documentElement: { lang: 'en' },
     compatMode: 'CSS1Compat',
     activeElement: null,
     body: new MockElement('body'),
@@ -186,7 +187,8 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, reconcilePending, mergeChatRecords } = await import('./chat.js')
+const { rows, liveRow, reconcilePending, mergeChatRecords } = await import('./chat.js')
+const { setLanguage, language } = await import('./i18n.js')
 
 function makeApp({ chat = 'c1', records = [], pending = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
     return {
@@ -846,4 +848,76 @@ test('thread.draw preserves active text selection inside streaming liveRow until
     } finally {
         globalThis.getSelection = prevGetSelection
     }
+})
+
+
+test('synthetic tool activity headers use standard Working/Worked copy in zh and en without duplicate running badge', () => {
+    const prevLang = language()
+    const runningRecs = [
+        { seq: 1, event: 'user', text: 'check repo', time: 100 },
+        { seq: 2, event: 'task_step', kind: 'skill', skill: 'read', ok: true, args: { path: 'a.py' }, result: {}, time: 101 },
+        { seq: 3, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'git status' }, result: { exit_code: 0 }, time: 102 },
+    ]
+    const doneRecs = [
+        ...runningRecs,
+        { seq: 4, event: 'reply', text: 'All good.', reasoning: 'Checked files.', time: 109 },
+    ]
+    try {
+        setLanguage('zh')
+        const zhRun = rows(runningRecs, { name: 'Harness', identity: 'default', chat: 'c-zh', titles: {}, thinking: true, busy: true }).join('')
+        assert.match(zhRun, /<span class="spin"><\/span><span class="t ts-sum">工作中<\/span><span class="tk">2 步<\/span>/)
+        assert.ok(!zhRun.includes('1 读'), 'must not render telegraphic 读 count')
+        assert.ok(!zhRun.includes('1 运行'), 'must not render telegraphic 运行 count')
+        assert.ok(!zhRun.includes('class="oc pending"'), 'running synthetic header must not duplicate pending badge beside spinner')
+
+        const zhDone = rows(doneRecs, { name: 'Harness', identity: 'default', chat: 'c-zh', titles: {}, thinking: true, busy: false }).join('')
+        assert.match(zhDone, /<span class="ts-ok">✓<\/span><span class="t ts-sum">已工作 1 秒<\/span><span class="tk">2 步<\/span>/)
+        assert.match(zhDone, /思考过程/)
+        assert.ok(!zhDone.includes('想过的'))
+
+        const zhLive = liveRow({ reasoning: 'step 1', text: '' }, { name: 'Harness', thinking: true })
+        assert.match(zhLive, /思考中/)
+        assert.ok(!zhLive.includes('正在想'))
+
+        setLanguage('en')
+        const enRun = rows(runningRecs, { name: 'Harness', identity: 'default', chat: 'c-en', titles: {}, thinking: true, busy: true }).join('')
+        assert.match(enRun, /<span class="spin"><\/span><span class="t ts-sum">Working<\/span><span class="tk">2 steps<\/span>/)
+        assert.ok(!enRun.includes('1 read'))
+        assert.ok(!enRun.includes('1 cmd'))
+        assert.ok(!enRun.includes('class="oc pending"'))
+
+        const enDone = rows(doneRecs, { name: 'Harness', identity: 'default', chat: 'c-en', titles: {}, thinking: true, busy: false }).join('')
+        assert.match(enDone, /<span class="ts-ok">✓<\/span><span class="t ts-sum">Worked for 1 s<\/span><span class="tk">2 steps<\/span>/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('UI JS copy stays free of retired colloquial and telegraphic phrases', () => {
+    const jsDir = new URL('./', import.meta.url)
+    const walk = (dirUrl) => {
+        const out = []
+        for (const ent of readdirSync(dirUrl, { withFileTypes: true })) {
+            const child = new URL(ent.name + (ent.isDirectory() ? '/' : ''), dirUrl)
+            if (ent.isDirectory()) out.push(...walk(child))
+            else if (ent.name.endsWith('.js')) out.push(child)
+        }
+        return out
+    }
+    const banned = [
+        '没有读出来', '读不出来', '没有加载出来', '没有画出来',
+        '想过的', '正在想', '不再自己做事', '又自己做事了',
+        '它在睡觉', '它现在起不来', '它正在做事', '先问它一个词',
+        '没改成', '没存上', '没搜成', '没换成', '没装上', '没更新成',
+        '没发出去', '没传上去', '没能停下', '没要到码', '没登录上',
+        '重新读一遍', '放一件事到日历上', '反射树', '已完成动作',
+    ]
+    const hits = []
+    for (const fileUrl of walk(jsDir)) {
+        const src = readFileSync(fileUrl, 'utf8')
+        for (const phrase of banned) {
+            if (src.includes(phrase)) hits.push(`${fileUrl.pathname}: ${phrase}`)
+        }
+    }
+    assert.deepEqual(hits, [], `retired UI phrases found:\n${hits.join('\n')}`)
 })

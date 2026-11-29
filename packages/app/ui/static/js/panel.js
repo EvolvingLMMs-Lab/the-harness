@@ -935,7 +935,7 @@ function splitHighlightedLines(html) {
 
 function renderTreeRows(st, relPath, depth) {
     const entries = st.children.get(relPath) || []
-    if (!entries.length && depth === 0) return empty(tt('这个文件夹是空的', 'Empty folder'))
+    if (!entries.length && depth === 0) return empty(tt('文件夹为空', 'Empty folder'))
     return entries.map((f) => {
         const isOpen = f.dir && st.expanded.has(f.path)
         const pad = 8 + depth * 14
@@ -1246,7 +1246,7 @@ const VIEWS = {
 }
 
 function wireView(app, pane, shown) {
-    for (const img of pane.querySelectorAll('img.shot')) img.onerror = () => { img.closest('.frame').outerHTML = empty(tt('现在没有画面', 'No view now')) }
+    for (const img of pane.querySelectorAll('img.shot')) img.onerror = () => { img.closest('.frame').outerHTML = empty(tt('暂无画面', 'No active view')) }
     if (shown === 'home' || shown === 'overview' || shown === 'context') {
         wireOverviewHost(app, pane)
         const form = pane.querySelector('.sp-search-box')

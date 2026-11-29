@@ -29,14 +29,14 @@ function problem(status, data, fallback) {
     const said = data && typeof data === 'object' ? data : {}
     if (status === 0) {
         return { status, code: 'unreachable', log: '', detail: fallback,
-            error: tt('后台服务没有应答。', 'The background service does not answer.'),
-            fix: tt('它可能还在启动，或者已经停了。这里会接着重试；在终端运行 harness doctor 能看到原因。', 'It may still be starting, or it has stopped. This page keeps trying; harness doctor in a terminal says why.') }
+            error: tt('无法连接到本地服务。', 'Cannot reach the local service.'),
+            fix: tt('服务可能正在启动或已停止，页面将自动重试；可运行 harness doctor 排查原因。', 'The service may still be starting or has stopped. Retrying automatically; run harness doctor for details.') }
     }
     if (status === 404 && said.error === 'no such route') {
         // the page asks for something this host does not have: the two were not updated together
         return { status, code: 'no-route', log: '', detail: said.error,
-            error: tt('这个后台还没有这个功能。', 'This host does not have this yet.'),
-            fix: tt('页面比后台新：更新 The Harness，再重启后台服务。', 'The page is newer than the host: update The Harness, then restart the host.') }
+            error: tt('当前后台版本不支持此功能。', 'This host version does not support this feature.'),
+            fix: tt('前端版本高于后台服务，请更新 The Harness 并重启服务。', 'The UI is newer than the host. Update The Harness and restart the service.') }
     }
     const fix = said.fix || (status === 401 ? tt('用 harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address harness app prints again (it carries the session key).') : '')
     return { status, error: said.error || fallback, fix, log: said.log || '', code: said.code || '' }

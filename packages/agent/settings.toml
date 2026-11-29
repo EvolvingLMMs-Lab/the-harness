@@ -34,7 +34,7 @@ kind = "int"
 bounds = [0, 1000000]
 scope = "identity"
 about = "per identity: model calls a day that have no price (a model on this computer, an agent under your own plan, or a provider that reports no cost and has no prices set), reset at 0:00 (0: no limit)"
-title = { en = "Daily calls without a price", zh = "没有价格的调用每天几次" }
+title = { en = "Daily unpriced calls", zh = "无计费调用每日上限" }
 about_zh = "没有价格的模型调用（本机模型、用你自己订阅的 agent）每天最多几次，0:00 重置（0：不设上限）。"
 
 [agent.stale_hours]
@@ -53,7 +53,7 @@ kind = "float"
 bounds = [0.0, 10000.0]
 scope = "identity"
 about = "per identity: US dollars of the daily budget kept for the owner's matters (what the owner says, work after an approval); its own work cannot use them (0: none)"
-title = { en = "Kept for you (US$)", zh = "留给你的部分（美元）" }
+title = { en = "Reserved for you (US$)", zh = "用户预留额度（美元）" }
 about_zh = "每日额度里留给你的部分：你的事、点名和批准后的工作用；它自己的事不能用（0：不预留）。"
 
 [agent.proactive]
@@ -62,9 +62,9 @@ kind = "choice"
 choices = ["on", "learn_only", "off"]
 scope = "identity"
 about = "per identity: on (it acts on its own when something is due: an intention it left, the calendar, practice, events piling up), learn_only (on its own only to learn), off (it wakes only when something calls for it)"
-title = { en = "Acting on its own", zh = "它自己做事" }
+title = { en = "Autonomous mode", zh = "自主运行模式" }
 about_zh = "on：到时候它自己做（留下的意图、日历、练习、积压的事件）；learn_only：只为学习自己行动；off：只在有事找它时醒。"
-labels = { on = { en = "On", zh = "打开" }, learn_only = { en = "Only to learn", zh = "只为学习" }, off = { en = "Off: only when called", zh = "关：有事找它才醒" } }
+labels = { on = { en = "On", zh = "打开" }, learn_only = { en = "Only to learn", zh = "只为学习" }, off = { en = "Off (only when invoked)", zh = "关闭（仅在被调用时响应）" } }
 
 [agent.keep_days]
 default = 0

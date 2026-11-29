@@ -13,12 +13,12 @@ let c = null
 export async function draw(ctx) {
     c = ctx
     const p = await ctx.get('/api/app/persona', { identity: ctx.id })
-    if (!p) return problem(failed.get('/api/app/persona'), { title: tt('人设文件没有读出来', 'The persona files could not be read'), retry: 'settings' })
+    if (!p) return problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
     return `<p>${''} <code>${esc(p.folder || `agents/${ctx.id}/`)}</code></p>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${'id '}${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
-        + `<div class="lg">${tt('它的文件', 'Its files')}</div>`
+        + `<div class="lg">${tt('人设文件', 'Persona files')}</div>`
         + (p.files.length ? p.files.map((f) => `<div class="file" data-file="${esc(f.name)}"><div class="fn"><span>${esc(f.name)}</span><span class="fs" role="status"></span><button type="button" data-act="persona-edit" data-arg="${esc(f.name)}">${tt('编辑', 'Edit')}</button></div><pre>${esc(f.text || tt('（空）', '(empty)'))}</pre></div>`).join('')
-            : empty(tt('它还没有人设文件', 'It has no persona files yet')))
+            : empty(tt('暂无人设文件', 'No persona files yet')))
         + ctx.group(tt('指令文件', 'Instruction files'), ['instructions.load', 'instructions.files', 'instructions.root_markers', 'instructions.max_bytes', 'instructions.exclude'])
 }
 
@@ -26,7 +26,7 @@ export function wire(ctx, pane) {
     const name = pane.querySelector('[data-rename] input')
     name.dataset.was = name.value
     name.onchange = () => lock(name, post('/api/agent/identity', { action: 'rename', id: ctx.id, name: name.value }).then((r) => {
-        if (!r.ok) { name.value = name.dataset.was; return flash(name.parentElement, r.error || tt('没改成', 'Not renamed'), { error: true, fix: r.fix || '' }) }
+        if (!r.ok) { name.value = name.dataset.was; return flash(name.parentElement, r.error || tt('重命名失败', 'Failed to rename'), { error: true, fix: r.fix || '' }) }
         name.dataset.was = name.value
         flash(name.parentElement, tt('已保存', 'Saved'))
         ctx.app.reloadIdentities()
@@ -45,7 +45,7 @@ export function actions() {
         pre.replaceWith(area)
         box._text = text
         n.outerHTML = `<button type="button" data-act="persona-cancel" data-arg="${esc(n.dataset.arg)}">${tt('取消', 'Cancel')}</button><button type="button" class="pri" data-act="persona-save" data-arg="${esc(n.dataset.arg)}">${tt('保存', 'Save')}</button>`
-        area.oninput = () => { box.querySelector('.fs').textContent = area.value === box._text ? '' : tt('有没保存的改动', 'unsaved changes') }
+        area.oninput = () => { box.querySelector('.fs').textContent = area.value === box._text ? '' : tt('有未保存的更改', 'unsaved changes') }
         area.focus()
     })
     const closed = (box, text, name) => {
@@ -61,7 +61,7 @@ export function actions() {
         const box = n.closest('.file'), area = box.querySelector('textarea'), name = n.dataset.arg, text = area.value
         const r = await post('/api/app/persona', { identity: c.id, file: name, text })
         const status = box.querySelector('.fs')
-        if (!r.ok) { status.innerHTML = `<span class="c-failed">${esc(r.error || tt('没存上', 'Not saved'))}${r.fix ? ' ' + esc(r.fix) : ''}</span>`; return }
+        if (!r.ok) { status.innerHTML = `<span class="c-failed">${esc(r.error || tt('保存失败', 'Failed to save'))}${r.fix ? ' ' + esc(r.fix) : ''}</span>`; return }
         closed(box, text, name)
         status.innerHTML = `<span class="c-done">${tt('已保存', 'Saved')}</span>`
         setTimeout(() => { if (status.textContent === tt('已保存', 'Saved')) status.textContent = '' }, 2400)

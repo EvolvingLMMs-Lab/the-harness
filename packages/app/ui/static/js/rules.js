@@ -34,7 +34,7 @@ export function rulesDialog(ctx, name, changed) {
         + (Array.isArray(kind) ? `<select class="field" data-f="${esc(key)}"><option value=""></option>${kind.map((v) => `<option value="${esc(v)}">${esc(readable(v))}</option>`).join('')}</select>`
             : `<input class="field" data-f="${esc(key)}" data-kind="${esc(kind)}" ${kind === 'int' || kind === 'float' ? 'type="number" step="any"' : 'spellcheck="false"'} placeholder="${esc(example[key] ?? '')}">`) + `</label>`
     const d = dialog(`<h5>${esc(settingTitle(name, spec))}</h5><p class="note">${esc(settingAbout(spec))}</p><div class="rl" data-list></div>
-<div class="lg">${tt('加一条规则', 'Add a rule')}</div>
+<div class="lg">${tt('添加规则', 'Add rule')}</div>
 <label><span>${tt('档位', 'Level')}</span>${levels ? `<select class="field" data-level>${levels.map((c) => `<option value="${esc(c.value)}"${c.value === example.level ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select>` : `<input class="field" data-level spellcheck="false" placeholder="${esc(example.level ?? '')}">`}</label>
 ${Object.entries(fields).map(([key, kind]) => field(key, kind)).join('')}${Object.entries(when).map(([lv, more]) => Object.entries(more).map(([key, kind]) => field(key, kind, lv)).join('')).join('')}
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('关闭', 'Close')}</button><button type="button" class="btn" data-default>${tt('添加', 'Add')}</button></div>`)
@@ -42,14 +42,14 @@ ${Object.entries(fields).map(([key, kind]) => field(key, kind)).join('')}${Objec
     const res = d.querySelector('.res'), pick = d.querySelector('[data-level]')
     const list = () => {
         d.querySelector('[data-list]').innerHTML = rules.length ? rules.map((r, i) => `<div class="li"><div class="lm"><b>${esc(level(r.level))}</b><small>${esc(Object.entries(r).filter(([k]) => k !== 'level').map(([k, v]) => `${readable(k).toLowerCase()}: ${v}`).join(' · '))}</small></div>`
-            + `<div class="la"><button type="button" class="b" data-remove="${i}">${tt('移除', 'Remove')}</button></div></div>`).join('') : empty(tt('还没有规则', 'No rules yet'))
+            + `<div class="la"><button type="button" class="b" data-remove="${i}">${tt('移除', 'Remove')}</button></div></div>`).join('') : empty(tt('暂无规则', 'No rules yet'))
         $$('[data-remove]', d).forEach((b) => press(b, () => save(rules.filter((_, i) => i !== +b.dataset.remove))))
     }
     const fit = () => $$('[data-when]', d).forEach((n) => { n.hidden = n.dataset.when !== pick.value })
     async function save(next) {
         res.innerHTML = `<span class="spin"></span>`
         const r = await ctx.save(name, next)
-        if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('没存上', 'Not saved'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return false }
+        if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('保存失败', 'Failed to save'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return false }
         rules = [...(ctx.value(name) || next)]
         res.innerHTML = `<span class="c-done">✓ ${tt('已保存', 'Saved')}</span>`
         list(); changed(rules)
@@ -64,7 +64,7 @@ ${Object.entries(fields).map(([key, kind]) => field(key, kind)).join('')}${Objec
             const kind = input.dataset.kind
             rule[input.dataset.f] = kind === 'int' || kind === 'float' ? Number(input.value) : input.value.trim()
         }
-        if (Object.keys(rule).length < 2 && Object.keys(fields).length) { res.innerHTML = `<span class="c-failed">✕ ${tt('先填这条规则管的是什么。', 'Say first what this rule is about.')}</span>`; return }
+        if (Object.keys(rule).length < 2 && Object.keys(fields).length) { res.innerHTML = `<span class="c-failed">✕ ${tt('请先填写规则匹配条件。', 'Enter what this rule matches first.')}</span>`; return }
         if (await save([...rules, rule])) $$('[data-f]', d).forEach((input) => { input.value = '' })
     })
     list(); fit()

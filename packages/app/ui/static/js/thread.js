@@ -323,7 +323,7 @@ export function reconcileFeed(feed, html) {
 export function frameHtml() {
     return `<div class="pg-thread"><div class="pg-feed" tabindex="-1" role="region" aria-label="${tt('对话记录', 'Transcript')}">${loading()}</div>`
         + `<button type="button" class="pg-latest" data-act="latest" hidden>${icon('latest', 14)}<span></span></button>`
-        + `<div class="pg-findbar" role="search" hidden><input type="text" autocomplete="off" spellcheck="false" placeholder="${tt('在这个对话里查找', 'Find in this chat')}" aria-label="${tt('在这个对话里查找', 'Find in this chat')}"><span class="n" aria-live="polite"></span>`
+        + `<div class="pg-findbar" role="search" hidden><input type="text" autocomplete="off" spellcheck="false" placeholder="${tt('在当前对话中查找', 'Find in this chat')}" aria-label="${tt('在当前对话中查找', 'Find in this chat')}"><span class="n" aria-live="polite"></span>`
         + ic('up', tt('上一个', 'Previous match'), { act: 'find-prev', keys: label('shift+enter') }) + ic('down', tt('下一个', 'Next match'), { act: 'find-next', keys: label('enter') })
         + ic('close', tt('关闭查找', 'Close find'), { act: 'find-close', keys: 'Esc' }) + `</div></div>`
 }
@@ -379,7 +379,7 @@ const key = (app) => `${app.identity.id}/${app.chat}`
 
 function emptyState(app) {
     const row = app.row()
-    if (row.kind === 'earlier') return `<div class="pg-empty">${tt('这是早先版本留下的对话，只能看。', 'A conversation of an earlier version: it can be read only.')}</div>`
+    if (row.kind === 'earlier') return `<div class="pg-empty">${tt('早期版本对话，仅支持只读查看。', 'Legacy conversation (read-only).')}</div>`
     const place = row.place ? ((app.life && app.life.places) || []).find((p) => p.id === row.place) : null
     const projName = place ? (place.title || place.id).replace(/^folder\s*·\s*/i, '') : ''
     const who = app.identity && app.identity.name && app.identity.name !== 'default' ? app.identity.name : ''
@@ -417,7 +417,7 @@ export function draw(app) {
     const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking: prefs.get('thinking.show', true), busy, live }
     let html
     if (!app.loaded[chat] && !pending.length) {
-        html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('这个对话没有加载出来', 'This chat did not load'), retry: 'refresh' }) : loading()]
+        html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : loading()]
     } else {
         const all = pending.length ? [...recs, ...pending] : recs
         html = rows(all, ctx)
@@ -509,7 +509,7 @@ function latest() {
     const away = !follow && distance(feed) >= NEAR
     b.hidden = !away
     b.classList.toggle('new', unseen)
-    b.querySelector('span').textContent = unseen ? tt('下面有新内容', 'New below') : tt('回到最新', 'Jump to latest')
+    b.querySelector('span').textContent = unseen ? tt('有新消息', 'New messages') : tt('回到最新', 'Jump to latest')
 }
 export function toLatest() {
     const feed = $('.pg-feed')
