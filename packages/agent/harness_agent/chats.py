@@ -37,11 +37,42 @@ MAIN = "main"
 KINDS = ("main", "place", "new", "earlier")
 TITLE_SOURCES = ("default", "auto", "user")
 DEFAULT_TITLES = ("", "New chat", "New conversation", "新对话")
-# Records the list does not count as new for the owner: the model's own bookkeeping.
+# Records the list does not count as new for the owner (legacy export; unread/activity use whitelists below).
 QUIET = {"model_request", "model_reply", "model_cancelled", "wake_queued", "compacted", "opened", "intention",
-         "turn_started", "queue", "task_step", "checkpoint"}
+         "turn_started", "queue", "task_step", "checkpoint", "life", "dreamed", "deferred", "awake",
+         "approval_answer", "queued", "action", "outcome", "reaction", "learned", "summary", "interrupted",
+         "woken", "done"}
+# Whitelist of user-facing records that mark a chat unread and represent real conversation activity.
+_ALERT_EVENTS = frozenset({"reply", "reminder", "channel", "error", "asleep", "spending_limit"})
+_SYSTEM_EVENT_KINDS = frozenset({"agent.reset", "folder.changed"})
 # The records a search of the chats reads: what was said.
 SAID = ("user", "reply")
+
+
+def _counts_as_unread(event: str, data: dict, *, quiet: bool = False) -> bool:
+    """Whether a newly appended record should mark the chat unread for the owner."""
+    if quiet or data.get("from_owner"):
+        return False
+    if event in _ALERT_EVENTS:
+        return True
+    if event == "approval":
+        # Cross-chat copies routed to MAIN carry in_chat; only the owning chat marks unread.
+        return not data.get("in_chat")
+    if event == "artifact":
+        return bool(data.get("request_approval"))
+    if event == "outcome":
+        # Safety-layer refusals need owner attention (and cross-chat TUI notices); routine done/failed steps stay quiet.
+        return data.get("end") == "refused"
+    if event == "event":
+        return str(data.get("kind") or "") not in _SYSTEM_EVENT_KINDS
+    return False
+
+
+def _counts_as_activity(event: str, data: dict, *, quiet: bool = False) -> bool:
+    """Whether a record is a real conversation turn boundary that updates the chat's `updated` time."""
+    if event == "user":
+        return True
+    return _counts_as_unread(event, data, quiet=quiet)
 TITLE_LENGTH = 200
 # The largest file attached to a message.
 ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -58,6 +89,7 @@ class Chats:
         self._cond = threading.Condition()
         self._version = 0
         self._seq = {}
+        self._legacy_updated = {}
         self.ensure(MAIN, kind="main", title="Main conversation")
 
     def notify(self) -> int:
@@ -158,8 +190,9 @@ class Chats:
             folder.mkdir(parents=True, exist_ok=True)
             if title_source not in TITLE_SOURCES:
                 title_source = "default" if (kind == "new" and str(title or "").strip() in DEFAULT_TITLES) else "user"
+            now = time.time()
             meta = {"kind": kind, "title": title, "title_source": title_source, "place": place, "thing": thing,
-                    "created": time.time(), "unread": 0, "waiting": None}
+                    "created": now, "updated": now, "unread": 0, "waiting": None}
             save(path, meta)
             return meta
 
@@ -227,11 +260,12 @@ class Chats:
                 match = self._match(chat, meta, wanted)
                 if match is None:
                     continue
-            events = self.folder(chat) / "events.jsonl"
-            updated = events.stat().st_mtime if events.exists() else meta.get("created", 0)
+            created = float(meta.get("created") or 0)
+            updated = self._activity_time(chat, meta)
             rows.append({"chat": chat, "kind": meta.get("kind"), "title": meta.get("title") or chat,
                          "title_source": meta.get("title_source") or "user",
-                         "place": meta.get("place"), "thing": meta.get("thing"), "updated": updated,
+                         "place": meta.get("place"), "thing": meta.get("thing"),
+                         "created": created, "updated": updated,
                          "unread": int(meta.get("unread") or 0), "waiting": meta.get("waiting"),
                          "busy": chat in busy, "pinned": bool(meta.get("pinned")), "model": meta.get("model"),
                          "effort": meta.get("effort"),
@@ -364,17 +398,63 @@ class Chats:
         self._seq[chat] += 1
         return self._seq[chat]
 
+    def _activity_time(self, chat, meta: dict) -> float:
+        """Last real conversation activity timestamp (never bumped by intermediate steps/bookkeeping)."""
+        raw_updated = meta.get("updated")
+        if isinstance(raw_updated, (int, float)) and raw_updated > 0:
+            return float(raw_updated)
+        fallback = float(meta.get("created") or 0)
+        events = self.folder(chat) / "events.jsonl"
+        if not events.exists():
+            return fallback
+        try:
+            st = events.stat()
+            cache_key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return fallback
+        cached = self._legacy_updated.get(chat)
+        if cached and cached[0] == cache_key:
+            return cached[1]
+        last = fallback
+        try:
+            for line in events.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if _counts_as_activity(str(row.get("event") or ""), row, quiet=bool(row.get("quiet"))):
+                    t = row.get("time")
+                    if isinstance(t, (int, float)):
+                        last = float(t)
+        except OSError:
+            return fallback
+        self._legacy_updated[chat] = (cache_key, last)
+        return last
+
     def record(self, chat, event, *, quiet=False, **data) -> dict:
         """Append one record to the chat (numbered) and mark it for the list."""
         with self._lock:
-            row = {"seq": self._next(chat), "event": event, "time": time.time(), **data}
+            now = time.time()
+            row = {"seq": self._next(chat), "event": event, "time": now, **data}
             folder = self.folder(chat)
             folder.mkdir(parents=True, exist_ok=True)
             with (folder / "events.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-            if not quiet and event not in QUIET and not data.get("from_owner"):
+            inc_unread = _counts_as_unread(event, data, quiet=quiet)
+            bump_updated = _counts_as_activity(event, data, quiet=quiet)
+            if inc_unread or bump_updated:
                 meta = self.meta(chat)
-                save(folder / "meta.json", {**meta, "unread": int(meta.get("unread") or 0) + 1})
+                changed = {**meta}
+                if inc_unread:
+                    changed["unread"] = int(meta.get("unread") or 0) + 1
+                if bump_updated:
+                    changed["updated"] = now
+                    self._legacy_updated.pop(chat, None)
+                save(folder / "meta.json", changed)
             self.notify()
             return row
 
@@ -521,7 +601,14 @@ class Chats:
                         state["messages"] = state["messages"][:cut]
                     state["pending"] = None
                     save(state_path, state)
-            self.update(chat, unread=0)
+            last_updated = float(self.meta(chat).get("created") or 0)
+            for row in kept_rows:
+                if _counts_as_activity(str(row.get("event") or ""), row, quiet=bool(row.get("quiet"))):
+                    t = row.get("time")
+                    if isinstance(t, (int, float)):
+                        last_updated = float(t)
+            self._legacy_updated.pop(chat, None)
+            self.update(chat, unread=0, updated=last_updated)
             self.notify()
             return {"chat": chat, "rewound_to": target_seq, "text": target.get("text") or "",
                     "checkpoint": checkpoint, "records": kept_rows}

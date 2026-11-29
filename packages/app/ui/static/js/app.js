@@ -45,13 +45,18 @@ const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 10000
 // After something was sent or stopped, the chat is read at the fast pace this long whatever it says.
 const EXPECT_MS = 4000
 
+const DRAFT_CHAT = '__draft__'
+
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [] }, chats: [], chat: 'main',
+    draft: null,
     records: {}, pending: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
     usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
     showTimeline: prefs.get('timeline.show', false), expect: 0, hasQueue: true,
     workspaceStats: {},
 }
+app.DRAFT_CHAT = DRAFT_CHAT
+app.isDraft = (chat = app.chat) => chat === DRAFT_CHAT
 const lastSseBusyAt = {}
 const navHistory = []
 let navIndex = -1
@@ -71,14 +76,52 @@ app.navForward = () => {
     navJumping = true
     openChat(navHistory[navIndex]).finally(() => { navJumping = false })
 }
+app.forgetChat = (chat) => {
+    if (!chat) return
+    const pruned = sidebar.pruneNavHistory(navHistory, navIndex, chat)
+    navHistory.length = 0
+    navHistory.push(...pruned.history)
+    navIndex = pruned.index
+    for (const bag of [app.records, app.pending, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.workspaceStats]) {
+        if (bag && chat in bag) delete bag[chat]
+    }
+    delete lastSseBusyAt[chat]
+}
 // A turn is at work in the chat: a reply is being written, a message of the owner is being
 // answered, or the life says so (its own turns).
-app.busy = (chat) => !!app.live[chat] || !!(app.queue[chat] && app.queue[chat].running) || (app.life.busy || []).includes(chat)
+app.busy = (chat) => !app.isDraft(chat) && (!!app.live[chat] || !!(app.queue[chat] && app.queue[chat].running) || (app.life.busy || []).includes(chat))
 app.titles = () => Object.fromEntries(app.chats.map((c) => [c.chat, sidebar.title(c)]))
 // The list's row of a chat (the open one by default); a chat that is not in the list (an
 // archived one that is open) is known from the archive's listing or from its own record.
-app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat) || sidebar.known(chat)
-    || { chat, kind: (app.meta[chat] || {}).kind || (chat === 'main' ? 'main' : 'new'), title: (app.meta[chat] || {}).title || chat }
+app.row = (chat = app.chat) => {
+    if (chat === DRAFT_CHAT) {
+        const d = app.draft || {}
+        return {
+            chat: DRAFT_CHAT,
+            kind: 'new',
+            title: tt('新对话', 'New conversation'),
+            title_source: 'default',
+            place: d.place || null,
+            isolation: d.isolation || null,
+            branch: d.worktree_branch || '',
+            base_branch: d.base_branch || '',
+            folder: d.worktree_path || '',
+            worktree_managed: d.worktree_path ? false : (d.isolation === 'worktree' ? true : null),
+            workspace_locked: false,
+            model: d.model || null,
+            effort: d.effort || null,
+            model_options: d.model_options || null,
+            mode: d.mode || null,
+            unread: 0,
+            busy: false,
+            pinned: false,
+            archived: false,
+            draft: true,
+        }
+    }
+    return app.chats.find((c) => c.chat === chat) || sidebar.known(chat)
+        || { chat, kind: (app.meta[chat] || {}).kind || (chat === 'main' ? 'main' : 'new'), title: (app.meta[chat] || {}).title || chat }
+}
 const row = () => app.row()
 
 function theme(choice) {
@@ -286,8 +329,13 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
         panel.scheduleOverviewRefresh(app)
     }
     if (fresh.length) {
-        tick()
-        if (!document.hidden) agent.opened(id, chat)
+        if (!document.hidden) {
+            const hit = app.chats.find((c) => c.chat === chat)
+            if (hit && hit.unread) { hit.unread = 0; sidebar.draw(app) }
+            agent.opened(id, chat).finally(() => tick())
+        } else {
+            tick()
+        }
     }
 }
 
@@ -298,7 +346,7 @@ function closeChatStream() {
 }
 function ensureChatStream() {
     const id = app.identity.id, chat = app.chat
-    if (!id || app.view !== 'chat' || typeof EventSource !== 'function') { closeChatStream(); return }
+    if (!id || app.view !== 'chat' || app.isDraft(chat) || typeof EventSource !== 'function') { closeChatStream(); return }
     const want = `${id}/${chat}`
     if (chatStream && streamKey === want && chatStream.readyState !== EventSource.CLOSED) return
     closeChatStream()
@@ -319,7 +367,7 @@ function ensureChatStream() {
 
 async function read({ initial = false } = {}) {
     const chat = app.chat, id = app.identity.id
-    if (!id) return
+    if (!id || app.isDraft(chat)) return
     const after = app.last[chat] || 0
     const query = after === 0 ? { all: 1, slim: 1 } : { limit: 0, slim: 1 }
     const [got, queue] = await Promise.all([agent.chat(id, chat, after, query), app.hasQueue ? agent.queue(id, chat) : null])
@@ -360,9 +408,12 @@ async function openChat(chat) {
         if (navHistory.length > 50) navHistory.shift()
         navIndex = navHistory.length - 1
     }
+    if (app.isDraft(chat)) return newChat(app.draft || {})
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     app.view = 'chat'; app.chat = chat
+    const hit = app.chats.find((c) => c.chat === chat)
+    if (hit && hit.unread) hit.unread = 0
     root.dataset.view = 'chat'; root.classList.remove('side-open')
     settings.closeSettings(app)
     composer.show(app)
@@ -467,22 +518,94 @@ app.showSide = () => {
     else if (root.classList.contains('side-hidden')) sideToggle()
 }
 async function newChat({ place = null, isolation = null, loose = false, base_branch = null, worktree_path = null } = {}) {
-    if (!place && !loose && app.view === 'chat' && row().kind === 'new' && app.loaded[app.chat] && !(app.records[app.chat] || []).length && !app.section) return composer.focus()
+    userNavigated = true
     const here = composer.whereOf(app)
     const targetPlace = loose ? null : (place || (here && here.kind === 'new' ? here.place : null))
     const targetIso = loose ? null : (isolation || (!place && here && here.kind === 'new' ? here.isolation : null))
-    const r = await agent.newChat(app.identity.id, tt('新对话', 'New conversation'), {
-        title_source: 'default',
-        ...(targetPlace ? {
-            place: targetPlace,
-            ...(targetIso ? { isolation: targetIso } : {}),
-            ...(base_branch ? { base_branch } : {}),
-            ...(worktree_path ? { worktree_path } : {}),
-        } : {}),
-    })
-    if (!r.ok) return said(r)
-    await refreshList()
-    await openChat(r.data.chat)
+    const prevDraft = app.isDraft() && app.draft ? app.draft : null
+    const keepModel = prevDraft ? { model: prevDraft.model || null, effort: prevDraft.effort || null, model_options: prevDraft.model_options || null, mode: prevDraft.mode || null } : { model: null, effort: null, model_options: null, mode: null }
+    const nextDraft = {
+        ...keepModel,
+        place: targetPlace || null,
+        isolation: targetPlace && targetIso === 'worktree' ? 'worktree' : null,
+        base_branch: targetPlace && targetIso === 'worktree' ? (base_branch || null) : null,
+        worktree_path: targetPlace && targetIso === 'worktree' ? (worktree_path || null) : null,
+    }
+    const root = $('.app')
+    if (app.view === 'chat') composer.leave(app)
+    closeChatStream()
+    app.draft = nextDraft
+    app.view = 'chat'
+    app.chat = DRAFT_CHAT
+    app.loaded[DRAFT_CHAT] = true
+    app.records[DRAFT_CHAT] = []
+    delete app.problems[DRAFT_CHAT]
+    root.dataset.view = 'chat'
+    root.classList.remove('side-open')
+    settings.closeSettings(app)
+    composer.show(app)
+    sidebar.draw(app); drawChat(); panel.syncOpen(app)
+    if (!document.querySelector('.pg-layer.open')) composer.focus()
+}
+app.updateDraft = (patch = {}) => {
+    app.draft = { ...(app.draft || {}), ...patch }
+    if (app.view === 'chat' && app.isDraft()) drawChat()
+}
+app.adoptDraft = (realChat, draft = {}, { clientId = null } = {}) => {
+    const movedPending = clientId && app.pending[DRAFT_CHAT]
+        ? app.pending[DRAFT_CHAT].filter((p) => p.clientId === clientId)
+        : []
+    if (clientId && app.pending[DRAFT_CHAT]) {
+        const rest = app.pending[DRAFT_CHAT].filter((p) => p.clientId !== clientId)
+        if (rest.length) app.pending[DRAFT_CHAT] = rest; else delete app.pending[DRAFT_CHAT]
+    }
+    const now = Date.now() / 1000
+    if (!app.chats.some((c) => c.chat === realChat)) {
+        app.chats = [
+            ...app.chats,
+            {
+                chat: realChat,
+                kind: 'new',
+                title: tt('新对话', 'New conversation'),
+                title_source: 'default',
+                place: draft.place || null,
+                isolation: draft.isolation || null,
+                base_branch: draft.base_branch || '',
+                folder: draft.worktree_path || '',
+                worktree_managed: draft.worktree_path ? false : (draft.isolation === 'worktree' ? true : null),
+                workspace_locked: true,
+                model: draft.model || null,
+                effort: draft.effort || null,
+                model_options: draft.model_options || null,
+                mode: draft.mode || null,
+                created: now,
+                updated: now,
+                unread: 0,
+                busy: false,
+                pinned: false,
+                archived: false,
+            },
+        ]
+    }
+    app.loaded[realChat] = true
+    app.records[realChat] = app.records[realChat] || []
+    if (movedPending.length) app.pending[realChat] = [...(app.pending[realChat] || []), ...movedPending]
+    app.draft = null
+    if (app.chat === DRAFT_CHAT) {
+        if (!navJumping && navHistory[navIndex] !== realChat) {
+            navHistory.splice(navIndex + 1)
+            navHistory.push(realChat)
+            if (navHistory.length > 50) navHistory.shift()
+            navIndex = navHistory.length - 1
+        }
+        app.chat = realChat
+        composer.show(app)
+        sidebar.draw(app); drawChat(); panel.syncOpen(app)
+        ensureChatStream()
+        loop()
+    } else {
+        sidebar.draw(app)
+    }
 }
 app.newProjectChat = (place, isolation = null, extra = {}) => { sidebar.expandProject(place); return newChat({ place, isolation, ...extra }) }
 app.openSshFolder = (placeRow) => composer.openSshProject(app, {
@@ -532,7 +655,8 @@ async function useIdentity(id) {
     if (!r.ok) return said(r)
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
-    Object.assign(app, { records: {}, pending: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { draft: null, records: {}, pending: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    navHistory.length = 0; navIndex = -1
     settings.follow()
     await loadIdentity(); await refreshList(); await slow()
     openChat('main')

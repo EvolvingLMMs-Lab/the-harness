@@ -30,7 +30,45 @@ function hasCustomView() {
     return archived || v.groupBy !== 'project' || v.sortChats !== 'updated' || v.sortProjects !== 'custom' || v.filter !== 'all'
 }
 
+export const PROJECT_PREVIEW_LIMIT = 5
+const expandedProjects = new Set()
 const closedProjects = () => new Set(prefs.get('proj.closed', []))
+
+export function isEmptyDraftGhost(c, currentChat = null) {
+    return !!(c && c.kind === 'new' && !c.workspace_locked && !c.busy && c.title_source === 'default' && c.chat !== currentChat)
+}
+
+export function sliceProjectChats(chats, { expanded = false, activeChat = null, limit = PROJECT_PREVIEW_LIMIT, filtering = false } = {}) {
+    const list = Array.isArray(chats) ? chats : []
+    if (filtering || expanded || list.length <= limit) {
+        return { shown: list, hiddenCount: 0, canCollapse: !filtering && expanded && list.length > limit }
+    }
+    const head = list.slice(0, limit)
+    const tail = list.slice(limit)
+    const activeInTail = activeChat ? tail.find((c) => c.chat === activeChat) : null
+    const shown = activeInTail ? [...head, activeInTail] : head
+    return { shown, hiddenCount: list.length - shown.length, canCollapse: false }
+}
+
+export function pruneNavHistory(history, index, removedChat) {
+    const out = []
+    let nextIndex = -1
+    for (let i = 0; i < history.length; i++) {
+        const id = history[i]
+        if (id === removedChat) {
+            if (i <= index && nextIndex >= 0) nextIndex = out.length - 1
+            continue
+        }
+        if (out.length && out[out.length - 1] === id) {
+            if (i <= index) nextIndex = out.length - 1
+            continue
+        }
+        out.push(id)
+        if (i <= index) nextIndex = out.length - 1
+    }
+    if (out.length && nextIndex < 0) nextIndex = 0
+    return { history: out, index: nextIndex }
+}
 function toggleProject(id) {
     const set = closedProjects()
     if (set.has(id)) set.delete(id)
@@ -124,6 +162,13 @@ export function actions(app) {
     on('chat-menu', (n) => chatMenu(app, n.dataset.arg, n))
     on('chats-retry', () => app.refreshList())
     on('project-toggle', (n) => { toggleProject(n.dataset.arg); draw(app) })
+    on('project-more', (n) => {
+        const pid = n.dataset.arg
+        if (!pid) return
+        if (expandedProjects.has(pid)) expandedProjects.delete(pid)
+        else expandedProjects.add(pid)
+        draw(app)
+    })
     on('project-menu', (n) => projectMenu(app, n.dataset.arg, n))
 }
 
@@ -236,7 +281,7 @@ export function draw(app) {
             return (b.updated || 0) - (a.updated || 0)
         })
         const mainRows = app.chats.filter((c) => c.kind === 'main')
-        const nonMain = app.chats.filter((c) => c.kind !== 'main').filter(matchesFilter)
+        const nonMain = app.chats.filter((c) => c.kind !== 'main' && !isEmptyDraftGhost(c, app.chat)).filter(matchesFilter)
         // All connected local folders and SSH remote projects are first-class items
         const rawProjects = (app.life.places || []).filter((p) => p.kind === 'folder' || p.kind === 'ssh')
         const byProject = new Map(rawProjects.map((p) => [p.id, []]))
@@ -306,10 +351,20 @@ export function draw(app) {
                         const isClosed = closed.has(p.id)
                         const label = (p.title || p.id).replace(/^(folder|ssh)\s*·\s*/i, '')
                         const tip = p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || '')
+                        const { shown: shownChats, hiddenCount, canCollapse } = sliceProjectChats(chats, {
+                            expanded: expandedProjects.has(p.id),
+                            activeChat: app.chat,
+                            filtering: v.filter !== 'all',
+                        })
+                        const moreBtn = hiddenCount > 0
+                            ? `<button type="button" class="pg-proj-more" data-act="project-more" data-arg="${esc(p.id)}">${tt('展开显示', 'Show more')}</button>`
+                            : canCollapse
+                                ? `<button type="button" class="pg-proj-more" data-act="project-more" data-arg="${esc(p.id)}">${tt('收起显示', 'Show less')}</button>`
+                                : ''
                         const bodyRows = isClosed
                             ? ''
                             : chats.length
-                                ? chats.map((c) => rowHtml(app, c, busy, 'in-proj')).join('')
+                                ? shownChats.map((c) => rowHtml(app, c, busy, 'in-proj')).join('') + moreBtn
                                 : `<button type="button" class="pg-proj-none" data-act="project-new-chat" data-arg="${esc(p.id)}">${tt('暂无对话', 'No conversations yet')}</button>`
                         return `<div class="pg-proj${isClosed ? ' closed' : ''}" data-project="${esc(p.id)}">`
                             + `<div class="pg-proj-head" title="${esc(tip)}">`
@@ -394,7 +449,11 @@ export async function remove(app, chat) {
     const go = await confirm({ title: tt(`删除“${title(c)}”？`, `Delete "${title(c)}"?`), text: tt('该对话记录将被永久删除，无法恢复。', 'This conversation will be permanently deleted.'), yes: tt('删除', 'Delete'), danger: true })
     if (!go) return
     const open = app.chat === chat
-    if (await change(app, 'delete', chat) && open) await app.openChat('main')
+    if (await change(app, 'delete', chat)) {
+        if (app.forgetChat) app.forgetChat(chat)
+        draw(app)
+        if (open) await app.openChat('main')
+    }
 }
 async function archive(app, chat, away) {
     const open = app.chat === chat
@@ -417,7 +476,7 @@ function chatMenu(app, chat, anchor, point) {
 // The palette's entries for the chat that is open.
 export function commands(app) {
     const c = rowOf(app, app.chat)
-    if (app.view !== 'chat' || c.kind === 'main') return []
+    if (app.view !== 'chat' || c.kind === 'main' || (app.isDraft && app.isDraft(app.chat))) return []
     const group = tt('当前对话', 'Current conversation')
     return [
         { title: tt('重命名当前对话…', 'Rename conversation…'), group, icon: 'edit', run: () => rename(app, c.chat) },

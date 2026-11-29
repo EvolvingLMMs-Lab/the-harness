@@ -172,7 +172,8 @@ async function loadSlashCommands(app, { force = false } = {}) {
     if (slashCache.loading && slashCache.key === k) return
     slashCache.key = k
     slashCache.loading = true
-    const got = await agent.commands(app.identity.id, app.chat)
+    const cmdChat = app.isDraft && app.isDraft() ? 'main' : app.chat
+    const got = await agent.commands(app.identity.id, cmdChat)
     slashCache.loading = false
     if (slashCache.key !== k) return
     if (got && Array.isArray(got.commands)) {
@@ -382,6 +383,12 @@ function buildSlashMenuItems(app, q) {
 }
 
 async function setMode(app, id) {
+    const names = { plan: tt('计划模式', 'Plan mode'), ask: tt('询问模式', 'Ask mode'), auto: tt('自动模式', 'Auto mode'), full: tt('完整权限模式', 'Full Access mode') }
+    if (app.isDraft && app.isDraft()) {
+        app.updateDraft({ mode: id })
+        draw(app)
+        return toast(names[id] || id)
+    }
     const row = chatRow(app), prev = row.mode
     if (row && row.chat === app.chat) { row.mode = id; draw(app) }
     const r = await agent.chatsAct(app.identity.id, 'mode', app.chat, { mode: id })
@@ -391,7 +398,6 @@ async function setMode(app, id) {
     }
     if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
     draw(app)
-    const names = { plan: tt('计划模式', 'Plan mode'), ask: tt('询问模式', 'Ask mode'), auto: tt('自动模式', 'Auto mode'), full: tt('完整权限模式', 'Full Access mode') }
     toast(names[id] || id)
 }
 
@@ -837,27 +843,80 @@ export async function send(app, given) {
             ...(pendingFiles.length ? { files: pendingFiles } : {}),
         })
     }
+    const isDraftSend = !!(app.isDraft && app.isDraft(chat))
+    const draftSpec = isDraftSend ? { ...(app.draft || {}) } : null
+    let targetChat = chat
     let r
     try {
-        r = await agent.say(identity, chat, text, { ...(place ? { place } : {}), ...(sentFiles.length ? { files: sentFiles.map((f) => f.id) } : {}) })
+        let fileIds = sentFiles.map((f) => f.id).filter(Boolean)
+        if (isDraftSend) {
+            const created = await agent.newChat(identity, tt('新对话', 'New conversation'), {
+                title_source: 'default',
+                ...(draftSpec.mode ? { mode: draftSpec.mode } : {}),
+                ...(draftSpec.model ? { model: draftSpec.model } : {}),
+                ...(draftSpec.effort ? { effort: draftSpec.effort } : {}),
+                ...(draftSpec.model_options ? { model_options: draftSpec.model_options } : {}),
+                ...(draftSpec.place ? {
+                    place: draftSpec.place,
+                    ...(draftSpec.isolation ? { isolation: draftSpec.isolation } : {}),
+                    ...(draftSpec.base_branch ? { base_branch: draftSpec.base_branch } : {}),
+                    ...(draftSpec.worktree_path ? { worktree_path: draftSpec.worktree_path } : {}),
+                } : {}),
+            })
+            if (!created.ok || !created.data || !created.data.chat) {
+                if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
+                if (sentFiles.length) {
+                    mine.files = [...sentFiles, ...mine.files]
+                    if (key(app) === originKey) drawFiles(app)
+                }
+                if (typed) restoreFailedDraft(app, origin, originKey, text)
+                return said(created, tt('发送失败', 'Failed to send'))
+            }
+            targetChat = created.data.chat
+            if (sentFiles.length) {
+                const uploadedIds = []
+                for (const item of sentFiles) {
+                    if (item.id) { uploadedIds.push(item.id); continue }
+                    const up = await uploadFileToChat(identity, targetChat, item)
+                    if (!up.ok) {
+                        await agent.chatsAct(identity, 'delete', targetChat)
+                        if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
+                        mine.files = [...sentFiles, ...mine.files]
+                        if (key(app) === originKey) drawFiles(app)
+                        if (typed) restoreFailedDraft(app, origin, originKey, text)
+                        return said(up, tt('附件上传失败', 'Attachment upload failed'))
+                    }
+                    uploadedIds.push(up.id)
+                }
+                fileIds = uploadedIds
+            }
+            if (app.identity.id === identity && typeof app.adoptDraft === 'function') {
+                app.adoptDraft(targetChat, draftSpec, { clientId })
+            }
+        }
+        r = await agent.say(identity, targetChat, text, { ...(place ? { place } : {}), ...(fileIds.length ? { files: fileIds } : {}) })
     } finally {
         sending.delete(originKey)
     }
     if (!r.ok) {
-        // not sent: remove optimistic bubble and restore words + attachments to the originating chat
-        if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
+        // not sent: remove optimistic bubble and restore words + attachments
+        const failOrigin = { identity: { id: identity }, chat: targetChat }
+        const failKey = `${identity}/${targetChat}`
+        if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(targetChat, clientId)
         if (sentFiles.length) {
-            mine.files = [...sentFiles, ...mine.files]
-            if (key(app) === originKey) drawFiles(app)
+            const targetMine = of(failOrigin)
+            targetMine.files = [...sentFiles, ...targetMine.files]
+            if (key(app) === failKey) drawFiles(app)
         }
-        if (typed) restoreFailedDraft(app, origin, originKey, text)
+        if (typed) restoreFailedDraft(app, failOrigin, failKey, text)
         return said(r, tt('发送失败', 'Failed to send'))
     }
     for (const f of sentFiles) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
     if (clientId && r.data && r.data.queued && app.identity.id === identity && typeof app.markPendingJob === 'function') {
-        app.markPendingJob(chat, clientId, r.data.queued)
+        app.markPendingJob(targetChat, clientId, r.data.queued)
     }
-    if (key(app) === originKey && shown === originKey) recall = null
+    if (key(app) === `${identity}/${targetChat}` && shown === `${identity}/${targetChat}`) recall = null
+    if (isDraftSend && app.refreshList) app.refreshList()
     if (app.kick) app.kick()
 }
 
@@ -880,27 +939,20 @@ function history(app, step) {
 
 // ── attachments ──
 const size = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`)
-function attach(app, files) {
-    const mine = of(app)
-    for (const file of files) {
-        const mime = file.type || 'application/octet-stream'
-        const item = { file, name: file.name || tt('粘贴的图片', 'pasted image'), size: file.size, type: mime, mime, state: 'uploading', id: null, url: null,
-            previewUrl: mime.startsWith('image/') ? URL.createObjectURL(file) : null }
-        mine.files.push(item)
-        upload(app, item)
-    }
-    drawFiles(app)
+function readFileBase64(file) {
+    return new Promise((done, fail) => {
+        const reader = new FileReader()
+        reader.onload = () => done(String(reader.result).split(',')[1] || '')
+        reader.onerror = () => fail(reader.error)
+        reader.readAsDataURL(file)
+    })
 }
-async function upload(app, item) {
-    const identity = app.identity.id, chat = app.chat, where = key(app)
-    item.state = 'uploading'; item.problem = null
+async function uploadFileToChat(identity, chat, item) {
     let data
     try {
-        data = await new Promise((done, fail) => { const reader = new FileReader(); reader.onload = () => done(String(reader.result).split(',')[1] || ''); reader.onerror = () => fail(reader.error); reader.readAsDataURL(item.file) })
+        data = await readFileBase64(item.file)
     } catch (error) {
-        item.state = 'failed'; item.problem = { error: tt('无法读取该文件。', 'Could not read this file.'), fix: String((error && error.message) || '') }
-        if (key(app) === where) drawFiles(app)
-        return
+        return { ok: false, error: tt('无法读取该文件。', 'Could not read this file.'), fix: String((error && error.message) || '') }
     }
     const r = await agent.attach(identity, chat, { name: item.name, type: item.type, data })
     if (r.ok && r.data && r.data.id) {
@@ -908,11 +960,38 @@ async function upload(app, item) {
         item.id = r.data.id
         item.url = r.data.url || item.url
         item.mime = r.data.mime || item.mime
-    } else {
+        return { ok: true, id: item.id }
+    }
+    return {
+        ok: false,
+        status: r.status,
+        error: r.status === 404
+            ? tt('当前后台版本不支持上传附件。', 'This host version does not support attachments.')
+            : (r.error || tt('上传失败', 'Upload failed')),
+        fix: r.status === 404
+            ? tt('请更新 The Harness 后重试，文件未发送。', 'Update The Harness and try again; the file was not sent.')
+            : (r.fix || ''),
+    }
+}
+function attach(app, files) {
+    const mine = of(app)
+    const isDraft = !!(app.isDraft && app.isDraft())
+    for (const file of files) {
+        const mime = file.type || 'application/octet-stream'
+        const item = { file, name: file.name || tt('粘贴的图片', 'pasted image'), size: file.size, type: mime, mime, state: isDraft ? 'local' : 'uploading', id: null, url: null,
+            previewUrl: mime.startsWith('image/') ? URL.createObjectURL(file) : null }
+        mine.files.push(item)
+        if (!isDraft) upload(app, item)
+    }
+    drawFiles(app)
+}
+async function upload(app, item) {
+    const identity = app.identity.id, chat = app.chat, where = key(app)
+    item.state = 'uploading'; item.problem = null
+    const res = await uploadFileToChat(identity, chat, item)
+    if (!res.ok) {
         item.state = 'failed'
-        item.problem = r.status === 404
-            ? { error: tt('当前后台版本不支持上传附件。', 'This host version does not support attachments.'), fix: tt('请更新 The Harness 后重试，文件未发送。', 'Update The Harness and try again; the file was not sent.') }
-            : { error: r.error || tt('上传失败', 'Upload failed'), fix: r.fix || '' }
+        item.problem = { error: res.error, fix: res.fix }
     }
     if (key(app) === where) drawFiles(app)
 }
@@ -1471,10 +1550,18 @@ async function choose(app, id, effort, modelOptions) {
             if (!declared.size || (opt && (opt.options || []).some((ch) => ch.value === v))) cleanOpts[k] = v
         }
     }
+    const effVal = level && (next.efforts || []).includes(level) ? level : null
+    const optsVal = Object.keys(cleanOpts).length ? cleanOpts : null
+    if (app.isDraft && app.isDraft(chat)) {
+        app.updateDraft({ model: id || null, effort: effVal, model_options: optsVal })
+        draw(app)
+        if (!same) toast(tt(`这个对话现在用 ${shownName(next)}（${models.sourceLabel(next)}）`, `This chat now uses ${shownName(next)} (${models.sourceLabel(next)})`))
+        return
+    }
     const r = await agent.chatsAct(app.identity.id, 'model', chat, {
         model: id || null,
-        effort: level && (next.efforts || []).includes(level) ? level : null,
-        model_options: Object.keys(cleanOpts).length ? cleanOpts : null,
+        effort: effVal,
+        model_options: optsVal,
     })
     if (!r.ok) return said(r, tt('切换模型失败', 'Failed to switch model'))
     if (r.data && Array.isArray(r.data.chats)) app.chats = r.data.chats
@@ -1555,6 +1642,21 @@ async function setWhere(app, place, isolation = null, extra = {}) {
         if (place && app.newProjectChat) return app.newProjectChat(place, isolation, extra)
         return toast(tt('该对话已绑定当前工作空间，请新建对话切换项目', 'This conversation is bound to its workspace; start a new conversation to switch projects'))
     }
+    if (app.isDraft && app.isDraft()) {
+        const nextPlace = place || null
+        const nextIso = nextPlace && isolation === 'worktree' ? 'worktree' : null
+        app.updateDraft({
+            place: nextPlace,
+            isolation: nextIso,
+            base_branch: nextIso ? (extra.base_branch || null) : null,
+            worktree_path: nextIso ? (extra.worktree_path || null) : null,
+        })
+        draw(app)
+        const p = placeOf(app, nextPlace)
+        return toast(!p ? tt('无项目', 'No project')
+            : nextIso === 'worktree' ? `${(p.title || p.id).replace(/^folder\s*·\s*/i, '')} · Worktree`
+                : (p.title || p.id).replace(/^folder\s*·\s*/i, ''))
+    }
     const r = await agent.chatsAct(app.identity.id, 'place', app.chat, {
         place: place || null,
         isolation,
@@ -1626,7 +1728,8 @@ export async function pickWorktree(app, anchor) {
     const p = placeOf(app, at.place)
     if (!p || p.kind !== 'folder' || !p.git) return
     const trigger = anchor && document.contains(anchor) ? anchor : ($('.pick.wt:not([hidden])') || $('.sb-branch') || $('.pick.where'))
-    const info = (await agent.worktree(app.identity.id, app.chat, { action: 'list', place: at.place })) || {}
+    const wtChat = app.isDraft && app.isDraft() ? 'main' : app.chat
+    const info = (await agent.worktree(app.identity.id, wtChat, { action: 'list', place: at.place })) || {}
     const locked = !!(info.workspace_locked || at.locked)
     const branches = Array.isArray(info.branches) ? info.branches : []
     const worktrees = Array.isArray(info.worktrees) ? info.worktrees : []

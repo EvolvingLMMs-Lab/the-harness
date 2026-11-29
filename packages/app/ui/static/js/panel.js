@@ -203,6 +203,7 @@ export function syncOpen(app) {
 
 async function refreshWorkspaceStats(app) {
     const chat = app.chat
+    if (app.isDraft && app.isDraft(chat)) return {}
     const snap = await get('/api/app/overview', { identity: app.identity.id, chat })
     if (snap && snap.workspace && app.updateWorkspaceStats) app.updateWorkspaceStats(chat, snap.workspace)
     return snap
@@ -955,6 +956,7 @@ function formatSize(n) {
 async function fetchOverviewSnap(app, { force = false } = {}) {
     const id = app.identity.id
     const chat = app.chat
+    if (app.isDraft && app.isDraft(chat)) return {}
     const cacheKey = overviewCacheKey(app, chat)
     if (force) pendingRetryCount.delete(cacheKey)
     const snap = await get('/api/app/overview', { identity: id, chat })

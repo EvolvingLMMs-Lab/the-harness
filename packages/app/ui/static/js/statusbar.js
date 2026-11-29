@@ -204,6 +204,7 @@ export async function openContextInspector(app, anchor) {
         btn.onclick = async () => {
             btn.disabled = true
             btn.setAttribute('aria-busy', 'true')
+            if (app.isDraft && app.isDraft()) return
             const r = await post('/api/agent/compact', { identity: app.identity.id, chat: app.chat })
             btn.disabled = false
             btn.removeAttribute('aria-busy')
@@ -224,6 +225,7 @@ export async function openContextInspector(app, anchor) {
     wireActions()
 
     // Fetch live breakdown from backend
+    if (app.isDraft && app.isDraft()) return
     const live = await agent.context(app.identity.id, app.chat)
     if (live && activePop && activePop.pop === pop) {
         app.context[app.chat] = live

@@ -419,20 +419,23 @@ def opened(server, body):
 
 
 def new_chat(server, body):
-    """POST {title, place, isolation, mode}: a new chat; with `place` it works there from the start
-    (Life.work_in: a connected folder, browser or desktop; `isolation` "worktree": in an
-    isolated copy of the project); `mode` is auto, plan or ask."""
+    """POST {title, place, isolation, mode, model, effort, model_options}: a new chat; with `place`
+    it works there from the start (Life.work_in: a connected folder, browser or desktop; `isolation`
+    "worktree": in an isolated copy of the project); `mode` is auto, plan, ask or full."""
     found = _life(server, body)
     chat = found.chats.new(body.get("title") or "New chat", title_source=body.get("title_source"))
-    if body.get("mode") in ("plan", "ask", "auto", "full"):
-        found.chats.update(chat, mode=body["mode"])
-    if body.get("place"):
-        try:
+    try:
+        if body.get("mode") in ("plan", "ask", "auto", "full"):
+            found.chats.update(chat, mode=body["mode"])
+        if body.get("model") or body.get("effort") or body.get("model_options"):
+            found.chat_change(chat, "model", model=body.get("model"),
+                              effort=body.get("effort"), model_options=body.get("model_options"))
+        if body.get("place"):
             found.work_in(chat, body["place"], body.get("isolation"),
                           base_branch=body.get("base_branch"), worktree_path=body.get("worktree_path"))
-        except Problem:
-            found.chats.delete(chat)
-            raise
+    except Problem:
+        found.chats.delete(chat)
+        raise
     return {"chat": chat}
 
 

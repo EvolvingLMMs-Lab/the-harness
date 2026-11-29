@@ -133,8 +133,8 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-chat .chat-meta.is-wait { color: var(--ar-outcome-refused); font-weight: 500; }
 .pg-chat .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ar-event-message); display: inline-block; }
 .pg-chat .chat-match { margin-top: 2px; font: 400 11px var(--ar-mono); color: var(--ar-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pg-proj-none { display: block; width: 100%; height: 28px; padding: 0 10px 0 28px; border-radius: var(--r-sm, 6px); font-size: 12px; color: var(--ar-dim); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pg-proj-none:hover { color: var(--ar-fg); background: color-mix(in srgb, var(--ar-raise) 50%, transparent); }
+.pg-proj-none, .pg-proj-more { display: block; width: 100%; height: 28px; padding: 0 10px 0 28px; border-radius: var(--r-sm, 6px); font-size: 12px; color: var(--ar-dim); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pg-proj-none:hover, .pg-proj-more:hover { color: var(--ar-fg); background: color-mix(in srgb, var(--ar-raise) 50%, transparent); }
 .pg-foot { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--ar-line); padding-top: 8px; }
 .pg-foot .set { display: flex; align-items: center; gap: 9px; height: var(--nav-item-h, 32px); border-radius: var(--r-sm, 6px); font-size: 13.5px; color: var(--ar-muted); padding: 0 10px; }
 .pg-foot .set:hover { color: var(--ar-fg); background: var(--ar-raise); }
