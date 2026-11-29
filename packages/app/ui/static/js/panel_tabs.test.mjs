@@ -105,3 +105,34 @@ test('all workbench tab bar icons exist in icons.js with non-empty SVG paths', (
         assert.ok(match && match[1].trim().length > 0, `missing SVG path for workbench icon "${name}"`)
     }
 })
+
+test('newtab opens launcher tab and replaces itself in-place when user picks a view or URL', () => {
+    const store = createTabStore()
+    const b1 = store.openTab('chat-1', { kind: 'browser', url: 'https://a.test' }).tab
+    const tl = store.openTab('chat-1', { kind: 'timeline' }).tab
+    const nt = store.openTab('chat-1', { kind: 'newtab' }).tab
+
+    assert.equal(nt.kind, 'newtab')
+    assert.equal(store.getChat('chat-1').items.length, 3)
+
+    // Picking browser from a newtab creates a fresh browser tab in-place rather than jumping to b1
+    const b2 = store.openTab('chat-1', { kind: 'browser', reuseExisting: true }).tab
+    assert.equal(b2.kind, 'browser')
+    assert.notEqual(b2.id, b1.id)
+    assert.deepEqual(store.getChat('chat-1').items.map((t) => t.id), [b1.id, tl.id, b2.id])
+
+    // Opening another newtab and picking an already-open singleton cleans up the placeholder newtab
+    const nt2 = store.openTab('chat-1', { kind: 'newtab' }).tab
+    assert.equal(store.getChat('chat-1').items.length, 4)
+    const focused = store.openTab('chat-1', { kind: 'timeline' })
+    assert.equal(focused.created, false)
+    assert.equal(focused.tab.id, tl.id)
+    assert.equal(store.activeTab('chat-1').id, tl.id)
+    assert.equal(store.getChat('chat-1').items.some((t) => t.id === nt2.id), false)
+
+    // Opening a newtab and picking a new file replaces the newtab in-place
+    store.openTab('chat-1', { kind: 'newtab' })
+    const f = store.openTab('chat-1', { kind: 'file', path: 'README.md' }).tab
+    assert.equal(store.getChat('chat-1').items.length, 4)
+    assert.equal(store.getChat('chat-1').items[3].id, f.id)
+})

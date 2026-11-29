@@ -1,0 +1,158 @@
+"""Contract tests for the dynamic stdlib host_tools stdio MCP bridge."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "packages" / "external-agents"))
+
+from harness_external_agents.tool_bridge import HostToolServer  # noqa: E402
+
+
+def _rpc_proc(spec: dict) -> subprocess.Popen:
+    env = {item["name"]: item["value"] for item in spec.get("env") or []}
+    return subprocess.Popen(
+        [spec["command"], *spec.get("args", [])],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env={**env, **({k: v for k, v in __import__("os").environ.items() if k in ("PATH", "SYSTEMROOT", "COMSPEC")})},
+    )
+
+
+def _send(proc: subprocess.Popen, payload: dict) -> dict:
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(json.dumps(payload) + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    assert line, f"bridge exited early: {proc.stderr.read() if proc.stderr else ''}"
+    return json.loads(line)
+
+
+class HostToolBridgeTests(unittest.TestCase):
+    def test_stdio_mcp_roundtrip_dynamic_reflection_and_error_handling(self):
+        recorded: list[tuple] = []
+
+        def add_numbers(a: int, b: int = 1) -> dict:
+            """Add two integers together."""
+            return {"sum": a + b}
+
+        def failing_tool(**kwargs):
+            """Always raises a domain error."""
+            raise ValueError(f"bad args: {sorted(kwargs)}")
+
+        server = HostToolServer(
+            {"math": {"add": add_numbers, "fail": failing_tool}},
+            on_call=lambda name, args, ok, res, err: recorded.append((name, args, ok, res, err)),
+        )
+        proc = _rpc_proc(server.mcp_server_spec())
+        try:
+            init = _send(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+            self.assertEqual(init["result"]["protocolVersion"], "2025-11-25")
+            self.assertIn("tools", init["result"]["capabilities"])
+
+            ping = _send(proc, {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})
+            self.assertEqual(ping["result"], {})
+
+            listed = _send(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+            by_name = {row["name"]: row for row in listed["result"]["tools"]}
+            self.assertEqual(set(by_name), {"math__add", "math__fail"})
+            self.assertEqual(by_name["math__add"]["inputSchema"]["required"], ["a"])
+            self.assertEqual(by_name["math__add"]["inputSchema"]["properties"]["a"]["type"], "integer")
+            self.assertTrue(by_name["math__fail"]["inputSchema"]["additionalProperties"])
+
+            ok_call = _send(proc, {
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "math__add", "arguments": {"a": 4, "b": 5}},
+            })
+            self.assertFalse(ok_call["result"]["isError"])
+            self.assertEqual(json.loads(ok_call["result"]["content"][0]["text"]), {"sum": 9})
+
+            err_call = _send(proc, {
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "math__fail", "arguments": {"x": 1}},
+            })
+            self.assertTrue(err_call["result"]["isError"])
+            self.assertIn("bad args: ['x']", err_call["result"]["content"][0]["text"])
+
+            # Dynamic orthogonality: swap tools live without restarting bridge subprocess.
+            server.set_tools({"custom": {"echo": lambda msg="": f"echo:{msg}"}})
+            listed2 = _send(proc, {"jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {}})
+            self.assertEqual([row["name"] for row in listed2["result"]["tools"]], ["custom__echo"])
+            echo_call = _send(proc, {
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "custom__echo", "arguments": {"msg": "hi"}},
+            })
+            self.assertEqual(echo_call["result"]["content"][0]["text"], "echo:hi")
+
+            self.assertEqual([(r[0], r[2]) for r in recorded], [("add", True), ("fail", False), ("echo", True)])
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+            proc.wait(timeout=5)
+            server.close()
+
+    def test_security_auth_origin_and_revocation(self):
+        server = HostToolServer({"ping": lambda: "pong"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def post(headers: dict) -> int:
+            req = urllib.request.Request(
+                server.url,
+                data=b'{"action":"list"}',
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as err:
+                return err.code
+
+        try:
+            self.assertEqual(post({}), 403)
+            self.assertEqual(post({"Authorization": "Bearer wrong"}), 403)
+            self.assertEqual(post({"Authorization": f"Bearer {server.token}", "Origin": "https://evil.example"}), 403)
+            self.assertEqual(post({"Authorization": f"Bearer {server.token}"}), 200)
+        finally:
+            server.close()
+
+        with self.assertRaises((urllib.error.URLError, OSError)):
+            post({"Authorization": f"Bearer {server.token}"})
+
+    def test_schema_budget_stays_below_limit_for_many_verbose_tools(self):
+        big_doc = "Long description " * 40
+        tools = {}
+        for i in range(120):
+            def _fn(x: str = "", y: int = 0):
+                return x
+            _fn.__doc__ = f"Tool {i}: {big_doc}"
+            tools[f"tool_{i:03d}"] = _fn
+
+        budget = 16_000
+        server = HostToolServer({"ns": tools}, max_schema_bytes=budget)
+        try:
+            descriptors = server.list_descriptors()
+            encoded = json.dumps({"tools": descriptors}, ensure_ascii=False).encode("utf-8")
+            self.assertLessEqual(len(encoded), budget)
+            self.assertGreater(len(descriptors), 0)
+        finally:
+            server.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

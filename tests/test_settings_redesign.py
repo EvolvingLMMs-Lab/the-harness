@@ -167,6 +167,65 @@ class AtomicIdentityCreationTests(unittest.TestCase):
                 else:
                     os.environ["HARNESS_DATA_DIR"] = prev_home
 
+    def test_tui_pick_model_catalog_browsing_and_bilingual_goes_with(self) -> None:
+        import asyncio
+        from unittest import mock
+
+        from harness.tui import settings as tui_settings
+
+        raw_models = [
+            {"id": "c-def", "provider": "acp:claude-acp", "source": "Claude Code", "model": "default", "name": "Claude Code"},
+            {"id": "c-opus", "provider": "acp:claude-acp", "source": "Claude Code", "model": "opus", "model_name": "Opus 5.5"},
+            {"id": "cur-def", "provider": "acp:cursor", "source": "Cursor", "model": "default", "name": "Cursor"},
+            {"id": "cur-grok", "provider": "acp:cursor", "source": "Cursor", "model": "grok-4.7", "model_name": "Grok 4.7"},
+        ]
+        visible = tui_settings._visible_models(raw_models)
+        self.assertEqual([m["id"] for m in visible], ["c-opus", "cur-grok"])
+
+        class _FakeHost:
+            def __init__(self):
+                self.posted = []
+
+            def get(self, path):
+                if path == "/api/app/models":
+                    return {"models": raw_models}
+                if path == "/api/app/models/catalog?provider=acp:cursor":
+                    return {"models": [{"id": "sonnet-4.5", "name": "Claude 4.5 Sonnet"}]}
+                if path.startswith("/api/agent/chats"):
+                    return {"chats": [{"title": "Main"}]}
+                if path.startswith("/api/agent/channels"):
+                    return {"channels": []}
+                if path.startswith("/api/agent/usage"):
+                    return {"cost_usd": 1.25, "calls": {"total": 7}}
+                return {}
+
+            def post(self, path, body):
+                self.posted.append((path, body))
+                return {"entry": {"id": "cur-sonnet", "provider": body["provider"], "model": body["model"]}}
+
+        host = _FakeHost()
+        # First choose picks "+ Browse more models (Cursor)…" (index 4: Follow default, c-opus, cur-grok, more claude, more cursor)
+        # Second choose picks index 0 ("Claude 4.5 Sonnet")
+        picks = iter([4, 0])
+
+        async def fake_choose(_title, labels, **_kwargs):
+            return next(picks)
+
+        with mock.patch.object(tui_settings.views, "choose", side_effect=fake_choose):
+            chosen = asyncio.run(tui_settings._pick_model(host, "Model", "", "zh", allow_default=True))
+        self.assertEqual(chosen, "cur-sonnet")
+        self.assertEqual(host.posted[0][0], "/api/app/models")
+        self.assertEqual(host.posted[0][1]["action"], "use")
+        self.assertEqual(host.posted[0][1]["provider"], "acp:cursor")
+        self.assertEqual(host.posted[0][1]["model"], "sonnet-4.5")
+
+        zh_summary = tui_settings._goes_with(host, "alpha", lang="zh")
+        en_summary = tui_settings._goes_with(host, "alpha", lang="en")
+        self.assertIn("以下内容将一并删除", zh_summary)
+        self.assertIn("共 7 次调用", zh_summary)
+        self.assertIn("With it go:", en_summary)
+        self.assertIn("7 calls", en_summary)
+
 
 if __name__ == "__main__":
     unittest.main()

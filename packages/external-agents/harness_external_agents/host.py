@@ -225,6 +225,36 @@ def model_backend(config):
     return AcpModel(config, command(settings), environment(settings), settings.get("auth_method"), cwd=cwd)
 
 
+def conversation_runner(config, directory, *, cwd, restore=None, authority="owner", mode=None):
+    """Native thin-client ACP conversation runner for interactive/resident chats whose
+    model role uses `backend = "acp"`. Leaves the ACP agent unmodified (native auth,
+    system prompt, and built-in tools) while exposing caller `host_tools` via stdio MCP."""
+    main = getattr(config, "main", None) if not isinstance(config, dict) else config
+    if not isinstance(main, dict) or main.get("backend") != "acp":
+        return None
+    name = main.get("agent")
+    if not isinstance(name, str) or not name.startswith("acp:"):
+        raise ValueError('an acp model role names its agent: agent = "acp:<id>"')
+    settings = _acp_settings(name)
+    if not isinstance(settings, dict):
+        raise ValueError(f"connect {name!r} first (harness agents add {name.removeprefix('acp:')}) "
+                         f"or configure it in {config_path()}")
+    from .conversation import AcpConversationRun
+
+    effective_mode = "plan" if mode == "plan" else (main.get("mode") or None)
+    return AcpConversationRun(
+        config,
+        directory,
+        command(settings),
+        cwd=cwd,
+        environment=environment(settings),
+        auth_method=settings.get("auth_method"),
+        restore=restore,
+        authority=authority,
+        mode=effective_mode,
+    )
+
+
 def agent_ready(name, log=None):
     """Have the ACP agent `name` ("acp:<id>") ready to be started: one the user configured is
     taken as it is; one of the ACP Registry gets its pinned adapter installed when it is not

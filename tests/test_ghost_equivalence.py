@@ -161,7 +161,7 @@ class GhostEquivalenceTests(unittest.TestCase):
         events = [json.loads(line) for line in (self.home / "trace-inf" / "events.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
         started = [e for e in events if e.get("event") == "thought_started"]
         self.assertEqual(len(started), 1)
-        self.assertNotIn("deadline_in", started[0])
+        self.assertIsNone(started[0].get("deadline_in"))
 
 
 if __name__ == "__main__":

@@ -265,6 +265,17 @@ export function open(app, id = 'home') {
     render(app, { force: true })
 }
 
+export function openNewTab(app, { focusInput = true } = {}) {
+    tabStore.openTab(app.chat, { kind: 'newtab' })
+    sidePanelOpen = true
+    render(app, { force: true }).then(() => {
+        if (focusInput) {
+            const inp = document.querySelector('.pg-pane .sp-search-in')
+            if (inp) inp.focus()
+        }
+    })
+}
+
 export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
     const norm = rawUrl ? normalizeBrowserUrl(rawUrl) : ''
     tabStore.openTab(app.chat, { kind: 'browser', url: norm })
@@ -633,7 +644,7 @@ export async function render(app, { force = false } = {}) {
     const viewingArt = active && active.kind === 'artifact' ? active.data.viewing : null
     const ovKey = overviewCacheKey(app, chat)
     const isFloatingOverview = !sidePanelOpen && !!ovFloat && isWideViewport() && overviewCardVisible
-    const isSideHome = sidePanelOpen && shown === 'home'
+    const isSideHome = sidePanelOpen && (shown === 'home' || shown === 'newtab')
     const inflightKey = (isFloatingOverview || isSideHome) ? `${sidePanelOpen ? 'panel' : 'float'}:${ovKey}` : ''
 
     if (!force && inflightKey && overviewInflightKey === inflightKey) {
@@ -746,14 +757,18 @@ export async function render(app, { force = false } = {}) {
             ? `${ic('copy', tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
             : ''
         if (!chatTabs.items.length) {
-            head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${ic('plus', tt('新建浏览器标签页', 'New browser tab'), { act: 'tab-new-browser' })}${expBtn}${closeBtn}</span>`
+            head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
         } else {
             const tabItems = chatTabs.items.map((tb) => {
                 const isOn = !!(active && active.id === tb.id)
                 let icName = tb.kind
                 let label = toolName(tb.kind)
                 let tip = label
-                if (tb.kind === 'browser') {
+                if (tb.kind === 'newtab') {
+                    icName = 'home'
+                    label = tt('新标签页', 'New tab')
+                    tip = label
+                } else if (tb.kind === 'browser') {
                     icName = 'browser'
                     label = tb.data.mode === 'agent'
                         ? tt('Agent 视图', 'Agent')
@@ -775,7 +790,7 @@ export async function render(app, { force = false } = {}) {
             }).join('')
             head.innerHTML = `<button type="button" class="pg-tab-home${!active ? ' on' : ''}" data-act="overview-back" data-tip="${esc(tt('概览', 'Overview'))}" aria-label="${esc(tt('概览', 'Overview'))}">${icon('home', 14)}</button>`
                 + `<div class="pg-tabs" role="tablist">${tabItems}</div>`
-                + `<button type="button" class="pg-tab-add" data-act="tab-new-browser" data-tip="${esc(tt('新建浏览器标签页', 'New browser tab'))}" aria-label="${esc(tt('新建浏览器标签页', 'New browser tab'))}">${icon('plus', 13)}</button>`
+                + `<button type="button" class="pg-tab-add" data-act="tab-new" data-tip="${esc(tt('新建标签页', 'New tab'))}" aria-label="${esc(tt('新建标签页', 'New tab'))}">${icon('plus', 13)}</button>`
                 + `<span class="grow"></span><span class="pg-panel-acts">${artActs}${expBtn}${closeBtn}</span>`
             const strip = head.querySelector('.pg-tabs')
             if (strip) {
@@ -816,7 +831,7 @@ export async function render(app, { force = false } = {}) {
             overviewInflightSeq = 0
             const runTrailing = overviewTrailingRefresh
             overviewTrailingRefresh = false
-            if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && activeKind(chat) === 'home') {
+            if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && (activeKind(chat) === 'home' || activeKind(chat) === 'newtab')) {
                 render(app, { force: false })
             }
         }
@@ -1293,6 +1308,7 @@ const VIEWS = {
             + `${toolsHtml}${artHtml}${prHtml}${tasksHtml}${goalsHtml}`
             + `</div></div>`
     },
+    async newtab(app, opts) { return VIEWS.home(app, opts) },
     async overview(app) { return VIEWS.home(app) },
     async context(app) { return VIEWS.home(app) },
     async timeline() { return '<div class="tl-host"></div>' },
@@ -1425,7 +1441,7 @@ function wireView(app, pane, shown, activeTab = null) {
         refreshTimeline(app, { force: true })
         return
     }
-    if (shown === 'home' || shown === 'overview' || shown === 'context') {
+    if (shown === 'home' || shown === 'newtab' || shown === 'overview' || shown === 'context') {
         wireOverviewHost(app, pane)
         const form = pane.querySelector('.sp-search-box')
         const input = pane.querySelector('.sp-search-in')

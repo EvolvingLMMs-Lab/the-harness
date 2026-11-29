@@ -932,11 +932,15 @@ class TaskHost:
                            space=None, model_entry=None, reasoning_effort=None, model_options=None,
                            runtime: dict | None = None, library: dict | None = None,
                            restore: dict | None = None, chat=None, account=None,
-                           allow_environments: bool = True, allow_agents: bool = True):
-        """Construct an interactive TaskRun bound to `directory` and its workspace, returning
-        (conversation, prepare_env, release_env) without starting a thread. Used by resident
-        chats so one brain drives the workspace directly without spawning nested /api/tasks."""
+                           allow_environments: bool = True, allow_agents: bool = True,
+                           authority: str = "owner", mode: str | None = None):
+        """Construct an interactive conversation runner bound to `directory` and its workspace,
+        returning (conversation, prepare_env, release_env) without starting a thread. Used by
+        resident chats so one brain drives the workspace directly without spawning nested
+        /api/tasks. ACP model backends on local/space workspaces use the native thin-client
+        `conversation_runner` extension when available."""
         from .. import model_list
+        from ..extensions import first, hosts
         from harness.runtime.task.run import TaskRun
         from harness.runtime.task.environments import Environments
 
@@ -974,12 +978,43 @@ class TaskHost:
             config.main.pop("reasoning_effort", None)
         options, metadata = self.workspaces.bind(kind, directory, request)
         lease_key = f"resident/{directory.parent.name}/{directory.name}-{secrets.token_hex(4)}"
+
+        # Native thin-client ACP conversation runner (orthogonal to caller orchestration):
+        # route local project / unbound / space chats directly to the unmodified ACP CLI
+        # when `backend == "acp"` and `acp_mode != "text_model"`. Remote SSH, desktop, and
+        # browser chats continue to run on TaskRun's workspace/environment worker kernel.
+        if (
+            config.main.get("backend") == "acp"
+            and config.main.get("acp_mode") != "text_model"
+            and kind in ("project", "none", "space")
+        ):
+            acp_factory = first("conversation_runner")
+            if callable(acp_factory):
+                acp_cwd = (
+                    Path(resolved_folder)
+                    if (kind == "project" and resolved_folder and authority != "other")
+                    else (directory / "workspace")
+                )
+                acp_run = acp_factory(
+                    config,
+                    directory,
+                    cwd=acp_cwd,
+                    restore=restore,
+                    authority=authority,
+                    mode=mode,
+                )
+                if acp_run is not None:
+                    acp_run.account = account
+                    acp_run.workspace_kind = kind
+                    acp_run.workspace_options = options
+                    acp_run.session_metadata = {"workspace": metadata} if metadata else {}
+                    return acp_run, (lambda: None), (lambda: None)
+
         models = {**self._models, **({"chat": chat} if chat is not None else {})}
         conversation = TaskRun(config, 0, directory, interactive=True, confirmation="never",
                                instruction="",
                                agents=self.sub_agents(server, kind, assistant=True) if allow_agents else None,
                                restore=restore, **models)
-        from ..extensions import hosts
 
         conversation.account = account
         conversation.workspace_kind = kind

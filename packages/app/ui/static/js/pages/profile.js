@@ -8,6 +8,8 @@ import * as dataPage from './data.js'
 
 export const identity = true
 let c = null
+let modelsList = []
+let globalLlm = {}
 
 export async function draw(ctx) {
     c = ctx
@@ -20,17 +22,20 @@ export async function draw(ctx) {
     const copy = (text) => (text ? ic('copy', tt('复制', 'Copy'), { act: 'copy-text', attrs: `data-arg="${esc(text)}"` }) : '')
     const fact = (label, value, more = '') => row({ title: esc(label), actions: `<span class="fv">${esc(value || '—')}</span>${more}` })
 
-    const list = (gotModels && gotModels.models) || []
-    const usable = list.filter((m) => m.enabled !== false)
-    const groups = models.bySource(usable)
-    const llm = (appStatus && appStatus.llm) || {}
-    const defaultLabel = llm.model ? models.modelLabel(llm) : tt('未配置', 'Not set')
+    modelsList = (gotModels && gotModels.models) || []
+    globalLlm = (appStatus && appStatus.llm) || {}
+    const defaultLabel = globalLlm.model ? models.modelLabel(globalLlm) : tt('未配置', 'Not set')
     const mine = ctx.value('agent.model') || ''
-    const grouped = groups.map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => `<option value="${esc(m.id)}"${m.id === mine ? ' selected' : ''}>${esc(models.modelLabel(m))}</option>`).join('')}</optgroup>`).join('')
+    const chosen = modelsList.find((m) => m.id === mine)
+    const triggerLabel = chosen
+        ? models.modelLabel(chosen)
+        : mine
+            ? mine
+            : tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
 
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
-        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl"><select aria-labelledby="sr-own-model" data-own-model data-was="${esc(mine)}"><option value="">${esc(tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`))}</option>${grouped}</select></div></div>`
+        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ label: triggerLabel, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
     const filesHtml = !p
@@ -55,18 +60,35 @@ export function wire(ctx, pane) {
             ctx.app.reloadIdentities()
         }))
     }
-    const sel = pane.querySelector('[data-own-model]')
-    if (sel) {
-        sel.onchange = () => {
-            const prev = sel.dataset.was || ''
-            const val = sel.value
-            lock(sel, ctx.save('agent.model', val).then((r) => {
-                if (!r.ok) { sel.value = prev; return flash(sel.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' }) }
-                sel.dataset.was = val
-                flash(sel.parentElement, tt('已保存', 'Saved'))
-                ctx.app.reloadIdentities()
-                ctx.app.modelHint()
-            }))
+    const btn = pane.querySelector('[data-own-model]')
+    if (btn) {
+        const defaultLabel = globalLlm.model ? models.modelLabel(globalLlm) : tt('未配置', 'Not set')
+        btn.onclick = () => {
+            models.openModelPicker(btn, {
+                modelsList,
+                selectedId: btn.dataset.value || '',
+                defaultId: globalLlm.id || '',
+                defaultLabel,
+                allowDefault: true,
+                align: 'end',
+                onAddProvider: () => ctx.app.openSettings('model'),
+                onManage: () => ctx.app.openSettings('model'),
+                onCatalogModels: (allModels) => { modelsList = allModels },
+                onSelect: (m, allModels) => {
+                    if (Array.isArray(allModels)) modelsList = allModels
+                    const val = m ? m.id : ''
+                    if (val === (btn.dataset.value || '')) return
+                    lock(btn, ctx.save('agent.model', val).then((r) => {
+                        if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                        btn.dataset.value = val
+                        const lbl = btn.querySelector('.mp-label')
+                        if (lbl) lbl.textContent = m ? models.modelLabel(m) : tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
+                        flash(btn.parentElement, tt('已保存', 'Saved'))
+                        ctx.app.reloadIdentities()
+                        ctx.app.modelHint()
+                    }))
+                },
+            })
         }
     }
 }

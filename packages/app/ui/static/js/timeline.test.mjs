@@ -259,3 +259,52 @@ test('chat feed and timeline panel share steps.js single source of truth without
         i18n.setLanguage(prevLang)
     }
 })
+
+test('orderTurnGroups defaults to newest-first while preserving chronological order within each turn', () => {
+    const entries = [
+        [1, [{ id: 'a1' }, { id: 'a2' }]],
+        [2, [{ id: 'b1' }, { id: 'b2' }]],
+        [3, [{ id: 'c1' }, { id: 'c2' }]],
+    ]
+    const desc = timeline.orderTurnGroups(entries, 'desc')
+    assert.deepEqual(desc.map(([t]) => t), [3, 2, 1])
+    assert.deepEqual(desc[0][1].map((x) => x.id), ['c1', 'c2'], 'steps within turn stay chronological')
+
+    const asc = timeline.orderTurnGroups(entries, 'asc')
+    assert.deepEqual(asc.map(([t]) => t), [1, 2, 3])
+})
+
+test('isTurnCollapsed expands only the latest turn by default, expands all under filters, and respects overrides', () => {
+    const overrides = new Map()
+    assert.equal(timeline.isTurnCollapsed(3, 3, overrides), false, 'latest turn is expanded by default')
+    assert.equal(timeline.isTurnCollapsed(2, 3, overrides), true, 'older turns are collapsed by default')
+    assert.equal(timeline.isTurnCollapsed(1, 3, overrides), true)
+
+    assert.equal(timeline.isTurnCollapsed(1, 3, overrides, { forceExpand: true }), false, 'filters/search/zoom auto-expand older turns')
+
+    overrides.set(1, true)
+    overrides.set(3, false)
+    assert.equal(timeline.isTurnCollapsed(1, 3, overrides), false, 'user override expands older turn')
+    assert.equal(timeline.isTurnCollapsed(3, 3, overrides), true, 'user override collapses latest turn')
+})
+
+test('draw renders newest turn first, collapses older turns by default, and includes sort toggle', async () => {
+    let html = ''
+    const host = {
+        isConnected: true,
+        get innerHTML() { return html },
+        set innerHTML(v) { html = String(v) },
+        querySelector: () => null,
+    }
+    const ok = await timeline.draw(host, sampleSessionRecords(), { chatKey: 'default/order-test' })
+    assert.equal(ok, true)
+
+    const t2Pos = html.indexOf('data-tl-turn="2"')
+    const t1Pos = html.indexOf('data-tl-turn="1"')
+    assert.ok(t2Pos > 0 && t1Pos > 0, 'both T2 and T1 headers rendered')
+    assert.ok(t2Pos < t1Pos, 'T2 appears above T1 by default (newest-first)')
+
+    assert.match(html, /data-tl-order="1"/, 'sort toggle button is rendered')
+    assert.match(html, /<div class="tl-tgroup">\s*<button[^>]*data-tl-turn="2"/, 'latest turn T2 is expanded')
+    assert.match(html, /<div class="tl-tgroup is-collapsed">\s*<button[^>]*data-tl-turn="1"/, 'older turn T1 is collapsed by default')
+})

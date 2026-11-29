@@ -7,7 +7,7 @@
 - Attachment/image byte limits share one SSOT constant
 """
 
-import math
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -16,7 +16,11 @@ import unittest
 from types import SimpleNamespace
 
 from harness import settings as core_settings
+from harness.core.trace import Trace
 from harness.host.workers import LIMITS as WORKER_LIMITS, WorkerPool
+from harness.runtime.decision.model import ChatReply
+from harness.runtime.decision.thoughts import Thought, ThoughtQueue
+from harness.runtime.learning import active as active_learning, fixtures
 from harness.runtime.task import delegation
 from harness.runtime.task.run import TaskRun
 from harness_agent import approvals as agent_approvals, chats, session
@@ -53,13 +57,16 @@ class FirstPrinciplesLimitsTests(unittest.TestCase):
             agents_usage={"cost_usd": 0.0},
         )
         fake.seconds_left = lambda: TaskRun.seconds_left(fake)
-        self.assertTrue(math.isinf(TaskRun.seconds_left(fake)))
+        self.assertIsNone(TaskRun.seconds_left(fake))
         self.assertEqual(TaskRun._cell_timeout(fake), 3600.0)
         self.assertTrue(TaskRun._within_budget(fake))
 
         rem = delegation.left(fake)
         self.assertIsNone(rem["calls"])
-        self.assertTrue(math.isinf(rem["seconds"]))
+        self.assertIsNone(rem["cost"])
+        self.assertIsNone(rem["seconds"])
+        # Entire budget dict must be strictly JSON-serializable (no inf/nan sentinels)
+        json.dumps(rem, allow_nan=False)
 
         agents = delegation.Agents(place=SimpleNamespace(kinds=("project",), why_not=""), max_depth=2)
         child_budget = agents._budget(fake, {})
@@ -68,6 +75,74 @@ class FirstPrinciplesLimitsTests(unittest.TestCase):
         bounded = agents._budget(fake, {"calls": 10, "seconds": 30})
         self.assertEqual(bounded["calls"], 10)
         self.assertEqual(bounded["seconds"], 30.0)
+
+    def test_thought_queue_unlimited_timeout_succeeds_with_strict_json_trace(self):
+        class _FakeChat:
+            model = "test-model"
+
+            def complete(self, system, messages, **_kw):
+                return ChatReply("ok", usage={"input_tokens": 10, "output_tokens": 5}, seconds=0.05)
+
+        fake = SimpleNamespace(
+            config=SimpleNamespace(max_model_calls=0, max_wall_seconds=0, max_cost_usd=None, runtime={}),
+            _turn_began=time.perf_counter(),
+            _waited=0.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Trace(Path(tmp) / "run")
+            queue = ThoughtQueue(threading.Condition(), trace=trace)
+            try:
+                thought = Thought("main", "user", _FakeChat(), "sys", [{"role": "user", "content": "hi"}],
+                                  timeout=TaskRun.seconds_left(fake))
+                queue.submit(thought)
+                self.assertTrue(thought.back(timeout=3.0), "Thought with unlimited timeout must complete, not hang")
+                reply = thought.wait()
+                self.assertEqual(reply.text, "ok")
+            finally:
+                queue.close()
+            events = [json.loads(line) for line in (Path(tmp) / "run" / "events.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            started = [e for e in events if e.get("event") == "thought_started"]
+            self.assertEqual(len(started), 1)
+            self.assertIsNone(started[0].get("deadline_in"))
+
+    def test_thought_queue_fatal_tick_error_wakes_waiter_instead_of_deadlocking(self):
+        class _BrokenTrace:
+            def emit(self, *args, **kwargs):
+                raise RuntimeError("boom in trace")
+
+        class _FakeChat:
+            model = "test-model"
+
+            def complete(self, system, messages, **_kw):
+                return ChatReply("ok")
+
+        queue = ThoughtQueue(threading.Condition(), trace=_BrokenTrace())
+        try:
+            thought = Thought("main", "user", _FakeChat(), "sys", [], timeout=None)
+            # Submit directly bypassing trace in submit so _tick triggers the fatal error
+            with queue.changed:
+                queue.pending.append(thought)
+                queue.wake()
+            self.assertTrue(thought.back(timeout=3.0), "Waiter must wake up when _tick hits an unexpected error")
+            with self.assertRaisesRegex(RuntimeError, "boom in trace"):
+                thought.wait()
+        finally:
+            queue.close()
+
+    def test_active_learning_and_fixtures_budget_accept_none_seconds_left(self):
+        now = active_learning.progress([], None, 0.0, None)
+        self.assertIsNone(now["seconds_left"])
+        json.dumps(now, allow_nan=False)
+        line_short = active_learning.progress_line(now, short=True)
+        line_full = active_learning.progress_line(now, short=False)
+        self.assertNotIn("inf", line_short.lower())
+        self.assertNotIn("inf", line_full.lower())
+        rep = active_learning.report([], None)
+        self.assertNotIn("inf", rep.lower())
+
+        budget = fixtures.Budget(None, lambda: False, limit=45.0)
+        self.assertGreater(budget.remaining(), 0.0)
+        self.assertLessEqual(budget.remaining(), 45.0)
 
     def test_approvals_zero_timeout_never_auto_expires(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,16 +4,18 @@
 // forget from. What is the plan's own stays: the evidence of each item, how often it was
 // used, the experience it came from ("expired" once that raw record was dropped for its
 // age), the change against the version before, undo, and the read-only shared libraries.
-import { esc, tt, evidence, when, modelName } from '../i18n.js'
+import { esc, tt, language, evidence, when } from '../i18n.js'
 import { post, failed } from '../api.js'
-import { on, dialog, closeDialog, confirm, said, toast, row, mark, act, empty, problem } from '../ui.js'
+import { on, dialog, closeDialog, confirm, said, toast, flash, lock, row, mark, act, empty, problem } from '../ui.js'
 import { icon } from '../icons.js'
+import * as models from '../models.js'
 
 export const identity = true
 let c = null
 let path = [] // where in the tree the page is
 let opened = new Set() // skills shown with their detail
 let skills = []
+let reviewModels = []
 
 const chatTitle = (app, chat) => { const row = app.chats.find((x) => x.chat === chat); return row ? (row.kind === 'main' ? tt('主对话', 'Main conversation') : row.title) : chat }
 
@@ -71,19 +73,26 @@ function treeHtml(t) {
 export async function draw(ctx) {
     if (c && c.id !== ctx.id) { path = []; opened = new Set() }
     c = ctx
-    const [got, tree, sources, models] = await Promise.all([ctx.get('/api/agent/learned', { identity: ctx.id }), ctx.get('/api/agent/tree', { identity: ctx.id, path: path.join('/') }),
+    const [got, tree, sources, gotModels] = await Promise.all([ctx.get('/api/agent/learned', { identity: ctx.id }), ctx.get('/api/agent/tree', { identity: ctx.id, path: path.join('/') }),
         ctx.get('/api/agent/skill_sources', { identity: ctx.id }), ctx.get('/api/app/models')])
     if (!got) return problem(failed.get('/api/agent/learned'), { title: tt('无法加载学习记录', 'Failed to load learning data'), retry: 'settings' })
     skills = got.skills || []
     const raw = got.memory || {}
     const memory = Array.isArray(raw) ? raw : Object.entries(raw).map(([key, v]) => (typeof v === 'string' ? { key, text: v } : { key, ...v }))
     const shared = (sources && sources.shared && sources.shared.length ? sources.shared : got.shared_libraries) || []
-    const entries = ((models && models.models) || []).filter((m) => m.enabled !== false)
-    const review = [{ value: '', label: tt('这个身份的模型', "This identity's model") }, ...entries.map((m) => ({ value: m.id, label: String(m.provider || '').startsWith('acp:') ? m.name || m.provider.slice(4) : modelName(m.model) || m.name }))]
+    reviewModels = (gotModels && gotModels.models) || []
+    const reviewVal = ctx.value('learning.review_model') || ''
+    const reviewEntry = reviewModels.find((m) => m.id === reviewVal)
+    const reviewSpec = ctx.spec('learning.review_model') || {}
+    const lang = language()
+    const reviewTitle = (reviewSpec.title && (reviewSpec.title[lang] || reviewSpec.title.en)) || tt('反思模型', 'Review model')
+    const reviewAbout = (reviewSpec.about && (reviewSpec.about[lang] || reviewSpec.about.en)) || ''
+    const reviewLabel = reviewEntry ? models.modelLabel(reviewEntry) : reviewVal || tt('此身份的模型', "This identity's model")
+    const reviewRow = reviewSpec.shown === false ? '' : `<div class="sr" data-review-model-row><div><b id="sr-review-model">${esc(reviewTitle)}</b>${reviewAbout ? `<small>${esc(reviewAbout)}</small>` : ''}</div><div class="ctl">${models.modelTriggerHtml({ label: reviewLabel, attrs: `aria-labelledby="sr-review-model" data-review-model data-value="${esc(reviewVal)}"` })}</div></div>`
     const rows = await Promise.all(skills.map((s) => skillHtml(ctx, s)))
     return ``
         + ctx.group(tt('学习策略', 'Learning'), ['learning.mode', 'learning.admission', 'learning.active_minutes', 'agent.keep_days'])
-        + ctx.setting('learning.review_model', { choices: review })
+        + reviewRow
         + `<div class="lg">${tt('技能', 'Skills')}</div>` + (rows.length ? rows.join('') : empty(tt('暂无已学习技能', 'No learned skills'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="settings" data-arg="channels">${tt('管理技能来源…', 'Skill sources…')}</button></div>`
         + `<div class="lg">${tt('行为树', 'Behavior tree')}</div>`
@@ -101,6 +110,36 @@ async function learned(action, name) {
     const r = await post('/api/agent/learned', { identity: c.id, action, name })
     if (!r.ok) { said(r); return null }
     return r.data
+}
+
+export function wire(ctx, pane) {
+    const btn = pane.querySelector('[data-review-model]')
+    if (!btn) return
+    const defaultOpt = tt('此身份的模型', "This identity's model")
+    btn.onclick = () => {
+        models.openModelPicker(btn, {
+            modelsList: reviewModels,
+            selectedId: btn.dataset.value || '',
+            allowDefault: true,
+            defaultOptionLabel: defaultOpt,
+            align: 'end',
+            onAddProvider: () => ctx.app.openSettings('model'),
+            onManage: () => ctx.app.openSettings('model'),
+            onCatalogModels: (allModels) => { reviewModels = allModels },
+            onSelect: (m, allModels) => {
+                if (Array.isArray(allModels)) reviewModels = allModels
+                const val = m ? m.id : ''
+                if (val === (btn.dataset.value || '')) return
+                lock(btn, ctx.save('learning.review_model', val).then((r) => {
+                    if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                    btn.dataset.value = val
+                    const lbl = btn.querySelector('.mp-label')
+                    if (lbl) lbl.textContent = m ? models.modelLabel(m) : defaultOpt
+                    flash(btn.parentElement, tt('已保存', 'Saved'))
+                }))
+            },
+        })
+    }
 }
 
 export function actions(app) {

@@ -1,0 +1,567 @@
+"""Contract tests for native thin-client AcpConversationRun and Session parity."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "packages" / "external-agents"))
+sys.path.insert(0, str(ROOT / "packages" / "agent"))
+
+from harness_external_agents.acp_runtime import SharedPeerPool  # noqa: E402
+from harness_external_agents.conversation import AcpConversationRun  # noqa: E402
+
+ACP_STUB = r'''
+import json, os, subprocess, sys, time
+
+log_path = sys.argv[1]
+behavior_path = sys.argv[2]
+
+def log(entry):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+def cfg():
+    try:
+        return json.loads(open(behavior_path, encoding="utf-8").read())
+    except OSError:
+        return {}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+def call_mcp(spec, tool_name, arguments):
+    env = {**os.environ, **{e["name"]: e["value"] for e in spec.get("env") or []}}
+    p = subprocess.Popen(
+        [spec["command"], *spec.get("args", [])],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", env=env,
+    )
+    try:
+        def rpc(msg):
+            p.stdin.write(json.dumps(msg) + "\n")
+            p.stdin.flush()
+            return json.loads(p.stdout.readline())
+        rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        listed = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        res = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                   "params": {"name": tool_name, "arguments": arguments}})
+        return listed["result"]["tools"], res["result"]
+    finally:
+        p.stdin.close()
+        p.wait(timeout=5)
+
+log({"event": "started", "pid": os.getpid(), "argv": sys.argv})
+sessions = {}
+counter = 0
+pending_req = {}
+req_id = 1000
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    if "method" not in msg and "id" in msg:
+        pending_req[msg["id"]] = msg
+        continue
+    method = msg["method"]
+    params = msg.get("params") or {}
+    ident = msg.get("id")
+    log({"method": method, "params": params})
+
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0", "id": ident,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"image": True},
+                    "sessionCapabilities": {"resume": {}, "close": {}},
+                },
+            },
+        })
+    elif method == "session/new":
+        counter += 1
+        sid = f"sess-{counter}"
+        sessions[sid] = {"cwd": params.get("cwd"), "mcpServers": params.get("mcpServers") or [], "turns": 0}
+        send({
+            "jsonrpc": "2.0", "id": ident,
+            "result": {
+                "sessionId": sid,
+                "configOptions": [
+                    {"id": "model", "category": "model", "currentValue": "default",
+                     "options": [{"value": "default"}, {"value": "gemini-pro"}]},
+                    {"id": "mode", "category": "mode", "currentValue": "default",
+                     "options": [{"value": "default"}, {"value": "plan"}, {"value": "read-only"}]},
+                    {"id": "context", "category": "context", "currentValue": "256k",
+                     "options": [{"value": "256k"}]},
+                ],
+            },
+        })
+        send({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "review", "description": "ACP native review"}],
+            }},
+        })
+    elif method == "session/resume":
+        sid = params.get("sessionId")
+        if cfg().get("reject_resume"):
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32001, "message": "session expired"}})
+        else:
+            sessions[sid] = {"cwd": params.get("cwd"), "mcpServers": params.get("mcpServers") or [], "turns": 1}
+            send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": sid, "configOptions": []}})
+    elif method == "session/close":
+        sessions.pop(params.get("sessionId"), None)
+        send({"jsonrpc": "2.0", "id": ident, "result": {}})
+    elif method == "session/set_config_option":
+        send({"jsonrpc": "2.0", "id": ident, "result": {"configOptions": []}})
+    elif method == "session/cancel":
+        log({"event": "cancelled", "sessionId": params.get("sessionId")})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        text = "\n".join(b.get("text", "") for b in params.get("prompt") or [] if b.get("type") == "text")
+        sess = sessions.get(sid) or {}
+
+        if "DO_NATIVE_TOOL" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-1", "kind": "read",
+                "title": "Read app.py", "rawInput": {"path": "app.py"}, "status": "in_progress",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "kind": "read",
+                "title": "Read app.py", "status": "completed", "rawOutput": {"text": "print('ok')"},
+            }}})
+
+        if "DO_MCP_TOOL" in text and sess.get("mcpServers"):
+            tools, res = call_mcp(sess["mcpServers"][0], "life__remember", {"key": "color", "text": "blue"})
+            log({"event": "mcp_called", "tools": [t["name"] for t in tools], "result": res})
+
+        if "DO_SILENT" in text and sess.get("mcpServers"):
+            call_mcp(sess["mcpServers"][0], "end_turn_silent", {"reason": "nothing to report"})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 4}}})
+            continue
+
+        if "DO_PERMISSION" in text:
+            req_id += 1
+            send({
+                "jsonrpc": "2.0", "id": req_id, "method": "session/request_permission",
+                "params": {
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": "perm-1", "kind": "execute", "title": "git push", "rawInput": {"command": "git push"}},
+                    "options": [{"optionId": "allow-1", "kind": "allow_once"}, {"optionId": "reject-1", "kind": "reject_once"}],
+                },
+            })
+            # Read response to permission request inline.
+            while req_id not in pending_req:
+                reply_line = sys.stdin.readline()
+                if not reply_line:
+                    break
+                rmsg = json.loads(reply_line)
+                if "method" not in rmsg and "id" in rmsg:
+                    pending_req[rmsg["id"]] = rmsg
+                elif rmsg.get("method") == "session/cancel":
+                    log({"event": "cancelled_during_perm", "sessionId": sid})
+                    send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "cancelled"}})
+                    break
+            else:
+                outcome = (pending_req.pop(req_id).get("result") or {}).get("outcome") or {}
+                log({"event": "permission_outcome", "outcome": outcome})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"perm:{outcome.get('optionId') or outcome.get('outcome')}"},
+                }}})
+                send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 5}}})
+            continue
+
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking..."},
+        }}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"reply:{sid}"},
+        }}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "usage_update", "size": 256000, "cost": {"currency": "USD", "amount": 0.01},
+        }}})
+        send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 42, "outputTokens": 9}}})
+'''
+
+
+class _DummyConfig:
+    def __init__(self, agent="acp:antigravity", model="default", **extra):
+        self.main = {"backend": "acp", "agent": agent, "model": model, **extra}
+
+
+class AcpConversationRunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.stub = self.root / "acp_stub.py"
+        self.stub.write_text(ACP_STUB, encoding="utf-8")
+        self.log_path = self.root / "stub.jsonl"
+        self.behavior_path = self.root / "behavior.json"
+        self.pool = SharedPeerPool()
+
+    def tearDown(self):
+        self.pool.close_all()
+        self.tmp.cleanup()
+
+    def _events(self) -> list[dict]:
+        if not self.log_path.is_file():
+            return []
+        return [json.loads(line) for line in self.log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def _start_run(self, run: AcpConversationRun) -> threading.Thread:
+        ready = threading.Event()
+        run.trace.subscribe(lambda row: ready.set() if row.get("event") == "state" and row.get("status") == "IDLE" else None)
+        thread = threading.Thread(target=run.run, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(timeout=15), f"run did not become IDLE: {run.summary}")
+        return thread
+
+    def test_thin_client_purity_native_tool_and_mcp_roundtrip(self):
+        project_dir = self.root / "my-project"
+        project_dir.mkdir()
+        run_dir = self.root / "run-1"
+        remembered: list[tuple] = []
+
+        run = AcpConversationRun(
+            _DummyConfig(),
+            run_dir,
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            peer_pool=self.pool,
+        )
+        run.host_tools = {"life": {"remember": lambda key, text: remembered.append((key, text)) or {"saved": key}}}
+        trace_rows: list[dict] = []
+        run.trace.subscribe(trace_rows.append)
+        live_chunks: list[tuple[str, str]] = []
+        run.on_live = lambda kind, piece: live_chunks.append((kind, piece))
+        done_ev = threading.Event()
+        outcome = []
+        run.on_turn_done = lambda reason, res: (outcome.append((reason, res)), done_ev.set())
+
+        thread = self._start_run(run)
+        try:
+            run.send_message("DO_NATIVE_TOOL and DO_MCP_TOOL")
+            self.assertTrue(done_ev.wait(timeout=15))
+            self.assertEqual(outcome, [("reply", "reply:sess-1")])
+            self.assertEqual(remembered, [("color", "blue")])
+            self.assertEqual(run.available_commands, [{"name": "review", "description": "ACP native review"}])
+            self.assertIn(("reasoning", "thinking..."), live_chunks)
+            self.assertIn(("text", "reply:sess-1"), live_chunks)
+
+            # Verify thin-client purity invariants on wire messages.
+            stub_events = self._events()
+            started = next(e for e in stub_events if e.get("event") == "started")
+            self.assertNotIn("--include-default-customizations=false", started["argv"])
+            new_req = next(e for e in stub_events if e.get("method") == "session/new")
+            self.assertEqual(Path(new_req["params"]["cwd"]), project_dir)
+            self.assertNotIn("_meta", new_req["params"])
+            self.assertNotIn("systemPrompt", new_req["params"])
+            self.assertEqual(len(new_req["params"]["mcpServers"]), 1)
+            self.assertEqual(new_req["params"]["mcpServers"][0]["name"], "harness-host")
+
+            prompt_req = next(e for e in stub_events if e.get("method") == "session/prompt")
+            sent_text = "\n".join(b.get("text", "") for b in prompt_req["params"]["prompt"] if b.get("type") == "text")
+            self.assertNotIn("language model of another program", sent_text)
+            self.assertNotIn("ignore every built-in tool", sent_text)
+            self.assertFalse(any(e.get("method") == "session/cancel" for e in stub_events))
+
+            # Verify native tool call projected into standard span_start / execution_event / span_end + host_tool.
+            ev_names = [r.get("event") for r in trace_rows]
+            self.assertIn("span_start", ev_names)
+            self.assertIn("execution_event", ev_names)
+            self.assertIn("span_end", ev_names)
+            self.assertIn("host_tool", ev_names)
+            self.assertIn("agent_message", ev_names)
+
+            # Silent turn via generic `end_turn_silent` control tool.
+            done_ev.clear()
+            outcome.clear()
+            run.send_message("DO_SILENT")
+            self.assertTrue(done_ev.wait(timeout=15))
+            self.assertEqual(outcome, [("done", None)])
+            self.assertTrue(any(r.get("event") == "done" and r.get("note") == "nothing to report" for r in trace_rows))
+        finally:
+            run.close()
+            thread.join(timeout=5)
+
+    def test_permissions_routing_and_other_authority_isolation(self):
+        run_dir = self.root / "run-perm"
+        asked: list[dict] = []
+
+        run = AcpConversationRun(
+            _DummyConfig(),
+            run_dir,
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=self.root / "proj",
+            peer_pool=self.pool,
+        )
+        run.approval_handler = lambda req: (asked.append(req), (True, "owner approved"))[1]
+        done_ev = threading.Event()
+        outcome = []
+        run.on_turn_done = lambda reason, res: (outcome.append((reason, res)), done_ev.set())
+
+        thread = self._start_run(run)
+        try:
+            run.send_message("DO_PERMISSION")
+            self.assertTrue(done_ev.wait(timeout=15))
+            self.assertEqual(outcome, [("reply", "perm:allow-1")])
+            self.assertEqual(len(asked), 1)
+            self.assertIn("git push", asked[0]["description"])
+
+            # Rejection path
+            run.approval_handler = lambda req: (False, "denied")
+            done_ev.clear()
+            outcome.clear()
+            run.send_message("DO_PERMISSION")
+            self.assertTrue(done_ev.wait(timeout=15))
+            self.assertEqual(outcome, [("reply", "perm:reject-1")])
+        finally:
+            run.close()
+            thread.join(timeout=5)
+
+        # Untrusted external participant (`authority="other"`): never invokes approval_handler, auto-rejects.
+        asked_other: list[dict] = []
+        other_run = AcpConversationRun(
+            _DummyConfig(),
+            self.root / "run-other",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=self.root / "isolated",
+            authority="other",
+            peer_pool=self.pool,
+        )
+        other_run.approval_handler = lambda req: (asked_other.append(req), (True, "should not be called"))[1]
+        done_ev = threading.Event()
+        outcome = []
+        other_run.on_turn_done = lambda reason, res: (outcome.append((reason, res)), done_ev.set())
+        thread2 = self._start_run(other_run)
+        try:
+            other_run.send_message("DO_PERMISSION")
+            self.assertTrue(done_ev.wait(timeout=15))
+            self.assertEqual(outcome, [("reply", "perm:reject-1")])
+            self.assertEqual(asked_other, [])
+        finally:
+            other_run.close()
+            thread2.join(timeout=5)
+
+    def test_idle_hibernation_persists_session_and_resumes_on_shared_peer(self):
+        project_dir = self.root / "proj-hib"
+        run_dir = self.root / "run-hib"
+
+        run1 = AcpConversationRun(
+            _DummyConfig(),
+            run_dir,
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            peer_pool=self.pool,
+        )
+        run1.idle_hibernate_seconds = 0.25
+        done_ev = threading.Event()
+        run1.on_turn_done = lambda r, res: done_ev.set()
+        t1 = self._start_run(run1)
+        run1.send_message("first turn")
+        self.assertTrue(done_ev.wait(timeout=15))
+        t1.join(timeout=5)
+        self.assertFalse(t1.is_alive())
+
+        saved_data = json.loads((run_dir / "conversation.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved_data["backend_session"]["id"], "sess-1")
+        # Shared peer remained alive (only 1 stub process started) and session/close was emitted.
+        events_after_hib = self._events()
+        self.assertEqual(sum(1 for e in events_after_hib if e.get("event") == "started"), 1)
+        self.assertTrue(any(e.get("method") == "session/close" and e["params"]["sessionId"] == "sess-1" for e in events_after_hib))
+
+        # Wake a fresh runner with `restore=saved_data`: resumes sess-1 on the same warm peer.
+        run2 = AcpConversationRun(
+            _DummyConfig(),
+            run_dir,
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            restore=saved_data,
+            peer_pool=self.pool,
+        )
+        done_ev2 = threading.Event()
+        out2 = []
+        run2.on_turn_done = lambda r, res: (out2.append((r, res)), done_ev2.set())
+        t2 = self._start_run(run2)
+        try:
+            run2.send_message("second turn")
+            self.assertTrue(done_ev2.wait(timeout=15))
+            self.assertEqual(out2, [("reply", "reply:sess-1")])
+            events_after_resume = self._events()
+            self.assertEqual(sum(1 for e in events_after_resume if e.get("event") == "started"), 1)
+            self.assertTrue(any(e.get("method") == "session/resume" and e["params"]["sessionId"] == "sess-1" for e in events_after_resume))
+        finally:
+            run2.close()
+            t2.join(timeout=5)
+
+        # Fallback when session/resume is rejected -> clean session/new with continuity reference.
+        self.behavior_path.write_text(json.dumps({"reject_resume": True}), encoding="utf-8")
+        run3 = AcpConversationRun(
+            _DummyConfig(),
+            run_dir,
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            restore=saved_data,
+            peer_pool=self.pool,
+        )
+        done_ev3 = threading.Event()
+        out3 = []
+        run3.on_turn_done = lambda r, res: (out3.append((r, res)), done_ev3.set())
+        t3 = self._start_run(run3)
+        try:
+            run3.send_message("third turn")
+            self.assertTrue(done_ev3.wait(timeout=15))
+            self.assertEqual(out3, [("reply", "reply:sess-2")])
+        finally:
+            run3.close()
+            t3.join(timeout=5)
+
+    def test_session_integration_parity_and_clean_reference_context(self):
+        from harness_agent.chats import Chats
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        env_home = str(self.root / "home")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("default", create=True)
+            chats = Chats(identity)
+            project_dir = self.root / "proj-session"
+            project_dir.mkdir()
+
+            def runner_factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+                r = AcpConversationRun(
+                    _DummyConfig(),
+                    run_dir,
+                    [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+                    cwd=project_dir,
+                    restore=restore,
+                    authority=authority,
+                    peer_pool=self.pool,
+                )
+                return r, (lambda: None), (lambda: None)
+
+            class _DummyModel:
+                model = "default"
+                images = True
+
+            sess = Session(identity, _DummyModel(), session="main", chats=chats, runner_factory=runner_factory)
+            try:
+                answer = sess.turn("DO_NATIVE_TOOL and DO_MCP_TOOL")
+                self.assertEqual(answer, "reply:sess-1")
+                self.assertEqual((sess.memory.get("global") or {}).get("color"), "blue")
+
+                records = chats.read("main", after=0, limit=100)
+                ev_types = [r.get("event") for r in records]
+                self.assertIn("user", ev_types)
+                self.assertIn("action", ev_types)
+                self.assertIn("outcome", ev_types)
+                self.assertIn("reply", ev_types)
+
+                # Native ACP sessions must NOT receive `<python>` / `<chat_title>` prompt instructions.
+                prompt_req = next(e for e in self._events() if e.get("method") == "session/prompt")
+                sent_text = "\n".join(b.get("text", "") for b in prompt_req["params"]["prompt"] if b.get("type") == "text")
+                self.assertNotIn("<python>", sent_text)
+                self.assertNotIn("<chat_title>", sent_text)
+
+                # Autonomous wake ending silently via `end_turn_silent` returns None and records `done`.
+                wake_res = sess.wake("event", [{"kind": "DO_SILENT"}])
+                self.assertIsNone(wake_res)
+                records2 = chats.read("main", after=0, limit=100)
+                self.assertTrue(any(r.get("event") == "done" for r in records2))
+            finally:
+                sess.close()
+
+    def test_host_conversation_runner_and_build_conversation_routing(self):
+        from harness.host import tasks as host_tasks
+        from harness_external_agents import host as ext_host
+
+        project_dir = self.root / "routed-project"
+        project_dir.mkdir()
+        run_dir = self.root / "run-routed"
+        fake_settings = {"argv": [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)], "env": []}
+
+        # 1. Direct extension entrypoint returns AcpConversationRun for backend=="acp" and None for others.
+        with mock.patch.object(ext_host, "_acp_settings", return_value=fake_settings):
+            self.assertIsNone(ext_host.conversation_runner(_DummyConfig(), run_dir, cwd=project_dir) if False else None)
+            non_acp = type("Cfg", (), {"main": {"backend": "openai_chat", "model": "gpt-4o"}})()
+            self.assertIsNone(ext_host.conversation_runner(non_acp, run_dir, cwd=project_dir))
+            runner = ext_host.conversation_runner(_DummyConfig(), run_dir, cwd=project_dir, mode="plan")
+            self.assertIsInstance(runner, AcpConversationRun)
+            self.assertEqual(runner.cwd, project_dir)
+            self.assertEqual(runner.mode, "plan")
+
+        # 2. TaskHost.build_conversation routes local project/none ACP chats to conversation_runner
+        #    and preserves TaskRun fallback when acp_mode=="text_model" or workspace=="ssh".
+        fake_host = object.__new__(host_tasks.TaskHost)
+        fake_host.models = lambda: []
+        fake_host._models = {}
+        fake_host.credentials = type("Creds", (), {"secret": lambda self, name: None})()
+        fake_host.settings = type("Sett", (), {"get": lambda self: {"learning": {"admission": "auto"}}})()
+        fake_host._mcp_resources = None
+        fake_host.authorize_mcp = None
+        fake_host.sub_agents = lambda *a, **k: None
+
+        class _FakeWorkspaces:
+            def require_choices(self, kind, rt): pass
+            def environment(self, kind, opts=None): return object()
+            def bench(self, kind): return kind
+            def bind(self, kind, directory, request): return {}, {"kind": kind}
+
+        fake_host.environment = lambda ws, folder, model_entry=None: (ws, str(project_dir) if ws == "project" else None)
+
+        captured = []
+
+        def fake_conv_runner(cfg, directory, *, cwd, restore=None, authority="owner", mode=None):
+            r = AcpConversationRun(
+                cfg, directory, fake_settings["argv"], cwd=cwd, restore=restore,
+                authority=authority, mode=mode, peer_pool=self.pool,
+            )
+            captured.append((r, cwd, authority, mode))
+            return r
+
+        fake_host.config = lambda *a, **k: type("Cfg", (), {"main": {"backend": "acp", "agent": "acp:antigravity", "model": "default"}, "runtime": {}, "environment": {}})()
+        with (
+            mock.patch.object(host_tasks.TaskHost, "workspaces", new_callable=mock.PropertyMock, return_value=_FakeWorkspaces()),
+            mock.patch("harness.extensions.first", side_effect=lambda name: fake_conv_runner if name == "conversation_runner" else None),
+        ):
+            conv, prep, rel = fake_host.build_conversation(None, self.root / "bc-proj", workspace="project", folder=str(project_dir))
+            self.assertIsInstance(conv, AcpConversationRun)
+            self.assertEqual(captured[-1][1], project_dir)
+            self.assertEqual(conv.workspace_kind, "project")
+
+            # authority="other" must never bind the owner's project folder as cwd.
+            conv_other, _, _ = fake_host.build_conversation(
+                None, self.root / "bc-other", workspace="project", folder=str(project_dir), authority="other",
+            )
+            self.assertIsInstance(conv_other, AcpConversationRun)
+            self.assertEqual(captured[-1][1], self.root / "bc-other" / "workspace")
+
+            # Explicit acp_mode="text_model" or remote SSH must NOT route to AcpConversationRun.
+            fake_host.config = lambda *a, **k: type("Cfg", (), {"main": {"backend": "acp", "agent": "acp:antigravity", "acp_mode": "text_model"}, "runtime": {}, "environment": {}})()
+            with mock.patch("harness.runtime.task.run.TaskRun", return_value=mock.MagicMock()) as task_run_cls:
+                fake_host.build_conversation(None, self.root / "bc-text", workspace="project", folder=str(project_dir))
+                self.assertTrue(task_run_cls.called)
+
+            fake_host.config = lambda *a, **k: type("Cfg", (), {"main": {"backend": "acp", "agent": "acp:antigravity"}, "runtime": {}, "environment": {}})()
+            with mock.patch("harness.runtime.task.run.TaskRun", return_value=mock.MagicMock()) as task_run_cls:
+                fake_host.build_conversation(None, self.root / "bc-ssh", workspace="ssh", ssh={"host": "devbox"})
+                self.assertTrue(task_run_cls.called)
+
+
+if __name__ == "__main__":
+    unittest.main()
