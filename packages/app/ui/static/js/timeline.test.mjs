@@ -190,4 +190,7 @@ test('panel integration keeps timeline in right Split Work Pane and removes lega
     assert.match(appJs, /panel\.toggleTimeline\(app\)/, 'timeline toggle opens right panel')
     assert.match(panelJs, /\['timeline',/, 'timeline registered in panel RAIL')
     assert.match(panelJs, /async timeline\(\)/, 'timeline view registered in panel VIEWS')
+    const paneDecl = panelJs.indexOf("const pane = panel.querySelector('.pg-pane')")
+    const paneCancel = panelJs.indexOf("pane.querySelector('.tl-host')")
+    assert.ok(paneDecl > 0 && paneCancel > paneDecl, 'pane must be declared before cancelling previous timeline host')
 })

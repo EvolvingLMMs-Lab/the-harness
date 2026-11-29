@@ -582,6 +582,8 @@ export async function render(app, { force = false } = {}) {
         tog.setAttribute('aria-pressed', sidePanelOpen ? 'true' : 'false')
         tog.dataset.tip = sidePanelOpen ? tt('收起右侧边栏', 'Hide side panel') : tt('展开右侧边栏', 'Open side panel')
     }
+    const head = panel.querySelector('.pg-panel-head')
+    const pane = panel.querySelector('.pg-pane')
     const tlBtn = $('.pg-bar [data-act="timeline"]')
     const tlActive = sidePanelOpen && shown === 'timeline'
     if (tlBtn) {
@@ -593,9 +595,6 @@ export async function render(app, { force = false } = {}) {
         const prevTl = pane && pane.querySelector('.tl-host')
         if (prevTl) timeline.cancel(prevTl)
     }
-
-    const head = panel.querySelector('.pg-panel-head')
-    const pane = panel.querySelector('.pg-pane')
 
     if (!sidePanelOpen) {
         // STATE 1: Right Side Panel CLOSED -> hide .pg-panel completely; show compact fit-content Overview float inside .pg-canvas

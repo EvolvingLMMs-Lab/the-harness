@@ -462,7 +462,7 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
                 s.end = t
                 s.duration = Math.max(0, t - s.start)
                 s.status = endState
-                s.cls = r.verb === 'task' ? (failed ? 'failed' : 'task') : endState
+                s.cls = r.verb === 'task' && endState === 'done' ? 'task' : endState
                 s.run = r.run || s.run
                 if (r.result !== undefined) s.output = r.result
                 if (r.reason) s.error = failed ? String(r.reason) : ''
@@ -472,7 +472,7 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
                     kind: r.verb === 'task' ? 'task' : 'tool',
                     skill: String(r.verb || 'action'),
                     verb: String(r.verb || 'action'),
-                    cls: r.verb === 'task' ? (failed ? 'failed' : 'task') : endState,
+                    cls: r.verb === 'task' && endState === 'done' ? 'task' : endState,
                     status: endState,
                     start: t,
                     end: t,
