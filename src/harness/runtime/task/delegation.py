@@ -308,20 +308,18 @@ class Agents:
         return agent
 
     def _budget(self, parent, wanted: dict) -> dict:
-        import math
-
         have = left(parent)
         if have["calls"] is not None and have["calls"] < 1:
             raise ValueError("you have no model calls left to give a sub-agent")
         if have["cost"] is not None and have["cost"] <= 0:
             raise ValueError("you have no budget left to give a sub-agent")
-        if math.isfinite(have["seconds"]) and have["seconds"] < 1:
+        if have["seconds"] is not None and have["seconds"] < 1:
             raise ValueError("you have no time left to give a sub-agent")
         calls = (wanted.get("calls", 0) if have["calls"] is None
                  else min(wanted.get("calls", have["calls"]), have["calls"]))
         cost = (wanted.get("cost") if have["cost"] is None
                 else min(wanted.get("cost", have["cost"]), have["cost"]))
-        if not math.isfinite(have["seconds"]):
+        if have["seconds"] is None:
             seconds = round(float(wanted["seconds"]), 1) if "seconds" in wanted else 0.0
         else:
             seconds = round(min(wanted.get("seconds", have["seconds"]), have["seconds"]), 1)

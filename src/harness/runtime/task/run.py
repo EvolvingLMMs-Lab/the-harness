@@ -32,7 +32,6 @@ kernel, and tells the model what died with the old process.
 import base64
 import hashlib
 import json
-import math
 from contextlib import contextmanager
 from pathlib import Path
 import threading
@@ -55,6 +54,7 @@ from harness.core.media import write_episode_videos
 from harness.core import atomic_write, sha256
 from harness.core.http import Preempted
 from harness.core.trace import Trace, context_summary, provenance, write_json
+from harness.core.wait import cap_timeout, time_expired
 from harness.embodiments import KINDS as EMBODIMENT_KINDS, embodiment_kind
 from harness.runtime.decision.thoughts import Thought, ThoughtCancelled, ThoughtQueue
 from harness.runtime.execution.kernel import DEFAULT_BOOTSTRAP, Kernel, KernelDied, kernel_python
@@ -1570,7 +1570,7 @@ class TaskRun:
                                                "and propose it again.")
                 continue
             if ((not fixture and not (own_test and pending)) or not expected or expected in self._fixture_attempts
-                    or cancelled() or self.seconds_left() <= 0):
+                    or cancelled() or time_expired(self.seconds_left())):
                 continue
             self._fixture_attempts.add(expected)
             if not fixture:
@@ -1666,7 +1666,7 @@ class TaskRun:
 
         def test(kernel):
             """Why the staged revision's own test did not pass; None when it passed."""
-            limit = max(0.01, min(OWN_TEST_SECONDS, self.seconds_left()))
+            limit = max(0.01, cap_timeout(OWN_TEST_SECONDS, self.seconds_left()))
             self.trace.emit("library", action="trial_started", key=key, revision=expected, method=OWN_TEST)
             began = time.perf_counter()
             if tree:
@@ -2176,9 +2176,9 @@ class TaskRun:
                 if not self._busy():
                     return "answer"
                 left = self.seconds_left()
-                if left <= 0:
+                if time_expired(left):
                     return "wall_time"
-                self._condition.wait(timeout=min(left, 1.0))
+                self._condition.wait(timeout=cap_timeout(1.0, left))
 
     def _situation_seen(self, state) -> None:
         """Tell the model when the part of the state the environment calls the agent's
@@ -2394,7 +2394,7 @@ class TaskRun:
             return
         with self._condition:
             thought = Thought("compaction", decisions.REQUESTS["compaction"], self.chat, self.config.system_prompt,
-                              self._summary_request(messages), timeout=max(0, self.seconds_left()),
+                              self._summary_request(messages), timeout=cap_timeout(None, self.seconds_left()),
                               revision=self._revision, origin=None, owner=self._who().get("who", {}),
                               **self._spending())
             # What the summary covers, by identity: the first message as it is now, and the
@@ -2506,22 +2506,21 @@ class TaskRun:
                         messages=len(messages), summary=text, **detail)
         self._save()
 
-    def seconds_left(self) -> float:
-        """What the turn has left of its wall time (max_wall_seconds): 0 or None means unlimited."""
+    def seconds_left(self) -> float | None:
+        """What the turn has left of its wall time (`max_wall_seconds`): None when unlimited (<= 0 or None)."""
         limit = self.config.max_wall_seconds
         if limit is None or float(limit) <= 0:
-            return float("inf")
+            return None
         began = self._turn_began
         ran = time.perf_counter() - began - self._waited if began is not None else 0.0
         return float(limit) - ran
 
     def _cell_timeout(self, *, policy=False) -> float:
         """The program's declared deadline, bounded by the turn."""
-        seconds = self.seconds_left()
         configured = self.config.runtime.get("cell_timeout_seconds")
-        if configured is not None and not policy:
-            seconds = min(seconds, float(configured))
-        if not math.isfinite(seconds):
+        cap = float(configured) if (configured is not None and not policy) else None
+        seconds = cap_timeout(cap, self.seconds_left())
+        if seconds is None:
             return float(configured) if configured is not None else 3600.0
         return max(0.01, seconds)
 
@@ -3033,7 +3032,7 @@ class TaskRun:
                     return "budget"
                 policy = (self._post_from is not None and loop.post_calls is not None
                           and summary["model_calls"] - self._post_from >= loop.post_calls and not self._message_waits())
-                if self.seconds_left() <= 0:
+                if time_expired(self.seconds_left()):
                     return "wall_time"
                 if not self._within_budget():
                     return "cost"
@@ -3239,7 +3238,7 @@ class TaskRun:
             self.reason = "rejected"
             return None
         asked = wait_seconds(parsed.body)
-        limit = max(0.0, min(asked if asked is not None else self._longest_wait, self.seconds_left()))
+        limit = cap_timeout(asked if asked is not None else self._longest_wait, self.seconds_left())
         began = time.monotonic()
         mine = bool(self._programs)
 
@@ -3354,7 +3353,7 @@ class TaskRun:
                     self.summary["cost_usd"] + self.agents_usage["cost_usd"] >= self.config.max_cost_usd):
                 raise RuntimeError("The session model cost budget is exhausted")
             thought = Thought(role, decisions.REQUESTS[role], chat, system, messages,
-                              timeout=max(0, self.seconds_left()), revision=self._revision, origin=origin,
+                              timeout=cap_timeout(None, self.seconds_left()), revision=self._revision, origin=origin,
                               owner={**self._who().get("who", {}), "entry": request.get("entry"),
                                      "frame": request.get("frame")}, **self._spending())
             self._thoughts.submit(thought)
@@ -3468,7 +3467,7 @@ class TaskRun:
         except KernelDied as error:
             trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
             trace.emit("kernel_died", message=str(error))
-            if self.seconds_left() > 0:
+            if not time_expired(self.seconds_left()):
                 raise
             return "wall_time"
         if result["status"] != "running":
@@ -3781,7 +3780,7 @@ class TaskRun:
             extra_sys = self.system_extra
         system = config.system_prompt + (("\n\n" + extra_sys) if extra_sys else "")
         thought = Thought("main", trigger, self.chat, system, request,
-                          timeout=max(0, self.seconds_left()), owner=self._who().get("who"),
+                          timeout=cap_timeout(None, self.seconds_left()), owner=self._who().get("who"),
                           revision=self._revision, call=call, invoke=self._complete, **self._spending())
         self.trace.emit("model_request", call=call, thought=thought.id, **decisions._model_of(thought.chat), reason=trigger,
                         total_messages=len(messages), sent_messages=len(request),
@@ -3996,7 +3995,7 @@ class TaskRun:
         learning = self._learning()
         cells = self.summary["cells"]
         if (not learning or not learning["reflect"] or self.parent is not None
-                or cells <= self._reflected_cells or self.seconds_left() <= 0):
+                or cells <= self._reflected_cells or time_expired(self.seconds_left())):
             return
         with self._condition:
             if self._pause or self._closing or self._message_waits() or self._busy():

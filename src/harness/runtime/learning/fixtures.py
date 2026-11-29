@@ -13,6 +13,7 @@ import tomllib
 
 from harness.bench import bench_spec
 from harness.core import sha256
+from harness.core.wait import cap_timeout
 from harness.paths import PACKAGE, packages
 
 
@@ -21,8 +22,9 @@ MAX_BUNDLE = 2 * 1024 ** 3
 
 
 class Budget:
-    def __init__(self, seconds, cancelled, limit=45.0):
-        self.deadline = time.monotonic() + min(limit, seconds)
+    def __init__(self, seconds: float | None, cancelled, limit=45.0):
+        bound = cap_timeout(limit, seconds)
+        self.deadline = time.monotonic() + (bound if bound is not None else float(limit))
         self.cancelled = cancelled
 
     def remaining(self, reserve=0):

@@ -24,7 +24,8 @@ class Thought:
         self.invoke = invoke
         # The spending account the call is charged to (spending.py), checked before it starts.
         self.account, self.source = account, source
-        self.deadline = time.monotonic() + max(0, timeout)
+        # None timeout means no wall-clock deadline (unlimited interactive turn).
+        self.deadline = (time.monotonic() + max(0.0, float(timeout))) if timeout is not None else None
         self.cancellation = RequestCancellation()
         self.ready = threading.Event()
         self.reply, self.error, self.outcome = None, None, None
@@ -129,41 +130,58 @@ class ThoughtQueue:
 
     def _tick(self):
         with self.changed:
-            while True:
-                if self.receipt is not None:
-                    thought, self.receipt = self.active, None
-                    self.active = None
-                    thought.exited = True
-                    self._emit("thought_exited", thought, seconds=thought.seconds, cancelled=thought.cancelled,
-                               usage=thought.reply.usage if thought.reply is not None else None,
-                               **({"result": thought.reply.text} if thought.reply is not None and thought.role != "main" else {}),
-                               **({"error": str(thought.error)} if thought.error is not None else {}))
-                    try:
-                        if self.on_exit is not None:
-                            self.on_exit(thought)
-                    except Exception as error:
-                        thought.error = error
-                        self._emit("thought_failed", thought, error=f"{type(error).__name__}: {error}")
-                    finally:
-                        thought.ready.set()
-                        self.changed.notify_all()
-                if self.closed and self.active is None:
-                    return
-                now = time.monotonic()
-                self.cancel_where(lambda thought: thought.deadline <= now, "Model transport deadline expired")
-                self.pending[:] = [thought for thought in self.pending if not thought.cancelled]
-                if self.active is None and self.pending:
-                    # The model's decisions and synchronous role requests precede the observer.
-                    thought = min(self.pending, key=lambda item: (item.role == "observer", item.role != "main"))
-                    self.pending.remove(thought)
-                    self.active = thought
-                    thought.started = True
-                    self._emit("thought_started", thought, deadline_in=max(0, thought.deadline - now))
-                    threading.Thread(target=self._transport, args=(thought,), name="model-transport",
-                                     daemon=True).start()
-                deadlines = [item.deadline for item in [self.active, *self.pending]
-                             if item is not None and not item.cancelled]
-                self.changed.wait(max(0, min(deadlines) - time.monotonic()) if deadlines else None)
+            try:
+                while True:
+                    if self.receipt is not None:
+                        thought, self.receipt = self.active, None
+                        self.active = None
+                        thought.exited = True
+                        self._emit("thought_exited", thought, seconds=thought.seconds, cancelled=thought.cancelled,
+                                   usage=thought.reply.usage if thought.reply is not None else None,
+                                   **({"result": thought.reply.text} if thought.reply is not None and thought.role != "main" else {}),
+                                   **({"error": str(thought.error)} if thought.error is not None else {}))
+                        try:
+                            if self.on_exit is not None:
+                                self.on_exit(thought)
+                        except Exception as error:
+                            thought.error = error
+                            self._emit("thought_failed", thought, error=f"{type(error).__name__}: {error}")
+                        finally:
+                            thought.ready.set()
+                            self.changed.notify_all()
+                    if self.closed and self.active is None:
+                        return
+                    now = time.monotonic()
+                    self.cancel_where(lambda thought: thought.deadline is not None and thought.deadline <= now,
+                                      "Model transport deadline expired")
+                    self.pending[:] = [thought for thought in self.pending if not thought.cancelled]
+                    if self.active is None and self.pending:
+                        # The model's decisions and synchronous role requests precede the observer.
+                        thought = min(self.pending, key=lambda item: (item.role == "observer", item.role != "main"))
+                        self.pending.remove(thought)
+                        self.active = thought
+                        thought.started = True
+                        deadline_in = round(max(0.0, thought.deadline - now), 3) if thought.deadline is not None else None
+                        self._emit("thought_started", thought, deadline_in=deadline_in)
+                        threading.Thread(target=self._transport, args=(thought,), name="model-transport",
+                                         daemon=True).start()
+                    deadlines = [item.deadline for item in [self.active, *self.pending]
+                                 if item is not None and not item.cancelled and item.deadline is not None]
+                    self.changed.wait(max(0.0, min(deadlines) - time.monotonic()) if deadlines else None)
+            except Exception as fatal:
+                # Never leave callers deadlocked waiting on thought.ready if the dispatcher fails.
+                for item in [self.active, *self.pending]:
+                    if item is not None and not item.ready.is_set():
+                        if item.error is None:
+                            item.error = fatal
+                        item.exited = True
+                        item.ready.set()
+                self.pending.clear()
+                self.active = None
+                self.receipt = None
+                self.thread = None
+                self.changed.notify_all()
+                raise
 
     @contextmanager
     def _span(self, thought):
@@ -194,7 +212,7 @@ class ThoughtQueue:
                 thought.seconds = time.monotonic() - began
                 thought.reply = reply
                 if not thought.cancelled:
-                    if time.monotonic() >= thought.deadline:
+                    if thought.deadline is not None and time.monotonic() >= thought.deadline:
                         thought.cancel("Model transport deadline expired")
                         self._emit("thought_cancelled", thought, reason="Model transport deadline expired")
                     else:

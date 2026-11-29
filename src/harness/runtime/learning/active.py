@@ -195,7 +195,7 @@ def show_situations(text: str | None) -> str:
     return "\n".join("    " + line for line in shown)
 
 
-def progress(rows: list[dict], seconds_left: float, seconds: float, situations: str | None = None) -> dict:
+def progress(rows: list[dict], seconds_left: float | None, seconds: float, situations: str | None = None) -> dict:
     """Where an active run stands, from the learner's entries (runtime/learning/learner.py entries()):
     the live time, the code entries with a passing test (their uses), those whose test failed,
     the code waiting for its test, the notes and memory entries (nothing tests them) and the
@@ -208,7 +208,8 @@ def progress(rows: list[dict], seconds_left: float, seconds: float, situations: 
         return f"{row['section']}/{row['name']}"
 
     shown = show_situations(situations)
-    return {"seconds_left": round(max(0.0, seconds_left), 1), "seconds": round(float(seconds), 1),
+    return {"seconds_left": round(max(0.0, float(seconds_left)), 1) if seconds_left is not None else None,
+            "seconds": round(float(seconds or 0.0), 1),
             "entries": len(rows),
             "tested": [{"key": key(row), "name": row["name"], "uses": row["uses"], "success_rate": row.get("success_rate"),
                         "admitted_by": row.get("admitted_by")} for row in tested],
@@ -224,10 +225,13 @@ def progress(rows: list[dict], seconds_left: float, seconds: float, situations: 
 def progress_line(now: dict, short: bool = False) -> str:
     """progress() in one line, as harness run --learn and the terminal chat show it (`short`:
     its status line's few words)."""
+    left = now.get("seconds_left")
     if short:
-        return (f"learning {now['seconds_left'] / 60:.0f}/{now['seconds'] / 60:.0f} min · {len(now['tested'])} tested · "
+        span = f"{left / 60:.0f}/{now['seconds'] / 60:.0f} min" if left is not None else "unlimited"
+        return (f"learning {span} · {len(now['tested'])} tested · "
                 f"{len(now['waiting'])} waiting · " + (f"{len(now['open'])} open" if now["situations"] else "no list"))
-    return (f"learning: {now['seconds_left'] / 60:.0f} of {now['seconds'] / 60:.0f} min left · "
+    span = f"{left / 60:.0f} of {now['seconds'] / 60:.0f} min left · " if left is not None else ""
+    return (f"learning: {span}"
             f"{len(now['tested'])} tested ({sum(1 for row in now['tested'] if row['uses'])} used) · "
             f"{len(now['failing'])} failing · {len(now['waiting'])} waiting for verification · "
             f"{len(now['verified_waiting'])} verified and awaiting activation · {len(now['untested'])} notes · "
@@ -246,8 +250,8 @@ def report(rows: list[dict], seconds_left: float | None, situations: str | None 
     next is the model's to decide. The lines the model reads with each call of an active
     run; `admission` is how the host admits code here (learner.admission). `seconds_left`
     None: the time the run has left is not said (runtime.tell_budget)."""
-    now = progress(rows, seconds_left or 0.0, 0.0, situations)
-    left = "" if seconds_left is None else f"; {now['seconds_left'] / 60:.0f} min of live time left"
+    now = progress(rows, seconds_left, 0.0, situations)
+    left = "" if now["seconds_left"] is None else f"; {now['seconds_left'] / 60:.0f} min of live time left"
     tested = now["tested"]
 
     def names(found):
