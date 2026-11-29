@@ -58,22 +58,22 @@ CONSOLIDATE_COOLDOWN = 4 * 3600
 CONSOLIDATE_MAX_INTERVAL = 12 * 3600
 TEST_SECONDS = 120
 
-REVIEW = """You review a stretch of your own work, in the background, after it ended. Propose at most one new
-thing worth keeping, or nothing. Return one JSON object:
-{"propose":"skill","name":"snake_case_name","description":"one line: when to use it","body":"how to do it, for
-SKILL.md","code":"Python defining a function named like the skill","test":"Python that imports nothing from
-outside the standard library, calls the function and raises when it does not work"}
-{"propose":"reaction","name":"short","about":"condition -> answer","when":CONDITION,"do":ANSWER,"under":"learned_reactive"}
-{"propose":"tree_evolve","op":"add|edit|move|enable|disable|remove","name":"short","about":"...","when":CONDITION,"do":ANSWER,"under":"learned_reactive"}
-{"propose":"memory","key":"specific fact","text":"what to remember","scope":"project|global"}
-{"propose":"practice","what":"what you did badly and want to practise","minutes":20}
-{"propose":"nothing","why":"..."}
-A skill records a reusable way of doing something, not a one-off change: it must help again in a different
-situation of the same kind. A reaction is only for an objective condition needed even when you are passive
-(CONDITION and ANSWER as in your tree; attach learned nodes under learned_reactive or learned_proactive).
-Do not propose what is already in your skills, tree, or you_know.memory: to update or supersede an existing
-memory fact, reuse its exact key instead of creating a duplicate. Use scope "project" for repository or
-workspace-specific facts when in a project chat, and "global" only for cross-project user preferences."""
+REVIEW = """You review a stretch of your own work in the background, governed by your SOUL.md and the live
+vocabulary in `you_know`. You may return EITHER a single-item legacy object (`{"propose": ...}`) OR a
+multi-axis object combining independent axes worth keeping:
+{
+  "memory": {"key":"specific fact","text":"what to remember","scope":"project|global"},
+  "skill": {"name":"snake_case_name","description":"one line: when to use it","body":"how to do it, for SKILL.md",
+            "code":"Python defining main(event=None, **args) or a function named like the skill",
+            "test":"Python using stdlib only that calls the function and raises when it does not work"},
+  "tree_evolve": {"op":"add|edit|move|enable|disable|remove","name":"short","about":"condition -> answer",
+                  "when":CONDITION,"do":ANSWER,"under":"learned_reactive|learned_proactive"},
+  "practice": {"what":"what you did badly and want to practise","minutes":20}
+}
+Omit any axis that has nothing genuinely reusable (or return {"propose":"nothing","why":"..."}).
+A skill records a reusable procedure, not a one-off change. A reaction is only for an objective condition
+using ONLY facts, places, event kinds, and skills from `you_know`. Do not duplicate existing skills,
+tree nodes, or memories; reuse an existing memory key to update outdated facts."""
 
 MEMORY_CONSOLIDATE = """You consolidate an assistant's active memory entries during nightly dreaming.
 Given active entries grouped by scope/place, identify exact/semantic duplicates or superseded/obsolete facts.
@@ -325,8 +325,10 @@ class Learning:
             for k, v in list(visible.items())[:60]:
                 sc = "project" if v.get("scope") == "project" else ("chat" if v.get("scope") == "chat" else "global")
                 mem_known.append({"key": k, "scope": sc, "preview": " ".join(str(v.get("text") or "").split())[:100]})
+        vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
         known = {
-            "skills": [row["name"] for row in self.skills()],
+            **vocab,
+            "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
             "tree": self.life.tree.describe(),
             "memory": mem_known,
             **({"place": bound_place} if bound_place else {}),
@@ -336,11 +338,37 @@ class Learning:
         return self.take(chat, proposal, place=bound_place, private=is_private)
 
     def take(self, chat, proposal, *, place=None, private=True) -> dict:
+        if not isinstance(proposal, dict):
+            return {"propose": "nothing"}
+        # Multi-axis decoupled output: evaluate each axis independently when `propose` is omitted.
+        if "propose" not in proposal and any(k in proposal for k in ("memory", "skill", "tree_evolve", "reaction", "practice")):
+            results = {}
+            for axis, kind in (("memory", "memory"), ("skill", "skill"), ("tree_evolve", "tree_evolve"),
+                               ("reaction", "reaction"), ("practice", "practice")):
+                sub = proposal.get(axis)
+                if isinstance(sub, dict) and sub:
+                    results[axis] = self.take(chat, {"propose": kind, **sub}, place=place, private=private)
+            return results or {"propose": "nothing"}
         kind = proposal.get("propose")
         if kind == "skill":
             return self.learn_skill(chat, proposal)
         if kind in ("reaction", "tree_evolve"):
             op = str(proposal.get("op") or "add") if kind == "tree_evolve" else "add"
+            if op == "add" and hasattr(self.life, "compiler"):
+                admitted = self.life.compiler.admit_candidate(
+                    name=str(proposal.get("name") or ""),
+                    when=proposal.get("when"),
+                    do=proposal.get("do"),
+                    under=proposal.get("under") or "learned_reactive",
+                    about=str(proposal.get("about") or ""),
+                    origin_chat=chat,
+                )
+                if not admitted["ok"]:
+                    self.life.chats.record(chat, "learning_rejected", kind="reaction",
+                                           name=str(proposal.get("name") or ""), reason=admitted["reason"])
+                    return {"propose": "nothing", "why": admitted["reason"]}
+                row = admitted["node"]
+                return {"learned": row["name"], "op": op, "replay": admitted.get("replay")}
             skills_map = {r["name"]: r for r in self.skills()}
             places_map = {pid: {"kind": p.kind} for pid, p in self.life.places.items()}
             try:
@@ -358,6 +386,8 @@ class Learning:
                     origin={"chat": chat, "time": self.life.clock()},
                 )
             except (ValueError, TypeError) as error:
+                self.life.chats.record(chat, "learning_rejected", kind="reaction",
+                                       name=str(proposal.get("name") or ""), reason=str(error))
                 return {"propose": "nothing", "why": str(error)}
             if op == "add" and self.mode() == "review_first":
                 self.life.tree.enable(row["name"], False)
@@ -409,7 +439,12 @@ class Learning:
                                    note=result["output"][-300:])
             return {"failed": name, "test": result}
         evidence = "proposed" if self.mode() == "review_first" else "provisional"
-        learner.admit(item, evidence, test_run={"ok": True, "method": "own_test", "output": result["output"][-500:]},
+        proof = {
+            "revision": item.revision().revision,
+            "conditions": {"method": "own_test", "ok": True, "seconds": result["seconds"]},
+        }
+        learner.admit(item, evidence, proof=proof,
+                      test_run={"ok": True, "method": "own_test", "output": result["output"][-500:]},
                       why="its own test passed", pending=evidence == "proposed")
         folder = self.skills_root / name
         folder.mkdir(parents=True, exist_ok=True)
@@ -548,13 +583,33 @@ class Learning:
         item = learner.candidate_from(f"candidates/{key}", pending=True) or learner.candidate_from(key)
         if item is None:
             raise ValueError(f"no skill {name!r} waits")
+        proof = None
         if item.test:
             result = run_test(item.text, item.test, name=_slug(name))
             if not result["ok"]:
                 return {"approved": False, "test": result}
-        learner.admit(item, "provisional", why="the owner approved it and its own test passed",
+            proof = {
+                "revision": item.revision().revision,
+                "conditions": {"method": "own_test", "ok": True, "seconds": result["seconds"]},
+            }
+        learner.admit(item, "provisional", proof=proof, why="the owner approved it and its own test passed",
                       test_run={"ok": True, "method": "own_test"} if item.test else None)
         return {"approved": name}
+
+    def record_skill_use(self, name: str, ok: bool, reason: str = "", seconds: float = 0.0) -> int:
+        """Record a real runtime skill execution in the learning library and check promotion."""
+        if self.mode() in ("frozen", "off"):
+            return 0
+        key = f"skills/{_slug(name)}.py"
+        learner = self.learner()
+        row = learner.index().get(key)
+        if not row:
+            return 0
+        count = learner.record_uses(key, [(bool(ok), str(reason or ""), float(seconds or 0.0))],
+                                    revision=row.get("revision"))
+        if ok:
+            self.promote()
+        return count
 
     def restore(self, name) -> dict:
         archive = self.identity.library / "archive"
@@ -727,14 +782,19 @@ class Learning:
             return {"frozen": True, "merged": [], "archived": [], "promoted": [],
                     "tree_audit": {"promoted": [], "demoted": []}, "memory": {"merged": [], "archived": []}}
         now = self.life.clock()
+        compiled = self.life.compiler.distill() if hasattr(self.life, "compiler") else {"compiled": [], "rejected": []}
         result = {"merged": self.merge(), "archived": self.archive(now), "promoted": self.promote(),
-                  "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now)}
-        # What it often did by hand today becomes a skill: one review over the day's turns.
+                  "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now),
+                  "compiled_nodes": compiled.get("compiled") or []}
+        # What it often did by hand today becomes a skill or reflex: one review over the day's turns.
         if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             if len(turns) >= 2:
+                vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
                 content = json.dumps({"what_happened": turns[-60:], "you_know": {
-                    "skills": [row["name"] for row in self.skills()], "tree": self.life.tree.describe()}},
+                    **vocab,
+                    "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
+                    "tree": self.life.tree.describe()}},
                     ensure_ascii=False)
                 proposal = self._ask(REVIEW + "\nLook for something you did by hand several times today.", content, MAIN)
                 result["proposal"] = self.take(MAIN, proposal)
@@ -742,7 +802,8 @@ class Learning:
         dreams = self.identity.directory / "DREAMS.md"
         old = dreams.read_text(encoding="utf-8") if dreams.exists() else "# Dreams\n"
         lines = [f"\n## Dreaming {datetime.fromtimestamp(now).date().isoformat()}\n", summary["text"]]
-        for key, label in (("merged", "Merged"), ("archived", "Archived"), ("promoted", "Now effective")):
+        for key, label in (("merged", "Merged"), ("archived", "Archived"), ("promoted", "Now effective"),
+                           ("compiled_nodes", "Compiled reflexes")):
             if result[key]:
                 lines.append(f"- {label}: {', '.join(result[key])}")
         mem_res = result.get("memory") or {}

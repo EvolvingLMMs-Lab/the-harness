@@ -44,6 +44,7 @@ can be stopped (stop): its model call is cut off and its task cancelled, what wa
 stands, and the record says "interrupted". Stopped with `hold`, the owner's messages that
 wait stay where they are until the queue is resumed. While the model writes a reply, what
 it has written so far is in `live` for the frontends to show."""
+import ast
 import inspect
 import json
 from pathlib import Path
@@ -63,6 +64,7 @@ from . import safety
 from .approvals import Approvals, parse as parse_code
 from .calendar import Calendar
 from .learning import Learning
+from .policy_compiler import PolicyCompiler
 from .session import Interrupted, Session
 from .state import Identity, IdentityError, first, identities, read, save, release
 
@@ -74,10 +76,64 @@ PILE_COUNT, PILE_HOURS = 20, 4.0
 # Per-(place, event_kind) sensory coalescing cooldown before falling back to System 2
 # (`unhandled_world`), independent of daily_budget so budget=0 cannot wake-storm.
 WORLD_FALLBACK_COOLDOWN = 120.0
+# Per-node cooldown for 0-LLM skill escalation wakes.
+SKILL_ESCALATE_COOLDOWN = 300.0
 # Seconds of inactivity before `owner_active` decays back to False.
 OWNER_IDLE_SECONDS = 300.0
 # How many intentions it keeps.
 INTENTIONS = 50
+
+_WRITE_MODULES = frozenset({"subprocess", "shutil", "urllib", "http", "socket", "ftplib", "smtplib", "ctypes"})
+_WRITE_ATTRS = frozenset({
+    "write_text", "write_bytes", "unlink", "rmdir", "remove", "rename", "replace",
+    "mkdir", "makedirs", "system", "popen", "chmod", "chown", "truncate",
+})
+_WRITE_BUILTINS = frozenset({"exec", "eval", "compile", "__import__"})
+
+
+def _is_read_only_skill(path: Path) -> tuple[bool, str]:
+    """Static AST check verifying a skill program performs no file writes, network I/O, or
+    subprocess execution so it can run safely in a read-only (`proactive='learn'`) place."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+    except (OSError, SyntaxError) as error:
+        return False, f"cannot parse skill: {error}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in _WRITE_MODULES:
+                    return False, f"disallowed import {root!r} in read-only place"
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in _WRITE_MODULES:
+                return False, f"disallowed import {root!r} in read-only place"
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                if node.func.id in _WRITE_BUILTINS:
+                    return False, f"disallowed call {node.func.id!r} in read-only place"
+                if node.func.id == "open":
+                    mode_node = node.args[1] if len(node.args) >= 2 else next(
+                        (kw.value for kw in node.keywords if kw.arg == "mode"), None
+                    )
+                    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+                        if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
+                            return False, f"disallowed open(..., {mode_node.value!r}) in read-only place"
+                    elif mode_node is not None:
+                        return False, "dynamic open() mode disallowed in read-only place"
+            elif isinstance(node.func, ast.Attribute):
+                if node.func.attr in _WRITE_ATTRS:
+                    return False, f"disallowed method .{node.func.attr}() in read-only place"
+                if node.func.attr == "open":
+                    mode_node = node.args[0] if node.args else next(
+                        (kw.value for kw in node.keywords if kw.arg == "mode"), None
+                    )
+                    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+                        if any(ch in mode_node.value for ch in ("w", "a", "x", "+")):
+                            return False, f"disallowed .open({mode_node.value!r}) in read-only place"
+                    elif mode_node is not None:
+                        return False, "dynamic .open() mode disallowed in read-only place"
+    return True, "read-only"
 
 
 class Job:
@@ -150,6 +206,7 @@ class Life:
         self.asleep_since = saved.get("asleep_since")
         self._oriented = bool(saved.get("oriented"))
         self._world_cooldowns = {}             # (place, kind) -> last unhandled_world timestamp
+        self._skill_escalate_cooldowns = {}    # node_name -> last skill escalation timestamp
         self._place_online_state = {}          # place -> last known online bool (dedup flips)
         self.hooks = {}                        # what later parts add: skill, calendar...
         self.levels = {}                       # chat -> the authority of the turn running there
@@ -165,6 +222,7 @@ class Life:
         self.title_model_fn = None             # optional (seed_text) -> str override for auto-titling
         self._titling = set()                  # chats with an in-flight auto-title worker
         self.learning = Learning(self)
+        self.compiler = PolicyCompiler(self)
         self.hooks["tick:learning"] = self.learning.tick
         self.hooks["notes:learning"] = self.learning.notes
         self.hooks["action:read_skill"] = lambda chat, request: {"skill": self.learning.read_skill(request.get("name"))}
@@ -2126,7 +2184,9 @@ class Life:
 
     def run_skill(self, chat, name, args, event, taken) -> dict:
         """The tree calls a builtin lifecycle skill or a verified learned skill's program.py
-        without the model. Where the environment has outside consequences, only an effective skill."""
+        without the model. Enforces place proactive policy, supports flexible entrypoints
+        (`main` or `<skill_name>`), records real uses for promotion/demotion, and supports
+        cooldown-gated `{"escalate": "reason"}` wakes to System 2."""
         if name in ("builtin.summary", "builtin.morning_brief"):
             self.calendar.record_summary(self.clock())
             return {"end": "done"}
@@ -2140,33 +2200,106 @@ class Life:
         meta = self.chats.meta(chat)
         place = self.places.get(meta.get("place"))
         kind = place.kind if place is not None else None
+        place_policy = places_module.proactive(self.identity, place.row) if place is not None else "do"
         row = next((r for r in self.learning.skills() if r["name"] == name), None)
-        if row is None or row.get("archived") or not (self.learning.skills_root / name / "program.py").exists():
+        program_path = self.learning.skills_root / name / "program.py"
+        executed = False
+        elapsed = 0.0
+        escalate_reason = None
+        if row is None or row.get("archived") or not program_path.exists():
             outcome = {"end": "refused", "reason": f"no skill {name!r} with a program"}
         elif kind == "ssh":
             outcome = {"end": "refused", "reason": "local skill programs cannot execute directly inside a remote SSH workspace"}
+        elif place is not None and place_policy == "off":
+            outcome = {"end": "refused", "reason": f"place {place.id!r} proactive policy is 'off'"}
+        elif place is not None and place_policy == "learn":
+            ro_ok, ro_reason = _is_read_only_skill(program_path)
+            if not ro_ok:
+                outcome = {"end": "refused", "reason": f"place {place.id!r} is read-only ('learn'): {ro_reason}"}
+            else:
+                outcome = None
         elif kind not in ("folder", None) and row["evidence"] != "effective":
             outcome = {"end": "refused", "reason": f"the tree calls a skill here only once it is effective "
                                                    f"({name} is {row['evidence']}); the model may call it by hand"}
         else:
+            outcome = None
+
+        if outcome is None:
             import subprocess
             import sys as _sys
 
             folder = getattr(place, "folder", None) or self.identity.directory
-            runner = ("import json, sys, runpy\nspace = runpy.run_path(sys.argv[1])\n"
-                      "data = json.load(sys.stdin)\nresult = space['main'](data['event'], **data['args'])\n"
-                      "print(json.dumps(result, default=str))")
+            runner = (
+                "import inspect, json, sys, runpy\n"
+                "space = runpy.run_path(sys.argv[1])\n"
+                "skill_name = sys.argv[2]\n"
+                "fn = space.get('main') or space.get(skill_name)\n"
+                "if not callable(fn):\n"
+                "    pubs = [v for k, v in space.items() if not k.startswith('_') and callable(v) and getattr(v, '__module__', '') == '<run_path>']\n"
+                "    fn = pubs[0] if len(pubs) == 1 else None\n"
+                "if fn is None:\n"
+                "    raise KeyError(f'no entrypoint main or {skill_name} in skill')\n"
+                "data = json.load(sys.stdin)\n"
+                "ev, kw = data.get('event') or {}, data.get('args') or {}\n"
+                "sig = inspect.signature(fn)\n"
+                "params = list(sig.parameters.values())\n"
+                "has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)\n"
+                "pos_params = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]\n"
+                "if not params:\n"
+                "    result = fn()\n"
+                "elif has_var_kw and pos_params:\n"
+                "    result = fn(ev, **kw)\n"
+                "elif has_var_kw:\n"
+                "    result = fn(**kw)\n"
+                "elif len(pos_params) == 1 and not kw:\n"
+                "    result = fn(ev)\n"
+                "else:\n"
+                "    call_kw = {k: v for k, v in kw.items() if k in sig.parameters}\n"
+                "    result = fn(ev, **call_kw) if pos_params and pos_params[0].name not in call_kw else fn(**call_kw)\n"
+                "print(json.dumps(result, default=str))\n"
+            )
+            started = time.monotonic()
+            executed = True
             try:
-                done = subprocess.run([_sys.executable, "-c", runner, str(self.learning.skills_root / name / "program.py")],
-                                      input=json.dumps({"event": event or {}, "args": args or {}}), text=True,
-                                      capture_output=True, cwd=str(folder), timeout=600, encoding="utf-8")
+                done = subprocess.run(
+                    [_sys.executable, "-c", runner, str(program_path), name],
+                    input=json.dumps({"event": event or {}, "args": args or {}}),
+                    text=True, capture_output=True, cwd=str(folder), timeout=600, encoding="utf-8",
+                )
+                elapsed = round(max(0.0, time.monotonic() - started), 3)
+                stdout = done.stdout[-2000:]
                 outcome = {"end": "done" if done.returncode == 0 else "failed",
-                           "result": done.stdout[-1000:], **({"reason": done.stderr[-500:]} if done.returncode else {})}
+                           "result": stdout[-1000:], **({"reason": done.stderr[-500:]} if done.returncode else {})}
+                if done.returncode == 0 and stdout.strip():
+                    try:
+                        parsed = json.loads(stdout.strip().splitlines()[-1])
+                        if isinstance(parsed, dict) and parsed.get("escalate"):
+                            escalate_reason = str(parsed["escalate"])[:300]
+                    except ValueError:
+                        pass
             except subprocess.TimeoutExpired:
+                elapsed = round(max(0.0, time.monotonic() - started), 3)
                 outcome = {"end": "unknown", "reason": "the skill ran out of time"}
+
+        if executed:
+            try:
+                self.learning.record_skill_use(
+                    name, outcome.get("end") == "done",
+                    reason=str(outcome.get("reason") or ""), seconds=elapsed,
+                )
+            except Exception:
+                pass
+
         self.chats.record(chat, "outcome", verb=f"skill {name}", node=taken.get("node"), **outcome)
+        if escalate_reason:
+            node_name = str(taken.get("node") or name)
+            now = self.clock()
+            last_esc = self._skill_escalate_cooldowns.get(node_name)
+            if last_esc is None or now - last_esc >= SKILL_ESCALATE_COOLDOWN:
+                self._skill_escalate_cooldowns[node_name] = now
+                self.wake(chat, f"skill {name} escalated: {escalate_reason}", whose="own", node=node_name)
         if outcome.get("end") in ("failed", "unknown"):
-            fail_ev = {"kind": "asp.outcome", "end": outcome["end"], "verb": f"skill.{name}",
+            fail_ev = {"kind": "asp.outcome", "scope": "internal", "end": outcome["end"], "verb": f"skill.{name}",
                        "place": getattr(place, "id", None), "origin_whose": "own",
                        "reason": outcome.get("reason"), "data": {"output": outcome.get("reason") or ""}}
             fail_taken = self.tree.judge(self._view(fail_ev))
@@ -2285,9 +2418,11 @@ class Life:
             events = self.waiting.pop(chat, [])
             self._persist()
             recent, summary = self._split(events)
+            wake_started = self.clock()
             answer = session.wake(job.data.get("why") or [], recent, summary=summary)
             if answer:
                 self._deliver(chat, answer, events=events)
+            self._record_wake_trace(chat, job, events, answer, wake_started)
             return {"answer": answer, "chat": chat}
         except Interrupted as stopped:
             # What was done until then stands; the record says where it stopped and why, with
@@ -2307,6 +2442,44 @@ class Life:
                 # What woke it waits for the model, after the reset.
                 self.waiting.setdefault(chat, [])
             return {"asleep": str(error), "chat": chat}
+
+    def _record_wake_trace(self, chat, job, events, answer, started: float) -> None:
+        """Record a 0-LLM decision trace entry for System 2 -> System 1 PolicyCompiler."""
+        try:
+            meta = self.chats.meta(chat)
+            place_id = meta.get("place")
+            place_obj = self.places.get(place_id) if place_id else None
+            primary = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
+            rows = [r for r in self.chats.read(chat) if r.get("time", 0) >= started]
+            skills_used = sorted({
+                str(r.get("skill")) for r in rows
+                if r.get("event") == "task_step" and r.get("kind") == "skill" and r.get("skill")
+            })
+            verbs_used = sorted({
+                str(r.get("verb")) for r in rows
+                if r.get("event") == "action" and r.get("verb")
+            })
+            if answer:
+                decision = "replied"
+            elif skills_used or verbs_used:
+                decision = "acted"
+            else:
+                decision = "silent_done"
+            self.compiler.trace.append({
+                "time": self.clock(),
+                "chat": chat,
+                "place": (primary or {}).get("place") or place_id,
+                "place_kind": place_obj.kind if place_obj is not None else None,
+                "trigger_node": job.data.get("node"),
+                "event_kind": (primary or {}).get("kind"),
+                "scope": (primary or {}).get("scope") or "world",
+                "addressed": bool((primary or {}).get("addressed", False)),
+                "decision": decision,
+                "skills_used": skills_used,
+                "verbs_used": verbs_used,
+            })
+        except Exception:
+            pass
 
     def _split(self, events):
         """Events older than agent.stale_hours become one summary text."""
@@ -2933,7 +3106,8 @@ class Service:
                     extra_rt["granted"] = ["*"]
                 allow_envs = (mode != "plan")
                 allow_agents = (mode != "plan")
-            lmode = (identity.settings_section("learning") or {}).get("mode", "on")
+            lmode = str((identity.effective() or {}).get("learning.mode")
+                        or (identity.settings_section("learning") or {}).get("mode", "on"))
             library = None if lmode == "off" else {
                 "path": str(identity.library),
                 "learn": "off",
