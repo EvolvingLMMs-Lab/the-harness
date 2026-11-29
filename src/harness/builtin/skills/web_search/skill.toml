@@ -1,0 +1,9 @@
+name = "web_search"
+summary = "Search the web from a program."
+layer = "base"
+mixin = "skills.web_search:WebSearch"
+exports = ["search"]
+needs = ["search"]
+optional = true
+order = 86
+embodiments = ["*"]
