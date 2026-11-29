@@ -138,6 +138,31 @@ class GhostEquivalenceTests(unittest.TestCase):
         self.assertEqual(agent_host.setting_name({"key": "ghost.proactive"}), ("agent", "proactive"))
         self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "daily_budget"}), ("agent", "daily_budget"))
 
+    def test_thought_queue_handles_infinite_timeout_without_json_inf_or_wait_overflow(self):
+        import math
+        import threading
+        from harness.core.trace import Trace
+        from harness.runtime.decision.model import ChatReply
+        from harness.runtime.decision.thoughts import Thought, ThoughtQueue
+
+        class _FastChat:
+            model = "mock"
+            def complete(self, system, messages, **kw):
+                return ChatReply("ok")
+
+        trace = Trace(self.home / "trace-inf")
+        cond = threading.Condition()
+        tq = ThoughtQueue(cond, trace=trace)
+        thought = Thought("main", "user", _FastChat(), "sys", [{"role": "user", "content": "hi"}], timeout=math.inf)
+        tq.submit(thought)
+        self.assertTrue(thought.back(5.0))
+        self.assertEqual(thought.wait().text, "ok")
+        tq.close()
+        events = [json.loads(line) for line in (self.home / "trace-inf" / "events.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        started = [e for e in events if e.get("event") == "thought_started"]
+        self.assertEqual(len(started), 1)
+        self.assertNotIn("deadline_in", started[0])
+
 
 if __name__ == "__main__":
     unittest.main()

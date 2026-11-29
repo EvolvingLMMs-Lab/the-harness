@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from contextlib import contextmanager
+import math
 import threading
 import time
 import uuid
@@ -158,11 +159,13 @@ class ThoughtQueue:
                     self.pending.remove(thought)
                     self.active = thought
                     thought.started = True
-                    self._emit("thought_started", thought, deadline_in=max(0, thought.deadline - now))
+                    deadline_in = max(0.0, thought.deadline - now) if math.isfinite(thought.deadline) else None
+                    self._emit("thought_started", thought,
+                               **({"deadline_in": deadline_in} if deadline_in is not None else {}))
                     threading.Thread(target=self._transport, args=(thought,), name="model-transport",
                                      daemon=True).start()
                 deadlines = [item.deadline for item in [self.active, *self.pending]
-                             if item is not None and not item.cancelled]
+                             if item is not None and not item.cancelled and math.isfinite(item.deadline)]
                 self.changed.wait(max(0, min(deadlines) - time.monotonic()) if deadlines else None)
 
     @contextmanager
