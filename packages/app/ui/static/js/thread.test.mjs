@@ -187,7 +187,7 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, liveRow, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
+const { rows, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
 const { setLanguage, language } = await import('./i18n.js')
 
 function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
@@ -1052,6 +1052,40 @@ test('activity header shows live action summary + elapsed timer, and steps rende
         // Verbose python -c wrapper surfaces clean # comment preview while preserving verbatim command inside <pre>
         assert.match(html, /<code class="ts-cmd-prev">python: Inspect live sessions<\/code>/)
         assert.match(html, /C:\\Users\\chica\\\.venv\\Scripts\\python\.exe/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('preparing, thinking, and working share one unified ring-spinner design language with localized prep labels', () => {
+    const prevLang = language()
+    try {
+        setLanguage('zh')
+        const ctx = { name: 'Harness', identity: 'default', chat: 'c-uni', titles: {}, thinking: true }
+        const prepHtml = liveRow({ step: { label: 'Preparing workspace…', since: 100 }, since: 100, text: '' }, ctx, 103.2)
+        const thinkHtml = liveRow({ since: 100, text: '' }, ctx, 105.1)
+        const workHtml = working()
+        for (const snippet of [prepHtml, thinkHtml, workHtml]) {
+            assert.match(snippet, /<span class="spin"><\/span>/, 'every live state must use the unified ring spinner')
+            assert.doesNotMatch(snippet, /class="dots"/, 'legacy three-square .dots indicator must not be emitted')
+        }
+        assert.match(prepHtml, /正在准备工作区…/, 'English Preparing workspace… must localize in zh mode')
+        assert.match(prepHtml, /3\.2s/)
+        assert.match(thinkHtml, /<span class="t ts-sum">思考中<\/span>/)
+        assert.match(thinkHtml, /class="tk ts-elapsed" data-since="100" data-min-sec="1">5\.1s<\/span>/)
+        assert.match(workHtml, /<span class="t ts-sum">工作中<\/span>/)
+
+        setLanguage('en')
+        const prepEn = liveRow({ step: { label: 'Connecting to SSH…', since: 100 }, since: 100, text: '' }, ctx, 102)
+        assert.match(prepEn, /Connecting to SSH…/)
+        setLanguage('zh')
+        const prepSshZh = liveRow({ step: { label: 'Connecting to SSH…', since: 100 }, since: 100, text: '' }, ctx, 102)
+        assert.match(prepSshZh, /正在连接 SSH…/)
+
+        const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+        assert.doesNotMatch(css, /\.dots\s*\{/, 'legacy .dots CSS rules should be removed')
+        assert.match(css, /\.pe\.think\.task-live\s*\{[^}]*border-left:\s*0[^}]*flex-direction:\s*row/,
+            'standalone live step row must stay left-aligned in horizontal flex without orphan border-left')
     } finally {
         setLanguage(prevLang)
     }

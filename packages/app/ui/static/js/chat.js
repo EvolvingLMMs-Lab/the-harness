@@ -830,9 +830,19 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     return `<div class="ts-row dim"><span class="ts-ok">·</span><span class="ts-t">${esc(txt)}</span></div>`
 }
 
+function localizeStatusLabel(raw) {
+    const text = String(raw || '').trim()
+    if (!text) return ''
+    const low = text.toLowerCase().replace(/\.{3}$|…$/, '').trim()
+    if (low === 'preparing workspace' || low === 'preparing the workspace') return tt('正在准备工作区…', 'Preparing workspace…')
+    if (low === 'connecting to ssh') return tt('正在连接 SSH…', 'Connecting to SSH…')
+    if (low === 'checking workspace') return tt('正在检查工作区…', 'Checking workspace…')
+    return text
+}
+
 function formatLiveLabel(step) {
     if (!step) return ''
-    if (typeof step === 'string') return step.trim()
+    if (typeof step === 'string') return localizeStatusLabel(step)
     const skill = String(step.skill || '').trim()
     const a = step.args && typeof step.args === 'object' ? step.args : null
     if (skill && a) {
@@ -863,7 +873,7 @@ function formatLiveLabel(step) {
             if (full) return `MCP ${full}`
         }
     }
-    return String(step.label || skill || '').trim()
+    return localizeStatusLabel(step.label || skill || '')
 }
 
 function renderLiveStep(step, now = null) {
@@ -1064,14 +1074,14 @@ export function artifactCard(r, awaiting) {
         + `</div></div>`
 }
 
-// The reply being written (the contract's `live`): its text so far as Markdown, its thinking
-// above it while thinking is shown, or only that it is thinking.
+// The reply being written (the contract's `live`): unified single-line status language across
+// workspace preparation, thinking, and tool execution (same ring spinner, body font, and right-aligned elapsed timer).
 export function liveRow(live, ctx, now = null) {
     const sinceNum = live.since != null && Number.isFinite(Number(live.since)) ? Number(live.since) : null
     const waited = sinceNum != null && typeof now === 'number' && Number.isFinite(now) ? Math.max(0, now - sinceNum) : 0
-    const dots = `<span class="dots"><b></b><b></b><b></b></span>`
+    const spin = `<span class="spin"></span>`
     const thinking = live.reasoning && ctx.thinking
-        ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${esc(tt('思考中', 'Thinking'))}${live.text ? '' : dots}</summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
+        ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${live.text ? '' : spin}<span>${esc(tt('思考中', 'Thinking'))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
     const stepObj = live.step
         ? (typeof live.step === 'string'
             ? { label: live.step, since: live.since }
@@ -1084,11 +1094,11 @@ export function liveRow(live, ctx, now = null) {
             return `<div class="pe think task-live" role="status">${stepHtml}</div>`
         }
         const waitHtml = sinceNum != null
-            ? `<span class="tk" data-since="${esc(String(sinceNum))}" data-min-sec="3">${waited >= 3 ? esc(seconds(waited)) : ''}</span>`
+            ? `<span class="tk ts-elapsed" data-since="${esc(String(sinceNum))}" data-min-sec="1">${waited >= 1 ? esc(fmtDur(waited)) : ''}</span>`
             : ''
         return thinking ? `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}</div>`
-            : `<div class="pe think" role="status">${tt('思考中', 'Thinking')}${dots}${waitHtml}</div>`
+            : `<div class="pe think" role="status">${spin}<span class="t ts-sum">${esc(tt('思考中', 'Thinking'))}</span>${waitHtml}</div>`
     }
     return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }
-export const working = () => `<div class="pe think" role="status">${tt('工作中', 'Working')}<span class="dots"><b></b><b></b><b></b></span></div>`
+export const working = () => `<div class="pe think" role="status"><span class="spin"></span><span class="t ts-sum">${esc(tt('工作中', 'Working'))}</span></div>`

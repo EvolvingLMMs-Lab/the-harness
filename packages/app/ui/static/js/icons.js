@@ -17,6 +17,7 @@ const PATHS = {
     changes: 'M8 2v6M5 5h6M5 12h6',
     send: 'M8 13V3M4 7l4-4 4 4',
     plus: 'M8 3v10M3 8h10',
+    minus: 'M3 8h10',
     more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
     pin: 'M6 2h4l-.5 5L12 9H4l2.5-2zM8 9v5',
     archive: 'M2 3h12v3H2zM3 6v7h10V6M6.5 9h3',

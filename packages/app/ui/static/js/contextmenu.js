@@ -10,7 +10,7 @@
 //     DevTools inspection) and dispatches only existing app actions.
 import { tt } from './i18n.js'
 import { post } from './api.js'
-import { menu, copy, toast, said } from './ui.js'
+import { menu, copy, copyImage, toast, said } from './ui.js'
 import * as keys from './keys.js'
 import * as composer from './composer.js'
 import * as panel from './panel.js'
@@ -115,10 +115,13 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push('-')
     }
 
-    // 4. Images (aligned with T3 Code DesktopWindow.ts:737-750)
+    // 4. Images (aligned with T3 Code DesktopWindow.ts:737-750 & Discord lightbox menu)
     if (ctx.image) {
         if (ctx.image.hasLightbox) items.push({ id: 'view-image', label: tt('查看大图', 'View image'), icon: 'image' })
         if (ctx.image.src) items.push({ id: 'copy-image', label: tt('复制图片', 'Copy Image'), icon: 'copy' })
+        if (ctx.image.src && (ctx.image.inLightbox || ctx.image.downloadName)) {
+            items.push({ id: 'download-image', label: tt('下载图片', 'Download Image'), icon: 'download' })
+        }
         items.push('-')
     }
 
@@ -207,29 +210,16 @@ function editableElementOf(target) {
     return el
 }
 
-async function copyImageSrc(src) {
-    if (!src || !navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
-        toast(tt('当前环境不支持复制图片', 'Image copy is not supported here'), { error: true })
-        return false
-    }
-    try {
-        const resp = await fetch(src)
-        let blob = await resp.blob()
-        if (blob.type !== 'image/png' && typeof createImageBitmap === 'function') {
-            const bmp = await createImageBitmap(blob)
-            const canvas = document.createElement('canvas')
-            canvas.width = bmp.width; canvas.height = bmp.height
-            const ctx = canvas.getContext('2d')
-            ctx.drawImage(bmp, 0, 0)
-            blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
-        }
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-        toast(tt('图片已复制', 'Image copied'))
-        return true
-    } catch {
-        toast(tt('复制图片失败', 'Failed to copy image'), { error: true })
-        return false
-    }
+function downloadImageSrc(src, filename = 'image.png') {
+    if (!src || typeof document === 'undefined') return
+    const a = document.createElement('a')
+    a.href = src
+    a.download = filename || 'image.png'
+    a.rel = 'noopener noreferrer'
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
 }
 
 function replaceEditableRange(el, start, end, text) {
@@ -343,8 +333,14 @@ export function mount(app) {
         const link = anchorEl && rawHref ? { href: extUrl || rawHref, external: !!extUrl, mailto } : null
 
         const imgBtn = target.closest('[data-act="att-lightbox"]')
+        const inLightbox = !!target.closest('dialog.att-lightbox')
         const imgEl = target.closest('img') || (imgBtn ? imgBtn.querySelector('img') : null)
-        const image = imgEl && imgEl.getAttribute('src') ? { src: imgEl.currentSrc || imgEl.getAttribute('src'), hasLightbox: !!imgBtn } : null
+        const image = imgEl && imgEl.getAttribute('src') ? {
+            src: imgEl.currentSrc || imgEl.getAttribute('src'),
+            hasLightbox: !!imgBtn && !inLightbox,
+            inLightbox,
+            downloadName: imgEl.getAttribute('alt') || (imgBtn && imgBtn.getAttribute('title')) || '',
+        } : null
 
         // File context: inline chip, file tree row, file viewer, or diff card
         let fileRef = null
@@ -445,7 +441,8 @@ export function mount(app) {
             'copy-link': () => link && copy(link.href, tt('链接已复制', 'Link copied')),
             'copy-email': () => link && link.mailto && copy(link.mailto, tt('邮箱已复制', 'Email copied')),
             'view-image': () => imgBtn && app.openLightbox && app.openLightbox(imgBtn),
-            'copy-image': () => image && copyImageSrc(image.src),
+            'copy-image': () => image && copyImage(image.src),
+            'download-image': () => image && downloadImageSrc(image.src, image.downloadName || 'image.png'),
             'copy-selection': () => copy(selectionText, tt('已复制', 'Copied')),
             'quote-selection': () => {
                 const isCode = !!(cbEl || inFileViewer || diffCard)

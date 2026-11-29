@@ -17,8 +17,10 @@ i18n.setLanguage('en')
 const {
     attachmentExt,
     attachmentKind,
+    clampLightboxZoom,
     renderAttachments,
 } = await import('./attachments.js')
+const { overlayHost } = await import('./ui.js')
 
 test('attachmentKind and attachmentExt classify images, markdown, json/code, pdf, and binary cleanly', () => {
     assert.equal(attachmentKind({ name: 'shot.png', mime: 'image/png' }), 'image')
@@ -99,4 +101,29 @@ test('app.css enforces identical 180x52 dimensions across all .att-card attachme
     const css = readFileSync(new URL('../app.css', import.meta.url), 'utf-8')
     assert.match(css, /\.att-card\s*\{[^}]*width:\s*180px[^}]*height:\s*52px/)
     assert.match(css, /\.att-media\s*\{[^}]*width:\s*38px[^}]*height:\s*38px/)
+})
+
+test('immersive image lightbox clamps zoom bounds, keeps nav arrows clear of image, and mounts overlays in Top Layer dialog', () => {
+    assert.equal(clampLightboxZoom(0.05), 0.25)
+    assert.equal(clampLightboxZoom(10), 4)
+    assert.equal(clampLightboxZoom(1.5), 1.5)
+    assert.equal(clampLightboxZoom(Number.NaN), 1)
+
+    // Without any open modal dialog, overlayHost targets document.body
+    const bodyRef = globalThis.document.body
+    globalThis.document.querySelectorAll = () => []
+    assert.equal(overlayHost(), bodyRef)
+
+    // When a modal <dialog open> is in the Top Layer, overlayHost targets the top-most open dialog
+    const fakeDlg1 = { tagName: 'DIALOG', open: true }
+    const fakeDlg2 = { tagName: 'DIALOG', open: true }
+    globalThis.document.querySelectorAll = (sel) => (sel === 'dialog[open]' ? [fakeDlg1, fakeDlg2] : [])
+    assert.equal(overlayHost(), fakeDlg2)
+    globalThis.document.querySelectorAll = () => []
+
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf-8')
+    assert.match(css, /dialog\.att-lightbox\.is-image\s*\{[^}]*inset:\s*0[^}]*width:\s*100%[^}]*height:\s*100%/)
+    assert.match(css, /\.lb-frame\.is-image\s*\{[^}]*background:\s*transparent/)
+    assert.match(css, /\.lb-frame\.is-image \.lb-stage\s*\{[^}]*padding:\s*24px 76px 76px/)
+    assert.match(css, /\.lb-zoom-bar\s*\{/)
 })

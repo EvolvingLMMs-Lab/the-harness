@@ -24,6 +24,17 @@ export function el(tag, cls, html) {
     if (html !== undefined) d.innerHTML = html
     return d
 }
+// Active Top Layer host: when a modal <dialog> is open via showModal(), floating menus,
+// tooltips, and toasts must mount inside that <dialog> so they render above it instead of
+// behind the browser Top Layer (and stay interactive while document.body is inert).
+export function overlayHost() {
+    if (typeof document === 'undefined') return null
+    if (typeof document.querySelectorAll === 'function') {
+        const openDialogs = document.querySelectorAll('dialog[open]')
+        if (openDialogs && openDialogs.length) return openDialogs[openDialogs.length - 1]
+    }
+    return document.body
+}
 
 // ── states ──
 export const loading = (text) => `<div class="st st-load" role="status"><span class="spin"></span>${esc(text || tt('正在加载…', 'Loading…'))}</div>`
@@ -88,7 +99,7 @@ function showTip(target) {
     tipFor = target
     tipNode = el('div', 'tip', esc(text) + (target.dataset.keys ? `<kbd>${esc(target.dataset.keys)}</kbd>` : ''))
     tipNode.setAttribute('role', 'tooltip')
-    document.body.append(tipNode)
+    ;(overlayHost() || document.body).append(tipNode)
     const r = target.getBoundingClientRect(), w = tipNode.offsetWidth, h = tipNode.offsetHeight
     const below = r.bottom + 6 + h <= innerHeight
     tipNode.style.left = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2)) + 'px'
@@ -292,7 +303,7 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     node.innerHTML = (filter ? `<div class="mf-wrap">${icon('search', 13)}<input class="mf" type="text" placeholder="${esc(filter)}" aria-label="${esc(filter)}"></div>` : '')
         + `<div class="ms">${renderBody()}</div>`
         + (footRows.length ? `<div class="mfoot">${footRows.map((it, i) => renderRow(it, i, true)).join('')}</div>` : '')
-    document.body.append(node)
+    ;(overlayHost() || document.body).append(node)
     const position = () => {
         const r = point ? { left: point.x, right: point.x, top: point.y, bottom: point.y } : anchor.getBoundingClientRect()
         const w = node.offsetWidth, h = node.offsetHeight
@@ -389,8 +400,9 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
 
 // ── feedback ──
 function toasts() {
-    let box = $('.toasts')
-    if (!box) { box = el('div', 'toasts'); box.setAttribute('aria-live', 'polite'); document.body.append(box) }
+    const host = overlayHost() || document.body
+    let box = typeof host.querySelector === 'function' ? host.querySelector(':scope > .toasts') : null
+    if (!box) { box = el('div', 'toasts'); box.setAttribute('aria-live', 'polite'); host.append(box) }
     return box
 }
 // `action`: {label, keys, run}: one thing to do about what was just said ("Saved" with Undo). Such a
@@ -437,6 +449,30 @@ export async function copy(text, what = '') {
     }
     toast(what || tt('已复制', 'Copied'))
     return true
+}
+export async function copyImage(src) {
+    if (!src || !navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+        toast(tt('当前环境不支持复制图片', 'Image copy is not supported here'), { error: true })
+        return false
+    }
+    try {
+        const resp = await fetch(src)
+        let blob = await resp.blob()
+        if (blob.type !== 'image/png' && typeof createImageBitmap === 'function') {
+            const bmp = await createImageBitmap(blob)
+            const canvas = document.createElement('canvas')
+            canvas.width = bmp.width; canvas.height = bmp.height
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(bmp, 0, 0)
+            blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+        }
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        toast(tt('图片已复制', 'Image copied'))
+        return true
+    } catch {
+        toast(tt('复制图片失败', 'Failed to copy image'), { error: true })
+        return false
+    }
 }
 
 // ── lists: a row is what it is (a title and a line under it), its marks, and what can be done with it ──

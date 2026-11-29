@@ -3,7 +3,7 @@
 // and Claude/Codex uniform card geometry + in-app preview).
 import { esc, tt } from './i18n.js'
 import { icon } from './icons.js'
-import { ic, copy } from './ui.js'
+import { ic, copy, copyImage, closeMenu, menuOpen } from './ui.js'
 import { sessionKey } from './api.js'
 import { onEscape } from './keys.js'
 import { markdown } from './markdown.js'
@@ -211,12 +211,32 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
     return { imagesHtml, filesHtml }
 }
 
+const LB_ZOOM_MIN = 0.25
+const LB_ZOOM_MAX = 4.0
+const LB_ZOOM_STEP = 0.25
+
+export function clampLightboxZoom(z) {
+    const n = Number(z)
+    if (!Number.isFinite(n)) return 1
+    return Math.round(Math.max(LB_ZOOM_MIN, Math.min(LB_ZOOM_MAX, n)) * 100) / 100
+}
+
 let dlg = null
 let lbItems = []
 let lbIndex = 0
 let lbRenderSeq = 0
 let lbRawMode = false
 let lbCurrentText = null
+let lbCurrentImageUrl = ''
+let lbZoom = 1
+let lbPanX = 0
+let lbPanY = 0
+let lbDragging = false
+let lbDragMoved = false
+let lbDragStartX = 0
+let lbDragStartY = 0
+let lbDragBaseX = 0
+let lbDragBaseY = 0
 let lbTempUrls = []
 let mounted = false
 
@@ -227,8 +247,41 @@ function revokeTempUrls() {
     lbTempUrls = []
 }
 
+function applyImageTransform() {
+    if (!dlg) return
+    const img = dlg.querySelector('.lb-img')
+    const pct = dlg.querySelector('.lb-zoom-pct')
+    const outBtn = dlg.querySelector('.lb-zoom-out')
+    const inBtn = dlg.querySelector('.lb-zoom-in')
+    if (lbZoom <= 1) { lbPanX = 0; lbPanY = 0 }
+    if (img) {
+        img.style.transform = lbZoom === 1 && lbPanX === 0 && lbPanY === 0
+            ? ''
+            : `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom})`
+        img.classList.toggle('is-zoomed', lbZoom > 1)
+        img.classList.toggle('is-dragging', lbDragging)
+    }
+    if (pct) pct.textContent = `${Math.round(lbZoom * 100)}%`
+    if (outBtn) outBtn.disabled = lbZoom <= LB_ZOOM_MIN
+    if (inBtn) inBtn.disabled = lbZoom >= LB_ZOOM_MAX
+}
+
+function setLightboxZoom(next) {
+    lbZoom = clampLightboxZoom(next)
+    applyImageTransform()
+}
+
+function resetLightboxZoom() {
+    lbZoom = 1
+    lbPanX = 0
+    lbPanY = 0
+    lbDragging = false
+    applyImageTransform()
+}
+
 export function closeLightbox() {
     if (!dlg || !dlg.open) return false
+    if (menuOpen()) { closeMenu(true); return true }
     dlg.close()
     return true
 }
@@ -269,15 +322,30 @@ function ensureLightbox() {
             <button type="button" class="lb-nav prev" aria-label="${esc(tt('上一个', 'Previous'))}">${icon('left', 18)}</button>
             <div class="lb-view"></div>
             <button type="button" class="lb-nav next" aria-label="${esc(tt('下一个', 'Next'))}">${icon('right', 18)}</button>
+            <div class="lb-zoom-bar" hidden>
+                <button type="button" class="lb-zbtn lb-zoom-out" aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 14)}</button>
+                <button type="button" class="lb-zbtn lb-zoom-pct" aria-label="${esc(tt('重置缩放', 'Reset zoom'))}">100%</button>
+                <button type="button" class="lb-zbtn lb-zoom-in" aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 14)}</button>
+            </div>
         </div>
     </div>`
     dlg.addEventListener('click', (e) => {
+        if (lbDragMoved) { lbDragMoved = false; return }
+        if (e.target.closest('.menu')) return
         if (e.target === dlg) { dlg.close(); return }
+        if (dlg.classList.contains('is-image') && (e.target.classList.contains('lb-stage') || e.target.classList.contains('lb-view'))) {
+            dlg.close()
+            return
+        }
         if (e.target.closest('.lb-close')) { dlg.close(); return }
         if (e.target.closest('.lb-nav.prev')) { stepLightbox(-1); return }
         if (e.target.closest('.lb-nav.next')) { stepLightbox(1); return }
+        if (e.target.closest('.lb-zoom-out')) { setLightboxZoom(lbZoom - LB_ZOOM_STEP); return }
+        if (e.target.closest('.lb-zoom-in')) { setLightboxZoom(lbZoom + LB_ZOOM_STEP); return }
+        if (e.target.closest('.lb-zoom-pct')) { resetLightboxZoom(); return }
         if (e.target.closest('.lb-copy')) {
-            if (lbCurrentText !== null) copy(lbCurrentText, tt('已复制文件内容', 'File content copied'))
+            if (lbCurrentImageUrl) copyImage(lbCurrentImageUrl)
+            else if (lbCurrentText !== null) copy(lbCurrentText, tt('已复制文件内容', 'File content copied'))
             return
         }
         if (e.target.closest('.lb-mode')) {
@@ -286,18 +354,66 @@ function ensureLightbox() {
             return
         }
     })
+    dlg.addEventListener('dblclick', (e) => {
+        if (!dlg.classList.contains('is-image')) return
+        if (!e.target.closest('.lb-img')) return
+        if (lbZoom > 1) resetLightboxZoom()
+        else setLightboxZoom(2)
+    })
+    dlg.addEventListener('wheel', (e) => {
+        if (!dlg.classList.contains('is-image')) return
+        if (!e.target.closest('.lb-stage')) return
+        e.preventDefault()
+        setLightboxZoom(lbZoom + (e.deltaY < 0 ? LB_ZOOM_STEP : -LB_ZOOM_STEP))
+    }, { passive: false })
+    dlg.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || !dlg.classList.contains('is-image') || lbZoom <= 1) return
+        if (!e.target.closest('.lb-img')) return
+        e.preventDefault()
+        lbDragging = true
+        lbDragMoved = false
+        lbDragStartX = e.clientX
+        lbDragStartY = e.clientY
+        lbDragBaseX = lbPanX
+        lbDragBaseY = lbPanY
+        applyImageTransform()
+    })
+    dlg.addEventListener('mousemove', (e) => {
+        if (!lbDragging) return
+        const dx = e.clientX - lbDragStartX
+        const dy = e.clientY - lbDragStartY
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) lbDragMoved = true
+        lbPanX = lbDragBaseX + dx
+        lbPanY = lbDragBaseY + dy
+        applyImageTransform()
+    })
+    const stopDrag = () => {
+        if (!lbDragging) return
+        lbDragging = false
+        applyImageTransform()
+    }
+    dlg.addEventListener('mouseup', stopDrag)
+    dlg.addEventListener('mouseleave', stopDrag)
     dlg.addEventListener('close', () => {
+        closeMenu()
         lbRenderSeq += 1
         lbCurrentText = null
+        lbCurrentImageUrl = ''
+        resetLightboxZoom()
         revokeTempUrls()
     })
     dlg.addEventListener('cancel', (e) => {
         e.preventDefault()
+        if (closeMenu(true)) return
         dlg.close()
     })
     dlg.addEventListener('keydown', (e) => {
+        if (menuOpen()) return
         if (e.key === 'ArrowLeft') { e.preventDefault(); stepLightbox(-1) }
         else if (e.key === 'ArrowRight') { e.preventDefault(); stepLightbox(1) }
+        else if (dlg.classList.contains('is-image') && (e.key === '+' || e.key === '=')) { e.preventDefault(); setLightboxZoom(lbZoom + LB_ZOOM_STEP) }
+        else if (dlg.classList.contains('is-image') && e.key === '-') { e.preventDefault(); setLightboxZoom(lbZoom - LB_ZOOM_STEP) }
+        else if (dlg.classList.contains('is-image') && e.key === '0') { e.preventDefault(); resetLightboxZoom() }
     })
     document.body.appendChild(dlg)
     return dlg
@@ -364,6 +480,8 @@ async function paintLightbox() {
     if (!dlg || !lbItems.length) return
     const seq = ++lbRenderSeq
     lbCurrentText = null
+    lbCurrentImageUrl = ''
+    resetLightboxZoom()
 
     dlg.setAttribute('aria-label', tt('附件预览', 'Attachment preview'))
     const closeBtn = dlg.querySelector('.lb-close')
@@ -372,6 +490,8 @@ async function paintLightbox() {
     const modeBtn = dlg.querySelector('.lb-mode')
     const copyBtn = dlg.querySelector('.lb-copy')
     const dlLink = dlg.querySelector('.lb-dl')
+    const zoomBar = dlg.querySelector('.lb-zoom-bar')
+    const metaEl = dlg.querySelector('.lb-meta')
     const view = dlg.querySelector('.lb-view')
     const frame = dlg.querySelector('.lb-frame')
 
@@ -383,9 +503,11 @@ async function paintLightbox() {
     const kind = attachmentKind(cur)
     const ext = attachmentExt(cur)
     const dlUrl = itemObjectUrl(cur)
+    const isImage = kind === 'image' && !!dlUrl
 
     dlg.querySelector('.lb-title').textContent = cur.name || ''
-    dlg.querySelector('.lb-meta').textContent = cardMetaLine(cur, 'ready')
+    const baseMeta = cardMetaLine(cur, 'ready')
+    metaEl.textContent = baseMeta
     const multi = lbItems.length > 1
     dlg.querySelector('.lb-count').textContent = multi ? `${lbIndex + 1} / ${lbItems.length}` : ''
     prevBtn.hidden = !multi
@@ -403,7 +525,14 @@ async function paintLightbox() {
     if (kind === 'markdown') {
         modeBtn.textContent = lbRawMode ? tt('渲染视图', 'Rendered') : tt('源码', 'Raw')
     }
-    copyBtn.hidden = true
+    copyBtn.hidden = !isImage
+    if (copyBtn) {
+        const labelSpan = copyBtn.querySelector('span')
+        if (labelSpan) labelSpan.textContent = isImage ? tt('复制图片', 'Copy image') : tt('复制', 'Copy')
+    }
+    if (zoomBar) zoomBar.hidden = !isImage
+    dlg.classList.toggle('is-image', isImage)
+    frame.classList.toggle('is-image', isImage)
     frame.classList.toggle('is-doc', kind === 'text' || kind === 'markdown' || kind === 'pdf')
 
     if (kind === 'image') {
@@ -411,7 +540,19 @@ async function paintLightbox() {
             view.innerHTML = renderBinaryFallback(cur, '')
             return
         }
-        view.innerHTML = `<img class="lb-img" src="${esc(dlUrl)}" alt="${esc(cur.name || '')}">`
+        lbCurrentImageUrl = dlUrl
+        view.innerHTML = `<img class="lb-img" src="${esc(dlUrl)}" alt="${esc(cur.name || '')}" draggable="false">`
+        const img = view.querySelector('.lb-img')
+        if (img) {
+            const stampDims = () => {
+                if (seq !== lbRenderSeq || !img.naturalWidth || !img.naturalHeight) return
+                const dims = `${img.naturalWidth} × ${img.naturalHeight}`
+                metaEl.textContent = baseMeta ? `${baseMeta} · ${dims}` : dims
+            }
+            if (img.complete && img.naturalWidth) stampDims()
+            else img.addEventListener('load', stampDims, { once: true })
+        }
+        applyImageTransform()
         return
     }
 

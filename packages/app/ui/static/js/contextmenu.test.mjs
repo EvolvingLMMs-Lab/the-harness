@@ -104,6 +104,12 @@ test('links, images, selection, code blocks, and messages compose without duplic
     assert.ok(ids(userMsg).includes('copy-image'))
     assert.ok(ids(userMsg).includes('msg-rewind'))
     assert.equal(ids(userMsg).includes('msg-regen'), false)
+
+    // Lightbox image context menu offers Copy Image + Download Image and omits redundant View Image
+    const lbImg = buildContextMenuSpec({
+        image: { src: '/api/app/attachment?id=1', hasLightbox: false, inLightbox: true, downloadName: 'shot.png' },
+    })
+    assert.deepEqual(ids(lbImg), ['copy-image', 'download-image'])
 })
 
 test('file tree, file viewer, SSH, diff card, artifact, and blank chrome resolve accurately', () => {
