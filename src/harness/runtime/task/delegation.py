@@ -141,10 +141,11 @@ def _clean_budget(budget) -> dict:
 
 
 def left(conversation) -> dict:
-    """What `conversation` has left of its budget: model calls (in its turn), dollars (None:
-    no limit) and seconds, its sub-agents' spending counted."""
+    """What `conversation` has left of its budget: model calls (None: unlimited), dollars
+    (None: no limit) and seconds (inf: unlimited), its sub-agents' spending counted."""
     config = conversation.config
-    calls = int(config.max_model_calls) - int(getattr(conversation, "_iterations", 0) or 0)
+    raw_calls = int(config.max_model_calls or 0)
+    calls = (raw_calls - int(getattr(conversation, "_iterations", 0) or 0)) if raw_calls > 0 else None
     cost = None
     if config.max_cost_usd is not None:
         spent = (conversation.summary or {}).get("cost_usd", 0.0) + conversation.agents_usage["cost_usd"]
@@ -307,17 +308,24 @@ class Agents:
         return agent
 
     def _budget(self, parent, wanted: dict) -> dict:
+        import math
+
         have = left(parent)
-        if have["calls"] < 1:
+        if have["calls"] is not None and have["calls"] < 1:
             raise ValueError("you have no model calls left to give a sub-agent")
         if have["cost"] is not None and have["cost"] <= 0:
             raise ValueError("you have no budget left to give a sub-agent")
-        if have["seconds"] < 1:
+        if math.isfinite(have["seconds"]) and have["seconds"] < 1:
             raise ValueError("you have no time left to give a sub-agent")
-        return {"calls": min(wanted.get("calls", have["calls"]), have["calls"]),
-                "cost": (wanted.get("cost") if have["cost"] is None else min(wanted.get("cost", have["cost"]),
-                                                                             have["cost"])),
-                "seconds": round(min(wanted.get("seconds", have["seconds"]), have["seconds"]), 1)}
+        calls = (wanted.get("calls", 0) if have["calls"] is None
+                 else min(wanted.get("calls", have["calls"]), have["calls"]))
+        cost = (wanted.get("cost") if have["cost"] is None
+                else min(wanted.get("cost", have["cost"]), have["cost"]))
+        if not math.isfinite(have["seconds"]):
+            seconds = round(float(wanted["seconds"]), 1) if "seconds" in wanted else 0.0
+        else:
+            seconds = round(min(wanted.get("seconds", have["seconds"]), have["seconds"]), 1)
+        return {"calls": calls, "cost": cost, "seconds": seconds}
 
     def _held(self, parent) -> list[dict]:
         """The windows `parent` owns now (share hands them over)."""

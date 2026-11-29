@@ -65,9 +65,10 @@ class Approvals:
         from harness.sdk import Settings, data
 
         try:
-            return float(Settings(data()).get().get("approvals", {}).get("timeout_minutes", 30)) * 60
+            minutes = float(Settings(data()).get().get("approvals", {}).get("timeout_minutes", 0))
+            return max(0.0, minutes) * 60.0
         except Exception:
-            return 1800.0
+            return 0.0
 
     def pending(self) -> list:
         return [row for row in self.rows if row["state"] == "waiting"]
@@ -88,8 +89,10 @@ class Approvals:
                 return "approved", "allowed for this session"
             code = self._code()
             now = self.life.clock()
+            dur = float(timeout) if timeout is not None else self.timeout()
+            expires = (now + dur) if dur > 0 else None
             row = {"code": code, "chat": chat, "what": what, "verb": verb, "place": place, "effect": effect,
-                   "created": now, "expires": now + (timeout if timeout is not None else self.timeout()),
+                   "created": now, "expires": expires,
                    "state": "waiting"}
             self.rows.append(row)
             # Kept here: an answer may come (and take it from _waits) before the card is out.
@@ -108,7 +111,8 @@ class Approvals:
                               "source": "agent"})
         while not waited.wait(1.0):
             stopped = self.life.stopping(chat)
-            if stopped or self.life.clock() >= row["expires"] or self.life.closing.is_set():
+            expired = row["expires"] is not None and self.life.clock() >= row["expires"]
+            if stopped or expired or self.life.closing.is_set():
                 self._end(code, "cancelled", stopped or ("nobody answered in time" if not self.life.closing.is_set()
                                                           else "the host quit"))
                 break

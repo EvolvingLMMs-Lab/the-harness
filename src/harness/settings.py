@@ -99,7 +99,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                    "each time, ask once per conversation and kind, allow. Each attachment and its reason is shown "
                    "and recorded whether or not it asked. When you skip confirmations (physical.level allow) it "
                    "does not ask; never still refuses", "now"),
-        "rules": ([], "rules", (0, 50),
+        "rules": ([], "rules", (0, 10000),
                   "a level for one environment kind; it wins over "
                   "environments.attach", "now", {"kind": "text"}, {"level": "never", "kind": "KIND"}),
     },
@@ -118,12 +118,12 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                      "time, ask once per conversation and kind (a command's program, a host, a folder), allow. "
                      "Reading is not asked about; a file of credentials and deleting always are. When you skip "
                      "confirmations (physical.level allow) it does not ask; never still refuses", "now"),
-        "rules": ([], "rules", (0, 200),
+        "rules": ([], "rules", (0, 10000),
                   "a level for one kind of step: action is command, network or write, match a glob on the "
                   "command's program, the host or the folder; it wins over approvals.programs", "now",
                   {"action": "text", "match": "text"}, {"level": "allow", "action": "network", "match": "*.github.com"}),
-        "timeout_minutes": (30, "int", (1, 10080),
-                            "an approval request left unanswered this long ends as cancelled (never as done)", "now"),
+        "timeout_minutes": (0, "int", (0, 10080),
+                            "minutes before an unanswered approval request is cancelled (0: wait indefinitely)", "now"),
     },
     "instructions": {
         "load": ("all", "choice", ("all", "user", "off"),
@@ -136,7 +136,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "root_markers": (".git", "text", (0, 300),
                          "what marks a project's root: the nearest folder above holding one of these (comma-separated; "
                          "empty: only the conversation's folder is read)"),
-        "max_bytes": (32768, "int", (0, 1048576),
+        "max_bytes": (65536, "int", (0, 4194304),
                       "bytes of instructions read at a conversation's start (yours and the project's each); "
                       "what is over it is cut and the model is told how to read the rest (0: yours and the "
                       "project's are not read)"),
@@ -144,11 +144,10 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                                            "*/vendor/*/AGENTS.md)"),
     },
     "limits": {
-        "max_steps": (60, "int", (1, 1000), "model calls a task may take"),
-        "max_minutes": (360, "int", (1, 1440), "minutes a conversation may run"),
-        "agent_depth": (1, "int", (0, 4), "how deep agents start sub-agents (their budgets come out of the "
-                                          "conversation's): 0 none, 1 the conversation's agent does and they do "
-                                          "not, 2 theirs do too"),
+        "max_steps": (0, "int", (0, 10000), "model calls a task may take (0: unlimited)"),
+        "max_minutes": (0, "int", (0, 10080), "minutes a conversation may run (0: unlimited)"),
+        "agent_depth": (2, "int", (0, 16), "how deep agents start sub-agents (their budgets come out of the "
+                                           "conversation's): 0 none, 1 top-level only, 2+ nested"),
     },
     "learning": {
         "mode": ("on", "choice", ("on", "review_first", "frozen", "off", "replay_always"),
@@ -246,15 +245,15 @@ _WORDS = {
                            "运行命令、联网、写别处的文件。读取不问；凭据文件和删除始终要问。", _LEVELS),
     "approvals.rules": (_t("Rules for single steps", "单种步骤的规则"),
                         "给一种步骤单独定的档位（command、network、write，加上匹配的程序、主机或文件夹），优先于上面的默认。", None),
-    "approvals.timeout_minutes": (_t("Approval timeout (minutes)", "审批超时时间（分钟）"), "等批准超过这么久没人回答，就算“取消”，不会当成完成。", None),
+    "approvals.timeout_minutes": (_t("Approval timeout (minutes)", "审批超时时间（分钟）"), "无人回答时自动取消的等待分钟数（0：一直等待）。", None),
     "instructions.load": (_t("Instruction files scope", "指令文件加载范围"), "新对话开始时读的指令文件：all（你的和项目的）、user（只读你的）、off（都不读）。",
                           _labels(("all", "Yours and the project's", "你的和项目的"), ("user", "Yours only", "只读你的"), ("off", "None", "都不读"))),
     "instructions.files": (_t("Instruction file names", "指令文件名"), "每个目录里按顺序尝试的文件名，用第一个有内容的。", None),
     "instructions.root_markers": (_t("Project root markers", "项目根目录的标志"), "往上找到带这些名字之一的文件夹，就是项目的根（逗号分隔）。", None),
     "instructions.max_bytes": (_t("Bytes of instructions read", "读入指令的字节上限"), "对话开始时读入的指令上限（你的和项目的各算）；超过的截掉，并告诉模型怎么读其余的。", None),
     "instructions.exclude": (_t("Excluded instruction files", "排除的指令文件"), "永远不读的文件，写成路径模式（逗号分隔）。", None),
-    "limits.max_steps": (_t("Model calls a task may take", "一个任务最多调用几次模型"), "一个任务最多调用几次模型。", None),
-    "limits.max_minutes": (_t("Minutes a conversation may run", "一个对话最多运行几分钟"), "一个对话最多运行多少分钟。", None),
+    "limits.max_steps": (_t("Max model calls per task", "单任务模型调用上限"), "0 表示不限。", None),
+    "limits.max_minutes": (_t("Max conversation minutes", "单对话时长上限（分钟）"), "0 表示不限。", None),
     "limits.agent_depth": (_t("Depth of sub-agents", "子 agent 的层数"), "agent 可以往下开几层子 agent：0 不开，1 只有对话的 agent 能开，2 它开的也能再开。", None),
     "learning.mode": (_t("Learning", "学习"), "怎么学：on（马上生效，可以撤销）、review_first（先等你看过）、frozen（只用不学）、off（不学也不加载学到的）。",
                       _labels(("on", "On: takes effect at once", "打开：学了就生效"), ("review_first", "Review first", "先审再用"),

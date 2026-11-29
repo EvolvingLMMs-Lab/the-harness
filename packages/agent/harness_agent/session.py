@@ -26,12 +26,12 @@ from harness.sdk import (
     file_lock,
     sha256,
 )
-from .chats import Chats
+from .chats import ATTACHMENT_BYTES, Chats
 from .state import read, save
 from .titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
 
-# Maximum image size attached inline; larger images are passed by path.
-IMAGE_BYTES = 5 * 1024 * 1024
+# Unified inline attachment/image size cap (SSOT from chats.ATTACHMENT_BYTES).
+IMAGE_BYTES = ATTACHMENT_BYTES
 # Default idle hibernation timeout for a resident chat's TaskRun (seconds).
 DEFAULT_HIBERNATE_SECONDS = 300.0
 

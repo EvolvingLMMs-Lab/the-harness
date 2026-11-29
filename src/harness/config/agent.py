@@ -672,8 +672,8 @@ def resolve_agent(agent=None, *, model=None, deploy=None, strict: bool = False, 
         system_prompt += captured.api_summary(selected) + captured.notes()
     budget = tree.get("budget", {})
     calls = int(budget.get("max_model_calls", 30))
-    if calls < 1:
-        raise ValueError("budget.max_model_calls must be a positive integer")
+    if calls < 0:
+        raise ValueError("budget.max_model_calls must be a non-negative integer (0 for unlimited)")
     lock = {
         "schema": 2,
         "agent": label,

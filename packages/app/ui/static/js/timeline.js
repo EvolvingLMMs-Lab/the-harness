@@ -701,7 +701,7 @@ export function summarize(spans) {
 async function fetchRunLanes(run) {
     const snap = await get('/api/lanes', { run })
     if (!snap || !Array.isArray(snap.lanes)) return []
-    return snap.lanes.filter((l) => (l.spans || []).length).slice(0, 6)
+    return snap.lanes.filter((l) => (l.spans || []).length)
 }
 
 const generations = new WeakMap()

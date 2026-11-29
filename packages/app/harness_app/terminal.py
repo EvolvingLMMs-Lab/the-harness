@@ -607,9 +607,9 @@ _SESSIONS: dict[str, TerminalSession] = {}
 
 
 def _prune() -> None:
+    """Reap only already-exited terminals after retention; never kill a live user terminal on idle."""
     now = time.time()
-    stale = [sid for sid, sess in _SESSIONS.items() if (not sess.alive and now - sess.touched > 60)
-             or (now - sess.touched > IDLE_TIMEOUT)]
+    stale = [sid for sid, sess in _SESSIONS.items() if (not sess.alive and now - sess.touched > 60)]
     for sid in stale:
         sess = _SESSIONS.pop(sid, None)
         if sess is not None:
@@ -623,10 +623,6 @@ def open_session(cwd: Path | str | None = None, cols: int = 100, rows: int = 28,
         folder = Path.home()
     with _LOCK:
         _prune()
-        if len(_SESSIONS) >= 12:
-            oldest = min(_SESSIONS.values(), key=lambda s: s.touched)
-            _SESSIONS.pop(oldest.id, None)
-            oldest.close()
         sess = TerminalSession(folder, cols=cols, rows=rows, cmd=cmd, label=label)
         _SESSIONS[sess.id] = sess
         return sess

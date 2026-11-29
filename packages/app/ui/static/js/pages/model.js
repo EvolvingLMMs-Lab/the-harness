@@ -171,7 +171,7 @@ async function add(given = {}) {
         res.innerHTML = ''
         const asked = p.value
         const got = agent ? null : await c.get('/api/app/models/catalog', { provider: asked })
-        if (d.isConnected && got && p.value === asked) d.querySelector('datalist').innerHTML = (got.models || []).slice(0, 400).map((x) => `<option value="${esc(x.id)}">${esc(x.name || '')}</option>`).join('')
+        if (d.isConnected && got && p.value === asked) d.querySelector('datalist').innerHTML = (got.models || []).map((x) => `<option value="${esc(x.id)}">${esc(x.name || '')}</option>`).join('')
     }
     if (given.provider && [...p.options].some((o) => o.value === given.provider)) p.value = given.provider
     m.value = given.model && given.model !== 'default' ? given.model : p.value.startsWith('acp:') ? 'default' : ''

@@ -32,6 +32,7 @@ kernel, and tells the model what died with the old process.
 import base64
 import hashlib
 import json
+import math
 from contextlib import contextmanager
 from pathlib import Path
 import threading
@@ -2506,11 +2507,13 @@ class TaskRun:
         self._save()
 
     def seconds_left(self) -> float:
-        """What the turn has left of its wall time (max_wall_seconds): the time it ran, less
-        the time it waited for the user, counts; the whole budget before it starts."""
+        """What the turn has left of its wall time (max_wall_seconds): 0 or None means unlimited."""
+        limit = self.config.max_wall_seconds
+        if limit is None or float(limit) <= 0:
+            return float("inf")
         began = self._turn_began
         ran = time.perf_counter() - began - self._waited if began is not None else 0.0
-        return float(self.config.max_wall_seconds) - ran
+        return float(limit) - ran
 
     def _cell_timeout(self, *, policy=False) -> float:
         """The program's declared deadline, bounded by the turn."""
@@ -2518,6 +2521,8 @@ class TaskRun:
         configured = self.config.runtime.get("cell_timeout_seconds")
         if configured is not None and not policy:
             seconds = min(seconds, float(configured))
+        if not math.isfinite(seconds):
+            return float(configured) if configured is not None else 3600.0
         return max(0.01, seconds)
 
     def _stuck(self, program: str, result: dict) -> None:
@@ -3024,7 +3029,7 @@ class TaskRun:
                 return ended
             self._compact_if_due(loop)
             with self._condition:
-                if self._iterations >= config.max_model_calls:
+                if config.max_model_calls and config.max_model_calls > 0 and self._iterations >= config.max_model_calls:
                     return "budget"
                 policy = (self._post_from is not None and loop.post_calls is not None
                           and summary["model_calls"] - self._post_from >= loop.post_calls and not self._message_waits())
@@ -3679,7 +3684,7 @@ class TaskRun:
         host's to keep, and a countdown with every call weighs on every judgement."""
         config, embodiment = self.config, self.config.embodiment
         with self._condition:
-            calls_left = config.max_model_calls - self._iterations
+            calls_left = (config.max_model_calls - self._iterations) if (config.max_model_calls and config.max_model_calls > 0) else None
             running = [unit_text(identifier, unit) for identifier, unit in self._units.items()]
             mine = [identifier for identifier, unit in self._units.items() if _models(unit)]
             tree = self._tree_told()
@@ -3726,10 +3731,12 @@ class TaskRun:
                 + (" (the one you are on)" if index == on else "") for index, step in enumerate(steps))))
         if self._budget_told:
             if self._post_from is not None and loop.post_calls:
-                calls_left = min(calls_left, loop.post_calls - (self.summary["model_calls"] - self._post_from))
+                post_left = loop.post_calls - (self.summary["model_calls"] - self._post_from)
+                calls_left = post_left if calls_left is None else min(calls_left, post_left)
                 if calls_left > 0:
                     lines.append("After these calls the learned policy runs on by itself to the end of the episode.")
-            lines.append(f"Model calls left: {calls_left}")
+            if calls_left is not None:
+                lines.append(f"Model calls left: {calls_left}")
         return {"type": "input_text", "text": "\n".join(lines), "ambient": True}
 
     def _still(self) -> float:
@@ -3827,8 +3834,9 @@ class TaskRun:
         return why is not None
 
     def _within_budget(self):
-        """Whether the model may be called again: calls and cost left."""
-        return (self._iterations < self.config.max_model_calls
+        """Whether the model may be called again: calls and cost left (0 calls = unlimited)."""
+        calls_ok = not self.config.max_model_calls or self.config.max_model_calls <= 0 or self._iterations < self.config.max_model_calls
+        return (calls_ok
                 and (self.config.max_cost_usd is None
                      or self.summary["cost_usd"] + self.agents_usage["cost_usd"] < self.config.max_cost_usd))
 

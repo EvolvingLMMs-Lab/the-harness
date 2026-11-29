@@ -186,7 +186,7 @@ def place(server, body):
     except (OSError, subprocess.SubprocessError):
         diff = ""
     files = []
-    for path in sorted(folder.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[:300]:
+    for path in sorted(folder.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[:2000]:
         if path.name.startswith("."):
             continue
         files.append({"name": path.name, "dir": path.is_dir(), "size": None if path.is_dir() else path.stat().st_size,

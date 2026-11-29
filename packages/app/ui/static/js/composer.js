@@ -1782,7 +1782,7 @@ export async function pickWorktree(app, anchor) {
             checked: isManagedWt && !at.base_branch,
             run: () => setWhere(app, at.place, 'worktree'),
         })
-        const otherBranches = branches.filter((b) => b && b !== info.current_branch && !b.startsWith('harness/')).slice(0, 8)
+        const otherBranches = branches.filter((b) => b && b !== info.current_branch && !b.startsWith('harness/'))
         if (otherBranches.length) {
             items.push({ head: tt('基于其他分支新建 Worktree', 'New worktree from branch') })
             for (const b of otherBranches) {
@@ -1867,7 +1867,7 @@ export async function pickWorktree(app, anchor) {
         })
         if (secondaryWts.length) {
             items.push({ head: tt('在已有 Worktree 新建对话', 'New conversation in worktree') })
-            for (const wt of secondaryWts.slice(0, 6)) {
+            for (const wt of secondaryWts) {
                 items.push({
                     label: wt.name || wt.branch || wt.path,
                     sub: wt.branch || wt.path,
@@ -1878,7 +1878,7 @@ export async function pickWorktree(app, anchor) {
         }
     }
 
-    menu(trigger, items, { side: 'top', align: 'start', label: tt('工作空间与 Worktree', 'Workspace & Worktree') })
+    menu(trigger, items, { side: 'top', align: 'start', label: tt('工作空间与 Worktree', 'Workspace & Worktree'), filter: items.length > 10 ? tt('搜索分支或 Worktree…', 'Filter branches or worktrees…') : '' })
 }
 
 export async function openSshProject(app, { then, initialHost = '', initialPort = null, initialPath = '', skipHostStep = false } = {}) {

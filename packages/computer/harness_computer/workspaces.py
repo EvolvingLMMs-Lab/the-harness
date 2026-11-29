@@ -60,7 +60,7 @@ KINDS = {"browser": "browser", "desktop": "computer", "apps": "computer", "displ
 NEEDS = {"apps": "the user's applications, operated in the background", "display": "a display of its own"}
 # The limits a pool runs under (the app's computer settings): workers at once, headless
 # Chromes the browser workspaces share, isolated displays.
-LIMITS = {"workspaces": 4, "chromes": 1, "displays": 2, "browser_windows": "off", "browser_display": "",
+LIMITS = {"workspaces": 0, "chromes": 0, "displays": 2, "browser_windows": "off", "browser_display": "",
           "browser_area": "0,0,1920,1080"}
 # Free workers kept ready for the next conversation.
 SPARE = 1
@@ -255,7 +255,8 @@ class Chromes:
             if mine is not None:
                 return mine.endpoint
             chrome = next((chrome for chrome in live if not chrome.users), None)
-            if chrome is None and len(live) < max(1, int(self.limit())):
+            cap = int(self.limit() or 0)
+            if chrome is None and (cap <= 0 or len(live) < cap):
                 chrome = self._start(python, seconds, headed)
                 self._chromes.append(chrome)
             elif chrome is None:

@@ -4,7 +4,7 @@ from pathlib import Path
 import threading
 import time
 
-LIMITS = {"workspaces": 4}
+LIMITS = {"workspaces": 0}
 SPARE = 1
 
 class Cancelled(Exception):
