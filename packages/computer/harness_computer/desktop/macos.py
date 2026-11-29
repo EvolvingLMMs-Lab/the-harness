@@ -155,9 +155,29 @@ def _library(name):
 
 
 def responsible() -> str:
-    """What the user allows in System Settings for this process: the terminal app that
-    started it, else this Python."""
-    return TERMINALS.get(os.environ.get("TERM_PROGRAM", "")) or os.path.realpath(sys.executable)
+    """What the user allows in System Settings for this process: the app macOS holds
+    responsible for it (the terminal or app that started it), else this Python."""
+    path = _responsible_path()
+    if path is None:
+        return TERMINALS.get(os.environ.get("TERM_PROGRAM", "")) or os.path.realpath(sys.executable)
+    app, bundle, _ = path.rpartition(".app/Contents/MacOS/")
+    return os.path.basename(app) if bundle else path
+
+
+def _responsible_path():
+    """The program macOS holds responsible for this process's permissions, else None."""
+    if sys.platform != "darwin":
+        return None
+    system = ctypes.CDLL(None)
+    try:
+        responsible_for = system.responsibility_get_pid_responsible_for_pid
+    except AttributeError:
+        return None
+    responsible_for.argtypes, responsible_for.restype = [ctypes.c_int], ctypes.c_int
+    path = ctypes.create_string_buffer(4096)
+    if system.proc_pidpath(responsible_for(os.getpid()), path, len(path)) <= 0:
+        return None
+    return os.fsdecode(path.value)
 
 
 def permissions() -> dict:
