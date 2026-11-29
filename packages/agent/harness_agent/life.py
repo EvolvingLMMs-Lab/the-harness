@@ -714,12 +714,18 @@ class Life:
         acp_cmds = ()
         agent_label = ""
         session = self.sessions.get(chat)
-        chat_model = getattr(session, "chat", None) if session is not None else None
-        transport = getattr(chat_model, "transport", None) or getattr(chat_model, "_transport", None) or chat_model
-        raw_acp = getattr(transport, "available_commands", None)
+        run = getattr(session, "_task_run", None) if session is not None else None
+        raw_acp = getattr(run, "available_commands", None)
         if isinstance(raw_acp, list) and raw_acp:
             acp_cmds = list(raw_acp)
-            agent_label = str(getattr(transport, "agent", "") or "").removeprefix("acp:")
+            agent_label = str(getattr(run, "agent", "") or "").removeprefix("acp:")
+        else:
+            chat_model = getattr(session, "chat", None) if session is not None else None
+            transport = getattr(chat_model, "transport", None) or getattr(chat_model, "_transport", None) or chat_model
+            raw_acp = getattr(transport, "available_commands", None)
+            if isinstance(raw_acp, list) and raw_acp:
+                acp_cmds = list(raw_acp)
+                agent_label = str(getattr(transport, "agent", "") or "").removeprefix("acp:")
         rows = slash_commands.discover(
             self.identity,
             folder=self._chat_folder(chat),
@@ -2785,6 +2791,7 @@ class Service:
                 runtime={"identity": identity.id, "lazy_kernel": True, **extra_rt},
                 library=library, restore=restore, chat=chat, account=account,
                 allow_environments=allow_envs, allow_agents=allow_agents,
+                authority=authority, mode=mode,
             )
 
         return Life(identity, connection=connection, model=chat_model,

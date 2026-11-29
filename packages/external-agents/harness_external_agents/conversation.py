@@ -1,0 +1,823 @@
+"""Native thin-client ACP conversation runner (`AcpConversationRun`).
+
+Drives an unmodified local ACP v1 agent binary (e.g. `agy acp`, `claude-acp`, `codex-acp`)
+as a first-class interactive conversation runner implementing the same contract `TaskRun`
+exposes to `Session` and `TaskHost.build_conversation`:
+
+- Zero intrusion into the ACP agent: no `--include-default-customizations=false`, no
+  `disableBuiltInTools`, no `systemPrompt` override, no `ROLE` wrapper, and native
+  `tool_call` updates run uninterrupted and project to standard `span_start` /
+  `execution_event` / `span_end` trace records.
+- 100% orthogonal to higher-level orchestration (behavior trees, memory policies, spaces):
+  whatever `host_tools` callables the host assigns are dynamically reflected through a
+  loopback-authenticated stdio MCP bridge (`HostToolServer` + `mcp_stdio_bridge.py`).
+- Reuses `SharedAcpPeer` across conversations and persists 1:1 `backend_session` handles
+  in `conversation.json`, calling standard ACP `session/close` on idle hibernate and
+  `session/resume` / `session/load` on wake.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+from base64 import b64encode
+import json
+import mimetypes
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import threading
+import time
+from typing import Any
+
+from harness.sdk import Trace, atomic_write
+
+from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
+from .tool_bridge import HostToolServer
+
+CONVERSATION_FILE = "conversation.json"
+MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
+RESTRICTED_MODES = ("read-only", "readonly", "ask", "plan")
+
+
+def _format_permission_description(tool: dict) -> str:
+    title = str(tool.get("title") or "").strip()
+    kind = str(tool.get("kind") or "").strip()
+    raw = tool.get("rawInput")
+    locations = tool.get("locations") or []
+    parts = []
+    if title:
+        parts.append(title)
+    elif kind:
+        parts.append(kind)
+    if isinstance(locations, list) and locations:
+        loc_paths = [str(row.get("path") or "") for row in locations if isinstance(row, dict) and row.get("path")]
+        if loc_paths:
+            parts.append(", ".join(loc_paths[:3]))
+    if isinstance(raw, dict) and raw:
+        preview = json.dumps(raw, ensure_ascii=False, default=str)[:200]
+        if preview and preview not in " ".join(parts):
+            parts.append(preview)
+    elif isinstance(raw, str) and raw.strip():
+        parts.append(raw.strip()[:200])
+    return " — ".join(parts) if parts else "ACP tool permission request"
+
+
+def _normalize_tool_skill(update: dict) -> str:
+    """Map an ACP `tool_call` update onto the concise skill labels `Life.task_rows` renders."""
+    kind = str(update.get("kind") or "").strip().lower()
+    title = str(update.get("title") or "").strip()
+    if kind in ("read", "read_file"):
+        return "read"
+    if kind in ("edit", "write", "write_file", "edit_file", "delete"):
+        return "edit"
+    if kind in ("execute", "command", "terminal", "shell", "bash"):
+        return "run"
+    if kind in ("search", "fetch", "web_search"):
+        return "search"
+    return title or kind or "tool"
+
+
+def _tool_args_from_update(update: dict) -> dict:
+    raw = update.get("rawInput")
+    if isinstance(raw, dict):
+        args = dict(raw)
+    elif isinstance(raw, str) and raw.strip():
+        args = {"command": raw.strip()}
+    else:
+        args = {}
+    locations = update.get("locations")
+    if isinstance(locations, list) and locations and "path" not in args:
+        first = locations[0]
+        if isinstance(first, dict) and first.get("path"):
+            args["path"] = str(first["path"])
+    return args
+
+
+def _tool_result_from_update(update: dict) -> dict:
+    raw = update.get("rawOutput")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        return {"text": raw.strip()[:2000]}
+    content = update.get("content")
+    if isinstance(content, list):
+        texts = []
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            inner = item.get("content") if isinstance(item.get("content"), dict) else item
+            if inner.get("type") == "text" and inner.get("text"):
+                texts.append(str(inner["text"]))
+        if texts:
+            return {"text": "\n".join(texts)[:2000]}
+    return {}
+
+
+class AcpConversationRun:
+    """Thin-client ACP conversation runner matching `TaskRun`'s interactive lifecycle."""
+
+    native_agent = True
+
+    def __init__(
+        self,
+        config,
+        directory: Path,
+        argv: list[str],
+        *,
+        cwd: Path | str,
+        environment: dict[str, str] | None = None,
+        auth_method: str | None = None,
+        restore: dict | None = None,
+        authority: str = "owner",
+        mode: str | None = None,
+        peer_pool=None,
+    ):
+        self.config = config
+        self.base_config = config
+        self.directory = Path(directory)
+        self.cwd = Path(cwd)
+        self.agent = str((getattr(config, "main", None) or {}).get("agent") or "acp")
+        main_cfg = getattr(config, "main", None) or {}
+        self.model = main_cfg.get("model") or None
+        self.effort = main_cfg.get("reasoning_effort") or None
+        raw_opts = main_cfg.get("model_options")
+        self.model_options = (
+            {str(k): str(v) for k, v in raw_opts.items() if k and v is not None and str(v) != ""}
+            if isinstance(raw_opts, dict)
+            else {}
+        )
+        self.mode = mode or main_cfg.get("mode") or None
+        self.authority = authority
+        self.argv = list(argv)
+        self.environment = dict(environment) if environment is not None else None
+        self.auth_method = auth_method
+        self._peer_pool = peer_pool if peer_pool is not None else PEERS
+
+        append_trace = (self.directory / "events.jsonl").is_file()
+        if not append_trace and self.directory.exists():
+            # An empty pre-created run directory without events.jsonl: remove so Trace creates cleanly.
+            try:
+                self.directory.rmdir()
+            except OSError:
+                pass
+        self.trace = Trace(self.directory, append=append_trace)
+        self.cwd.mkdir(parents=True, exist_ok=True)
+        self.status = "STARTING"
+        self.summary: dict[str, Any] = {}
+        self._closing = False
+        self._restore = dict(restore) if isinstance(restore, dict) else None
+        self.messages: list[dict[str, Any]] = list((self._restore or {}).get("messages") or [])
+        self._backend_session: dict[str, Any] | None = (
+            dict(self._restore["backend_session"])
+            if isinstance((self._restore or {}).get("backend_session"), dict)
+            else None
+        )
+        self._turns = int((self._restore or {}).get("turns") or 0)
+
+        # Public attributes assigned by TaskHost.build_conversation and Session._ensure_run.
+        self.account = None
+        self.workspace_kind = "none"
+        self.workspace_options: dict[str, Any] = {}
+        self.session_metadata: dict[str, Any] = {}
+        self.turn_whose = "owner"
+        self.spending_source: dict[str, Any] = {}
+        self.system_extra = None
+        self.on_live = None
+        self.on_turn_done = None
+        self.approval_handler = None
+        self.idle_hibernate_seconds: float | None = None
+        self.chat = None
+        self.env = None
+        self.secret_lookup = None
+        self.library_admission = None
+        self.environments = None
+        self.mcp_resources = None
+        self.mcp_authorize = None
+        self.mcp_prepare = None
+
+        self._lock = threading.RLock()
+        self._inbox: Queue = Queue()
+        self._updates: Queue = Queue()
+        self._shared_peer: SharedAcpPeer | None = None
+        self._session_id: str | None = None
+        self._resumed_remote = False
+        self._context_sent: str = ""
+        self._history_seeded = False
+        self._window: int | None = (
+            int(self._backend_session["window"])
+            if isinstance((self._backend_session or {}).get("window"), (int, float))
+            else None
+        )
+        self._cost: float = float((self._backend_session or {}).get("cost") or 0.0)
+        self._in_turn = False
+        self._cancelling = False
+        self._silent_note: str | None = None
+        self._active_tools: dict[str, dict[str, Any]] = {}
+        self._pending_permissions: set[Any] = set()
+        self._host_tools: dict[str, Any] = {}
+        self._tool_server: HostToolServer | None = None
+        self._replaying = False
+        self._replay_buffer: list[dict[str, Any]] = []
+        self._next_prompt: tuple[str, tuple[str, ...]] | None = None
+        self._turn_future = None
+
+    @property
+    def host_tools(self) -> dict[str, Any]:
+        return self._host_tools
+
+    @property
+    def available_commands(self) -> list[dict]:
+        peer = self._shared_peer
+        return list(peer.available_commands) if peer is not None else []
+
+    @host_tools.setter
+    def host_tools(self, value: dict[str, Any] | None) -> None:
+        with self._lock:
+            self._host_tools = dict(value) if isinstance(value, dict) else {}
+            if self._tool_server is not None:
+                self._tool_server.set_tools(self._merged_tools())
+
+    def _end_turn_silent(self, reason: str = "") -> dict[str, Any]:
+        """End the current turn silently without sending a visible reply to the user."""
+        with self._lock:
+            self._silent_note = str(reason or "").strip() or "no reply needed"
+        return {"ok": True, "silent": True}
+
+    def _merged_tools(self) -> dict[str, Any]:
+        merged = dict(self._host_tools)
+        # Generic host-control primitive (orthogonal to any caller orchestration model).
+        merged["end_turn_silent"] = self._end_turn_silent
+        return merged
+
+    def _on_host_tool_call(self, short_name: str, arguments: dict, ok: bool, result: Any, error: str | None) -> None:
+        if short_name == "end_turn_silent":
+            return
+        self.trace.emit(
+            "host_tool",
+            name=short_name,
+            kwargs=dict(arguments or {}),
+            ok=bool(ok),
+            **({"result": result} if ok and result is not None else {}),
+            **({"error": error} if not ok and error else {}),
+        )
+
+    def _save(self) -> None:
+        payload: dict[str, Any] = {
+            "messages": list(self.messages),
+            "turns": self._turns,
+        }
+        if self._session_id:
+            self._backend_session = {
+                "agent": self.agent,
+                "id": self._session_id,
+                "cwd": str(self.cwd),
+                "window": self._window,
+                "cost": float(self._cost or 0.0),
+            }
+        if self._backend_session is not None:
+            payload["backend_session"] = dict(self._backend_session)
+        atomic_write(
+            self.directory / CONVERSATION_FILE,
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        )
+
+    # -- SharedAcpPeer callbacks ---------------------------------------------------------
+
+    def on_acp_update(self, update: dict) -> None:
+        if self._replaying:
+            self._replay_buffer.append(update)
+            return
+        self._updates.put(update)
+
+    def on_acp_permission(self, identifier, params: dict) -> None:
+        if self._closing or self._cancelling:
+            self._reply_permission(identifier, None)
+            return
+        with self._lock:
+            if identifier in self._pending_permissions:
+                return
+            self._pending_permissions.add(identifier)
+        threading.Thread(
+            target=self._resolve_permission,
+            args=(identifier, params),
+            name="acp-permission",
+            daemon=True,
+        ).start()
+
+    def on_acp_elicitation(self, identifier, params: dict) -> None:
+        peer = self._shared_peer
+        if peer is not None:
+            peer.reply(identifier, result={"action": "decline"})
+
+    def on_acp_lost(self, problem: str) -> None:
+        self._updates.put({"_lost": str(problem or "the ACP agent disconnected")})
+
+    def _reply_permission(self, identifier, option_id: str | None) -> None:
+        peer = self._shared_peer
+        if peer is None:
+            return
+        outcome = {"outcome": "selected", "optionId": option_id} if option_id else {"outcome": "cancelled"}
+        try:
+            peer.reply(identifier, result={"outcome": outcome})
+        except Exception:
+            pass
+
+    def _resolve_permission(self, identifier, params: dict) -> None:
+        try:
+            options = params.get("options") or []
+            allow_id = next(
+                (row.get("optionId") for row in options if isinstance(row, dict) and row.get("kind") == "allow_once"),
+                None,
+            ) or next(
+                (row.get("optionId") for row in options if isinstance(row, dict) and row.get("kind") == "allow_always"),
+                None,
+            )
+            reject_id = next(
+                (row.get("optionId") for row in options if isinstance(row, dict) and row.get("kind") == "reject_once"),
+                None,
+            )
+            if self.authority == "other":
+                self._reply_permission(identifier, reject_id)
+                return
+
+            tool = params.get("toolCall") or {}
+            request = {
+                "id": str(tool.get("toolCallId") or identifier),
+                "kind": str(tool.get("kind") or "tool"),
+                "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
+                "description": _format_permission_description(tool),
+                **({"locations": tool.get("locations")} if tool.get("locations") else {}),
+                **({"input": tool.get("rawInput")} if tool.get("rawInput") is not None else {}),
+            }
+            if callable(self.approval_handler):
+                self.trace.emit("physical_request", **request)
+                try:
+                    accepted, reason = self.approval_handler(request)
+                except Exception as exc:
+                    accepted, reason = False, str(exc)
+                self.trace.emit(
+                    "physical_answer",
+                    id=request["id"],
+                    accepted=bool(accepted),
+                    remember="once",
+                    reason=str(reason or ""),
+                )
+                if self._closing or self._cancelling:
+                    self._reply_permission(identifier, None)
+                    return
+                self._reply_permission(identifier, allow_id if accepted else reject_id)
+                return
+            self._reply_permission(identifier, reject_id)
+        finally:
+            with self._lock:
+                self._pending_permissions.discard(identifier)
+
+    # -- lifecycle & session setup -------------------------------------------------------
+
+    def _open_session(self) -> tuple[bool, Any]:
+        self._tool_server = HostToolServer(self._merged_tools(), on_call=self._on_host_tool_call)
+        shared = self._peer_pool.get(self.agent, self.argv, self.environment, self.auth_method)
+        self._shared_peer = shared
+        peer = shared.ensure_peer()
+        mcp_servers = [self._tool_server.mcp_server_spec()]
+
+        resumed = False
+        session_answer: dict = {}
+        saved_meta = self._backend_session
+        saved_sid = (saved_meta or {}).get("id")
+        method = resume_method(shared.capabilities)
+
+        if (
+            isinstance(saved_meta, dict)
+            and saved_meta.get("agent") == self.agent
+            and isinstance(saved_sid, str)
+            and saved_sid
+            and str(saved_meta.get("cwd") or str(self.cwd)) == str(self.cwd)
+            and method is not None
+        ):
+            self._replaying = True
+            self._replay_buffer.clear()
+            shared.register(saved_sid, self)
+            try:
+                ans = peer.request(
+                    method,
+                    {"sessionId": saved_sid, "cwd": str(self.cwd), "mcpServers": mcp_servers},
+                ).result(45)
+                self._session_id = saved_sid
+                session_answer = ans if isinstance(ans, dict) else {}
+                resumed = True
+            except BaseException:
+                shared.unregister(saved_sid, close_remote=False)
+                self._session_id = None
+            finally:
+                self._replaying = False
+                self._replay_buffer.clear()
+
+        if not resumed:
+            ans = peer.request(
+                "session/new",
+                {"cwd": str(self.cwd), "mcpServers": mcp_servers},
+            ).result(60)
+            self._session_id = str(ans["sessionId"])
+            session_answer = ans if isinstance(ans, dict) else {}
+            shared.register(self._session_id, self)
+
+        asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
+        _, window = configure_session(
+            peer,
+            self._session_id,
+            session_answer,
+            agent=self.agent,
+            model=self.model,
+            effort=self.effort,
+            model_options=self.model_options,
+            mode=self.mode,
+            asking_modes=asking_modes,
+        )
+        if self._window is None and window is not None:
+            self._window = window
+
+        self._resumed_remote = resumed
+        self._save()
+        return resumed, peer
+
+    def run(self) -> None:
+        try:
+            resumed, _ = self._open_session()
+            self.status = "IDLE"
+            self.trace.emit("state", status="IDLE", reason="resumed" if resumed else "ready")
+
+            while not self._closing:
+                timeout = (
+                    float(self.idle_hibernate_seconds)
+                    if self.idle_hibernate_seconds and self.idle_hibernate_seconds > 0
+                    else None
+                )
+                try:
+                    item = self._inbox.get(timeout=timeout)
+                except Empty:
+                    # Idle hibernation: close only this conversation's ACP session and exit cleanly.
+                    self.status = "FINISHED"
+                    self.trace.emit("state", status="FINISHED", reason="hibernated")
+                    break
+                if item is None:
+                    self.status = "FINISHED"
+                    self.trace.emit("state", status="FINISHED", reason="closed")
+                    break
+                kind = item.get("kind")
+                if kind == "turn":
+                    self._run_turn(str(item.get("text") or ""), tuple(item.get("files") or ()))
+                elif kind == "reset_session":
+                    self._reset_session_for_compaction(str(item.get("summary") or ""))
+        except Exception as exc:
+            self.status = "ERROR"
+            self.summary["error"] = str(exc) or type(exc).__name__
+            self.trace.emit("state", status="ERROR", reason=self.summary["error"])
+            if self._in_turn and callable(self.on_turn_done):
+                self.on_turn_done("error", None)
+            raise
+        finally:
+            self._teardown(close_remote=True)
+
+    def _teardown(self, *, close_remote: bool) -> None:
+        try:
+            self._save()
+        except Exception:
+            pass
+        sid, shared = self._session_id, self._shared_peer
+        if sid and shared is not None:
+            shared.unregister(sid, close_remote=close_remote)
+        self._session_id = None
+        if self._tool_server is not None:
+            self._tool_server.close()
+            self._tool_server = None
+
+    # -- prompt building & turn execution ------------------------------------------------
+
+    def _build_prompt_blocks(self, text: str, files: tuple[str, ...]) -> list[dict[str, Any]]:
+        blocks: list[dict[str, Any]] = []
+        prefix_parts: list[str] = []
+
+        # If we fell back to a fresh ACP session while prior messages exist, provide a concise
+        # continuity reference once so the agent has context without overriding its system prompt.
+        if not self._resumed_remote and not self._history_seeded and self.messages:
+            self._history_seeded = True
+            recent = self.messages[-8:]
+            lines = [f"[{m.get('role', 'user')}] {str(m.get('content') or '')[:1500]}" for m in recent]
+            prefix_parts.append("[Earlier conversation reference]\n" + "\n".join(lines))
+
+        if callable(self.system_extra):
+            try:
+                ctx = str(self.system_extra() or "").strip()
+            except Exception:
+                ctx = ""
+            if ctx and ctx != self._context_sent:
+                self._context_sent = ctx
+                prefix_parts.append("[Reference context]\n" + ctx)
+
+        body = ("\n\n---\n\n".join([*prefix_parts, text])) if prefix_parts else text
+        if body:
+            blocks.append({"type": "text", "text": body})
+
+        prompt_caps = (self._shared_peer.capabilities.get("promptCapabilities") or {}) if self._shared_peer else {}
+        for file_path in files or ():
+            path = Path(file_path).expanduser()
+            if not path.is_file():
+                continue
+            media = mimetypes.guess_type(path.name)[0]
+            media_kind = media.split("/", 1)[0] if media else None
+            if (
+                media_kind in ("image", "audio")
+                and prompt_caps.get(media_kind)
+                and path.stat().st_size <= MAX_INLINE_ATTACHMENT_BYTES
+            ):
+                blocks.append({
+                    "type": media_kind,
+                    "mimeType": media,
+                    "data": b64encode(path.read_bytes()).decode("ascii"),
+                })
+            else:
+                blocks.append({
+                    "type": "resource_link",
+                    "uri": path.resolve().as_uri(),
+                    "name": path.name,
+                    **({"mimeType": media} if media else {}),
+                })
+        return blocks
+
+    def _emit_tool_update(self, update: dict) -> None:
+        kind = update.get("sessionUpdate")
+        call_id = str(update.get("toolCallId") or "")
+        if not call_id:
+            return
+        if kind == "tool_call":
+            skill = _normalize_tool_skill(update)
+            args = _tool_args_from_update(update)
+            span_id = f"acp-{self._turns}-{call_id}"
+            entry = {
+                "span_id": span_id,
+                "skill": skill,
+                "args": args,
+                "started": time.monotonic(),
+            }
+            self._active_tools[call_id] = entry
+            self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
+            status = str(update.get("status") or "").lower()
+            if status in ("completed", "failed"):
+                self._finish_tool(call_id, status, update)
+        elif kind == "tool_call_update":
+            entry = self._active_tools.get(call_id)
+            if entry is None:
+                skill = _normalize_tool_skill(update)
+                args = _tool_args_from_update(update)
+                span_id = f"acp-{self._turns}-{call_id}"
+                entry = {
+                    "span_id": span_id,
+                    "skill": skill,
+                    "args": args,
+                    "started": time.monotonic(),
+                }
+                self._active_tools[call_id] = entry
+                self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
+            elif update.get("rawInput"):
+                entry["args"] = {**entry["args"], **_tool_args_from_update(update)}
+            status = str(update.get("status") or "").lower()
+            if status in ("completed", "failed"):
+                self._finish_tool(call_id, status, update)
+
+    def _finish_tool(self, call_id: str, status: str, update: dict) -> None:
+        entry = self._active_tools.pop(call_id, None)
+        if entry is None:
+            return
+        elapsed = round(max(0.0, time.monotonic() - entry["started"]), 3)
+        ok = status == "completed"
+        result = _tool_result_from_update(update)
+        self.trace.emit(
+            "execution_event",
+            execution={
+                "skill": entry["skill"],
+                "args": entry["args"],
+                "result": result,
+                "ok": ok,
+                "seconds": elapsed,
+                "event": {"kind": "COMPLETED" if ok else "FAILED"},
+            },
+        )
+        self.trace.emit("span_end", id=entry["span_id"], status=status)
+
+    def _flush_active_tools(self, status: str = "interrupted") -> None:
+        for entry in list(self._active_tools.values()):
+            self.trace.emit("span_end", id=entry["span_id"], status=status)
+        self._active_tools.clear()
+
+    def _run_turn(self, text: str, files: tuple[str, ...]) -> None:
+        while True:
+            self._turns += 1
+            self._in_turn = True
+            self._cancelling = False
+            self._silent_note = None
+            self.status = "RUNNING"
+
+            while True:
+                try:
+                    self._updates.get_nowait()
+                except Empty:
+                    break
+
+            self.trace.emit(
+                "model_request",
+                model=self.model or self.agent,
+                new_messages=[{"role": "user", "content": text}],
+            )
+
+            shared = self._shared_peer
+            if shared is None or not self._session_id:
+                self._in_turn = False
+                self.status = "ERROR"
+                self.summary["error"] = "ACP session is not connected"
+                if callable(self.on_turn_done):
+                    self.on_turn_done("error", None)
+                return
+
+            peer = shared.ensure_peer()
+            prompt_blocks = self._build_prompt_blocks(text, files)
+            cost_before = float(self._cost or 0.0)
+            turn_future = peer.request("session/prompt", {"sessionId": self._session_id, "prompt": prompt_blocks})
+            self._turn_future = turn_future
+
+            reply_chunks: list[str] = []
+            thought_chunks: list[str] = []
+            lost_error: str | None = None
+
+            try:
+                while not turn_future.done() or not self._updates.empty():
+                    try:
+                        update = self._updates.get(timeout=0.05)
+                    except Empty:
+                        continue
+                    if "_lost" in update:
+                        lost_error = str(update["_lost"])
+                        break
+                    ukind = update.get("sessionUpdate")
+                    if ukind in ("agent_message_chunk", "agent_thought_chunk"):
+                        part = update.get("content") or {}
+                        piece = str(part.get("text") or "") if part.get("type") == "text" else ""
+                        if piece:
+                            if ukind == "agent_message_chunk":
+                                reply_chunks.append(piece)
+                                if callable(self.on_live) and self._silent_note is None:
+                                    self.on_live("text", piece)
+                            else:
+                                thought_chunks.append(piece)
+                                if callable(self.on_live):
+                                    self.on_live("reasoning", piece)
+                    elif ukind in ("tool_call", "tool_call_update"):
+                        self._emit_tool_update(update)
+                    elif ukind == "usage_update":
+                        if isinstance(update.get("size"), (int, float)) and update["size"] > 0:
+                            self._window = int(update["size"])
+                        amount = update.get("cost") or {}
+                        if amount.get("currency") == "USD" and isinstance(amount.get("amount"), (int, float)):
+                            self._cost = float(amount["amount"])
+
+                if lost_error is not None:
+                    raise OSError(f"{self.agent} ended: {lost_error}")
+
+                answer = turn_future.result() or {}
+                self._flush_active_tools("completed")
+
+                # Steered mid-turn: immediately start the queued follow-up without emitting a terminal reply.
+                with self._lock:
+                    steered = self._next_prompt
+                    self._next_prompt = None
+                if steered is not None and not self._closing:
+                    text, files = steered
+                    continue
+
+                if self._cancelling or self._closing or answer.get("stopReason") == "cancelled":
+                    self._in_turn = False
+                    self.status = "IDLE" if not self._closing else "FINISHED"
+                    if callable(self.on_turn_done):
+                        self.on_turn_done("interrupted", None)
+                    return
+
+                reply_text = "".join(reply_chunks)
+                reasoning_text = "".join(thought_chunks)
+                raw_usage = answer.get("usage") or {}
+                input_tokens = sum(
+                    int(raw_usage.get(k) or 0) for k in ("inputTokens", "cachedReadTokens", "cachedWriteTokens")
+                )
+                output_tokens = int(raw_usage.get("outputTokens") or 0)
+                spent = max(0.0, float(self._cost or 0.0) - cost_before)
+                usage = {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    **({"cost_usd": spent} if spent > 0 else {}),
+                    **({"context_window": self._window} if self._window else {}),
+                }
+                self.trace.emit("model_reply", text=reply_text, reasoning=reasoning_text, usage=usage)
+
+                self.messages.append({"role": "user", "content": text})
+                if self._silent_note is not None:
+                    note = self._silent_note
+                    self.messages.append({"role": "assistant", "content": f"[silent: {note}]"})
+                    self._save()
+                    self.trace.emit("done", note=note)
+                    self._in_turn = False
+                    self.status = "IDLE"
+                    if callable(self.on_turn_done):
+                        self.on_turn_done("done", None)
+                    return
+
+                self.messages.append({"role": "assistant", "content": reply_text})
+                self._save()
+                self.trace.emit("agent_message", text=reply_text)
+                self._in_turn = False
+                self.status = "IDLE"
+                if callable(self.on_turn_done):
+                    self.on_turn_done("reply", reply_text)
+                return
+
+            except Exception as exc:
+                self._flush_active_tools("failed")
+                self._in_turn = False
+                self.summary["error"] = str(exc) or type(exc).__name__
+                self.status = "ERROR"
+                if callable(self.on_turn_done):
+                    self.on_turn_done("error", exc)
+                return
+            finally:
+                self._turn_future = None
+
+    def _reset_session_for_compaction(self, summary: str) -> None:
+        shared = self._shared_peer
+        if shared is None:
+            return
+        if self._session_id:
+            shared.unregister(self._session_id, close_remote=True)
+            self._session_id = None
+        peer = shared.ensure_peer()
+        mcp_servers = [self._tool_server.mcp_server_spec()] if self._tool_server else []
+        ans = peer.request("session/new", {"cwd": str(self.cwd), "mcpServers": mcp_servers}).result(60)
+        self._session_id = str(ans["sessionId"])
+        shared.register(self._session_id, self)
+        asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
+        configure_session(
+            peer,
+            self._session_id,
+            ans,
+            agent=self.agent,
+            model=self.model,
+            effort=self.effort,
+            model_options=self.model_options,
+            mode=self.mode,
+            asking_modes=asking_modes,
+        )
+        self._resumed_remote = False
+        self._history_seeded = False
+        self._context_sent = ""
+        if summary:
+            self.messages = [{"role": "assistant", "content": f"Compacted summary:\n{summary}"}]
+        self._save()
+
+    # -- public Session / TaskRun-compatible API -----------------------------------------
+
+    def send_message(self, text: str, *, files=()) -> None:
+        file_tuple = tuple(str(f) for f in (files or ()))
+        with self._lock:
+            if self._in_turn:
+                self._next_prompt = (str(text or ""), file_tuple)
+                self._send_cancel_locked()
+                return
+        self._inbox.put({"kind": "turn", "text": str(text or ""), "files": file_tuple})
+
+    def _send_cancel_locked(self) -> None:
+        shared, sid = self._shared_peer, self._session_id
+        if shared is not None and sid and shared._peer is not None and not shared._peer.closed:
+            try:
+                shared._peer.notify("session/cancel", {"sessionId": sid})
+            except Exception:
+                pass
+        for pid in list(self._pending_permissions):
+            self._reply_permission(pid, None)
+        self._pending_permissions.clear()
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelling = True
+            self._next_prompt = None
+            self._send_cancel_locked()
+
+    def reset_after_compact(self, summary: str) -> None:
+        self._inbox.put({"kind": "reset_session", "summary": str(summary or "")})
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            self._cancelling = True
+            self._next_prompt = None
+            self._send_cancel_locked()
+        self._inbox.put(None)

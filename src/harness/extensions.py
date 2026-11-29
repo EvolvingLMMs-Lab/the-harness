@@ -28,6 +28,10 @@ by name and imports no package itself. A host module may define:
                                       (url, headers, payload, timeout), it answers in that shape.
                                       `streams_text` true: it takes on_text; `cancellable` true:
                                       it takes cancellation
+    conversation_runner(config, directory, *, cwd, restore, authority, mode)
+                                      native thin-client interactive conversation runner for a
+                                      model role whose `backend` this package provides, or None
+                                      to fall back to TaskRun
     agents() -> list                  the external agents it knows ({id, name, kind, installed, ...})
     agent_ready(name, log)            have the ACP agent "acp:<id>" installed so that it can be the
                                       model (onboarding.py); a ValueError says what is missing
