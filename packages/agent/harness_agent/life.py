@@ -1737,7 +1737,7 @@ class Life:
                               chats=self.chats, place=place, bound_place=meta.get("place"),
                               actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
                               runner_factory=bound_factory)
-            session.notes = lambda chat=chat: self.notes(chat)
+            session.notes = lambda chat=chat, job_kind="owner": self.notes(chat, job_kind=job_kind)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
@@ -1748,6 +1748,7 @@ class Life:
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
             session.extras = {"intend": lambda request, chat=chat: self.intend(chat, request),
                               "persona": lambda request, chat=chat: self.persona(chat, request),
+                              "place_policy": lambda request, chat=chat: self.place_policy(chat, request),
                               "reaction": lambda request, chat=chat: self.owner_reaction(chat, request),
                               "tree_evolve": lambda request, chat=chat: self.tree_evolve(chat, request),
                               "write_artifact": lambda request, chat=chat: self.write_artifact(chat, request)}
@@ -1757,25 +1758,29 @@ class Life:
             self.sessions[chat] = session
         return session
 
-    def notes(self, chat) -> str:
-        """What the model is told when woken, beside the chat: its budget and time today, its
-        tree, its intentions, and how its thinking ends."""
-        spent = self.identity.account().day()
-        now = time.localtime(self.clock())
-        hours = 24 - now.tm_hour - now.tm_min / 60
-        if spent["daily_budget"] > 0:
-            left = spent.get("own_left_usd")
-            if left is None:
-                left = spent.get("left_usd") or 0.0
-            budget_note = (f"Budget for your own work today: ${left:.2f} left over about {hours:.0f} hours "
-                           f"(${spent.get('reserve', 0):.2f} more is kept for your owner); with less left, "
-                           "think less often and pick cheaper things.")
-        else:
-            budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
-        lines = [WAKE.format(budget=budget_note,
-                             proactive=self.identity.settings().get("proactive", "off")
-                             + (" (paused on its own)" if self.paused_own else "")),
-                 "Your tree of reactions:\n" + self.tree.describe()]
+    def notes(self, chat, *, job_kind="owner") -> str:
+        """What the model is told beside the chat: operational state, tree of reactions,
+        intentions, and (on autonomous wakes only) personality-neutral wake guidance."""
+        lines = []
+        if job_kind == "wake":
+            spent = self.identity.account().day()
+            now = time.localtime(self.clock())
+            hours = 24 - now.tm_hour - now.tm_min / 60
+            if spent["daily_budget"] > 0:
+                left = spent.get("own_left_usd")
+                if left is None:
+                    left = spent.get("left_usd") or 0.0
+                budget_note = (f"Budget for your own work today: ${left:.2f} left over about {hours:.0f} hours "
+                               f"(${spent.get('reserve', 0):.2f} more is kept for your owner); with less left, "
+                               "think less often and pick cheaper things.")
+            else:
+                budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
+            lines.append(WAKE.format(
+                budget=budget_note,
+                proactive=self.identity.settings().get("proactive", "on")
+                + (" (paused on its own)" if self.paused_own else ""),
+            ))
+        lines.append("Your tree of reactions:\n" + self.tree.describe())
         mine = [row for row in self.intentions if row.get("chat") == chat]
         if mine:
             lines.append("Intentions you left here: " + json.dumps(mine, ensure_ascii=False))
@@ -1784,8 +1789,6 @@ class Life:
                 text = hook(chat)
                 if text:
                     lines.append(text)
-        if chat == MAIN and not (self.identity.directory / "named.json").exists():
-            lines.append(FIRST_CHAT)
         meta = self.chats.meta(chat)
         if self._chat_mode(chat) == "plan":
             lines.append('Mode: Plan. Read-only: inspect if needed, then write the full design/implementation plan '
@@ -1830,10 +1833,11 @@ class Life:
                              + (f" It runs in an isolated copy of that folder, {copied['folder']} (a git worktree on the "
                                 f"branch {copied['branch']}): nothing changes in the folder itself until that branch is "
                                 "merged, so say so when you report what was done." if copied.get("folder") else ""))
-        if chat == MAIN or meta.get("kind") == "new":
+        if chat == MAIN or meta.get("kind") in ("new", "place"):
             lines.append(OWNER_REACTION)
-            lines.append("Places your owner connected (a task names one with \"place\"): " + json.dumps(
-                [{"id": p.id, "kind": p.kind, "title": p.row.get("title"), "online": p.online}
+            lines.append("Connected places and their proactive policy (off=muted, learn=read-only, do=full): " + json.dumps(
+                [{"id": p.id, "kind": p.kind, "title": p.row.get("title"), "online": p.online,
+                  "proactive": places_module.proactive(self.identity, p.row)}
                  for p in self.places.values()], ensure_ascii=False))
         return "\n\n".join(lines)
 
@@ -1888,22 +1892,63 @@ class Life:
         return {"ok": True, "name": safe, "title": title, "path": str(target), "size": size}
 
     def persona(self, chat, request) -> dict:
-        """What the owner said it should be called and be like: into IDENTITY.md and SOUL.md."""
+        """What the owner said it should be called and be like: into IDENTITY.md and SOUL.md.
+        Supports mode='append' (default) or mode='replace' for clean SOUL.md revision."""
         from harness.sdk import atomic_write
 
         if chat != MAIN or self.levels.get(chat) != "owner":
             return {"error": "only your owner, in the main conversation, decides your name and persona"}
+        mode = str(request.get("mode") or "append").strip().lower()
+        if mode not in ("append", "replace"):
+            return {"error": "persona mode must be 'append' or 'replace'"}
         done = {}
         if str(request.get("name") or "").strip():
             self.identity.rename(str(request["name"]).strip())
             done["name"] = self.identity.name
         if str(request.get("soul") or "").strip():
             path = self.identity.directory / "SOUL.md"
-            text = path.read_text(encoding="utf-8") if path.exists() else "# Soul\n"
-            atomic_write(path, text.rstrip("\n") + "\n\n" + str(request["soul"]).strip()[:4000] + "\n")
-            done["soul"] = True
+            body = str(request["soul"]).strip()[:4000]
+            if mode == "replace":
+                content = body if body.startswith("#") else f"# Soul\n\n{body}"
+                atomic_write(path, content.rstrip("\n") + "\n")
+            else:
+                text = path.read_text(encoding="utf-8") if path.exists() else "# Soul\n"
+                atomic_write(path, text.rstrip("\n") + "\n\n" + body + "\n")
+            done["soul"] = mode
         save(self.identity.directory / "named.json", {"time": self.clock(), **done})
         return {"persona": done}
+
+    def place_policy(self, chat, request) -> dict:
+        """Asymmetric place autonomy policy (`off` | `learn` | `do`):
+        - Downgrades (`do -> learn -> off`) or no-ops apply immediately.
+        - Upward escalations (`off -> learn`, `learn -> do`, `off -> do`) ALWAYS require
+          explicit owner approval via `approvals.ask`, preventing silent privilege escalation."""
+        authority = self.levels.get(chat, "own")
+        if authority == "other":
+            return {"error": "other participants cannot change place autonomy policies"}
+        place_id = str(request.get("place") or "").strip()
+        wanted = str(request.get("proactive") or "").strip().lower()
+        if not place_id or place_id not in self.places:
+            return {"error": f"no connected place {place_id!r}"}
+        if wanted not in places_module.PROACTIVE:
+            return {"error": f"proactive policy must be one of {', '.join(places_module.PROACTIVE)}"}
+        place_obj = self.places[place_id]
+        current = places_module.proactive(self.identity, place_obj.row)
+        rank = {"off": 0, "learn": 1, "do": 2}
+        if rank[wanted] > rank[current]:
+            state, why = self.approvals.ask(
+                chat,
+                f"Upgrade place {place_id!r} autonomy from {current!r} to {wanted!r}",
+                verb="place_policy",
+                place=place_id,
+            )
+            if state != "approved":
+                return {"approved": False, "state": state, "reason": why, "place": place_id, "proactive": current}
+        spaces = self.identity.settings_section("spaces")
+        spaces.setdefault(place_id, {})["proactive"] = wanted
+        self.identity.set_section("spaces", spaces)
+        self.chats.record(chat, "policy", place=place_id, before=current, after=wanted)
+        return {"ok": True, "place": place_id, "before": current, "proactive": wanted}
 
     def owner_reaction(self, chat, request) -> dict:
         """What the owner said, when it fits the tree: a node added under governed authority."""
@@ -2807,16 +2852,14 @@ class Life:
             self.chats.record(chat, "outcome", verb=verb, **outcome)
 
 
-WAKE = """You were woken because there is something worth thinking about. Decide whether to do something and
-what: a piece of work, learning something, following something up, replying, or nothing. {budget} Acting on your own: {proactive}.
-Before you finish (plain-text reply or <done>note</done>), leave any follow-up intentions inside a <python> block with
-life.intend(what="...", at="HH:MM") (or in_minutes=N, or after_event="...", or op="cancel", id="...").
-Then only your tree of reactions runs until then."""
-
-FIRST_CHAT = """This is your first conversation with your owner. In your first reply, also ask what you should be
-called and what personality you should have. When they answer, record it inside a <python> block with
-life.persona(name="the name they gave", soul="the personality, tone and limits they described");
-if they do not want to choose, call life.persona() and keep the defaults."""
+WAKE = """You were woken autonomously by an observation or due item.
+Let your SOUL.md govern how you respond — every option below is an equal first-class choice:
+- Speak to your owner (plain text) if your character and judgment say it is worth saying.
+- Perform read-only inspection or bounded work allowed by the place's proactive policy.
+- Leave a follow-up intention with life.intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
+  or refine a recurring reaction rule with life.tree_evolve(...).
+- End silently with <done>brief reason</done> whenever silence fits your SOUL.md or nothing is needed.
+{budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
 CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Add entries inside a <python> block with
 life.calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|reminder|plan",

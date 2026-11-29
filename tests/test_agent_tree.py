@@ -528,3 +528,56 @@ class TreeTests(TestCase):
         clock.now += OWNER_IDLE_SECONDS + 5
         self.assertFalse(life._view()["facts"]["owner_active"])
         life.close()
+
+    def test_soul_prior_precedes_notes_wake_only_on_wake_and_asymmetric_place_policy(self):
+        # Write distinctive SOUL.md
+        (self.identity.directory / "SOUL.md").write_text("# Soul\nQuiet stoic observer.\n", encoding="utf-8")
+        life = self.life(Recorder(["ok"]))
+        session = life._session("main")
+        # Owner turn: SOUL.md appears BEFORE operational notes, and WAKE guidance is NOT injected
+        session._job_kind = "owner"
+        sys_owner = session._dynamic_system()
+        self.assertIn("Quiet stoic observer.", sys_owner)
+        self.assertLess(sys_owner.index("Quiet stoic observer."), sys_owner.index("Your tree of reactions:"))
+        self.assertNotIn("You were woken autonomously", sys_owner)
+        self.assertNotIn("This is your first conversation with your owner", sys_owner)
+        # Wake turn: personality-neutral WAKE guidance IS injected after SOUL.md
+        session._job_kind = "wake"
+        sys_wake = session._dynamic_system()
+        self.assertIn("You were woken autonomously", sys_wake)
+        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("You were woken autonomously"))
+
+        # persona(mode="replace") replaces SOUL.md cleanly
+        life.levels["main"] = "owner"
+        res_p = life.persona("main", {"soul": "Curious engineering partner.", "mode": "replace"})
+        self.assertEqual(res_p["persona"]["soul"], "replace")
+        soul_text = (self.identity.directory / "SOUL.md").read_text(encoding="utf-8")
+        self.assertIn("Curious engineering partner.", soul_text)
+        self.assertNotIn("Quiet stoic observer.", soul_text)
+
+        # Asymmetric place_policy: new folder defaults to "learn"
+        proj = os.path.join(self.folder.name, "proj_pol")
+        os.makedirs(proj)
+        life.connect("folder", id="proj_pol", title="ProjPol", folder=proj)
+        from harness_agent import places as places_module
+        self.assertEqual(places_module.proactive(self.identity, life.places["proj_pol"].row), "learn")
+
+        # Downgrade learn -> off applies immediately WITHOUT approval
+        asked = []
+        with mock.patch.object(life.approvals, "ask", side_effect=lambda *a, **k: (asked.append(a), ("approved", "ok"))[1]):
+            down = life.place_policy("main", {"place": "proj_pol", "proactive": "off"})
+            self.assertTrue(down["ok"])
+            self.assertEqual(down["proactive"], "off")
+            self.assertEqual(asked, [])
+            # Upgrade off -> do MUST call approvals.ask (rejected -> stays off)
+            with mock.patch.object(life.approvals, "ask", return_value=("rejected", "no")) as rej:
+                up_rej = life.place_policy("main", {"place": "proj_pol", "proactive": "do"})
+                self.assertFalse(up_rej["approved"])
+                self.assertEqual(up_rej["proactive"], "off")
+                self.assertEqual(rej.call_count, 1)
+            # Approved upgrade off -> do succeeds
+            up_ok = life.place_policy("main", {"place": "proj_pol", "proactive": "do"})
+            self.assertTrue(up_ok["ok"])
+            self.assertEqual(up_ok["proactive"], "do")
+            self.assertEqual(len(asked), 1)
+        life.close()
