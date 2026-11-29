@@ -473,6 +473,7 @@ export function draw(app) {
             renderTimeline(app, tl, recs, chatKey)
         }
     }
+    if (typeof app.onRecordsDrawn === 'function') app.onRecordsDrawn(app)
 }
 
 const timelineStamp = (chatKey, recs) => {
@@ -511,6 +512,42 @@ function latest() {
     b.classList.toggle('new', unseen)
     b.querySelector('span').textContent = unseen ? tt('有新消息', 'New messages') : tt('回到最新', 'Jump to latest')
 }
+let jumpFlashTimer = null
+export function focusRecord(seq, stepKey = '') {
+    const feed = $('.pg-feed')
+    if (!feed || (seq == null && !stepKey)) return false
+    const seqStr = seq != null ? String(seq) : ''
+    let target = null
+    if (stepKey) target = feed.querySelector(`[data-step-key="${stepKey}"]`)
+    if (!target && seqStr) target = feed.querySelector(`[data-seq="${seqStr}"]`)
+    if (!target && seqStr) target = feed.querySelector(`[data-step-key="s:${seqStr}"]`)
+    if (!target && seqStr) {
+        const num = Number(seqStr)
+        if (Number.isFinite(num)) {
+            let best = null, bestSeq = -Infinity
+            for (const el of feed.querySelectorAll('[data-seq]')) {
+                const n = Number(el.getAttribute('data-seq'))
+                if (Number.isFinite(n) && n <= num && n > bestSeq) { bestSeq = n; best = el }
+            }
+            target = best
+        }
+    }
+    if (!target) return false
+    let cur = target.parentElement
+    while (cur && cur !== feed) {
+        if (cur.tagName === 'DETAILS') cur.open = true
+        cur = cur.parentElement
+    }
+    if (target.tagName === 'DETAILS') target.open = true
+    follow = false
+    if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    for (const old of feed.querySelectorAll('.tl-jump-flash')) old.classList.remove('tl-jump-flash')
+    target.classList.add('tl-jump-flash')
+    clearTimeout(jumpFlashTimer)
+    jumpFlashTimer = setTimeout(() => target.classList.remove('tl-jump-flash'), 1600)
+    return true
+}
+
 export function toLatest() {
     const feed = $('.pg-feed')
     feed.scrollTop = feed.scrollHeight

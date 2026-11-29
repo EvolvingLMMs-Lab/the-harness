@@ -12,9 +12,11 @@ import { keysOf } from './keys.js'
 import { prefs } from './prefs.js'
 import { insertText } from './composer.js'
 import { markdown } from './markdown.js'
+import * as timeline from './timeline.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
+    ['timeline', '时间线', 'Timeline'],
     ['changes', '审查与改动', 'Review / Changes'],
     ['files', '文件', 'Files'],
     ['terminal', '终端', 'Terminal'],
@@ -40,6 +42,9 @@ export const isOpen = () => sidePanelOpen
 export const isExpanded = () => sidePanelExpanded
 export const isOverviewCardVisible = () => overviewCardVisible
 export const isTerminalOpen = () => terminalOpen
+export const isTimelineOpen = (app) => sidePanelOpen && !!app && ((tabs.get(app.chat) || {}).on === 'timeline')
+let timelineRenderSeq = 0
+let timelineStampKey = ''
 
 const tabs = new Map() // chat -> {on: 'home' | 'changes' | 'files' | 'browser' | 'artifact'}
 const terms = new Map() // chat -> {id, cwd, shell, mode, term, fit, ro, es, wrap, host, alive, closing}
@@ -243,6 +248,30 @@ export function toggle(app) {
     if (sidePanelOpen) { closePanel(app); return }
     const cur = tabs.get(app.chat)
     open(app, (cur && cur.on) || 'home')
+}
+
+export function toggleTimeline(app) {
+    if (isTimelineOpen(app)) { closePanel(app); return }
+    open(app, 'timeline')
+}
+
+export function refreshTimeline(app, { force = false } = {}) {
+    if (!isTimelineOpen(app)) return Promise.resolve(false)
+    const host = $('.pg-pane .tl-host')
+    if (!host) return Promise.resolve(false)
+    const chat = app.chat
+    const chatKey = `${app.identity && app.identity.id || ''}/${chat}`
+    const recs = (app.records && app.records[chat]) || []
+    const last = recs.length ? recs[recs.length - 1] : null
+    const stamp = `${chatKey}:${recs.length}:${last ? (last.seq ?? last.time ?? '') : ''}`
+    if (!force && timelineStampKey === stamp && host.firstElementChild) return Promise.resolve(true)
+    timelineStampKey = stamp
+    const seq = ++timelineRenderSeq
+    return timeline.draw(host, recs, {
+        chatKey,
+        onFocusRecord: app.focusRecord || null,
+        isCurrent: () => timelineRenderSeq === seq && isTimelineOpen(app) && app.chat === chat && $('.pg-pane .tl-host') === host,
+    })
 }
 
 export function toggleExpand(app) {
@@ -552,6 +581,17 @@ export async function render(app, { force = false } = {}) {
         tog.classList.toggle('on', sidePanelOpen)
         tog.setAttribute('aria-pressed', sidePanelOpen ? 'true' : 'false')
         tog.dataset.tip = sidePanelOpen ? tt('收起右侧边栏', 'Hide side panel') : tt('展开右侧边栏', 'Open side panel')
+    }
+    const tlBtn = $('.pg-bar [data-act="timeline"]')
+    const tlActive = sidePanelOpen && shown === 'timeline'
+    if (tlBtn) {
+        tlBtn.classList.toggle('on', tlActive)
+        tlBtn.setAttribute('aria-pressed', tlActive ? 'true' : 'false')
+    }
+    if (!tlActive) {
+        timelineStampKey = ''
+        const prevTl = pane && pane.querySelector('.tl-host')
+        if (prevTl) timeline.cancel(prevTl)
     }
 
     const head = panel.querySelector('.pg-panel-head')
@@ -1128,6 +1168,7 @@ const VIEWS = {
     },
     async overview(app) { return VIEWS.home(app) },
     async context(app) { return VIEWS.home(app) },
+    async timeline() { return '<div class="tl-host"></div>' },
     async artifact(app) {
         const ast = getArtifactState(app.chat)
         if (!ast.viewing) return VIEWS.home(app)
@@ -1249,6 +1290,11 @@ const VIEWS = {
 
 function wireView(app, pane, shown) {
     for (const img of pane.querySelectorAll('img.shot')) img.onerror = () => { img.closest('.frame').outerHTML = empty(tt('暂无画面', 'No active view')) }
+    if (shown === 'timeline') {
+        timelineStampKey = ''
+        refreshTimeline(app, { force: true })
+        return
+    }
     if (shown === 'home' || shown === 'overview' || shown === 'context') {
         wireOverviewHost(app, pane)
         const form = pane.querySelector('.sp-search-box')

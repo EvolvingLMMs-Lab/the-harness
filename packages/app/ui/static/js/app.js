@@ -53,7 +53,7 @@ const app = window.harnessApp = {
     draft: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
     usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
-    showTimeline: prefs.get('timeline.show', false), expect: 0, hasQueue: true,
+    showTimeline: false, expect: 0, hasQueue: true,
     workspaceStats: {},
 }
 app.DRAFT_CHAT = DRAFT_CHAT
@@ -149,7 +149,7 @@ ${sash.sashHtml('side')}
       <span class="state"></span>
       <span class="grow"></span>
       ${ic('search', tt('查找', 'Find'), { act: 'find', keys: keys.keysOf('find') })}
-      ${ic('timeline', tt('时间线', 'Timeline'), { act: 'timeline', attrs: `aria-pressed="${app.showTimeline}"`, cls: app.showTimeline ? 'on' : '' })}
+      ${ic('timeline', tt('时间线', 'Timeline'), { act: 'timeline', attrs: 'aria-pressed="false"' })}
       ${ic('terminal', tt('底部终端', 'Terminal'), { act: 'terminal-toggle', keys: keys.keysOf('terminal'), cls: 'term-toggle', attrs: 'aria-pressed="false"' })}
       ${ic('moreVert', tt('更多操作', 'More actions'), { act: 'chat-more' })}
       ${ic('overview', tt('右侧边栏', 'Right side panel'), { act: 'tools-toggle', keys: keys.keysOf('tools'), cls: 'overview-toggle', attrs: 'aria-pressed="false"' })}
@@ -160,7 +160,6 @@ ${sash.sashHtml('side')}
         <section class="pg-chatarea" aria-label="${tt('对话', 'Chat')}">
           ${thread.frameHtml()}
           <div class="pg-composer-dock">
-            <div class="tl"${app.showTimeline ? '' : ' hidden'}></div>
             <div class="pg-diffbar" hidden></div>
             ${composer.frameHtml()}
             ${statusbar.frameHtml()}
@@ -515,6 +514,8 @@ function openCustomizations(tab = null) {
 app.openCustomizations = openCustomizations
 app.openCalendar = openCalendar
 app.openPanel = (tab) => { if (app.view !== 'chat') return openChat(app.chat).then(() => panel.open(app, tab)); panel.open(app, tab) }
+app.focusRecord = (seq, stepKey = '') => thread.focusRecord(seq, stepKey)
+app.onRecordsDrawn = () => panel.refreshTimeline(app)
 app.openContext = () => { const btn = $('.ctx-btn'); if (btn) statusbar.openContextInspector(app, btn) }
 app.openHelp = () => openShortcuts()
 app.rewindLast = (steps = 1) => {
@@ -673,12 +674,9 @@ app.openSshFolder = (placeRow) => composer.openSshProject(app, {
     then: (place) => app.newProjectChat(place),
 })
 app.openSshAuthTerminal = (spec) => panel.openSshAuthTerminal(app, spec)
-function toggleTimeline() {
-    app.showTimeline = !app.showTimeline
-    prefs.set('timeline.show', app.showTimeline)
-    $('.tl').hidden = !app.showTimeline
-    const b = $('[data-act="timeline"]'); b.classList.toggle('on', app.showTimeline); b.setAttribute('aria-pressed', app.showTimeline)
-    if (app.showTimeline) thread.drawTimeline(app)
+async function toggleTimeline() {
+    if (app.view !== 'chat' || app.section) await openChat(app.chat)
+    panel.toggleTimeline(app)
 }
 async function find() {
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
@@ -1068,7 +1066,7 @@ function actions() {
         const c = row()
         menu(n, [
             { label: tt('在对话中查找', 'Find in conversation'), icon: 'search', keys: keys.keysOf('find'), run: find },
-            { label: tt('切换时间线', 'Toggle timeline'), icon: 'timeline', checked: app.showTimeline, run: toggleTimeline },
+            { label: tt('切换时间线', 'Toggle timeline'), icon: 'timeline', checked: panel.isTimelineOpen(app), run: toggleTimeline },
             { label: tt('切换底部终端', 'Toggle terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), checked: panel.isTerminalOpen(), run: () => panel.toggleTerminal(app) },
             { label: tt('切换右侧边栏', 'Toggle side panel'), icon: 'overview', keys: keys.keysOf('tools'), checked: panel.isOpen(), run: () => panel.toggle(app) },
             ...(!panel.isOpen() ? [{ label: tt('显示悬浮概览卡', 'Show Overview card'), checked: panel.isOverviewCardVisible(), run: () => panel.setOverviewCardVisible(app, !panel.isOverviewCardVisible()) }] : []),
