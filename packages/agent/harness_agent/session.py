@@ -861,27 +861,33 @@ class Session:
                 result = clean_body.strip()
         return result
 
-    def turn(self, text, *, channel=None, files=(), expanded_text=None, command=None):
+    @staticmethod
+    def _serialize_user_files(files):
+        return [
+            {
+                "id": row.get("id"),
+                "name": row.get("name"),
+                "mime": row.get("mime") or row.get("type") or "",
+                "type": row.get("type") or row.get("mime") or "",
+                "size": row.get("size"),
+                "url": row.get("url") or "",
+            }
+            for row in files
+        ]
+
+    def turn(self, text, *, channel=None, files=(), expanded_text=None, command=None, client_id=None):
         """One owner turn in this chat: single-brain execution, direct reply."""
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
         with file_lock(self.directory / ".turn.lock", blocking=False):
             self._open()
             msg_index = len(self.state.get("messages") or ())
+            cid = str(client_id).strip() if client_id else None
             user_row = self._event("user", text=text, from_owner=True, msg_index=msg_index,
+                                   **({"client_id": cid} if cid else {}),
                                    **({"command": command} if command else {}),
                                    **({"channel": channel} if channel else {}),
-                                   **({"files": [
-                                       {
-                                           "id": row.get("id"),
-                                           "name": row.get("name"),
-                                           "mime": row.get("mime") or row.get("type") or "",
-                                           "type": row.get("type") or row.get("mime") or "",
-                                           "size": row.get("size"),
-                                           "url": row.get("url") or "",
-                                       }
-                                       for row in files
-                                   ]} if files else {}))
+                                   **({"files": self._serialize_user_files(files)} if files else {}))
             # Capture the git checkpoint after emitting the user event so frontends display
             # the message immediately, while still snapshotting before any model/tool call.
             checkpoint = None
@@ -919,7 +925,7 @@ class Session:
             prompt = "What happened:\n" + json.dumps(told, ensure_ascii=False)
             return self._execute_turn(prompt)
 
-    def steer(self, text: str, *, files=()) -> bool:
+    def steer(self, text: str, *, files=(), client_id=None) -> bool:
         """Deliver a live mid-turn user message straight into the running TaskRun's Notices
         queue without killing running programs or losing context. Returns True if delivered
         into an active turn, False if no turn is running."""
@@ -929,7 +935,10 @@ class Session:
         text = str(text or "").strip()
         if not text and not files:
             return False
-        self._event("user", text=text, from_owner=True, steered=True)
+        cid = str(client_id).strip() if client_id else None
+        self._event("user", text=text, from_owner=True, steered=True,
+                    **({"client_id": cid} if cid else {}),
+                    **({"files": self._serialize_user_files(files)} if files else {}))
         file_paths, file_notes = self._prepare_attachments(files)
         run.send_message(text + file_notes, files=file_paths)
         return True

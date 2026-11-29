@@ -93,8 +93,13 @@ function eventText(r) {
 
 
 // Whether an incoming server user record confirms an optimistic pending user message.
+// Primary match uses end-to-end client_id (aligned with T3 Code/OpenCode messageId ack);
+// falls back to text + attachment comparison only for legacy hosts without client_id.
 export function matchesPending(pending, record) {
     if (!pending || !record || record.event !== 'user') return false
+    if (pending.clientId && record.client_id) {
+        return String(record.client_id) === String(pending.clientId)
+    }
     if (pending.afterSeq != null && record.seq != null && record.seq <= pending.afterSeq) return false
     const recText = String(record.text || '').trim()
     const optText = String(pending.text || '').trim()
@@ -102,35 +107,62 @@ export function matchesPending(pending, record) {
     if (recText !== optText && recText !== optServerText) return false
     const optFiles = Array.isArray(pending.files) ? pending.files.filter(Boolean) : []
     const recFiles = Array.isArray(record.files) ? record.files.filter(Boolean) : []
-    const optIds = optFiles.map((f) => f.id).filter(Boolean)
-    const recIds = recFiles.map((f) => f.id).filter(Boolean)
     if (optFiles.length || recFiles.length) {
         if (optFiles.length !== recFiles.length) return false
-        if (optIds.length === optFiles.length && recIds.length === recFiles.length) {
-            for (let i = 0; i < optIds.length; i++) if (optIds[i] !== recIds[i]) return false
-        } else {
-            // Draft-staged attachments may not have server ids yet: match by filename and size.
-            for (let i = 0; i < optFiles.length; i++) {
-                const of = optFiles[i], rf = recFiles[i]
-                if (String(of.name || '') !== String(rf.name || '')) return false
-                if (of.size != null && rf.size != null && Number(of.size) !== Number(rf.size)) return false
+        for (let i = 0; i < optFiles.length; i++) {
+            const of = optFiles[i], rf = recFiles[i]
+            if (of.id && rf.id) {
+                if (of.id !== rf.id) return false
+            } else if (
+                String(of.name || '') !== String(rf.name || '')
+                || (of.size != null && rf.size != null && Number(of.size) !== Number(rf.size))
+            ) {
+                return false
             }
         }
     }
     return true
 }
 
+// Pair optimistic blob preview URLs with their acknowledged server attachments for seamless handoff.
+export function collectPreviewHandoff(pending, record) {
+    const handoffs = []
+    const orphanBlobs = []
+    const optFiles = Array.isArray(pending && pending.files) ? pending.files : []
+    const recFiles = Array.isArray(record && record.files) ? record.files : []
+    for (let i = 0; i < optFiles.length; i++) {
+        const pf = optFiles[i]
+        const blobUrl = pf && typeof pf.previewUrl === 'string' && pf.previewUrl.startsWith('blob:') ? pf.previewUrl : ''
+        if (!blobUrl) continue
+        const rf = (pf.id && recFiles.find((x) => x && x.id === pf.id))
+            || (recFiles.length === optFiles.length ? recFiles[i] : null)
+        if (rf && rf.id) handoffs.push({ id: rf.id, blobUrl, file: rf })
+        else orphanBlobs.push(blobUrl)
+    }
+    return { handoffs, orphanBlobs }
+}
+
 // Drop optimistic user messages that have either arrived in server records or been queued behind another turn.
-export function reconcilePending(pendingList, incomingRecords = [], queue = null) {
+export function reconcilePending(pendingList, incomingRecords = [], queue = null, opts = null) {
     const list = Array.isArray(pendingList) ? pendingList : []
     if (!list.length) return []
     const queuedIds = new Set(((queue && Array.isArray(queue.queued)) ? queue.queued : []).map((m) => m && m.id).filter(Boolean))
-    const remaining = list.filter((p) => !(p && p.jobId && queuedIds.has(p.jobId)))
+    const remaining = []
+    for (const p of list) {
+        if (p && p.jobId && queuedIds.has(p.jobId)) {
+            if (opts && typeof opts.onQueued === 'function') opts.onQueued(p)
+        } else {
+            remaining.push(p)
+        }
+    }
     for (const r of (Array.isArray(incomingRecords) ? incomingRecords : [])) {
         if (!remaining.length) break
         if (!r || r.event !== 'user') continue
         const idx = remaining.findIndex((p) => matchesPending(p, r))
-        if (idx >= 0) remaining.splice(idx, 1)
+        if (idx >= 0) {
+            const [matched] = remaining.splice(idx, 1)
+            if (opts && typeof opts.onAck === 'function') opts.onAck(matched, r)
+        }
     }
     return remaining
 }

@@ -729,7 +729,7 @@ class Life:
         )
         return {"chat": chat, "commands": rows}
 
-    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=()):
+    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
         from . import commands as slash_commands
@@ -752,9 +752,11 @@ class Life:
             self.chats.update(chat, workspace_locked=True)
         if not self.paused:
             self.tree.judge(self._view({"kind": "owner.message", "data": {"text": text, "channel": channel}}))
+        cid = str(client_id).strip() if client_id else None
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
                   **({"expanded_text": expanded.prompt, "command": expanded.name} if expanded is not None else {}),
-                  **({"files": attached} if attached else {}))
+                  **({"files": attached} if attached else {}),
+                  **({"client_id": cid} if cid else {}))
         self._submit(job)
         if text.strip():
             self._maybe_auto_title(chat, text)
@@ -763,17 +765,18 @@ class Life:
             return job.result
         return {"queued": job.id, "chat": chat, **({"command": expanded.name} if expanded is not None else {})}
 
-    def steer(self, chat, text, *, files=()) -> dict:
+    def steer(self, chat, text, *, files=(), client_id=None) -> dict:
         """Deliver a live mid-turn message straight into the active chat brain's Notices queue
         without interrupting running programs. Falls back to normal say() if no turn is active."""
         chat = self._chat(chat)
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
         attached = self.chats.attachments(chat, list(files)) if files else []
+        cid = str(client_id).strip() if client_id else None
         session = self.sessions.get(chat)
-        if session is not None and chat in self.busy and session.steer(text, files=attached):
+        if session is not None and chat in self.busy and session.steer(text, files=attached, client_id=cid):
             return {"steered": True, "chat": chat}
-        return self.say(chat, text, wait=False, files=files)
+        return self.say(chat, text, wait=False, files=files, client_id=cid)
 
     def tell(self, place, entry) -> None:
         """What a place pushed (a space's record entry, a folder's change, an outcome)."""
@@ -2108,7 +2111,8 @@ class Life:
                 answer = session.turn(job.data["text"], channel=job.data.get("channel"),
                                       **({"expanded_text": job.data["expanded_text"]} if job.data.get("expanded_text") else {}),
                                       **({"command": job.data["command"]} if job.data.get("command") else {}),
-                                      **({"files": job.data["files"]} if job.data.get("files") else {}))
+                                      **({"files": job.data["files"]} if job.data.get("files") else {}),
+                                      **({"client_id": job.data["client_id"]} if job.data.get("client_id") else {}))
                 if answer and not str(job.data.get("text") or "").strip():
                     self._maybe_auto_title(chat, answer)
                 self._deliver(chat, answer, channel=job.data.get("channel"))

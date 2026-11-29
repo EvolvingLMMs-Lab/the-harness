@@ -384,14 +384,14 @@ def say(server, body):
     if body.get("place"):
         # The composer's choice of where the work is done (the main conversation's picker).
         text = f"{text}\n\n(Work in the place {body['place']}.)"
-    return found.say(body.get("chat") or "main", text, wait=bool(body.get("wait")), files=body.get("files") or ())
+    return found.say(body.get("chat") or "main", text, wait=bool(body.get("wait")), files=body.get("files") or (), client_id=body.get("client_id"))
 
 
 def steer(server, body):
     """POST {chat, text, files}: deliver a live mid-turn message directly into the running
     chat brain without killing active programs; falls back to queuing if idle."""
     found = _life(server, body)
-    return found.steer(body.get("chat") or "main", body["text"], files=body.get("files") or ())
+    return found.steer(body.get("chat") or "main", body["text"], files=body.get("files") or (), client_id=body.get("client_id"))
 
 
 def attach(server, body):

@@ -81,6 +81,7 @@ function extTone(ext, kind) {
 export function attachmentUrl(item, ctx = {}) {
     if (!item || typeof item !== 'object') return ''
     if (item.previewUrl) return item.previewUrl
+    if (ctx.handoffUrls && item.id && ctx.handoffUrls[item.id]) return ctx.handoffUrls[item.id]
     const tok = sessionKey()
     const appendToken = (u) => {
         if (!u || !tok || u.startsWith('blob:') || u.startsWith('data:') || /[?&]token=/.test(u)) return u
@@ -163,27 +164,35 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
     const files = []
     for (const raw of list) {
         const f = typeof raw === 'string' ? { name: raw } : (raw || {})
+        const img = isImageAttachment(f)
         const url = attachmentUrl(f, ctx)
-        const entry = { name: f.name || (isImageAttachment(f) ? 'image' : 'file'), url, size: f.size, mime: f.mime || f.type || '' }
-        if (isImageAttachment(f) && url) {
+        const entry = { name: f.name || (img ? 'image' : 'file'), url, size: f.size, mime: f.mime || f.type || '' }
+        if (img) {
             images.push(entry)
         } else {
             files.push(entry)
         }
     }
 
-    const allPreview = [...images, ...files.filter((f) => Boolean(f.url))]
+    const allPreview = [...images.filter((im) => Boolean(im.url)), ...files.filter((f) => Boolean(f.url))]
     const allJson = allPreview.length ? esc(JSON.stringify(allPreview)) : ''
+    let previewCursor = 0
     const imagesHtml = images.length
         ? `<div class="msg-att-images" data-lightbox-group="${allJson}">`
-            + images.map((im, idx) => `<button type="button" class="msg-att-img" data-act="att-lightbox" data-idx="${idx}" aria-label="${esc(tt(`查看大图 ${im.name}`, `View image ${im.name}`))}" title="${esc(im.name)}">`
-                + `<img src="${esc(im.url)}" alt="${esc(im.name)}" loading="lazy" data-att-img>`
-                + `<span class="msg-att-broken" hidden>${icon('image', 14)}<span>${esc(im.name)}</span></span>`
-                + `</button>`).join('')
+            + images.map((im) => {
+                if (im.url) {
+                    const idx = previewCursor++
+                    return `<button type="button" class="msg-att-img" data-act="att-lightbox" data-idx="${idx}" aria-label="${esc(tt(`查看大图 ${im.name}`, `View image ${im.name}`))}" title="${esc(im.name)}">`
+                        + `<img src="${esc(im.url)}" alt="${esc(im.name)}" loading="lazy" data-att-img>`
+                        + `<span class="msg-att-broken" hidden>${icon('image', 14)}<span>${esc(im.name)}</span></span>`
+                        + `</button>`
+                }
+                return `<div class="msg-att-img broken" title="${esc(im.name)}">`
+                    + `<span class="msg-att-broken">${icon('image', 14)}<span>${esc(im.name)}</span></span>`
+                    + `</div>`
+            }).join('')
             + `</div>`
         : ''
-
-    let previewCursor = images.length
     const filesHtml = files.length
         ? `<div class="msg-att-files" data-lightbox-group="${allJson}">`
             + files.map((f) => {

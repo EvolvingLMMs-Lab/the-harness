@@ -207,3 +207,49 @@ class LifeTests(TestCase):
         self.assertIn("older_events_summary", shown)
         self.assertIn("old question", shown)
         again.close()
+
+    def test_say_and_steer_persist_client_id_and_attachments_on_user_record(self):
+        from harness_agent import host as agent_host
+
+        chat = Recorder(["got it"])
+        life = self.life(chat)
+        try:
+            att = life.chats.attach("main", "shot.png", b"\x89PNG\r\n\x1a\n", "image/png")
+            svc = type("Svc", (), {"life": lambda _self, _id: life})()
+            server = type("Srv", (), {"background": {"agent": svc}})()
+            res = agent_host.say(server, {
+                "identity": "default",
+                "chat": "main",
+                "text": "check screenshot",
+                "files": [att["id"]],
+                "client_id": "p-client-42",
+            })
+            self.assertIn("queued", res)
+            wait_for(lambda: len(self.records(life, "main", "reply")) == 1)
+            users = self.records(life, "main", "user")
+            self.assertEqual(len(users), 1)
+            self.assertEqual(users[0].get("client_id"), "p-client-42")
+            self.assertEqual(len(users[0].get("files") or []), 1)
+            self.assertEqual(users[0]["files"][0]["id"], att["id"])
+
+            # Verify Session.steer also persists client_id and serialized files on its user record
+            session = life.sessions["main"]
+            sent_msgs = []
+            fake_run = type("Run", (), {
+                "status": "RUNNING",
+                "send_message": lambda _self, msg, files=(): sent_msgs.append((msg, list(files))),
+            })()
+            session._in_turn = True
+            session._task_run = fake_run
+            try:
+                ok = session.steer("follow up", files=[att], client_id="p-steer-7")
+                self.assertTrue(ok)
+            finally:
+                session._in_turn = False
+                session._task_run = None
+            steered_users = [u for u in self.records(life, "main", "user") if u.get("steered")]
+            self.assertEqual(len(steered_users), 1)
+            self.assertEqual(steered_users[0].get("client_id"), "p-steer-7")
+            self.assertEqual(steered_users[0]["files"][0]["id"], att["id"])
+        finally:
+            life.close()

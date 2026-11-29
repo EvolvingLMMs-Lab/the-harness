@@ -24,7 +24,8 @@ import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
-import { reconcilePending, mergeChatRecords } from './chat.js'
+import { reconcilePending, collectPreviewHandoff, mergeChatRecords } from './chat.js'
+import { attachmentUrl } from './attachments.js'
 import * as composer from './composer.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
@@ -50,7 +51,7 @@ const DRAFT_CHAT = '__draft__'
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [] }, chats: [], chat: 'main',
     draft: null,
-    records: {}, pending: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
+    records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
     usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
     showTimeline: prefs.get('timeline.show', false), expect: 0, hasQueue: true,
     workspaceStats: {},
@@ -78,11 +79,13 @@ app.navForward = () => {
 }
 app.forgetChat = (chat) => {
     if (!chat) return
+    revokePendingBlobs(app.pending[chat])
+    clearHandoff(chat)
     const pruned = sidebar.pruneNavHistory(navHistory, navIndex, chat)
     navHistory.length = 0
     navHistory.push(...pruned.history)
     navIndex = pruned.index
-    for (const bag of [app.records, app.pending, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.workspaceStats]) {
+    for (const bag of [app.records, app.pending, app.handoff, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.workspaceStats]) {
         if (bag && chat in bag) delete bag[chat]
     }
     delete lastSseBusyAt[chat]
@@ -259,13 +262,54 @@ app.dropPending = (chat, clientId) => {
     if (next.length) app.pending[chat] = next; else delete app.pending[chat]
     if (app.view === 'chat' && app.chat === chat) drawChat()
 }
+function revokeBlobUrl(url) {
+    if (typeof url === 'string' && url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+    }
+}
+function revokePendingBlobs(entries) {
+    for (const entry of (Array.isArray(entries) ? entries : [])) {
+        for (const f of (Array.isArray(entry && entry.files) ? entry.files : [])) {
+            if (f && f.previewUrl) revokeBlobUrl(f.previewUrl)
+        }
+    }
+}
+function clearHandoff(chat) {
+    const bag = app.handoff && app.handoff[chat]
+    if (!bag) return
+    for (const url of Object.values(bag)) revokeBlobUrl(url)
+    delete app.handoff[chat]
+}
+function handOffPending(chat, pending, record) {
+    const { handoffs, orphanBlobs } = collectPreviewHandoff(pending, record)
+    for (const blobUrl of orphanBlobs) revokeBlobUrl(blobUrl)
+    for (const { id, blobUrl, file } of handoffs) {
+        const serverUrl = attachmentUrl({ ...file, previewUrl: '' }, { identity: app.identity.id, chat })
+        if (!app.handoff[chat]) app.handoff[chat] = {}
+        const prev = app.handoff[chat][id]
+        if (prev && prev !== blobUrl) revokeBlobUrl(prev)
+        app.handoff[chat][id] = blobUrl
+        if (!serverUrl || typeof Image === 'undefined') continue
+        const img = new Image()
+        img.addEventListener('load', () => {
+            if (!app.handoff[chat] || app.handoff[chat][id] !== blobUrl) return
+            delete app.handoff[chat][id]
+            if (!Object.keys(app.handoff[chat]).length) delete app.handoff[chat]
+            revokeBlobUrl(blobUrl)
+            if (app.view === 'chat' && app.chat === chat) drawChat()
+        }, { once: true })
+        img.src = serverUrl
+    }
+}
 app.markPendingJob = (chat, clientId, jobId) => {
     const cur = app.pending[chat]
     if (!cur || !cur.length || !jobId) return
     const hit = cur.find((p) => p.clientId === clientId)
     if (!hit) return
     hit.jobId = jobId
-    const next = reconcilePending(cur, [], app.queue[chat])
+    const next = reconcilePending(cur, [], app.queue[chat], {
+        onQueued: (p) => revokePendingBlobs([p]),
+    })
     if (next.length !== cur.length) {
         if (next.length) app.pending[chat] = next; else delete app.pending[chat]
         if (app.view === 'chat' && app.chat === chat) drawChat()
@@ -320,7 +364,10 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
     if (got.context) app.context[chat] = got.context
     if (got.queue) app.queue[chat] = got.queue
     if (app.pending[chat] && app.pending[chat].length) {
-        const nextPending = reconcilePending(app.pending[chat], unseen, app.queue[chat])
+        const nextPending = reconcilePending(app.pending[chat], unseen, app.queue[chat], {
+            onAck: (p, r) => handOffPending(chat, p, r),
+            onQueued: (p) => revokePendingBlobs([p]),
+        })
         if (nextPending.length) app.pending[chat] = nextPending; else delete app.pending[chat]
     }
     if (typeof got.busy === 'boolean') {
@@ -418,7 +465,9 @@ async function openChat(chat) {
     }
     if (app.isDraft(chat)) return newChat(app.draft || {})
     const root = $('.app')
+    const prevChat = app.chat
     if (app.view === 'chat') composer.leave(app)
+    if (prevChat && prevChat !== chat) clearHandoff(prevChat)
     app.view = 'chat'; app.chat = chat
     const hit = app.chats.find((c) => c.chat === chat)
     if (hit && hit.unread) hit.unread = 0
@@ -559,10 +608,10 @@ app.updateDraft = (patch = {}) => {
     app.draft = { ...(app.draft || {}), ...patch }
     if (app.view === 'chat' && app.isDraft()) drawChat()
 }
-app.adoptDraft = (realChat, draft = {}, { clientId = null } = {}) => {
-    const movedPending = clientId && app.pending[DRAFT_CHAT]
+app.adoptDraft = (realChat, draft = {}, { clientId = null, files = null } = {}) => {
+    const movedPending = (clientId && app.pending[DRAFT_CHAT]
         ? app.pending[DRAFT_CHAT].filter((p) => p.clientId === clientId)
-        : []
+        : []).map((p) => (Array.isArray(files) ? { ...p, files } : p))
     if (clientId && app.pending[DRAFT_CHAT]) {
         const rest = app.pending[DRAFT_CHAT].filter((p) => p.clientId !== clientId)
         if (rest.length) app.pending[DRAFT_CHAT] = rest; else delete app.pending[DRAFT_CHAT]
@@ -663,7 +712,9 @@ async function useIdentity(id) {
     if (!r.ok) return said(r)
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
-    Object.assign(app, { draft: null, records: {}, pending: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
+    for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
+    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
     navHistory.length = 0; navIndex = -1
     settings.follow()
     await loadIdentity(); await refreshList(); await slow()
@@ -820,6 +871,8 @@ async function rewindTo(seq, { resend = false } = {}) {
     if (res.data && Array.isArray(res.data.chats)) app.chats = res.data.chats
     const kept = Array.isArray(rw.records) ? rw.records : []
     app.records[chat] = kept
+    revokePendingBlobs(app.pending[chat])
+    clearHandoff(chat)
     delete app.pending[chat]
     app.last[chat] = kept.length ? kept[kept.length - 1].seq : 0
     app.live[chat] = null

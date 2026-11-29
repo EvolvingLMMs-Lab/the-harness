@@ -105,8 +105,25 @@ globalThis.setTimeout = (...args) => {
     return timer
 }
 
-// Controllable /api/agent/say request queue.
+let nextBlobId = 0
+const revokedBlobs = []
+URL.createObjectURL = () => `blob:test-${++nextBlobId}`
+URL.revokeObjectURL = (u) => { revokedBlobs.push(u) }
+globalThis.FileReader = class MockFileReader {
+    readAsDataURL(file) {
+        queueMicrotask(() => {
+            this.result = `data:${(file && file.type) || 'application/octet-stream'};base64,aGVsbG8=`
+            if (this.onload) this.onload()
+        })
+    }
+}
+
+// Controllable /api/agent/* request queues.
 const pendingSays = []
+const attachCalls = []
+const deletedChats = []
+let nextCreatedChatId = 0
+let attachHandler = null
 globalThis.fetch = (url, opts = {}) => {
     const u = String(url)
     if (u.startsWith('/api/agent/commands')) {
@@ -116,6 +133,37 @@ globalThis.fetch = (url, opts = {}) => {
             statusText: 'OK',
             json: async () => ({ commands: [] }),
             text: async () => JSON.stringify({ commands: [] }),
+        })
+    }
+    if (u === '/api/agent/new_chat') {
+        const chatId = `chat-created-${++nextCreatedChatId}`
+        return Promise.resolve({
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () => JSON.stringify({ chat: chatId }),
+        })
+    }
+    if (u === '/api/agent/chats') {
+        const payload = JSON.parse(opts.body || '{}')
+        if (payload.action === 'delete') deletedChats.push(payload.chat)
+        return Promise.resolve({
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () => JSON.stringify({ chats: [] }),
+        })
+    }
+    if (u === '/api/agent/attach') {
+        const payload = JSON.parse(opts.body || '{}')
+        attachCalls.push(payload)
+        if (attachHandler) return attachHandler(payload)
+        const id = `att-${attachCalls.length}`
+        return Promise.resolve({
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            text: async () => JSON.stringify({ id, name: payload.name, mime: payload.type, url: `/api/app/attachments/${id}?chat=${payload.chat}` }),
         })
     }
     if (u === '/api/agent/say') {
@@ -187,9 +235,17 @@ function switchIdentity(app, nextIdentity, nextChat = 'main') {
 
 function resetHarness() {
     pendingSays.length = 0
+    attachCalls.length = 0
+    deletedChats.length = 0
+    revokedBlobs.length = 0
+    attachHandler = null
     storage.clear()
     textarea.value = ''
     textarea.disabled = false
+    textarea.listeners.clear()
+    form.listeners.clear()
+    fileInput.listeners.clear()
+    chatArea.listeners.clear()
     body.children = []
 }
 
@@ -401,4 +457,118 @@ test('programmatic send(app, given) does not overwrite or clear an existing type
     await okGiven
     assert.equal(textarea.value, 'my typed draft')
     assert.equal(readStoredDrafts()['id1/chat-a'], 'my typed draft')
+})
+
+test('draft chat send with image attachment preserves previewUrl, updates adopted pending files, sends client_id, and defers blob revoke to handoff', async () => {
+    resetHarness()
+    const DRAFT = '__draft__'
+    const app = makeApp({ identity: 'id1', chat: DRAFT })
+    app.DRAFT_CHAT = DRAFT
+    app.isDraft = (c = app.chat) => c === DRAFT
+    app.draft = {}
+    app.pending = {}
+    app.addPending = (c, entry) => { app.pending[c] = [...(app.pending[c] || []), entry] }
+    app.dropPending = (c, cid) => { app.pending[c] = (app.pending[c] || []).filter((p) => p.clientId !== cid) }
+    const adoptedCalls = []
+    app.adoptDraft = (realChat, draftSpec, opts = {}) => {
+        adoptedCalls.push({ realChat, opts })
+        const moved = (app.pending[DRAFT] || [])
+            .filter((p) => p.clientId === opts.clientId)
+            .map((p) => (Array.isArray(opts.files) ? { ...p, files: opts.files } : p))
+        delete app.pending[DRAFT]
+        app.pending[realChat] = moved
+        app.chat = realChat
+    }
+    composer.mount(app)
+    composer.show(app)
+
+    // Paste an image into the draft chat (Windows may provide empty file.type for .png)
+    let prevented = false
+    textarea.dispatch('paste', {
+        clipboardData: { files: [{ name: 'image.png', size: 24332, type: '' }] },
+        preventDefault() { prevented = true },
+    })
+    assert.equal(prevented, true)
+    assert.equal(attachCalls.length, 0, 'draft attachment stays local until first send')
+
+    textarea.value = '为啥卡住了'
+    const sendPromise = composer.send(app)
+    // Immediately after send starts: optimistic bubble already has previewUrl so it renders in the image slot
+    assert.equal(app.pending[DRAFT].length, 1)
+    const initialPending = app.pending[DRAFT][0]
+    assert.ok(initialPending.clientId)
+    assert.equal(initialPending.files.length, 1)
+    assert.match(initialPending.files[0].previewUrl, /^blob:test-/)
+
+    // Wait for newChat + uploadFileToChat + adoptDraft + say request
+    for (let i = 0; i < 20 && pendingSays.length === 0; i++) await new Promise((r) => setTimeout(r, 1))
+    assert.equal(attachCalls.length, 1)
+    assert.equal(adoptedCalls.length, 1)
+    const realChat = adoptedCalls[0].realChat
+    assert.equal(app.pending[DRAFT], undefined)
+    assert.equal(app.pending[realChat].length, 1)
+    const adoptedFile = app.pending[realChat][0].files[0]
+    assert.equal(adoptedFile.id, 'att-1', 'adopted pending file must receive uploaded server id')
+    assert.match(adoptedFile.url, /\/api\/app\/attachments\/att-1/)
+    assert.equal(adoptedFile.previewUrl, initialPending.files[0].previewUrl, 'previewUrl stays attached for handoff')
+
+    // /api/agent/say carries both uploaded file id and end-to-end client_id
+    assert.equal(pendingSays.length, 1)
+    assert.deepStrictEqual(pendingSays[0].payload.files, ['att-1'])
+    assert.equal(pendingSays[0].payload.client_id, initialPending.clientId)
+
+    pendingSays[0].succeed({ queued: 'q-draft', chat: realChat })
+    await sendPromise
+    assert.equal(revokedBlobs.length, 0, 'blob preview must not be revoked prematurely before server image handoff completes')
+})
+
+test('draft chat partial multi-attachment upload failure deletes temp chat and resets uploaded ids for clean retry', async () => {
+    resetHarness()
+    const DRAFT = '__draft__'
+    const app = makeApp({ identity: 'id2', chat: DRAFT })
+    app.DRAFT_CHAT = DRAFT
+    app.isDraft = (c = app.chat) => c === DRAFT
+    app.draft = {}
+    app.pending = {}
+    app.addPending = (c, entry) => { app.pending[c] = [...(app.pending[c] || []), entry] }
+    app.dropPending = (c, cid) => { app.pending[c] = (app.pending[c] || []).filter((p) => p.clientId !== cid) }
+    app.adoptDraft = (realChat, _spec, opts = {}) => {
+        delete app.pending[DRAFT]
+        app.chat = realChat
+    }
+    composer.mount(app)
+    composer.show(app)
+
+    // Attach two images via paste on draft chat
+    textarea.dispatch('paste', {
+        clipboardData: { files: [{ name: 'a.png', size: 100, type: 'image/png' }, { name: 'b.png', size: 200, type: 'image/png' }] },
+        preventDefault() {},
+    })
+    // First upload succeeds, second upload fails
+    let attempt = 0
+    attachHandler = (payload) => {
+        attempt += 1
+        if (attempt === 2) {
+            return Promise.resolve({ ok: false, status: 500, statusText: 'Err', text: async () => JSON.stringify({ error: 'disk full' }) })
+        }
+        const id = `att-retry-${attempt}`
+        return Promise.resolve({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ id, name: payload.name, mime: payload.type, url: `/api/app/attachments/${id}` }) })
+    }
+
+    textarea.value = 'two images'
+    await composer.send(app)
+    assert.equal(deletedChats.length, 1, 'temp chat deleted on partial upload failure')
+    assert.equal(app.pending[DRAFT].length, 0, 'optimistic bubble dropped on upload failure')
+    assert.equal(pendingSays.length, 0)
+    assert.equal(textarea.value, 'two images')
+
+    // Retrying now must re-upload BOTH files to the newly created chat (not reuse stale id from deleted chat)
+    const beforeRetryCount = attachCalls.length
+    const retrySend = composer.send(app)
+    for (let i = 0; i < 20 && pendingSays.length === 0; i++) await new Promise((r) => setTimeout(r, 1))
+    assert.equal(attachCalls.length - beforeRetryCount, 2, 'both files must be re-uploaded to the new chat')
+    assert.equal(pendingSays.length, 1)
+    assert.deepStrictEqual(pendingSays[0].payload.files, ['att-retry-3', 'att-retry-4'])
+    pendingSays[0].succeed()
+    await retrySend
 })

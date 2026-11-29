@@ -187,15 +187,16 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, liveRow, reconcilePending, mergeChatRecords } = await import('./chat.js')
+const { rows, liveRow, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
 const { setLanguage, language } = await import('./i18n.js')
 
-function makeApp({ chat = 'c1', records = [], pending = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
+function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
     return {
         identity: { id: 'default', name: 'Harness' },
         chat,
         records: { [chat]: records },
         pending,
+        handoff,
         loaded: { [chat]: loaded },
         problems: {},
         live: { [chat]: live },
@@ -599,6 +600,66 @@ test('reconcilePending handles place suffix, slash commands, repeated messages, 
         text: 'Follow up', serverText: 'Follow up',
     }]
     assert.equal(reconcilePending(queuedPending, [], { queued: [{ id: 'job-99', text: 'Follow up' }] }).length, 0)
+})
+
+test('draft image optimistic bubble matches server UI, reconciles via client_id and hands off blob preview without duplicates', () => {
+    const chat = 'chat-draft-img'
+    const now = Date.now() / 1000
+    const pending = {
+        [chat]: [{
+            event: 'user', optimistic: true, clientId: 'p-img-1', afterSeq: 0,
+            text: '为啥卡住了', serverText: '为啥卡住了', time: now,
+            files: [{ id: null, name: 'image.png', mime: 'image/png', type: 'image/png', size: 24332, url: '', previewUrl: 'blob:draft-shot' }],
+        }],
+    }
+    // 1. Optimistic frame renders image thumbnail outside bubble (no file-card degradation)
+    draw(makeApp({ chat, records: [], pending, busy: false }))
+    let wraps = feed.querySelectorAll('.pe-user-wrap')
+    assert.equal(wraps.length, 1)
+    const optImg = wraps[0].querySelector('.msg-att-img img')
+    assert.ok(optImg, 'optimistic image must render in .msg-att-img slot')
+    assert.equal(optImg.getAttribute('src'), 'blob:draft-shot')
+    assert.equal(wraps[0].querySelector('.msg-att-card'), null, 'optimistic image must never render as a file card')
+
+    // 2. Server confirms with client_id + uploaded attachment id: exact ack + blob preview handoff
+    const serverRecs = [{
+        seq: 3, event: 'user', client_id: 'p-img-1', text: '为啥卡住了', time: now + 0.2,
+        files: [{ id: 'f09d087cc23', name: 'image.png', mime: 'image/png', type: 'image/png', size: 24332, url: '/api/app/attachments/f09d087cc23' }],
+    }]
+    const handoff = {}
+    pending[chat] = reconcilePending(pending[chat], serverRecs, null, {
+        onAck(p, r) {
+            const { handoffs } = collectPreviewHandoff(p, r)
+            assert.equal(handoffs.length, 1)
+            assert.equal(handoffs[0].id, 'f09d087cc23')
+            assert.equal(handoffs[0].blobUrl, 'blob:draft-shot')
+            handoff[chat] = { [handoffs[0].id]: handoffs[0].blobUrl }
+        },
+    })
+    assert.equal(pending[chat].length, 0, 'client_id ack must remove optimistic bubble even when draft file id was null')
+
+    // 3. During handoff: single confirmed bubble still displays blob preview seamlessly
+    draw(makeApp({ chat, records: serverRecs, pending, handoff, busy: true }))
+    wraps = feed.querySelectorAll('.pe-user-wrap')
+    assert.equal(wraps.length, 1, 'no duplicate bubble after server ack')
+    assert.equal(wraps[0].getAttribute('data-seq'), '3')
+    assert.equal(wraps[0].querySelector('.msg-att-img img').getAttribute('src'), 'blob:draft-shot')
+
+    // 4. After server image preload finishes and handoff clears: switches cleanly to server URL
+    delete handoff[chat]
+    draw(makeApp({ chat, records: serverRecs, pending, handoff, busy: true }))
+    wraps = feed.querySelectorAll('.pe-user-wrap')
+    assert.equal(wraps.length, 1)
+    assert.match(wraps[0].querySelector('.msg-att-img img').getAttribute('src'), /\/api\/app\/attachments\/f09d087cc23/)
+
+    // 5. Legacy host fallback (no client_id) still matches null-id draft files by name+size and rejects mismatches
+    const legacyPending = [{
+        event: 'user', optimistic: true, clientId: 'p-leg', afterSeq: 0,
+        text: 'hello', serverText: 'hello',
+        files: [{ id: null, name: 'shot.png', size: 1234 }],
+    }]
+    assert.equal(reconcilePending(legacyPending, [{ seq: 1, event: 'user', text: 'hello', files: [{ id: 'a1', name: 'other.png', size: 1234 }] }]).length, 1)
+    assert.equal(reconcilePending(legacyPending, [{ seq: 1, event: 'user', text: 'hello', files: [{ id: 'a1', name: 'shot.png', size: 1234 }] }]).length, 0)
 })
 
 test('optimistic user messages stay isolated per chat across switching and roll back on failure', () => {

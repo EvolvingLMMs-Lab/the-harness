@@ -15,7 +15,7 @@ import { esc, tt, modelName } from './i18n.js'
 import { get, post, failed, agent } from './api.js'
 import { $, ic, toast, said, menu, closeMenu, confirm, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
-import { renderAttachments, attachmentUrl, openAttachmentPreview } from './attachments.js'
+import { renderAttachments, attachmentUrl, openAttachmentPreview, isImageAttachment } from './attachments.js'
 import { perChat } from './prefs.js'
 import { label } from './keys.js'
 import * as models from './models.js'
@@ -812,7 +812,17 @@ export async function send(app, given) {
     // the main conversation says where with each message; a chat opened on a place works there by itself
     const at = whereOf(app)
     const place = at && at.kind === 'main' && at.place ? at.place : null
-    let clientId = null
+    const toPendingFiles = (list) => list.map((f) => ({
+        id: f.id || null,
+        name: f.name,
+        mime: f.mime || f.type || '',
+        type: f.type || f.mime || '',
+        size: f.size,
+        url: f.url || '',
+        ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
+    }))
+    const clientId = `p-${++pendingSeq}-${Date.now()}`
+    let pendingAdded = false
     if (typed) {
         if (key(app) === originKey && shown === originKey) {
             clearTimeout(saving)
@@ -828,11 +838,7 @@ export async function send(app, given) {
         if (key(app) === originKey) drawFiles(app)
     }
     if (isIdle && typeof app.addPending === 'function') {
-        clientId = `p-${++pendingSeq}-${Date.now()}`
-        const pendingFiles = sentFiles.map((f) => ({
-            id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size,
-            url: f.url || '', ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
-        }))
+        const pendingFiles = toPendingFiles(sentFiles)
         app.addPending(chat, {
             event: 'user',
             optimistic: true,
@@ -843,6 +849,7 @@ export async function send(app, given) {
             time: Date.now() / 1000,
             ...(pendingFiles.length ? { files: pendingFiles } : {}),
         })
+        pendingAdded = true
     }
     const isDraftSend = !!(app.isDraft && app.isDraft(chat))
     const draftSpec = isDraftSend ? { ...(app.draft || {}) } : null
@@ -865,7 +872,7 @@ export async function send(app, given) {
                 } : {}),
             })
             if (!created.ok || !created.data || !created.data.chat) {
-                if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
+                if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
                 if (sentFiles.length) {
                     mine.files = [...sentFiles, ...mine.files]
                     if (key(app) === originKey) drawFiles(app)
@@ -876,31 +883,36 @@ export async function send(app, given) {
             targetChat = created.data.chat
             if (sentFiles.length) {
                 const uploadedIds = []
+                const newlyUploaded = []
                 for (const item of sentFiles) {
                     if (item.id) { uploadedIds.push(item.id); continue }
                     const up = await uploadFileToChat(identity, targetChat, item)
                     if (!up.ok) {
                         await agent.chatsAct(identity, 'delete', targetChat)
-                        if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
+                        for (const u of newlyUploaded) { u.id = null; u.url = null; u.state = 'local' }
+                        if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(chat, clientId)
                         mine.files = [...sentFiles, ...mine.files]
                         if (key(app) === originKey) drawFiles(app)
                         if (typed) restoreFailedDraft(app, origin, originKey, text)
                         return said(up, tt('附件上传失败', 'Attachment upload failed'))
                     }
+                    newlyUploaded.push(item)
                     uploadedIds.push(up.id)
                 }
                 fileIds = uploadedIds
-                if (clientId && app.identity.id === identity && typeof app.updatePendingFiles === 'function') {
-                    app.updatePendingFiles(chat, clientId, sentFiles.map((f) => ({
-                        id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size, url: f.url || '',
-                    })))
-                }
             }
             if (app.identity.id === identity && typeof app.adoptDraft === 'function') {
-                app.adoptDraft(targetChat, draftSpec, { clientId })
+                app.adoptDraft(targetChat, draftSpec, {
+                    clientId: pendingAdded ? clientId : null,
+                    ...(sentFiles.length ? { files: toPendingFiles(sentFiles) } : {}),
+                })
             }
         }
-        r = await agent.say(identity, targetChat, text, { ...(place ? { place } : {}), ...(fileIds.length ? { files: fileIds } : {}) })
+        r = await agent.say(identity, targetChat, text, {
+            ...(place ? { place } : {}),
+            ...(fileIds.length ? { files: fileIds } : {}),
+            ...(pendingAdded ? { client_id: clientId } : {}),
+        })
     } finally {
         sending.delete(originKey)
     }
@@ -908,7 +920,7 @@ export async function send(app, given) {
         // not sent: remove optimistic bubble and restore words + attachments
         const failOrigin = { identity: { id: identity }, chat: targetChat }
         const failKey = `${identity}/${targetChat}`
-        if (clientId && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(targetChat, clientId)
+        if (pendingAdded && app.identity.id === identity && typeof app.dropPending === 'function') app.dropPending(targetChat, clientId)
         if (sentFiles.length) {
             const targetMine = of(failOrigin)
             targetMine.files = [...sentFiles, ...targetMine.files]
@@ -917,7 +929,10 @@ export async function send(app, given) {
         if (typed) restoreFailedDraft(app, failOrigin, failKey, text)
         return said(r, tt('发送失败', 'Failed to send'))
     }
-    for (const f of sentFiles) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
+    // When pending/handoff owns the previewUrl, app.js revokes it once the server image loads.
+    if (!pendingAdded) {
+        for (const f of sentFiles) if (f.previewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(f.previewUrl)
+    }
     if (clientId && r.data && r.data.queued && app.identity.id === identity && typeof app.markPendingJob === 'function') {
         app.markPendingJob(targetChat, clientId, r.data.queued)
     }
@@ -984,8 +999,9 @@ function attach(app, files) {
     const isDraft = !!(app.isDraft && app.isDraft())
     for (const file of files) {
         const mime = file.type || 'application/octet-stream'
-        const item = { file, name: file.name || tt('粘贴的图片', 'pasted image'), size: file.size, type: mime, mime, state: isDraft ? 'local' : 'uploading', id: null, url: null,
-            previewUrl: mime.startsWith('image/') ? URL.createObjectURL(file) : null }
+        const name = file.name || tt('粘贴的图片', 'pasted image')
+        const item = { file, name, size: file.size, type: mime, mime, state: isDraft ? 'local' : 'uploading', id: null, url: null,
+            previewUrl: isImageAttachment({ name, mime }) && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null }
         mine.files.push(item)
         if (!isDraft) upload(app, item)
     }

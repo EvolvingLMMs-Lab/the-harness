@@ -61,6 +61,40 @@ test('message mode renders clickable preview cards sharing one unified lightbox 
     assert.match(filesHtml, /JSON · 2 B/)
 })
 
+test('message mode keeps images in .msg-att-images across previewUrl, handoffUrls, server url, and missing-url fallback', () => {
+    // 1. Local optimistic image (draft chat before upload: id=null, url='', previewUrl set)
+    const opt = renderAttachments(
+        [{ id: null, name: 'image.png', size: 24332, mime: 'image/png', url: '', previewUrl: 'blob:draft-img' }],
+        'message',
+        { identity: 'default', chat: '__draft__' },
+    )
+    assert.match(opt.imagesHtml, /class="msg-att-img"/)
+    assert.match(opt.imagesHtml, /src="blob:draft-img"/)
+    assert.equal(opt.filesHtml, '', 'optimistic image must render in the same image slot, never as a file card')
+
+    // 2. Server-acknowledged image during preview handoff uses blob URL until server copy preloads
+    const handoff = renderAttachments(
+        [{ id: 'f09d087cc23', name: 'image.png', size: 24332, mime: 'image/png', url: '/api/app/attachments/f09d087cc23' }],
+        'message',
+        { identity: 'default', chat: 'c1', handoffUrls: { f09d087cc23: 'blob:draft-img' } },
+    )
+    assert.match(handoff.imagesHtml, /src="blob:draft-img"/)
+    assert.equal(handoff.filesHtml, '')
+
+    // 3. Even if an image lacks both previewUrl and url, it stays in .msg-att-images (never degrades to .msg-att-card)
+    const missingUrl = renderAttachments(
+        [
+            { id: null, name: 'missing.png', size: 24332, mime: 'image/png', url: '' },
+            { id: 'doc1', name: 'notes.md', size: 512, mime: 'text/markdown', url: '/api/app/attachments/doc1' },
+        ],
+        'message',
+        { identity: 'default', chat: 'c1' },
+    )
+    assert.match(missingUrl.imagesHtml, /class="msg-att-img broken"/)
+    assert.ok(!missingUrl.filesHtml.includes('missing.png'), 'image without URL must not degrade into a bubble file card')
+    assert.match(missingUrl.filesHtml, /class="att-card msg-att-card" data-act="att-preview" data-idx="0"/)
+})
+
 test('app.css enforces identical 180x52 dimensions across all .att-card attachments', () => {
     const css = readFileSync(new URL('../app.css', import.meta.url), 'utf-8')
     assert.match(css, /\.att-card\s*\{[^}]*width:\s*180px[^}]*height:\s*52px/)
