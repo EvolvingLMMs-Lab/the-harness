@@ -1,22 +1,21 @@
-# Persistent agent
+# Ghost Bot (Persistent Agent)
 
-The optional agent package owns identities: an agent that lasts, with a name, a persona,
-private memory, conversations and a learning library of its own. The Harness core
-independently performs natural-language tasks, benchmark episodes and learning; it never
-imports this package.
+The optional `agent` package owns **Ghost Bots** (persistent identities): an autonomous agent that lasts across restarts, with a name, a `SOUL.md` persona, private/project memory, conversations, a 21-node zero-cron Behavior Tree (`T_0`), and a learning library + `PolicyCompiler` of its own. The Harness core independently performs natural-language tasks, benchmark episodes and learning; it never imports this package.
+
+`the-harness ghost` and `the-harness agent` (as well as `harness ghost` and `harness agent`, `/ghost` and `/agent`, `Ghost` and `Agent` in Python SDK, `/api/ghost/*` and `/api/agent/*`, and `ghost.*` and `agent.*` settings) are **100% equivalent**:
 
 ```sh
-harness agent new work --name "工作助手"
-harness agent use work
-harness agent say "Remember that PRs must be in English"
-harness agent say "Continue our discussion" --session SESSION_ID --json
-harness agent --folder ./project
-harness agent list -v
-harness agent about
-harness agent rename "小林"
-harness agent memory
-harness agent delete work
-harness --identity work
+the-harness ghost new work --name "工作助手"
+the-harness ghost use work
+the-harness ghost say "Remember that PRs must be in English"
+the-harness ghost say "Continue our discussion" --session SESSION_ID --json
+the-harness ghost --folder ./project
+the-harness ghost list -v
+the-harness ghost about
+the-harness ghost rename "小林"
+the-harness ghost memory
+the-harness ghost delete work
+the-harness --identity work
 ```
 
 ## Identities

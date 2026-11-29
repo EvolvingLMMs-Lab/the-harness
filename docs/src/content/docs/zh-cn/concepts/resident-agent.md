@@ -1,13 +1,15 @@
 ---
-title: "常驻的 agent"
-description: "Harness 的 agent 身份怎样自己一直工作：常驻服务，时刻判断的反应树，只在需要想的时候才叫醒模型，记录它做过什么的日历，安全层，批准，学习，每日预算和四种前端。"
+title: "Ghost Bot（常驻 Agent）"
+description: "Harness 的 Ghost Bot 如何在四层架构下持续自主工作：常驻服务、零定时 21 节点行为树、以 SOUL.md 为一等先验的语言模型唤醒、System 2 到 System 1 策略编译器、安全层、审批与四种前端。"
 ---
 
-agent 身份（[保留 agent 身份](/docs/zh-cn/use/identities/)）不是一个打开、关掉的 app。装好以后它就一直在工作：看着你给它接上的地方，应对那里发生的事，在预算内做自己的事，并且学习。app、终端和聊天渠道只是和它说话、看它的方式；关掉它们什么也不会改变。
+**Ghost Bot**（[保留 Ghost Bot 身份](/docs/zh-cn/use/identities/)）不是一个打开、关掉的 app。装好以后它就在四层架构（语言模型、程序与习得策略、反应层、安全层）中持续工作：观察你接入的环境，按 `SOUL.md` 决定何时发声、只读探索或保持沉默，将重复决策编译为零成本反应树节点，并在预算与安全边界内学习。app、终端（`the-harness` / `harness`）和聊天渠道都连接到同一个常驻服务；关掉它们什么也不会改变。
+
+在所有用户面入口中，**`ghost` 与 `agent` 严格等价**：`the-harness ghost` ≡ `the-harness agent`、`/ghost` ≡ `/agent`、`from harness.sdk import Ghost`（`Ghost is Agent`）、`/api/ghost/*` ≡ `/api/agent/*`、`ghost.*` ≡ `agent.*` 配置键。
 
 ## 一直在工作
 
-会话主机把每个身份的**生活**作为常驻服务来运行。登录项在你登录时启动主机（`the-harness host install`），只要还有一个身份在生活，主机就不退出。终端里的 `the-harness`、`the-harness agent`、Python API、app 和聊天渠道都接到同一个生活上。
+会话主机把每个 Ghost Bot 的**生活**作为常驻服务来运行。登录项在你登录时启动主机（`the-harness host install`），只要还有一个 Ghost Bot 在运行，主机就不退出。终端里的 `the-harness`、`the-harness ghost`（等价 `the-harness agent`）、Python API（`Ghost`）、app 和聊天渠道都接到同一个常驻服务上。
 
 它的对话：
 
@@ -27,7 +29,9 @@ agent 身份（[保留 agent 身份](/docs/zh-cn/use/identities/)）不是一个
 | 应对 | 五种之一：调用技能、叫醒模型、停下、提醒你、什么都不做。 |
 | 位置 | 它挂在哪个节点下以及在那里的次序。前面的节点会打断后面节点正在做的事。 |
 
-每个身份自带三个节点，可以停用，不能删除：*被点名或冲着它来 → 叫醒它*、*动作结果为失败或未知 → 叫醒它*、*需要批准 → 提醒你*。你描述一个即使它被动时也必须发生的反应（"电量低于 20% 就停下"），它会立刻成为节点，标为*主人添加*，挂在最贴切的分支下。你说的其他话是偏好，记进记忆。目标、计划和做事的方法从不进树；做事的方法是技能。
+每个 Ghost Bot 自带 21 个零定时最小初始核心节点（`T_0`，format 4），可由主人停用、不可删除，按三级优先级组织：即时保护与关键告警（`desktop_yield`、`approval_waiting`、`channel_login_expired`、`sleep_notice`）、主人与被动反应层（`owner_message`、`owner_calendar_due`、`learned_reactive`、`named`、`action_failed`），以及自主预算截断层（`awake_own` → `deferred_wakeup`、`learning_evolution`、`proactive_act`、`practice_due`）。在 `proactive_wakes` 底部，通用回退叶 `unhandled_world`（`{"event": "*", "match": {"scope": "world"}}`，带感官合并与冷却节流）会将未被上方已编译反射吸收的外部世界变化交给语言模型（System 2），由 `SOUL.md` 作为一等先验决定主动交流、只读检查、记录意图、演进行为树或 `<done>` 静默结束。
+
+当你描述一条客观反应规则（如“电量低于 20% 就停下”）时，它通过 `life.tree_evolve(...)` 立刻成为节点并标为*主人添加*。空闲整合阶段，`PolicyCompiler` 会从 `decision-trace.jsonl` 中将反复一致的决策轨迹蒸馏为零成本过滤节点或技能反射节点，并强制通过 0-LLM 历史回放精度门控（一致率 ≥ 80% 且负向反馈为 0）。目标、计划和偏好则留在意图、日历和记忆中。
 
 ## 叫醒模型
 

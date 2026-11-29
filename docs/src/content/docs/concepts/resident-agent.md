@@ -1,20 +1,25 @@
 ---
-title: "The resident agent"
-description: "How a Harness agent identity keeps working on its own: a resident service, a tree of reactions judged all the time, the model woken only when something calls for thinking, a calendar of what it did, a safety layer, approvals, learning, a daily budget and four frontends."
+title: "Ghost Bot (resident agent)"
+description: "How a Harness Ghost Bot keeps working autonomously across the four-layer loop: a resident service, a 21-node zero-cron Behavior Tree judged at zero model cost, SOUL.md-governed System 2 wakes, a System 2 -> System 1 PolicyCompiler, a safety layer, approvals, and four frontends."
 ---
 
-An agent identity ([Keep agent identities](/docs/use/identities/)) is not an app you open
-and close. Once installed it keeps working: it watches the places you connected it to,
-answers what happens there, does things of its own within its budget, and learns. The app,
-the terminal and chat channels are ways to talk to it and look at it; closing them changes
-nothing.
+A **Ghost Bot** ([Keep Ghost Bot identities](/docs/use/identities/)) is not an app you open
+and close. Once installed it keeps working across the four-layer architecture (language model,
+programs and learned policies, reactive layer, safety layer): it watches the places you
+connect, answers what happens there, compiles recurring decisions into zero-cost reflexes,
+and learns within its budget. The app, the terminal (`the-harness` / `harness`) and chat
+channels attach to the same resident life; closing them changes nothing.
+
+In every user-facing interface, **`ghost` and `agent` are strictly equivalent**:
+`the-harness ghost` ≡ `the-harness agent`, `/ghost` ≡ `/agent`, `from harness.sdk import Ghost`
+(`Ghost is Agent`), `/api/ghost/*` ≡ `/api/agent/*`, and `ghost.*` ≡ `agent.*` settings.
 
 ## Always working
 
-The session host runs every identity's **life** as a resident service. A login item starts
+The session host runs every Ghost Bot's **life** as a resident service. A login item starts
 the host when you sign in (`the-harness host install`), and the host stays up while a life is
-alive. `the-harness` in a terminal, `the-harness agent`, the Python API, the app and chat channels
-all attach to the same life.
+alive. `the-harness` in a terminal, `the-harness ghost` (or `the-harness agent`), the Python
+API (`Ghost`), the app and chat channels all attach to the same life.
 
 Its conversations:
 
@@ -46,12 +51,26 @@ runs, anyone asks or budget is left. A node has three parts:
 | Answer | One of five: call a skill, wake the model, stop, remind you, or nothing. |
 | Position | The node it hangs under and its place there. An earlier node interrupts what a later one does. |
 
-Three nodes come with every identity and can be disabled, not deleted: *named or aimed at
-it → wake it*, *an action ended failed or unknown → wake it*, *needs approval → remind
-you*. When you describe a reaction that must happen even while it is passive ("when the
-battery is below 20%, stop"), it becomes a node at once, marked *added by owner*, under the
-branch it fits best. Anything else you say is a preference and goes into memory. Goals, plans
-and ways of doing things never go into the tree; ways of doing things are skills.
+Twenty-one minimal zero-cron core nodes (`T_0`, format 4) ship with every Ghost Bot and can
+be disabled by the owner, never deleted. They are structured in three priority tiers:
+immediate protection and critical alerts (`desktop_yield`, `approval_waiting`,
+`channel_login_expired`, `sleep_notice`), owner and passive reactive handling
+(`owner_message`, `owner_calendar_due`, `learned_reactive`, `named`, `action_failed`), and the
+own-budget cut-set (`awake_own` → `deferred_wakeup`, `learning_evolution`, `proactive_act`,
+`practice_due`). At the bottom of `proactive_wakes`, the general fallback leaf
+`unhandled_world` (`{"event": "*", "match": {"scope": "world"}}`, guarded by sensory
+coalescing and cooldown) escalates any world observation not already absorbed by compiled
+reflexes in `learned_reactive` / `learned_proactive` to System 2, where `SOUL.md` acts as the
+first-class decision prior (speaking, read-only inspection, scheduling, evolving the tree, or
+ending silently with `<done>` are all equal choices).
+
+When you describe a reaction that must happen even while it is passive ("when the battery is
+below 20%, stop"), it becomes a node at once via `life.tree_evolve(...)`, marked *added by
+owner*, under the branch it fits best. Recurring System 2 decisions recorded in
+`decision-trace.jsonl` are distilled by `PolicyCompiler` during idle consolidation into
+zero-cost `nothing` filters or verified `skill` reflexes, gated by a 0-LLM historical Replay
+Precision Gate (≥ 80% agreement and 0 negative owner feedback). Goals, plans and preferences
+belong in intentions, calendar and memory rather than the tree.
 
 ## Waking the model
 
