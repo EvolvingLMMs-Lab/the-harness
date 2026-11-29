@@ -610,7 +610,7 @@ class RegistrationTests(Temporary):
         self.assertEqual(check("drone", "mode", "fast"), "fast")
         with self.assertRaises(ValueError):
             check("drone", "mode", "wild")
-        self.assertEqual(SCHEMA["limits"]["max_steps"][2], (1, 1000))
+        self.assertEqual(SCHEMA["limits"]["max_steps"][2], (0, 10000))
         self.assertEqual(Settings(self.data).update({"drone": {"altitude": 20}})["drone"]["altitude"], 20.0)
         self.assertEqual(config_keys()["drone_ceiling"], "the highest it may fly")
         code, out, _ = CommandTests.run_cli(self, "fly", "north", "--fast")
