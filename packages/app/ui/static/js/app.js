@@ -136,7 +136,7 @@ ${sash.sashHtml('side')}
 </div>
 <section class="pc"></section>
 <section class="pg-custom" aria-label="${tt('自定义', 'Customizations')}"></section>
-<section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('settings')}<div class="pane"></div></section>
+<section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('side')}<div class="pane"></div></section>
 <div class="pg-layer"></div>
 </div>
 </div>`
