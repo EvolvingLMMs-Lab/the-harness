@@ -13,6 +13,7 @@ import { prefs } from './prefs.js'
 import { insertText } from './composer.js'
 import { markdown } from './markdown.js'
 import * as timeline from './timeline.js'
+import { createTabStore, browserHostLabel, fileTabLabel, normalizeTabPath } from './panel_tabs.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
@@ -42,15 +43,17 @@ export const isOpen = () => sidePanelOpen
 export const isExpanded = () => sidePanelExpanded
 export const isOverviewCardVisible = () => overviewCardVisible
 export const isTerminalOpen = () => terminalOpen
-export const isTimelineOpen = (app) => sidePanelOpen && !!app && ((tabs.get(app.chat) || {}).on === 'timeline')
+const tabStore = createTabStore()
+const activeKind = (chat) => {
+    const t = tabStore.activeTab(chat)
+    return t ? t.kind : 'home'
+}
+export const isTimelineOpen = (app) => sidePanelOpen && !!app && activeKind(app.chat) === 'timeline'
 let timelineRenderSeq = 0
 let timelineStampKey = ''
 
-const tabs = new Map() // chat -> {on: 'home' | 'changes' | 'files' | 'browser' | 'artifact'}
 const terms = new Map() // chat -> {id, cwd, shell, mode, term, fit, ro, es, wrap, host, alive, closing}
-const filesState = new Map() // chat -> {root, folder, expanded: Set, children: Map, viewing: obj|null}
-const browserState = new Map() // chat -> {mode: 'preview'|'agent', url: string, history, index, nonce}
-const artifactState = new Map() // chat -> {viewing: obj|null}
+const filesState = new Map() // chat -> {root, folder, expanded: Set, children: Map}
 const expandedLists = new Set() // keys like `${chat}:prs` or `${chat}:tasks`
 
 // Native child WebView controller (Tauri 2 Window::add_child("browser")):
@@ -71,7 +74,8 @@ function normalizeBrowserUrl(raw) {
 }
 
 let nativeApp = null
-let nativeLoadedUrl = ''
+const nativeLoadedUrls = new Map() // tabId -> last loaded URL
+let nativeActiveTabId = ''
 let nativeLastBounds = ''
 let nativeStageRo = null
 let nativeDomMo = null
@@ -96,14 +100,36 @@ function ensureNativeBrowserWatchers(app) {
     nativeApp = app
     if (!hasNativeBrowser() || typeof window === 'undefined') return
     if (!window.__harnessBrowserNav) {
-        window.__harnessBrowserNav = (nextUrl) => {
+        window.__harnessBrowserNav = (nextUrl, tabId) => {
             if (!nativeApp || !nextUrl) return
-            const st = getBrowserState(nativeApp.chat)
-            if (st.url === nextUrl) return
-            st.url = nextUrl
-            nativeLoadedUrl = nextUrl
-            const inp = document.querySelector('.br-url')
-            if (inp && document.activeElement !== inp) inp.value = nextUrl
+            const found = tabId ? tabStore.findTabAcrossChats(tabId) : null
+            const tab = (found && found.tab.kind === 'browser')
+                ? found.tab
+                : (() => {
+                    const a = tabStore.activeTab(nativeApp.chat)
+                    return a && a.kind === 'browser' ? a : null
+                })()
+            if (!tab) return
+            if (tab.data.url === nextUrl) return
+            tab.data.url = nextUrl
+            nativeLoadedUrls.set(tab.id, nextUrl)
+            const cur = tabStore.activeTab(nativeApp.chat)
+            if (cur && cur.id === tab.id) {
+                const inp = document.querySelector('.br-url')
+                if (inp && document.activeElement !== inp) inp.value = nextUrl
+            }
+            const lbl = document.querySelector(`.pg-tab[data-tab-id="${tab.id}"] .pg-tab-label`)
+            if (lbl) lbl.textContent = browserHostLabel(nextUrl) || tt('新标签页', 'New tab')
+            const tabEl = document.querySelector(`.pg-tab[data-tab-id="${tab.id}"]`)
+            if (tabEl) tabEl.title = nextUrl
+        }
+    }
+    if (!window.__harnessBrowserNewTab) {
+        window.__harnessBrowserNewTab = (nextUrl, sourceTabId) => {
+            if (!nativeApp || !nextUrl) return
+            const found = sourceTabId ? tabStore.findTabAcrossChats(sourceTabId) : null
+            const chat = found ? found.chat : nativeApp.chat
+            openUrl(nativeApp, nextUrl, { chat, newTab: true })
         }
     }
     if (!nativeDomMo && typeof MutationObserver === 'function' && document.body) {
@@ -129,19 +155,32 @@ function ensureNativeBrowserWatchers(app) {
     }
 }
 
+function closeNativeBrowserTabs(closedTabs) {
+    if (!Array.isArray(closedTabs)) return
+    for (const tab of closedTabs) {
+        if (!tab || tab.kind !== 'browser') continue
+        nativeLoadedUrls.delete(tab.id)
+        if (nativeActiveTabId === tab.id) {
+            nativeActiveTabId = ''
+            nativeLastBounds = 'hidden'
+        }
+        if (hasNativeBrowser()) invokeNative('browser_close', { tabId: tab.id })
+    }
+}
+
 export function syncNativeBrowser(app, { forceOpen = false } = {}) {
     if (!hasNativeBrowser()) return
     ensureNativeBrowserWatchers(app)
-    const t = tabs.get(app.chat) || { on: 'home' }
-    const shown = t.on || 'home'
-    const st = getBrowserState(app.chat)
+    const active = tabStore.activeTab(app.chat)
+    const st = active && active.kind === 'browser' ? active.data : null
     const stage = typeof document !== 'undefined' ? document.querySelector('.br-stage.is-native') : null
-    const wantVisible = !!(sidePanelOpen && shown === 'browser' && st.mode === 'preview' && st.url && stage && !hasBlockingOverlay(app))
+    const wantVisible = !!(sidePanelOpen && active && st && st.mode === 'preview' && st.url && stage && !hasBlockingOverlay(app))
 
     if (nativeStageRo) { try { nativeStageRo.disconnect() } catch { /* ignore */ } nativeStageRo = null }
     if (!wantVisible) {
         if (nativeLastBounds !== 'hidden') {
             nativeLastBounds = 'hidden'
+            nativeActiveTabId = ''
             invokeNative('browser_bounds', { x: 0, y: 0, width: 0, height: 0, visible: false })
         }
         return
@@ -163,34 +202,30 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
     if (width < 20 || height < 20) {
         if (nativeLastBounds !== 'hidden') {
             nativeLastBounds = 'hidden'
+            nativeActiveTabId = ''
             invokeNative('browser_bounds', { x: 0, y: 0, width: 0, height: 0, visible: false })
         }
         return
     }
+    const tabId = active.id
     const safeUrl = normalizeBrowserUrl(st.url)
     const vp = viewportWidth > 0 && viewportHeight > 0 ? { viewportWidth, viewportHeight } : {}
-    const key = `${x},${y},${width},${height},${viewportWidth},${viewportHeight},1`
-    if (forceOpen || nativeLoadedUrl !== safeUrl) {
-        nativeLoadedUrl = safeUrl
+    const key = `${tabId}|${x},${y},${width},${height},${viewportWidth},${viewportHeight},1`
+    if (forceOpen || nativeLoadedUrls.get(tabId) !== safeUrl) {
+        nativeLoadedUrls.set(tabId, safeUrl)
+        nativeActiveTabId = tabId
         nativeLastBounds = key
-        invokeNative('browser_open', { url: safeUrl, x, y, width, height, ...vp })
-    } else if (nativeLastBounds !== key) {
+        invokeNative('browser_open', { url: safeUrl, x, y, width, height, tabId, ...vp })
+    } else if (nativeLastBounds !== key || nativeActiveTabId !== tabId) {
+        nativeActiveTabId = tabId
         nativeLastBounds = key
-        invokeNative('browser_bounds', { x, y, width, height, visible: true, ...vp })
+        invokeNative('browser_bounds', { x, y, width, height, visible: true, tabId, ...vp })
     }
 }
 
 const getFileState = (chat) => {
-    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', ssh: false, expanded: new Set(), children: new Map(), viewing: null })
+    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', ssh: false, expanded: new Set(), children: new Map() })
     return filesState.get(chat)
-}
-const getBrowserState = (chat) => {
-    if (!browserState.has(chat)) browserState.set(chat, { mode: 'preview', url: '', history: [], index: -1, nonce: 0 })
-    return browserState.get(chat)
-}
-const getArtifactState = (chat) => {
-    if (!artifactState.has(chat)) artifactState.set(chat, { viewing: null })
-    return artifactState.get(chat)
 }
 
 export function syncOpen(app) {
@@ -200,8 +235,7 @@ export function syncOpen(app) {
         pendingRetryCount.delete(nextKey)
     }
     lastOverviewChatKey = nextKey
-    const t = tabs.get(app.chat) || { on: 'home' }
-    tabs.set(app.chat, t)
+    tabStore.getChat(app.chat)
     render(app)
     syncTerminal(app)
 }
@@ -220,9 +254,50 @@ export function open(app, id = 'home') {
         return
     }
     const target = (id === 'overview' || id === 'context' || !id) ? 'home' : id
-    if (target !== 'artifact') getArtifactState(app.chat).viewing = null
-    tabs.set(app.chat, { on: target })
+    if (target === 'home') {
+        tabStore.activate(app.chat, null)
+    } else if (target === 'browser') {
+        tabStore.openTab(app.chat, { kind: 'browser', reuseExisting: true })
+    } else {
+        tabStore.openTab(app.chat, { kind: target })
+    }
     sidePanelOpen = true
+    render(app, { force: true })
+}
+
+export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
+    const norm = rawUrl ? normalizeBrowserUrl(rawUrl) : ''
+    tabStore.openTab(app.chat, { kind: 'browser', url: norm })
+    sidePanelOpen = true
+    render(app, { force: true }).then(() => {
+        if (focusInput && !norm) {
+            const inp = document.querySelector('.pg-pane .br-url')
+            if (inp) inp.focus()
+        }
+    })
+}
+
+export function activateTab(app, tabId) {
+    tabStore.activate(app.chat, tabId)
+    sidePanelOpen = true
+    render(app, { force: true })
+}
+
+export function closeTab(app, tabId) {
+    const { closed } = tabStore.closeTab(app.chat, tabId)
+    if (closed) closeNativeBrowserTabs([closed])
+    render(app, { force: true })
+}
+
+export function closeOtherTabs(app, keepId) {
+    const { closed } = tabStore.closeOtherTabs(app.chat, keepId)
+    if (closed.length) closeNativeBrowserTabs(closed)
+    render(app, { force: true })
+}
+
+export function closeAllTabs(app) {
+    const { closed } = tabStore.closeAllTabs(app.chat)
+    if (closed.length) closeNativeBrowserTabs(closed)
     render(app, { force: true })
 }
 
@@ -239,15 +314,14 @@ export function closePanel(app) {
 }
 
 export function backToOverview(app) {
-    getArtifactState(app.chat).viewing = null
-    tabs.set(app.chat, { on: 'home' })
+    tabStore.activate(app.chat, null)
     render(app, { force: true })
 }
 
 export function toggle(app) {
     if (sidePanelOpen) { closePanel(app); return }
-    const cur = tabs.get(app.chat)
-    open(app, (cur && cur.on) || 'home')
+    sidePanelOpen = true
+    render(app, { force: true })
 }
 
 export function toggleTimeline(app) {
@@ -358,38 +432,40 @@ const chatScope = (app, chat = app.chat) => (
 )
 
 export async function openFile(app, relPath, line = null) {
-    const clean = String(relPath || '').replace(/^\.\//, '').replace(/\\/g, '/')
+    const clean = normalizeTabPath(relPath)
     if (!clean) return
     const targetLine = line != null && Number.isFinite(Number(line)) && Number(line) > 0 ? Math.floor(Number(line)) : null
-    const st = getFileState(app.chat)
-    st.targetLine = targetLine
-    open(app, 'files')
+    const chat = app.chat
+    const { tab } = tabStore.openTab(chat, { kind: 'file', path: clean, targetLine })
+    sidePanelOpen = true
+    render(app, { force: true })
     const data = await get('/api/app/place_file', { identity: app.identity.id, ...chatScope(app), path: clean })
     if (!data) {
         const why = failed.get('/api/app/place_file')
         if (why) said({ ok: false, ...why })
         return
     }
-    st.viewing = data
-    st.targetLine = targetLine
-    render(app, { force: true })
+    tab.data.viewing = data
+    tab.data.targetLine = targetLine
+    if (app.chat === chat) render(app, { force: true })
 }
 
 // Open a session Markdown artifact (e.g. implementation_plan.md) rendered inside the Right Side Panel.
 export async function openArtifact(app, name) {
     const clean = String(name || '').trim()
     if (!clean || (app.isDraft && app.isDraft())) return
-    const st = getArtifactState(app.chat)
-    tabs.set(app.chat, { on: 'artifact' })
+    const chat = app.chat
+    const { tab } = tabStore.openTab(chat, { kind: 'artifact', name: clean })
     sidePanelOpen = true
-    const data = await get('/api/app/artifact', { identity: app.identity.id, chat: app.chat, name: clean })
+    render(app, { force: true })
+    const data = await get('/api/app/artifact', { identity: app.identity.id, chat, name: clean })
     if (!data) {
         const why = failed.get('/api/app/artifact')
         if (why) said({ ok: false, ...why })
         return
     }
-    st.viewing = data
-    render(app, { force: true })
+    tab.data.viewing = data
+    if (app.chat === chat) render(app, { force: true })
 }
 
 function detachLiveTerminal(container) {
@@ -469,8 +545,7 @@ export function scheduleOverviewRefresh(app, delayMs = 600) {
     if (overviewRefreshTimer) clearTimeout(overviewRefreshTimer)
     overviewRefreshTimer = setTimeout(() => {
         overviewRefreshTimer = null
-        const cur = tabs.get(app.chat)
-        const activeView = (cur && cur.on) || 'home'
+        const activeView = activeKind(app.chat)
         if (sidePanelOpen && activeView !== 'home') {
             refreshWorkspaceStats(app)
             return
@@ -478,22 +553,23 @@ export function scheduleOverviewRefresh(app, delayMs = 600) {
         render(app, { force: false })
     }, delayMs)
 }
-export function openUrl(app, rawUrl) {
+export function openUrl(app, rawUrl, { chat = app.chat, newTab = false } = {}) {
     const norm = normalizeBrowserUrl(rawUrl)
     if (!norm) return
-    const st = getBrowserState(app.chat)
-    st.mode = 'preview'; st.url = norm; st.nonce++
-    st.history = st.history.slice(0, st.index + 1); st.history.push(norm); st.index = st.history.length - 1
-    open(app, 'browser')
+    tabStore.openTab(chat, { kind: 'browser', url: norm, reuseBlank: !newTab })
+    sidePanelOpen = true
+    if (chat === app.chat) render(app, { force: true })
 }
 export function getContextInfo(app) {
     const fst = getFileState(app.chat)
-    const ast = getArtifactState(app.chat)
+    const active = tabStore.activeTab(app.chat)
+    const chatTabs = tabStore.getChat(app.chat)
     return {
-        fileViewing: fst.viewing || null,
+        fileViewing: active && active.kind === 'file' ? active.data.viewing : null,
         fileRoot: fst.root || '',
         fileSsh: !!fst.ssh,
-        artifactViewing: ast.viewing || null,
+        artifactViewing: active && active.kind === 'artifact' ? active.data.viewing : null,
+        tabCount: chatTabs.items.length,
     }
 }
 export function getTerminalContext(app) {
@@ -535,7 +611,8 @@ export async function revertFile(app, relPath) {
     return true
 }
 export function copyViewingArtifact(app) {
-    const v = getArtifactState(app.chat).viewing
+    const active = tabStore.activeTab(app.chat)
+    const v = active && active.kind === 'artifact' ? active.data.viewing : null
     if (v) copy(v.text || '', tt('Markdown 已复制', 'Markdown copied'))
 }
 export async function openViewingArtifactExternal(fullPath) {
@@ -550,9 +627,10 @@ export async function render(app, { force = false } = {}) {
     const ovFloat = $('.pg-ov-float')
     if (!panel) return
     const chat = app.chat
-    const t = tabs.get(chat) || { on: 'home' }
-    const shown = t.on || 'home'
-    const viewingArt = shown === 'artifact' ? getArtifactState(chat).viewing : null
+    const chatTabs = tabStore.getChat(chat)
+    const active = tabStore.activeTab(chat)
+    const shown = active ? active.kind : 'home'
+    const viewingArt = active && active.kind === 'artifact' ? active.data.viewing : null
     const ovKey = overviewCacheKey(app, chat)
     const isFloatingOverview = !sidePanelOpen && !!ovFloat && isWideViewport() && overviewCardVisible
     const isSideHome = sidePanelOpen && shown === 'home'
@@ -664,28 +742,73 @@ export async function render(app, { force = false } = {}) {
     const closeBtn = ic('overview', tt('收起右侧边栏', 'Collapse side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
 
     if (head) {
-        if (shown === 'home') {
-            head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
-        } else if (shown === 'artifact' && viewingArt) {
-            head.innerHTML = `<button type="button" class="ov-back" data-act="overview-back">${icon('left', 13)}<span>${esc(tt('返回', 'Back'))}</span></button>`
-                + `<span class="ov-crumb" title="${esc(viewingArt.path || viewingArt.name)}">${icon('file', 14)}<span>${esc(viewingArt.name)}</span></span>`
-                + `<span class="grow"></span><span class="pg-panel-acts">${ic('copy', tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}${expBtn}${closeBtn}</span>`
+        const artActs = (active && active.kind === 'artifact' && viewingArt)
+            ? `${ic('copy', tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
+            : ''
+        if (!chatTabs.items.length) {
+            head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${ic('plus', tt('新建浏览器标签页', 'New browser tab'), { act: 'tab-new-browser' })}${expBtn}${closeBtn}</span>`
         } else {
-            head.innerHTML = `<button type="button" class="ov-back" data-act="overview-back">${icon('left', 13)}<span>${esc(tt('返回', 'Back'))}</span></button>`
-                + `<span class="ov-crumb">${icon(shown, 14)}<span>${esc(toolName(shown))}</span></span>`
-                + `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
+            const tabItems = chatTabs.items.map((tb) => {
+                const isOn = !!(active && active.id === tb.id)
+                let icName = tb.kind
+                let label = toolName(tb.kind)
+                let tip = label
+                if (tb.kind === 'browser') {
+                    icName = 'browser'
+                    label = tb.data.mode === 'agent'
+                        ? tt('Agent 视图', 'Agent')
+                        : (browserHostLabel(tb.data.url) || tt('新标签页', 'New tab'))
+                    tip = tb.data.url || label
+                } else if (tb.kind === 'file') {
+                    icName = 'file'
+                    label = fileTabLabel(tb.data.path)
+                    tip = tb.data.path
+                } else if (tb.kind === 'artifact') {
+                    icName = 'file'
+                    label = tb.data.name
+                    tip = (tb.data.viewing && tb.data.viewing.path) || tb.data.name
+                }
+                return `<div class="pg-tab${isOn ? ' on' : ''}" role="tab" aria-selected="${isOn ? 'true' : 'false'}" data-tab-id="${esc(tb.id)}" title="${esc(tip)}">`
+                    + `<button type="button" class="pg-tab-main" data-act="tab-select" data-tab-id="${esc(tb.id)}">${icon(icName, 13)}<span class="pg-tab-label">${esc(label)}</span></button>`
+                    + `<button type="button" class="pg-tab-x" data-act="tab-close" data-tab-id="${esc(tb.id)}" aria-label="${esc(tt('关闭标签页', 'Close tab'))}">${icon('close', 11)}</button>`
+                    + `</div>`
+            }).join('')
+            head.innerHTML = `<button type="button" class="pg-tab-home${!active ? ' on' : ''}" data-act="overview-back" data-tip="${esc(tt('概览', 'Overview'))}" aria-label="${esc(tt('概览', 'Overview'))}">${icon('home', 14)}</button>`
+                + `<div class="pg-tabs" role="tablist">${tabItems}</div>`
+                + `<button type="button" class="pg-tab-add" data-act="tab-new-browser" data-tip="${esc(tt('新建浏览器标签页', 'New browser tab'))}" aria-label="${esc(tt('新建浏览器标签页', 'New browser tab'))}">${icon('plus', 13)}</button>`
+                + `<span class="grow"></span><span class="pg-panel-acts">${artActs}${expBtn}${closeBtn}</span>`
+            const strip = head.querySelector('.pg-tabs')
+            if (strip) {
+                strip.addEventListener('wheel', (e) => {
+                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                        strip.scrollLeft += e.deltaY
+                        e.preventDefault()
+                    }
+                }, { passive: false })
+                strip.addEventListener('auxclick', (e) => {
+                    if (e.button !== 1) return
+                    const el = e.target.closest('.pg-tab[data-tab-id]')
+                    if (el) { e.preventDefault(); closeTab(app, el.dataset.tabId) }
+                })
+                const onEl = strip.querySelector('.pg-tab.on')
+                if (onEl && typeof onEl.scrollIntoView === 'function') {
+                    onEl.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+                }
+            }
         }
     }
 
-    const viewKey = `${chat}/${shown}/${viewingArt ? viewingArt.name : ''}`
+    const activeId = active ? active.id : 'home'
+    const viewKey = `${chat}/${activeId}`
     if (force || pane.dataset.view !== viewKey) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
     pane.dataset.view = viewKey
     const fn = VIEWS[shown] || VIEWS.home
     try {
-        const html = await fn(app, { force })
-        if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || ((tabs.get(chat) || {}).on || 'home') !== shown) return
+        const html = await fn(app, { force, tab: active })
+        const curActive = tabStore.activeTab(chat)
+        if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
         pane.innerHTML = `<div class="pg-view">${html}</div>`
-        wireView(app, pane, shown)
+        wireView(app, pane, shown, active)
         syncNativeBrowser(app)
     } finally {
         if (overviewInflightSeq === seq) {
@@ -693,7 +816,7 @@ export async function render(app, { force = false } = {}) {
             overviewInflightSeq = 0
             const runTrailing = overviewTrailingRefresh
             overviewTrailingRefresh = false
-            if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && ((tabs.get(chat) || {}).on || 'home') === 'home') {
+            if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && activeKind(chat) === 'home') {
                 render(app, { force: false })
             }
         }
@@ -1173,14 +1296,14 @@ const VIEWS = {
     async overview(app) { return VIEWS.home(app) },
     async context(app) { return VIEWS.home(app) },
     async timeline() { return '<div class="tl-host"></div>' },
-    async artifact(app) {
-        const ast = getArtifactState(app.chat)
-        if (!ast.viewing) return VIEWS.home(app)
-        return `<div class="pane-scroll"><div class="art-view md">${markdown(ast.viewing.text || '')}</div></div>`
+    async artifact(app, { tab } = {}) {
+        const viewing = tab && tab.data ? tab.data.viewing : null
+        if (!viewing) return loading()
+        return `<div class="pane-scroll"><div class="art-view md">${markdown(viewing.text || '')}</div></div>`
     },
 
-    async browser(app) {
-        const st = getBrowserState(app.chat)
+    async browser(app, { tab } = {}) {
+        const st = (tab && tab.data) || { mode: 'preview', url: '', history: [], index: -1, nonce: 0 }
         const run = runs(app).slice(-1)[0]
         const hasUrl = !!st.url
         const native = hasNativeBrowser()
@@ -1212,35 +1335,38 @@ const VIEWS = {
         return bar + `<div class="br-blank">${icon('browser', 24)}<b>${esc(safeUrl)}</b><div class="br-blank-acts"><button type="button" class="b" data-act="br-ext">${icon('external', 13)}${tt('在新标签页打开', 'Open in new tab')}</button><button type="button" class="b quiet" data-act="br-agent">${tt('Agent 视图', 'Agent view')}</button></div></div>`
     },
 
+    async file(app, { tab } = {}) {
+        const f = tab && tab.data ? tab.data.viewing : null
+        if (!f) return loading()
+        const header = `<div class="ft-bar">
+            <button type="button" class="b quiet" data-fv="tree">${icon('files', 13)}${tt('文件树', 'Files')}</button>
+            <span class="ft-crumb" title="${esc(f.path)}">${esc(f.path)}</span>
+            <span class="grow"></span>
+            <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
+            ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
+            ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
+        </div>`
+        if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size))
+        const highlighted = highlightCode(f.text || '', f.language)
+        const codeLines = splitHighlightedLines(highlighted)
+        const lineCount = Math.max(1, f.lines || codeLines.length || 1)
+        const targetLine = tab && tab.data ? tab.data.targetLine : null
+        const hl = targetLine && targetLine <= lineCount ? targetLine : null
+        const nums = Array.from({ length: lineCount }, (_, i) => {
+            const n = i + 1
+            return `<span class="fv-ln${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${n}</span>`
+        }).join('')
+        const bodyLines = Array.from({ length: lineCount }, (_, i) => {
+            const n = i + 1
+            const content = codeLines[i] !== undefined ? codeLines[i] : ''
+            return `<span class="fv-line${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${content || ' '}</span>`
+        }).join('')
+        return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${hl ? ` · L${hl}` : ''}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
+            + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
+    },
+
     async files(app) {
         const st = getFileState(app.chat)
-        if (st.viewing) {
-            const f = st.viewing
-            const header = `<div class="ft-bar">
-                <button type="button" class="b quiet" data-fv="back">${icon('left', 13)}${tt('返回', 'Back')}</button>
-                <span class="ft-crumb" title="${esc(f.path)}">${esc(f.path)}</span>
-                <span class="grow"></span>
-                <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
-                ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
-                ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
-            </div>`
-            if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size))
-            const highlighted = highlightCode(f.text || '', f.language)
-            const codeLines = splitHighlightedLines(highlighted)
-            const lineCount = Math.max(1, f.lines || codeLines.length || 1)
-            const hl = st.targetLine && st.targetLine <= lineCount ? st.targetLine : null
-            const nums = Array.from({ length: lineCount }, (_, i) => {
-                const n = i + 1
-                return `<span class="fv-ln${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${n}</span>`
-            }).join('')
-            const bodyLines = Array.from({ length: lineCount }, (_, i) => {
-                const n = i + 1
-                const content = codeLines[i] !== undefined ? codeLines[i] : ''
-                return `<span class="fv-line${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${content || ' '}</span>`
-            }).join('')
-            return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${hl ? ` · L${hl}` : ''}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
-                + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
-        }
         const got = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: '' })
         if (!got) return broke('/api/app/place_tree')
         if (!got.folder) {
@@ -1292,7 +1418,7 @@ const VIEWS = {
     },
 }
 
-function wireView(app, pane, shown) {
+function wireView(app, pane, shown, activeTab = null) {
     for (const img of pane.querySelectorAll('img.shot')) img.onerror = () => { img.closest('.frame').outerHTML = empty(tt('暂无画面', 'No active view')) }
     if (shown === 'timeline') {
         timelineStampKey = ''
@@ -1339,11 +1465,7 @@ function wireView(app, pane, shown) {
                 const v = input.value.trim()
                 if (!v) return
                 if (looksLikeUrl(v)) {
-                    const st = getBrowserState(app.chat)
-                    const norm = normalizeBrowserUrl(v)
-                    st.mode = 'preview'; st.url = norm; st.nonce++
-                    st.history = st.history.slice(0, st.index + 1); st.history.push(norm); st.index = st.history.length - 1
-                    open(app, 'browser')
+                    openUrl(app, v)
                     return
                 }
                 const firstFile = pop && pop.querySelector('[data-sp-file]')
@@ -1357,25 +1479,26 @@ function wireView(app, pane, shown) {
                     const u = e.target.closest('[data-sp-url]')
                     if (u) {
                         e.stopPropagation()
-                        const st = getBrowserState(app.chat)
-                        const norm = normalizeBrowserUrl(u.dataset.spUrl)
-                        st.mode = 'preview'; st.url = norm; st.nonce++
-                        st.history = st.history.slice(0, st.index + 1); st.history.push(norm); st.index = st.history.length - 1
-                        open(app, 'browser')
+                        openUrl(app, u.dataset.spUrl)
                     }
                 }
             }
         }
     }
-    if (shown === 'browser') {
-        const st = getBrowserState(app.chat)
+    if (shown === 'browser' && activeTab) {
+        const st = activeTab.data
+        const tabId = activeTab.id
         const native = hasNativeBrowser()
         const navigate = (raw, push = true) => {
             const v = String(raw || '').trim()
             st.mode = 'preview'
             if (!v) {
                 st.url = ''; st.nonce++
-                if (native) { nativeLoadedUrl = ''; syncNativeBrowser(app) }
+                if (native) {
+                    nativeLoadedUrls.delete(tabId)
+                    invokeNative('browser_close', { tabId })
+                    syncNativeBrowser(app)
+                }
                 render(app, { force: true })
                 return
             }
@@ -1389,6 +1512,10 @@ function wireView(app, pane, shown) {
             if (native && pane.querySelector('.br-stage.is-native')) {
                 const inp = pane.querySelector('.br-url')
                 if (inp) inp.value = norm
+                const lbl = document.querySelector(`.pg-tab[data-tab-id="${tabId}"] .pg-tab-label`)
+                if (lbl) lbl.textContent = browserHostLabel(norm) || tt('新标签页', 'New tab')
+                const tabEl = document.querySelector(`.pg-tab[data-tab-id="${tabId}"]`)
+                if (tabEl) tabEl.title = norm
                 syncNativeBrowser(app, { forceOpen: true })
                 return
             }
@@ -1396,12 +1523,12 @@ function wireView(app, pane, shown) {
         }
         const back = pane.querySelector('[data-act="br-back"]')
         if (back) back.onclick = () => {
-            if (native) { invokeNative('browser_nav', { action: 'back' }); return }
+            if (native) { invokeNative('browser_nav', { action: 'back', tabId }); return }
             if (st.index > 0) { st.index--; navigate(st.history[st.index], false) }
         }
         const fwd = pane.querySelector('[data-act="br-fwd"]')
         if (fwd) fwd.onclick = () => {
-            if (native) { invokeNative('browser_nav', { action: 'forward' }); return }
+            if (native) { invokeNative('browser_nav', { action: 'forward', tabId }); return }
             if (st.index < st.history.length - 1) { st.index++; navigate(st.history[st.index], false) }
         }
         pane.querySelectorAll('[data-act="br-agent"]').forEach((ag) => {
@@ -1412,7 +1539,7 @@ function wireView(app, pane, shown) {
         const rel = pane.querySelector('[data-act="br-reload"]')
         if (rel) rel.onclick = () => {
             if (!st.url) return
-            if (native) { invokeNative('browser_nav', { action: 'reload' }); return }
+            if (native) { invokeNative('browser_nav', { action: 'reload', tabId }); return }
             st.nonce++; render(app, { force: true })
         }
         pane.querySelectorAll('[data-act="br-ext"]').forEach((ext) => {
@@ -1422,10 +1549,10 @@ function wireView(app, pane, shown) {
             }
         })
     }
-    if (shown === 'files') {
-        const st = getFileState(app.chat)
-        if (st.viewing && st.targetLine) {
-            const hlEl = pane.querySelector(`.fv-body .fv-line[data-line="${st.targetLine}"]`) || pane.querySelector('.fv-code .fv-line-hl')
+    if (shown === 'file' && activeTab) {
+        const targetLine = activeTab.data && activeTab.data.targetLine
+        if (targetLine) {
+            const hlEl = pane.querySelector(`.fv-body .fv-line[data-line="${targetLine}"]`) || pane.querySelector('.fv-code .fv-line-hl')
             if (hlEl && typeof hlEl.scrollIntoView === 'function') {
                 const scroll = () => hlEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
                 if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll)
@@ -1434,17 +1561,20 @@ function wireView(app, pane, shown) {
         }
         pane.onclick = async (e) => {
             const fv = e.target.closest('[data-fv]')
-            if (fv) {
-                const act = fv.dataset.fv
-                if (act === 'back') { st.viewing = null; st.targetLine = null; render(app, { force: true }) }
-                else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
-                else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))
-                else if (act === 'code' && fv.dataset.full) {
-                    const r = await post('/api/app/open_path', { path: fv.dataset.full, editor: 'code' })
-                    if (!r.ok) said(r)
-                }
-                return
+            if (!fv) return
+            const act = fv.dataset.fv
+            if (act === 'tree') open(app, 'files')
+            else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
+            else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))
+            else if (act === 'code' && fv.dataset.full) {
+                const r = await post('/api/app/open_path', { path: fv.dataset.full, editor: 'code' })
+                if (!r.ok) said(r)
             }
+        }
+    }
+    if (shown === 'files') {
+        const st = getFileState(app.chat)
+        pane.onclick = async (e) => {
             const fa = e.target.closest('[data-ft-act]')
             if (fa) {
                 if (fa.dataset.ftAct === 'refresh') { st.children.clear(); render(app, { force: true }) }

@@ -669,6 +669,34 @@ fn resolve_browser_rect(
     })
 }
 
+/// Map an optional frontend tab id to its isolated child WebView label.
+/// Empty/None defaults to the legacy single label `"browser"` for compatibility.
+fn browser_webview_label(tab_id: Option<&str>) -> Result<String, String> {
+    let Some(raw) = tab_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(BROWSER_WEBVIEW.to_string());
+    };
+    if raw.len() > 48
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!("invalid browser tab id: {raw}"));
+    }
+    Ok(format!("{BROWSER_WEBVIEW}-{raw}"))
+}
+
+fn is_browser_webview_label(label: &str) -> bool {
+    label == BROWSER_WEBVIEW || label.starts_with("browser-")
+}
+
+fn hide_other_browser_webviews(app: &AppHandle, keep_label: Option<&str>) {
+    for (label, wv) in app.webviews() {
+        if is_browser_webview_label(&label) && keep_label != Some(label.as_str()) {
+            let _ = wv.hide();
+        }
+    }
+}
+
 /// Serializes child-webview creation and mutations off the Win32 UI thread so concurrent
 /// `browser_open` / `browser_bounds` / `browser_close` calls never race or duplicate labels.
 fn browser_op_lock() -> &'static Mutex<()> {
@@ -687,11 +715,19 @@ async fn browser_open(
     height: f64,
     viewport_width: Option<f64>,
     viewport_height: Option<f64>,
+    tab_id: Option<String>,
 ) -> Result<String, String> {
     if caller.label() != "main" {
         return Err("forbidden".into());
     }
     let target = parse_browser_url(&url)?;
+    let label = browser_webview_label(tab_id.as_deref())?;
+    let tab_key = tab_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
     // On Windows, `Window::add_child` deadlocks if called synchronously from a command handler
     // (WebView2 IPC runs on the Win32 main thread; see wry#583). Always execute on a blocking
     // worker thread from an `async` command.
@@ -707,7 +743,10 @@ async fn browser_open(
             viewport_height,
             window.inner_size().ok(),
         );
-        if let Some(existing) = app.get_webview(BROWSER_WEBVIEW) {
+        if rect.is_some() {
+            hide_other_browser_webviews(&app, Some(&label));
+        }
+        if let Some(existing) = app.get_webview(&label) {
             if let Some(bounds) = rect {
                 let _ = existing.set_bounds(bounds);
                 let _ = existing.show();
@@ -719,15 +758,21 @@ async fn browser_open(
         }
         let app_nav = app.clone();
         let app_new = app.clone();
-        let builder = WebviewBuilder::new(BROWSER_WEBVIEW, WebviewUrl::External(target.clone()))
+        let nav_tab_key = tab_key.clone();
+        let new_tab_key = tab_key.clone();
+        let fallback_label = label.clone();
+        let builder = WebviewBuilder::new(&label, WebviewUrl::External(target.clone()))
             .focused(false)
             .on_navigation(move |next_url| {
                 let allowed = matches!(next_url.scheme(), "http" | "https" | "about");
                 if allowed && matches!(next_url.scheme(), "http" | "https") {
                     if let Some(main) = app_nav.get_webview("main") {
-                        if let Ok(encoded) = serde_json::to_string(next_url.as_str()) {
+                        if let (Ok(encoded_url), Ok(encoded_tab)) = (
+                            serde_json::to_string(next_url.as_str()),
+                            serde_json::to_string(&nav_tab_key),
+                        ) {
                             let _ = main.eval(&format!(
-                                "window.__harnessBrowserNav && window.__harnessBrowserNav({encoded})"
+                                "window.__harnessBrowserNav && window.__harnessBrowserNav({encoded_url}, {encoded_tab})"
                             ));
                         }
                     }
@@ -736,8 +781,23 @@ async fn browser_open(
             })
             .on_new_window(move |next_url, _features| {
                 if matches!(next_url.scheme(), "http" | "https") {
-                    if let Some(child) = app_new.get_webview(BROWSER_WEBVIEW) {
-                        let _ = child.navigate(next_url);
+                    let mut delegated = false;
+                    if let Some(main) = app_new.get_webview("main") {
+                        if let (Ok(encoded_url), Ok(encoded_tab)) = (
+                            serde_json::to_string(next_url.as_str()),
+                            serde_json::to_string(&new_tab_key),
+                        ) {
+                            delegated = main
+                                .eval(&format!(
+                                    "window.__harnessBrowserNewTab && window.__harnessBrowserNewTab({encoded_url}, {encoded_tab})"
+                                ))
+                                .is_ok();
+                        }
+                    }
+                    if !delegated {
+                        if let Some(child) = app_new.get_webview(&fallback_label) {
+                            let _ = child.navigate(next_url);
+                        }
                     }
                 }
                 NewWindowResponse::Deny
@@ -769,19 +829,35 @@ async fn browser_bounds(
     visible: bool,
     viewport_width: Option<f64>,
     viewport_height: Option<f64>,
+    tab_id: Option<String>,
 ) -> Result<(), String> {
     if caller.label() != "main" {
         return Err("forbidden".into());
     }
+    let has_tab = tab_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    let label = if has_tab || visible {
+        Some(browser_webview_label(tab_id.as_deref())?)
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = browser_op_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(child) = app.get_webview(BROWSER_WEBVIEW) else {
-            return Ok(());
-        };
         if !visible {
-            let _ = child.hide();
+            match label.as_deref() {
+                Some(target_label) => {
+                    if let Some(child) = app.get_webview(target_label) {
+                        let _ = child.hide();
+                    }
+                }
+                None => hide_other_browser_webviews(&app, None),
+            }
             return Ok(());
         }
+        let target_label = label.as_deref().unwrap_or(BROWSER_WEBVIEW);
+        hide_other_browser_webviews(&app, Some(target_label));
+        let Some(child) = app.get_webview(target_label) else {
+            return Ok(());
+        };
         let inner = app.get_window("main").and_then(|w| w.inner_size().ok());
         if let Some(bounds) = resolve_browser_rect(
             x,
@@ -804,13 +880,19 @@ async fn browser_bounds(
 }
 
 #[tauri::command]
-async fn browser_nav(app: AppHandle, caller: tauri::Webview, action: String) -> Result<(), String> {
+async fn browser_nav(
+    app: AppHandle,
+    caller: tauri::Webview,
+    action: String,
+    tab_id: Option<String>,
+) -> Result<(), String> {
     if caller.label() != "main" {
         return Err("forbidden".into());
     }
+    let label = browser_webview_label(tab_id.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = browser_op_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(child) = app.get_webview(BROWSER_WEBVIEW) else {
+        let Some(child) = app.get_webview(&label) else {
             return Ok(());
         };
         let script = match action.as_str() {
@@ -826,14 +908,35 @@ async fn browser_nav(app: AppHandle, caller: tauri::Webview, action: String) -> 
 }
 
 #[tauri::command]
-async fn browser_close(app: AppHandle, caller: tauri::Webview) -> Result<(), String> {
+async fn browser_close(
+    app: AppHandle,
+    caller: tauri::Webview,
+    tab_id: Option<String>,
+) -> Result<(), String> {
     if caller.label() != "main" {
         return Err("forbidden".into());
     }
+    let has_tab = tab_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    let label = if has_tab {
+        Some(browser_webview_label(tab_id.as_deref())?)
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = browser_op_lock().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(child) = app.get_webview(BROWSER_WEBVIEW) {
-            let _ = child.close();
+        match label.as_deref() {
+            Some(target_label) => {
+                if let Some(child) = app.get_webview(target_label) {
+                    let _ = child.close();
+                }
+            }
+            None => {
+                for (wv_label, child) in app.webviews() {
+                    if is_browser_webview_label(&wv_label) {
+                        let _ = child.close();
+                    }
+                }
+            }
         }
         Ok(())
     })
@@ -1977,6 +2080,21 @@ mod tests {
         assert!(parse_browser_url("file:///etc/passwd").is_err());
         assert!(parse_browser_url("javascript:alert(1)").is_err());
         assert!(parse_browser_url("tauri://localhost/index.html").is_err());
+    }
+
+    #[test]
+    fn browser_webview_label_validates_tab_ids_and_defaults_safely() {
+        assert_eq!(browser_webview_label(None).unwrap(), "browser");
+        assert_eq!(browser_webview_label(Some("")).unwrap(), "browser");
+        assert_eq!(browser_webview_label(Some("  ")).unwrap(), "browser");
+        assert_eq!(browser_webview_label(Some("br_1-a")).unwrap(), "browser-br_1-a");
+        assert!(is_browser_webview_label("browser"));
+        assert!(is_browser_webview_label("browser-br_1"));
+        assert!(!is_browser_webview_label("main"));
+        assert!(!is_browser_webview_label("browserx"));
+        assert!(browser_webview_label(Some("bad/id")).is_err());
+        assert!(browser_webview_label(Some("bad id")).is_err());
+        assert!(browser_webview_label(Some(&"a".repeat(49))).is_err());
     }
 
     #[test]

@@ -86,6 +86,16 @@ export function buildContextMenuSpec(ctx = {}) {
         ]
     }
 
+    // 1b. Workbench panel tab
+    if (ctx.workbenchTab) {
+        const { hasOthers } = ctx.workbenchTab
+        return [
+            { id: 'tab-close', label: tt('关闭', 'Close'), icon: 'close' },
+            { id: 'tab-close-others', label: tt('关闭其他标签页', 'Close other tabs'), icon: 'close', disabled: !hasOthers },
+            { id: 'tab-close-all', label: tt('关闭全部标签页', 'Close all tabs'), icon: 'close' },
+        ]
+    }
+
     // 2. Editable controls: input / textarea / contenteditable (aligned with T3 Code DesktopWindow.ts:752-773 & OpenCode environment.ts:17-37)
     if (ctx.editable) {
         const { readOnly, disabled, hasSelection, valueLength } = ctx.editable
@@ -329,6 +339,21 @@ export function mount(app) {
                 },
             }
             menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('编辑', 'Edit') })
+            return
+        }
+
+        // 2b. Workbench panel tab
+        const tabEl = target.closest('.pg-tab[data-tab-id]')
+        if (tabEl) {
+            const tabId = tabEl.dataset.tabId
+            const info = panel.getContextInfo(app)
+            const spec = buildContextMenuSpec({ workbenchTab: { hasOthers: (info.tabCount || 0) > 1 } })
+            const handlers = {
+                'tab-close': () => panel.closeTab(app, tabId),
+                'tab-close-others': () => panel.closeOtherTabs(app, tabId),
+                'tab-close-all': () => panel.closeAllTabs(app),
+            }
+            menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('标签页', 'Tab') })
             return
         }
 
