@@ -489,6 +489,105 @@ fn open_log(state: tauri::State<'_, State>) {
     let _ = Command::new(program).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
+/// Validate a URL requested to open in the system's default browser:
+/// only http:// and https:// with a host and no control characters are allowed.
+fn validate_external_url(url: &Url) -> Result<&str, String> {
+    match url.scheme() {
+        "http" | "https" => {}
+        scheme => return Err(format!("unsupported URL scheme: {scheme}")),
+    }
+    if !url.has_host() {
+        return Err("URL has no host".into());
+    }
+    let raw = url.as_str();
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("URL contains control characters".into());
+    }
+    Ok(raw)
+}
+
+#[cfg(windows)]
+fn open_external_url_windows(url: &str) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(url).encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let res = ShellExecuteW(
+            ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        );
+        if res <= 32 {
+            eprintln!("open_external_url: ShellExecuteW failed with code {res}");
+        }
+        if hr >= 0 {
+            CoUninitialize();
+        }
+    }
+}
+
+/// Open a validated http(s) URL in the OS default browser on a background thread so
+/// the WebView UI message loop never blocks.
+fn open_external_url(url: &Url) {
+    let Ok(valid) = validate_external_url(url) else {
+        return;
+    };
+    let target = valid.to_string();
+    thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            open_external_url_windows(&target);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("open")
+                .arg(&target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = Command::new("xdg-open")
+                .arg(&target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
+}
+
 // -- native embedded browser (child WebView in the right workbench pane) -------------------
 
 /// Validate and normalize a URL for the embedded browser: only http:// and https:// are allowed.
@@ -873,7 +972,11 @@ fn main_window(app: &AppHandle) -> Window {
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(product())
         .inner_size(1200.0, 800.0)
-        .min_inner_size(380.0, 480.0);
+        .min_inner_size(380.0, 480.0)
+        .on_new_window(|url, _features| {
+            open_external_url(&url);
+            NewWindowResponse::Deny
+        });
     let _ = title_bar(builder).build().expect("the main window");
     app.get_window("main").expect("the main window")
 }
@@ -1840,6 +1943,28 @@ mod tests {
         assert!(is_cli_invocation(&s(&["the-harness", "status"])));
         assert!(is_cli_invocation(&s(&["the-harness", "-p", "hi"])));
         assert!(is_cli_invocation(&s(&["the-harness", "hello"])));
+    }
+
+    #[test]
+    fn external_url_validation_allows_only_http_and_https_with_host() {
+        assert_eq!(
+            validate_external_url(&Url::parse("https://github.com/EvolvingLMMs-Lab/the-harness?a=1&b=2#top").unwrap()).unwrap(),
+            "https://github.com/EvolvingLMMs-Lab/the-harness?a=1&b=2#top"
+        );
+        assert_eq!(
+            validate_external_url(&Url::parse("http://127.0.0.1:3000/app").unwrap()).unwrap(),
+            "http://127.0.0.1:3000/app"
+        );
+        assert_eq!(
+            validate_external_url(&Url::parse("http://localhost:8080/").unwrap()).unwrap(),
+            "http://localhost:8080/"
+        );
+        assert!(validate_external_url(&Url::parse("file:///C:/Windows/win.ini").unwrap()).is_err());
+        assert!(validate_external_url(&Url::parse("javascript:alert(1)").unwrap()).is_err());
+        assert!(validate_external_url(&Url::parse("data:text/html,<h1>hi</h1>").unwrap()).is_err());
+        assert!(validate_external_url(&Url::parse("about:blank").unwrap()).is_err());
+        assert!(validate_external_url(&Url::parse("tauri://localhost/index.html").unwrap()).is_err());
+        assert!(validate_external_url(&Url::parse("mailto:test@example.com").unwrap()).is_err());
     }
 
     #[test]
