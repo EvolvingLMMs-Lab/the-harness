@@ -440,11 +440,11 @@ async def identities_view(host, current: str | None):
             here = t("（当前对话）", "(open here)", lang) if row["id"] == current else ""
             rows.append(f"{mark} {row['id'][:16]:<16} {str(row.get('name') or '')[:18]:<18} {model_text:<20} {budget_text:<10} {here}".rstrip())
         picked = await views.browse(
-            t("身份管理", "Identities", lang), rows, keys=["n", "r", "x"], current=min(at, max(len(rows) - 1, 0)),
-            top=t("● 默认身份 · 排序：当前 → 最近活跃 → 名称", "● current identity · sorted: active → recent → name", lang),
+            t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "x"], current=min(at, max(len(rows) - 1, 0)),
+            top=t("● 当前 Ghost Bot · 排序：当前 → 最近活跃 → 名称", "● current Ghost Bot · sorted: active → recent → name", lang),
             hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · x 删除 · Esc 返回",
                    "↑↓ move · Enter use · n new · r rename · x delete · esc back", lang),
-            empty=t("暂无身份", "No identities.", lang),
+            empty=t("暂无 Ghost Bot", "No Ghost Bots.", lang),
         )
         if picked is None:
             return None

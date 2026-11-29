@@ -638,12 +638,33 @@ function matchesFilter(node, q) {
 }
 
 const BUILTIN_LABELS = {
+    desktop_yield: ['用户操作桌面时立即让出', 'Yield desktop when owner active'],
+    approval_waiting: ['待审批时提醒', 'Remind on pending approval'],
+    channel_login_expired: ['渠道登录失效时提醒', 'Remind on expired channel login'],
+    sleep_notice: ['自主额度用尽时通知', 'Notify on entering asleep'],
+    owner_message: ['收到用户消息立即响应', 'Answer owner message'],
+    owner_calendar_due: ['用户日程到期时唤醒', 'Wake on owner calendar entry'],
+    learned_reactive: ['已学习的被动反射', 'Learned reactive reflexes'],
     named: ['被点名或提及时唤醒', 'Wake when addressed'],
+    action_failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
+    awake_own: ['自主额度可用', 'Awake with own budget'],
+    deferred_wakeup: ['额度恢复后处理积压', 'Catch up deferred events'],
+    learning_evolution: ['学习与演进', 'Learning & evolution'],
+    dreaming: ['空闲整合与策略蒸馏', 'Idle consolidation & distillation'],
+    quiet_review: ['回合静默后反思复盘', 'Quiet turn review'],
+    proactive_act: ['自主运行开启', 'Autonomous acting enabled'],
+    learned_proactive: ['已学习的自主反射', 'Learned proactive reflexes'],
+    proactive_wakes: ['自主节流允许', 'Within hourly pace'],
+    agent_calendar_due: ['自主日程到期时唤醒', 'Wake on Ghost Bot calendar entry'],
+    intention_due: ['预留意图到期时唤醒', 'Wake on due intention'],
+    unhandled_world: ['未吸收的世界变化回退唤醒', 'Unhandled world observation -> System 2'],
+    practice_due: ['仅学习模式练习到期', 'Practice due (learn_only)'],
+    // Legacy format-1 aliases kept for older trees
     failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
     approval: ['需要批准时提醒', 'Remind on pending approval'],
 }
 function nodeLabel(n) {
-    if (n.source === 'builtin' && BUILTIN_LABELS[n.name] && (!n.about || n.about.includes('→'))) {
+    if (n.source === 'builtin' && BUILTIN_LABELS[n.name]) {
         return tt(BUILTIN_LABELS[n.name][0], BUILTIN_LABELS[n.name][1])
     }
     return n.about || n.name
@@ -731,18 +752,25 @@ function inspectorHtml(node, situations) {
     const e = evidence(node.source === 'builtin' ? 'builtin' : node.source === 'owner' ? 'owner' : node.evidence)
     const ans = answerParts(node.do)
     const builtin = node.source === 'builtin'
-    const actLabels = { wake: tt('唤醒 Agent', 'Wake agent'), remind: tt('提醒用户', 'Remind owner'), skill: tt('运行技能', 'Run skill'), stop: tt('停止当前任务', 'Stop task'), stop_remind: tt('停止并提醒', 'Stop & remind'), nothing: tt('忽略', 'Do nothing'), none: tt('仅作为目录', 'Folder only') }
+    const actLabels = { wake: tt('唤醒 Ghost Bot', 'Wake Ghost Bot'), remind: tt('提醒用户', 'Remind owner'), skill: tt('运行技能', 'Run skill'), stop: tt('停止当前任务', 'Stop task'), stop_remind: tt('停止并提醒', 'Stop & remind'), nothing: tt('忽略', 'Do nothing'), none: tt('仅作为目录', 'Folder only') }
     const hasChildren = !!(node.children && node.children.length > 0)
     const kindLabel = node.slot
         ? tt('扩展挂点', 'Extension slot')
         : (!node.do || hasChildren ? tt('目录分组', 'Folder') : tt('规则', 'Rule'))
+    const doneCnt = Number(node.done ?? 0), failCnt = Number(node.failed ?? 0)
+    const statsText = (doneCnt || failCnt)
+        ? tt(`触发 ${node.uses ?? 0} · 成功 ${doneCnt} · 失败 ${failCnt}`, `${node.uses ?? 0} triggers · ${doneCnt} done · ${failCnt} failed`)
+        : tt(`触发 ${node.uses ?? 0} 次`, `${node.uses ?? 0} triggers`)
+    const originMeta = node.origin && typeof node.origin === 'object'
+        ? [node.origin.chat ? `chat: ${node.origin.chat}` : '', node.origin.compiler ? `compiler: ${node.origin.compiler}` : ''].filter(Boolean).join(' · ')
+        : ''
     return `<form class="bt-form" data-bt-edit="${esc(node.name)}">
         <div class="cu-ins-head">
-            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel}${builtin ? ' · ' + tt('内置规则', 'Built-in') : ''}</p></div>
+            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel}${builtin ? ' · ' + tt('内置规则', 'Built-in') : ''}${originMeta ? ' · ' + esc(originMeta) : ''}</p></div>
             <div class="cu-ins-acts">
                 ${mark(e.text, e.cls)}
-                <span class="fv">${tt(`触发 ${node.uses ?? 0} 次`, `${node.uses ?? 0} triggers`)}</span>
-                <button type="button" class="b quiet" data-bt-enable="${esc(node.name)}" data-on="${node.enabled === false ? '1' : '0'}">${node.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable')}</button>
+                <span class="fv">${statsText}</span>
+                <button type="button" class="b${node.enabled === false ? '' : ' quiet'}" data-bt-enable="${esc(node.name)}" data-on="${node.enabled === false ? '1' : '0'}">${node.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable')}</button>
                 ${builtin ? '' : `<button type="button" class="b quiet danger" data-bt-del="${esc(node.name)}">${tt('删除', 'Delete')}</button>`}
             </div>
         </div>

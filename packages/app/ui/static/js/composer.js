@@ -320,6 +320,7 @@ async function runSlashAction(app, name, arg = '') {
     if (cmd === 'calendar') { app.openCalendar && app.openCalendar(); return true }
     if (cmd === 'export') { app.exportChat && app.exportChat(); return true }
     if (cmd === 'copy') { app.copyLastReply && app.copyLastReply(); return true }
+    if (cmd === 'ghost' || cmd === 'agent' || cmd === 'profile') { app.openSettings && app.openSettings('profile'); return true }
     if (cmd === 'settings' || cmd === 'config') { app.openSettings && app.openSettings('general'); return true }
     if (cmd === 'permissions') { app.openSettings && app.openSettings('permissions'); return true }
     if (cmd === 'customizations') { app.openCustomizations && app.openCustomizations(); return true }

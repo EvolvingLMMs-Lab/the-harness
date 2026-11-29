@@ -132,13 +132,13 @@ function renderPickerPopover(app) {
                 + (selected ? `<span class="id-chk">✓</span>` : '')
                 + `</button>`
         }).join('')
-        : `<div class="id-empty">${tt('没有匹配的身份', 'No matching identities')}</div>`
-    return `<div class="id-pop" data-id-pop role="dialog" aria-label="${tt('切换身份', 'Switch identity')}">`
+        : `<div class="id-empty">${tt('没有匹配的 Ghost Bot', 'No matching Ghost Bots')}</div>`
+    return `<div class="id-pop" data-id-pop role="dialog" aria-label="${tt('切换 Ghost Bot', 'Switch Ghost Bot')}">`
         + (app.identities.length > 4 || pickerQuery
-            ? `<input type="search" class="id-pop-q" data-id-search value="${esc(pickerQuery)}" placeholder="${tt('搜索身份…', 'Search identities…')}" aria-label="${tt('搜索身份', 'Search identities')}">`
+            ? `<input type="search" class="id-pop-q" data-id-search value="${esc(pickerQuery)}" placeholder="${tt('搜索 Ghost Bot…', 'Search Ghost Bots…')}" aria-label="${tt('搜索 Ghost Bot', 'Search Ghost Bots')}">`
             : '')
         + `<div class="id-pop-list">${items}</div>`
-        + `<div class="id-pop-foot"><button type="button" class="id-new" data-act="settings-new-identity">${icon('plus', 13)}<span>${tt('新建身份…', 'New identity…')}</span></button></div>`
+        + `<div class="id-pop-foot"><button type="button" class="id-new" data-act="settings-new-identity">${icon('plus', 13)}<span>${tt('新建 Ghost Bot…', 'New Ghost Bot…')}</span></button></div>`
         + `</div>`
 }
 
@@ -157,7 +157,7 @@ function renderNav(app, id) {
         + `<div class="nav-search"><input type="search" data-settings-search value="${esc(navSearch)}" placeholder="${tt('搜索设置…', 'Search settings…')}" aria-label="${tt('搜索设置', 'Search settings')}"></div>`
         + `<div class="nav-grp">${tt('本机', 'Global')}</div>`
         + GLOBAL_SECTIONS.filter(([sid]) => PAGES[sid]).map(navBtn).join('')
-        + `<div class="nav-grp nav-grp-id"><span>${tt('身份', 'Identity')}</span><button type="button" class="nav-add" data-act="settings-new-identity" title="${tt('新建身份', 'New identity')}">${icon('plus', 13)}</button></div>`
+        + `<div class="nav-grp nav-grp-id"><span>Ghost Bot</span><button type="button" class="nav-add" data-act="settings-new-identity" title="${tt('新建 Ghost Bot', 'New Ghost Bot')}">${icon('plus', 13)}</button></div>`
         + switcher
         + IDENTITY_SECTIONS.filter(([sid]) => PAGES[sid]).map(navBtn).join('')
         + `<div class="nf"><button type="button" class="back" data-act="settings-close" data-tip="${tt('返回对话', 'Back to chat')}" data-keys="Esc">${icon('left', 15)}<span>${tt('返回', 'Back')}</span></button></div>`
