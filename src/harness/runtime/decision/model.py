@@ -44,6 +44,8 @@ class ChatReply:
     reasoning: str = ""
     # What the provider attached to the reply (the pages a web search cited: url_citation).
     annotations: list = field(default_factory=list)
+    # Opaque JSON-serializable session handle owned 1:1 by a conversation (e.g. ACP sessionId).
+    session_state: dict | None = None
 
 
 # The keys of a model role (configs/models/<name>.toml: [main], [vlm], [pointer],
@@ -271,12 +273,20 @@ class ChatModel:
         if callable(close):
             close()
 
+    def release_session(self, session_state: dict | None) -> None:
+        """Release one conversation's active backend session handle (e.g. ACP session/close on
+        hibernation) without tearing down a shared transport process."""
+        release = getattr(self.transport, "release_session", None)
+        if callable(release) and session_state:
+            release(session_state)
+
     @property
     def streams_text(self) -> bool:
         """Whether complete() can hand over the reply's text as it streams (on_text)."""
         return self.stream and self.transport is sse_transport or bool(getattr(self.transport, "streams_text", False))
 
-    def complete(self, system: str, messages: list[dict], on_text=None, *, cancellation=None) -> ChatReply:
+    def complete(self, system: str, messages: list[dict], on_text=None, *,
+                 cancellation=None, session_state: dict | None = None) -> ChatReply:
         """One completion of `messages` under `system`, starting an on-demand service through
         the broker first. Failed requests are retried (`retries` times, or until
         `retry_seconds` have passed), except client errors other than HTTP 429; the last
@@ -318,7 +328,9 @@ class ChatModel:
                                       **({"cancellation": cancellation} if cancellation is not None
                                          and (self.transport in (sse_transport, urllib_transport)
                                               or getattr(self.transport, "cancellable", False)) else {}),
-                                      **({"on_text": on_text} if on_text is not None and self.streams_text else {}))
+                                      **({"on_text": on_text} if on_text is not None and self.streams_text else {}),
+                                      **({"session_state": session_state} if session_state is not None
+                                         and getattr(self.transport, "stateful_session", False) else {}))
             except Exception as error:
                 if cancellation is not None:
                     cancellation.check()
@@ -355,6 +367,7 @@ class ChatModel:
                        **({"context_window": int(usage["context_window"])} if usage.get("context_window") else {})},
                 response_id=body.get("id"),
                 seconds=time.perf_counter() - started,
+                session_state=body.get("session_state") if isinstance(body.get("session_state"), dict) else None,
             )
 
 

@@ -40,8 +40,10 @@ NO_IMAGE = "[an image was left out: this agent reads none]"
 # Session modes that ask before the agent acts, by the names agents give them; the first one
 # an agent offers is set. A model role's `mode` names another.
 ASKING_MODES = ("read-only", "readonly", "ask", "default", "manual", "plan")
-SESSIONS = 16
-STORED_SESSIONS = 32
+# Legacy in-memory cache cap for stateless callers that do not track a per-conversation
+# `session_state`. Conversations owned via `session_state` (TaskRun) are never subject to
+# this pool and manage their own lifecycle via `session/resume` and `release_session`.
+SESSIONS = 4
 # Format-agnostic single-prompt character ceiling when an agent cannot resume/load an existing
 # ACP session and must replay history into a fresh session/new. Keeps msg[0] and the newest tail
 # so downstream ACP backends cannot silently truncate the latest turn.
@@ -242,11 +244,15 @@ def _shape(message) -> str:
 class _Conversation:
     """One session of the agent and the messages it has seen."""
 
-    def __init__(self, identifier, system, native_system):
+    def __init__(self, identifier, system, native_system, *, cwd="", owned=False):
         self.id = identifier
         self.system = system
         # Whether the agent took `system` as the session's own system prompt.
         self.native_system = native_system
+        self.cwd = cwd
+        # True when owned 1:1 by a caller's conversation via session_state (never evicted by
+        # the stateless fallback LRU; explicitly released by release_session on hibernate/close).
+        self.owned = owned
         self.keys = []
         self.busy = True
         self.used = time.monotonic()
@@ -288,11 +294,12 @@ class AcpModel:
 
     streams_text = True
     cancellable = True
+    stateful_session = True
     # The agent calls the model with its own sign-in, under the user's plan: what it reports
     # as cost is the list price of the call, which a spending account does not charge.
     plan = True
 
-    def __init__(self, config, argv, environment=None, auth_method=None, *, session_store=None):
+    def __init__(self, config, argv, environment=None, auth_method=None, *, cwd=None):
         self.agent = str(config.get("agent") or "acp")
         self.model = config.get("model") or None
         self.effort = config.get("reasoning_effort") or None
@@ -314,12 +321,11 @@ class AcpModel:
         self.sessions = {}
         self.capabilities = {}
         self.available_commands = []
-        raw_store = session_store if session_store is not None else config.get("session_store")
-        self.store_dir = Path(raw_store) if raw_store else None
-        if self.store_dir is not None:
-            cwd = self.store_dir / "cwd"
-            cwd.mkdir(parents=True, exist_ok=True)
-            self.holder = {"peer": None, "directory": str(cwd), "ephemeral": False}
+        raw_cwd = cwd if cwd is not None else config.get("cwd")
+        if raw_cwd:
+            cwd_path = Path(raw_cwd)
+            cwd_path.mkdir(parents=True, exist_ok=True)
+            self.holder = {"peer": None, "directory": str(cwd_path), "ephemeral": False}
         else:
             # The agent works nowhere: an empty directory of this model's own.
             self.holder = {"peer": None, "directory": tempfile.mkdtemp(prefix="harness-acp-model-"), "ephemeral": True}
@@ -329,6 +335,24 @@ class AcpModel:
         with self.lock:
             self.sessions.clear()
         _close(self.holder)
+
+    def release_session(self, session_state: dict | None) -> None:
+        """Release one conversation's active in-memory session handle (standard ACP
+        `session/close` on hibernate/close), leaving the shared peer alive for other chats and
+        leaving persisted state resumable via `session/resume`."""
+        if not isinstance(session_state, dict):
+            return
+        if session_state.get("agent") and session_state.get("agent") != self.agent:
+            return
+        sid = session_state.get("id")
+        if not isinstance(sid, str) or not sid:
+            return
+        with self.lock:
+            conversation = self.sessions.get(sid)
+            if conversation is None or conversation.busy:
+                return
+            peer = self.holder.get("peer")
+            self._drop(conversation, peer)
 
     # ------------------------------------------------------------ the connection
 
@@ -405,146 +429,114 @@ class AcpModel:
             return "session/load"
         return None
 
-    def _store_path(self) -> Path | None:
-        return (self.store_dir / "sessions.json") if self.store_dir is not None else None
-
-    def _read_store(self) -> list[dict]:
-        path = self._store_path()
-        if path is None or not path.is_file():
-            return []
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        rows = data.get("sessions") if isinstance(data, dict) else None
-        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("keys"), list)] \
-            if isinstance(rows, list) else []
-
-    def _write_store(self, rows: list[dict]) -> None:
-        path = self._store_path()
-        if path is None:
-            return
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            kept = sorted(rows, key=lambda r: float(r.get("used") or 0.0), reverse=True)[:STORED_SESSIONS]
-            payload = json.dumps({"schema": 1, "sessions": kept}, ensure_ascii=False)
-            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            tmp.write_text(payload, encoding="utf-8")
-            os.replace(tmp, path)
-        except OSError:
-            pass
-
-    def _save_stored(self, conversation: _Conversation) -> None:
-        if self.store_dir is None or not conversation.keys:
-            return
-        with self.lock:
-            rows = [r for r in self._read_store() if r.get("id") != conversation.id]
-            rows.append({
-                "id": conversation.id,
-                "cwd": self.holder["directory"],
-                "keys": list(conversation.keys),
-                "system": conversation.system,
-                "native_system": bool(conversation.native_system),
-                "window": conversation.window,
-                "cost": float(conversation.cost or 0.0),
-                "used": time.time(),
-            })
-            self._write_store(rows)
-
-    def _forget_stored(self, session_id: str) -> None:
-        if self.store_dir is None:
-            return
-        with self.lock:
-            rows = self._read_store()
-            kept = [r for r in rows if r.get("id") != session_id]
-            if len(kept) != len(rows):
-                self._write_store(kept)
-
-    def _try_resume_stored(self, peer, keys) -> _Conversation | None:
-        method = self._resume_method()
-        if method is None or self.store_dir is None:
+    def _resume_owned(self, peer, session_state: dict, keys: list) -> _Conversation | None:
+        """Re-attach a conversation's own persisted ACP session handle (1:1 owned by TaskRun's
+        conversation.json) via standard `session/resume` or `session/load`."""
+        if session_state.get("agent") != self.agent:
             return None
-        with self.lock:
-            active_ids = set(self.sessions)
-            candidates = []
-            for row in self._read_store():
-                sid = row["id"]
-                if sid in active_ids:
-                    continue
-                match = _follows(row["keys"], keys)
-                if match is not None:
-                    candidates.append((match, float(row.get("used") or 0.0), row))
-            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        for found, _, row in candidates:
-            sid = row["id"]
-            cwd = str(row.get("cwd") or self.holder["directory"])
-            os.makedirs(cwd, exist_ok=True)
-            conversation = _Conversation(sid, str(row.get("system") or ""), bool(row.get("native_system")))
-            conversation.window = row.get("window")
-            conversation.cost = float(row.get("cost") or 0.0)
-            conversation.keys = list(row["keys"][:found])
-            conversation.dropped = len(row["keys"]) - found
-            conversation.sent = found
-            with self.lock:
-                if sid in self.sessions:
-                    continue
-                self.sessions[sid] = conversation
-            try:
-                answer = peer.request(method, {
-                    "sessionId": sid, "cwd": cwd, "mcpServers": [], "_meta": self.meta,
-                }).result(45)
-                # Per ACP spec, session/load replays prior turns via session/update before returning.
-                while True:
-                    try:
-                        conversation.updates.get_nowait()
-                    except Empty:
-                        break
-                self._configure(peer, conversation, answer if isinstance(answer, dict) else {})
-                with self.lock:
-                    idle = sorted((r for r in self.sessions.values() if not r.busy), key=lambda r: r.used)
-                    for stale in idle[:max(0, len(idle) - SESSIONS)]:
-                        self._evict(stale, peer)
-                return conversation
-            except BaseException:
-                with self.lock:
-                    self.sessions.pop(sid, None)
-                self._forget_stored(sid)
-        return None
+        sid = session_state.get("id")
+        stored_keys = session_state.get("keys")
+        if not isinstance(sid, str) or not sid or not isinstance(stored_keys, list):
+            return None
+        found = _follows(stored_keys, keys)
+        if found is None:
+            return None
 
-    def _session(self, system, keys, *, fresh=False):
-        """The idle session that can go on with `keys`, or a new one: (conversation, whether
-        it is new). Checks in-memory sessions first, then resumes persisted ACP sessions via
-        standard `session/resume` or `session/load` before falling back to `session/new`."""
-        peer = self._peer()
-        if not fresh:
+        # Fast path: still active in RAM for this conversation.
+        with self.lock:
+            existing = self.sessions.get(sid)
+            if existing is not None:
+                if existing.busy:
+                    return None
+                match = _follows(existing.keys, keys)
+                if match is None:
+                    return None
+                existing.busy = True
+                existing.owned = True
+                existing.dropped = len(existing.keys) - match
+                existing.keys = existing.keys[:match]
+                existing.sent = match
+                return existing
+
+        # Cold path (after hibernate/session/close or host restart): resume via standard ACP.
+        method = self._resume_method()
+        if method is None:
+            return None
+        cwd = str(session_state.get("cwd") or self.holder["directory"])
+        os.makedirs(cwd, exist_ok=True)
+        conversation = _Conversation(
+            sid, str(session_state.get("system") or ""), bool(session_state.get("native_system")),
+            cwd=cwd, owned=True,
+        )
+        conversation.window = session_state.get("window")
+        conversation.cost = float(session_state.get("cost") or 0.0)
+        conversation.keys = list(stored_keys[:found])
+        conversation.dropped = len(stored_keys) - found
+        conversation.sent = found
+        with self.lock:
+            if sid in self.sessions:
+                return None
+            self.sessions[sid] = conversation
+        try:
+            answer = peer.request(method, {
+                "sessionId": sid, "cwd": cwd, "mcpServers": [], "_meta": self.meta,
+            }).result(45)
+            # Per ACP spec, session/load replays prior turns via session/update before returning.
+            while True:
+                try:
+                    conversation.updates.get_nowait()
+                except Empty:
+                    break
+            self._configure(peer, conversation, answer if isinstance(answer, dict) else {})
+            return conversation
+        except BaseException:
             with self.lock:
-                best, found = None, None
-                for conversation in self.sessions.values():
-                    match = None if conversation.busy else _follows(conversation.keys, keys)
-                    if match is not None and (found is None or match > found):
-                        best, found = conversation, match
-                if best is not None:
-                    best.busy = True
-                    best.dropped = len(best.keys) - found
-                    best.keys = best.keys[:found]
-                    best.sent = found          # the request's messages from here on are new to it
-                    return best, False
-            resumed = self._try_resume_stored(peer, keys)
-            if resumed is not None:
-                return resumed, False
+                self.sessions.pop(sid, None)
+            return None
+
+    def _session(self, system, keys, *, fresh=False, session_state: dict | None = None):
+        """The idle session that can go on with `keys`, or a new one: (conversation, whether
+        it is new). When `session_state` is supplied by a conversation (1:1 binding), resume
+        that exact session via RAM or standard ACP `session/resume`/`session/load`. Stateless
+        callers without `session_state` fall back to the legacy prefix-matched pool."""
+        peer = self._peer()
+        owned = session_state is not None
+        if not fresh:
+            if isinstance(session_state, dict):
+                resumed = self._resume_owned(peer, session_state, keys)
+                if resumed is not None:
+                    return resumed, False
+            else:
+                with self.lock:
+                    best, found = None, None
+                    for conversation in self.sessions.values():
+                        if conversation.owned:
+                            continue
+                        match = None if conversation.busy else _follows(conversation.keys, keys)
+                        if match is not None and (found is None or match > found):
+                            best, found = conversation, match
+                    if best is not None:
+                        best.busy = True
+                        best.dropped = len(best.keys) - found
+                        best.keys = best.keys[:found]
+                        best.sent = found          # the request's messages from here on are new to it
+                        return best, False
             self._why_new(system, keys)
         native = bool((((self.capabilities.get("sessionCapabilities") or {}).get("systemPrompt") or {})
                        .get("mode") or {}).get("override") is not None) and bool(system)
-        params = {"cwd": self.holder["directory"], "mcpServers": [], "_meta": self.meta}
+        cwd = self.holder["directory"]
+        params = {"cwd": cwd, "mcpServers": [], "_meta": self.meta}
         if native:
             params["systemPrompt"] = {"mode": "override", "content": [{"type": "text", "text": system}]}
         answer = peer.request("session/new", params).result(60)
-        conversation = _Conversation(answer["sessionId"], system, native)
+        conversation = _Conversation(answer["sessionId"], system, native, cwd=cwd, owned=owned)
         with self.lock:
             self.sessions[conversation.id] = conversation
-            idle = sorted((row for row in self.sessions.values() if not row.busy), key=lambda row: row.used)
-            for stale in idle[:max(0, len(idle) - SESSIONS)]:
-                self._evict(stale, peer)
+            if not owned:
+                idle = sorted((row for row in self.sessions.values() if not row.busy and not row.owned),
+                              key=lambda row: row.used)
+                for stale in idle[:max(0, len(idle) - SESSIONS)]:
+                    self._drop(stale, peer)
         try:
             self._configure(peer, conversation, answer)
         except BaseException:
@@ -576,20 +568,9 @@ class AcpModel:
         with open(path, "a", encoding="utf-8") as file:
             file.write(json.dumps({"time": time.time(), "sessions": rows}) + "\n")
 
-    def _evict(self, conversation, peer):
-        """Evict an idle session from RAM. When the agent supports resume/load, keep the server-side
-        session intact so it can be re-attached later via session/resume or session/load."""
-        self.sessions.pop(conversation.id, None)
-        if self._resume_method() is None and self.store_dir is None:
-            if (self.capabilities.get("sessionCapabilities") or {}).get("close") is not None and not peer.closed:
-                try:
-                    peer.request("session/close", {"sessionId": conversation.id})
-                except (RuntimeError, ValueError):
-                    pass
-
     def _drop(self, conversation, peer):
         self.sessions.pop(conversation.id, None)
-        if (self.capabilities.get("sessionCapabilities") or {}).get("close") is not None and not peer.closed:
+        if peer is not None and (self.capabilities.get("sessionCapabilities") or {}).get("close") is not None and not peer.closed:
             try:
                 peer.request("session/close", {"sessionId": conversation.id})
             except (RuntimeError, ValueError):
@@ -721,7 +702,7 @@ class AcpModel:
             prompt.extend(blocks)
         return prompt
 
-    def __call__(self, url, headers, payload, timeout, on_text=None, *, cancellation=None):
+    def __call__(self, url, headers, payload, timeout, on_text=None, *, cancellation=None, session_state=None):
         messages = list(payload["messages"])
         system = ""
         if messages and messages[0].get("role") == "system":
@@ -736,7 +717,7 @@ class AcpModel:
         for attempt in range(TOOL_RETRIES + 1):
             if cancellation is not None:
                 cancellation.check()
-            conversation, new = self._session(system, keys, fresh=attempt > 0)
+            conversation, new = self._session(system, keys, fresh=attempt > 0, session_state=session_state)
             peer = self.holder["peer"]
             kept = False
             retry_tool = None
@@ -811,10 +792,19 @@ class AcpModel:
                 conversation.shapes = {**self._shapes, conversation.keys[-1]: _shape({"role": "assistant", "content": reply})}
                 conversation.used = time.monotonic()
                 kept = True
-                self._save_stored(conversation)
                 usage = answer.get("usage") or {}
                 spent = prior_cost + (conversation.cost - cost)
                 return {"id": conversation.id,
+                        "session_state": {
+                            "agent": self.agent,
+                            "id": conversation.id,
+                            "cwd": conversation.cwd,
+                            "keys": list(conversation.keys),
+                            "system": conversation.system,
+                            "native_system": bool(conversation.native_system),
+                            "window": conversation.window,
+                            "cost": float(conversation.cost or 0.0),
+                        },
                         "usage": {"prompt_tokens": sum(int(usage.get(name) or 0) for name in
                                                        ("inputTokens", "cachedReadTokens", "cachedWriteTokens")),
                                   "completion_tokens": int(usage.get("outputTokens") or 0),
@@ -830,5 +820,3 @@ class AcpModel:
                         conversation.busy = False
                     else:  # what the session holds is no longer known
                         self._drop(conversation, peer)
-                if not kept:
-                    self._forget_stored(conversation.id)
