@@ -17,6 +17,85 @@ from harness.sdk import BenchWorker, EpisodeCursor, Evidence, Observation, WORKE
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
                "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR")
+# Env policy aligned with Codex shell_environment.rs: inherit the user's real toolchain/network
+# environment (SSH_AUTH_SOCK, GIT_SSH, HTTP_PROXY, VIRTUAL_ENV, etc.) while scrubbing secrets
+# and controller-launch isolation variables.
+_ENV_SECRET_TOKENS = ("KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL")
+_ENV_CONTROLLER_EXACT = frozenset({"PYTHONPATH", "PYTHONHOME"})
+_ENV_CONTROLLER_PREFIXES = ("HARNESS_",)
+_GIT_SNAPSHOT_TIMEOUT = 2.0
+_GIT_DIRTY_PREVIEW = 8
+
+
+def target_environment(source=None, overrides=None) -> dict[str, str]:
+    """Build the default child-process environment for a trusted-local workspace.
+
+    Inherits the user's environment so developer tools (SSH, Git, proxies, virtualenvs)
+    work as in their terminal, while stripping secret-bearing variables (*KEY*, *SECRET*,
+    *TOKEN*, *PASSWORD*, *CREDENTIAL*) and controller Python/Harness launch variables.
+    """
+    raw = os.environ if source is None else source
+    env = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            continue
+        up = k.upper()
+        if up in _ENV_CONTROLLER_EXACT or up.startswith(_ENV_CONTROLLER_PREFIXES):
+            continue
+        if any(tok in up for tok in _ENV_SECRET_TOKENS):
+            continue
+        env[k] = v
+    if os.name == "nt" and not any(k.upper() == "PATHEXT" for k in env):
+        env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
+    if overrides:
+        env.update(overrides)
+    return env
+
+
+def _local_shell() -> str:
+    return "powershell" if os.name == "nt" else "/bin/sh"
+
+
+def _git_snapshot(root: Path, env: dict[str, str]) -> dict | None:
+    """Bounded single-call git status snapshot for the workspace root, or None outside a repo."""
+    try:
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        proc = subprocess.run(
+            ["git", "status", "--porcelain=v2", "--branch"],
+            cwd=str(root), env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=_GIT_SNAPSHOT_TIMEOUT, **options,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    branch, head, ab = None, None, None
+    dirty_paths = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("# branch.head "):
+            branch = line[14:].strip()
+        elif line.startswith("# branch.oid "):
+            oid = line[13:].strip()
+            head = None if oid == "(initial)" else oid[:7]
+        elif line.startswith("# branch.ab "):
+            ab = line[12:].strip()
+        elif line and not line.startswith("#"):
+            parts = line.split(" ")
+            path = parts[-1] if line.startswith("? ") else (line.split("\t", 1)[0].split(" ")[-1] if parts else "")
+            if path:
+                dirty_paths.append(path)
+    info = {}
+    if branch:
+        info["branch"] = branch
+    if head:
+        info["head"] = head
+    if ab and ab != "+0 -0":
+        info["ab"] = ab
+    info["dirty"] = len(dirty_paths)
+    if dirty_paths:
+        info["changed"] = dirty_paths[:_GIT_DIRTY_PREVIEW]
+    return info or None
 OUTPUT_LIMIT = 16 * 1024 * 1024
 # A new file gets the mode any program of the user's would give it (0666 less the umask), not
 # the temporary file's 0600. Read once, while the worker starts: os.umask can only be read by
@@ -381,12 +460,12 @@ class WorkspaceEnvironment(BenchWorker):
                 raise ValueError("run evidence must be outside the target project")
             self.artifacts.mkdir(parents=True, exist_ok=True)
             self.evidence = Evidence(self.artifacts / "evidence")
-            self.environment = {k: v for k, v in os.environ.items() if k.upper() in ENVIRONMENT}
-            self.environment.update(environment or {})
+            self.environment = target_environment(os.environ, environment)
         if not all(isinstance(k, str) and isinstance(v, str) for k, v in self.environment.items()):
             raise ValueError("target environment keys and values must be strings")
         self.processes, self.lock = {}, threading.RLock()
         self._cursor = EpisodeCursor()
+        self._git_info = None
 
     def reset(self, task, seed):
         if task != "free":
@@ -397,6 +476,7 @@ class WorkspaceEnvironment(BenchWorker):
         self._cursor = EpisodeCursor()
         self._cursor.start(uuid.uuid4().hex)
         self.new_outcome()
+        self._git_info = None if self.ssh_spec else _git_snapshot(self.root, self.environment)
         msg = (f"Work in the remote SSH target {self.ssh_spec['target']}:{self.remote_root}."
                if self.ssh_spec else "Work in the bound target.")
         return Observation(self._cursor.episode_id, 0, msg, self._state(), {})
@@ -404,12 +484,15 @@ class WorkspaceEnvironment(BenchWorker):
     def _state(self):
         if self.ssh_spec is not None:
             return {"step": self._cursor.step, "ended": False, "root": self.remote_root,
-                    "platform": self._remote_os, "backend": "remote-ssh",
+                    "platform": self._remote_os, "shell": "/bin/sh", "backend": "remote-ssh",
                     "ssh_target": self.ssh_spec["target"],
                     "processes": {pid: "running" for pid in list(self._remote_procs)}}
-        return {"step": self._cursor.step, "ended": False, "root": str(self.root),
-                "platform": platform.system(), "backend": "trusted-local",
-                "processes": {k: p.result()["status"] for k, p in self.processes.items() if not p.done.is_set()}}
+        state = {"step": self._cursor.step, "ended": False, "root": str(self.root),
+                 "platform": platform.system(), "shell": _local_shell(), "backend": "trusted-local",
+                 "processes": {k: p.result()["status"] for k, p in self.processes.items() if not p.done.is_set()}}
+        if self._git_info:
+            state["git"] = self._git_info
+        return state
 
     def _call_profile(self):
         return {"name": self.name, "kind": "workspace", "step_seconds": None,

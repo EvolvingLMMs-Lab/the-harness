@@ -1,7 +1,9 @@
 - read_file(path, offset=0, limit=48000, start_line=None, end_line=None): UTF-8 text,
   byte offsets, line range (start_line, end_line, total_lines), next_offset and
-  sha256 of the complete file. Use 1-based inclusive start_line/end_line to slice large
-  files directly instead of paging from offset 0. Relative paths use the bound project root.
+  sha256 of the complete file. Returns {"status": "error", "error", "message"} instead of
+  "text" if the file is missing or unreadable (check before indexing res["text"]). Use
+  1-based inclusive start_line/end_line to slice large files directly instead of paging
+  from offset 0. Relative paths use the bound project root.
 - write_file(path, text, expected=None): atomically write UTF-8. To replace a file,
   supply its sha256 from read_file as expected; None requires a new file. A changed
   file is refused rather than overwriting somebody else's work.

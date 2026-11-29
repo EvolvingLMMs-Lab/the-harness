@@ -394,5 +394,69 @@ class WorkspaceTests(unittest.TestCase):
                 server.server_close()
 
 
+    def test_target_environment_inherits_dev_vars_and_scrubs_secrets_and_controller(self):
+        from harness_workspace.worker import target_environment
+
+        sample = {
+            "PATH": "/usr/bin",
+            "SSH_AUTH_SOCK": "/tmp/agent.sock",
+            "GIT_SSH": "C:\\Git\\ssh.exe",
+            "HTTPS_PROXY": "http://127.0.0.1:7890",
+            "VIRTUAL_ENV": "/tmp/venv",
+            "PYTHONPATH": "/controller/src",
+            "PYTHONHOME": "/controller/py",
+            "HARNESS_HOME": "/home/.harness",
+            "OPENROUTER_API_KEY": "sk-secret",
+            "AWS_SECRET_ACCESS_KEY": "aws-secret",
+            "GITHUB_TOKEN": "ghp-secret",
+            "DB_PASSWORD": "pw",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/tmp/creds.json",
+        }
+        clean = target_environment(sample, overrides={"CUSTOM_VAR": "1"})
+        for kept in ("PATH", "SSH_AUTH_SOCK", "GIT_SSH", "HTTPS_PROXY", "VIRTUAL_ENV", "CUSTOM_VAR"):
+            self.assertIn(kept, clean)
+        for scrubbed in ("PYTHONPATH", "PYTHONHOME", "HARNESS_HOME", "OPENROUTER_API_KEY",
+                         "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DB_PASSWORD", "GOOGLE_APPLICATION_CREDENTIALS"):
+            self.assertNotIn(scrubbed, clean)
+
+    def test_workspace_opening_state_reports_shell_and_git_snapshot(self):
+        import subprocess
+        from harness.runtime.decision.messages import state_text
+        from harness_workspace.worker import WorkspaceEnvironment
+
+        # Non-git folder: reports shell, omits git
+        plain = WorkspaceEnvironment(folder=str(self.root), artifacts=str(self.base / "art-plain"))
+        self.addCleanup(plain.close)
+        obs_plain = plain.reset("free", 0)
+        self.assertEqual(obs_plain.state["shell"], "powershell" if os.name == "nt" else "/bin/sh")
+        self.assertNotIn("git", obs_plain.state)
+        rendered_plain = state_text(obs_plain.state, "workspace")
+        self.assertIn('"shell":', rendered_plain)
+
+        # Real git repo: reports branch, short head, dirty count and changed preview
+        repo = self.base / "git-repo"
+        repo.mkdir()
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "init", "-b", "demo-branch"], cwd=str(repo), env=git_env, check=True, capture_output=True)
+        (repo / "tracked.txt").write_text("v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "tracked.txt"], cwd=str(repo), env=git_env, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), env=git_env, check=True, capture_output=True)
+        (repo / "dirty.txt").write_text("untracked\n", encoding="utf-8")
+
+        ws = WorkspaceEnvironment(folder=str(repo), artifacts=str(self.base / "art-git"))
+        self.addCleanup(ws.close)
+        obs = ws.reset("free", 0)
+        git_info = obs.state.get("git")
+        self.assertIsInstance(git_info, dict)
+        self.assertEqual(git_info["branch"], "demo-branch")
+        self.assertEqual(len(git_info["head"]), 7)
+        self.assertEqual(git_info["dirty"], 1)
+        self.assertEqual(git_info["changed"], ["dirty.txt"])
+        rendered = state_text(obs.state, "workspace")
+        self.assertIn('"demo-branch"', rendered)
+        self.assertIn('"dirty.txt"', rendered)
+
+
 if __name__ == "__main__":
     unittest.main()
