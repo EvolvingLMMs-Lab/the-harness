@@ -57,10 +57,18 @@ class Thought:
                 self.account.check(self.chat, whose=whose)  # SpendingLimit: the model is not called
             except TypeError:
                 self.account.check(self.chat)
+        started = time.monotonic()
         reply = self._complete()
+        elapsed = round(max(0.0, time.monotonic() - started), 2)
         if self.account is not None and reply is not None:
             # A call that was made is charged, even one that ends over the budget.
-            self.account.charge(self.chat, reply.usage, self.source)
+            raw_seconds = getattr(reply, "seconds", None)
+            usage = dict(reply.usage or {})
+            if raw_seconds is not None and float(raw_seconds) > 0:
+                usage["seconds"] = float(raw_seconds)
+            elif "seconds" not in usage or usage["seconds"] is None or float(usage["seconds"] or 0) <= 0:
+                usage["seconds"] = elapsed
+            self.account.charge(self.chat, usage, self.source)
         return reply
 
     def _complete(self):

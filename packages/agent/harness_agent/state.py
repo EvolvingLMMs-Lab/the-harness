@@ -1030,9 +1030,40 @@ class Identity:
         check_here(self.directory)
         return _claim(self)
 
+    def _last_active(self) -> float:
+        """Fast mtime estimate of when this identity last had activity (for switcher ordering)."""
+        best = 0.0
+        for rel in ("sessions", "usage", "identity.json"):
+            target = self.directory / rel
+            try:
+                if target.is_dir():
+                    best = max(best, target.stat().st_mtime)
+                    for child in target.iterdir():
+                        try:
+                            best = max(best, child.stat().st_mtime)
+                        except OSError:
+                            continue
+                elif target.is_file():
+                    best = max(best, target.stat().st_mtime)
+            except OSError:
+                continue
+        return best
+
     def to_dict(self, *, verbose=False) -> dict:
         row = {"id": self.id, "name": self.name, "folder": str(self.directory),
                **({"moved": True} if (self.directory / RETIRED).exists() else {})}
+        try:
+            own = self.settings()
+            row["model"] = self.model_entry() or ""
+            row["daily_budget"] = float(own.get("daily_budget") or 0.0)
+            row["daily_calls"] = int(own.get("daily_calls") or 0)
+            row["proactive"] = str(own.get("proactive") or "off")
+        except Exception:
+            row.setdefault("model", self.config.get("model") or "")
+            row.setdefault("daily_budget", 0.0)
+            row.setdefault("daily_calls", 0)
+            row.setdefault("proactive", "off")
+        row["last_active"] = self._last_active()
         if verbose:
             row["fingerprint"] = self.fingerprint
         return row
@@ -1083,9 +1114,12 @@ def release(identity) -> None:
         lock.__exit__(None, None, None)
 
 
-def create(name, *, display=None, source=None, card=None, root=None) -> Identity:
-    """A new identity `name`: display name `display`, cloned from identity `source` (persona,
-    skills and reactions, never memory or conversations), or from a character `card`."""
+def create(name, *, display=None, source=None, card=None, root=None, clone=None, settings=None, soul=None) -> Identity:
+    """A new identity `name`: display name `display`, optionally cloned from `source`
+    (`clone` toggles {persona, skills, memory}; default copies persona + skills, not memory),
+    or from a character `card`, with optional initial identity-scoped `settings` and `soul`."""
+    from harness.sdk import check_setting, settings_schema
+
     identifier(name)
     if name in identities(root):
         raise IdentityError(f"identity {name!r} exists already")
@@ -1093,23 +1127,64 @@ def create(name, *, display=None, source=None, card=None, root=None) -> Identity
         raise IdentityError(f"no identity {source!r} to clone")
     if card is not None:
         cards.read(card)  # refuse a bad card before anything is written
+    # Validate all initial settings upfront before touching disk so failures leave no partial state.
+    checked_settings = []
+    if isinstance(settings, dict):
+        for full_key, raw_value in settings.items():
+            if raw_value is None or raw_value == "":
+                continue
+            section_name, dot, key = str(full_key).partition(".")
+            if not dot:
+                section_name, key = "agent", section_name
+            spec = (settings_schema.get(section_name) or {}).get(key)
+            if spec is None:
+                raise IdentityError(f"no setting {section_name}.{key}")
+            if spec.scope != "identity":
+                raise IdentityError(f"{section_name}.{key} is a global setting, not an identity setting")
+            try:
+                checked_value = check_setting(section_name, key, raw_value)
+            except ValueError as error:
+                raise IdentityError(str(error)) from None
+            checked_settings.append((section_name, key, checked_value))
+    clone_opts = {"persona": True, "skills": True, "memory": False}
+    if isinstance(clone, dict):
+        for flag in ("persona", "skills", "memory"):
+            if flag in clone:
+                clone_opts[flag] = bool(clone[flag])
     identity = Identity(name, root=root)
-    if source is not None:
-        origin = agents_root(root) / source
-        for file in ("SOUL.md", "USER.md", "avatar.png"):
-            if (origin / file).exists():
-                shutil.copyfile(origin / file, identity.directory / file)
-        for section in ("skills", "reactive", "tests"):
-            if (origin / "library" / section).is_dir():
-                shutil.copytree(origin / "library" / section, identity.library / section, dirs_exist_ok=True)
-        index = read(origin / "library" / "index.json", None)
-        if isinstance(index, dict):
-            save(identity.library / "index.json", {key: value for key, value in index.items()
-                                                    if str(key).startswith(("skills/", "reactive/"))})
-    if card is not None:
-        identity.apply_card(card)
-    if display:
-        identity.rename(display)
+    try:
+        if source is not None:
+            origin = agents_root(root) / source
+            if clone_opts["persona"]:
+                for file in ("SOUL.md", "USER.md", "avatar.png"):
+                    if (origin / file).exists():
+                        shutil.copyfile(origin / file, identity.directory / file)
+            if clone_opts["skills"]:
+                for section in ("skills", "reactive", "tests"):
+                    if (origin / "library" / section).is_dir():
+                        shutil.copytree(origin / "library" / section, identity.library / section, dirs_exist_ok=True)
+                index = read(origin / "library" / "index.json", None)
+                if isinstance(index, dict):
+                    save(identity.library / "index.json", {key: value for key, value in index.items()
+                                                            if str(key).startswith(("skills/", "reactive/"))})
+            if clone_opts["memory"] and (origin / "memory").is_dir():
+                shutil.copytree(origin / "memory", identity.directory / "memory", dirs_exist_ok=True)
+                identity._index(identity._entries())
+        if card is not None:
+            identity.apply_card(card)
+        if soul and str(soul).strip():
+            extra = str(soul).strip()
+            soul_path = identity.directory / "SOUL.md"
+            existing = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else TEMPLATES["SOUL.md"]
+            atomic_write(soul_path, existing.rstrip() + f"\n\n{extra}\n")
+        if display:
+            identity.rename(display)
+        for section_name, key, checked_value in checked_settings:
+            identity.set_setting(key, checked_value, section_name=section_name)
+    except Exception:
+        shutil.rmtree(identity.directory, ignore_errors=True)
+        (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
+        raise
     return identity
 
 

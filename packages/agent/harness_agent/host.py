@@ -130,7 +130,20 @@ def identity_change(server, body):
 
     action, name = body.get("action"), body.get("id")
     if action == "new":
-        state.create(name, display=body.get("name"), source=body.get("from"))
+        init_settings = dict(body.get("settings") or {}) if isinstance(body.get("settings"), dict) else {}
+        for short, full in (("model", "agent.model"), ("daily_budget", "agent.daily_budget"),
+                            ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
+                            ("proactive", "agent.proactive"), ("learning_mode", "learning.mode")):
+            if body.get(short) not in (None, ""):
+                init_settings[full] = body[short]
+        state.create(
+            name,
+            display=body.get("name"),
+            source=body.get("from") or None,
+            clone=body.get("clone") if isinstance(body.get("clone"), dict) else None,
+            settings=init_settings or None,
+            soul=body.get("soul"),
+        )
     elif action == "use":
         state.use(name)
     elif action == "rename":

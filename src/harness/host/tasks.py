@@ -1781,9 +1781,9 @@ class TaskHandler(Handler):
         self._json({"path": str(path), "lines": lines})
 
     def get_app_settings(self, query):
-        from ..settings import described
+        from ..settings import catalog, described
 
-        self._json({"values": self.server.app.settings.get(), "schema": described()})
+        self._json({"values": self.server.app.settings.get(), "schema": described(), "catalog": catalog()})
 
     def post_app_settings(self, body):
         self._json({"values": self.server.app.settings.update(body)})

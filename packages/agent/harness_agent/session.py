@@ -981,9 +981,12 @@ class Session:
             payload = [{"role": "user", "content": json.dumps(
                 {"summary": self.state.get("summary") or "", "history": prefix}, ensure_ascii=False
             )}]
+            started = time.monotonic()
             reply = self.chat.complete(asked, payload)
+            elapsed = round(max(0.0, time.monotonic() - started), 2)
+            raw_seconds = getattr(reply, "seconds", None)
             self.identity.account().charge(
-                self.chat, {**(reply.usage or {}), "seconds": getattr(reply, "seconds", None)},
+                self.chat, {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed},
                 {"kind": "chat", "id": self.id, "whose": self.whose},
             )
             summary = str(reply.text or "").strip()

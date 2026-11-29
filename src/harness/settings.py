@@ -758,6 +758,8 @@ def describe(section: str, key: str, spec: Setting) -> dict:
         labels       for a choice, {value: {en, zh}}: what each value is called
         options      for a choice, [{value, en, zh}]: the two together
         scope        global, or identity (an agent identity may have its own value)
+        page         canonical settings page id (shared by GUI and TUI)
+        widget       control hint (toggle, select, model, number, currency, text, rules)
         shown        false for a key no frontend shows a person (it does nothing any more, or
                      only carries what an earlier version kept)
         advanced     true for tuning few people need: a frontend may fold it away
@@ -780,7 +782,103 @@ def describe(section: str, key: str, spec: Setting) -> dict:
             options.append({"value": value, **labels[value]})
     about = {"en": spec.about, "zh": spec.about_zh or spec.about}
     return {**spec._asdict(), "name": f"{section}.{key}", "title": title, "about": about, "description": about,
-            "type": spec.kind, "choices": choices, "labels": labels, "options": options}
+            "type": spec.kind, "choices": choices, "labels": labels, "options": options,
+            "page": page_of(section, key, spec), "widget": widget_of(section, key, spec)}
+
+
+# Canonical settings navigation shared by GUI, TUI, and CLI (SSOT).
+# Global pages configure this computer; identity pages configure the selected agent identity.
+CATALOG_PAGES = (
+    {"id": "general", "scope": "global", "title": {"en": "General", "zh": "通用"}, "aliases": ()},
+    {"id": "model", "scope": "global", "title": {"en": "Models & Providers", "zh": "模型与提供方"}, "aliases": ("models",)},
+    {"id": "safety", "scope": "global", "title": {"en": "Safety & Defaults", "zh": "权限与安全"}, "aliases": ("permissions", "computer")},
+    {"id": "integrations", "scope": "global", "title": {"en": "Integrations", "zh": "连接与扩展"}, "aliases": ("packages", "connectors")},
+    {"id": "about", "scope": "global", "title": {"en": "Data & About", "zh": "数据与关于"}, "aliases": ()},
+    {"id": "profile", "scope": "identity", "title": {"en": "Profile & Persona", "zh": "概览与人设"}, "aliases": ("personalization", "data")},
+    {"id": "budget", "scope": "identity", "title": {"en": "Budget & Autonomy", "zh": "额度与自主"}, "aliases": ()},
+    {"id": "usage", "scope": "identity", "title": {"en": "Usage", "zh": "用量"}, "aliases": ()},
+    {"id": "channels", "scope": "identity", "title": {"en": "Channels & Sources", "zh": "渠道与技能源"}, "aliases": ()},
+    {"id": "learned", "scope": "identity", "title": {"en": "Learning & Memory", "zh": "学习与记忆"}, "aliases": ()},
+)
+
+_SECTION_PAGE = {
+    "general": "general",
+    "terminal": "general",
+    "search": "general",
+    "instructions": "general",
+    "model": "model",
+    "approvals": "safety",
+    "limits": "safety",
+    "session": "safety",
+    "environments": "safety",
+    "physical": "safety",
+    "privacy": "safety",
+    "computer": "safety",
+    "workspace": "safety",
+    "packages": "integrations",
+    "data": "about",
+    "app": "about",
+    "learning": "learned",
+    "spaces": "budget",
+}
+
+_KEY_PAGE = {
+    "agent.autostart": "general",
+    "agent.model": "profile",
+    "agent.daily_budget": "budget",
+    "agent.reserve": "budget",
+    "agent.daily_calls": "budget",
+    "agent.proactive": "budget",
+    "agent.stale_hours": "budget",
+    "agent.keep_days": "learned",
+}
+
+_MODEL_KEYS = frozenset({"agent.model", "learning.review_model", "model.checker", "model.vision"})
+_CURRENCY_KEYS = frozenset({"agent.daily_budget", "agent.reserve"})
+
+
+def page_of(section: str, key: str, spec: Setting | None = None) -> str:
+    """Canonical settings page id for section.key (shared by GUI and TUI)."""
+    name = f"{section}.{key}"
+    if name in _KEY_PAGE:
+        return _KEY_PAGE[name]
+    if section in _SECTION_PAGE:
+        return _SECTION_PAGE[section]
+    if spec is not None and spec.scope == "identity":
+        return "profile"
+    return "safety"
+
+
+def widget_of(section: str, key: str, spec: Setting) -> str:
+    """Control hint for section.key so GUI and TUI render consistent editors."""
+    name = f"{section}.{key}"
+    if name in _MODEL_KEYS:
+        return "model"
+    if name in _CURRENCY_KEYS:
+        return "currency"
+    return {"bool": "toggle", "choice": "select", "int": "number", "float": "number",
+            "rules": "rules"}.get(spec.kind, "text")
+
+
+def catalog() -> dict:
+    """Canonical settings navigation and section metadata for GUI and TUI."""
+    pages = []
+    by_page = {row["id"]: [] for row in CATALOG_PAGES}
+    for section, keys in SCHEMA.items():
+        for key, spec in keys.items():
+            if not spec.shown:
+                continue
+            target = page_of(section, key, spec)
+            by_page.setdefault(target, []).append(f"{section}.{key}")
+    for row in CATALOG_PAGES:
+        pages.append({
+            "id": row["id"],
+            "scope": row["scope"],
+            "title": dict(row["title"]),
+            "aliases": list(row["aliases"]),
+            "keys": by_page.get(row["id"], []),
+        })
+    return {"pages": pages}
 
 
 def described() -> dict:

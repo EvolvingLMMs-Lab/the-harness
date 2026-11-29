@@ -299,8 +299,12 @@ class Learning:
         refused = account.refusal(model, whose="own")
         if refused:
             raise SpendingLimit(refused)
+        started = time.monotonic()
         reply = model.complete(system, [{"role": "user", "content": content}])
-        account.charge(model, reply.usage, {"kind": "learning", "id": chat, "whose": "own"})
+        elapsed = round(max(0.0, time.monotonic() - started), 2)
+        raw_seconds = getattr(reply, "seconds", None)
+        usage = {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed}
+        account.charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
         text = reply.text.strip()
         found = re.search(r"\{.*\}", text, re.S)
         return json.loads(found.group(0)) if found else {"propose": "nothing"}

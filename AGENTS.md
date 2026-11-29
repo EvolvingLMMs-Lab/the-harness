@@ -85,6 +85,17 @@ way the products people already use show it. This holds for every frontend and b
 - A setting keeps a one-line description only where its name alone does not say what it
   changes. Everything else that explains belongs in the documentation.
 
+## Cross-frontend consistency (SSOT)
+
+- Settings metadata (scope `global` vs `identity`, page placement, bilingual labels,
+  widget hints and advanced folding) is declared once in `src/harness/settings.py` (and
+  package `settings.toml`) and consumed by the desktop app, terminal chat (`/settings`,
+  `/usage`, `/agent`), and CLI. Do not duplicate page/key registries across frontends.
+- Shared concepts (identity switcher, model labels, step rendering, duration/cost
+  formatting, dialogs and empty states) live in one shared module per frontend and follow
+  the same mental model across GUI and TUI. Any UI change must verify both light and dark
+  themes in the app and the corresponding TUI view.
+
 ## Testing and PR readiness
 
 - Follow [the local testing guide](docs/TESTING.md) for setup, commands and evidence.
