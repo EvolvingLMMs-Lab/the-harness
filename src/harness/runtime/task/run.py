@@ -232,8 +232,13 @@ class TaskRun:
         self.confirmation = confirmation
         self.instruction = instruction
         self.chat, self.verifier, self.env = chat, verifier, environment
+        self._owns_chat = chat is None
+        self._owns_verifier = verifier is None
         self.trace = Trace(directory, EVENTS, append=restore is not None)
         self._restore = restore
+        self._backend_session: dict | None = (
+            dict(restore["backend_session"]) if isinstance((restore or {}).get("backend_session"), dict) else None
+        )
         if restore is not None:
             # Its last summary said it had ended: it is open again, so nothing takes it for ended.
             write_json(directory / "summary.json", {**(restore.get("summary") or {}), "open": True})
@@ -480,8 +485,13 @@ class TaskRun:
             self.config.main = main
             if chat is not None:
                 replaced, self.chat = self.chat, chat
-                if replaced.packaged:
+                if replaced.packaged and self._owns_chat:
                     replaced.close()
+                elif self._backend_session is not None:
+                    release = getattr(replaced, "release_session", None)
+                    if callable(release):
+                        release(self._backend_session)
+                self._owns_chat = True
         changed = {"model": main["model"], "reasoning_effort": main.get("reasoning_effort")}
         self.trace.emit("model_changed", **changed)
         return changed
@@ -1180,40 +1190,24 @@ class TaskRun:
         return parts
 
     def _web_request(self, request):
-        """A program searches the web (skills/web): with the search this conversation is
-        configured with (runtime.search: a model on OpenRouter, whose web plugin searches;
-        the pages it cites are the results), answered through the kernel."""
-        from harness.runtime.decision.model import ChatModel
+        """A program searches the web (skills/web_search): via the configured search provider
+        in runtime.search (runtime/task/search.py), answered through the kernel."""
+        from harness.runtime.task.search import web_search
 
         config, query = self.config.runtime.get("search"), str(request.get("query") or "")
         count = max(1, min(10, int(request.get("results") or 5)))
         started = time.monotonic()
         with self._span("skill", "web_search", parameters={"query": query[:200]}):
             try:
-                if not isinstance(config, dict) or not config.get("model"):
-                    raise ValueError("this conversation has no search (runtime.search names none); fetch(url) reads a "
-                                     "page whose address you know")
-                plugin = {"id": "web", "max_results": count, **({"engine": config["engine"]} if config.get("engine") else {})}
-                chat = ChatModel({"backend": "openrouter", "max_output_tokens": 512,
-                                  **{key: value for key, value in config.items() if key != "engine"},
-                                  "extra_body": {"plugins": [plugin]}})
-                reply = self._ask_role("search", chat, SEARCHER, [{"role": "user", "content": [
-                    {"type": "input_text", "text": query}]}])
-                found, seen = [], set()
-                for item in reply.annotations:
-                    cited = item.get("url_citation") if isinstance(item, dict) and item.get("type") == "url_citation" else None
-                    if cited and cited.get("url") and cited["url"] not in seen:
-                        seen.add(cited["url"])
-                        found.append({"title": str(cited.get("title") or ""), "url": str(cited["url"]),
-                                      "text": str(cited.get("content") or "")[:2000]})
-                if not found and reply.text.strip():
-                    # (A search that cites nothing: what it said is the one result.)
-                    found = [{"title": "", "url": "", "text": reply.text.strip()[:4000]}]
-                sliced = found[:count]
+                provider, sliced = web_search(
+                    config, query, count,
+                    ask_role=self._ask_role,
+                    secret=getattr(self, "secret_lookup", None),
+                )
                 answer = {"value": sliced}
                 items = [{"title": str(item.get("title") or "")[:200], "url": str(item.get("url") or "")[:500]}
                          for item in sliced if item.get("title") or item.get("url")]
-                self.trace.emit("web_search", query=query, results=len(sliced), items=items,
+                self.trace.emit("web_search", query=query, provider=provider, results=len(sliced), items=items,
                                 seconds=round(time.monotonic() - started, 3))
             except Exception as error:
                 answer = {"error": str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"}
@@ -2900,7 +2894,9 @@ class TaskRun:
                 "schema_version": 1, "messages": self.messages, "said": self._said, "facts": self._facts,
                 "units": [unit_text(identifier, unit, printed=False) for identifier, unit in self._units.items()],
                 "turns": self._turns, "replied": self._replied_at, "summary": self.summary,
-                "guides": self._guides_read}, ensure_ascii=False)
+                "guides": self._guides_read,
+                **({"backend_session": self._backend_session} if self._backend_session is not None else {}),
+            }, ensure_ascii=False)
         atomic_write(self.directory / CONVERSATION_FILE, kept)
 
     def _turn(self, skills, told) -> str:
@@ -3905,11 +3901,15 @@ class TaskRun:
             chat, "streams_text", False) else {}
         if isinstance(chat, ChatModel):
             options["cancellation"] = thought.cancellation
+            options["session_state"] = self._backend_session if self._backend_session is not None else {}
         else:
             try:
                 params = inspect.signature(chat.complete).parameters
-                if "cancellation" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                if "cancellation" in params or has_var_kw:
                     options["cancellation"] = thought.cancellation
+                if "session_state" in params or has_var_kw:
+                    options["session_state"] = self._backend_session if self._backend_session is not None else {}
             except (TypeError, ValueError):
                 pass
         name = decisions._model_of(chat).get("model") or str(self.config.main.get("model", "model"))
@@ -3917,6 +3917,10 @@ class TaskRun:
                         thought=thought.id, role="main", reason=thought.trigger) as end:
             thought.cancellation.check()
             reply = chat.complete(thought.system, thought.messages, **options)
+            state = getattr(reply, "session_state", None)
+            if isinstance(state, dict):
+                with self._condition:
+                    self._backend_session = dict(state)
             end.update(output_tokens=reply.usage.get("output_tokens"))
             return reply
 
@@ -4043,13 +4047,27 @@ class TaskRun:
                 trace.emit("cleanup_error", message=f"kernel: {type(error).__name__}: {error}")
         if self.environments is not None:
             self.environments.close()
-        for model in (self.chat, self.verifier):
-            # A package's backend holds a process of its own (an ACP agent).
-            if getattr(model, "packaged", False):
+        if self.chat is not None:
+            # Only close a package backend process when this TaskRun created/owns it; a shared
+            # resident ChatModel stays alive for other chats while this conversation releases its
+            # own backend session (e.g. ACP session/close; persisted handle stays in conversation.json).
+            if self._owns_chat and getattr(self.chat, "packaged", False):
                 try:
-                    model.close()
+                    self.chat.close()
                 except Exception as error:
                     trace.emit("cleanup_error", message=f"model: {type(error).__name__}: {error}")
+            elif self._backend_session is not None:
+                release = getattr(self.chat, "release_session", None)
+                if callable(release):
+                    try:
+                        release(self._backend_session)
+                    except Exception as error:
+                        trace.emit("cleanup_error", message=f"model session: {type(error).__name__}: {error}")
+        if self.verifier is not None and self._owns_verifier and getattr(self.verifier, "packaged", False):
+            try:
+                self.verifier.close()
+            except Exception as error:
+                trace.emit("cleanup_error", message=f"verifier: {type(error).__name__}: {error}")
         if self._inbound is not None:
             try:
                 self._inbound.close()

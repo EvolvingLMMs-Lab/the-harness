@@ -227,6 +227,49 @@ assert.match(dHtml, /dl hunk/)
 assert.match(dHtml, /dl del/)
 assert.match(dHtml, /dl add/)
 
+// 2. Synthetic single-brain turn: earlier probe failure + later recovery + legacy ok cell wrapper
+const recoveredRecords = [
+    { seq: 600, event: 'user', text: 'check remote host', time: 400 },
+    {
+        seq: 601, event: 'task_step', kind: 'skill', skill: 'run', ok: false, seconds: 0.063,
+        args: { command: 'ssh host echo ok' }, result: { exit_code: 255, output: 'Permission denied' }, time: 401,
+    },
+    // Legacy ok cell emitted after run_command with stdout -> must be hidden so order never looks backwards
+    { seq: 602, event: 'task_step', kind: 'cell', code: "remote_cmd = r'''", status: 'ok', seconds: 0.1, output: '255', time: 401.1 },
+    {
+        seq: 603, event: 'task_step', kind: 'skill', skill: 'run', ok: true, seconds: 6.1,
+        args: { command: 'git-ssh host echo ok' }, result: { exit_code: 0, output: 'ok' }, time: 408,
+    },
+    { seq: 604, event: 'task_step', kind: 'cell', code: 'st = get_state()', status: 'ok', seconds: 6.2, output: 'ok', time: 408.2 },
+    { seq: 605, event: 'reply', text: 'Connected.', time: 409 },
+]
+const recoveredHtml = chat.rows(recoveredRecords, ctx).join('\n')
+assert.ok(!recoveredHtml.includes("remote_cmd = r'''"), 'succeeded cell wrapper must be suppressed when skills exist')
+assert.ok(!recoveredHtml.includes('st = get_state()'), 'trailing ok cell wrapper must be suppressed when skills exist')
+assert.match(recoveredHtml, /<span class="ts-exit err">exit 255<\/span>/, 'individual failed command keeps exit 255 badge')
+assert.ok(!recoveredHtml.includes('class="oc failed"'), 'recovered synthetic turn must not wear Failed card badge')
+assert.match(recoveredHtml, /<span class="t ts-sum">2 cmds<\/span>/, 'compact single-line summary header')
+assert.ok(!recoveredHtml.includes('<div class="dk">Steps ('), 'synthetic group omits redundant Steps heading')
+
+// 3. Synthetic turn whose FINAL substantive step failed -> card shows failed badge
+const terminalFailRecords = [
+    { seq: 700, event: 'user', text: 'run broken', time: 500 },
+    {
+        seq: 701, event: 'task_step', kind: 'skill', skill: 'run', ok: false, seconds: 0.5,
+        args: { command: 'false' }, result: { exit_code: 1 }, time: 501,
+    },
+    { seq: 702, event: 'reply', text: 'Command failed.', time: 502 },
+]
+const terminalFailHtml = chat.rows(terminalFailRecords, ctx).join('\n')
+assert.match(terminalFailHtml, /class="oc failed"/, 'unrecovered final step failure still marks card failed')
+
+// 4. Live HTML stability: omitting explicit `now` keeps HTML string identical across seconds (timer ticks via DOM)
+const liveCtxNoNow = { name: 'Harness', identity: 'default', chat: 'c1', titles: {}, thinking: true, busy: true, live: { step: { label: 'Run pytest', since: 210 }, since: 200, text: '' } }
+const liveHtmlA = chat.rows(liveTaskRecords, liveCtxNoNow).join('\n')
+const liveHtmlB = chat.rows(liveTaskRecords, liveCtxNoNow).join('\n')
+assert.equal(liveHtmlA, liveHtmlB, 'live row HTML must stay time-invariant so timer ticks never rebuild DOM')
+assert.match(liveHtmlA, /data-since="210"/, 'live timer span must carry data-since attribute for DOM ticker')
+
 console.log('OK_WEB_UI_SMOKE')
 """
 
@@ -949,6 +992,50 @@ class TestLiveStepAndReload(unittest.TestCase):
         self.assertEqual(steps[0]["skill"], "read")
         self.assertEqual(steps[0]["label"], "Read app.py#L1-20")
         self.assertEqual([r for r in records if r.get("event") == "action" and r.get("verb") == "python"], [])
+
+    def test_single_brain_session_suppresses_ok_cell_wrapper_even_with_stdout_but_keeps_errors(self):
+        self.life.model_factory = lambda *a, **k: object()
+        sess = self.life._session(self.chat)
+        self.life.chats.record(self.chat, "user", text="Run remote check")
+
+        # Cell 1: runs a command and prints stdout, completing cleanly -> only skill step recorded
+        sess._on_trace({
+            "seq": 10, "event": "execution_event",
+            "execution": {
+                "skill": "run", "ok": True, "seconds": 0.4,
+                "args": {"command": "echo hi"},
+                "result": {"exit_code": 0, "output": "hi"},
+                "event": {"kind": "COMPLETED"},
+            },
+        })
+        sess._on_trace({
+            "seq": 11, "event": "cell",
+            "code": 'SSH = r"C:\\Git\\ssh.exe"\nprint(run_command("echo hi"))',
+            "result": {"status": "ok", "seconds": 0.45, "stdout": "hi"},
+        })
+        steps = [r for r in self.life.chats.read(self.chat) if r.get("event") == "task_step"]
+        self.assertEqual([s["kind"] for s in steps], ["skill"])
+        self.assertEqual(steps[0]["skill"], "run")
+
+        # Cell 2: runs a command and then raises a Python exception -> both skill and error cell recorded
+        sess._on_trace({
+            "seq": 12, "event": "execution_event",
+            "execution": {
+                "skill": "run", "ok": True, "seconds": 0.2,
+                "args": {"command": "echo step2"},
+                "result": {"exit_code": 0, "output": "step2"},
+                "event": {"kind": "COMPLETED"},
+            },
+        })
+        sess._on_trace({
+            "seq": 13, "event": "cell",
+            "code": "raise ValueError('bad parse')",
+            "result": {"status": "error", "seconds": 0.25, "error": "ValueError: bad parse"},
+        })
+        steps = [r for r in self.life.chats.read(self.chat) if r.get("event") == "task_step"]
+        self.assertEqual([s["kind"] for s in steps], ["skill", "skill", "cell"])
+        self.assertEqual(steps[2]["status"], "error")
+        self.assertIn("ValueError: bad parse", steps[2]["output"])
 
 if __name__ == "__main__":
     unittest.main()

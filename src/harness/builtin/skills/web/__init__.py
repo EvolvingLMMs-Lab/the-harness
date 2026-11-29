@@ -1,15 +1,13 @@
-"""The web from a program: read a page, search.
+"""Reading web pages from a program.
 
 fetch reads from the kernel itself, so it goes by the user's approvals like any connection
-a program makes (runtime/safety/permissions.py). search is the conversation's: it asks the
-host, which holds the key of the search it is configured with (runtime.search)."""
+a program makes (runtime/safety/permissions.py)."""
 
 from html.parser import HTMLParser
 import re
 import urllib.request
 
 from harness import __version__
-from harness.runtime.execution import control
 
 # The most characters of a page one call gives, and the most bytes it reads of one.
 PAGE_CHARS, PAGE_BYTES = 100_000, 10 * 1024 * 1024
@@ -85,11 +83,3 @@ class Web:
         more = len(text) - start - PAGE_CHARS
         return text[start:start + PAGE_CHARS] + (
             f"\n... [{more} more characters: fetch(url, start={start + PAGE_CHARS})]" if more > 0 else "")
-
-    def search(self, query, results=5):
-        """Search the web for `query`: a list of at most `results` (1 to 10) {"title", "url",
-        "text"}. ValueError where the conversation has no search (runtime.search)."""
-        query = " ".join(str(query).split())
-        if not query:
-            raise ValueError("search takes what to search for")
-        return control.ask_host("web", action="search", query=query[:400], results=max(1, min(10, int(results))))

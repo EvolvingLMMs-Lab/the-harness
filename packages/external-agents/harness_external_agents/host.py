@@ -221,9 +221,8 @@ def model_backend(config):
     from .model import AcpModel
 
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name.removeprefix("acp:")).strip("_") or "agent"
-    store = registry.root() / "model-sessions" / safe
-    return AcpModel(config, command(settings), environment(settings), settings.get("auth_method"),
-                    session_store=store)
+    cwd = registry.root() / "model-cwd" / safe
+    return AcpModel(config, command(settings), environment(settings), settings.get("auth_method"), cwd=cwd)
 
 
 def agent_ready(name, log=None):

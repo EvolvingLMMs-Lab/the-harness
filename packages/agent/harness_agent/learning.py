@@ -487,7 +487,7 @@ class Learning:
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
         if not rows:
             return ""
-        return "Your skills (read one with {\"action\":\"read_skill\",\"name\":...}):\n" + "\n".join(
+        return "Your skills (read one with life.read_skill(name)):\n" + "\n".join(
             f"- {row['name']}: {row.get('description') or ''} [{row['evidence']}]" for row in rows[:60])
 
     def undo(self, name) -> dict:

@@ -58,10 +58,14 @@ for line in sys.stdin:
             session_caps["systemPrompt"] = {"mode": {"override": {}}}
         if "resume" in features:
             session_caps["resume"] = {}
+        if "close" in features:
+            session_caps["close"] = {}
         capabilities = {"promptCapabilities": {"image": "image" in features},
                         **({"loadSession": True} if "load" in features else {}),
                         **({"sessionCapabilities": session_caps} if session_caps else {})}
         send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": capabilities})
+    elif method == "session/close":
+        send(id=message["id"], result={})
     elif method in ("session/resume", "session/load"):
         sid = params["sessionId"]
         if "reject_resume" in features:
@@ -459,19 +463,23 @@ for line in sys.stdin:
                 ChatModel({"backend": "acp", "agent": "acp:test", "model": "large"})
 
     def test_persisted_session_resumes_across_process_restart_via_session_resume(self):
-        store = Path(self.temporary.name) / "acp-store-resume"
-        m1 = self.model("resume,load", session_store=store)
-        first = m1("", {}, request(user("turn-1-big-context " + ("X" * 2000))), 5)
+        cwd = Path(self.temporary.name) / "acp-cwd-resume"
+        m1 = self.model("resume,load,close", cwd=cwd)
+        first = m1("", {}, request(user("turn-1-big-context " + ("X" * 2000))), 5, session_state={})
         self.assertEqual(first["usage"]["session"], "new")
         sid = first["id"]
-        m1.close()  # simulate desktop app restart / TaskRun hibernation & process exit
+        saved_state = first["session_state"]
+        self.assertEqual(saved_state["id"], sid)
+        # Releasing the session sends standard ACP session/close (freeing server RAM) while keeping
+        # the shared peer alive; subsequent restart resumes the exact sessionId via session/resume.
+        m1.release_session(saved_state)
+        self.assertEqual(self.sent("session/close"), [{"sessionId": sid}])
+        m1.close()
 
-        # Brand-new AcpModel process sharing the same persistent store resumes via standard session/resume
-        # (preferring lightweight resume over load) and sends ONLY the new message (zero history replay!).
-        m2 = self.model("resume,load", session_store=store)
+        m2 = self.model("resume,load,close", cwd=cwd)
         second = m2("", {}, request(user("turn-1-big-context " + ("X" * 2000)),
                                     assistant(self.text(first)),
-                                    user("turn-2-followup")), 5)
+                                    user("turn-2-followup")), 5, session_state=saved_state)
         self.assertEqual(second["usage"]["session"], "continued")
         self.assertEqual(second["id"], sid)
         self.assertEqual(len(self.sent("session/resume")), 1)
@@ -479,44 +487,113 @@ for line in sys.stdin:
         self.assertEqual(len(self.sent("session/load")), 0)
         self.assertEqual(len(self.sent("session/new")), 1)
         self.assertEqual(self.sent("session/prompt")[-1]["prompt"], [{"type": "text", "text": "turn-2-followup"}])
-        self.assertEqual(os.listdir(store / "cwd"), [])
+        self.assertEqual(os.listdir(cwd), [])
 
     def test_persisted_session_resumes_via_session_load_draining_replay_updates(self):
-        store = Path(self.temporary.name) / "acp-store-load"
-        m1 = self.model("load", session_store=store)
-        first = m1("", {}, request(user("initial")), 5)
+        cwd = Path(self.temporary.name) / "acp-cwd-load"
+        m1 = self.model("load", cwd=cwd)
+        first = m1("", {}, request(user("initial")), 5, session_state={})
         sid = first["id"]
+        saved_state = first["session_state"]
         m1.close()
 
         # Agent advertises only loadSession (no resume): resumes via session/load and discards replayed updates.
-        m2 = self.model("load", session_store=store)
-        second = m2("", {}, request(user("initial"), assistant(self.text(first)), user("after-load")), 5)
+        m2 = self.model("load", cwd=cwd)
+        second = m2("", {}, request(user("initial"), assistant(self.text(first)), user("after-load")),
+                    5, session_state=saved_state)
         self.assertEqual(second["usage"]["session"], "continued")
         self.assertEqual(second["id"], sid)
         self.assertEqual(len(self.sent("session/load")), 1)
         self.assertNotIn("REPLAYED_OLD_CHUNK_MUST_BE_IGNORED", self.text(second))
         self.assertEqual(self.sent("session/prompt")[-1]["prompt"], [{"type": "text", "text": "after-load"}])
 
-    def test_rejected_session_resume_forgets_stale_handle_and_falls_back_to_session_new(self):
-        store = Path(self.temporary.name) / "acp-store-stale"
-        m1 = self.model("resume", session_store=store)
-        first = m1("", {}, request(user("first-turn")), 5)
-        stale_sid = first["id"]
+    def test_rejected_session_resume_falls_back_cleanly_to_session_new(self):
+        cwd = Path(self.temporary.name) / "acp-cwd-stale"
+        m1 = self.model("resume", cwd=cwd)
+        first = m1("", {}, request(user("first-turn")), 5, session_state={})
+        stale_state = first["session_state"]
         m1.close()
 
-        # Server no longer knows stale_sid -> AcpModel forgets stale handle and falls back cleanly to session/new.
-        m2 = self.model("resume,reject_resume", session_store=store)
-        second = m2("", {}, request(user("first-turn"), assistant(self.text(first)), user("second-turn")), 5)
+        # Server rejects stale sessionId -> falls back cleanly to session/new and returns updated session_state.
+        m2 = self.model("resume,reject_resume", cwd=cwd)
+        second = m2("", {}, request(user("first-turn"), assistant(self.text(first)), user("second-turn")),
+                    5, session_state=stale_state)
         self.assertEqual(second["usage"]["session"], "new")
         self.assertEqual(len(self.sent("session/resume")), 1)
-        self.assertEqual(self.sent("session/resume")[0]["sessionId"], stale_sid)
+        self.assertEqual(self.sent("session/resume")[0]["sessionId"], stale_state["id"])
+        self.assertEqual(second["session_state"]["id"], second["id"])
         self.assertTrue(self.text(second).endswith("second-turn"))
-        # Stale handle replaced by the new session in the persistent store.
-        stored = json.loads((store / "sessions.json").read_text(encoding="utf-8"))["sessions"]
-        self.assertEqual([row["id"] for row in stored], [second["id"]])
+
+    def test_taskrun_hibernation_persists_per_conversation_session_survives_20_other_chats_and_keeps_shared_peer_alive(self):
+        from harness.sdk import NoEnvironment, TaskConfig, TaskRun, saved_conversation
+
+        cwd = Path(self.temporary.name) / "acp-cwd-taskrun"
+        transport = self.model("resume,close", cwd=cwd)
+        shared_chat = ChatModel({"backend": "acp", "agent": "acp:test", "model": "large"}, transport=transport)
+        run_dir = Path(self.temporary.name) / "chat-main-run"
+
+        def make_run(restore=None):
+            cfg = TaskConfig(
+                path=run_dir / "chat.toml", task="chat", seeds=[0], embodiment="none",
+                system_prompt="SYS", base_prompt="", main={"model": "large"}, verifier={},
+                runtime={"purpose": "optional", "lazy_kernel": True, "verifier": False,
+                         "isolation": False, "skills": []},
+                environment={"endpoint": "http://127.0.0.1:1"},
+                max_model_calls=10, max_wall_seconds=60,
+            )
+            r = TaskRun(cfg, 0, run_dir, chat=shared_chat, environment=NoEnvironment(),
+                        interactive=True, confirmation="never", instruction="", restore=restore)
+            r.idle_hibernate_seconds = 0.2
+            return r
+
+        # Turn 1: TaskRun runs one turn on the shared ChatModel, then hibernates cleanly.
+        r1 = make_run()
+        ready1, done1 = threading.Event(), threading.Event()
+        r1.trace.subscribe(lambda row: ready1.set() if row.get("event") == "state" and row.get("reason") == "ready" else None)
+        r1.on_turn_done = lambda reason, res: done1.set()
+        t1 = threading.Thread(target=r1.run, daemon=True)
+        t1.start()
+        self.assertTrue(ready1.wait(10))
+        r1.send_message("hello-first-turn")
+        self.assertTrue(done1.wait(10))
+        t1.join(10)  # Hibernates after 0.2s -> must NOT kill shared_chat's ACP peer!
+        self.assertFalse(t1.is_alive())
+
+        kept = saved_conversation(run_dir)
+        self.assertIsNotNone(kept)
+        self.assertIsInstance(kept.get("backend_session"), dict)
+        original_sid = kept["backend_session"]["id"]
+        # Shared ACP peer process is STILL ALIVE, and ONLY this conversation's session was closed.
+        peer_pid = transport.holder["peer"].process.pid
+        self.assertIsNone(transport.holder["peer"].process.poll())
+        self.assertIn({"sessionId": original_sid}, self.sent("session/close"))
+
+        # Run 20 completely unrelated conversations/background reviews on the exact same shared ChatModel!
+        for i in range(20):
+            other = shared_chat.complete("REVIEW", [{"role": "user", "content": f"bg-review-{i}"}], session_state={})
+            shared_chat.release_session(other.session_state)
+
+        # Turn 2: Restore the hibernated TaskRun from conversation.json -> resumes its OWN original_sid!
+        r2 = make_run(restore=kept)
+        ready2, done2 = threading.Event(), threading.Event()
+        r2.trace.subscribe(lambda row: ready2.set() if row.get("event") == "state" and row.get("reason") == "resumed" else None)
+        r2.on_turn_done = lambda reason, res: done2.set()
+        t2 = threading.Thread(target=r2.run, daemon=True)
+        t2.start()
+        self.assertTrue(ready2.wait(10))
+        r2.send_message("hello-after-20-others")
+        self.assertTrue(done2.wait(10))
+        t2.join(10)
+
+        # Same shared ACP peer PID (never restarted!), exact original_sid resumed via session/resume!
+        self.assertEqual(transport.holder["peer"].process.pid, peer_pid)
+        resumes = [p for p in self.sent("session/resume") if p.get("sessionId") == original_sid]
+        self.assertEqual(len(resumes), 1)
+        last_prompt_text = "".join(b.get("text", "") for b in self.sent("session/prompt")[-1]["prompt"])
+        self.assertIn("hello-after-20-others", last_prompt_text)
+        self.assertNotIn("hello-first-turn", last_prompt_text)
 
     def test_non_resumable_oversized_replay_preserves_first_and_latest_tail_and_continues(self):
-        self.assertGreaterEqual(SESSIONS, 16)
         model = self.model()
         history = [user("INITIAL_ANCHOR_MSG")]
         for i in range(1, 30):

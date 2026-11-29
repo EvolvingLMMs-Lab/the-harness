@@ -107,8 +107,9 @@ RUNTIME_KEYS = {
                  "\"auto\"; a conversation a user starts is not isolated",
     "keep_images": "with runtime.cameras: images of the most recent turns kept in the history (default 2). "
                    "Without it the model says how long a view stays (look(keep=), pin=)",
-    "search": "the web search of search() (skills/web): {model, engine} on OpenRouter: a model id whose web plugin "
-              "searches, and optionally the plugin's engine (exa, native, ...). None: search() says there is none",
+    "search": "web search for search() (skills/web_search): {provider = \"auto\" | \"exa\" | \"tavily\" | \"brave\" | "
+              "\"openrouter\" | \"off\"} (or legacy {model, engine} on OpenRouter). \"auto\" uses a configured search "
+              "key (TAVILY_API_KEY, BRAVE_API_KEY, EXA_API_KEY) or Exa's public MCP endpoint; None or \"off\" omits search()",
     "viewer": "written by the session host: the model role that describes a view for a main model that reads no "
               "images (the setting model.vision); none: such a model is told the view was not sent",
     "knowledge": "what the agent knows of the environment, for a kind that declares it: \"learned\" (default: use the agent's own library) or \"handwritten\" "
@@ -357,6 +358,7 @@ def model_services(runtime: dict, roles: dict) -> dict:
         "policies": runtime.get("policies", {}),
         "world_models": runtime.get("world_models", {}),
         "mcp": runtime.get("mcp", {}),
+        "search": runtime.get("search"),
         "verifier": ({**roles.get("main", {}), **roles.get("verifier", {})}
                      if runtime.get("verifier", True) and not runtime.get("mode") == "direct" else None),
     }
@@ -578,6 +580,11 @@ def resolve_agent(agent=None, *, model=None, deploy=None, strict: bool = False, 
     requested = (list(skills.get("names") or skills_for_layers(runtime["layers"], embodiment=embodiment))
                  + list(skills.get("enable", [])))
     requested = [skill for skill in dict.fromkeys(requested) if skill not in set(skills.get("disable", []))]
+    if "web" in requested and "web_search" not in requested and "web_search" not in set(skills.get("disable", [])):
+        from harness.runtime.task.search import is_enabled as search_enabled
+
+        if search_enabled(runtime.get("search")):
+            requested.append("web_search")
     if knowledge == "learned":
         # The agent learns the environment itself: none of the skills written for it by hand, and
         # its own skill library instead.

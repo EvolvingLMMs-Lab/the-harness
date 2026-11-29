@@ -39,7 +39,7 @@ LAYERS = ("learned", "reactive", "handlers")
 # and handlers on.
 LAYER_DEFAULTS = {"learned": False, "reactive": True, "handlers": True}
 # Service kinds a skill can need (services/<name>/service.toml `kind`).
-SERVICE_KINDS = ("segmenter", "vision", "pointer", "vlm", "verifier", "policy", "world_model", "mcp")
+SERVICE_KINDS = ("segmenter", "vision", "pointer", "vlm", "verifier", "policy", "world_model", "mcp", "search")
 # What the agent knows of an environment whose kind declares `knowledge`: "learned", only what
 # the agent learned itself (runtime/learning/learner.py), no skill written for it by hand
 # loaded; "handwritten", those skills (a reference baseline's) may load.
@@ -310,6 +310,11 @@ def available_services(options: dict) -> set[str]:
         kinds.add("world_model")
     if options.get("mcp"):
         kinds.add("mcp")
+    if options.get("search"):
+        from harness.runtime.task.search import is_enabled as search_enabled
+
+        if search_enabled(options.get("search")):
+            kinds.add("search")
     return kinds
 
 

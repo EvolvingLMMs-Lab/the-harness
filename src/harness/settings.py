@@ -87,6 +87,11 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                    "them on in a conversation, and the agent may ask you to), on (loaded from the start, as deep "
                    "as limits.agent_depth allows)"),
     },
+    "search": {
+        "provider": ("auto", "choice", ("auto", "exa", "tavily", "brave", "off"),
+                     "web search for search(): auto (use TAVILY_API_KEY, BRAVE_API_KEY or EXA_API_KEY if set, "
+                     "otherwise Exa's public MCP endpoint), exa, tavily, brave, or off (omit search())"),
+    },
     "environments": {
         "attach": ("ask_once_session", "choice", ("never", "ask_each", "ask_once_session", "allow"),
                    "when an agent may take another environment into its conversation (a task that needs "
@@ -222,6 +227,11 @@ _WORDS = {
                             "新对话没有指定环境时：ask（每次都问，上次的选择高亮）、last（沿用上次的，不问），或一种环境（none，或已安装的扩展包提供的一种）。", None),
     "session.agents": (_t("Sub-agents", "子 agent"), "新对话里的子 agent：off（不加载，对话里可以再打开）、on（一开始就加载）。",
                        _labels(("off", "Off until switched on", "默认关，需要时打开"), ("on", "On from the start", "一开始就打开"))),
+    "search.provider": (_t("Web search", "联网搜索"),
+                        "search() 的搜索引擎：auto（优先用已配的 TAVILY/BRAVE/EXA key，否则默认 Exa 免费端点）、exa、tavily、brave 或 off（关闭且不向模型暴露）。",
+                        _labels(("auto", "Automatic", "自动"), ("exa", "Exa", "Exa"),
+                                ("tavily", "Tavily", "Tavily"), ("brave", "Brave", "Brave"),
+                                ("off", "Off", "关闭"))),
     "environments.attach": (_t("Taking another environment into a conversation", "对话里接入别的环境"),
                             "agent 可不可以把另一种环境接进当前对话（任务需要别的环境才有的东西时）。", _LEVELS),
     "environments.rules": (_t("Rules for single environments", "单个环境的规则"), "给某一种环境单独定的档位，优先于上面的默认。", None),

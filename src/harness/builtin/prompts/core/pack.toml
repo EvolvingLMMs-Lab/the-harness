@@ -3,6 +3,6 @@
 # starts with it ({ pack = "../core" }) and adds its own sections.
 sections = [
   { file = "core.md" },
-  { file = "../shared/web.md", skills = ["web"] },
+  { file = "../shared/web.md", skills = ["web", "web_search"] },
   { file = "../shared/learning.md", skills = ["learning"] },
 ]

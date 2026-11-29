@@ -147,13 +147,18 @@ export function rows(records, ctx) {
     let group = null // the run of actions being gathered
     let lastLimit = -1
     let sawUser = false
+    const isStepFailed = (s) => Boolean(s && (s.ok === false || (s.kind === 'cell' && s.status && s.status !== 'ok' && s.status !== 'finished')))
     const settleSynthetic = () => {
         if (!group) return
         for (const a of group.actions) {
             if (a.synthetic && !a.end) {
                 const steps = Array.isArray(a.steps) ? a.steps : []
-                const failed = steps.some((s) => s && (s.ok === false || (s.kind === 'cell' && s.status && s.status !== 'ok' && s.status !== 'finished')))
-                a.end = failed ? 'failed' : 'done'
+                // Match t3code MessagesTimeline.logic.ts: only mark the group failed when the
+                // latest substantive step failed (mid-turn probe failures that later recovered
+                // remain marked on their individual rows without marking the whole group failed).
+                const substantive = steps.filter((s) => s && (s.kind === 'skill' || s.kind === 'error' || (s.kind === 'cell' && isStepFailed(s))))
+                const latest = substantive.length ? substantive[substantive.length - 1] : steps[steps.length - 1]
+                a.end = isStepFailed(latest) ? 'failed' : 'done'
                 const lastStep = steps[steps.length - 1]
                 if (lastStep && lastStep.time) a.stop = lastStep.time
             }
@@ -188,6 +193,7 @@ export function rows(records, ctx) {
                     start: r.time,
                     steps: [],
                     synthetic: true,
+                    orphan: !sawUser,
                 }
                 group.actions.push(open)
             }
@@ -339,7 +345,7 @@ function thought(text, ctx, dk = '') {
 
 const badge = (end) => (end ? `<span class="oc ${esc(end)}">${outcome(end)}</span>` : `<span class="oc pending"><span class="spin"></span>${outcome('pending')}</span>`)
 
-function fmtDur(sec) {
+export function fmtDur(sec) {
     if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return ''
     if (sec < 0.05) return ''
     if (sec < 1) return `${Math.round(sec * 1000)}ms`
@@ -664,9 +670,16 @@ function formatMergedRead(chunks, dk = '') {
 }
 
 function groupTaskSteps(steps) {
+    const hasSkills = steps.some((s) => s && s.kind === 'skill')
     const out = []
     for (let i = 0; i < steps.length; ) {
         const s = steps[i]
+        // Hide redundant succeeded <python> cell wrappers when structured skill steps are present
+        // (prevents child-before-parent reverse ordering and duplicate noise on legacy & live runs).
+        if (hasSkills && s && s.kind === 'cell' && (!s.status || s.status === 'ok' || s.status === 'finished')) {
+            i++
+            continue
+        }
         const isOkRead = s && s.kind === 'skill' && s.ok !== false && skillCategory(s.skill) === 'read' && readPathOf(s)
         if (isOkRead) {
             const path = readPathOf(s)
@@ -691,6 +704,11 @@ function groupTaskSteps(steps) {
     return out
 }
 
+function withStepKey(html, key) {
+    if (!html || !key) return html
+    return html.replace(/^<([a-zA-Z0-9-]+)/, `<$1 data-step-key="${esc(key)}"`)
+}
+
 function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     const k = s.kind || 'status'
     if (k === 'think') {
@@ -702,11 +720,11 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     }
     if (k === 'cell') {
         const ok = !s.status || s.status === 'ok' || s.status === 'finished'
-        const dur = typeof s.seconds === 'number' ? ` (${s.seconds < 10 ? s.seconds.toFixed(1) : Math.round(s.seconds)}s)` : ''
+        const dur = durSpan(s)
         const num = s.number != null ? `#${s.number} ` : ''
         const text = s.code || tt('执行代码', 'Run cell')
         const outText = [s.output, s.error].map((v) => String(v || '').trim()).filter(Boolean).join('\n')
-        const head = `<span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span><span class="ts-t">${esc(num + text)}</span>${dur ? `<span class="ts-dur">${esc(dur)}</span>` : ''}`
+        const head = `<span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span><span class="ts-t">${esc(num + text)}</span>${dur}`
         if (!ok || outText) {
             const dkAttr = dk ? ` data-dk="${esc(dk)}"` : ''
             const body = outText ? `<pre class="${ok ? 'ts-out' : 'ts-err-msg'}">${esc(pretty(outText))}</pre>` : `<pre class="ts-err-msg">${esc(s.status || tt('执行失败', 'Cell failed'))}</pre>`
@@ -726,17 +744,23 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     return `<div class="ts-row dim"><span class="ts-ok">·</span><span class="ts-t">${esc(txt)}</span></div>`
 }
 
-function renderLiveStep(step, now = Date.now() / 1000) {
+function renderLiveStep(step, now = null) {
     if (!step) return ''
     const labelText = typeof step === 'string' ? step.trim() : String(step.label || step.skill || '').trim()
     if (!labelText) return ''
     const since = typeof step === 'object' ? (step.since ?? step.started_at) : null
-    const elapsed = since ? Math.max(0, now - Number(since)) : 0
-    const durHtml = elapsed >= 1 ? `<span class="ts-dur">${esc(fmtDur(elapsed))}</span>` : ''
-    return `<div class="ts-row live ts-live-step"><span class="spin"></span><span class="ts-t">${esc(labelText)}</span>${durHtml}</div>`
+    const sinceNum = since != null && Number.isFinite(Number(since)) ? Number(since) : null
+    let durHtml = ''
+    if (sinceNum != null) {
+        const initial = typeof now === 'number' && Number.isFinite(now)
+            ? (() => { const e = Math.max(0, now - sinceNum); return e >= 1 ? fmtDur(e) : '' })()
+            : ''
+        durHtml = `<span class="ts-dur" data-since="${esc(String(sinceNum))}">${esc(initial)}</span>`
+    }
+    return `<div class="ts-row live ts-live-step" data-step-key="live"><span class="spin"></span><span class="ts-t">${esc(labelText)}</span>${durHtml}</div>`
 }
 
-function taskSummaryBadge(steps) {
+function taskSummaryText(steps) {
     let reads = 0, edits = 0, cmds = 0, searches = 0, otherSkills = 0, cells = 0
     for (const s of steps) {
         if (!s) continue
@@ -759,46 +783,65 @@ function taskSummaryBadge(steps) {
         if (cmds) parts.push(tt(`${cmds} 运行`, cmds === 1 ? '1 cmd' : `${cmds} cmds`))
         if (searches) parts.push(tt(`${searches} 搜索`, searches === 1 ? '1 search' : `${searches} searches`))
         if (otherSkills) parts.push(tt(`${otherSkills} 工具`, otherSkills === 1 ? '1 tool' : `${otherSkills} tools`))
-        return `<span class="tk ts-sum">${esc(parts.join(' · '))}</span>`
+        return parts.join(' · ')
     }
-    if (cells > 0) {
-        return `<span class="tk">${esc(tt(`${cells} 步`, `${cells} steps`))}</span>`
-    }
+    if (cells > 0) return tt(`${cells} 步`, `${cells} steps`)
     return ''
 }
 
+function taskSummaryBadge(steps) {
+    const text = taskSummaryText(steps)
+    return text ? `<span class="tk ts-sum">${esc(text)}</span>` : ''
+}
+
 // One action, opening to its structured input and output.
-function action(a, dk = '', liveStep = null, now = Date.now() / 1000) {
+function action(a, dk = '', liveStep = null, now = null) {
     const given = a.args && typeof a.args === 'object' && Object.keys(a.args).length ? a.args : a.object
     const steps = Array.isArray(a.steps) ? a.steps : []
     const hasSkills = steps.some((s) => s && s.kind === 'skill')
     const grouped = groupTaskSteps(steps)
-    const stepDk = (item) => {
+    const stepKeyOf = (item) => {
         const ref = item.mergedRead ? item.chunks[0] : item.step
         const seq = ref && ref.seq != null ? ref.seq : item.keyIdx
-        return `${dk || 'act'}:s:${seq}`
+        return item.mergedRead ? `m:${seq}:${item.chunks.length}` : `s:${seq}`
     }
-    const renderItem = (item, isLastLive) => (
+    const stepDk = (item) => `${dk || 'act'}:${stepKeyOf(item)}`
+    const renderItem = (item, isLastLive) => withStepKey(
         item.mergedRead
             ? formatMergedRead(item.chunks, stepDk(item))
-            : stepLine(item.step, isLastLive, { hasSkills, dk: stepDk(item) })
+            : stepLine(item.step, isLastLive, { hasSkills, dk: stepDk(item) }),
+        stepKeyOf(item),
     )
     const liveRowHtml = !a.end && liveStep ? renderLiveStep(liveStep, now) : ''
+    const hasInput = given !== undefined && given !== null && given !== ''
+    const stepHeading = (!a.synthetic || hasInput)
+        ? `<div class="dk">${esc(tt(`执行步骤 (${grouped.length})`, `Steps (${grouped.length})`))}</div>`
+        : ''
     const stepLog = grouped.length || liveRowHtml
-        ? `<div class="dk">${esc(tt(`执行步骤 (${steps.length})`, `Steps (${steps.length})`))}</div><div class="ts-list">${grouped.map((it, idx) => renderItem(it, !a.end && !liveRowHtml && idx === grouped.length - 1)).join('')}${liveRowHtml}</div>`
+        ? `${stepHeading}<div class="ts-list">${grouped.map((it, idx) => renderItem(it, !a.end && !liveRowHtml && idx === grouped.length - 1)).join('')}${liveRowHtml}</div>`
         : ''
     const body = [
-        given !== undefined && given !== null && given !== '' ? `<div class="dk">${esc(tt('输入', 'Input'))}</div><pre>${esc(pretty(given))}</pre>` : '',
+        hasInput ? `<div class="dk">${esc(tt('输入', 'Input'))}</div><pre>${esc(pretty(given))}</pre>` : '',
         stepLog,
         a.reason ? `<div class="dk">${esc(tt('结果', 'Outcome'))}</div><pre>${esc(pretty(a.reason))}</pre>` : '',
         a.result !== undefined && a.result !== null ? `<div class="dk">${esc(tt('输出', 'Output'))}</div><pre>${esc(pretty(a.result))}</pre>` : '',
         a.run ? `<div class="dk">${esc(tt('任务', 'Task'))}</div><pre>${esc(a.run)}</pre>` : '',
     ].join('')
-    const stepBadge = (a.end || hasSkills) ? taskSummaryBadge(steps) : ''
     const took = a.end && a.stop && a.start ? `<span class="tk">${seconds(a.stop - a.start)}</span>` : ''
-    const head = `<span class="k action">${L('action')}</span><span class="t">${esc(a.call)}</span>${stepBadge}${took}${badge(a.end)}`
-    // While a task is running, show a live compact stream of its latest sub-steps right underneath
-    // without requiring the user to expand the card.
+    let head
+    if (a.synthetic && !a.orphan) {
+        // Compact single-line header (t3code WorkLog / OpenCode BasicTool style): no 3-layer nesting.
+        const summary = taskSummaryText(steps) || a.call
+        const leadIcon = !a.end
+            ? '<span class="spin"></span>'
+            : (a.end === 'failed' ? '<span class="ts-err">×</span>' : '<span class="ts-ok">✓</span>')
+        const stBadge = (!a.end || a.end !== 'done') ? badge(a.end) : ''
+        head = `${leadIcon}<span class="t ts-sum">${esc(summary)}</span>${took}${stBadge}`
+    } else {
+        const stepBadge = (a.end || hasSkills) ? taskSummaryBadge(steps) : ''
+        head = `<span class="k action">${L('action')}</span><span class="t">${esc(a.call)}</span>${stepBadge}${took}${badge(a.end)}`
+    }
+    // While running & collapsed, show a compact live preview (CSS hides it when <details open>).
     const recentGrouped = grouped.slice(-5)
     const hiddenCount = Math.max(0, grouped.length - recentGrouped.length)
     const liveSteps = !a.end && (grouped.length || liveRowHtml)
@@ -811,7 +854,7 @@ function action(a, dk = '', liveStep = null, now = Date.now() / 1000) {
 // is over, one line says how it went (how many, how they ended, how long) and opens to the list.
 function activity(actions, live, rowIdx = 0, ctx = {}) {
     const actKey = (a, i) => (a.seq != null ? `act:${a.seq}` : `act:${rowIdx}:${i}`)
-    const now = typeof ctx.now === 'number' ? ctx.now : Date.now() / 1000
+    const now = typeof ctx.now === 'number' ? ctx.now : null
     const liveStep = live && ctx.live && ctx.live.step ? ctx.live.step : null
     let lastOpenIdx = -1
     if (liveStep) {
@@ -899,8 +942,9 @@ export function artifactCard(r, awaiting) {
 
 // The reply being written (the contract's `live`): its text so far as Markdown, its thinking
 // above it while thinking is shown, or only that it is thinking.
-export function liveRow(live, ctx, now = Date.now() / 1000) {
-    const waited = live.since ? Math.max(0, now - live.since) : 0
+export function liveRow(live, ctx, now = null) {
+    const sinceNum = live.since != null && Number.isFinite(Number(live.since)) ? Number(live.since) : null
+    const waited = sinceNum != null && typeof now === 'number' && Number.isFinite(now) ? Math.max(0, now - sinceNum) : 0
     const dots = `<span class="dots"><b></b><b></b><b></b></span>`
     const thinking = live.reasoning && ctx.thinking
         ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${esc(tt('正在想', 'Thinking'))}${live.text ? '' : dots}</summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
@@ -915,8 +959,11 @@ export function liveRow(live, ctx, now = Date.now() / 1000) {
             if (thinking) return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="task-live" role="status">${stepHtml}</div></div>`
             return `<div class="pe think task-live" role="status">${stepHtml}</div>`
         }
+        const waitHtml = sinceNum != null
+            ? `<span class="tk" data-since="${esc(String(sinceNum))}" data-min-sec="3">${waited >= 3 ? esc(seconds(waited)) : ''}</span>`
+            : ''
         return thinking ? `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}</div>`
-            : `<div class="pe think" role="status">${tt('思考中', 'Thinking')}${dots}${waited >= 3 ? `<span class="tk">${seconds(waited)}</span>` : ''}</div>`
+            : `<div class="pe think" role="status">${tt('思考中', 'Thinking')}${dots}${waitHtml}</div>`
     }
     return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }
