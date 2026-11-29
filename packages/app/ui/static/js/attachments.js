@@ -1,18 +1,81 @@
-// Single shared attachment renderer for both composer thumbnails/chips and message
-// attachments, plus a native <dialog> image lightbox (Esc/backdrop close, prev/next).
+// Unified attachment cards and native <dialog> preview modal for both composer
+// attachments and sent message attachments (aligned with OpenCode attachment-card
+// and Claude/Codex uniform card geometry + in-app preview).
 import { esc, tt } from './i18n.js'
 import { icon } from './icons.js'
-import { ic } from './ui.js'
+import { ic, copy } from './ui.js'
 import { sessionKey } from './api.js'
 import { onEscape } from './keys.js'
+import { markdown } from './markdown.js'
 
 const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)$/i
+const PDF_EXT = /\.pdf$/i
+const MARKDOWN_EXT = /\.(?:md|markdown|mdx)$/i
+const JSON_EXT = /\.(?:json|jsonc|jsonl)$/i
+const TEXT_EXT = /\.(?:txt|log|csv|tsv|json|jsonc|jsonl|md|markdown|mdx|py|js|mjs|cjs|ts|tsx|jsx|rs|go|java|kt|c|h|cc|cpp|hpp|cs|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|toml|yaml|yml|ini|cfg|conf|env|xml|html|htm|css|scss|less|svg|dockerfile|makefile|gitignore|gitattributes|lock|diff|patch)$/i
+const MAX_PREVIEW_BYTES = 512 * 1024
+
+const EXT_HLJS = {
+    js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
+    ts: 'typescript', tsx: 'typescript', py: 'python', rs: 'rust', go: 'go',
+    sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell', yml: 'yaml',
+    yaml: 'yaml', json: 'json', jsonc: 'json', toml: 'ini', md: 'markdown',
+    html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml', css: 'css', sql: 'sql',
+    diff: 'diff', patch: 'diff', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp',
+}
 
 export function isImageAttachment(item) {
     if (!item || typeof item !== 'object') return false
     const mime = String(item.mime || item.type || '').toLowerCase()
     if (mime.startsWith('image/')) return true
     return IMAGE_EXT.test(String(item.name || ''))
+}
+
+export function attachmentExt(item) {
+    const name = String((item && item.name) || '').trim()
+    const base = name.split(/[\\/]/).pop() || ''
+    const dot = base.lastIndexOf('.')
+    if (dot > 0 && dot < base.length - 1) {
+        return base.slice(dot + 1).toLowerCase().slice(0, 6)
+    }
+    const mime = String((item && (item.mime || item.type)) || '').toLowerCase().split(';')[0]
+    if (mime === 'application/json') return 'json'
+    if (mime === 'application/pdf') return 'pdf'
+    if (mime === 'text/markdown') return 'md'
+    if (mime === 'text/plain') return 'txt'
+    if (mime.startsWith('image/')) return mime.slice(6).replace('jpeg', 'jpg').replace('svg+xml', 'svg').slice(0, 6)
+    return ''
+}
+
+export function attachmentKind(item) {
+    if (!item || typeof item !== 'object') return 'binary'
+    if (isImageAttachment(item)) return 'image'
+    const mime = String(item.mime || item.type || '').toLowerCase().split(';')[0].trim()
+    const name = String(item.name || '')
+    if (mime === 'application/pdf' || PDF_EXT.test(name)) return 'pdf'
+    if (mime === 'text/markdown' || MARKDOWN_EXT.test(name)) return 'markdown'
+    if (
+        mime.startsWith('text/')
+        || mime === 'application/json'
+        || mime === 'application/xml'
+        || mime === 'application/javascript'
+        || mime === 'application/x-yaml'
+        || mime === 'application/toml'
+        || mime.endsWith('+json')
+        || mime.endsWith('+xml')
+        || TEXT_EXT.test(name)
+    ) return 'text'
+    return 'binary'
+}
+
+function extTone(ext, kind) {
+    if (kind === 'image') return 'img'
+    if (kind === 'pdf') return 'pdf'
+    if (kind === 'markdown') return 'doc'
+    if (['json', 'jsonc', 'jsonl', 'toml', 'yaml', 'yml', 'xml', 'csv'].includes(ext)) return 'data'
+    if (['py', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'rs', 'go', 'c', 'cpp', 'java', 'sh', 'ps1', 'sql', 'css', 'html'].includes(ext)) return 'code'
+    if (['zip', 'tar', 'gz', '7z', 'rar'].includes(ext)) return 'arc'
+    return 'file'
 }
 
 export function attachmentUrl(item, ctx = {}) {
@@ -34,7 +97,7 @@ export function attachmentUrl(item, ctx = {}) {
     return ''
 }
 
-function formatBytes(n) {
+export function formatBytes(n) {
     const v = Number(n || 0)
     if (!v || v < 0) return ''
     if (v < 1024) return `${v} B`
@@ -42,30 +105,57 @@ function formatBytes(n) {
     return `${(v / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function cardMetaLine(item, state = 'ready') {
+    if (state === 'uploading') return tt('上传中…', 'Uploading…')
+    if (state === 'failed') return tt('上传失败', 'Upload failed')
+    const ext = attachmentExt(item).toUpperCase()
+    const sz = formatBytes(item.size)
+    return [ext || tt('文件', 'FILE'), sz].filter(Boolean).join(' · ')
+}
+
+function cardMediaHtml(item, url, state = 'ready') {
+    const img = isImageAttachment(item)
+    if (img && url) {
+        return `<span class="att-media is-img">`
+            + `<img src="${esc(url)}" alt="${esc(item.name || '')}" loading="lazy">`
+            + (state === 'uploading' ? '<span class="att-spin"></span>' : '')
+            + `</span>`
+    }
+    const ext = attachmentExt(item)
+    const kind = attachmentKind(item)
+    const tone = extTone(ext, kind)
+    const badge = ext ? `<span class="att-ext">${esc(ext.toUpperCase())}</span>` : icon(img ? 'image' : 'file', 16)
+    return `<span class="att-media is-${esc(tone)}">`
+        + badge
+        + (state === 'uploading' ? '<span class="att-spin"></span>' : '')
+        + `</span>`
+}
+
 export function renderAttachments(items, mode = 'message', ctx = {}) {
     const list = Array.isArray(items) ? items : []
     if (mode === 'composer') {
         return list.map((f, i) => {
-            const img = isImageAttachment(f)
             const url = attachmentUrl(f, ctx)
             const state = f.state || 'ready'
-            const tip = f.problem ? ` data-tip="${esc([f.problem.error, f.problem.fix].filter(Boolean).join(' '))}" tabindex="0"` : ''
+            const tip = f.problem ? ` data-tip="${esc([f.problem.error, f.problem.fix].filter(Boolean).join(' '))}"` : ''
             const retryBtn = state === 'failed'
                 ? ic('retry', tt('重试上传', 'Retry upload'), { act: 'attach-retry', cls: 'att-retry', attrs: `data-arg="${i}"` })
                 : ''
             const rmBtn = `<button type="button" class="att-rm" data-act="attach-remove" data-arg="${i}" aria-label="${esc(tt(`移除 ${f.name}`, `Remove ${f.name}`))}">${icon('close', 11)}</button>`
-            if (img && url) {
-                return `<div class="att-thumb ${esc(state)}"${tip} title="${esc(f.name || '')}">`
-                    + `<img src="${esc(url)}" alt="${esc(f.name || '')}" loading="lazy">`
-                    + (state === 'uploading' ? '<span class="att-spin"></span>' : '')
-                    + retryBtn + rmBtn + `</div>`
-            }
-            const sz = formatBytes(f.size)
-            return `<div class="att-chip ${esc(state)}"${tip}>`
-                + icon(img ? 'image' : 'file', 13)
-                + `<span class="att-name">${esc(f.name || 'file')}</span>`
-                + (sz ? `<small class="att-sz">${esc(sz)}</small>` : '')
-                + retryBtn + rmBtn + `</div>`
+            const name = f.name || tt('文件', 'file')
+            const sub = cardMetaLine(f, state)
+            const canPreview = Boolean(f.file || url)
+            const mainOpen = canPreview
+                ? `<button type="button" class="att-card-main" data-act="att-preview" data-scope="composer" data-idx="${i}" aria-label="${esc(tt(`预览 ${name}`, `Preview ${name}`))}" title="${esc(name)}">`
+                : `<div class="att-card-main" title="${esc(name)}">`
+            const mainClose = canPreview ? '</button>' : '</div>'
+            return `<div class="att-card ${esc(state)}"${tip}>`
+                + mainOpen
+                + cardMediaHtml(f, url, state)
+                + `<span class="att-meta"><span class="att-name">${esc(name)}</span><small class="att-sub">${esc(sub)}</small></span>`
+                + mainClose
+                + retryBtn + rmBtn
+                + `</div>`
         }).join('')
     }
 
@@ -74,16 +164,18 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
     for (const raw of list) {
         const f = typeof raw === 'string' ? { name: raw } : (raw || {})
         const url = attachmentUrl(f, ctx)
+        const entry = { name: f.name || (isImageAttachment(f) ? 'image' : 'file'), url, size: f.size, mime: f.mime || f.type || '' }
         if (isImageAttachment(f) && url) {
-            images.push({ name: f.name || 'image', url, size: f.size })
+            images.push(entry)
         } else {
-            files.push({ name: f.name || 'file', url, size: f.size, img: isImageAttachment(f) })
+            files.push(entry)
         }
     }
 
-    const imagesJson = images.length ? esc(JSON.stringify(images.map((im) => ({ url: im.url, name: im.name })))) : ''
+    const allPreview = [...images, ...files.filter((f) => Boolean(f.url))]
+    const allJson = allPreview.length ? esc(JSON.stringify(allPreview)) : ''
     const imagesHtml = images.length
-        ? `<div class="msg-att-images" data-lightbox-group="${imagesJson}">`
+        ? `<div class="msg-att-images" data-lightbox-group="${allJson}">`
             + images.map((im, idx) => `<button type="button" class="msg-att-img" data-act="att-lightbox" data-idx="${idx}" aria-label="${esc(tt(`查看大图 ${im.name}`, `View image ${im.name}`))}" title="${esc(im.name)}">`
                 + `<img src="${esc(im.url)}" alt="${esc(im.name)}" loading="lazy" data-att-img>`
                 + `<span class="msg-att-broken" hidden>${icon('image', 14)}<span>${esc(im.name)}</span></span>`
@@ -91,14 +183,18 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
             + `</div>`
         : ''
 
+    let previewCursor = images.length
     const filesHtml = files.length
-        ? `<div class="msg-att-files">`
+        ? `<div class="msg-att-files" data-lightbox-group="${allJson}">`
             + files.map((f) => {
-                const inner = `${icon(f.img ? 'image' : 'file', 12)}<span>${esc(f.name)}</span>`
-                    + (f.size ? `<small>${esc(formatBytes(f.size))}</small>` : '')
-                return f.url
-                    ? `<a class="msg-att-chip" href="${esc(f.url)}" download="${esc(f.name)}" rel="noopener noreferrer">${inner}</a>`
-                    : `<span class="msg-att-chip">${inner}</span>`
+                const sub = cardMetaLine(f, 'ready')
+                const body = cardMediaHtml(f, f.url, 'ready')
+                    + `<span class="att-meta"><span class="att-name">${esc(f.name)}</span><small class="att-sub">${esc(sub)}</small></span>`
+                if (f.url) {
+                    const idx = previewCursor++
+                    return `<button type="button" class="att-card msg-att-card" data-act="att-preview" data-idx="${idx}" aria-label="${esc(tt(`预览 ${f.name}`, `Preview ${f.name}`))}" title="${esc(f.name)}">${body}</button>`
+                }
+                return `<div class="att-card msg-att-card is-static" title="${esc(f.name)}">${body}</div>`
             }).join('')
             + `</div>`
         : ''
@@ -107,9 +203,20 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
 }
 
 let dlg = null
-let lbImages = []
+let lbItems = []
 let lbIndex = 0
+let lbRenderSeq = 0
+let lbRawMode = false
+let lbCurrentText = null
+let lbTempUrls = []
 let mounted = false
+
+function revokeTempUrls() {
+    for (const u of lbTempUrls) {
+        try { URL.revokeObjectURL(u) } catch { /* ignore */ }
+    }
+    lbTempUrls = []
+}
 
 export function closeLightbox() {
     if (!dlg || !dlg.open) return false
@@ -138,15 +245,21 @@ function ensureLightbox() {
     }
     dlg = document.createElement('dialog')
     dlg.className = 'att-lightbox'
-    dlg.setAttribute('aria-label', tt('图片预览', 'Image preview'))
+    dlg.setAttribute('aria-label', tt('附件预览', 'Attachment preview'))
     dlg.innerHTML = `<div class="lb-frame">
-        <div class="lb-head"><span class="lb-title"></span><span class="lb-count"></span>
+        <div class="lb-head">
+            <span class="lb-title"></span>
+            <span class="lb-meta"></span>
+            <span class="lb-count"></span>
+            <button type="button" class="lb-act lb-mode" hidden></button>
+            <button type="button" class="lb-act lb-copy" hidden>${icon('copy', 13)}<span>${esc(tt('复制', 'Copy'))}</span></button>
+            <a class="lb-act lb-dl" hidden rel="noopener noreferrer">${icon('download', 13)}<span>${esc(tt('下载', 'Download'))}</span></a>
             <button type="button" class="pg-ic lb-close" aria-label="${esc(tt('关闭', 'Close'))}">${icon('close', 15)}</button>
         </div>
         <div class="lb-stage">
-            <button type="button" class="lb-nav prev" aria-label="${esc(tt('上一张', 'Previous image'))}">${icon('left', 18)}</button>
-            <img class="lb-img" alt="">
-            <button type="button" class="lb-nav next" aria-label="${esc(tt('下一张', 'Next image'))}">${icon('right', 18)}</button>
+            <button type="button" class="lb-nav prev" aria-label="${esc(tt('上一个', 'Previous'))}">${icon('left', 18)}</button>
+            <div class="lb-view"></div>
+            <button type="button" class="lb-nav next" aria-label="${esc(tt('下一个', 'Next'))}">${icon('right', 18)}</button>
         </div>
     </div>`
     dlg.addEventListener('click', (e) => {
@@ -154,6 +267,20 @@ function ensureLightbox() {
         if (e.target.closest('.lb-close')) { dlg.close(); return }
         if (e.target.closest('.lb-nav.prev')) { stepLightbox(-1); return }
         if (e.target.closest('.lb-nav.next')) { stepLightbox(1); return }
+        if (e.target.closest('.lb-copy')) {
+            if (lbCurrentText !== null) copy(lbCurrentText, tt('已复制文件内容', 'File content copied'))
+            return
+        }
+        if (e.target.closest('.lb-mode')) {
+            lbRawMode = !lbRawMode
+            paintLightbox()
+            return
+        }
+    })
+    dlg.addEventListener('close', () => {
+        lbRenderSeq += 1
+        lbCurrentText = null
+        revokeTempUrls()
     })
     dlg.addEventListener('cancel', (e) => {
         e.preventDefault()
@@ -167,46 +294,187 @@ function ensureLightbox() {
     return dlg
 }
 
-function paintLightbox() {
-    if (!dlg || !lbImages.length) return
-    dlg.setAttribute('aria-label', tt('图片预览', 'Image preview'))
+function itemObjectUrl(cur) {
+    if (cur.url) return cur.url
+    if (cur.file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const u = URL.createObjectURL(cur.file)
+        lbTempUrls.push(u)
+        return u
+    }
+    return ''
+}
+
+async function loadTextContent(cur) {
+    let text = ''
+    let truncated = false
+    if (cur.file && typeof cur.file.slice === 'function') {
+        if (cur.file.size > MAX_PREVIEW_BYTES) truncated = true
+        const blob = truncated ? cur.file.slice(0, MAX_PREVIEW_BYTES) : cur.file
+        text = await blob.text()
+    } else if (cur.url) {
+        const resp = await fetch(cur.url)
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+        const buf = await resp.arrayBuffer()
+        if (buf.byteLength > MAX_PREVIEW_BYTES) {
+            truncated = true
+            text = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, MAX_PREVIEW_BYTES))
+        } else {
+            text = new TextDecoder('utf-8', { fatal: false }).decode(buf)
+        }
+    } else {
+        throw new Error(tt('无法读取该附件内容', 'Attachment content is unavailable'))
+    }
+    return { text, truncated }
+}
+
+function highlightCode(text, ext) {
+    const hljs = typeof window !== 'undefined' ? window.hljs : null
+    if (hljs && text.length <= 200_000) {
+        try {
+            const lang = EXT_HLJS[ext]
+            if (lang && hljs.getLanguage && hljs.getLanguage(lang)) {
+                return hljs.highlight(text, { language: lang, ignoreIllegals: true }).value
+            }
+        } catch { /* fall through to escaped text */ }
+    }
+    return esc(text)
+}
+
+function renderBinaryFallback(cur, dlUrl) {
+    const ext = attachmentExt(cur).toUpperCase() || tt('文件', 'FILE')
+    const meta = [cur.mime || '', formatBytes(cur.size)].filter(Boolean).join(' · ')
+    return `<div class="lb-binary">`
+        + `<span class="att-media is-${esc(extTone(attachmentExt(cur), 'binary'))} lb-bin-icon"><span class="att-ext">${esc(ext)}</span></span>`
+        + `<b>${esc(cur.name || tt('文件', 'File'))}</b>`
+        + (meta ? `<small>${esc(meta)}</small>` : '')
+        + (dlUrl ? `<a class="b lb-bin-dl" href="${esc(dlUrl)}" download="${esc(cur.name || 'file')}" rel="noopener noreferrer">${icon('download', 13)}<span>${esc(tt('下载文件', 'Download file'))}</span></a>` : '')
+        + `</div>`
+}
+
+async function paintLightbox() {
+    if (!dlg || !lbItems.length) return
+    const seq = ++lbRenderSeq
+    lbCurrentText = null
+
+    dlg.setAttribute('aria-label', tt('附件预览', 'Attachment preview'))
     const closeBtn = dlg.querySelector('.lb-close')
     const prevBtn = dlg.querySelector('.lb-nav.prev')
     const nextBtn = dlg.querySelector('.lb-nav.next')
+    const modeBtn = dlg.querySelector('.lb-mode')
+    const copyBtn = dlg.querySelector('.lb-copy')
+    const dlLink = dlg.querySelector('.lb-dl')
+    const view = dlg.querySelector('.lb-view')
+    const frame = dlg.querySelector('.lb-frame')
+
     if (closeBtn) closeBtn.setAttribute('aria-label', tt('关闭', 'Close'))
-    if (prevBtn) prevBtn.setAttribute('aria-label', tt('上一张', 'Previous image'))
-    if (nextBtn) nextBtn.setAttribute('aria-label', tt('下一张', 'Next image'))
-    const cur = lbImages[lbIndex] || lbImages[0]
-    const img = dlg.querySelector('.lb-img')
-    img.src = cur.url
-    img.alt = cur.name || ''
+    if (prevBtn) prevBtn.setAttribute('aria-label', tt('上一个', 'Previous'))
+    if (nextBtn) nextBtn.setAttribute('aria-label', tt('下一个', 'Next'))
+
+    const cur = lbItems[lbIndex] || lbItems[0]
+    const kind = attachmentKind(cur)
+    const ext = attachmentExt(cur)
+    const dlUrl = itemObjectUrl(cur)
+
     dlg.querySelector('.lb-title').textContent = cur.name || ''
-    const multi = lbImages.length > 1
-    dlg.querySelector('.lb-count').textContent = multi ? `${lbIndex + 1} / ${lbImages.length}` : ''
+    dlg.querySelector('.lb-meta').textContent = cardMetaLine(cur, 'ready')
+    const multi = lbItems.length > 1
+    dlg.querySelector('.lb-count').textContent = multi ? `${lbIndex + 1} / ${lbItems.length}` : ''
     prevBtn.hidden = !multi
     nextBtn.hidden = !multi
+
+    if (dlUrl) {
+        dlLink.hidden = false
+        dlLink.href = dlUrl
+        dlLink.setAttribute('download', cur.name || 'attachment')
+    } else {
+        dlLink.hidden = true
+    }
+
+    modeBtn.hidden = kind !== 'markdown'
+    if (kind === 'markdown') {
+        modeBtn.textContent = lbRawMode ? tt('渲染视图', 'Rendered') : tt('源码', 'Raw')
+    }
+    copyBtn.hidden = true
+    frame.classList.toggle('is-doc', kind === 'text' || kind === 'markdown' || kind === 'pdf')
+
+    if (kind === 'image') {
+        if (!dlUrl) {
+            view.innerHTML = renderBinaryFallback(cur, '')
+            return
+        }
+        view.innerHTML = `<img class="lb-img" src="${esc(dlUrl)}" alt="${esc(cur.name || '')}">`
+        return
+    }
+
+    if (kind === 'pdf') {
+        if (!dlUrl) {
+            view.innerHTML = renderBinaryFallback(cur, '')
+            return
+        }
+        view.innerHTML = `<iframe class="lb-pdf" src="${esc(dlUrl)}" title="${esc(cur.name || 'PDF')}"></iframe>`
+        return
+    }
+
+    if (kind === 'binary') {
+        view.innerHTML = renderBinaryFallback(cur, dlUrl)
+        return
+    }
+
+    // Text / JSON / Code / Markdown
+    view.innerHTML = `<div class="lb-loading"><span class="spin"></span><span>${esc(tt('正在读取…', 'Loading…'))}</span></div>`
+    try {
+        const { text, truncated } = await loadTextContent(cur)
+        if (seq !== lbRenderSeq || !dlg || !dlg.open) return
+        let display = text
+        if (JSON_EXT.test(cur.name || '') && !truncated && text.trim()) {
+            try { display = JSON.stringify(JSON.parse(text), null, 2) } catch { /* keep raw */ }
+        }
+        lbCurrentText = display
+        copyBtn.hidden = false
+        const note = truncated
+            ? `<div class="lb-note">${esc(tt('仅预览前 512 KB，点击右上角下载查看完整文件。', 'Showing first 512 KB. Download to view the full file.'))}</div>`
+            : ''
+        if (kind === 'markdown' && !lbRawMode) {
+            view.innerHTML = `${note}<div class="lb-md md">${markdown(display)}</div>`
+        } else {
+            view.innerHTML = `${note}<pre class="lb-code"><code>${highlightCode(display, ext)}</code></pre>`
+        }
+    } catch (err) {
+        if (seq !== lbRenderSeq || !dlg || !dlg.open) return
+        view.innerHTML = `<div class="lb-binary">`
+            + `<b>${esc(tt('无法预览此文件', 'Could not preview this file'))}</b>`
+            + `<small>${esc(String((err && err.message) || err || ''))}</small>`
+            + (dlUrl ? `<a class="b lb-bin-dl" href="${esc(dlUrl)}" download="${esc(cur.name || 'file')}" rel="noopener noreferrer">${icon('download', 13)}<span>${esc(tt('下载文件', 'Download file'))}</span></a>` : '')
+            + `</div>`
+    }
 }
 
 function stepLightbox(delta) {
-    if (lbImages.length <= 1) return
-    lbIndex = (lbIndex + delta + lbImages.length) % lbImages.length
+    if (lbItems.length <= 1) return
+    lbIndex = (lbIndex + delta + lbItems.length) % lbItems.length
+    lbRawMode = false
     paintLightbox()
 }
 
-export function openLightbox(images, index = 0) {
-    if (!Array.isArray(images) || !images.length) return
+export function openAttachmentPreview(items, index = 0) {
+    if (!Array.isArray(items) || !items.length) return
     const dialogEl = ensureLightbox()
-    lbImages = images
-    lbIndex = Math.max(0, Math.min(index, images.length - 1))
-    paintLightbox()
+    revokeTempUrls()
+    lbItems = items
+    lbIndex = Math.max(0, Math.min(index, items.length - 1))
+    lbRawMode = false
     if (!dialogEl.open) dialogEl.showModal()
+    paintLightbox()
 }
+
+// Backward-compatible alias for existing image lightbox callers (e.g. contextmenu.js).
+export const openLightbox = openAttachmentPreview
 
 export function openLightboxFromButton(btn) {
     const group = btn && btn.closest('[data-lightbox-group]')
     if (!group) return
     try {
         const items = JSON.parse(group.dataset.lightboxGroup || '[]')
-        openLightbox(items, Number(btn.dataset.idx || 0))
+        openAttachmentPreview(items, Number(btn.dataset.idx || 0))
     } catch { /* ignore */ }
 }

@@ -853,6 +853,10 @@ function actions() {
     on('queue-resume', () => composer.queueResume(app))
     on('queue-clear', () => composer.queueClear(app))
     on('att-lightbox', (n) => openLightboxFromButton(n))
+    on('att-preview', (n) => {
+        if (n.dataset.scope === 'composer') composer.attachPreview(app, +n.dataset.idx)
+        else openLightboxFromButton(n)
+    })
     on('tool', (n) => panel.open(app, n.dataset.arg || 'home'))
     on('tool-close', (n) => panel.close(app, n.dataset.arg))
     on('tool-tab', (n) => panel.open(app, n.dataset.arg))

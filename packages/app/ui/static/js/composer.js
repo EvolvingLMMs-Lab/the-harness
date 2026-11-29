@@ -15,7 +15,7 @@ import { esc, tt, modelName } from './i18n.js'
 import { get, post, failed, agent } from './api.js'
 import { $, ic, toast, said, menu, closeMenu, confirm, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
-import { renderAttachments } from './attachments.js'
+import { renderAttachments, attachmentUrl, openAttachmentPreview } from './attachments.js'
 import { perChat } from './prefs.js'
 import { label } from './keys.js'
 import * as models from './models.js'
@@ -927,6 +927,19 @@ export function attachRemove(app, index) {
     drawFiles(app); focus()
 }
 export function attachRetry(app, index) { const item = of(app).files[index]; if (!item) return null; const going = upload(app, item); drawFiles(app); return going }
+export function attachPreview(app, index) {
+    const files = of(app).files
+    if (!files.length) return
+    const ctx = { identity: app.identity.id, chat: app.chat }
+    const items = files.map((f) => ({
+        name: f.name || tt('文件', 'file'),
+        size: f.size,
+        mime: f.mime || f.type || '',
+        url: attachmentUrl(f, ctx),
+        file: f.file || null,
+    }))
+    openAttachmentPreview(items, Number(index || 0))
+}
 export function attachPick() { $('.pg-compose input[type=file]').click() }
 
 // ── the queue above the composer ──
