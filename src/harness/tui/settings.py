@@ -210,12 +210,15 @@ async def _pick_model(host, title: str, current_value: str, lang: str, *, allow_
 
 
 def _rules_spec(section: str, key: str, description: dict):
-    """Build a Setting-compatible spec for views._rules even when a rule lives in a package."""
+    """Return a Setting-compatible spec for views._rules, or None when an unknown rules key
+    declares no schema fields."""
     from ..settings import SCHEMA
 
     spec = (SCHEMA.get(section) or {}).get(key)
     if spec is not None:
         return spec
+    if not description.get("fields"):
+        return None
     return SimpleNamespace(
         bounds=description.get("bounds") or (0, 200),
         fields=description.get("fields") or {},
@@ -273,7 +276,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                     own[full_name] = proactive
                     schema.setdefault("spaces", {})[key] = {
                         "name": full_name,
-                        "title": {"en": f"{place_id} · autonomous", "zh": f"{place_id} · 自主运行"},
+                        "title": {"en": f"{place_id} · proactive", "zh": f"{place_id} · 自主运行"},
                         "about": {"en": f"Autonomous behavior in {place_id}", "zh": f"在 {place_id} 中的自主运行模式"},
                         "type": "choice",
                         "choices": list(PROACTIVE_CHOICES),
@@ -376,6 +379,12 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 value = None if picked_idx is None else choices[picked_idx]
             elif kind == "rules":
                 spec = _rules_spec(row["section"], row["key"], description)
+                if spec is None:
+                    await views.read(
+                        row["title"],
+                        t(f"{row['name']} 的规则无法在此视图中编辑。", f"{row['name']} rules cannot be edited in this view.", lang),
+                    )
+                    continue
                 value = await views._rules(
                     {"setting": row["name"], "about": row["about"], "value": row["value"] or [],
                      "section": row["section"], "key": row["key"]},
