@@ -592,9 +592,9 @@ class Session:
             had_tools = self._cell_tool_steps > 0
             self._cell_tool_steps = 0
             if had_tools:
-                # Structured workspace/search/MCP steps were already emitted for this cell:
-                # only record a cell step when it failed or produced stdout/error output.
-                if end != "done" or out_text:
+                # Structured workspace/search/MCP steps already represent this cell's actions.
+                # Only record a cell step when the cell itself failed (syntax/runtime error).
+                if end != "done":
                     self._event(
                         "task_step", kind="cell", code=snippet or "python", status=status,
                         **({"output": out_text[:600]} if out_text else {}),

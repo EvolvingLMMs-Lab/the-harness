@@ -1295,7 +1295,8 @@ details.act[open] + .task-live { display: none; }
 .ts-ok { color: var(--ar-outcome-done); flex: none; width: 11px; text-align: center; }
 .ts-err { color: var(--ar-outcome-failed); flex: none; width: 11px; text-align: center; }
 .ts-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ts-dur { flex: none; color: var(--ar-dim); font-size: 11px; margin-left: auto; }
+.ts-dur { flex: none; color: var(--ar-dim); font-size: 11px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.ts-dur:empty, .tk[data-since]:empty { display: none; }
 .ts-more { font-size: 11px; color: var(--ar-dim); margin-bottom: 1px; }
 .ts-row.ts-quiet { opacity: .62; font-size: 11.5px; }
 .ts-verb { flex: none; font-weight: 600; color: var(--ar-fg); }
