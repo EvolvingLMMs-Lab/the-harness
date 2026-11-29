@@ -817,3 +817,33 @@ test('mergeChatRecords preserves earliest dialogue and artifacts when long tasks
     assert.match(rendered, /Approve and execute all waves/)
     assert.match(rendered, /Wave 1/)
 })
+
+test('thread.draw preserves active text selection inside streaming liveRow until selection clears', () => {
+    const recs = [{ seq: 1, event: 'user', text: 'Explain this', time: 1700000000 }]
+    draw(makeApp({ chat: 'chat-sel-keep', records: recs, live: { text: 'First streaming chunk' }, busy: true }))
+    assert.equal(feed.children.length, 2)
+    const liveNode = feed.children[1]
+    assert.ok(liveNode.classList.contains('live'))
+
+    const prevGetSelection = globalThis.getSelection
+    const fakeAnchor = { _inLive: true }
+    liveNode.contains = (n) => n === fakeAnchor
+    let collapsed = false
+    globalThis.getSelection = () => ({
+        isCollapsed: collapsed,
+        rangeCount: collapsed ? 0 : 1,
+        anchorNode: collapsed ? null : fakeAnchor,
+        focusNode: collapsed ? null : fakeAnchor,
+    })
+    try {
+        draw(makeApp({ chat: 'chat-sel-keep', records: recs, live: { text: 'First streaming chunk + more tokens' }, busy: true }))
+        assert.equal(feed.children[1], liveNode, 'live DOM node must not be replaced while user selection is inside it')
+
+        collapsed = true
+        draw(makeApp({ chat: 'chat-sel-keep', records: recs, live: { text: 'First streaming chunk + more tokens' }, busy: true }))
+        assert.notEqual(feed.children[1], liveNode)
+        assert.match(feed.children[1].textContent, /more tokens/)
+    } finally {
+        globalThis.getSelection = prevGetSelection
+    }
+})

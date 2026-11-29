@@ -12,7 +12,16 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
-body { background: var(--ar-bg); color: var(--ar-fg); font: 400 15px/1.45 var(--ar-body); overflow: hidden; }
+body { background: var(--ar-bg); color: var(--ar-fg); font: 400 15px/1.45 var(--ar-body); overflow: hidden; user-select: none; -webkit-user-select: none; }
+::selection { background: color-mix(in srgb, var(--ar-accent) 28%, transparent); color: inherit; }
+/* Selection whitelist (aligned with VS Code workbench/chat.css, OpenCode shell.tsx, T3 Code index.css) */
+input, textarea, [contenteditable],
+.pg-feed .md, .pg-feed .tx, .pg-feed .md-file, .pg-feed .acts pre, .pg-feed .pe.line .t,
+.pg-feed .pe.card p, .pg-feed .pe.card ul, .pg-feed .pe.card .code,
+.art-view, .fv-body, .pg-diff, .pg-diff .dl, .dlg .logs, .dlg .logtail, .dlg pre.cmd,
+.pg-settings .li .lm small, .pg-settings pre, .pg-settings code { user-select: text; -webkit-user-select: text; }
+.pg-feed .md .cb-h, .pg-feed .msg-foot, .pg-diff .dl .ln,
+.pg-feed .thinking summary, .pg-feed .acts summary, .df-head { user-select: none; -webkit-user-select: none; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; text-align: inherit; }
 p, ul, pre, h5 { margin: 0; }

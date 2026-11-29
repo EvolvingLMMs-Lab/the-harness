@@ -176,7 +176,7 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
 }
 
 const getFileState = (chat) => {
-    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', expanded: new Set(), children: new Map(), viewing: null })
+    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', ssh: false, expanded: new Set(), children: new Map(), viewing: null })
     return filesState.get(chat)
 }
 const getBrowserState = (chat) => {
@@ -442,6 +442,62 @@ export function scheduleOverviewRefresh(app, delayMs = 600) {
         }
         render(app, { force: false })
     }, delayMs)
+}
+export function openUrl(app, rawUrl) {
+    const norm = normalizeBrowserUrl(rawUrl)
+    if (!norm) return
+    const st = getBrowserState(app.chat)
+    st.mode = 'preview'; st.url = norm; st.nonce++
+    st.history = st.history.slice(0, st.index + 1); st.history.push(norm); st.index = st.history.length - 1
+    open(app, 'browser')
+}
+export function getContextInfo(app) {
+    const fst = getFileState(app.chat)
+    const ast = getArtifactState(app.chat)
+    return {
+        fileViewing: fst.viewing || null,
+        fileRoot: fst.root || '',
+        fileSsh: !!fst.ssh,
+        artifactViewing: ast.viewing || null,
+    }
+}
+export function getTerminalContext(app) {
+    const s = terms.get(app.chat)
+    if (!s || !s.term) return null
+    return {
+        alive: !!s.alive,
+        hasSelection: !!s.term.hasSelection(),
+        getSelection: () => s.term.getSelection() || '',
+        clearSelection: () => s.term.clearSelection(),
+        paste: async () => {
+            if (!s.term || !s.alive) return false
+            if (!navigator.clipboard || !navigator.clipboard.readText) {
+                toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
+                return false
+            }
+            try {
+                const text = await navigator.clipboard.readText()
+                if (text) s.term.paste(text)
+                return true
+            } catch {
+                toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
+                return false
+            }
+        },
+        selectAll: () => { s.term.selectAll(); s.term.focus() },
+        clear: () => { s.term.clear(); s.term.focus() },
+        scrollToBottom: () => { s.term.scrollToBottom(); s.term.focus() },
+    }
+}
+export async function revertFile(app, relPath) {
+    if (!relPath) return false
+    if (!(await confirm({ title: tt(`撤销 ${relPath} 的改动？`, `Revert changes to ${relPath}?`), text: tt('该文件将恢复为最近一次提交的内容。', 'Uncommitted changes to this file will be lost.'), yes: tt('撤销', 'Revert'), danger: true }))) return false
+    const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, chat: app.chat, path: relPath })
+    if (!r.ok) { said(r); return false }
+    toast(tt(`已撤销 ${relPath}`, `Reverted ${relPath}`))
+    render(app, { force: true })
+    refreshWorkspaceStats(app)
+    return true
 }
 export function copyViewingArtifact(app) {
     const v = getArtifactState(app.chat).viewing
@@ -801,15 +857,6 @@ async function startTermSession(app, chat, s) {
             }
             return true
         })
-        s.host.oncontextmenu = (e) => {
-            e.preventDefault()
-            if (s.term.hasSelection()) {
-                copy(s.term.getSelection(), tt('已复制', 'Copied'))
-                s.term.clearSelection()
-            } else {
-                pasteFromClipboard()
-            }
-        }
         s.term.onData((data) => { if (s.id && s.alive) post('/api/app/terminal', { action: 'input', id: s.id, data }) })
         let resizeTimer = null
         const scheduleFit = () => {
@@ -1139,6 +1186,7 @@ const VIEWS = {
             return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
         }
         if (st.root !== got.root) { st.root = got.root; st.folder = got.folder; st.expanded.clear(); st.children.clear() }
+        st.ssh = !!got.ssh
         st.children.set('', got.entries || [])
         return `<div class="ft-bar">
             <span class="ft-title" title="${esc(got.root)}">${icon(got.ssh ? 'server' : 'folder', 14)}<b>${esc(got.folder)}</b></span>
@@ -1362,13 +1410,7 @@ function wireView(app, pane, shown) {
             const rev = e.target.closest('[data-ch-revert]')
             if (rev) {
                 e.preventDefault()
-                const rel = rev.dataset.chRevert
-                if (!(await confirm({ title: tt(`撤销 ${rel} 的改动？`, `Revert changes to ${rel}?`), text: tt('该文件将恢复为最近一次提交的内容。', 'Uncommitted changes to this file will be lost.'), yes: tt('撤销', 'Revert'), danger: true }))) return
-                const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, chat: app.chat, path: rel })
-                if (!r.ok) return said(r)
-                toast(tt(`已撤销 ${rel}`, `Reverted ${rel}`))
-                render(app, { force: true })
-                refreshWorkspaceStats(app)
+                await revertFile(app, rev.dataset.chRevert)
                 return
             }
             const wt = e.target.closest('[data-wt-act]')

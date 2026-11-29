@@ -1,0 +1,482 @@
+// Unified desktop context-menu layer, aligned with T3 Code (DesktopWindow.ts,
+// externalLinkContextMenu.ts, ThreadTerminalDrawer.tsx), OpenCode (environment.ts),
+// and VS Code (workbench/chat selection hygiene).
+//
+// Design:
+//   - buildContextMenuSpec(ctx) is a pure function mapping a DOM snapshot to declarative menu
+//     descriptors so every branch and disabled state is directly unit-testable in Node.
+//   - mount(app) attaches one document-level contextmenu handler that suppresses the raw
+//     WebView2/browser menu everywhere (preserving Shift+Right-Click in dev/browser mode for
+//     DevTools inspection) and dispatches only existing app actions.
+import { tt } from './i18n.js'
+import { post } from './api.js'
+import { menu, copy, toast, said } from './ui.js'
+import * as keys from './keys.js'
+import * as composer from './composer.js'
+import * as panel from './panel.js'
+
+const k = (combo) => keys.label(combo)
+
+export function parseSafeExternalUrl(raw) {
+    if (!raw || typeof raw !== 'string') return null
+    try {
+        const u = new URL(raw, typeof location !== 'undefined' ? location.href : 'http://localhost/')
+        if (u.protocol === 'http:' || u.protocol === 'https:') return u.href
+    } catch {}
+    return null
+}
+
+export function parseMailtoAddress(raw) {
+    if (!raw || typeof raw !== 'string') return null
+    try {
+        const u = new URL(raw)
+        if (u.protocol !== 'mailto:' || !u.pathname) return null
+        try { return decodeURIComponent(u.pathname) } catch { return u.pathname }
+    } catch { return null }
+}
+
+export function formatQuoteText(text, { code = false } = {}) {
+    const clean = String(text || '').replace(/\r\n/g, '\n').trim()
+    if (!clean) return ''
+    if (code) {
+        if (!clean.includes('\n') && !clean.includes('`')) return '`' + clean + '`'
+        return '```\n' + clean + '\n```\n'
+    }
+    return clean.split('\n').map((l) => `> ${l}`).join('\n') + '\n\n'
+}
+
+function joinPath(root, rel) {
+    if (!root || !rel) return ''
+    const sep = root.includes('\\') ? '\\' : '/'
+    const cleanRoot = root.replace(/[\\/]+$/, '')
+    const cleanRel = rel.replace(/^[\\/]+/, '').replace(/[\\/]/g, sep)
+    return `${cleanRoot}${sep}${cleanRel}`
+}
+
+function trimSeparators(items) {
+    const out = []
+    for (const it of items) {
+        if (!it) continue
+        if (it === '-') {
+            if (!out.length || out[out.length - 1] === '-') continue
+            out.push('-')
+        } else {
+            out.push(it)
+        }
+    }
+    while (out.length && out[out.length - 1] === '-') out.pop()
+    return out
+}
+
+// Pure context-menu resolver: snapshot -> declarative item specs.
+export function buildContextMenuSpec(ctx = {}) {
+    const items = []
+
+    // 1. Integrated Terminal (aligned with T3 Code ThreadTerminalDrawer.tsx:420-455)
+    if (ctx.terminal) {
+        const { alive, hasSelection } = ctx.terminal
+        return [
+            { id: 'term-add-to-chat', label: tt('添加到对话', 'Add to chat'), icon: 'chat', disabled: !hasSelection },
+            { id: 'term-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k(keys.mac ? 'mod+c' : 'mod+shift+c'), disabled: !hasSelection },
+            { id: 'term-paste', label: tt('粘贴', 'Paste'), icon: 'edit', keys: k(keys.mac ? 'mod+v' : 'mod+shift+v'), disabled: !alive },
+            '-',
+            { id: 'term-select-all', label: tt('全选', 'Select all') },
+            { id: 'term-clear', label: tt('清屏', 'Clear'), disabled: !alive },
+            { id: 'term-scroll-bottom', label: tt('回到最新', 'Jump to latest'), icon: 'latest' },
+        ]
+    }
+
+    // 2. Editable controls: input / textarea / contenteditable (aligned with T3 Code DesktopWindow.ts:752-773 & OpenCode environment.ts:17-37)
+    if (ctx.editable) {
+        const { readOnly, disabled, hasSelection, valueLength } = ctx.editable
+        const canModify = !readOnly && !disabled
+        return [
+            { id: 'edit-cut', label: tt('剪切', 'Cut'), keys: k('mod+x'), disabled: !hasSelection || !canModify },
+            { id: 'edit-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k('mod+c'), disabled: !hasSelection },
+            { id: 'edit-paste', label: tt('粘贴', 'Paste'), keys: k('mod+v'), disabled: !canModify },
+            '-',
+            { id: 'edit-select-all', label: tt('全选', 'Select All'), keys: k('mod+a'), disabled: valueLength === 0 },
+        ]
+    }
+
+    // 3. Links (aligned with T3 Code externalLinkContextMenu.ts:28-32 & DesktopWindow.ts:712-735)
+    if (ctx.link) {
+        if (ctx.link.external) {
+            items.push(
+                { id: 'open-link-preview', label: tt('在内置浏览器打开', 'Open in integrated browser'), icon: 'browser' },
+                { id: 'open-link-external', label: tt('在外部浏览器打开', 'Open in system browser'), icon: 'external' },
+                { id: 'copy-link', label: tt('复制链接', 'Copy Link'), icon: 'copy' },
+            )
+        } else if (ctx.link.mailto) {
+            items.push({ id: 'copy-email', label: tt('复制邮箱地址', 'Copy Email Address'), icon: 'copy' })
+        } else if (ctx.link.href) {
+            items.push({ id: 'copy-link', label: tt('复制链接', 'Copy Link'), icon: 'copy' })
+        }
+        items.push('-')
+    }
+
+    // 4. Images (aligned with T3 Code DesktopWindow.ts:737-750)
+    if (ctx.image) {
+        if (ctx.image.hasLightbox) items.push({ id: 'view-image', label: tt('查看大图', 'View image'), icon: 'image' })
+        if (ctx.image.src) items.push({ id: 'copy-image', label: tt('复制图片', 'Copy Image'), icon: 'copy' })
+        items.push('-')
+    }
+
+    // 5. Text selection actions
+    if (ctx.selectionText) {
+        items.push(
+            { id: 'copy-selection', label: tt('复制', 'Copy'), icon: 'copy', keys: k('mod+c') },
+            { id: 'quote-selection', label: tt('引用到输入框', 'Add to chat'), icon: 'chat' },
+            '-',
+        )
+    }
+
+    // 6. File references (inline .md-file / .ts-file, file tree row, file viewer, diff card)
+    if (ctx.fileRef) {
+        const f = ctx.fileRef
+        if (f.source !== 'viewer' && !f.isDir) {
+            items.push({ id: 'open-file', label: tt('打开文件', 'Open file'), icon: 'file' })
+        }
+        items.push(
+            { id: 'mention-file', label: tt('@ 引用到对话', 'Mention in chat'), icon: 'plus' },
+            { id: 'copy-path', label: tt('复制路径', 'Copy path'), icon: 'copy' },
+        )
+        if (f.fullPath && !f.ssh) {
+            items.push({ id: 'open-vscode', label: tt('在 VS Code 打开', 'Open in VS Code'), icon: 'external' })
+            if (f.isDir) items.push({ id: 'open-folder', label: tt('在文件管理器中显示', 'Reveal in file manager'), icon: 'folder' })
+        }
+        if (ctx.diffPath) {
+            items.push('-', { id: 'revert-diff', label: tt('撤销改动…', 'Revert changes…'), icon: 'rewind', danger: true })
+        }
+        items.push('-')
+    }
+
+    // 7. Code block
+    if (ctx.codeBlock) {
+        items.push({ id: 'copy-code', label: tt('复制代码', 'Copy code'), icon: 'copy' }, '-')
+    }
+
+    // 8. Artifact viewer
+    if (ctx.artifact && ctx.artifact.viewing) {
+        items.push({ id: 'artifact-copy', label: tt('复制 Markdown', 'Copy Markdown'), icon: 'copy' })
+        if (ctx.artifact.path) {
+            items.push({ id: 'artifact-open-external', label: tt('在外部打开', 'Open externally'), icon: 'external' })
+        }
+        items.push('-')
+    }
+
+    // 9. Message bubble actions (reuse existing message actions)
+    if (ctx.message) {
+        if (ctx.message.hasText) {
+            items.push({
+                id: 'msg-copy',
+                label: ctx.message.role === 'assistant' ? tt('复制 Markdown', 'Copy Markdown') : tt('复制消息', 'Copy message'),
+                icon: 'copy',
+            })
+        }
+        if (ctx.message.role === 'assistant') {
+            items.push({ id: 'msg-regen', label: tt('重新生成', 'Regenerate'), icon: 'retry' })
+        } else if (ctx.message.role === 'user') {
+            items.push({ id: 'msg-rewind', label: tt('回退到此处', 'Undo to this point'), icon: 'rewind' })
+        }
+        items.push('-')
+    }
+
+    // 10. Scoped Select All inside readable content areas
+    if (ctx.inSelectableArea && (!ctx.fileRef || ctx.fileRef.source === 'viewer' || ctx.fileRef.source === 'diff')) {
+        items.push({ id: 'select-all-scope', label: tt('全选', 'Select All'), keys: k('mod+a') })
+    }
+
+    return trimSeparators(items)
+}
+
+function getSelectedText() {
+    if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return ''
+    const sel = window.getSelection()
+    return sel && !sel.isCollapsed ? String(sel.toString() || '') : ''
+}
+
+function editableElementOf(target) {
+    if (!target || typeof target.closest !== 'function') return null
+    const el = target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')
+    if (!el) return null
+    if (el.tagName === 'INPUT') {
+        const type = (el.type || 'text').toLowerCase()
+        if (['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'range', 'color', 'hidden'].includes(type)) return null
+    }
+    return el
+}
+
+async function copyImageSrc(src) {
+    if (!src || !navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+        toast(tt('当前环境不支持复制图片', 'Image copy is not supported here'), { error: true })
+        return false
+    }
+    try {
+        const resp = await fetch(src)
+        let blob = await resp.blob()
+        if (blob.type !== 'image/png' && typeof createImageBitmap === 'function') {
+            const bmp = await createImageBitmap(blob)
+            const canvas = document.createElement('canvas')
+            canvas.width = bmp.width; canvas.height = bmp.height
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(bmp, 0, 0)
+            blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+        }
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        toast(tt('图片已复制', 'Image copied'))
+        return true
+    } catch {
+        toast(tt('没能复制图片', 'Could not copy image'), { error: true })
+        return false
+    }
+}
+
+function replaceEditableRange(el, start, end, text) {
+    el.focus()
+    if (typeof el.setRangeText === 'function') {
+        el.setRangeText(text, start, end, 'end')
+    } else if ('value' in el) {
+        el.value = el.value.slice(0, start) + text + el.value.slice(end)
+        if (typeof el.setSelectionRange === 'function') {
+            const pos = start + text.length
+            el.setSelectionRange(pos, pos)
+        }
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function isDevEscapeAllowed(e) {
+    if (!e.shiftKey) return false
+    if (typeof window === 'undefined') return false
+    // Allow Shift+Right-Click to reach native DevTools in plain browser or Dev builds
+    if (!window.__TAURI_INTERNALS__) return true
+    return /dev/i.test(document.title || '')
+}
+
+export function mount(app) {
+    document.addEventListener('contextmenu', (e) => {
+        if (e.defaultPrevented) return
+        if (isDevEscapeAllowed(e)) return
+
+        const target = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target
+        if (!target || typeof target.closest !== 'function') { e.preventDefault(); return }
+
+        // Suppress raw WebView2/browser context menu everywhere in the app shell
+        e.preventDefault()
+
+        const point = { x: e.clientX, y: e.clientY }
+
+        // 1. Terminal drawer
+        if (target.closest('.term-host')) {
+            const term = panel.getTerminalContext(app)
+            if (!term) return
+            const selText = term.hasSelection ? term.getSelection() : ''
+            const spec = buildContextMenuSpec({ terminal: { alive: term.alive, hasSelection: !!selText } })
+            const handlers = {
+                'term-add-to-chat': () => { if (selText) { composer.insertText(formatQuoteText(selText, { code: true })); term.clearSelection() } },
+                'term-copy': () => { if (selText) { copy(selText, tt('已复制', 'Copied')); term.clearSelection() } },
+                'term-paste': () => term.paste(),
+                'term-select-all': () => term.selectAll(),
+                'term-clear': () => term.clear(),
+                'term-scroll-bottom': () => term.scrollToBottom(),
+            }
+            menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('终端', 'Terminal') })
+            return
+        }
+
+        // 2. Editable input / textarea
+        const ed = editableElementOf(target)
+        if (ed) {
+            const isInput = ed.tagName === 'INPUT' || ed.tagName === 'TEXTAREA'
+            const start = isInput ? (ed.selectionStart ?? 0) : 0
+            const end = isInput ? (ed.selectionEnd ?? 0) : 0
+            const selected = isInput ? ed.value.slice(start, end) : getSelectedText()
+            const spec = buildContextMenuSpec({
+                editable: {
+                    readOnly: !!ed.readOnly,
+                    disabled: !!ed.disabled,
+                    hasSelection: selected.length > 0,
+                    valueLength: isInput ? ed.value.length : (ed.textContent || '').length,
+                },
+            })
+            const handlers = {
+                'edit-cut': async () => {
+                    if (!selected) return
+                    await copy(selected, tt('已剪切', 'Cut'))
+                    if (isInput) replaceEditableRange(ed, start, end, '')
+                    else try { document.execCommand('delete') } catch {}
+                },
+                'edit-copy': () => { if (selected) copy(selected, tt('已复制', 'Copied')) },
+                'edit-paste': async () => {
+                    if (!navigator.clipboard || !navigator.clipboard.readText) {
+                        toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
+                        return
+                    }
+                    try {
+                        const text = await navigator.clipboard.readText()
+                        if (!text) return
+                        if (isInput) replaceEditableRange(ed, start, end, text)
+                        else try { document.execCommand('insertText', false, text) } catch {}
+                    } catch {
+                        toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
+                    }
+                },
+                'edit-select-all': () => {
+                    ed.focus()
+                    if (typeof ed.select === 'function') ed.select()
+                    else keys.selectContents(ed)
+                },
+            }
+            menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('编辑', 'Edit') })
+            return
+        }
+
+        // 3. Snapshot non-editable context
+        const selectionText = getSelectedText()
+        const panelInfo = panel.getContextInfo(app)
+
+        const anchorEl = target.closest('a[href]')
+        const rawHref = anchorEl ? anchorEl.getAttribute('href') : ''
+        const extUrl = parseSafeExternalUrl(rawHref)
+        const mailto = parseMailtoAddress(rawHref)
+        const link = anchorEl && rawHref ? { href: extUrl || rawHref, external: !!extUrl, mailto } : null
+
+        const imgBtn = target.closest('[data-act="att-lightbox"]')
+        const imgEl = target.closest('img') || (imgBtn ? imgBtn.querySelector('img') : null)
+        const image = imgEl && imgEl.getAttribute('src') ? { src: imgEl.currentSrc || imgEl.getAttribute('src'), hasLightbox: !!imgBtn } : null
+
+        // File context: inline chip, file tree row, file viewer, or diff card
+        let fileRef = null
+        let diffPath = null
+        const inlineFile = target.closest('[data-act="open-file"], .md-file, .ts-file')
+        const treeRow = target.closest('[data-ft-path]')
+        const diffCard = target.closest('.df-card')
+        const inFileViewer = target.closest('.fv-code, .ft-bar')
+
+        if (inlineFile) {
+            const p = inlineFile.dataset.path || inlineFile.dataset.arg || ''
+            if (p) {
+                fileRef = {
+                    path: p,
+                    line: inlineFile.dataset.line ? Number(inlineFile.dataset.line) : null,
+                    fullPath: panelInfo.fileRoot && !panelInfo.fileSsh ? joinPath(panelInfo.fileRoot, p) : '',
+                    isDir: false,
+                    ssh: panelInfo.fileSsh,
+                    source: 'inline',
+                }
+            }
+        } else if (treeRow) {
+            const p = treeRow.dataset.ftPath || ''
+            if (p) {
+                fileRef = {
+                    path: p,
+                    line: null,
+                    fullPath: panelInfo.fileRoot && !panelInfo.fileSsh ? joinPath(panelInfo.fileRoot, p) : '',
+                    isDir: treeRow.dataset.ftDir === '1',
+                    ssh: panelInfo.fileSsh,
+                    source: 'tree',
+                }
+            }
+        } else if (diffCard) {
+            const openBtn = diffCard.querySelector('[data-ch-open]')
+            const revBtn = diffCard.querySelector('[data-ch-revert]')
+            const p = (openBtn && openBtn.dataset.chOpen) || (revBtn && revBtn.dataset.chRevert) || ''
+            if (p) {
+                diffPath = revBtn ? revBtn.dataset.chRevert : null
+                fileRef = {
+                    path: p,
+                    line: null,
+                    fullPath: panelInfo.fileRoot && !panelInfo.fileSsh ? joinPath(panelInfo.fileRoot, p) : '',
+                    isDir: false,
+                    ssh: panelInfo.fileSsh,
+                    source: 'diff',
+                }
+            }
+        } else if (inFileViewer && panelInfo.fileViewing) {
+            const fv = panelInfo.fileViewing
+            fileRef = {
+                path: fv.path || '',
+                line: null,
+                fullPath: fv.full_path || '',
+                isDir: false,
+                ssh: !!fv.ssh,
+                source: 'viewer',
+            }
+        }
+
+        const cbEl = target.closest('.md .cb')
+        const inArtifact = !!target.closest('.art-view')
+        const artifact = inArtifact && panelInfo.artifactViewing ? { viewing: true, path: panelInfo.artifactViewing.path || '' } : null
+
+        const msgWrap = target.closest('.pe-user-wrap[data-seq], .pe.say[data-seq]')
+        let message = null
+        let msgRec = null
+        if (msgWrap && msgWrap.dataset.seq != null) {
+            const seq = msgWrap.dataset.seq
+            msgRec = app.record ? app.record(seq) : null
+            const isUser = msgWrap.classList.contains('pe-user-wrap') || msgWrap.classList.contains('me')
+            message = {
+                seq,
+                role: isUser ? 'user' : 'assistant',
+                hasText: !!(msgRec && msgRec.text),
+            }
+        }
+
+        const scopeEl = keys.findSelectableScope(target)
+        const inSelectableArea = !!(target.closest('.pg-feed, .fv-body, .art-view, .pg-diff, .dlg .logs, .dlg .logtail'))
+
+        const spec = buildContextMenuSpec({
+            selectionText,
+            link,
+            image,
+            fileRef,
+            diffPath,
+            codeBlock: !!cbEl,
+            artifact,
+            message,
+            inSelectableArea,
+        })
+        if (!spec.length) return
+
+        const handlers = {
+            'open-link-preview': () => link && panel.openUrl(app, link.href),
+            'open-link-external': () => link && window.open(link.href, '_blank', 'noopener'),
+            'copy-link': () => link && copy(link.href, tt('链接已复制', 'Link copied')),
+            'copy-email': () => link && link.mailto && copy(link.mailto, tt('邮箱已复制', 'Email copied')),
+            'view-image': () => imgBtn && app.openLightbox && app.openLightbox(imgBtn),
+            'copy-image': () => image && copyImageSrc(image.src),
+            'copy-selection': () => copy(selectionText, tt('已复制', 'Copied')),
+            'quote-selection': () => {
+                const isCode = !!(cbEl || inFileViewer || diffCard)
+                composer.insertText(formatQuoteText(selectionText, { code: isCode }))
+            },
+            'open-file': () => fileRef && panel.openFile(app, fileRef.path, fileRef.line),
+            'mention-file': () => fileRef && composer.insertText(`@file:${fileRef.path} `),
+            'copy-path': () => fileRef && copy(fileRef.path, tt('路径已复制', 'Path copied')),
+            'open-vscode': async () => {
+                if (!fileRef || !fileRef.fullPath) return
+                const r = await post('/api/app/open_path', { path: fileRef.fullPath, editor: 'code' })
+                if (!r.ok) said(r)
+            },
+            'open-folder': async () => {
+                if (!fileRef || !fileRef.fullPath) return
+                const r = await post('/api/app/open_path', { path: fileRef.fullPath })
+                if (!r.ok) said(r)
+            },
+            'revert-diff': () => diffPath && panel.revertFile(app, diffPath),
+            'copy-code': () => {
+                const pre = cbEl && cbEl.querySelector('pre')
+                if (pre) copy(pre.textContent || '', tt('代码已复制', 'Code copied'))
+            },
+            'artifact-copy': () => panel.copyViewingArtifact(app),
+            'artifact-open-external': () => artifact && artifact.path && panel.openViewingArtifactExternal(artifact.path),
+            'msg-copy': () => msgRec && msgRec.text && copy(msgRec.text, tt('已复制', 'Copied')),
+            'msg-regen': () => message && app.regenerate && app.regenerate(message.seq),
+            'msg-rewind': () => message && app.rewindTo && app.rewindTo(message.seq),
+            'select-all-scope': () => scopeEl && keys.selectContents(scopeEl),
+        }
+
+        menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('右键菜单', 'Context menu') })
+    })
+}

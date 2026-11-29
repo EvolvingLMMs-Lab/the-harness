@@ -93,12 +93,68 @@ function combo(e) {
 // (the calendar does, for where: 'calendar').
 export const meant = (e, where) => SHORTCUTS.find((s) => s.where === where && s.keys.includes(combo(e))) || null
 
+const SCOPE_SELECTORS = [
+    '.pg-layer.open .logs',
+    '.pg-layer.open .logtail',
+    '.md pre code',
+    '.fv-body',
+    '.art-view',
+    '.pg-diff',
+    '.pg-feed',
+]
+
+export function findSelectableScope(hintNode = null) {
+    const start = hintNode && hintNode.nodeType === 3 ? hintNode.parentElement : hintNode
+    if (start && typeof start.closest === 'function') {
+        for (const sel of SCOPE_SELECTORS) {
+            const hit = start.closest(sel)
+            if (hit) return hit
+        }
+    }
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null
+    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.pg-feed']) {
+        const hit = document.querySelector(sel)
+        if (hit && !hit.hidden) return hit
+    }
+    return null
+}
+
+export function selectContents(node) {
+    if (!node || typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getSelection !== 'function') return false
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const sel = window.getSelection()
+    if (!sel) return false
+    sel.removeAllRanges()
+    sel.addRange(range)
+    return true
+}
+
+function isNativeEditableOrTerm(el) {
+    if (!el) return false
+    const tag = String(el.tagName || '').toUpperCase()
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable) return true
+    return !!(typeof el.closest === 'function' && el.closest('.xterm'))
+}
+
+let lastPointerTarget = null
+
 export function start({ blocked }) {
+    document.addEventListener('pointerdown', (e) => { lastPointerTarget = e.target }, true)
     document.addEventListener('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) return // an input method is composing: the key is its own
         const pressed = combo(e)
         if (pressed === 'escape') {
             for (const [, close] of escapes) if (close(e)) { e.preventDefault(); return }
+            return
+        }
+        if (pressed === 'mod+a') {
+            if (isNativeEditableOrTerm(e.target) || isNativeEditableOrTerm(document.activeElement)) return
+            const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null
+            const hint = (sel && sel.rangeCount && !sel.isCollapsed ? sel.anchorNode : null) || (document.activeElement && document.activeElement !== document.body ? document.activeElement : lastPointerTarget)
+            const scope = findSelectableScope(hint)
+            e.preventDefault()
+            if (scope) selectContents(scope)
             return
         }
         const found = SHORTCUTS.find((s) => s.where === 'app' && s.keys.includes(pressed))

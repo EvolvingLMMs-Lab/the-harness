@@ -255,17 +255,17 @@ export function ask({ title, label = '', value = '', yes, note = '', placeholder
 let openMenu = null
 export function closeMenu(refocusAnchor = false) {
     if (!openMenu) return false
-    const { node, anchor, off, onClose } = openMenu
+    const { node, anchor, off, onClose, preserveFocus } = openMenu
     openMenu = null
     off(); node.remove()
     if (anchor) anchor.setAttribute('aria-expanded', 'false')
-    if (refocusAnchor && anchor && document.contains(anchor)) anchor.focus()
+    if (refocusAnchor && !preserveFocus && anchor && document.contains(anchor)) anchor.focus()
     if (onClose) onClose()
     return true
 }
 export const menuOpen = () => !!openMenu
-export function menu(anchor, items, { side = 'bottom', align = 'start', filter = '', label = '', cls = '', footer = null, onClose, point } = {}) {
-    if (openMenu && openMenu.anchor === anchor) { closeMenu(true); return null }
+export function menu(anchor, items, { side = 'bottom', align = 'start', filter = '', label = '', cls = '', footer = null, onClose, point, preserveFocus = !!point && !filter } = {}) {
+    if (openMenu && anchor && openMenu.anchor === anchor && !point) { closeMenu(true); return null }
     closeMenu()
     const node = el('div', 'menu' + (cls ? ' ' + cls : ''))
     node.setAttribute('role', 'menu')
@@ -296,12 +296,13 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     const position = () => {
         const r = point ? { left: point.x, right: point.x, top: point.y, bottom: point.y } : anchor.getBoundingClientRect()
         const w = node.offsetWidth, h = node.offsetHeight
-        let left = align === 'end' ? r.right - w : r.left
+        const gap = point ? 2 : 4
+        let left = align === 'end' ? r.right - w : (point && r.left + w > innerWidth - 6 ? r.left - w : r.left)
         left = Math.max(6, Math.min(innerWidth - w - 6, left))
-        const below = side === 'bottom' ? r.bottom + 4 + h <= innerHeight || r.top < innerHeight / 2 : r.top - 4 - h < 0
+        const below = side === 'bottom' ? r.bottom + gap + h <= innerHeight || r.top < innerHeight / 2 : r.top - gap - h < 0
         node.style.left = left + 'px'
-        if (below) { node.style.top = (r.bottom + 4) + 'px'; node.style.bottom = ''; node.style.maxHeight = Math.max(120, innerHeight - r.bottom - 12) + 'px' }
-        else { node.style.bottom = (innerHeight - r.top + 4) + 'px'; node.style.top = ''; node.style.maxHeight = Math.max(120, r.top - 12) + 'px' }
+        if (below) { node.style.top = (r.bottom + gap) + 'px'; node.style.bottom = ''; node.style.maxHeight = Math.max(120, innerHeight - r.bottom - 10) + 'px' }
+        else { node.style.bottom = (innerHeight - r.top + gap) + 'px'; node.style.top = ''; node.style.maxHeight = Math.max(120, r.top - 10) + 'px' }
     }
     position()
     const shown = () => $$('.mi:not([disabled])', node).filter((b) => !b.hidden)
@@ -315,8 +316,9 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
         closeMenu(true)
         if (it && it.run) it.run()
     }
+    node.addEventListener('mousedown', (e) => { if (!e.target.closest('.mf')) e.preventDefault() })
     node.addEventListener('click', (e) => { const b = e.target.closest('.mi'); if (b && !b.disabled) choose(b) })
-    node.addEventListener('mousemove', (e) => { const b = e.target.closest('.mi'); if (b && !b.disabled && document.activeElement !== b && document.activeElement.tagName !== 'INPUT') b.focus() })
+    node.addEventListener('mousemove', (e) => { const b = e.target.closest('.mi'); if (!preserveFocus && b && !b.disabled && document.activeElement !== b && document.activeElement.tagName !== 'INPUT') b.focus() })
     const field = node.querySelector('.mf')
     const applyFilter = () => {
         if (!field) return
@@ -367,13 +369,21 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     })
     if (field) field.addEventListener('input', applyFilter)
     const outside = (e) => { if (!node.contains(e.target) && !(anchor && anchor.contains(e.target))) closeMenu() }
+    const onScroll = (e) => { if (!node.contains(e.target)) closeMenu() }
+    const onDocKey = (e) => {
+        if (!preserveFocus || node.contains(document.activeElement) || e.isComposing) return
+        if (e.key === 'ArrowDown') { e.preventDefault(); move(1, null) }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, null) }
+    }
     const gone = () => closeMenu()
     document.addEventListener('mousedown', outside, true)
+    document.addEventListener('scroll', onScroll, true)
+    document.addEventListener('keydown', onDocKey, true)
     addEventListener('resize', gone); addEventListener('blur', gone)
     if (anchor) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true') }
-    openMenu = { node, anchor, onClose, off: () => { document.removeEventListener('mousedown', outside, true); removeEventListener('resize', gone); removeEventListener('blur', gone) } }
+    openMenu = { node, anchor, onClose, preserveFocus, off: () => { document.removeEventListener('mousedown', outside, true); document.removeEventListener('scroll', onScroll, true); document.removeEventListener('keydown', onDocKey, true); removeEventListener('resize', gone); removeEventListener('blur', gone) } }
     if (field) field.focus()
-    else (node.querySelector('.mi[aria-checked="true"]:not([disabled])') || shown()[0] || node).focus()
+    else if (!preserveFocus) (node.querySelector('.mi[aria-checked="true"]:not([disabled])') || shown()[0] || node).focus()
     return node
 }
 

@@ -35,6 +35,7 @@ import * as onboarding from './onboarding.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
 import * as sash from './sash.js'
+import * as contextmenu from './contextmenu.js'
 import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
 
@@ -961,9 +962,13 @@ async function main() {
     setLanguage((app.values.general || {}).language)
     theme((app.values.general || {}).theme)
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => theme((app.values.general || {}).theme))
+    app.record = record
+    app.rewindTo = rewindTo
+    app.regenerate = regenerate
+    app.openLightbox = openLightboxFromButton
     actions(); shortcuts()
     sash.start()
-    wireActions(document); tips(document)
+    wireActions(document); tips(document); contextmenu.mount(app)
     onReach(reach)
     frame()
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it

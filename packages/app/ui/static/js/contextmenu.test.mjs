@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+// Minimal browser globals so UI modules import cleanly in Node.
+globalThis.window = globalThis.window || { addEventListener() {}, removeEventListener() {} }
+globalThis.location = globalThis.location || { href: 'http://localhost/', search: '', pathname: '/', origin: 'http://localhost' }
+globalThis.history = globalThis.history || { replaceState() {} }
+globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} }
+
+const {
+    buildContextMenuSpec,
+    parseSafeExternalUrl,
+    parseMailtoAddress,
+    formatQuoteText,
+} = await import('./contextmenu.js')
+const { findSelectableScope } = await import('./keys.js')
+
+const ids = (spec) => spec.map((it) => (it === '-' ? '-' : it.id))
+const byId = (spec, id) => spec.find((it) => it && it !== '-' && it.id === id)
+
+test('terminal context menu follows T3 Code layout and toggles disabled state cleanly', () => {
+    const noSel = buildContextMenuSpec({ terminal: { alive: true, hasSelection: false } })
+    assert.deepEqual(ids(noSel), [
+        'term-add-to-chat', 'term-copy', 'term-paste', '-',
+        'term-select-all', 'term-clear', 'term-scroll-bottom',
+    ])
+    assert.equal(byId(noSel, 'term-add-to-chat').disabled, true)
+    assert.equal(byId(noSel, 'term-copy').disabled, true)
+    assert.equal(byId(noSel, 'term-paste').disabled, false)
+    assert.equal(byId(noSel, 'term-clear').disabled, false)
+
+    const withSel = buildContextMenuSpec({ terminal: { alive: true, hasSelection: true } })
+    assert.equal(byId(withSel, 'term-add-to-chat').disabled, false)
+    assert.equal(byId(withSel, 'term-copy').disabled, false)
+
+    const dead = buildContextMenuSpec({ terminal: { alive: false, hasSelection: true } })
+    assert.equal(byId(dead, 'term-paste').disabled, true)
+    assert.equal(byId(dead, 'term-clear').disabled, true)
+    assert.equal(byId(dead, 'term-copy').disabled, false)
+})
+
+test('editable context menu follows T3 Code / OpenCode Cut-Copy-Paste-SelectAll with accurate flags', () => {
+    const empty = buildContextMenuSpec({
+        editable: { readOnly: false, disabled: false, hasSelection: false, valueLength: 0 },
+    })
+    assert.deepEqual(ids(empty), ['edit-cut', 'edit-copy', 'edit-paste', '-', 'edit-select-all'])
+    assert.equal(byId(empty, 'edit-cut').disabled, true)
+    assert.equal(byId(empty, 'edit-copy').disabled, true)
+    assert.equal(byId(empty, 'edit-paste').disabled, false)
+    assert.equal(byId(empty, 'edit-select-all').disabled, true)
+
+    const selected = buildContextMenuSpec({
+        editable: { readOnly: false, disabled: false, hasSelection: true, valueLength: 12 },
+    })
+    assert.equal(byId(selected, 'edit-cut').disabled, false)
+    assert.equal(byId(selected, 'edit-copy').disabled, false)
+    assert.equal(byId(selected, 'edit-select-all').disabled, false)
+
+    const ro = buildContextMenuSpec({
+        editable: { readOnly: true, disabled: false, hasSelection: true, valueLength: 12 },
+    })
+    assert.equal(byId(ro, 'edit-cut').disabled, true)
+    assert.equal(byId(ro, 'edit-copy').disabled, false)
+    assert.equal(byId(ro, 'edit-paste').disabled, true)
+    assert.equal(byId(ro, 'edit-select-all').disabled, false)
+})
+
+test('links, images, selection, code blocks, and messages compose without duplicate separators', () => {
+    const ext = buildContextMenuSpec({
+        link: { href: 'https://example.com', external: true, mailto: null },
+        selectionText: 'hello world',
+        codeBlock: true,
+        message: { seq: '4', role: 'assistant', hasText: true },
+        inSelectableArea: true,
+    })
+    const list = ids(ext)
+    assert.ok(list.includes('open-link-preview'))
+    assert.ok(list.includes('open-link-external'))
+    assert.ok(list.includes('copy-link'))
+    assert.ok(list.includes('copy-selection'))
+    assert.ok(list.includes('quote-selection'))
+    assert.ok(list.includes('copy-code'))
+    assert.ok(list.includes('msg-copy'))
+    assert.ok(list.includes('msg-regen'))
+    assert.ok(list.includes('select-all-scope'))
+    assert.notEqual(list[0], '-')
+    assert.notEqual(list[list.length - 1], '-')
+    for (let i = 1; i < list.length; i++) {
+        assert.notEqual(list[i] === '-' && list[i - 1] === '-', true, 'no consecutive separators')
+    }
+
+    const mail = buildContextMenuSpec({
+        link: { href: 'mailto:dev@example.com', external: false, mailto: 'dev@example.com' },
+    })
+    assert.deepEqual(ids(mail), ['copy-email'])
+
+    const userMsg = buildContextMenuSpec({
+        image: { src: '/api/app/attachment?id=1', hasLightbox: true },
+        message: { seq: '1', role: 'user', hasText: true },
+        inSelectableArea: true,
+    })
+    assert.ok(ids(userMsg).includes('view-image'))
+    assert.ok(ids(userMsg).includes('copy-image'))
+    assert.ok(ids(userMsg).includes('msg-rewind'))
+    assert.equal(ids(userMsg).includes('msg-regen'), false)
+})
+
+test('file tree, file viewer, SSH, diff card, artifact, and blank chrome resolve accurately', () => {
+    const localDir = buildContextMenuSpec({
+        fileRef: { path: 'src', fullPath: 'C:\\repo\\src', isDir: true, ssh: false, source: 'tree' },
+    })
+    assert.deepEqual(ids(localDir), ['mention-file', 'copy-path', 'open-vscode', 'open-folder'])
+
+    const sshFile = buildContextMenuSpec({
+        fileRef: { path: 'src/a.py', fullPath: '/srv/src/a.py', isDir: false, ssh: true, source: 'tree' },
+    })
+    assert.deepEqual(ids(sshFile), ['open-file', 'mention-file', 'copy-path'])
+
+    const diffFile = buildContextMenuSpec({
+        fileRef: { path: 'app.js', fullPath: 'C:\\repo\\app.js', isDir: false, ssh: false, source: 'diff' },
+        diffPath: 'app.js',
+        inSelectableArea: true,
+    })
+    assert.ok(ids(diffFile).includes('revert-diff'))
+    assert.equal(byId(diffFile, 'revert-diff').danger, true)
+    assert.ok(ids(diffFile).includes('select-all-scope'))
+
+    const artifact = buildContextMenuSpec({
+        artifact: { viewing: true, path: 'C:\\art.md' },
+        inSelectableArea: true,
+    })
+    assert.deepEqual(ids(artifact), ['artifact-copy', 'artifact-open-external', '-', 'select-all-scope'])
+
+    // Blank UI chrome returns empty spec so WebView native menu is suppressed silently
+    assert.deepEqual(buildContextMenuSpec({}), [])
+})
+
+test('URL, mailto, and quote helpers handle edge cases safely', () => {
+    assert.equal(parseSafeExternalUrl('https://example.com/a'), 'https://example.com/a')
+    assert.equal(parseSafeExternalUrl('javascript:alert(1)'), null)
+    assert.equal(parseSafeExternalUrl('mailto:a@b.com'), null)
+    assert.equal(parseMailtoAddress('mailto:team%2Bdev@example.com'), 'team+dev@example.com')
+    assert.equal(parseMailtoAddress('https://example.com'), null)
+    assert.equal(formatQuoteText('line 1\nline 2'), '> line 1\n> line 2\n\n')
+    assert.equal(formatQuoteText('npm test', { code: true }), '`npm test`')
+    assert.equal(formatQuoteText('err 1\nerr 2', { code: true }), '```\nerr 1\nerr 2\n```\n')
+})
+
+test('findSelectableScope prefers tightest content container over outer feed', () => {
+    const codeNode = {
+        nodeType: 1,
+        closest: (sel) => (sel === '.md pre code' ? { id: 'code' } : sel === '.pg-feed' ? { id: 'feed' } : null),
+    }
+    assert.deepEqual(findSelectableScope(codeNode), { id: 'code' })
+
+    const textNode = {
+        nodeType: 3,
+        parentElement: {
+            nodeType: 1,
+            closest: (sel) => (sel === '.fv-body' ? { id: 'fv' } : null),
+        },
+    }
+    assert.deepEqual(findSelectableScope(textNode), { id: 'fv' })
+})
+
+test('app.css enforces desktop selection hierarchy (chrome none, content text, themed ::selection)', () => {
+    const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
+    assert.match(css, /body\s*\{[^}]*user-select:\s*none/)
+    assert.match(css, /::selection\s*\{[^}]*--ar-accent/)
+    assert.match(css, /\.pg-feed \.md[\s\S]*?user-select:\s*text/)
+    assert.match(css, /\.pg-feed \.md-file[\s\S]*?user-select:\s*text/)
+    assert.match(css, /\.pg-feed \.md \.cb-h[\s\S]*?\.pg-diff \.dl \.ln[\s\S]*?user-select:\s*none/)
+})

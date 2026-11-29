@@ -7,7 +7,7 @@
 // with the next reading of the list. The calendar's entry here is the plan's own.
 import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
-import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem } from './ui.js'
+import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
@@ -101,6 +101,15 @@ export function mount(app) {
         else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') { e.preventDefault(); chatMenu(app, chat, row.querySelector('.more')) }
     })
     list.addEventListener('contextmenu', (e) => {
+        const projHead = e.target.closest('.pg-proj-head')
+        if (projHead) {
+            const proj = projHead.closest('.pg-proj')
+            if (proj && proj.dataset.project) {
+                e.preventDefault()
+                projectMenu(app, proj.dataset.project, projHead.querySelector('[data-act="project-menu"]'), { x: e.clientX, y: e.clientY })
+                return
+            }
+        }
         const row = e.target.closest('.pg-row')
         if (!row) return
         e.preventDefault()
@@ -182,12 +191,14 @@ function rowHtml(app, c, busy, extraCls = '') {
         + (c.kind === 'main' ? '' : ic('more', tt(`“${name}”的菜单`, `Menu of "${name}"`), { act: 'chat-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` })) + `</div>`
 }
 
-function projectMenu(app, placeId, anchor) {
+function projectMenu(app, placeId, anchor, point) {
     const p = (app.life.places || []).find((x) => x.id === placeId)
     if (!p) return
+    const pathText = p.kind === 'ssh' ? `${p.target || p.host || ''}:${p.folder || '~'}` : (p.folder || '')
     menu(anchor, [
         { label: tt('在此项目新建对话', 'New conversation'), icon: 'plus', run: () => app.newProjectChat(placeId) },
         ...(p.git ? [{ label: tt('新建隔离分支对话 (Worktree)', 'New worktree conversation'), icon: 'branch', run: () => app.newProjectChat(placeId, 'worktree') }] : []),
+        ...(pathText ? [{ label: tt('复制路径', 'Copy path'), icon: 'copy', run: () => copy(pathText, tt('路径已复制', 'Path copied')) }] : []),
         ...(p.kind === 'ssh' ? [{ label: tt('在此主机打开其他目录…', 'Open folder on this host…'), icon: 'folderPlus', run: () => app.openSshFolder && app.openSshFolder(p) }] : []),
         '-',
         { label: tt('从项目列表移除', 'Remove project'), icon: 'trash', danger: true, run: async () => {
@@ -195,7 +206,7 @@ function projectMenu(app, placeId, anchor) {
             if (!r.ok) return said(r)
             await app.refreshList()
         } },
-    ], { label: p.title || placeId })
+    ], { label: p.title || placeId, point })
 }
 
 export function draw(app) {
