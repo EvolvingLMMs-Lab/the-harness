@@ -315,7 +315,8 @@ class TaskHost:
         self.credentials.load()
         return {"ok": True, "detail": f"answered in {tried['seconds']} s", "seconds": tried["seconds"], **self._named(entry)}
 
-    def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None, agents=None):
+    def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None,
+               agents=None, environments: bool = True):
         """The configuration (TaskConfig) of an assistant conversation with the user's model (or
         `model`, another id of the same provider) and settings, in a workspace of `kind`
         (default: the kind a package preselects), of a package's `profile` (profiles()); its endpoint is
@@ -357,7 +358,7 @@ class TaskHost:
             pass
         path = providers.model_file(choice, self.directory, advanced)
         tree = self.conversation_tree(values, kind)
-        skills = self.skills_on(values, kind, profile, agents=agents)
+        skills = self.skills_on(values, kind, profile, agents=agents, environments=environments)
         embodiment = bench_specs()[tree["bench"]].kind
         embodiment_config = tree.setdefault("overrides", {}).setdefault("agent", {}).setdefault(embodiment, {})
         embodiment_config["skills"] = {**embodiment_config.get("skills", {}), "enable": skills["enable"]}
@@ -365,7 +366,11 @@ class TaskHost:
         # confirmation follows it, confirmation_policy).
         # A conversation a user starts is not isolated: its programs run on the machine as the
         # user, under the user's approvals (runtime/safety/permissions.py).
-        embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), "isolation": False,
+        search_provider = str((values.get("search") or {}).get("provider") or "auto").strip().lower()
+        search_runtime = ({"search": None} if search_provider == "off"
+                          else {} if "search" in embodiment_config.get("runtime", {})
+                          else {"search": {"provider": search_provider}})
+        embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), **search_runtime, "isolation": False,
                                         "approvals": {key: values["approvals"][key] for key in ("ask", "programs", "rules")}}
         # The skills the user installed: the prompt's installed section (runtime/decision/prompts.py).
         if skills["installed"]:
@@ -430,7 +435,7 @@ class TaskHost:
                 **conversation._learning_progress()}
 
     def skills_on(self, values: dict | None = None, kind: str | None = None, profile: str | None = None, *,
-                  agents: bool | None = None) -> dict:
+                  agents: bool | None = None, environments: bool = True) -> dict:
         """The skills a new conversation enables: checklist unless the user turned it off, chat
         (stay_on_screen), screens (several monitors), the installed ones that are on;
         instructions when an Agent Skill is on; those the workspace's package names for its
@@ -459,7 +464,9 @@ class TaskHost:
         enable = [*(["checklist"] if not {"checklist", "plan"} & off else []), "entries", *installed,
                   *sorted(mine - set(installed)), *(["instructions"] if agent else [])]
         enable += list(self.workspaces.provider(kind).extra_skills(kind))
-        enable += ["environments", "web"]
+        if environments:
+            enable.append("environments")
+        enable.append("web")
         if agents is None:
             agents = values["session"]["agents"] == "on"
         if agents and values["limits"]["agent_depth"] > 0:
@@ -785,6 +792,7 @@ class TaskHost:
         conversation.account = account
         conversation.workspace_kind = kind
         conversation.workspace_options = options
+        conversation.secret_lookup = self.credentials.secret
         # How learned code is admitted is this computer's user's to say (learner.admission).
         conversation.library_admission = self.settings.get()["learning"]["admission"]
         if not managed:
@@ -947,7 +955,9 @@ class TaskHost:
         if kind != "space" and self.workspaces.environment(kind) is None:
             self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
         config = self.config(None, kind, None, choice=choice, effort=reasoning_effort,
-                             model_options=clean_options or None, agents=allow_agents)
+                             model_options=clean_options or None,
+                             agents=(None if allow_agents else False),
+                             environments=allow_environments)
         extra_rt = dict(runtime or {})
         extra_rt.setdefault("purpose", "optional")
         extra_rt.setdefault("lazy_kernel", True)
@@ -972,6 +982,7 @@ class TaskHost:
         conversation.account = account
         conversation.workspace_kind = kind
         conversation.workspace_options = options
+        conversation.secret_lookup = self.credentials.secret
         conversation.library_admission = self.settings.get()["learning"]["admission"]
         if allow_environments:
             place = AttachPlace(self, server, run_name=lease_key)
