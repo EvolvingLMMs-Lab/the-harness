@@ -219,7 +219,21 @@ class UserPresence:
         used = self.used_since(self.since)
         if used is not None:
             self.user_at = used[0]
-            return used[1] or "computer"
+            device = used[1] or "computer"
+            notify = getattr(self, "on_activity", None)
+            if callable(notify):
+                try:
+                    notify(True, device)
+                except Exception:
+                    pass
+            return device
+        if found is not None:
+            notify = getattr(self, "on_activity", None)
+            if callable(notify):
+                try:
+                    notify(True, found)
+                except Exception:
+                    pass
         return found
 
     def check(self, named=None) -> dict | None:

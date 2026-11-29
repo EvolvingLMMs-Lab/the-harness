@@ -57,13 +57,13 @@ title = { en = "Reserved for you (US$)", zh = "用户预留额度（美元）" }
 about_zh = "每日额度里留给你的部分：你的事、点名和批准后的工作用；它自己的事不能用（0：不预留）。"
 
 [agent.proactive]
-default = "off"
+default = "on"
 kind = "choice"
 choices = ["on", "learn_only", "off"]
 scope = "identity"
-about = "per identity: on (it acts on its own when something is due: an intention it left, the calendar, practice, events piling up), learn_only (on its own only to learn), off (it wakes only when something calls for it)"
+about = "per Ghost Bot: on (acts on its own when the world changes, an intention or calendar entry is due, or practice is ready), learn_only (on its own only to learn), off (wakes only when invoked)"
 title = { en = "Autonomous mode", zh = "自主运行模式" }
-about_zh = "on：到时候它自己做（留下的意图、日历、练习、积压的事件）；learn_only：只为学习自己行动；off：只在有事找它时醒。"
+about_zh = "on：环境变化、意图或日历到期、或需要学习时自主行动；learn_only：只为学习自己行动；off：只在被调用时响应。"
 labels = { on = { en = "On", zh = "打开" }, learn_only = { en = "Only to learn", zh = "只为学习" }, off = { en = "Off (only when invoked)", zh = "关闭（仅在被调用时响应）" } }
 
 [agent.keep_days]

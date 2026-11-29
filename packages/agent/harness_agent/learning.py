@@ -235,10 +235,11 @@ class Learning:
             last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
             if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
                 continue
-            events.append((chat, {"kind": "chat.quiet", "data": {"chat": chat}}))
+            events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
         if self.consolidate_ready(now):
             events.append((MAIN, {
                 "kind": "learning.consolidate_ready",
+                "scope": "internal",
                 "data": {"turns": int(self.state.get("unconsolidated_turns") or 0)},
             }))
         return events

@@ -1,6 +1,6 @@
 """An identity's tree of reactions: the minimal initial behaviour tree (T_0) judged all the time.
 
-One behaviour tree per identity, saved in its folder (reactions.json, format 3) and judged by
+One behaviour tree per identity, saved in its folder (reactions.json, format 4) and judged by
 its life whenever the world changes or a time comes, from its root, at zero model cost (the
 core's Reflexes, runtime/reactive/tree.py, judges it: a selector at every place, the earlier
 first; a node whose condition holds is gone into, its narrower nodes first, then what it does
@@ -42,7 +42,7 @@ from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
 from .state import read
 
-FORMAT = 3
+FORMAT = 4
 ANSWERS = ("skill", "wake", "stop", "remind", "nothing")
 NOTIFY_KINDS = ("approval", "limit", "failed", "login")
 SOURCES = ("builtin", "owner", "learned")
@@ -250,11 +250,11 @@ BUILTIN = (
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
     {
-        "name": "backlog_piled",
+        "name": "unhandled_world",
         "under": "proactive_wakes",
         "core": True,
-        "about": "space event backlog reached threshold -> proactive wake",
-        "when": {"event": "space.piled"},
+        "about": "unhandled world observation (not absorbed by learned reflexes above) -> wake System 2",
+        "when": {"event": "*", "match": {"scope": "world"}},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
     {
@@ -274,11 +274,12 @@ BUILTIN = (
     },
 )
 
-# Legacy format-1 builtin names mapped to their format-2 equivalents on migration.
+# Legacy format-1/2/3 builtin names mapped to their format-4 equivalents on migration.
 _LEGACY_BUILTIN_MAP = {
     "named": "named",
     "failed": "action_failed",
     "approval": "approval_waiting",
+    "backlog_piled": "unhandled_world",
 }
 
 
@@ -409,11 +410,15 @@ def holds(condition, view) -> bool:
             return False
         data = event.get("data") or {}
         for field, wanted in (condition.get("match") or {}).items():
-            # Envelope `kind` is matched by condition["event"]; match checks payload data first
-            # and falls back to envelope attributes (`addressed`, `place`, `by`) when absent.
-            have = _value(data, field)
-            if have is None and field in ("addressed", "place", "by"):
-                have = event.get(field)
+            # Host envelope `scope` is strictly trusted and NEVER read from untrusted event data.
+            if field == "scope":
+                have = event.get("scope")
+            else:
+                # Envelope `kind` is matched by condition["event"]; match checks payload data first
+                # and falls back to envelope attributes (`addressed`, `place`, `by`) when absent.
+                have = _value(data, field)
+                if have is None and field in ("addressed", "place", "by"):
+                    have = event.get(field)
             if isinstance(wanted, list):
                 if have not in wanted:
                     return False
@@ -460,7 +465,28 @@ def _contains_unconstrained_wildcard(condition: dict) -> bool:
     if "not" in condition:
         return False
     if "event" in condition:
-        return condition["event"] == "*" and not condition.get("place") and not condition.get("match")
+        if condition["event"] != "*":
+            return False
+        match = condition.get("match") or {}
+        # A bare wildcard or scope-only wildcard without a concrete place or payload discriminator
+        # would shadow `named` or hijack the core `unhandled_world` fallback.
+        concrete_match = {k: v for k, v in match.items() if k != "scope"}
+        return not condition.get("place") and not concrete_match
+    return False
+
+
+def _shadows_named(condition: dict) -> bool:
+    """Whether a wildcard event condition in `learned_reactive` could swallow `addressed=True`
+    events before reaching the core `named` node."""
+    if "all" in condition:
+        return all(_shadows_named(p) for p in condition["all"])
+    if "any" in condition:
+        return any(_shadows_named(p) for p in condition["any"])
+    if "not" in condition:
+        return False
+    if "event" in condition and condition["event"] == "*":
+        match = condition.get("match") or {}
+        return match.get("addressed") is not False and not (condition.get("place") and set(match) - {"scope"})
     return False
 
 
@@ -692,6 +718,8 @@ class Tree:
             raise ValueError("a learned node cannot intercept protected core events")
         if _contains_unconstrained_wildcard(when):
             raise ValueError("a learned node cannot use unconstrained wildcard event '*'")
+        if "learned_reactive" in anc and _shadows_named(when):
+            raise ValueError("a learned_reactive node cannot use wildcard event '*' that shadows 'named'")
         if do and "skill" in do:
             sname = do["skill"]
             if sname.startswith("builtin."):

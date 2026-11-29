@@ -71,6 +71,11 @@ TICK_SECONDS = 1.0
 # Events piling up in a place wake it for its own look once there are this many, or the
 # oldest is this old.
 PILE_COUNT, PILE_HOURS = 20, 4.0
+# Per-(place, event_kind) sensory coalescing cooldown before falling back to System 2
+# (`unhandled_world`), independent of daily_budget so budget=0 cannot wake-storm.
+WORLD_FALLBACK_COOLDOWN = 120.0
+# Seconds of inactivity before `owner_active` decays back to False.
+OWNER_IDLE_SECONDS = 300.0
 # How many intentions it keeps.
 INTENTIONS = 50
 
@@ -94,7 +99,7 @@ class Life:
     """One identity's life (see the module)."""
 
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
-                 runner_factory=None, clock=time.time, is_run_alive=None):
+                 runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
@@ -103,6 +108,7 @@ class Life:
         self.tasks_factory = tasks            # retained optional parameter (unused in single-brain mode)
         self.runner_factory = runner_factory  # (chat, row, meta, authority, mode) -> runner_factory for Session
         self.clock = clock
+        self.orient_on_start = bool(orient_on_start)
         self.chats = Chats(identity)
         self.state_path = identity.directory / "life-state.json"
         saved = read(self.state_path, {})
@@ -142,7 +148,9 @@ class Life:
         self.day = saved.get("day") or Date.fromtimestamp(self.clock()).isoformat()
         self.paused_own = bool(saved.get("paused_own"))
         self.asleep_since = saved.get("asleep_since")
-        self.running = {}                      # chat -> the node whose answer runs there
+        self._oriented = bool(saved.get("oriented"))
+        self._world_cooldowns = {}             # (place, kind) -> last unhandled_world timestamp
+        self._place_online_state = {}          # place -> last known online bool (dedup flips)
         self.hooks = {}                        # what later parts add: skill, calendar...
         self.levels = {}                       # chat -> the authority of the turn running there
         self.approvals = Approvals(self)
@@ -180,6 +188,8 @@ class Life:
         for chat in list(self.waiting):
             if self.waiting[chat] and not self.paused:
                 self.inbox.put(("route_waiting", chat))
+        if self.orient_on_start and not self._oriented and not self.paused:
+            self.inbox.put(("orient",))
         self._prune()
 
     def _interrupted_steps(self, chat: str, limit: int = 6) -> list[str]:
@@ -521,6 +531,17 @@ class Life:
         """Connect a new place now (and from now on)."""
         row = places_module.add(self.identity, kind, **fields)
         self._open_place(row)
+        if self.alive:
+            place_obj = self.places.get(row["id"])
+            git_info = place_obj._git_snapshot() if hasattr(place_obj, "_git_snapshot") else None
+            payload = {
+                "id": row["id"],
+                "kind": row["kind"],
+                "title": row.get("title") or row["id"],
+                **({"folder": row["folder"]} if row.get("folder") else {}),
+                **({"git": git_info} if git_info else {}),
+            }
+            self.tell(row["id"], {"type": "place.connected", "data": payload, "source": "place"})
         return row
 
     def project(self, folder) -> dict:
@@ -566,7 +587,12 @@ class Life:
             found.close()
         self.channel_kinds.pop(place, None)
         self.logged_in.pop(place, None)
+        self._place_online_state.pop(place, None)
         places_module.remove(self.identity, place)
+        if self.alive and found is not None:
+            self.tell(None, {"type": "place.disconnected",
+                             "data": {"id": place, "kind": found.kind, "title": found.row.get("title") or place},
+                             "source": "place"})
 
     def reconnect(self, place, **changes) -> dict:
         """Connect a place again with `changes` to what is kept of it (a channel account
@@ -643,7 +669,8 @@ class Life:
                                    "held": sorted(self.holding),
                                    "waiting": {chat: rows for chat, rows in self.waiting.items() if rows},
                                    "day": self.day, "paused_own": self.paused_own,
-                                   "asleep_since": self.asleep_since})
+                                   "asleep_since": self.asleep_since,
+                                   "oriented": self._oriented})
 
     def status(self) -> dict:
         spent = self.identity.account().day()
@@ -751,7 +778,9 @@ class Life:
         if meta.get("kind") == "new" and not meta.get("workspace_locked"):
             self.chats.update(chat, workspace_locked=True)
         if not self.paused:
-            self.tree.judge(self._view({"kind": "owner.message", "data": {"text": text, "channel": channel}}))
+            self.record_owner_active(True)
+            self.tree.judge(self._view({"kind": "owner.message", "scope": "internal",
+                                        "data": {"text": text, "channel": channel}}))
         cid = str(client_id).strip() if client_id else None
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
                   **({"expanded_text": expanded.prompt, "command": expanded.name} if expanded is not None else {}),
@@ -1077,6 +1106,8 @@ class Life:
                     self._event(item[1], item[2])
                 elif item[0] == "route_waiting":
                     self._route_waiting(item[1])
+                elif item[0] == "orient":
+                    self._maybe_orient()
                 else:
                     self._tick()
             except Exception:
@@ -1131,7 +1162,7 @@ class Life:
             expired = bool(self.logged_in.get(place)) and not data.get("online")
             self.logged_in[place] = bool(data.get("online"))
         if expired:
-            login_ev = {"kind": "channel.login_expired", "place": place,
+            login_ev = {"kind": "channel.login_expired", "scope": "internal", "place": place,
                         "data": {"place": place, "reason": str(data.get("reason") or "login expired")}}
             if not self.paused:
                 taken_login = self.tree.judge(self._view(login_ev))
@@ -1160,7 +1191,8 @@ class Life:
             self.say(MAIN, data.get("text") or "", channel=self.places[place].row.get("channel"))
             self.reply_to[MAIN] = (place, data.get("message"))
             return
-        event = {"seq": row["seq"], "time": row["time"], "kind": kind, "place": place, "data": data,
+        scope = self._event_scope(place, kind, entry)
+        event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "others": how.get("others")}
         self.waiting.setdefault(chat, []).append(event)
@@ -1168,6 +1200,69 @@ class Life:
         if not self.paused:
             self._route(chat, event)
             self._intentions_on(event)
+
+    _INTERNAL_KINDS = frozenset({
+        "asp.outcome",
+        "owner.message",
+        "approval.waiting",
+        "channel.login_expired",
+        "calendar.due",
+        "intention.due",
+        "chat.quiet",
+        "learning.consolidate_ready",
+        "sleep.deferred_ready",
+    })
+
+    def _event_scope(self, place, kind: str, entry: dict) -> str:
+        """Assign trusted host envelope scope (`world`, `muted`, or `internal`). Never read from payload data."""
+        if kind in self._INTERNAL_KINDS:
+            return "internal"
+        if kind in ("place.online", "place.offline") and place is not None:
+            now_online = (kind == "place.online")
+            prev = self._place_online_state.get(place)
+            self._place_online_state[place] = now_online
+            if prev is None or prev == now_online:
+                return "internal"
+        place_obj = self.places.get(place) if place is not None else None
+        if place_obj is not None and places_module.proactive(self.identity, place_obj.row) == "off":
+            return "muted"
+        return "world"
+
+    def _maybe_orient(self) -> None:
+        """Inject one initial `scope="world"` observation on first ready boot (when MAIN has
+        zero user/reply turns and a real model is configured), never hardcoding any greeting
+        script — the Ghost Bot's SOUL.md governs whether it speaks, explores, or stays silent."""
+        if self._oriented or self.paused:
+            return
+        try:
+            existing = self.chats.read(MAIN, after=0, limit=50)
+            if any(r.get("event") in ("user", "reply") for r in existing):
+                self._oriented = True
+                self._persist()
+                return
+        except (OSError, ValueError):
+            pass
+        ev = {
+            "kind": "world.ready",
+            "scope": "world",
+            "place": None,
+            "time": self.clock(),
+            "addressed": False,
+            "data": {
+                "first_start": True,
+                "places": [
+                    {"id": p.id, "kind": p.kind, "title": p.row.get("title") or p.id, "online": p.online}
+                    for p in self.places.values()
+                ],
+            },
+        }
+        taken = self.tree.judge(self._view(ev))
+        if taken is not None:
+            self._oriented = True
+            self._world_cooldowns[(None, "world.ready")] = self.clock()
+            self.waiting.setdefault(MAIN, []).append(ev)
+            self._persist()
+            self._answer(MAIN, taken, ev)
 
     def _answer_code(self, text, place) -> bool:
         """A short code answering an approval ("A7 approve"): the channel side answers it
@@ -1183,30 +1278,51 @@ class Life:
                           handled_elsewhere=result["handled_elsewhere"])
         return True
 
+    def record_owner_active(self, active: bool = True) -> None:
+        """Update owner activity presence fact with a decay timestamp."""
+        self.facts["owner_active"] = bool(active)
+        if active:
+            self.facts["owner_seen"] = self.clock()
+
     def _view(self, event=None) -> dict:
+        now = self.clock()
+        seen = self.facts.get("owner_seen")
+        if self.facts.get("owner_active") and seen is not None and now - float(seen) > OWNER_IDLE_SECONDS:
+            self.facts["owner_active"] = False
         busy = {self.chats.meta(chat).get("place") for chat in list(self.busy)}
         if self.paused_own:
             proactive_mode = "off"
         else:
             try:
-                proactive_mode = self.identity.settings().get("proactive", "off")
+                proactive_mode = self.identity.settings().get("proactive", "on")
             except (ValueError, OSError):
-                proactive_mode = "off"
+                proactive_mode = "on"
         facts = {**self.facts, "asleep": bool(self.asleep_since), "paused": self.paused,
                  "pace_ok": self._pace_ok(), "proactive_mode": proactive_mode,
                  "learning_mode": self.learning.mode(),
-                 "hour": time.localtime(self.clock()).tm_hour,
+                 "hour": time.localtime(now).tm_hour,
                  "working_in": sorted({self.places[p].kind for p in busy if p in self.places})}
-        return {"event": event, "facts": facts, "now": self.clock()}
+        return {"event": event, "facts": facts, "now": now}
 
     def _route(self, chat, event) -> None:
-        """The tree, judged from its root on this event: the node that takes over answers it;
-        when none does, it stays in the record (and counts toward a pile)."""
+        """The tree, judged from its root on this event: compiled 0-LLM reflexes fire
+        immediately; fallback wakes to `unhandled_world` are coalesced per (place, kind)
+        with a sensory cooldown independent of daily_budget."""
         if event.get("own"):
             return
         self._facts_from(event)
-        taken = self.tree.judge(self._view(event))
+        routed = event
+        if event.get("scope") == "world":
+            now = self.clock()
+            key = (event.get("place"), event.get("kind"))
+            last = self._world_cooldowns.get(key)
+            if chat in self.busy or (last is not None and now - last < WORLD_FALLBACK_COOLDOWN):
+                # Bypass `unhandled_world` while allowing all concrete learned reflexes & `named`.
+                routed = {**event, "scope": "world_coalesced"}
+        taken = self.tree.judge(self._view(routed))
         if taken is not None:
+            if taken["node"] == "unhandled_world":
+                self._world_cooldowns[(event.get("place"), event.get("kind"))] = self.clock()
             self._answer(chat, taken, event)
 
     def _facts_from(self, event) -> None:
@@ -1214,8 +1330,7 @@ class Life:
         data = event.get("data") or {}
         kind = event.get("kind") or ""
         if kind.endswith(("owner_input", "owner_active")):
-            self.facts["owner_active"] = bool(data.get("active", True))
-            self.facts["owner_seen"] = self.clock()
+            self.record_owner_active(bool(data.get("active", True)))
         if isinstance(data.get("battery"), (int, float)):
             self.facts["battery"] = data["battery"]
 
@@ -1230,6 +1345,15 @@ class Life:
             return f"{data['count']} new events piled up here"
         if kind == "sleep.deferred_ready":
             return "what piled up while it was asleep"
+        if kind == "world.ready":
+            return "initial world observation"
+        if kind == "place.connected":
+            return f"connected place {data.get('title') or event.get('place')}"
+        if kind == "place.disconnected":
+            return f"disconnected place {data.get('title') or data.get('id')}"
+        if kind == "folder.changed":
+            files = data.get("files") or []
+            return f"{len(files)} file(s) changed in {event.get('place')}"
         return taken.get("about") or taken["node"]
 
     def _maybe_notify(self, answer, chat, event) -> None:
@@ -1276,10 +1400,6 @@ class Life:
                           place=self.chats.meta(chat).get("place"))
         self.chats.record(chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
                           path=taken["path"], **({"event_seq": event["seq"]} if event and event.get("seq") else {}))
-        # A node higher up interrupts what a lower one is doing.
-        running = self.running.get(chat)
-        if running is not None and taken["rank"] < running["rank"] and running.get("stop"):
-            running["stop"]()
         if "wake" in answer:
             self._maybe_notify(answer, chat, event)
             wake_cfg = answer["wake"]
@@ -1373,7 +1493,7 @@ class Life:
         for chat, events in list(self.waiting.items()):
             deferred = [e for e in events if e.get("deferred")]
             if deferred:
-                ev = {"kind": "sleep.deferred_ready", "data": {"count": len(deferred)}}
+                ev = {"kind": "sleep.deferred_ready", "scope": "internal", "data": {"count": len(deferred)}}
                 taken = self.tree.judge(self._view(ev))
                 if taken is not None:
                     self._answer(chat, taken, ev)
@@ -1457,7 +1577,7 @@ class Life:
 
     def proactive_allows(self, purpose="act") -> bool:
         """Whether it may act on its own now (agent.proactive, pause on its own)."""
-        mode = self.identity.settings().get("proactive", "off")
+        mode = self.identity.settings().get("proactive", "on")
         if self.paused_own or mode == "off":
             return False
         return mode == "on" or purpose == "learn"
@@ -1520,7 +1640,7 @@ class Life:
         so intentions blocked by asleep or pace_ok are preserved until the gate reopens."""
         consumed = []
         for row in rows:
-            ev = {"kind": "intention.due",
+            ev = {"kind": "intention.due", "scope": "internal",
                   "data": {"id": row["id"], "kind": row.get("kind", "act"), "what": row["what"]}}
             taken = self.tree.judge(self._view(ev))
             if taken is not None:
@@ -1543,7 +1663,7 @@ class Life:
             self._dispatch_intentions(due)
 
     def _piles(self, now) -> None:
-        """Events piling up in a place it may look at on its own route through T_0 (backlog_piled)."""
+        """Events piling up in a place it may look at on its own route through T_0 (`unhandled_world`)."""
         for chat, events in list(self.waiting.items()):
             fresh = [e for e in events if not e.get("own") and not e.get("deferred") and not e.get("piled")]
             if not fresh:
@@ -1553,7 +1673,7 @@ class Life:
             if place is None or places_module.proactive(self.identity, place.row) == "off":
                 continue
             if len(fresh) >= PILE_COUNT or now - min(e["time"] for e in fresh) >= PILE_HOURS * 3600:
-                ev = {"kind": "space.piled", "place": place.id, "data": {"count": len(fresh)}}
+                ev = {"kind": "space.piled", "scope": "world", "place": place.id, "data": {"count": len(fresh)}}
                 taken = self.tree.judge(self._view(ev))
                 if taken is not None:
                     for e in fresh:
@@ -2011,7 +2131,7 @@ class Life:
 
     def _calendar_due(self, now) -> None:
         for row in self.calendar.peek_due(now):
-            ev = {"kind": "calendar.due", "by": row["by"],
+            ev = {"kind": "calendar.due", "scope": "internal", "by": row["by"],
                   "data": {"id": row["id"], "by": row["by"], "kind": row["kind"], "title": row["title"]}}
             taken = self.tree.judge(self._view(ev))
             if taken is not None:
@@ -2787,10 +2907,18 @@ class Service:
                 allow_environments=allow_envs, allow_agents=allow_agents,
             )
 
+        has_model = False
+        try:
+            model_config(identity.model_entry())
+            has_model = True
+        except Exception:
+            has_model = False
+
         return Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
-                    is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None)
+                    is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
+                    orient_on_start=has_model)
 
     def start(self) -> None:
         first()  # a new user has the identity `default` from the first start on

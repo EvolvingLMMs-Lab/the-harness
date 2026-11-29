@@ -41,9 +41,11 @@ class TreeTests(TestCase):
         from harness_agent.reactions import BUILTIN, FORMAT, Tree
 
         tree = Tree(self.identity)
-        self.assertEqual(FORMAT, 3)
+        self.assertEqual(FORMAT, 4)
         self.assertEqual(len(tree.data["nodes"]), 21)
         self.assertEqual(len(BUILTIN), 21)
+        self.assertIsNotNone(tree.node("unhandled_world"))
+        self.assertIsNone(tree.node("backlog_piled"))
         top_names = [n["name"] for n in tree.level()["nodes"]]
         self.assertEqual(top_names, [
             "desktop_yield", "approval_waiting", "channel_login_expired", "sleep_notice",
@@ -432,4 +434,97 @@ class TreeTests(TestCase):
         with mock.patch.object(spending, "today", lambda: time.strftime("%Y-%m-%d", time.localtime(clock.now))):
             wait_for(lambda: [r for r in life.chats.read(chat_id) if r["event"] == "done"])
         self.assertTrue([r for r in life.chats.read("main") if r["event"] == "awake"])
+        life.close()
+
+    def test_format3_migrates_backlog_piled_to_unhandled_world_and_prevents_scope_spoofing(self):
+        from harness_agent.reactions import FORMAT, Tree
+
+        legacy_v3 = {
+            "format": 3,
+            "nodes": [
+                {"name": "backlog_piled", "about": "old", "when": {"event": "space.piled"},
+                 "do": {"wake": {"whose": "own", "mode": "wake"}}, "source": "builtin",
+                 "evidence": "builtin", "enabled": False, "under": "proactive_wakes", "uses": 6, "done": 5},
+            ],
+        }
+        (self.identity.directory / "reactions.json").write_text(json.dumps(legacy_v3), encoding="utf-8")
+        tree = Tree(self.identity)
+        self.assertEqual(tree.data["format"], FORMAT)
+        self.assertIsNone(tree.node("backlog_piled"))
+        uw = tree.node("unhandled_world")
+        self.assertIsNotNone(uw)
+        self.assertFalse(uw["enabled"])
+        self.assertEqual(uw["uses"], 6)
+        tree.enable("unhandled_world", True)
+
+        facts = {"asleep": False, "pace_ok": True, "proactive_mode": "on", "learning_mode": "on"}
+        # Untrusted payload attempting to spoof scope="world" MUST NOT match unhandled_world
+        spoofed = {"kind": "external.chatter", "scope": "muted", "data": {"scope": "world"}}
+        self.assertIsNone(tree.judge({"event": spoofed, "facts": facts}))
+        # Internal events never fall into unhandled_world
+        internal = {"kind": "agent.tick_misc", "scope": "internal", "data": {"scope": "world"}}
+        self.assertIsNone(tree.judge({"event": internal, "facts": facts}))
+        # Genuine host-envelope scope="world" matches unhandled_world
+        world_ev = {"kind": "folder.changed", "scope": "world", "place": "proj", "data": {"files": ["a.py"]}}
+        self.assertEqual(tree.judge({"event": world_ev, "facts": facts})["node"], "unhandled_world")
+        # Wildcard in learned_reactive cannot shadow `named`
+        with self.assertRaises(ValueError):
+            tree.evolve(authority="own", op="add", name="bad_scope_wild", under="learned_reactive",
+                        when={"event": "*", "match": {"scope": "world"}}, do={"nothing": True})
+        with self.assertRaises(ValueError):
+            tree.evolve(authority="own", op="add", name="bad_place_wild", under="learned_reactive",
+                        when={"event": "*", "place": "proj"}, do={"nothing": True})
+
+    def test_world_fallback_cooldown_prevents_wake_storm_while_zero_llm_reflexes_fire(self):
+        from harness_agent.life import WORLD_FALLBACK_COOLDOWN
+
+        self.identity.set_setting("daily_budget", 0.0)
+        self.identity.set_setting("proactive", "on")
+        clock = Clock(1_700_000_000.0)
+        chat = Recorder(["<done>noted</done>", "<done>noted again</done>"])
+        life = self.life(chat, clock)
+        woken = []
+        life.wake = lambda c, why, **kw: woken.append((c, why, kw.get("node")))
+        proj = os.path.join(self.folder.name, "proj")
+        os.makedirs(proj)
+        life.connect("folder", id="proj", title="Proj", folder=proj)
+        # Clear connect event cooldown window check for folder.changed
+        ev1 = {"seq": 1, "time": clock.now, "kind": "folder.changed", "scope": "world", "place": "proj",
+               "data": {"files": ["a.py"]}, "addressed": False, "own": False}
+        ev2 = {"seq": 2, "time": clock.now + 5, "kind": "folder.changed", "scope": "world", "place": "proj",
+               "data": {"files": ["b.py"]}, "addressed": False, "own": False}
+        life._route("place-proj", ev1)
+        life._route("place-proj", ev2)  # within WORLD_FALLBACK_COOLDOWN -> coalesced!
+        world_wakes = [w for w in woken if w[2] == "unhandled_world" and "file(s) changed" in w[1]]
+        self.assertEqual(len(world_wakes), 1)
+        # After cooldown elapses, next event wakes again
+        clock.now += WORLD_FALLBACK_COOLDOWN + 1
+        ev3 = {"seq": 3, "time": clock.now, "kind": "folder.changed", "scope": "world", "place": "proj",
+               "data": {"files": ["c.py"]}, "addressed": False, "own": False}
+        life._route("place-proj", ev3)
+        world_wakes = [w for w in woken if w[2] == "unhandled_world" and "file(s) changed" in w[1]]
+        self.assertEqual(len(world_wakes), 2)
+        # A 0-LLM learned reflex fires immediately even during cooldown!
+        life.tree.evolve(authority="own", op="add", name="ignore_proj_changes", under="learned_proactive",
+                         when={"event": "folder.changed", "place": "proj"}, do={"nothing": True})
+        ev4 = {"seq": 4, "time": clock.now + 2, "kind": "folder.changed", "scope": "world", "place": "proj",
+               "data": {"files": ["d.py"]}, "addressed": False, "own": False}
+        life._route("place-proj", ev4)
+        self.assertEqual(life.tree.node("ignore_proj_changes")["uses"], 1)
+        life.close()
+
+    def test_owner_active_decays_after_idle_and_orient_on_start_fires_once(self):
+        from harness_agent.life import Life, OWNER_IDLE_SECONDS
+
+        clock = Clock(1_700_000_000.0)
+        chat = Recorder(["<done>oriented silently</done>"])
+        life = Life(self.identity, model=lambda: chat, tasks=lambda row: NoTasks(), clock=clock, orient_on_start=True)
+        life.start()
+        wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "done"])
+        self.assertTrue(life._oriented)
+        # owner_active decays automatically once OWNER_IDLE_SECONDS elapses
+        life.record_owner_active(True)
+        self.assertTrue(life._view()["facts"]["owner_active"])
+        clock.now += OWNER_IDLE_SECONDS + 5
+        self.assertFalse(life._view()["facts"]["owner_active"])
         life.close()
