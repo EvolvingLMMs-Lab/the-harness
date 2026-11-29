@@ -136,7 +136,7 @@ class UsageTests(unittest.TestCase):
 
     def test_a_stretch_without_a_call_says_so(self):
         text = "\n".join(usage.rows({"today": self.TODAY, "days": [], "start": "2026-11-20", "end": "2026-11-26"}, "Last 7 days"))
-        self.assertIn("Today's limit   $0.50 of $2.00", text)
+        self.assertIn("Today's limit   $0.50 / $2.00", text)
         self.assertIn("$1.50 left", text)
         self.assertIn("No model calls in this stretch yet.", text)
         self.assertNotIn("By day", text)
@@ -151,12 +151,12 @@ class UsageTests(unittest.TestCase):
                   "by_model": [{"model": "a-model", "basis": "reported", "cost_usd": 0.03, "calls": 2},
                                {"model": "an agent's plan", "basis": "plan", "cost_usd": 0, "plan_usd": 0.4, "calls": 1}]}
         text = "\n".join(usage.rows(answer, "Last 7 days"))
-        self.assertIn("$0.03 · 4 calls (2 with a price · 1 under your own plan · 1 without a price)", text)
-        self.assertIn("under your plan: 1 call, not charged here (listed at $0.40)", text)   # a call, never invented dollars
+        self.assertIn("$0.03 · 4 calls (2 priced · 1 plan · 1 unpriced)", text)
+        self.assertIn("plan list price: $0.40", text)   # a call, never invented dollars
         self.assertRegex(text, r"2026-11-26 +█+ +\$0\.02 +3 calls")
         self.assertRegex(text, r"Old chat \(deleted\)")
         self.assertRegex(text, r"learning: review")
-        self.assertRegex(text, r"an agent's plan +█* +\$0\.00 +1 call +under your plan")
+        self.assertRegex(text, r"an agent's plan +plan +1 call")
 
 
 CHANNELS = {"identity": "default", "from": {"en": "Channels come from channel packages: harness install NAME."},
@@ -374,22 +374,22 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                     "choices": ["system"], "scope": "global", "default": "system"}}}
 
     def test_rows_have_titles_pages_and_values_in_words(self):
-        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.daily_budget": 5.0})
+        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.daily_budget": 5.0}, lang="en")
         self.assertEqual([(row["page"], row["title"], tui_settings.shown(row["description"], row["value"]), row["scope"])
                           for row in rows],
-                         [("Permissions and limits", "What programs may do", "Allow", "global"),
-                          ("Permissions and limits", "Daily limit", "5.0", "identity"),
-                          ("Permissions and limits", "Acting on its own", "on", "identity")])   # the page's looks are left out
-        only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",))
+                         [("Safety & Defaults", "What programs may do", "Allow", "global"),
+                          ("Budget & Autonomy", "Daily limit", "5.0", "identity"),
+                          ("Budget & Autonomy", "Acting on its own", "on", "identity")])   # the page's looks are left out
+        only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",), lang="en")
         self.assertEqual(only, [])
 
     def test_a_setting_sits_on_the_page_the_app_has_it_on(self):
-        for name, page in (("agent.autostart", "General"), ("agent.proactive", "Permissions and limits"),
-                           ("agent.stale_hours", "Permissions and limits"), ("limits.max_steps", "Permissions and limits"),
-                           ("physical.level", "Computer"), ("privacy.level", "Computer"), ("agent.model", "Model"),
-                           ("model.reasoning_effort", "Model"), ("learning.mode", "What it learned"),
-                           ("packages.registry", "Packages"), ("agent.keep_days", "Data"), ("data.keep_days", "Data"),
-                           ("workspace.workers", "Computer")):
+        for name, page in (("agent.autostart", "general"), ("agent.proactive", "budget"),
+                           ("agent.stale_hours", "budget"), ("limits.max_steps", "safety"),
+                           ("physical.level", "safety"), ("privacy.level", "safety"), ("agent.model", "profile"),
+                           ("model.reasoning_effort", "model"), ("learning.mode", "learned"),
+                           ("packages.registry", "integrations"), ("agent.keep_days", "learned"), ("data.keep_days", "about"),
+                           ("workspace.workers", "safety")):
             self.assertEqual(tui_settings.page_of(name), page, name)
 
     def test_what_is_not_shown_is_left_out_and_advanced_ones_come_last_on_their_page(self):
@@ -413,19 +413,20 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                                  for name, description in ((f"{section}.{key}", value)
                                                                            for key, value in self.SCHEMA[section].items())}}})
         store = mock.Mock()
-        store.get.return_value = {"approvals": {"programs": "ask_each"}}
+        store.get.return_value = {"general": {"language": "en"}, "approvals": {"programs": "ask_each"}}
         chosen = []
 
         async def choose(title, rows, **options):
             chosen.append((title, rows))
-            return {0: 1, 1: None}.get(len(chosen) - 1) if title == "Settings" else 1
+            # index 0 is [Scope], index 1 is approvals.programs, index 2 is agent.daily_budget
+            return {0: 2, 1: None}.get(len(chosen) - 1) if title == "Settings" else 1
 
         with mock.patch("harness.settings.Settings", return_value=store), \
                 mock.patch.object(tui_settings, "described", return_value={"approvals": self.SCHEMA["approvals"]}), \
                 mock.patch.object(views, "choose", side_effect=choose), mock.patch.object(views, "ask", side_effect=answered("3.5")):
             changed = await tui_settings.config_view("unused", client)
-        self.assertIn("Permissions and limits › What programs may do", chosen[0][1][0])
-        self.assertTrue(chosen[0][1][0].rstrip().endswith("Ask each time"))
+        self.assertIn("Safety & Defaults › What programs may do", chosen[0][1][1])
+        self.assertTrue(chosen[0][1][1].rstrip().endswith("Ask each time"))
         self.assertEqual(client.posted, [("settings", {"key": "agent.daily_budget", "value": 3.5})])
         store.update.assert_not_called()
         self.assertEqual(changed, ["Daily limit (agent.daily_budget) = 3.5"])

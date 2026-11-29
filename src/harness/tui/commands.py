@@ -131,9 +131,8 @@ class Commands:
         self.app.create_background_task(self._guarded(edit))
 
     def do_permissions(self, _):
-        """/permissions: what waits for your approval and what is allowed (the settings of the
-        page "Permissions and limits": approvals.*, each package's rules, the limits)."""
-        self._settings(pages=("Permissions and limits",), title="Permissions")
+        """/permissions: what waits for your approval and what is allowed (Safety & Defaults)."""
+        self._settings(pages=("safety",), title="Permissions")
 
     def do_mode(self, words):
         """/mode [plan | ask | auto | full]: show or switch the 4-level execution mode for this chat."""

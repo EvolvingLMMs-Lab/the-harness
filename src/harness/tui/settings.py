@@ -1,111 +1,240 @@
 """/config (/settings), /permissions and /agent in the terminal.
 
-/config lists every setting a person is shown (a description's `shown`) by the name
-people read (its title, from the settings' descriptions: the same titles, explanations and
-choice names the app's Settings shows), under the page the app has it on (PAGES and KEYS
-follow packages/app/ui/static/js/pages/), the ones few people need (`advanced`) after the
-others of their page under "Advanced", with its value said in words; typing searches
-titles, pages, keys and values (Claude Code's /config: a searchable list, Enter changes the
-chosen setting, Esc closes with the changes kept). A setting of an identity (its limits, its learning) is
-read and written for the identity the chat runs as; every other one for this computer.
-/permissions is the same list, of the page "Permissions and limits".
-
-/agent lists the identities: Enter makes one the current one, n makes a new one (which may
-take the persona, skills and reactions of another, never its memory), r renames, x deletes
-after listing what goes with it (Hermes's profile commands, with our names)."""
+Consumes the canonical settings catalog from `harness.settings` (SSOT shared with the desktop
+app): same Global vs Identity scope split, same page ordering, same bilingual (zh/en) labels,
+real model picker for model-typed settings, full rules editor, in-view identity switching, and
+parity with the desktop app's New Identity workflow (model, daily budget, unpriced call cap,
+autonomous mode, and selectable clone options)."""
 
 import asyncio
+import locale
+import os
+from types import SimpleNamespace
 
 from ..core import format as formats
+from ..settings import CATALOG_PAGES, page_of as _catalog_page_of
 from . import views
 
-ORDER = ("General", "Model", "Permissions and limits", "What it learned", "Personalization", "Packages", "Data", "Computer",
-         "About")
-# The page of each section, as the app's pages have their settings (general.js, model.js,
-# permissions.js with the identity's limits and its acting on its own, computer.js with the
-# physical input and what it may learn of the windows, learned.js, packages.js, data.js); a
-# section the app has no control for sits on the page of the same matter, and a package's
-# own section (its environment on this computer) on Computer.
-PAGES = {"general": "General", "terminal": "General", "session": "General", "model": "Model",
-         "approvals": "Permissions and limits", "limits": "Permissions and limits", "agent": "Permissions and limits",
-         "environments": "Permissions and limits", "spaces": "Permissions and limits",
-         "physical": "Computer", "privacy": "Computer", "computer": "Computer",
-         "learning": "What it learned", "instructions": "Personalization", "personal": "Personalization",
-         "packages": "Packages", "data": "Data", "app": "About"}
+# Keep ORDER/PAGES/KEYS aliases for backward compatibility with callers and tests,
+# derived directly from the backend SSOT catalog.
+ORDER = tuple(page["id"] for page in CATALOG_PAGES)
+PAGE_BY_ID = {page["id"]: page for page in CATALOG_PAGES}
+LEGACY_PAGE_ALIASES = {
+    "general": "general",
+    "model": "model",
+    "models": "model",
+    "models & providers": "model",
+    "permissions and limits": "safety",
+    "permissions": "safety",
+    "safety": "safety",
+    "safety & defaults": "safety",
+    "computer": "safety",
+    "packages": "integrations",
+    "connectors": "integrations",
+    "integrations": "integrations",
+    "about": "about",
+    "data & about": "about",
+    "personalization": "profile",
+    "profile": "profile",
+    "profile & persona": "profile",
+    "data": "profile",
+    "budget": "budget",
+    "budget & autonomy": "budget",
+    "usage": "usage",
+    "channels": "channels",
+    "channels & sources": "channels",
+    "what it learned": "learned",
+    "learned": "learned",
+    "learning & memory": "learned",
+}
 PROACTIVE_CHOICES = ("off", "learn", "do")
-PROACTIVE_LABELS = {"off": {"en": "Off"}, "learn": {"en": "Learn only"}, "do": {"en": "Act"}}
-KEYS = {"agent.autostart": "General", "agent.keep_days": "Data", "agent.model": "Model"}
-# The page's own looks: nothing of the terminal.
-LEFT_OUT = ("general.language", "general.theme", "general.open_browser")
+PROACTIVE_LABELS = {
+    "off": {"en": "Off", "zh": "不主动"},
+    "learn": {"en": "Learn only", "zh": "只学习"},
+    "do": {"en": "Act", "zh": "学习也做事"},
+}
+# Browser-only chrome settings irrelevant to the terminal.
+LEFT_OUT = ("general.theme", "general.open_browser")
 
 
-def en(words, fallback="") -> str:
+def lang_of(values: dict | None = None) -> str:
+    """Resolve UI language ('zh' or 'en') from general.language or system locale."""
+    choice = str(((values or {}).get("general") or {}).get("language") or "system").strip().lower()
+    if choice in ("zh", "en"):
+        return choice
+    env_lang = os.environ.get("LC_ALL") or os.environ.get("LANG") or ""
+    if not env_lang:
+        try:
+            env_lang = locale.getlocale()[0] or ""
+        except Exception:
+            env_lang = ""
+    return "zh" if env_lang.lower().startswith("zh") else "en"
+
+
+def t(zh: str, en: str, lang: str = "en") -> str:
+    return zh if lang == "zh" else en
+
+
+def tr(words, lang: str = "en", fallback: str = "") -> str:
     if isinstance(words, dict):
-        return str(words.get("en") or fallback)
+        if lang == "zh":
+            return str(words.get("zh") or words.get("en") or fallback)
+        return str(words.get("en") or words.get("zh") or fallback)
     return str(words or fallback)
 
 
+def en(words, fallback="") -> str:
+    return tr(words, "en", fallback)
+
+
+def resolve_page(name: str) -> str:
+    raw = str(name or "").strip().lower()
+    return LEGACY_PAGE_ALIASES.get(raw, raw)
+
+
+def sort_identities(rows: list, current_id: str | None = None) -> list:
+    """Sort identities identically to the desktop app: current -> recently active -> name."""
+    def key(row):
+        is_cur = 1 if (row.get("id") == current_id or row.get("current")) else 0
+        last = float(row.get("last_active") or 0.0)
+        label = str(row.get("name") or row.get("id") or "").lower()
+        return (-is_cur, -last, label)
+
+    return sorted(list(rows or ()), key=key)
+
+
 def described() -> dict:
-    """{section: {key: description}} of every setting: its title, what it is, its kind and
-    the names of its choices (settings.described where the core has it)."""
+    """{section: {key: description}} from backend SSOT settings.described()."""
     from .. import settings
 
-    found = getattr(settings, "described", None)
-    if found is not None:
-        return found()
-    return {section: {key: {"name": f"{section}.{key}", "title": {"en": key.replace("_", " ").capitalize()},
-                            "about": {"en": spec.about}, "type": spec.kind, "choices": list(spec.bounds or ())
-                            if spec.kind == "choice" else None, "bounds": spec.bounds, "labels": None, "scope": "global",
-                            "applies": spec.applies} for key, spec in keys.items()}
-            for section, keys in settings.SCHEMA.items()}
+    return settings.described()
 
 
-def page_of(name: str) -> str:
-    section = name.split(".", 1)[0]
-    return KEYS.get(name) or PAGES.get(section) or "Computer"
+def page_of(name: str, description: dict | None = None) -> str:
+    if isinstance(description, dict) and description.get("page"):
+        return resolve_page(description["page"])
+    section, _, key = str(name or "").partition(".")
+    return _catalog_page_of(section, key)
 
 
-def shown(description: dict, value) -> str:
-    """A value in words: a choice by its name, a switch as on or off, rules by their count."""
+def page_title(page_id: str, lang: str = "en") -> str:
+    page = PAGE_BY_ID.get(page_id)
+    if page:
+        return tr(page["title"], lang, page_id)
+    return page_id
+
+
+def shown(description: dict, value, lang: str = "en") -> str:
+    """A value in words: localized choice name, on/off, rule count, or clipped value."""
     kind = description.get("type") or description.get("kind")
     if kind == "rules":
-        return f"{len(value or ())} rule{'' if len(value or ()) == 1 else 's'}"
+        n = len(value or ())
+        return t(f"{n} 条规则", f"{n} rule{'' if n == 1 else 's'}", lang)
     if kind == "bool":
-        return "on" if value else "off"
+        return t("开", "on", lang) if value else t("关", "off", lang)
     if kind == "choice":
-        return en((description.get("labels") or {}).get(value), str(value))
-    return formats.clip(str(value).replace("\n", " "), 50) if value not in ("", None) else "(empty)"
+        return tr((description.get("labels") or {}).get(value), lang, str(value))
+    if description.get("widget") == "model" and value in ("", None):
+        return t("跟随全局默认", "Follow default", lang)
+    if description.get("widget") == "currency" and (value in ("", None) or float(value or 0) == 0):
+        return t("不限", "unlimited", lang)
+    return formats.clip(str(value).replace("\n", " "), 50) if value not in ("", None) else t("（空）", "(empty)", lang)
 
 
-def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=None) -> list:
-    """Every setting a person is shown as {name, section, key, page, title, about, description,
-    value, scope, advanced}, in the order of the app's pages, a page's advanced ones last;
-    `own`: {name: value} of the identity's own settings."""
+def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=None, *, lang: str | None = None) -> list:
+    """Every shown setting in canonical SSOT catalog order (Global pages, then Identity pages),
+    with advanced settings grouped at the end of each page."""
+    use_lang = lang or lang_of(values)
+    wanted = {resolve_page(p) for p in pages} if pages is not None else None
     out = []
     for section, keys in schema.items():
         for key, description in keys.items():
             name = f"{section}.{key}"
-            page = page_of(name)
-            if name in LEFT_OUT or description.get("shown") is False or pages is not None and page not in pages:
+            page_id = page_of(name, description)
+            if name in LEFT_OUT or description.get("shown") is False:
                 continue
-            identity = description.get("scope") == "identity" and own is not None
-            value = own[name] if identity and name in own else (values.get(section) or {}).get(key, description.get("default"))
-            out.append({"name": name, "section": section, "key": key, "page": page,
-                        "title": en(description.get("title"), key), "about": en(description.get("about")),
-                        "description": description, "value": value, "scope": "identity" if identity else "global",
-                        "advanced": bool(description.get("advanced"))})
-    rank = {page: index for index, page in enumerate(ORDER)}
-    return sorted(out, key=lambda row: (rank.get(row["page"], len(ORDER)), row["page"], row["advanced"]))
+            if wanted is not None and page_id not in wanted:
+                continue
+            is_identity = description.get("scope") == "identity" and own is not None
+            value = own[name] if is_identity and name in own else (values.get(section) or {}).get(key, description.get("default"))
+            out.append({
+                "name": name,
+                "section": section,
+                "key": key,
+                "page_id": page_id,
+                "page": page_title(page_id, use_lang),
+                "title": tr(description.get("title"), use_lang, key),
+                "about": tr(description.get("about"), use_lang),
+                "description": description,
+                "value": value,
+                "scope": "identity" if is_identity else "global",
+                "widget": description.get("widget") or description.get("type") or description.get("kind"),
+                "advanced": bool(description.get("advanced")),
+            })
+    rank = {page_id: index for index, page_id in enumerate(ORDER)}
+    return sorted(out, key=lambda row: (rank.get(row["page_id"], len(ORDER)), row["page_id"], row["advanced"], row["name"]))
+
+
+def _model_label(entry: dict) -> str:
+    name = str(entry.get("model_name") or entry.get("name") or entry.get("model") or entry.get("id") or "")
+    source = str(entry.get("source") or entry.get("provider") or "")
+    return f"{name} · {source}" if source and source.lower() not in name.lower() else name
+
+
+async def _pick_model(host, title: str, current_value: str, lang: str, *, allow_default: bool = True) -> str | None:
+    """Interactive model picker using /api/app/models, falling back to text input offline."""
+    models_list = []
+    if host is not None:
+        try:
+            got = await asyncio.to_thread(host.get, "/api/app/models")
+            models_list = [m for m in ((got or {}).get("models") or ()) if m.get("enabled") is not False]
+        except Exception:
+            models_list = []
+    if not models_list:
+        return await views.ask(title, str(current_value or ""),
+                               hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang))
+    options = []
+    labels = []
+    if allow_default:
+        options.append("")
+        labels.append(t("跟随全局默认", "Follow global default", lang))
+    for entry in models_list:
+        options.append(str(entry.get("id") or ""))
+        labels.append(_model_label(entry))
+    cur_index = options.index(current_value) if current_value in options else 0
+    picked = await views.choose(
+        title, labels, current=cur_index,
+        hint=t("↑↓ 选择 · 输入筛选 · Enter 确认 · Esc 取消", "↑↓ move · type to filter · Enter select · Esc cancel", lang),
+    )
+    return None if picked is None else options[picked]
+
+
+def _rules_spec(section: str, key: str, description: dict):
+    """Build a Setting-compatible spec for views._rules even when a rule lives in a package."""
+    from ..settings import SCHEMA
+
+    spec = (SCHEMA.get(section) or {}).get(key)
+    if spec is not None:
+        return spec
+    return SimpleNamespace(
+        bounds=description.get("bounds") or (0, 200),
+        fields=description.get("fields") or {},
+        example=description.get("example"),
+        fields_when=description.get("fields_when") or {},
+        kind="rules",
+    )
 
 
 async def config_view(directory, client=None, pages=None, title="Settings", host=None) -> list[str]:
-    """Change settings one at a time until closed; what changed, as lines. `client`: the
-    identity's routes, for the settings an identity has of its own; `host`: session host
-    for /api/app/settings (falls back to local Settings when unavailable)."""
-    from ..settings import SCHEMA, Settings
+    """Unified TUI /settings: SSOT catalog order, bilingual labels, live search, in-view
+    identity switcher, real model picker, and full rules editor."""
+    from ..settings import Settings
 
     resolved_host = host if host is not None else getattr(client, "host", None)
     store, changed, at = Settings(directory), [], 0
+    active_identity = getattr(client, "identity", None)
+    scope_filter = "all"  # all | global | identity
+
     while True:
         values, schema, own = None, None, None
         via_host = False
@@ -117,13 +246,23 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                     raw_schema = remote.get("schema")
                     schema = {sec: dict(keys) for sec, keys in raw_schema.items()} if isinstance(raw_schema, dict) else described()
                     via_host = True
-            except Exception:  # noqa: BLE001 - fall back to local Settings
+            except Exception:  # noqa: BLE001
                 values = None
         if values is None:
             values, schema = store.get(), described()
-        if client is not None:
+        lang = lang_of(values)
+
+        identities = []
+        if resolved_host is not None and active_identity:
             try:
-                answer = await asyncio.to_thread(client.get, "settings")
+                raw_ids = await asyncio.to_thread(resolved_host.get, "/api/agent/identities")
+                identities = sort_identities(raw_ids if isinstance(raw_ids, list) else (raw_ids or {}).get("identities") or [], active_identity)
+            except Exception:
+                identities = []
+
+        if active_identity and resolved_host is not None:
+            try:
+                answer = await asyncio.to_thread(resolved_host.get, f"/api/agent/settings?identity={active_identity}")
                 own = dict(answer.get("values") or {})
                 for name, description in (answer.get("schema") or {}).items():
                     section, _, key = name.partition(".")
@@ -134,118 +273,277 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                     own[full_name] = proactive
                     schema.setdefault("spaces", {})[key] = {
                         "name": full_name,
-                        "title": {"en": f"{place_id} · proactive"},
-                        "about": {"en": f"Autonomous behavior in {place_id}"},
+                        "title": {"en": f"{place_id} · autonomous", "zh": f"{place_id} · 自主运行"},
+                        "about": {"en": f"Autonomous behavior in {place_id}", "zh": f"在 {place_id} 中的自主运行模式"},
                         "type": "choice",
                         "choices": list(PROACTIVE_CHOICES),
                         "labels": PROACTIVE_LABELS,
                         "default": proactive,
                         "scope": "identity",
+                        "page": "budget",
                         "shown": True,
                     }
-            except Exception:  # noqa: BLE001 - a host without them: the computer's settings alone
+            except Exception:
                 own = None
-        found = settings_rows(schema, values, own, pages)
-        lines = [f"{row['page'] + (' › Advanced › ' if row['advanced'] else ' › ') + row['title']:<66} "
-                 f"{shown(row['description'], row['value'])}" for row in found]
-        about = [f"{row['about']}\n{row['name']}" + (f" · for the identity {client.identity}" if row["scope"] == "identity" else "")
-                 for row in found]
-        at = await views.choose(title, lines, current=at, about=about,
-                                hint="↑↓ move · Enter change · type to search · Esc close")
+        elif client is not None:
+            try:
+                answer = await asyncio.to_thread(client.get, "settings")
+                own = dict(answer.get("values") or {})
+                for name, description in (answer.get("schema") or {}).items():
+                    section, _, key = name.partition(".")
+                    schema.setdefault(section, {})[key] = description
+            except Exception:
+                own = None
+
+        found = settings_rows(schema, values, own, pages, lang=lang)
+        if scope_filter != "all":
+            found = [r for r in found if r["scope"] == scope_filter]
+
+        entries = []
+        lines = []
+        about = []
+        if pages is None and active_identity and resolved_host is not None and len(identities) > 1:
+            cur_meta = next((i for i in identities if i.get("id") == active_identity), {"id": active_identity, "name": active_identity})
+            entries.append({"_action": "switch_identity"})
+            lines.append(t(
+                f"[身份切换] 当前编辑：{cur_meta.get('name') or active_identity} ({active_identity})  ▸ Enter 切换身份",
+                f"[Identity] Editing: {cur_meta.get('name') or active_identity} ({active_identity})  ▸ Enter to switch",
+                lang,
+            ))
+            about.append(t("切换要配置的身份（排序：当前 → 最近活跃 → 名称）", "Switch which identity to configure (current → recent → name)", lang))
+        if pages is None and own is not None:
+            scope_labels = {"all": t("全部", "All", lang), "global": t("仅本机", "Global only", lang), "identity": t("仅身份", "Identity only", lang)}
+            entries.append({"_action": "toggle_scope"})
+            lines.append(t(
+                f"[范围筛选] 当前显示：{scope_labels[scope_filter]}  ▸ Enter 切换范围",
+                f"[Scope] Showing: {scope_labels[scope_filter]}  ▸ Enter to cycle",
+                lang,
+            ))
+            about.append(t("在 全部 / 仅本机 / 仅身份 之间切换", "Cycle between All / Global only / Identity only", lang))
+
+        for row in found:
+            entries.append(row)
+            scope_badge = t("身份", "ID", lang) if row["scope"] == "identity" else t("本机", "GL", lang)
+            adv = t(" › 高级 › ", " › Advanced › ", lang) if row["advanced"] else " › "
+            prefix = f"[{scope_badge}] {row['page']}{adv}{row['title']}"
+            lines.append(f"{formats.clip(prefix, 62):<64} {shown(row['description'], row['value'], lang)}")
+            scope_note = t(f" · 身份 {active_identity}", f" · identity {active_identity}", lang) if row["scope"] == "identity" and active_identity else ""
+            about.append(f"{row['about']}\n{row['name']}{scope_note}")
+
+        view_title = t("设置", "Settings", lang) if title == "Settings" else (t("权限与安全", "Permissions", lang) if title == "Permissions" else title)
+        at = await views.choose(
+            view_title, lines, current=min(at, max(len(lines) - 1, 0)), about=about,
+            hint=t("↑↓ 移动 · Enter 修改 · 直接输入搜索 · Esc 关闭", "↑↓ move · Enter change · type to search · Esc close", lang),
+        )
         if at is None:
             return changed
-        row = found[at]
+        picked = entries[at]
+        if picked.get("_action") == "switch_identity":
+            id_lines = [
+                f"{'●' if i.get('id') == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {str(i.get('model') or '')}"
+                for i in identities
+            ]
+            idx = await views.choose(
+                t("选择要配置的身份", "Select identity to configure", lang), id_lines,
+                hint=t("↑↓ 移动 · 输入搜索 · Enter 选择 · Esc 取消", "↑↓ move · type to filter · Enter select · Esc cancel", lang),
+            )
+            if idx is not None:
+                active_identity = identities[idx]["id"]
+            continue
+        if picked.get("_action") == "toggle_scope":
+            order = ("all", "global", "identity")
+            scope_filter = order[(order.index(scope_filter) + 1) % len(order)]
+            at = 0
+            continue
+
+        row = picked
         description, kind = row["description"], row["description"].get("type") or row["description"].get("kind")
+        widget = row.get("widget")
         try:
             if kind == "bool":
                 value = not row["value"]
+            elif widget == "model":
+                value = await _pick_model(resolved_host, row["title"], str(row["value"] or ""), lang, allow_default=True)
             elif kind == "choice":
                 choices = list(description.get("choices") or description.get("bounds") or ())
-                picked = await views.choose(row["title"], [en((description.get("labels") or {}).get(choice), str(choice))
-                                                           for choice in choices], text=row["about"],
-                                            current=choices.index(row["value"]) if row["value"] in choices else 0,
-                                            hint="↑↓ move · Enter choose · Esc keep it as it is")
-                value = None if picked is None else choices[picked]
+                picked_idx = await views.choose(
+                    row["title"],
+                    [tr((description.get("labels") or {}).get(choice), lang, str(choice)) for choice in choices],
+                    text=row["about"],
+                    current=choices.index(row["value"]) if row["value"] in choices else 0,
+                    hint=t("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ move · Enter choose · Esc cancel", lang),
+                )
+                value = None if picked_idx is None else choices[picked_idx]
             elif kind == "rules":
-                spec = (SCHEMA.get(row["section"]) or {}).get(row["key"])
-                if spec is None:
-                    await views.read(row["title"], f"{row['name']} rules cannot be edited in this view.")
-                    continue
-                value = await views._rules({"setting": row["name"], "about": row["about"], "value": row["value"] or [],
-                                            "section": row["section"], "key": row["key"]}, spec)
+                spec = _rules_spec(row["section"], row["key"], description)
+                value = await views._rules(
+                    {"setting": row["name"], "about": row["about"], "value": row["value"] or [],
+                     "section": row["section"], "key": row["key"]},
+                    spec,
+                )
             else:
-                typed = await views.ask(f"{row['title']} ({row['about']})", "" if row["value"] is None else str(row["value"]),
-                                        hint="Enter save · Esc keep it as it is")
+                typed = await views.ask(
+                    f"{row['title']}" + (f" ({row['about']})" if row["about"] else ""),
+                    "" if row["value"] is None else str(row["value"]),
+                    hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang),
+                )
                 value = None if typed is None else int(typed) if kind == "int" else float(typed) if kind == "float" else typed
             if value is None or value == row["value"]:
                 continue
             if row["scope"] == "identity":
-                await asyncio.to_thread(client.post, "settings", {"key": row["name"], "value": value})
+                if resolved_host is not None and active_identity:
+                    await asyncio.to_thread(resolved_host.post, "/api/agent/settings",
+                                            {"identity": active_identity, "key": row["name"], "value": value})
+                elif client is not None:
+                    await asyncio.to_thread(client.post, "settings", {"key": row["name"], "value": value})
             elif via_host and resolved_host is not None:
                 await asyncio.to_thread(resolved_host.post, "/api/app/settings", {row["section"]: {row["key"]: value}})
             else:
                 store.update({row["section"]: {row["key"]: value}})
-            changed.append(f"{row['title']} ({row['name']}) = {shown(description, value)}")
-        except Exception as error:  # noqa: BLE001 - said; nothing was changed
-            await views.failed("Not changed", error)
+            changed.append(f"{row['title']} ({row['name']}) = {shown(description, value, lang)}")
+        except Exception as error:  # noqa: BLE001
+            await views.failed(t("未保存", "Not changed", lang), error)
 
 
 async def identities_view(host, current: str | None):
-    """/agent: the identities. Returns the {id, name} to open when one was made current, None
-    when closed."""
+    """/agent: list, switch, create (with model, budget, call cap, proactive mode & clone
+    options), rename, and delete identities."""
     at = 0
+    try:
+        remote_settings = await asyncio.to_thread(host.get, "/api/app/settings")
+        lang = lang_of((remote_settings or {}).get("values") if isinstance(remote_settings, dict) else None)
+    except Exception:
+        lang = lang_of(None)
+
     while True:
         try:
-            found = await asyncio.to_thread(host.get, "/api/agent/identities")
+            raw = await asyncio.to_thread(host.get, "/api/agent/identities")
+            found = sort_identities(raw if isinstance(raw, list) else (raw or {}).get("identities") or [], current)
         except Exception as error:  # noqa: BLE001
-            await views.failed("The identities could not be read", error)
+            await views.failed(t("无法读取身份列表", "Could not read identities", lang), error)
             return None
-        rows = [f"{'●' if row.get('current') else ' '} {row['id'][:20]:<20} {str(row.get('name') or '')[:24]:<24} "
-                f"{'(open here)' if row['id'] == current else ''}" for row in found]
-        picked = await views.browse("Identities", rows, keys=["n", "r", "x"], current=at,
-                                    top="● the current one: what harness opens",
-                                    hint="↑ ↓ move · Enter use · n new · r rename · x delete · esc back",
-                                    empty="No identities.")
+        rows = []
+        for row in found:
+            budget = float(row.get("daily_budget") or 0)
+            budget_text = f"${budget:.2f}/d" if budget > 0 else t("不限", "unlimited", lang)
+            model_text = formats.clip(str(row.get("model") or t("全局默认", "default", lang)), 20)
+            mark = "●" if row.get("current") else " "
+            here = t("（当前对话）", "(open here)", lang) if row["id"] == current else ""
+            rows.append(f"{mark} {row['id'][:16]:<16} {str(row.get('name') or '')[:18]:<18} {model_text:<20} {budget_text:<10} {here}".rstrip())
+        picked = await views.browse(
+            t("身份管理", "Identities", lang), rows, keys=["n", "r", "x"], current=min(at, max(len(rows) - 1, 0)),
+            top=t("● 默认身份 · 排序：当前 → 最近活跃 → 名称", "● current identity · sorted: active → recent → name", lang),
+            hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · x 删除 · Esc 返回",
+                   "↑↓ move · Enter use · n new · r rename · x delete · esc back", lang),
+            empty=t("暂无身份", "No identities.", lang),
+        )
         if picked is None:
             return None
         key, index = picked
         at = index or 0
-        row = found[index] if index is not None else None
+        row = found[index] if index is not None and index < len(found) else None
 
         def change(body):
             return host.post("/api/agent/identity", body)
 
         try:
             if key == "n":
-                name = await views.ask("The new identity's id (letters, digits, hyphens; it never changes)",
-                                       hint="Enter next · Esc cancel")
-                if not name or not name.strip():
+                new_id = await views.ask(
+                    t("新身份 ID（字母/数字/连字符，创建后不可修改）", "New identity id (letters, digits, hyphens; fixed once made)", lang),
+                    hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                )
+                if not new_id or not new_id.strip():
                     continue
-                display = await views.ask("Its name, as it is shown (it can change later; empty: the id)",
-                                          hint="Enter next · Esc cancel")
+                display = await views.ask(
+                    t("显示名（留空使用 ID）", "Display name (empty: use id)", lang),
+                    hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                )
                 if display is None:
                     continue
-                source = await views.choose("Start it from", ["Nothing: a new persona", *[
-                    f"{other['id']}: its persona, skills and reactions (never its memory)" for other in found]])
-                if source is None:
+                model_val = await _pick_model(host, t("默认模型", "Default model", lang), "", lang, allow_default=True)
+                if model_val is None:
                     continue
-                await asyncio.to_thread(change, {"action": "new", "id": name.strip(), **({"name": display.strip()} if display.strip() else {}),
-                                                 **({"from": found[source - 1]["id"]} if source else {})})
+                budget_raw = await views.ask(
+                    t("每日额度（美元，留空不限）", "Daily budget in US$ (empty: unlimited)", lang),
+                    "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                )
+                if budget_raw is None:
+                    continue
+                calls_raw = await views.ask(
+                    t("每日无计费调用上限（留空不限）", "Daily unpriced call cap (empty: unlimited)", lang),
+                    "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                )
+                if calls_raw is None:
+                    continue
+                proactive_choices = ("off", "learn_only", "on")
+                proactive_idx = await views.choose(
+                    t("自主运行模式", "Autonomous mode", lang),
+                    [
+                        t("关闭（仅在被调用时响应）", "Off (only when invoked)", lang),
+                        t("只为学习", "Only to learn", lang),
+                        t("打开", "On", lang),
+                    ],
+                    current=0,
+                    hint=t("↑↓ 选择 · Enter 下一步 · Esc 取消", "↑↓ move · Enter next · Esc cancel", lang),
+                )
+                if proactive_idx is None:
+                    continue
+                source_idx = await views.choose(
+                    t("初始化方式", "Start from", lang),
+                    [t("空白创建", "Blank identity", lang), *[
+                        f"{t('克隆', 'Clone', lang)}: {other.get('name') or other['id']} ({other['id']})" for other in found
+                    ]],
+                )
+                if source_idx is None:
+                    continue
+                clone_opts = None
+                if source_idx > 0:
+                    preset = await views.choose(
+                        t("选择要克隆的内容", "What to clone", lang),
+                        [
+                            t("人设 + 技能与行为树（默认，不含记忆）", "Persona + skills & reactions (default, no memory)", lang),
+                            t("全部（人设 + 技能与行为树 + 记忆）", "Everything (persona + skills & reactions + memory)", lang),
+                            t("仅人设", "Persona only", lang),
+                            t("仅技能与行为树", "Skills & reactions only", lang),
+                        ],
+                        current=0,
+                    )
+                    if preset is None:
+                        continue
+                    clone_opts = [
+                        {"persona": True, "skills": True, "memory": False},
+                        {"persona": True, "skills": True, "memory": True},
+                        {"persona": True, "skills": False, "memory": False},
+                        {"persona": False, "skills": True, "memory": False},
+                    ][preset]
+                body = {
+                    "action": "new",
+                    "id": new_id.strip(),
+                    **({"name": display.strip()} if display.strip() else {}),
+                    **({"from": found[source_idx - 1]["id"], "clone": clone_opts} if source_idx > 0 else {}),
+                    **({"model": model_val} if model_val else {}),
+                    **({"daily_budget": float(budget_raw.strip())} if budget_raw.strip() else {}),
+                    **({"daily_calls": int(calls_raw.strip())} if calls_raw.strip() else {}),
+                    **({"proactive": proactive_choices[proactive_idx]} if proactive_choices[proactive_idx] != "off" else {}),
+                }
+                await asyncio.to_thread(change, body)
             elif row is None:
                 continue
             elif key == "enter":
                 await asyncio.to_thread(change, {"action": "use", "id": row["id"]})
                 return {"id": row["id"], "name": row.get("name") or row["id"]}
             elif key == "r":
-                name = await views.ask(f"The name of {row['id']}", str(row.get("name") or ""), hint="Enter save · Esc cancel")
+                name = await views.ask(t(f"重命名 {row['id']}", f"The name of {row['id']}", lang), str(row.get("name") or ""),
+                                       hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang))
                 if name and name.strip():
                     await asyncio.to_thread(change, {"action": "rename", "id": row["id"], "name": name.strip()})
             elif key == "x":
-                if await views.confirm(f"Delete the identity {row['id']}?", await asyncio.to_thread(_goes_with, host, row["id"]),
-                                       yes="Yes, delete it and all of that"):
+                if await views.confirm(t(f"删除身份 {row['id']}？", f"Delete the identity {row['id']}?", lang),
+                                       await asyncio.to_thread(_goes_with, host, row["id"]),
+                                       yes=t("永久删除", "Yes, delete it and all of that", lang)):
                     await asyncio.to_thread(change, {"action": "delete", "id": row["id"]})
         except Exception as error:  # noqa: BLE001
-            await views.failed("That did not work", error)
+            await views.failed(t("操作失败", "That did not work", lang), error)
 
 
 def _goes_with(host, identity: str) -> str:
