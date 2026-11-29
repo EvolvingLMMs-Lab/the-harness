@@ -11,7 +11,7 @@ import { esc, tt } from './i18n.js'
 import { $, ic, loading, problem } from './ui.js'
 import { icon } from './icons.js'
 import { perChat, prefs } from './prefs.js'
-import { rows, liveRow, working } from './chat.js'
+import { rows, liveRow, working, fmtDur } from './chat.js'
 import * as timeline from './timeline.js'
 import { label } from './keys.js'
 
@@ -27,11 +27,258 @@ let saving = null
 let drawnAt = null // chat + records stamp the timeline was last drawn for
 let activeChat = '' // chat key currently owned by the transcript/timeline
 let timelineSeq = 0 // monotonic token invalidating stale async timeline renders
+let timerHandle = null // 1s DOM-only ticker for [data-since] spans (t3code tickTextContent pattern)
 
 const distance = (feed) => feed.scrollHeight - feed.scrollTop - feed.clientHeight
 const detailsIn = (row) => {
     const nested = row && row.querySelectorAll ? [...row.querySelectorAll('details')] : []
     return row && String(row.tagName || '').toUpperCase() === 'DETAILS' ? [row, ...nested] : nested
+}
+
+// Update running [data-since] timer spans directly via textContent so ticking never triggers
+// HTML diffs or row re-renders (matching t3code apps/web/src/lib/tickTextContent.ts).
+export function tickTimers(feed, nowSec = Date.now() / 1000) {
+    if (!feed || !feed.querySelectorAll) return 0
+    const nodes = feed.querySelectorAll('[data-since]')
+    for (const el of nodes) {
+        const since = Number(el.getAttribute('data-since'))
+        if (!Number.isFinite(since)) continue
+        const minSec = Number(el.getAttribute('data-min-sec') || '1')
+        const elapsed = Math.max(0, nowSec - since)
+        const text = elapsed >= minSec ? fmtDur(elapsed) : ''
+        if (el.textContent !== text) el.textContent = text
+    }
+    return nodes.length
+}
+
+function syncTimers(feed) {
+    const count = tickTimers(feed)
+    if (count > 0 && !timerHandle) {
+        timerHandle = setInterval(() => {
+            const cur = $('.pg-feed')
+            if (!cur || tickTimers(cur) === 0) {
+                clearInterval(timerHandle)
+                timerHandle = null
+            }
+        }, 1000)
+    } else if (count === 0 && timerHandle) {
+        clearInterval(timerHandle)
+        timerHandle = null
+    }
+}
+
+function parseFragment(html) {
+    const tpl = document.createElement('template')
+    tpl.innerHTML = html
+    return tpl.content.firstElementChild
+}
+
+function stampTree(root) {
+    if (!root || !root.querySelectorAll) return
+    for (const el of root.querySelectorAll('[data-step-key]')) {
+        el._rawHtml = el.outerHTML
+    }
+    for (const sum of root.querySelectorAll('details.act > summary')) {
+        sum._rawHtml = sum.outerHTML
+    }
+}
+
+function patchKeyedSteps(curList, nextList) {
+    const byKey = new Map()
+    for (const child of [...curList.children]) {
+        const k = child.getAttribute && child.getAttribute('data-step-key')
+        if (k) byKey.set(k, child)
+    }
+    const nextChildren = [...nextList.children]
+    for (let i = 0; i < nextChildren.length; i++) {
+        const nextChild = nextChildren[i]
+        const k = nextChild.getAttribute && nextChild.getAttribute('data-step-key')
+        const existing = k ? byKey.get(k) : null
+        let node
+        if (existing && existing.tagName === nextChild.tagName) {
+            if (k === 'live') {
+                // Keep live spinner & timer DOM node mounted; patch only label/since in place.
+                const curT = existing.querySelector('.ts-t')
+                const nextT = nextChild.querySelector('.ts-t')
+                if (curT && nextT && curT.textContent !== nextT.textContent) curT.textContent = nextT.textContent
+                const curD = existing.querySelector('[data-since]')
+                const nextD = nextChild.querySelector('[data-since]')
+                if (curD && nextD) {
+                    const nextSince = nextD.getAttribute('data-since')
+                    if (curD.getAttribute('data-since') !== nextSince) curD.setAttribute('data-since', nextSince)
+                } else if (!curD && nextD) {
+                    existing.appendChild(nextD)
+                } else if (curD && !nextD) {
+                    curD.remove()
+                }
+                node = existing
+            } else if (existing._rawHtml === nextChild.outerHTML) {
+                // Unchanged completed step: leave exact DOM node untouched (keeps open state & selection).
+                node = existing
+            } else if (existing.tagName === 'DETAILS' && nextChild.tagName === 'DETAILS') {
+                const curS = existing.firstElementChild, nextS = nextChild.firstElementChild
+                if (curS && nextS && curS.outerHTML !== nextS.outerHTML) curS.innerHTML = nextS.innerHTML
+                const curB = existing.querySelector(':scope > .ts-body')
+                const nextB = nextChild.querySelector(':scope > .ts-body')
+                if (curB && nextB && curB.innerHTML !== nextB.innerHTML) curB.innerHTML = nextB.innerHTML
+                existing.className = nextChild.className
+                existing._rawHtml = nextChild.outerHTML
+                node = existing
+            } else {
+                nextChild._rawHtml = nextChild.outerHTML
+                curList.replaceChild(nextChild, existing)
+                node = nextChild
+            }
+        } else {
+            nextChild._rawHtml = nextChild.outerHTML
+            node = nextChild
+        }
+        const at = curList.children[i] || null
+        if (at !== node) curList.insertBefore(node, at)
+    }
+    while (curList.children.length > nextChildren.length) {
+        curList.lastElementChild.remove()
+    }
+}
+
+function patchActivityRow(cur, next) {
+    if (!cur || !next || !cur.classList.contains('acts') || !next.classList.contains('acts')) return false
+    if (cur.tagName !== next.tagName || cur.tagName !== 'DIV') return false
+    const curDet = cur.querySelector(':scope > details.act')
+    const nextDet = next.querySelector(':scope > details.act')
+    if (!curDet || !nextDet) return false
+    if (curDet.getAttribute('data-dk') !== nextDet.getAttribute('data-dk')) return false
+
+    // Keep outer .pe.acts mounted without replaying entrance animation.
+    cur.className = `${next.className} still`
+
+    // Patch <summary> only if changed (never resets <details open>).
+    const curSum = curDet.firstElementChild
+    const nextSum = nextDet.firstElementChild
+    if (curSum && nextSum && curSum._rawHtml !== nextSum.outerHTML) {
+        curSum.innerHTML = nextSum.innerHTML
+        curSum._rawHtml = nextSum.outerHTML
+    }
+
+    // Patch step list inside .ad in-place when both have .ts-list with matching surrounding chrome.
+    const curAd = curDet.querySelector(':scope > .ad')
+    const nextAd = nextDet.querySelector(':scope > .ad')
+    const curList = curAd && curAd.querySelector(':scope > .ts-list')
+    const nextList = nextAd && nextAd.querySelector(':scope > .ts-list')
+    if (curAd && nextAd && curList && nextList && curAd.children.length === nextAd.children.length) {
+        const curDk = curAd.querySelector(':scope > .dk')
+        const nextDk = nextAd.querySelector(':scope > .dk')
+        if (curDk && nextDk && curDk.textContent !== nextDk.textContent) curDk.textContent = nextDk.textContent
+        patchKeyedSteps(curList, nextList)
+    } else if (curAd && nextAd && curAd.innerHTML !== nextAd.innerHTML) {
+        const openState = new Map()
+        detailsIn(curAd).forEach((d, j) => openState.set(d.getAttribute('data-dk') || `ad:${j}`, !!d.open))
+        curAd.innerHTML = nextAd.innerHTML
+        stampTree(curAd)
+        detailsIn(curAd).forEach((d, j) => {
+            const dk = d.getAttribute('data-dk') || `ad:${j}`
+            if (openState.has(dk)) d.open = openState.get(dk)
+        })
+    }
+
+    // Patch sibling .task-live preview in-place (or add/remove cleanly).
+    const curLive = cur.querySelector(':scope > .task-live')
+    const nextLive = next.querySelector(':scope > .task-live')
+    if (curLive && nextLive) {
+        const curMore = curLive.querySelector(':scope > .ts-more')
+        const nextMore = nextLive.querySelector(':scope > .ts-more')
+        if (curMore && nextMore) {
+            if (curMore.textContent !== nextMore.textContent) curMore.textContent = nextMore.textContent
+        } else if (!curMore && nextMore) {
+            curLive.insertBefore(nextMore, curLive.firstChild)
+        } else if (curMore && !nextMore) {
+            curMore.remove()
+        }
+        // Reconcile keyed step children inside .task-live without touching .ts-more.
+        const curItems = [...curLive.children].filter((el) => el.hasAttribute('data-step-key'))
+        const byKey = new Map(curItems.map((el) => [el.getAttribute('data-step-key'), el]))
+        const nextItems = [...nextLive.children].filter((el) => el.hasAttribute('data-step-key'))
+        const offset = curLive.querySelector(':scope > .ts-more') ? 1 : 0
+        for (let i = 0; i < nextItems.length; i++) {
+            const nextChild = nextItems[i]
+            const k = nextChild.getAttribute('data-step-key')
+            const existing = byKey.get(k)
+            let node
+            if (existing && existing.tagName === nextChild.tagName) {
+                if (k === 'live') {
+                    const curT = existing.querySelector('.ts-t'), nextT = nextChild.querySelector('.ts-t')
+                    if (curT && nextT && curT.textContent !== nextT.textContent) curT.textContent = nextT.textContent
+                    const curD = existing.querySelector('[data-since]'), nextD = nextChild.querySelector('[data-since]')
+                    if (curD && nextD) {
+                        const ns = nextD.getAttribute('data-since')
+                        if (curD.getAttribute('data-since') !== ns) curD.setAttribute('data-since', ns)
+                    } else if (!curD && nextD) existing.appendChild(nextD)
+                    else if (curD && !nextD) curD.remove()
+                    node = existing
+                } else if (existing._rawHtml === nextChild.outerHTML) {
+                    node = existing
+                } else {
+                    nextChild._rawHtml = nextChild.outerHTML
+                    curLive.replaceChild(nextChild, existing)
+                    node = nextChild
+                }
+            } else {
+                nextChild._rawHtml = nextChild.outerHTML
+                node = nextChild
+            }
+            const at = curLive.children[offset + i] || null
+            if (at !== node) curLive.insertBefore(node, at)
+        }
+        while (curLive.children.length > offset + nextItems.length) curLive.lastElementChild.remove()
+    } else if (!curLive && nextLive) {
+        stampTree(nextLive)
+        cur.appendChild(nextLive)
+    } else if (curLive && !nextLive) {
+        curLive.remove()
+    }
+    return true
+}
+
+// Reconcile rendered row HTML against the live feed DOM:
+// - Existing rows are patched in-place (for .pe.acts) or replaced with .still (never replaying rise animation).
+// - Only genuinely new trailing rows animate in.
+export function reconcileFeed(feed, html) {
+    const old = feed._rows || []
+    let k = 0
+    while (k < old.length && k < html.length && old[k] === html[k]) k++
+    if (k === old.length && k === html.length) return { changed: false, grew: false }
+
+    const grew = html.length > old.length
+    const prior = new Set(old.slice(k))
+    const shared = Math.min(old.length, html.length)
+    for (let i = k; i < shared; i++) {
+        if (old[i] === html[i]) continue
+        const cur = feed.children[i]
+        const next = parseFragment(html[i])
+        if (!cur || !next) break
+        if (patchActivityRow(cur, next)) continue
+        const openState = new Map()
+        detailsIn(cur).forEach((d, j) => openState.set(d.getAttribute('data-dk') || `row:${i}:${j}`, !!d.open))
+        next.classList.add('still')
+        stampTree(next)
+        feed.replaceChild(next, cur)
+        if (openState.size) {
+            detailsIn(next).forEach((d, j) => {
+                const dk = d.getAttribute('data-dk') || `row:${i}:${j}`
+                if (openState.has(dk) && !!d.open !== openState.get(dk)) d.open = openState.get(dk)
+            })
+        }
+    }
+    while (feed.children.length > html.length) feed.lastElementChild.remove()
+    for (let i = feed.children.length; i < html.length; i++) {
+        const next = parseFragment(html[i])
+        if (!next) continue
+        if (prior.has(html[i])) next.classList.add('still')
+        stampTree(next)
+        feed.appendChild(next)
+    }
+    feed._rows = html
+    return { changed: true, grew }
 }
 
 export function frameHtml() {
@@ -125,48 +372,13 @@ export function draw(app) {
         else if (busy && !liveInTask && !/class="oc pending"|card ask waiting/.test(html[insertAt - 1] || '')) html.splice(insertAt, 0, working())
         if (!html.length) html.push(emptyState(app))
     }
-    // only rows that are new or changed are drawn again; the others stay as they are
-    const old = feed._rows
-    let k = 0
-    while (k < old.length && k < html.length && old[k] === html[k]) k++
-    if (k < old.length || k < html.length) {
-        // preserve <details> open state across row replacements (e.g. live task steps arriving)
-        const openState = new Map()
-        for (let i = k; i < feed.children.length; i++) {
-            detailsIn(feed.children[i]).forEach((d, j) => {
-                openState.set(d.getAttribute('data-dk') || `row:${i}:${j}`, !!d.open)
-            })
-        }
-        // a row that takes the place of the reply being written does not rise in again
-        const still = /class="pe (say live|think)"/.test(old[k] || '')
-        const grew = html.length > old.length || k < html.length
-        while (feed.children.length > k) feed.lastElementChild.remove()
-        feed.insertAdjacentHTML('beforeend', html.slice(k).join(''))
-        if (openState.size) {
-            for (let i = k; i < feed.children.length; i++) {
-                detailsIn(feed.children[i]).forEach((d, j) => {
-                    const dk = d.getAttribute('data-dk') || `row:${i}:${j}`
-                    if (openState.has(dk)) {
-                        const want = openState.get(dk)
-                        if (!!d.open !== want) d.open = want
-                    }
-                })
-            }
-        }
-        if (still) {
-            if (feed.children[k]) feed.children[k].classList.add('still')
-            const prior = new Set(old.slice(k))
-            for (let j = k + 1; j < html.length && j < feed.children.length; j++) {
-                const child = feed.children[j]
-                if (child.classList.contains('pe') && child.classList.contains('card') && child.classList.contains('artifact') && prior.has(html[j])) {
-                    child.classList.add('still')
-                }
-            }
-        }
-        feed._rows = html
+    // Reconcile changed rows in-place (preserving DOM identity, <details> state, and preventing rise flicker)
+    const { changed, grew } = reconcileFeed(feed, html)
+    if (changed) {
         if (!first && !follow && grew) unseen = true
         if (findOpen()) refind()
     }
+    syncTimers(feed)
     if (restore !== null && app.loaded[chat]) {
         feed.scrollTop = feed.scrollHeight - feed.clientHeight - restore
         restore = null; follow = distance(feed) < NEAR
