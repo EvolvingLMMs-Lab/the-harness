@@ -63,3 +63,14 @@ test('pruneNavHistory removes deleted chats, collapses adjacent duplicates, and 
         { history: [], index: -1 },
     )
 })
+
+test('showProjectPlaceChat hides untouched place shells and reveals active or run autonomous chats', () => {
+    const shell = { chat: 'place-repo', kind: 'place', place: 'repo', has_turns: false, busy: false, unread: 0 }
+    assert.equal(sidebar.showProjectPlaceChat(shell, { currentChat: 'main' }), false)
+    assert.equal(sidebar.showProjectPlaceChat({ ...shell, has_turns: true }, { currentChat: 'main' }), true)
+    assert.equal(sidebar.showProjectPlaceChat({ ...shell, busy: true }, { currentChat: 'main' }), true)
+    assert.equal(sidebar.showProjectPlaceChat(shell, { currentChat: 'main', busy: new Set(['place-repo']) }), true)
+    assert.equal(sidebar.showProjectPlaceChat({ ...shell, unread: 1 }, { currentChat: 'main' }), true)
+    assert.equal(sidebar.showProjectPlaceChat(shell, { currentChat: 'place-repo' }), true)
+    assert.equal(sidebar.showProjectPlaceChat({ chat: 'chat-1', kind: 'new', has_turns: true }, { currentChat: 'main' }), false)
+})

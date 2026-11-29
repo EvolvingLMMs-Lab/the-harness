@@ -38,6 +38,12 @@ export function isEmptyDraftGhost(c, currentChat = null) {
     return !!(c && c.kind === 'new' && !c.workspace_locked && !c.busy && c.title_source === 'default' && c.chat !== currentChat)
 }
 
+export function showProjectPlaceChat(c, { currentChat = null, busy = null } = {}) {
+    if (!c || c.kind !== 'place') return false
+    const isBusy = !!(c.busy || (busy && busy.has(c.chat)))
+    return !!(c.has_turns || isBusy || c.unread || c.chat === currentChat)
+}
+
 export function sliceProjectChats(chats, { expanded = false, activeChat = null, limit = PROJECT_PREVIEW_LIMIT, filtering = false } = {}) {
     const list = Array.isArray(chats) ? chats : []
     if (filtering || expanded || list.length <= limit) {
@@ -221,7 +227,11 @@ function rowHtml(app, c, busy, extraCls = '') {
     const name = title(c)
     const isBusy = !!(c.busy || busy.has(c.chat))
     const isUnread = !!(c.unread && !shown)
-    const tag = c.isolation === 'worktree' ? `<span class="wt-tag" data-tip="${esc(c.branch || 'worktree')}">${icon('branch', 11)}</span>` : ''
+    const tag = c.isolation === 'worktree'
+        ? `<span class="wt-tag" data-tip="${esc(c.branch || 'worktree')}">${icon('branch', 11)}</span>`
+        : c.kind === 'place'
+            ? `<span class="wt-tag" data-tip="${tt('自主运行', 'Autonomous')}">${icon('bolt', 11)}</span>`
+            : ''
     const rightMeta = waiting
         ? `<span class="chat-meta is-wait">${esc(waiting)}</span>`
         : isBusy
@@ -289,9 +299,9 @@ export function draw(app) {
         const loose = []
         const pinnedFirst = (arr) => [...sortChatsList(arr.filter((c) => c.pinned)), ...sortChatsList(arr.filter((c) => !c.pinned))]
         for (const c of nonMain) {
-            // Permanently hide backend-created folder/ssh place event-log rows unless directly opened
+            // Hide untouched folder/ssh place event-log shells; show once autonomous turns run or while active
             if (c.kind === 'place' && c.place && byProject.has(c.place)) {
-                if (c.chat === app.chat) byProject.get(c.place).push(c)
+                if (showProjectPlaceChat(c, { currentChat: app.chat, busy })) byProject.get(c.place).push(c)
                 continue
             }
             if (c.place && byProject.has(c.place)) byProject.get(c.place).push(c)
@@ -334,7 +344,7 @@ export function draw(app) {
         let projectsHtml = ''
         let convsHtml = ''
         if (v.groupBy === 'none') {
-            const visibleAll = sortChatsList(nonMain.filter((c) => !(c.kind === 'place' && c.place && byProject.has(c.place) && c.chat !== app.chat)))
+            const visibleAll = sortChatsList(nonMain.filter((c) => !(c.kind === 'place' && c.place && byProject.has(c.place) && !showProjectPlaceChat(c, { currentChat: app.chat, busy }))))
             const flatPinned = visibleAll.filter((c) => c.pinned)
             const flatRest = visibleAll.filter((c) => !c.pinned)
             projectsHtml = projHeader + filterBar

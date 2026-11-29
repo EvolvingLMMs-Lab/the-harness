@@ -160,6 +160,42 @@ class ChatSessionLifecycleTests(unittest.TestCase):
         self.assertEqual(meta["mode"], "plan")
         self.assertEqual(meta["title_source"], "default")
 
+    def test_place_chat_has_turns_tracks_real_turns_and_legacy_state_not_passive_events(self):
+        place_chat = "place-demo-proj"
+        self.chats.ensure(place_chat, kind="place", title="demo-proj", place="demo-proj")
+        row0 = next(r for r in self.chats.listing() if r["chat"] == place_chat)
+        self.assertFalse(row0["has_turns"])
+        base_updated = row0["updated"]
+
+        # Passive folder.changed events must keep has_turns=False, unread=0, and updated unchanged
+        time.sleep(0.02)
+        self.chats.record(place_chat, "event", quiet=True, kind="folder.changed", place="demo-proj", data={"path": "a.py"})
+        row1 = next(r for r in self.chats.listing() if r["chat"] == place_chat)
+        self.assertFalse(row1["has_turns"])
+        self.assertEqual(row1["unread"], 0)
+        self.assertEqual(row1["updated"], base_updated)
+
+        # Silent autonomous completion (`done`) marks has_turns=True without marking unread
+        self.chats.record(place_chat, "done", note="checked repo, nothing to report")
+        row2 = next(r for r in self.chats.listing() if r["chat"] == place_chat)
+        self.assertTrue(row2["has_turns"])
+        self.assertEqual(row2["unread"], 0)
+
+        # Autonomous reply keeps has_turns=True and marks unread + updates activity time
+        time.sleep(0.02)
+        self.chats.record(place_chat, "reply", text="Found a regression in tests")
+        row3 = next(r for r in self.chats.listing() if r["chat"] == place_chat)
+        self.assertTrue(row3["has_turns"])
+        self.assertEqual(row3["unread"], 1)
+        self.assertGreater(row3["updated"], base_updated)
+
+        # Legacy place chat with existing state.json (but no meta.has_turns) also reports has_turns=True
+        legacy_chat = "place-legacy-proj"
+        self.chats.ensure(legacy_chat, kind="place", title="legacy-proj", place="legacy-proj")
+        (self.chats.folder(legacy_chat) / "state.json").write_text("{}", encoding="utf-8")
+        legacy_row = next(r for r in self.chats.listing() if r["chat"] == legacy_chat)
+        self.assertTrue(legacy_row["has_turns"])
+
 
 if __name__ == "__main__":
     unittest.main()

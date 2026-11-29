@@ -45,6 +45,8 @@ QUIET = {"model_request", "model_reply", "model_cancelled", "wake_queued", "comp
 # Whitelist of user-facing records that mark a chat unread and represent real conversation activity.
 _ALERT_EVENTS = frozenset({"reply", "reminder", "channel", "error", "asleep", "spending_limit"})
 _SYSTEM_EVENT_KINDS = frozenset({"agent.reset", "folder.changed"})
+# Events that prove at least one real user/autonomous turn occurred in a chat.
+_TURN_EVENTS = frozenset({"user", "reply", "done", "turn_started"})
 # The records a search of the chats reads: what was said.
 SAID = ("user", "reply")
 
@@ -278,6 +280,7 @@ class Chats:
                          "base_branch": (meta.get("copy") or {}).get("base_branch"),
                          "worktree_managed": (meta.get("copy") or {}).get("managed", True) if meta.get("isolation") == "worktree" else None,
                          "workspace_locked": self.has_started(chat),
+                         "has_turns": bool(meta.get("has_turns")) or (self.folder(chat) / "state.json").exists(),
                          "archived": bool(meta.get("archived")), **({"match": match} if match is not None else {})})
         rows.sort(key=lambda row: (row["chat"] != MAIN, not row["pinned"], -row["updated"]))
         return rows
@@ -446,15 +449,20 @@ class Chats:
                 stream.write(json.dumps(row, ensure_ascii=False) + "\n")
             inc_unread = _counts_as_unread(event, data, quiet=quiet)
             bump_updated = _counts_as_activity(event, data, quiet=quiet)
-            if inc_unread or bump_updated:
+            mark_turns = event in _TURN_EVENTS
+            if inc_unread or bump_updated or mark_turns:
                 meta = self.meta(chat)
-                changed = {**meta}
-                if inc_unread:
-                    changed["unread"] = int(meta.get("unread") or 0) + 1
-                if bump_updated:
-                    changed["updated"] = now
-                    self._legacy_updated.pop(chat, None)
-                save(folder / "meta.json", changed)
+                need_turns = mark_turns and not meta.get("has_turns")
+                if inc_unread or bump_updated or need_turns:
+                    changed = {**meta}
+                    if inc_unread:
+                        changed["unread"] = int(meta.get("unread") or 0) + 1
+                    if bump_updated:
+                        changed["updated"] = now
+                        self._legacy_updated.pop(chat, None)
+                    if need_turns:
+                        changed["has_turns"] = True
+                    save(folder / "meta.json", changed)
             self.notify()
             return row
 
