@@ -175,14 +175,45 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
     return sorted(out, key=lambda row: (rank.get(row["page_id"], len(ORDER)), row["page_id"], row["advanced"], row["name"]))
 
 
-def _model_label(entry: dict) -> str:
+def _is_unresolved_default(entry: dict) -> bool:
+    provider = str(entry.get("provider") or "")
+    if not provider.startswith("acp:"):
+        return False
+    model = str(entry.get("model") or "")
+    if model and model != "default":
+        return False
+    name = str(entry.get("model_name") or entry.get("name") or "").strip()
+    source = str(entry.get("source") or "").strip()
+    return not name or name in ("its own default", "Default", "default", source)
+
+
+def _model_label(entry: dict, lang: str = "en") -> str:
+    if _is_unresolved_default(entry):
+        source = str(entry.get("source") or entry.get("provider") or "")
+        return f"{t('默认模型', 'Default model', lang)} · {source}" if source else t("默认模型", "Default model", lang)
     name = str(entry.get("model_name") or entry.get("name") or entry.get("model") or entry.get("id") or "")
     source = str(entry.get("source") or entry.get("provider") or "")
     return f"{name} · {source}" if source and source.lower() not in name.lower() else name
 
 
+def _visible_models(models_list: list, current_value: str = "") -> list:
+    """Filter out redundant unresolved `default` entries when a provider has named models."""
+    by_provider: dict[str, list] = {}
+    for entry in models_list:
+        by_provider.setdefault(str(entry.get("provider") or ""), []).append(entry)
+    out = []
+    for entries in by_provider.values():
+        has_named = any(not _is_unresolved_default(m) for m in entries)
+        for m in entries:
+            if has_named and _is_unresolved_default(m) and str(m.get("id") or "") != current_value:
+                continue
+            out.append(m)
+    return out
+
+
 async def _pick_model(host, title: str, current_value: str, lang: str, *, allow_default: bool = True) -> str | None:
-    """Interactive model picker using /api/app/models, falling back to text input offline."""
+    """Interactive model picker using /api/app/models + /api/app/models/catalog (Browse more models),
+    falling back to text input offline."""
     models_list = []
     if host is not None:
         try:
@@ -193,20 +224,68 @@ async def _pick_model(host, title: str, current_value: str, lang: str, *, allow_
     if not models_list:
         return await views.ask(title, str(current_value or ""),
                                hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang))
-    options = []
-    labels = []
+    visible = _visible_models(models_list, current_value=str(current_value or ""))
+    options: list[tuple[str, str, str]] = []
+    labels: list[str] = []
     if allow_default:
-        options.append("")
+        options.append(("id", "", ""))
         labels.append(t("跟随全局默认", "Follow global default", lang))
-    for entry in models_list:
-        options.append(str(entry.get("id") or ""))
-        labels.append(_model_label(entry))
-    cur_index = options.index(current_value) if current_value in options else 0
-    picked = await views.choose(
-        title, labels, current=cur_index,
-        hint=t("↑↓ 选择 · 输入筛选 · Enter 确认 · Esc 取消", "↑↓ move · type to filter · Enter select · Esc cancel", lang),
-    )
-    return None if picked is None else options[picked]
+    seen_providers: list[tuple[str, str]] = []
+    for entry in visible:
+        options.append(("id", str(entry.get("id") or ""), ""))
+        labels.append(_model_label(entry, lang))
+        prov = str(entry.get("provider") or "")
+        src = str(entry.get("source") or prov)
+        if prov and all(p != prov for p, _ in seen_providers):
+            seen_providers.append((prov, src))
+    for prov, src in seen_providers:
+        options.append(("more", prov, src))
+        labels.append(t(f"+ 浏览更多模型（{src}）…", f"+ Browse more models ({src})…", lang))
+    cur_index = next((i for i, (kind, val, _) in enumerate(options) if kind == "id" and val == current_value), 0)
+    while True:
+        picked = await views.choose(
+            title, labels, current=cur_index,
+            hint=t("↑↓ 选择 · 输入筛选 · Enter 确认 · Esc 取消", "↑↓ move · type to filter · Enter select · Esc cancel", lang),
+        )
+        if picked is None:
+            return None
+        kind, val, src = options[picked]
+        if kind == "id":
+            return val
+        if kind == "more" and host is not None:
+            try:
+                catalog = await asyncio.to_thread(host.get, f"/api/app/models/catalog?provider={val}")
+            except Exception as error:  # noqa: BLE001
+                await views.failed(t(f"无法获取 {src} 模型列表", f"Failed to fetch models from {src}", lang), error)
+                continue
+            rows = (catalog or {}).get("models") or []
+            if not rows:
+                await views.failed(t(f"{src} 未返回可用模型", f"{src} returned no available models", lang), "")
+                continue
+            cat_labels = [str(m.get("name") or m.get("id") or "") + (f" · {m.get('id')}" if m.get("name") and m.get("name") != m.get("id") else "") for m in rows]
+            cat_idx = await views.choose(
+                t(f"{src} 的模型", f"Models of {src}", lang),
+                cat_labels,
+                current=0,
+                hint=t("↑↓ 选择 · 输入筛选 · Enter 使用 · Esc 返回", "↑↓ move · type to filter · Enter use · Esc back", lang),
+            )
+            if cat_idx is None:
+                continue
+            chosen = rows[cat_idx]
+            try:
+                kept = await asyncio.to_thread(host.post, "/api/app/models", {
+                    "action": "use",
+                    "provider": val,
+                    "model": chosen.get("id"),
+                    **({"name": chosen.get("name")} if chosen.get("name") else {}),
+                    **({"fast": True} if val.startswith("acp:") else {}),
+                })
+                entry = (kept or {}).get("entry") or {}
+                if entry.get("id"):
+                    return str(entry["id"])
+            except Exception as error:  # noqa: BLE001
+                await views.failed(t("保存模型失败", "Failed to save model", lang), error)
+                continue
 
 
 def _rules_spec(section: str, key: str, description: dict):
@@ -548,14 +627,14 @@ async def identities_view(host, current: str | None):
                     await asyncio.to_thread(change, {"action": "rename", "id": row["id"], "name": name.strip()})
             elif key == "x":
                 if await views.confirm(t(f"删除身份 {row['id']}？", f"Delete the identity {row['id']}?", lang),
-                                       await asyncio.to_thread(_goes_with, host, row["id"]),
+                                       await asyncio.to_thread(_goes_with, host, row["id"], lang),
                                        yes=t("永久删除", "Yes, delete it and all of that", lang)):
                     await asyncio.to_thread(change, {"action": "delete", "id": row["id"]})
         except Exception as error:  # noqa: BLE001
             await views.failed(t("操作失败", "That did not work", lang), error)
 
 
-def _goes_with(host, identity: str) -> str:
+def _goes_with(host, identity: str, lang: str = "en") -> str:
     """What deleting an identity takes with it: its conversations, its channel accounts and
     what it spent (each line said even when its route does not answer)."""
     def read(path):
@@ -565,12 +644,30 @@ def _goes_with(host, identity: str) -> str:
             return None
 
     chats, channels, usage = read("chats"), read("channels"), read("usage?range=month")
-    lines = ["With it go:"]
-    lines.append(f"  conversations   {len(chats['chats'])}: " + ", ".join(str(row.get("title")) for row in chats["chats"][:6])
-                 if chats else "  conversations   (could not be read)")
-    lines.append(f"  channels        {len(channels['channels'])}: " + ", ".join(str(row.get("account")) for row in channels["channels"])
-                 if channels else "  channels        (could not be read)")
-    lines.append(f"  spent           ${float(usage.get('cost_usd') or 0):.2f} in the last 30 days, {int((usage.get('calls') or {}).get('total') or 0)} calls"
-                 if usage and "calls" in usage else "  spent           (could not be read)")
-    lines.append("  and its persona, memory, skills and tree of reactions. the-harness agent backup keeps a copy first.")
+    unread = t("（无法读取）", "(could not be read)", lang)
+    lines = [t("以下内容将一并删除：", "With it go:", lang)]
+    if chats:
+        titles = ", ".join(str(row.get("title")) for row in chats["chats"][:6])
+        lines.append(t(f"  对话      {len(chats['chats'])} 个：{titles}",
+                       f"  conversations   {len(chats['chats'])}: {titles}", lang))
+    else:
+        lines.append(t(f"  对话      {unread}", f"  conversations   {unread}", lang))
+    if channels:
+        accts = ", ".join(str(row.get("account")) for row in channels["channels"])
+        lines.append(t(f"  频道账号  {len(channels['channels'])} 个：{accts}",
+                       f"  channels        {len(channels['channels'])}: {accts}", lang))
+    else:
+        lines.append(t(f"  频道账号  {unread}", f"  channels        {unread}", lang))
+    if usage and "calls" in usage:
+        spent = float(usage.get("cost_usd") or 0)
+        calls = int((usage.get("calls") or {}).get("total") or 0)
+        lines.append(t(f"  近30天    ${spent:.2f}，共 {calls} 次调用",
+                       f"  spent           ${spent:.2f} in the last 30 days, {calls} calls", lang))
+    else:
+        lines.append(t(f"  近30天    {unread}", f"  spent           {unread}", lang))
+    lines.append(t(
+        "  以及人设、记忆、技能和行为树。可先运行 the-harness agent backup 备份。",
+        "  and its persona, memory, skills and tree of reactions. the-harness agent backup keeps a copy first.",
+        lang,
+    ))
     return "\n".join(lines)

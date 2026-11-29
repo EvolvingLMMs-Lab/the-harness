@@ -55,7 +55,19 @@ export function when(seconds, { day = true } = {}) {
     if (d.toDateString() === y.toDateString()) return tt('昨天', 'yesterday')
     return day ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : hm
 }
-export const usd = (v) => '$' + (Number(v) || 0).toFixed(2)
+export const usd = (v) => {
+    const n = Number(v) || 0
+    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`
+}
+export function formatDuration(seconds, { calls = 0 } = {}) {
+    const s = Number(seconds) || 0
+    if (s <= 0) return calls > 0 ? '—' : tt('0 秒', '0 s')
+    if (s < 1) return `${Math.round(s * 1000)}ms`
+    if (s < 60) return tt(`${s.toFixed(1)} 秒`, `${s.toFixed(1)}s`)
+    const m = Math.floor(s / 60), r = Math.round(s % 60)
+    if (m < 60) return tt(`${m} 分 ${r} 秒`, `${m}m ${r}s`)
+    return tt(`${Math.floor(m / 60)} 小时 ${m % 60} 分`, `${Math.floor(m / 60)}h ${m % 60}m`)
+}
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[m])
 
 // a model id as people read it: deepseek/deepseek-v4.1-flash → DeepSeek V4.1 Flash

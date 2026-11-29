@@ -13,7 +13,7 @@
 //     keys and local models are one list. Settings › Model changes the default.
 import { esc, tt, modelName } from './i18n.js'
 import { get, post, failed, agent } from './api.js'
-import { $, ic, toast, said, menu, closeMenu, confirm, dialog, closeDialog } from './ui.js'
+import { $, ic, toast, said, menu, closeMenu, overlayHost, confirm, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
 import { renderAttachments, attachmentUrl, openAttachmentPreview, isImageAttachment } from './attachments.js'
 import { perChat } from './prefs.js'
@@ -1250,7 +1250,7 @@ function buildModelCatalogData(app, extraCatalog, onPickDone) {
         }
     }
     const buildItems = () => {
-        const groups = models.bySource(listed)
+        const groups = models.bySource(listed, { activeId: active && active.id, defaultId: base && base.id })
         if (!groups.length) return [{ note: tt('还没有已配置的模型', 'No configured models yet') }]
         return groups.flatMap((g) => {
             const cat = extraCatalog.get(g.provider) || []
@@ -1276,7 +1276,7 @@ function buildModelCatalogData(app, extraCatalog, onPickDone) {
             const hasConcrete = g.models.some((m) => m.model && m.model !== 'default') || inlineCat.length > 0
             const needMore = !hasConcrete && !extraCatalog.has(g.provider)
             return [
-                { head: g.source, badge: g.via },
+                { head: g.source, badge: g.badge },
                 ...rows,
                 ...extraRows,
                 ...(needMore ? [{
@@ -1326,7 +1326,7 @@ function openModelOptionsPopover(app, anchor) {
     root.className = 'menu model-opts-menu'
     root.setAttribute('role', 'menu')
     root.setAttribute('aria-label', tt('模型与参数', 'Model and parameters'))
-    document.body.append(root)
+    ;(overlayHost() || document.body).append(root)
 
     let subEl = null
     let activeSubKey = null
@@ -1478,7 +1478,7 @@ function openModelOptionsPopover(app, anchor) {
             }
         }
 
-        document.body.append(sub)
+        ;(overlayHost() || document.body).append(sub)
         sub.addEventListener('mouseenter', cancelHover)
         if (force) sub.style.animation = 'none'
         subEl = sub

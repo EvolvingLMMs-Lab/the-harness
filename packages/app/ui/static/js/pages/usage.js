@@ -1,7 +1,7 @@
 // Settings › Usage (Identity): KPI strip with today's budget prioritized at the top,
 // daily activity chart, and tabbed breakdown (By chat / By model / By type) with search,
 // sorting, hide-deleted filter, Top-N pagination, and click-to-open chat navigation.
-import { esc, tt, usd, modelName } from '../i18n.js'
+import { esc, tt, usd, formatDuration, modelName } from '../i18n.js'
 import { post, failed } from '../api.js'
 import { $, on, dialog, closeDialog, press, toast, empty, problem, radios, mark } from '../ui.js'
 import { filterUsageRows } from '../settings_logic.js'
@@ -16,17 +16,9 @@ let hideDeleted = false
 let limit = 10
 let lastUsage = null
 
-const money = (v) => (v && v > 0 && v < 0.01 ? `$${Number(v).toFixed(4)}` : usd(v))
+const money = usd
 const day = (iso) => { const [, m, d] = String(iso || '').split('-'); return m && d ? tt(`${+m}月${+d}日`, `${+m}/${+d}`) : iso }
-
-function took(seconds, calls = 0) {
-    const s = Number(seconds) || 0
-    if (s <= 0) return calls > 0 ? '—' : tt('0 秒', '0 s')
-    if (s < 60) return tt(`${s.toFixed(1)} 秒`, `${s.toFixed(1)} s`)
-    const m = Math.floor(s / 60), r = Math.round(s % 60)
-    if (m < 60) return tt(`${m} 分 ${r} 秒`, `${m}m ${r}s`)
-    return tt(`${Math.floor(m / 60)} 小时 ${m % 60} 分`, `${Math.floor(m / 60)}h ${m % 60}m`)
-}
+const took = (seconds, calls = 0) => formatDuration(seconds, { calls })
 
 function costCell(r) {
     if (r.cost_usd > 0) return money(r.cost_usd) + (r.plan_usd > 0 ? `<small>+${money(r.plan_usd)}</small>` : '')

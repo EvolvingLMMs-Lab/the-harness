@@ -833,21 +833,6 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .pg-settings .id-dot { width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; flex: none; font: 600 11px var(--ar-mono); background: color-mix(in srgb, var(--ar-accent) 16%, transparent); color: var(--ar-accent); }
 .pg-settings .id-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pg-settings .id-pick-chev { color: var(--ar-dim); display: inline-flex; flex: none; }
-.pg-settings .id-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; background: var(--ar-bg); border: 1px solid var(--ar-line); border-radius: var(--r-md, 8px); box-shadow: 0 12px 28px rgba(0,0,0,.18); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
-.pg-settings .id-pop-q { width: 100%; padding: 5px 8px; font: 400 12.5px var(--ar-body); background: var(--ar-surface); color: var(--ar-fg); border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); }
-.pg-settings .id-pop-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.pg-settings nav button.id-item { height: auto; padding: 6px 8px; display: flex; align-items: center; gap: 8px; border-radius: var(--r-sm, 6px); width: 100%; color: var(--ar-fg); }
-.pg-settings nav button.id-item:hover { background: var(--ar-raise); }
-.pg-settings nav button.id-item.on { background: color-mix(in srgb, var(--ar-accent) 10%, var(--ar-raise)); }
-.pg-settings .id-info { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
-.pg-settings .id-info b { font: 500 13px var(--ar-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pg-settings .id-info b em { font: 500 10px var(--ar-mono); font-style: normal; color: var(--ar-accent); margin-left: 4px; }
-.pg-settings .id-info small { font: 400 11px var(--ar-mono); color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pg-settings .id-chk { color: var(--ar-accent); font-size: 12px; flex: none; }
-.pg-settings .id-empty { padding: 10px 8px; font-size: 12px; color: var(--ar-dim); text-align: center; }
-.pg-settings .id-pop-foot { border-top: 1px solid var(--ar-line); padding-top: 4px; }
-.pg-settings nav button.id-new { width: 100%; height: 28px; gap: 6px; font-size: 12.5px; color: var(--ar-accent); }
-.pg-settings nav button.id-new:hover { background: var(--ar-raise); color: var(--ar-accent); }
 .pg-settings .id-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 5px; border: 1px solid var(--ar-line); border-radius: var(--r-pill, 999px); background: var(--ar-surface); color: var(--ar-fg); font: 500 12.5px var(--ar-body); cursor: pointer; }
 .pg-settings .id-pill:hover { border-color: var(--ar-accent); }
 .pg-settings .id-pill .id-dot { width: 18px; height: 18px; border-radius: 50%; font-size: 10px; }
@@ -1017,10 +1002,6 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .usage-jump:hover { color: var(--ar-accent); text-decoration: underline; }
 .usage-more { display: flex; justify-content: center; padding: 10px 0 4px; }
 .ut .dim { color: var(--ar-dim); }
-.dlg-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin: 6px 0; }
-.dlg-grid2 label { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin: 0; }
-.dlg-grid2 label > span { width: auto; flex: none; align-self: flex-start; text-align: left; }
-@media (max-width: 560px) { .dlg-grid2 { grid-template-columns: 1fr; } }
 .tblw { overflow-x: auto; }
 .ut { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ut th { padding: 5px 8px; text-align: left; font: 400 11px var(--ar-mono); color: var(--ar-dim); border-bottom: 1px solid var(--ar-line); white-space: nowrap; }
@@ -1096,6 +1077,17 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .dlg .btn:disabled { opacity: .5; cursor: default; }
 .dlg label { display: flex; align-items: center; gap: 12px; margin: 8px 0; color: var(--ar-muted); }
 .dlg label > span:first-child { flex: none; min-width: 96px; }
+.dlg .dlg-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin: 8px 0; }
+.dlg .dlg-grid2 label { display: flex; flex-direction: column; align-items: stretch; gap: 5px; margin: 0; }
+.dlg .dlg-grid2 label > span:first-child { min-width: 0; width: auto; flex: none; text-align: left; font-size: 12.5px; }
+@media (max-width: 560px) { .dlg .dlg-grid2 { grid-template-columns: 1fr; } }
+/* unified model picker trigger (matches .field / .sr select across dialogs & settings) */
+.model-pick-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; width: 220px; max-width: 100%; height: 32px; padding: 0 10px; background: var(--ar-surface); border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); font: 400 13px var(--ar-body); color: var(--ar-fg); text-align: left; cursor: pointer; transition: border-color .12s, background .12s; }
+.model-pick-btn:hover, .model-pick-btn[aria-expanded="true"] { border-color: var(--ar-accent); }
+.model-pick-btn:disabled { opacity: .6; cursor: wait; }
+.model-pick-btn .mp-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pick-btn svg { flex: none; color: var(--ar-dim); }
+.dlg .model-pick-btn { flex: 1; width: auto; height: 34px; }
 .dlg .field { flex: 1; min-width: 0; display: flex; align-items: center; min-height: 32px; padding: 0 10px; border: 1px solid var(--ar-line); background: var(--ar-surface); color: var(--ar-fg); outline: 0; }
 .dlg .field:focus { border-color: var(--ar-accent); }
 .dlg .checks { display: flex; gap: 14px; margin: 10px 0; flex-wrap: wrap; }

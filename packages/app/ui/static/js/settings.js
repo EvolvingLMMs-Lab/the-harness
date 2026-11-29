@@ -7,12 +7,12 @@
 //     resolve cleanly so every in-app entry point keeps working.
 import { esc, tt, language, sectionName, GLOBAL_SECTIONS, IDENTITY_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
-import { $, $$, on, loading, problem, dialogOpen, menuOpen, empty } from './ui.js'
+import { $, $$, on, loading, problem, dialogOpen, menu, menuOpen, empty } from './ui.js'
 import { icon } from './icons.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
-import { resolveSection, isIdentityPage, filterIdentities, searchSettings } from './settings_logic.js'
+import { resolveSection, isIdentityPage, sortIdentities, searchSettings } from './settings_logic.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
 import * as safety from './pages/safety.js'
@@ -49,8 +49,6 @@ let own = null
 let target = null
 let ctx = null
 let navSearch = ''
-let pickerOpen = false
-let pickerQuery = ''
 
 const PLACE = {
     type: 'choice',
@@ -118,40 +116,42 @@ function context(app, id) {
     return c
 }
 
-function renderPickerPopover(app) {
+function openIdentityPicker(app, anchor) {
     const who = activeIdentity(app)
-    const rows = filterIdentities(app.identities, pickerQuery, app.identity.id)
-    const items = rows.length
-        ? rows.map((i) => {
-            const selected = i.id === who.id
-            const isActive = i.id === app.identity.id
-            const meta = [i.id, i.model || ''].filter(Boolean).join(' · ')
-            return `<button type="button" class="id-item${selected ? ' on' : ''}" data-act="settings-target" data-arg="${esc(i.id)}">`
-                + `<span class="id-dot">${esc((i.name || i.id || '?').slice(0, 1).toUpperCase())}</span>`
-                + `<span class="id-info"><b>${esc(i.name || i.id)}${isActive ? ` <em>${tt('当前', 'active')}</em>` : ''}</b><small>${esc(meta)}</small></span>`
-                + (selected ? `<span class="id-chk">✓</span>` : '')
-                + `</button>`
-        }).join('')
-        : `<div class="id-empty">${tt('没有匹配的身份', 'No matching identities')}</div>`
-    return `<div class="id-pop" data-id-pop role="dialog" aria-label="${tt('切换身份', 'Switch identity')}">`
-        + (app.identities.length > 4 || pickerQuery
-            ? `<input type="search" class="id-pop-q" data-id-search value="${esc(pickerQuery)}" placeholder="${tt('搜索身份…', 'Search identities…')}" aria-label="${tt('搜索身份', 'Search identities')}">`
-            : '')
-        + `<div class="id-pop-list">${items}</div>`
-        + `<div class="id-pop-foot"><button type="button" class="id-new" data-act="settings-new-identity">${icon('plus', 13)}<span>${tt('新建身份…', 'New identity…')}</span></button></div>`
-        + `</div>`
+    const rows = sortIdentities(app.identities, app.identity.id)
+    menu(anchor, [
+        { head: tt('身份', 'Identities') },
+        ...rows.map((i) => ({
+            label: i.name || i.id,
+            right: i.id === app.identity.id ? tt('当前', 'Active') : '',
+            sub: [i.id, i.model || ''].filter(Boolean).join(' · '),
+            checked: i.id === who.id,
+            run: () => {
+                target = i.id === app.identity.id ? null : i.id
+                const nextPage = isIdentityPage(app.section) ? app.section : 'profile'
+                open(app, nextPage)
+            },
+        })),
+    ], {
+        side: 'bottom',
+        align: 'start',
+        label: tt('切换身份', 'Switch identity'),
+        filter: rows.length > 4 ? tt('搜索身份…', 'Search identities…') : '',
+        footer: [
+            { label: tt('新建身份…', 'New identity…'), icon: 'plus', run: () => { if (app.newIdentity) app.newIdentity() } },
+        ],
+    })
 }
 
 function renderNav(app, id) {
     const who = activeIdentity(app)
     const navBtn = ([sid, zh, en]) => `<button type="button" data-act="settings" data-arg="${sid}" class="${sid === id && !navSearch ? 'on' : ''}"${sid === id && !navSearch ? ' aria-current="page"' : ''}>${tt(zh, en)}</button>`
     const switcher = `<div class="id-pick-wrap">`
-        + `<button type="button" class="id-pick${pickerOpen ? ' open' : ''}" data-act="settings-picker" aria-expanded="${pickerOpen}">`
+        + `<button type="button" class="id-pick" data-act="settings-picker" aria-haspopup="menu" aria-expanded="false">`
         + `<span class="id-dot">${esc((who.name || who.id || '?').slice(0, 1).toUpperCase())}</span>`
         + `<span class="id-pick-name">${esc(who.name || who.id)}</span>`
         + `<span class="id-pick-chev">${icon('down', 12)}</span>`
         + `</button>`
-        + (pickerOpen ? renderPickerPopover(app) : '')
         + `</div>`
     return `<div class="nt">${tt('设置', 'Settings')}</div>`
         + `<div class="nav-search"><input type="search" data-settings-search value="${esc(navSearch)}" placeholder="${tt('搜索设置…', 'Search settings…')}" aria-label="${tt('搜索设置', 'Search settings')}"></div>`
@@ -202,19 +202,6 @@ function wireNav(app) {
             }
         }
     }
-    const idq = nav.querySelector('[data-id-search]')
-    if (idq) {
-        idq.focus()
-        idq.oninput = () => {
-            pickerQuery = idq.value
-            const pos = idq.selectionStart
-            const pop = nav.querySelector('[data-id-pop]')
-            if (pop) pop.outerHTML = renderPickerPopover(app)
-            wireNav(app)
-            const next = $('.pg-settings [data-id-search]')
-            if (next) { next.focus(); try { next.setSelectionRange(pos, pos) } catch {} }
-        }
-    }
 }
 
 function renderCurrentSearch(app) {
@@ -259,13 +246,13 @@ export async function open(app, rawId, again = false) {
     }
     pane.dataset.page = markKey
     s.classList.add('open')
-    if (inNav && !again && !pickerOpen) {
+    if (inNav && !again) {
         const activeBtn = s.querySelector('nav button.on')
         if (activeBtn) activeBtn.focus({ preventScroll: true })
     }
 
     if (!again) fresh = new Set()
-    changed = again ? null : () => { if (app.section === id && !pane.contains(document.activeElement) && !dialogOpen() && !menuOpen() && !pickerOpen && !navSearch.trim()) open(app, id, true) }
+    changed = again ? null : () => { if (app.section === id && !pane.contains(document.activeElement) && !dialogOpen() && !menuOpen() && !navSearch.trim()) open(app, id, true) }
     const [settings, mine] = await Promise.all([read('/api/app/settings'), read('/api/agent/settings', { identity: who.id })])
     if (app.section !== id || pane.dataset.page !== markKey) return
     core = settings || { values: {}, schema: {} }
@@ -311,7 +298,7 @@ export async function open(app, rawId, again = false) {
 
 export function closeSettings(app) {
     const s = $('.pg-settings'), was = s.classList.contains('open')
-    pickerOpen = false; pickerQuery = ''; navSearch = ''
+    navSearch = ''
     app.section = null; s.classList.remove('open')
     if (was && (s.contains(document.activeElement) || document.activeElement === document.body)) {
         const back = $('.pg-foot .set')
@@ -324,37 +311,22 @@ export const current = () => ctx
 
 export function actions(app) {
     on('settings', (n) => {
-        navSearch = ''; pickerOpen = false; pickerQuery = ''
+        navSearch = ''
         return open(app, n.dataset.arg || app.section || 'general')
     })
     on('settings-jump', (n) => {
-        navSearch = ''; pickerOpen = false; pickerQuery = ''
+        navSearch = ''
         return open(app, n.dataset.arg || 'general')
     })
     on('settings-close', () => closeSettings(app))
-    on('settings-picker', () => {
-        pickerOpen = !pickerOpen
-        pickerQuery = ''
-        const nav = $('.pg-settings nav')
-        if (nav) { nav.innerHTML = renderNav(app, app.section || 'general'); wireNav(app) }
-    })
+    on('settings-picker', (n) => openIdentityPicker(app, n))
     on('settings-target', (n) => {
         target = n.dataset.arg === app.identity.id ? null : n.dataset.arg
-        pickerOpen = false; pickerQuery = ''
         const nextPage = isIdentityPage(app.section) ? app.section : 'profile'
         return open(app, nextPage)
     })
     on('settings-new-identity', () => {
-        pickerOpen = false; pickerQuery = ''
         if (app.newIdentity) app.newIdentity()
-    })
-    document.addEventListener('click', (e) => {
-        if (!pickerOpen) return
-        if (!e.target || !e.target.isConnected) return
-        if (e.target.closest('.id-pick-wrap') || e.target.closest('.id-pill')) return
-        pickerOpen = false; pickerQuery = ''
-        const nav = $('.pg-settings nav')
-        if (nav && app.section) { nav.innerHTML = renderNav(app, app.section); wireNav(app) }
     })
     for (const page of Object.values(PAGES)) if (page.actions) page.actions(app)
 }

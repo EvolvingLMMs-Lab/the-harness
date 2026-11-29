@@ -3,7 +3,7 @@
 //   Right: Clickable Context % (opens full Context Breakdown Inspector popover — NEVER auto-compacts!) + Today's spend (when > 0)
 import { esc, tt, usd, language } from './i18n.js'
 import { post, agent } from './api.js'
-import { $, menu, said, toast } from './ui.js'
+import { $, menu, overlayHost, said, toast } from './ui.js'
 import { icon } from './icons.js'
 import { choicesOf } from './names.js'
 
@@ -165,7 +165,7 @@ export async function openContextInspector(app, anchor) {
     pop.setAttribute('aria-label', tt('上下文分析', 'Context breakdown'))
     const cached = app.context[app.chat] || {}
     pop.innerHTML = renderInspectorHtml(cached)
-    document.body.appendChild(pop)
+    ;(overlayHost() || document.body).appendChild(pop)
 
     const position = () => {
         if (!anchor || !anchor.isConnected) return

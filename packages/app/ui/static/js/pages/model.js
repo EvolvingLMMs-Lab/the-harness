@@ -23,24 +23,22 @@ export async function draw(ctx) {
     status = s || {}; list = got.models || []; found = f || { agents: [], keys: [], local: [] }
     const llm = status.llm || {}
     const usable = list.filter((m) => m.enabled !== false)
-    const groups = models.bySource(usable)
-    const option = (m, chosen) => `<option value="${esc(m.id)}"${chosen ? ' selected' : ''}>${esc(shown(m))}</option>`
-    const grouped = (chosen, more) => groups.map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => option(m, m.id === chosen)).join('')}${more ? `<option value="more:${esc(g.provider)}">${esc(tt('浏览更多模型…', 'Browse more models…'))}</option>` : ''}</optgroup>`).join('')
+    const activeEntry = list.find((m) => m.id === llm.id) || (llm.model ? llm : null)
+    const activeLabel = activeEntry ? shown(activeEntry) : tt('选择模型…', 'Select model…')
     const state = llm.ready === false ? mark(tt('不可用', 'unavailable'), 'prop') : llm.model ? mark(tt('可用', 'ready'), 'eff') : ''
     const main = `<div class="lg">${tt('全局默认模型', 'Default model')}</div>`
         + (usable.length ? `<div class="model-defaults" data-main>`
-            + `<div class="sr" data-default-row><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b><small data-default-status></small></div><div class="ctl"><select aria-labelledby="mm-default" data-default-model data-was="${esc(llm.id || '')}">${llm.id && !usable.some((m) => m.id === llm.id) ? `<option value="" selected>${esc(shown(llm) || tt('未选择', 'none selected'))}</option>` : ''}${grouped(llm.id, true)}</select></div></div>`
+            + `<div class="sr" data-default-row><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b><small data-default-status></small></div><div class="ctl">${models.modelTriggerHtml({ label: activeLabel, attrs: `aria-labelledby="mm-default" data-default-model data-value="${esc(llm.id || '')}"` })}</div></div>`
             + `<div class="sr" data-effort-row><div><b id="mm-effort">${tt('思考强度', 'Reasoning effort')}</b></div><div class="ctl"><select aria-labelledby="mm-effort" data-default-effort data-was="${esc(ctx.value('model.reasoning_effort') || 'default')}"></select></div></div>`
             + `</div>`
             : empty(tt('暂无可用模型', 'No models configured'), ''))
         + ctx.setting('model.max_output_tokens') + ctx.setting('model.checker') + ctx.setting('model.vision')
 
-    const all = models.bySource(list)
+    const all = models.bySource(list, { defaultId: llm.id })
     const saved = all.map((g) => {
-        const hasNamed = g.models.some((m) => m.model && m.model !== 'default')
-        const visible = g.models.filter((m) => !(hasNamed && m.model === 'default' && m.id !== llm.id))
-        return `<div class="lg">${esc(g.source)} ${mark(g.via, g.kind === 'plan' ? 'eff' : 'none')}</div>`
-            + visible.map((m) => row({
+        const badge = g.badge ? ` ${mark(g.badge, g.kind === 'plan' ? 'eff' : 'none')}` : ''
+        return `<div class="lg">${esc(g.source)}${badge}</div>`
+            + g.models.map((m) => row({
                 title: esc(models.modelLabel(m, { inGroup: true })),
                 sub: esc([m.model && m.model !== 'default' ? m.model : '', (m.efforts || []).length ? tt(`思考强度：${m.efforts.map(models.effortLabel).join('、')}`, `effort: ${m.efforts.map(models.effortLabel).join(', ')}`) : tt('思考强度不可调', 'no effort levels')].filter(Boolean).join(' · ')),
                 marks: (m.id === llm.id ? mark(tt('默认', 'default'), 'own') : '') + (m.enabled === false ? mark(tt('已停用', 'off'), 'off') : ''),
@@ -74,12 +72,10 @@ export async function draw(ctx) {
     return main + saved + here + others
 }
 
-async function applyDefaultModel(base, effort, statusNode) {
-    const prev = base.dataset.was || ''
-    const nextId = base.value
-    if (!nextId || nextId === prev) return
-    const m = list.find((x) => x.id === nextId)
-    if (!m) return
+async function applyDefaultModel(base, effort, statusNode, chosen) {
+    const prev = base.dataset.value || ''
+    const m = chosen || list.find((x) => x.id === prev)
+    if (!m || m.id === prev) return
     const busy = ((await c.get('/api/agent/life', { identity: c.app.identity.id })) || {}).busy || []
     if (busy.length) {
         const go = await confirm({
@@ -87,20 +83,21 @@ async function applyDefaultModel(base, effort, statusNode) {
             text: tt(`${busy.length} 个对话正在运行；下一次调用将切换至新模型。`, `${busy.length} chat${busy.length === 1 ? '' : 's'} running; the new model takes effect on the next call.`),
             yes: tt('切换', 'Switch'), no: tt('取消', 'Cancel'),
         })
-        if (!go) { base.value = prev; return }
+        if (!go) return
     }
     base.disabled = true
     if (statusNode) statusNode.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
     const r = await post('/api/app/onboard', { provider: m.provider, model: m.model, base_url: m.base_url || null })
     base.disabled = false
     if (!(r.ok && r.data && r.data.ok)) {
-        base.value = prev
         const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('未收到响应', 'No response')
         if (statusNode) statusNode.innerHTML = `<span class="c-failed">✕ ${esc(why)}</span>`
         flash(base.parentElement, why, { error: true, fix: (r.data && r.data.fix) || r.fix || '' })
         return
     }
-    base.dataset.was = nextId
+    base.dataset.value = m.id
+    const lbl = base.querySelector('.mp-label')
+    if (lbl) lbl.textContent = shown(m)
     if (statusNode) statusNode.textContent = ''
     flash(base.parentElement, tt('已保存', 'Saved'))
     await c.app.modelHint()
@@ -114,26 +111,26 @@ export function wire(ctx, pane) {
     const effort = box.querySelector('[data-default-effort]')
     const statusNode = box.querySelector('[data-default-status]')
     const levels = () => {
-        const m = list.find((x) => x.id === base.value) || {}, hasLevels = (m.efforts || []).length > 0
+        const m = list.find((x) => x.id === (base.dataset.value || '')) || {}, hasLevels = (m.efforts || []).length > 0
         const cur = effort.value || effort.dataset.was || 'default'
         const keep = hasLevels && m.efforts.includes(cur) ? cur : 'default'
         effort.innerHTML = ['default', ...(m.efforts || [])].map((e) => `<option value="${esc(e)}"${e === keep ? ' selected' : ''}>${esc(models.effortLabel(e))}</option>`).join('')
         effort.disabled = !hasLevels
     }
-    base.onchange = async () => {
-        if (base.value.startsWith('more:')) {
-            const p = base.value.slice(5), g = models.bySource(list).find((x) => x.provider === p)
-            base.value = base.dataset.was || ''
-            return models.more(p, g ? g.source : p, {
-                then: async (kept) => {
-                    await c.reload()
-                    const fresh = $('.pg-settings [data-default-model]')
-                    if (fresh && kept && kept.id) { fresh.value = kept.id; await applyDefaultModel(fresh, $('.pg-settings [data-default-effort]'), $('.pg-settings [data-default-status]')) }
-                },
-            })
-        }
-        levels()
-        await applyDefaultModel(base, effort, statusNode)
+    base.onclick = () => {
+        models.openModelPicker(base, {
+            modelsList: list,
+            selectedId: base.dataset.value || '',
+            defaultId: (status && status.llm && status.llm.id) || '',
+            align: 'end',
+            onAddProvider: () => add(),
+            onCatalogModels: (allModels) => { list = allModels },
+            onSelect: async (m, allModels) => {
+                if (Array.isArray(allModels)) list = allModels
+                if (!m) return
+                await applyDefaultModel(base, effort, statusNode, m)
+            },
+        })
     }
     effort.onchange = async () => {
         const prev = effort.dataset.was || 'default'

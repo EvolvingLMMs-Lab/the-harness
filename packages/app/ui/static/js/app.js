@@ -701,6 +701,7 @@ async function loadIdentity(preloaded) {
 
 function idMenu(anchor) {
     const places = (app.life.places || []).length
+    const upd = update.menuItem(app)
     menu(anchor, [
         { head: tt('身份', 'Identities') },
         ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
@@ -708,11 +709,17 @@ function idMenu(anchor) {
                 ? `${i.id} · ${tt(`${places} 个环境`, `${places} place${places === 1 ? '' : 's'}`)} · ${usd((app.usage.today || {}).cost_usd)} ${tt('今天', 'today')}`
                 : [i.id, i.model || ''].filter(Boolean).join(' · '),
             run: () => { if (i.id !== app.identity.id) useIdentity(i.id) } })),
-        '-', update.menuItem(app),
-        { label: tt('编辑当前身份与人设…', 'Edit identity & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
-        { label: tt('新建身份…', 'New identity…'), icon: 'plus', run: newIdentity },
-        { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
-    ], { side: 'top', label: tt('身份', 'Identities') })
+    ], {
+        side: 'top',
+        label: tt('身份', 'Identities'),
+        filter: app.identities.length > 4 ? tt('搜索身份…', 'Search identities…') : '',
+        footer: [
+            upd,
+            { label: tt('编辑当前身份与人设…', 'Edit identity & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
+            { label: tt('新建身份…', 'New identity…'), icon: 'plus', run: () => newIdentity() },
+            { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
+        ].filter(Boolean),
+    })
 }
 
 async function useIdentity(id) {
@@ -741,38 +748,87 @@ app.identityGone = async (id) => {
     return useIdentity((left.find((i) => i.current) || left[0]).id)
 }
 
-async function newIdentity() {
+async function newIdentity(initial = {}) {
     const [gotModels, appStatus] = await Promise.all([get('/api/app/models'), get('/api/app')])
-    const usable = ((gotModels && gotModels.models) || []).filter((m) => m.enabled !== false)
-    const groups = models.bySource(usable)
+    let allModels = (gotModels && gotModels.models) || []
     const llm = (appStatus && appStatus.llm) || {}
     const defaultLabel = llm.model ? models.modelLabel(llm) : tt('未配置', 'Not set')
-    const groupedModels = groups.map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => `<option value="${esc(m.id)}">${esc(models.modelLabel(m))}</option>`).join('')}</optgroup>`).join('')
     const sortedIds = sortIdentities(app.identities, app.identity.id)
+    let selectedModelId = initial.modelId || ''
+    const modelTriggerLabel = (id) => {
+        if (!id) return tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
+        const hit = allModels.find((m) => m.id === id)
+        return hit ? models.modelLabel(hit) : id
+    }
 
     const d = dialog(`<h5>${tt('新建身份', 'New identity')}</h5>
 <div class="dlg-grid2">
-<label><span>${tt('显示名', 'Display name')}</span><input class="field" data-name placeholder="${tt('例如：代码助手', 'e.g. Code Assistant')}"></label>
-<label><span>ID</span><input class="field" data-id pattern="[A-Za-z0-9_-]+" placeholder="code-assistant" spellcheck="false"></label>
+<label><span>${tt('显示名', 'Display name')}</span><input class="field" data-name value="${esc(initial.name || '')}" placeholder="${tt('例如：代码助手', 'e.g. Code Assistant')}"></label>
+<label><span>ID</span><input class="field" data-id value="${esc(initial.id || '')}" pattern="[A-Za-z0-9_-]+" placeholder="code-assistant" spellcheck="false"></label>
 </div>
-<label><span>${tt('默认模型', 'Model')}</span><select class="field" data-model><option value="">${esc(tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`))}</option>${groupedModels}</select></label>
+<label><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(selectedModelId), attrs: `data-model data-value="${esc(selectedModelId)}"` })}</label>
 <div class="dlg-grid2">
-<label><span>${tt('每日额度（美元）', 'Daily budget (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" placeholder="${tt('不限', 'Unlimited')}"></label>
-<label><span>${tt('无计费调用上限', 'Daily unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" placeholder="${tt('不限', 'Unlimited')}"></label>
+<label><span>${tt('每日额度（美元）', 'Daily budget (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" value="${esc(initial.budget || '')}" placeholder="${tt('不限', 'Unlimited')}"></label>
+<label><span>${tt('无计费调用上限', 'Daily unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(initial.calls || '')}" placeholder="${tt('不限', 'Unlimited')}"></label>
 </div>
-<label><span>${tt('自主运行', 'Autonomous mode')}</span><select class="field" data-proactive><option value="off" selected>${tt('关闭（仅在被调用时响应）', 'Off (only when invoked)')}</option><option value="learn_only">${tt('只为学习', 'Only to learn')}</option><option value="on">${tt('打开', 'On')}</option></select></label>
-<label><span>${tt('初始化方式', 'Start from')}</span><select class="field" data-from><option value="">${tt('空白创建', 'Blank identity')}</option>${sortedIds.map((i) => `<option value="${esc(i.id)}">${esc(tt('克隆：', 'Clone: '))}${esc(i.name)} (${esc(i.id)})</option>`).join('')}</select></label>
+<label><span>${tt('自主运行', 'Autonomous mode')}</span><select class="field" data-proactive><option value="off"${(!initial.proactive || initial.proactive === 'off') ? ' selected' : ''}>${tt('关闭（仅在被调用时响应）', 'Off (only when invoked)')}</option><option value="learn_only"${initial.proactive === 'learn_only' ? ' selected' : ''}>${tt('只为学习', 'Only to learn')}</option><option value="on"${initial.proactive === 'on' ? ' selected' : ''}>${tt('打开', 'On')}</option></select></label>
+<label><span>${tt('初始化方式', 'Start from')}</span><select class="field" data-from><option value="">${tt('空白创建', 'Blank identity')}</option>${sortedIds.map((i) => `<option value="${esc(i.id)}"${initial.from === i.id ? ' selected' : ''}>${esc(tt('克隆：', 'Clone: '))}${esc(i.name)} (${esc(i.id)})</option>`).join('')}</select></label>
 <div class="checks" data-clone-opts hidden>
-<label class="check"><input type="checkbox" data-clone-persona checked><span>${tt('人设', 'Persona')}</span></label>
-<label class="check"><input type="checkbox" data-clone-skills checked><span>${tt('技能与行为树', 'Skills & reactions')}</span></label>
-<label class="check"><input type="checkbox" data-clone-memory><span>${tt('记忆', 'Memory')}</span></label>
+<label class="check"><input type="checkbox" data-clone-persona${initial.clonePersona === false ? '' : ' checked'}><span>${tt('人设', 'Persona')}</span></label>
+<label class="check"><input type="checkbox" data-clone-skills${initial.cloneSkills === false ? '' : ' checked'}><span>${tt('技能与行为树', 'Skills & reactions')}</span></label>
+<label class="check"><input type="checkbox" data-clone-memory${initial.cloneMemory ? ' checked' : ''}><span>${tt('记忆', 'Memory')}</span></label>
 </div>
-<label data-soul-row><span>${tt('角色说明', 'Role note')}</span><input class="field" data-soul placeholder="${tt('选填，将写入 SOUL.md', 'Optional; added to SOUL.md')}"></label>
+<label data-soul-row><span>${tt('角色说明', 'Role note')}</span><input class="field" data-soul value="${esc(initial.soul || '')}" placeholder="${tt('选填，将写入 SOUL.md', 'Optional; added to SOUL.md')}"></label>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('创建', 'Create')}</button></div>`)
     const name = d.querySelector('[data-name]'), id = d.querySelector('[data-id]'), fromSel = d.querySelector('[data-from]'), res = d.querySelector('.res')
+    const modelBtn = d.querySelector('[data-model]')
     const cloneBox = d.querySelector('[data-clone-opts]'), soulRow = d.querySelector('[data-soul-row]')
+    if (initial.idTouched) id.dataset.touched = '1'
     name.oninput = () => { if (!id.dataset.touched) id.value = slugifyIdentityId(name.value) }
     id.oninput = () => { id.dataset.touched = '1' }
+    const captureDraft = () => ({
+        name: name.value,
+        id: id.value,
+        idTouched: !!id.dataset.touched,
+        modelId: selectedModelId,
+        budget: d.querySelector('[data-budget]').value,
+        calls: d.querySelector('[data-calls]').value,
+        proactive: d.querySelector('[data-proactive]').value,
+        from: fromSel.value,
+        clonePersona: d.querySelector('[data-clone-persona]').checked,
+        cloneSkills: d.querySelector('[data-clone-skills]').checked,
+        cloneMemory: d.querySelector('[data-clone-memory]').checked,
+        soul: d.querySelector('[data-soul]').value,
+    })
+    modelBtn.onclick = () => {
+        models.openModelPicker(modelBtn, {
+            modelsList: allModels,
+            selectedId: selectedModelId,
+            defaultId: llm.id || '',
+            defaultLabel,
+            allowDefault: true,
+            onCatalogModels: (updated) => { allModels = updated },
+            onBrowseMore: (provider, source, currentModel) => {
+                const draft = captureDraft()
+                models.more(provider, source, {
+                    current: currentModel,
+                    onCancel: () => newIdentity(draft),
+                    then: (kept) => newIdentity({ ...draft, modelId: (kept && kept.id) || draft.modelId }),
+                })
+            },
+            onAddProvider: () => {
+                const draft = captureDraft()
+                onboarding.modelDialog(app, { after: async () => { await app.modelHint(); newIdentity(draft) } })
+            },
+            onSelect: (m, updated) => {
+                if (Array.isArray(updated)) allModels = updated
+                selectedModelId = m ? m.id : ''
+                modelBtn.dataset.value = selectedModelId
+                const lbl = modelBtn.querySelector('.mp-label')
+                if (lbl) lbl.textContent = modelTriggerLabel(selectedModelId)
+            },
+        })
+    }
     const syncSource = () => {
         const cloning = !!fromSel.value
         cloneBox.hidden = !cloning
@@ -790,7 +846,7 @@ async function newIdentity() {
         const from = fromSel.value
         const budgetRaw = d.querySelector('[data-budget]').value.trim()
         const callsRaw = d.querySelector('[data-calls]').value.trim()
-        const modelVal = d.querySelector('[data-model]').value
+        const modelVal = selectedModelId
         const proactive = d.querySelector('[data-proactive]').value
         const soulVal = d.querySelector('[data-soul]').value.trim()
         const payload = {
