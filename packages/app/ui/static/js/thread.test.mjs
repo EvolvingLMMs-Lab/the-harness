@@ -921,3 +921,77 @@ test('UI JS copy stays free of retired colloquial and telegraphic phrases', () =
     }
     assert.deepEqual(hits, [], `retired UI phrases found:\n${hits.join('\n')}`)
 })
+
+test('draft attachment pending reconciles without duplicate bubble or collapsing live tool logs', () => {
+    // 1. Draft-staged image (id: null) reconciles cleanly against server confirmed file by name + size
+    const draftPending = [{
+        event: 'user',
+        optimistic: true,
+        clientId: 'p-draft-1',
+        afterSeq: 0,
+        text: 'check screenshot',
+        files: [{ id: null, name: 'image.png', mime: 'image/png', size: 18030, url: '', previewUrl: 'blob:local-img' }],
+    }]
+    const serverUser = {
+        seq: 3,
+        event: 'user',
+        text: 'check screenshot',
+        files: [{ id: 'fcabefde381', name: 'image.png', mime: 'image/png', size: 18030, url: '/api/app/attachments/fcabefde381' }],
+        time: 100,
+    }
+    assert.equal(reconcilePending(draftPending, [serverUser]).length, 0, 'draft attachment pending must clear when server user record arrives')
+    // Mismatched size/name must NOT falsely match
+    const otherUser = { ...serverUser, files: [{ id: 'f2', name: 'other.png', mime: 'image/png', size: 999 }] }
+    assert.equal(reconcilePending(draftPending, [otherUser]).length, 1)
+
+    // 2. Optimistic image with previewUrl renders as thumbnail (.msg-att-img), not degraded file card
+    const optHtml = rows(draftPending, { name: 'Harness', identity: 'default', chat: '__draft__', titles: {}, thinking: true, busy: true }).join('')
+    assert.match(optHtml, /class="msg-att-img"/, 'optimistic image with previewUrl must render as thumbnail')
+    assert.match(optHtml, /src="blob:local-img"/)
+
+    // 3. Even if an optimistic user record trails running task_steps, live tool logs must stay open/live
+    const recsWithOptimistic = [
+        serverUser,
+        { seq: 7, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'git status' }, result: { exit_code: 0 }, time: 101 },
+        ...draftPending,
+    ]
+    const mixedHtml = rows(recsWithOptimistic, { name: 'Harness', identity: 'default', chat: 'c-live', titles: {}, thinking: true, busy: true }).join('')
+    assert.match(mixedHtml, /class="task-live"/, 'optimistic trailing user must never settle running tool group and hide .task-live')
+    assert.match(mixedHtml, /<span class="spin"><\/span>/, 'running tool group must retain active spinner')
+})
+
+test('activity header shows live action summary + elapsed timer, and steps render ext badges + clean run previews', () => {
+    const prevLang = language()
+    try {
+        setLanguage('zh')
+        const recs = [
+            { seq: 1, event: 'user', text: 'inspect', time: 100 },
+            {
+                seq: 2, event: 'task_step', kind: 'skill', skill: 'read', ok: true,
+                args: { path: 'packages/app/ui/static/js/chat.js', start_line: 690, end_line: 835 },
+                result: { start_line: 690, end_line: 835 }, time: 101,
+            },
+            {
+                seq: 3, event: 'task_step', kind: 'skill', skill: 'run', ok: true,
+                args: { command: ['C:\\Users\\chica\\.venv\\Scripts\\python.exe', '-c', '# Inspect live sessions\nprint(1)'] },
+                result: { exit_code: 0, output: '1' }, time: 104,
+            },
+        ]
+        const html = rows(recs, {
+            name: 'Harness', identity: 'default', chat: 'c-ag', titles: {}, thinking: true, busy: true, now: 151,
+            live: { step: { skill: 'run', args: { command: 'git log -n 5 --oneline' }, label: 'Run git log -n 5 --oneline', since: 148 } },
+        }).join('')
+        // Header shows live action summary + step count + ticking elapsed timer (50s)
+        assert.match(html, /运行 git log -n 5 --oneline/, 'running header should surface live action summary')
+        assert.match(html, /class="tk ts-elapsed" data-since="101"/, 'running header should include live ticking data-since timer')
+        assert.match(html, />50s</, 'elapsed timer should show initial 50s')
+        // File read shows JS extension badge + basename while keeping full data-path
+        assert.match(html, /<span class="ts-ext is-js">JS<\/span><span class="ts-fname">chat\.js<\/span>/)
+        assert.match(html, /data-path="packages\/app\/ui\/static\/js\/chat\.js"/)
+        // Verbose python -c wrapper surfaces clean # comment preview while preserving verbatim command inside <pre>
+        assert.match(html, /<code class="ts-cmd-prev">python: Inspect live sessions<\/code>/)
+        assert.match(html, /C:\\Users\\chica\\\.venv\\Scripts\\python\.exe/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})

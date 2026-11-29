@@ -437,7 +437,7 @@ class WorkspaceEnvironment(BenchWorker):
             if ssh_client is not None and self.ssh_spec.get("os") and self.ssh_spec.get("folder"):
                 self._remote_os = str(self.ssh_spec["os"])
             else:
-                info = self.ssh_client.call("probe", {"path": self.remote_root})
+                info = self.ssh_client.call("probe", {"path": self.remote_root}, retry_on_disconnect=False)
                 if not info.get("path_exists") or not info.get("path_is_dir"):
                     if self._owns_ssh_client:
                         self.ssh_client.close()

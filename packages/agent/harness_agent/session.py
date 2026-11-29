@@ -513,13 +513,29 @@ class Session:
                 shutil.rmtree(self.run_dir, ignore_errors=True)
 
             if callable(self.runner_factory):
-                run, prepare_env, release_env = self.runner_factory(
-                    self.run_dir,
-                    restore=kept,
-                    chat=_ExplainingChat(self.chat, self._record_error),
-                    account=self.identity.account(),
-                    authority=self.authority,
-                )
+                if callable(self.on_live_step) and self.bound_place:
+                    place_title = (self.place.get("title") if isinstance(self.place, dict) else None) or self.bound_place
+                    prep_label = (
+                        f"Connecting SSH ({place_title})…"
+                        if str(self.bound_place).startswith("ssh-")
+                        else "Preparing workspace…"
+                    )
+                    try:
+                        self.on_live_step({"label": prep_label, "since": time.time()})
+                    except Exception:
+                        pass
+                try:
+                    run, prepare_env, release_env = self.runner_factory(
+                        self.run_dir,
+                        restore=kept,
+                        chat=_ExplainingChat(self.chat, self._record_error),
+                        account=self.identity.account(),
+                        authority=self.authority,
+                    )
+                except Exception:
+                    if callable(self.on_live_step):
+                        self.on_live_step(None)
+                    raise
             else:
                 run, prepare_env, release_env = self._build_local_run(kept)
 
@@ -559,7 +575,11 @@ class Session:
 
         # Wait until TaskRun reaches IDLE ("ready" or "resumed") or exits on setup error.
         if not self._ready_event.wait(timeout=60.0):
+            if callable(self.on_live_step):
+                self.on_live_step(None)
             raise RuntimeError("timed out starting chat brain")
+        if callable(self.on_live_step):
+            self.on_live_step(None)
         if self._task_run is None or self._task_run.status in ("FINISHED", "ERROR"):
             err = self._last_error
             if err is not None:

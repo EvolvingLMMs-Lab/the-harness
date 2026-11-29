@@ -271,6 +271,14 @@ app.markPendingJob = (chat, clientId, jobId) => {
         if (app.view === 'chat' && app.chat === chat) drawChat()
     }
 }
+app.updatePendingFiles = (chat, clientId, files) => {
+    const cur = app.pending[chat]
+    if (!cur || !cur.length || !clientId) return
+    const hit = cur.find((p) => p.clientId === clientId)
+    if (!hit) return
+    hit.files = Array.isArray(files) ? files : []
+    if (app.view === 'chat' && app.chat === chat) drawChat()
+}
 
 // Read the open chat: its record after what is held, the reply being written, its queue.
 let pulling = null

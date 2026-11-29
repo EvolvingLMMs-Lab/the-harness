@@ -830,7 +830,8 @@ export async function send(app, given) {
     if (isIdle && typeof app.addPending === 'function') {
         clientId = `p-${++pendingSeq}-${Date.now()}`
         const pendingFiles = sentFiles.map((f) => ({
-            id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size, url: f.url || '',
+            id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size,
+            url: f.url || '', ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
         }))
         app.addPending(chat, {
             event: 'user',
@@ -889,6 +890,11 @@ export async function send(app, given) {
                     uploadedIds.push(up.id)
                 }
                 fileIds = uploadedIds
+                if (clientId && app.identity.id === identity && typeof app.updatePendingFiles === 'function') {
+                    app.updatePendingFiles(chat, clientId, sentFiles.map((f) => ({
+                        id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size, url: f.url || '',
+                    })))
+                }
             }
             if (app.identity.id === identity && typeof app.adoptDraft === 'function') {
                 app.adoptDraft(targetChat, draftSpec, { clientId })

@@ -100,11 +100,22 @@ export function matchesPending(pending, record) {
     const optText = String(pending.text || '').trim()
     const optServerText = String(pending.serverText || pending.text || '').trim()
     if (recText !== optText && recText !== optServerText) return false
-    const optIds = (pending.files || []).map((f) => f && f.id).filter(Boolean)
-    const recIds = (record.files || []).map((f) => f && f.id).filter(Boolean)
-    if (optIds.length || recIds.length) {
-        if (optIds.length !== recIds.length) return false
-        for (let i = 0; i < optIds.length; i++) if (optIds[i] !== recIds[i]) return false
+    const optFiles = Array.isArray(pending.files) ? pending.files.filter(Boolean) : []
+    const recFiles = Array.isArray(record.files) ? record.files.filter(Boolean) : []
+    const optIds = optFiles.map((f) => f.id).filter(Boolean)
+    const recIds = recFiles.map((f) => f.id).filter(Boolean)
+    if (optFiles.length || recFiles.length) {
+        if (optFiles.length !== recFiles.length) return false
+        if (optIds.length === optFiles.length && recIds.length === recFiles.length) {
+            for (let i = 0; i < optIds.length; i++) if (optIds[i] !== recIds[i]) return false
+        } else {
+            // Draft-staged attachments may not have server ids yet: match by filename and size.
+            for (let i = 0; i < optFiles.length; i++) {
+                const of = optFiles[i], rf = recFiles[i]
+                if (String(of.name || '') !== String(rf.name || '')) return false
+                if (of.size != null && rf.size != null && Number(of.size) !== Number(rf.size)) return false
+            }
+        }
     }
     return true
 }
@@ -235,7 +246,12 @@ export function rows(records, ctx) {
                 ? `<div class="pe say me">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${foot}</div>`
                 : `<div class="pe say me media-only">${sender}${foot}</div>`
             const wrapAttr = r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"`
-            push({ html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
+            if (r.optimistic) {
+                // Optimistic placeholder must never prematurely settle an active synthetic tool group.
+                out.push({ html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
+            } else {
+                push({ html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
+            }
         } else if (ev === 'reply') {
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`
@@ -382,11 +398,49 @@ function clipSingleLine(text, limit = 84) {
     return one.length > limit ? one.slice(0, limit - 1) + '…' : one
 }
 
+function cleanRunPreview(cmdFull, fallback = 'run') {
+    const raw = String(cmdFull || '').trim()
+    if (!raw) return clipSingleLine(fallback, 84)
+    // Inline python -c "..." with a leading # comment: surface the human intent comment.
+    const pyComment = raw.match(/(?:^|\s)(?:"[^"]*python[^"]*"|[^\s]*python(?:\d+(?:\.\d+)*)?(?:\.exe)?)\s+-c\s+["']?\s*(?:\\r?\\n|\r?\n)*#\s*((?:(?!\\r|\\n)[^\r\n"'])+)/i)
+    if (pyComment && pyComment[1] && pyComment[1].trim().length >= 3) {
+        return clipSingleLine(`python: ${pyComment[1].trim()}`, 84)
+    }
+    // Strip verbose absolute executable paths (e.g. C:\Users\...\python.exe -> python, C:\Program Files\Git\usr\bin\ssh.exe -> ssh).
+    let simplified = raw.replace(
+        /^(?:"(?:[A-Za-z]:\\|\/)[^"]*?[\\/]([^\\/"']+?)(?:\.exe)?"|(?:[A-Za-z]:\\|\/)[^\s]*?[\\/]([^\s\\/]+?)(?:\.exe)?)(?=\s|$)/i,
+        (_, qName, bareName) => qName || bareName || '',
+    )
+    // Unwrap powershell -NoProfile -Command "..." wrappers to show the inner command.
+    const psInner = simplified.match(/^(?:powershell|pwsh)(?:\.exe)?\s+(?:-[a-z]+\s+)*-(?:c|command)\s+["']?(.+?)["']?$/i)
+    if (psInner && psInner[1]) simplified = psInner[1]
+    return clipSingleLine(simplified || raw, 84)
+}
+
+function fileExtTone(ext) {
+    if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return 'js'
+    if (['ts', 'tsx'].includes(ext)) return 'ts'
+    if (ext === 'py') return 'py'
+    if (['css', 'scss', 'less'].includes(ext)) return 'css'
+    if (['md', 'markdown', 'mdx'].includes(ext)) return 'md'
+    if (['json', 'jsonc', 'jsonl', 'toml', 'yaml', 'yml'].includes(ext)) return 'data'
+    if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return 'sh'
+    if (['rs', 'go', 'c', 'cpp', 'h', 'java'].includes(ext)) return 'code'
+    return 'file'
+}
+
 function fileLink(path, line = null, labelText = null) {
     const clean = String(path || '').trim()
     if (!clean) return ''
     const ln = line != null && Number(line) > 0 ? Math.floor(Number(line)) : null
-    return `<button type="button" class="ts-file" data-act="open-file" data-path="${esc(clean)}"${ln ? ` data-line="${esc(String(ln))}"` : ''} title="${esc(clean)}">${esc(labelText || clean)}</button>`
+    if (labelText) {
+        return `<button type="button" class="ts-file" data-act="open-file" data-path="${esc(clean)}"${ln ? ` data-line="${esc(String(ln))}"` : ''} title="${esc(clean)}">${esc(labelText)}</button>`
+    }
+    const base = clean.split(/[\\/]/).pop() || clean
+    const dot = base.lastIndexOf('.')
+    const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase().slice(0, 4) : ''
+    const badgeHtml = ext ? `<span class="ts-ext is-${esc(fileExtTone(ext))}">${esc(ext.toUpperCase())}</span>` : ''
+    return `<button type="button" class="ts-file" data-act="open-file" data-path="${esc(clean)}"${ln ? ` data-line="${esc(String(ln))}"` : ''} title="${esc(clean)}">${badgeHtml}<span class="ts-fname">${esc(base)}</span></button>`
 }
 
 function skillCategory(skill) {
@@ -494,7 +548,7 @@ export function formatSkillStep(s, dk = '') {
 
     if (cat === 'run') {
         const cmdFull = formatCmd(a.command ?? a.cmd ?? r.command ?? s.label ?? '')
-        const preview = clipSingleLine(cmdFull || s.label || 'run', 84)
+        const preview = cleanRunPreview(cmdFull, s.label || 'run')
         const exitCode = typeof r.exit_code === 'number' ? r.exit_code : null
         const exitBadge = exitCode !== null && exitCode !== 0
             ? `<span class="ts-exit err">exit ${esc(String(exitCode))}</span>`
@@ -744,9 +798,45 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     return `<div class="ts-row dim"><span class="ts-ok">·</span><span class="ts-t">${esc(txt)}</span></div>`
 }
 
+function formatLiveLabel(step) {
+    if (!step) return ''
+    if (typeof step === 'string') return step.trim()
+    const skill = String(step.skill || '').trim()
+    const a = step.args && typeof step.args === 'object' ? step.args : null
+    if (skill && a) {
+        const cat = skillCategory(skill)
+        if (cat === 'read') {
+            const p = String(a.path || a.file || '').trim()
+            const base = p ? (p.split(/[\\/]/).pop() || p) : ''
+            const sLn = a.start_line, eLn = a.end_line
+            const span = sLn && eLn && eLn !== sLn ? ` #L${sLn}-${eLn}` : (sLn ? ` #L${sLn}` : '')
+            return base ? `${tt('读取', 'Reading')} ${base}${span}` : tt('读取文件', 'Reading file')
+        }
+        if (cat === 'write') {
+            const p = String(a.path || a.file || '').trim()
+            const base = p ? (p.split(/[\\/]/).pop() || p) : ''
+            return base ? `${tt('编辑', 'Editing')} ${base}` : tt('编辑文件', 'Editing file')
+        }
+        if (cat === 'run') {
+            const cmd = formatCmd(a.command ?? a.cmd ?? '')
+            if (cmd) return `${tt('运行', 'Running')} ${cleanRunPreview(cmd)}`
+        }
+        if (cat === 'web_search') {
+            const q = String(a.query || a.q || '').trim()
+            if (q) return `${tt('搜索', 'Searching')} ${clipSingleLine(q, 64)}`
+        }
+        if (cat === 'mcp') {
+            const tool = String(a.tool || a.name || '').trim()
+            const full = a.server && tool && !tool.includes(a.server) ? `${a.server}/${tool}` : (tool || a.server || '')
+            if (full) return `MCP ${full}`
+        }
+    }
+    return String(step.label || skill || '').trim()
+}
+
 function renderLiveStep(step, now = null) {
     if (!step) return ''
-    const labelText = typeof step === 'string' ? step.trim() : String(step.label || step.skill || '').trim()
+    const labelText = formatLiveLabel(step)
     if (!labelText) return ''
     const since = typeof step === 'object' ? (step.since ?? step.started_at) : null
     const sinceNum = since != null && Number.isFinite(Number(since)) ? Number(since) : null
@@ -814,11 +904,21 @@ function action(a, dk = '', liveStep = null, now = null) {
     const took = dur ? `<span class="tk">${dur}</span>` : ''
     let head
     if (a.synthetic && !a.orphan) {
-        // Compact single-line header (Codex / T3 Code style): clear status first, step count secondary, no duplicate running badge.
+        // Antigravity / Codex style single-line collapsible header: live action summary (or Working) + step count + live elapsed timer.
         const countText = taskSummaryText(steps)
         const countHtml = countText ? `<span class="tk">${esc(countText)}</span>` : ''
         if (!a.end) {
-            head = `<span class="spin"></span><span class="t ts-sum">${esc(tt('工作中', 'Working'))}</span>${countHtml}`
+            const liveLabel = liveStep ? clipSingleLine(formatLiveLabel(liveStep), 72) : ''
+            const labelText = liveLabel || tt('工作中', 'Working')
+            const startNum = a.start != null && Number.isFinite(Number(a.start)) ? Number(a.start) : null
+            let liveElapsedHtml = ''
+            if (startNum != null) {
+                const initial = typeof now === 'number' && Number.isFinite(now)
+                    ? (() => { const e = Math.max(0, now - startNum); return e >= 1 ? fmtDur(e) : '' })()
+                    : ''
+                liveElapsedHtml = `<span class="tk ts-elapsed" data-since="${esc(String(startNum))}" data-min-sec="1">${esc(initial)}</span>`
+            }
+            head = `<span class="spin"></span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}${liveElapsedHtml}`
         } else if (a.end === 'done') {
             const labelText = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done')
             head = `<span class="ts-ok">✓</span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}`
