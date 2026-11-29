@@ -22,7 +22,7 @@ export function fold(records, now = Date.now() / 1000) {
         } else if (r.event === 'outcome') {
             let i = open.length - 1
             while (i >= 0 && (open[i].verb !== r.verb)) i--
-            if (i >= 0) { const s = open.splice(i, 1)[0]; s.end = t; s.cls = r.verb === 'task' ? 'task' : (r.end || 'done'); s.run = r.run }
+            if (i >= 0) { const s = open.splice(i, 1)[0]; s.end = t; s.cls = r.verb === 'task' && (!r.end || r.end === 'done') ? 'task' : (r.end || 'done'); s.run = r.run }
         } else if (r.event === 'user') marks.push({ time: t, cls: 'said' })
         else if (r.event === 'event' || r.event === 'reaction') marks.push({ time: t, cls: 'event' })
     }

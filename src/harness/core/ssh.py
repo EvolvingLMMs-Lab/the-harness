@@ -908,7 +908,7 @@ def _handle(req):
         root = _resolve_root(p["root"])
         if not shutil.which("gh", path=BASE_ENV.get("PATH")):
             return {"prs": []}
-        res = _run_tool(root, ["gh", "pr", "list", "--limit", "20", "--json", "number,title,state,url,headRefName"], timeout=6.0)
+        res = _run_tool(root, ["gh", "pr", "list", "--limit", "20", "--json", "number,title,state,isDraft,url,headRefName"], timeout=6.0)
         if res is None or res.returncode != 0 or not res.stdout.strip():
             return {"prs": []}
         try:
@@ -919,7 +919,7 @@ def _handle(req):
             return {"prs": []}
         return {"prs": [
             {"number": r.get("number"), "title": str(r.get("title") or ""), "state": str(r.get("state") or "OPEN"),
-             "url": str(r.get("url") or ""), "branch": str(r.get("headRefName") or "")}
+             "draft": bool(r.get("isDraft")), "url": str(r.get("url") or ""), "branch": str(r.get("headRefName") or "")}
             for r in rows if isinstance(r, dict)
         ]}
     if m == "proc_start":

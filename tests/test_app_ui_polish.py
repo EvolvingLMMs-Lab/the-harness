@@ -1034,3 +1034,47 @@ class AppUiPolishTests(TestCase):
         self.assertEqual(gi["diff_added"], 3)
         st_map = app_host._git_status_map(git_repo)
         self.assertEqual(sorted(st_map.keys()), ["blog/post/a.html", "blog/post/b.css"])
+
+    def test_fetch_prs_sync_preserves_draft_flag_and_state(self):
+        """Local and SSH PR queries request isDraft and expose draft boolean alongside state."""
+        from harness_app import overview as app_overview
+        from harness.core import ssh as core_ssh
+
+        sample = json.dumps([
+            {
+                "number": 211,
+                "title": "Open PR",
+                "state": "OPEN",
+                "isDraft": False,
+                "url": "https://github.com/org/repo/pull/211",
+                "headRefName": "feat/open",
+            },
+            {
+                "number": 212,
+                "title": "Draft PR",
+                "state": "OPEN",
+                "isDraft": True,
+                "url": "https://github.com/org/repo/pull/212",
+                "headRefName": "wip/draft",
+            },
+        ])
+        seen_cmds = []
+
+        def _fake_run(cmd, **kwargs):
+            seen_cmds.append(cmd)
+            return SimpleNamespace(returncode=0, stdout=sample, stderr="")
+
+        with mock.patch("shutil.which", return_value="gh"), mock.patch("subprocess.run", side_effect=_fake_run):
+            rows = app_overview._fetch_prs_sync(self.root)
+
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertIn("isDraft", seen_cmds[0][seen_cmds[0].index("--json") + 1])
+        self.assertEqual(rows[0]["state"], "OPEN")
+        self.assertFalse(rows[0]["draft"])
+        self.assertEqual(rows[1]["state"], "OPEN")
+        self.assertTrue(rows[1]["draft"])
+
+        # Verify remote SSH helper also requests isDraft and maps draft
+        ssh_src = Path(core_ssh.__file__).read_text(encoding="utf-8")
+        self.assertIn("number,title,state,isDraft,url,headRefName", ssh_src)
+        self.assertIn('"draft": bool(r.get("isDraft"))', ssh_src)

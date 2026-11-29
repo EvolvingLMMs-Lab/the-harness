@@ -334,6 +334,8 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pe.acts.sumup > summary { color: var(--ar-muted); font-family: var(--ar-body); font-size: 13px; }
 .pe.acts.sumup > summary .sum-st.is-failed { color: var(--ar-outcome-failed); font-weight: 500; }
 .pe.acts.sumup > summary .sum-st.is-refused { color: var(--ar-outcome-refused); font-weight: 500; }
+.pe.acts.sumup > summary .sum-st.is-unknown { color: var(--ar-outcome-unknown); font-weight: 500; }
+.pe.acts.sumup > summary .sum-st.is-cancelled { color: var(--ar-outcome-cancelled); font-weight: 500; }
 /* the queue and what is missing, above the composer */
 .pg-queue, .pg-notice { margin-top: 4px; margin-bottom: 0; border: 1px solid var(--ar-line); border-bottom: 0; background: var(--ar-bg); font-size: 13px; flex: none; }
 .pg-queue { max-height: 34vh; overflow-y: auto; }
@@ -434,7 +436,8 @@ dialog.att-lightbox::backdrop { background: rgba(6, 12, 20, 0.82); backdrop-filt
 .sb { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; height: 22px; padding: 0 6px; border-radius: var(--r-sm, 6px); color: inherit; white-space: nowrap; }
 .sb span { overflow: hidden; text-overflow: ellipsis; }
 button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); background: var(--ar-raise); }
-.sb.warn { color: var(--ar-outcome-failed); }
+.sb.warn { color: var(--ar-outcome-refused); }
+.sb.danger { color: var(--ar-outcome-failed); }
 .pg-empty.start { display: flex; flex-direction: column; align-items: center; gap: 8px; font-family: var(--ar-body); }
 .pg-empty.start b { font: 500 18px var(--ar-display); color: var(--ar-fg); }
 .pg-empty.start > span { max-width: 460px; margin-bottom: 8px; font-size: 13px; }
@@ -523,7 +526,10 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .ov-cnt { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: var(--r-pill, 999px); background: color-mix(in srgb, var(--ar-raise) 85%, transparent); font: 500 11px var(--ar-body); color: var(--ar-muted); }
 .ov-list { display: flex; flex-direction: column; gap: 1px; }
 .ov-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--r-sm, 6px); background: transparent; font-size: 12.5px; color: var(--ar-fg); text-decoration: none; width: 100%; text-align: left; }
-.ov-pr .i { color: var(--ar-outcome-unknown, #a855f7); }
+.ov-pr > .i, .ov-pr.is-open > .i { color: var(--ar-outcome-done); }
+.ov-pr.is-draft > .i { color: var(--ar-outcome-cancelled); }
+.ov-pr.is-merged > .i { color: var(--ar-outcome-unknown); }
+.ov-pr.is-closed > .i { color: var(--ar-outcome-failed); }
 .ov-pr-num { color: var(--ar-muted); margin-right: 4px; font-weight: 400; }
 .ov-pr-ext { flex: none; opacity: 0; color: var(--ar-muted); display: inline-flex; transition: opacity .12s; }
 .ov-pr:hover .ov-pr-ext { opacity: 1; }
@@ -533,6 +539,10 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .ov-chk { flex: none; font-size: 12px; color: var(--ar-accent); }
 .ov-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ar-accent); flex: none; }
 .ov-dot.queued { background: var(--ar-dim); }
+.ov-dot.waiting, .ov-dot.paused { background: var(--ar-outcome-refused); }
+.ov-dot.failed, .ov-dot.error { background: var(--ar-outcome-failed); }
+.ov-dot.done, .ov-dot.completed { background: var(--ar-outcome-done); }
+.ov-dot.cancelled { background: var(--ar-outcome-cancelled); }
 .ov-more { padding: 4px 8px; font-size: 12px; color: var(--ar-muted); text-align: left; border-radius: var(--r-sm, 6px); }
 .ov-more:hover { color: var(--ar-fg); background: var(--ar-raise); }
 
@@ -1085,7 +1095,7 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .ft-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ft-st { font: 600 10.5px var(--ar-mono); font-style: normal; padding: 0 4px; color: var(--ar-accent); flex: none; }
 .ft-st.st-A, .ft-st.st-\? { color: var(--ar-outcome-done); }
-.ft-st.st-D { color: var(--ar-outcome-failed); }
+.ft-st.st-D, .ft-st.st-U { color: var(--ar-outcome-failed); }
 .ft-st.st-M { color: var(--ar-outcome-refused); }
 .ft-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 16px; }
 .fv-meta { padding: 4px 12px; font: 400 11px var(--ar-mono); color: var(--ar-dim); border-bottom: 1px solid var(--ar-line); flex: none; }

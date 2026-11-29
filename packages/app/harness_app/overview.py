@@ -156,7 +156,7 @@ def _fetch_prs_sync(folder: Path) -> list[dict]:
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         res = subprocess.run(
-            ["gh", "pr", "list", "--limit", "20", "--json", "number,title,state,url,headRefName"],
+            ["gh", "pr", "list", "--limit", "20", "--json", "number,title,state,isDraft,url,headRefName"],
             cwd=str(folder),
             capture_output=True,
             text=True,
@@ -176,6 +176,7 @@ def _fetch_prs_sync(folder: Path) -> list[dict]:
                 "number": r.get("number"),
                 "title": str(r.get("title") or ""),
                 "state": str(r.get("state") or "OPEN"),
+                "draft": bool(r.get("isDraft")),
                 "url": str(r.get("url") or ""),
                 "branch": str(r.get("headRefName") or ""),
             }

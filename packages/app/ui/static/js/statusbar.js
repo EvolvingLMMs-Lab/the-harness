@@ -79,7 +79,8 @@ export function draw(app) {
         : used
             ? tt(`上下文 ${fmtTokens(used)}`, `Context ${fmtTokens(used)}`)
             : tt('上下文', 'Context')
-    rightParts.push(`<button type="button" class="sb ctx-btn${full !== null && full >= 80 ? ' warn' : ''}" data-act="ctx-inspect" aria-haspopup="dialog" aria-expanded="${activePop ? 'true' : 'false'}" data-tip="${esc(ctxTip)}">${icon('context', 12)}<span>${esc(ctxLbl)}</span></button>`)
+    const ctxTone = full === null ? '' : full >= 95 ? ' danger' : full >= 80 ? ' warn' : ''
+    rightParts.push(`<button type="button" class="sb ctx-btn${ctxTone}" data-act="ctx-inspect" aria-haspopup="dialog" aria-expanded="${activePop ? 'true' : 'false'}" data-tip="${esc(ctxTip)}">${icon('context', 12)}<span>${esc(ctxLbl)}</span></button>`)
 
     if (showSpend) {
         rightParts.push(`<button type="button" class="sb" data-act="settings" data-arg="usage" data-tip="${esc(tt('今日用量', "Today's usage"))}"><span>${usd(spent)}${day.daily_budget ? ` / ${usd(day.daily_budget)}` : ''}</span></button>`)
