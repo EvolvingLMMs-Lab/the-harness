@@ -225,10 +225,28 @@ class Learning:
                 pass
         return False
 
+    def _uses_acp_backend(self) -> bool:
+        """True when background learning would fall back to an ACP subscription backend
+        instead of a configured HTTP/local model (never spawn hidden AcpModel batch jobs)."""
+        if getattr(self.life, "review_model", None):
+            return False
+        chosen = self.identity.effective().get("learning.review_model") or self.identity.model_entry()
+        if isinstance(chosen, str) and chosen.startswith("acp:"):
+            return True
+        config_fn = getattr(self.life, "model_config_fn", None)
+        if callable(config_fn):
+            try:
+                cfg = config_fn(chosen)
+            except Exception:
+                cfg = None
+            if isinstance(cfg, dict) and cfg.get("backend") == "acp":
+                return True
+        return False
+
     def due_events(self, now) -> list[tuple[str, dict]]:
         """Due learning lifecycle events (chat.quiet, learning.consolidate_ready) to route through T_0."""
         events: list[tuple[str, dict]] = []
-        if self.mode() not in ("on", "review_first", "replay_always"):
+        if self.mode() not in ("on", "review_first", "replay_always") or self._uses_acp_backend():
             self.reviews.clear()
             return events
         for chat, ended in list(self.reviews.items()):
@@ -295,8 +313,15 @@ class Learning:
         return self.life.review_model() if hasattr(self.life, "review_model") and self.life.review_model else chat_model(chosen)
 
     def _ask(self, system, content, chat) -> dict:
+        if self._uses_acp_backend():
+            return {"propose": "nothing"}
         account = self.identity.account()
         model = self._model()
+        transport = getattr(model, "transport", None) or getattr(model, "_transport", None)
+        if not getattr(self.life, "review_model", None) and (
+            getattr(model, "backend", None) == "acp" or bool(getattr(transport, "plan", False))
+        ):
+            return {"propose": "nothing"}
         refused = account.refusal(model, whose="own")
         if refused:
             raise SpendingLimit(refused)
