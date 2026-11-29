@@ -28,6 +28,7 @@ from harness.sdk import (
 )
 from .chats import Chats
 from .state import read, save
+from .titles import INLINE_TITLE_PROMPT, extract_inline_title, strip_inline_title_stream
 
 # Maximum image size attached inline; larger images are passed by path.
 IMAGE_BYTES = 5 * 1024 * 1024
@@ -161,6 +162,7 @@ class Session:
         self.resolve_mentions = None
         self.explain = None
         self.approval_handler = None
+        self.has_out_of_band_title = None
         self.stopping = None
         self.cancellation = None
         self._lock = threading.RLock()
@@ -177,6 +179,7 @@ class Session:
         self._step_thought = ""
         self._reply_emitted = False
         self._live_suppressed = False
+        self._inline_title_active = False
         self._in_turn = False
         self._cell_tool_steps = 0
         with file_lock(self.directory / ".turn.lock"):
@@ -213,6 +216,34 @@ class Session:
         if self.on_live is not None:
             self.on_live(text, reasoning)
 
+    def _needs_inline_title(self) -> bool:
+        """Whether the next model call should emit a leading `<chat_title>...</chat_title>`."""
+        if self.chats is None or self.id not in self.chats.ids():
+            return False
+        meta = self.chats.meta(self.id)
+        if meta.get("kind") != "new":
+            return False
+        src = meta.get("title_source")
+        if src == "auto" and bool(meta.get("title_fallback")):
+            return True
+        if src == "default":
+            if callable(self.has_out_of_band_title):
+                try:
+                    if self.has_out_of_band_title():
+                        return False
+                except Exception:
+                    pass
+            return True
+        return False
+
+    def _apply_inline_title(self, title: str | None) -> None:
+        if not title or self.chats is None or not hasattr(self.chats, "set_auto_title"):
+            return
+        try:
+            self.chats.set_auto_title(self.id, title, fallback=False)
+        except Exception:
+            pass
+
     def _on_live_chunk(self, kind: str, piece: str) -> None:
         if kind == "reasoning":
             self._thought += piece
@@ -220,7 +251,16 @@ class Session:
             self._raw += piece
         else:
             return
-        visible = stream_reply_text(self._raw)
+        body = self._raw
+        if self._inline_title_active:
+            extracted, body, holding = strip_inline_title_stream(body)
+            if extracted:
+                self._apply_inline_title(extracted)
+            if holding:
+                self._live_suppressed = True
+                self._live("", self._thought)
+                return
+        visible = stream_reply_text(body)
         if visible is None:
             self._live_suppressed = True
             self._live("", self._thought)
@@ -314,6 +354,9 @@ class Session:
         summary = self.state.get("summary") or ""
         if summary:
             parts.append("Earlier conversation summary (reference data):\n" + summary)
+        self._inline_title_active = self._needs_inline_title()
+        if self._inline_title_active:
+            parts.append(INLINE_TITLE_PROMPT)
         return "\n\n".join(parts)
 
     # -- host-owned life.* tools ---------------------------------------------------------
@@ -567,7 +610,12 @@ class Session:
                 "time": time.time(),
             }
             self._save()
-            self._event("model_reply", role="dialogue", text=row.get("text") or "", usage=usage)
+            reply_text = str(row.get("text") or "")
+            if self._inline_title_active:
+                extracted, _ = extract_inline_title(reply_text)
+                if extracted:
+                    self._apply_inline_title(extracted)
+            self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
             return
         if ev in ("span_start", "span_end", "mcp_submitted", "mcp_dispatched"):
             if callable(self.on_trace_step):
@@ -645,7 +693,14 @@ class Session:
                         reason=str(row.get("summary") or row.get("result") or "")[:400])
             return
         if ev in ("agent_message", "finish"):
-            text = str(row.get("text") or "").strip()
+            raw_text = str(row.get("text") or "").strip()
+            if self._inline_title_active:
+                extracted, clean_body = extract_inline_title(raw_text)
+                if extracted:
+                    self._apply_inline_title(extracted)
+                text = clean_body.strip() or raw_text
+            else:
+                text = raw_text
             thought = self._thought or self._step_thought
             self._reply_emitted = True
             with self.chats.together():
@@ -696,6 +751,10 @@ class Session:
                 marker = "\n\nReferenced context (from @mentions"
                 if marker in body:
                     body = body.split(marker, 1)[0]
+            elif msg.get("role") == "assistant":
+                _, clean_body = extract_inline_title(body)
+                if clean_body.strip():
+                    body = clean_body
             slim.append({"role": msg.get("role", "user"), "content": body})
         self.state["messages"] = slim
 
@@ -757,7 +816,12 @@ class Session:
         self._save()
 
         if self.stopping or reason == "interrupted":
-            written = stream_reply_text(self._raw) or ""
+            raw_written = self._raw
+            if self._inline_title_active:
+                _, raw_written, holding = strip_inline_title_stream(raw_written)
+                if holding:
+                    raw_written = ""
+            written = stream_reply_text(raw_written) or ""
             stopped = Interrupted(self.stopping or "stopped")
             stopped.text = written
             raise stopped
@@ -771,6 +835,10 @@ class Session:
             raise RuntimeError(msg)
         if reason == "done":
             return None
+        if self._inline_title_active and isinstance(result, str):
+            _, clean_body = extract_inline_title(result)
+            if clean_body.strip():
+                result = clean_body.strip()
         return result
 
     def turn(self, text, *, channel=None, files=(), expanded_text=None, command=None):

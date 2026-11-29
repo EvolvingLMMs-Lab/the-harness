@@ -512,18 +512,81 @@ class AppUiPolishTests(TestCase):
             self.assertFalse(main_tools["changes"]["available"])
             self.assertFalse(main_tools["files"]["available"])
 
+    def test_inline_title_parser_and_stream_filter(self):
+        """Pure inline `<chat_title>` parser handles plain text, blocks, partial chunks, refusals, and unclosed tags."""
+        from harness_agent import titles
+
+        # Plain text & block extraction
+        t, rest = titles.extract_inline_title("<chat_title>排查附件预览问题</chat_title>\n好的，我来看看。")
+        self.assertEqual(t, "排查附件预览问题")
+        self.assertEqual(rest, "好的，我来看看。")
+
+        t2, rest2 = titles.extract_inline_title("  <chat_title>「修复自动标题」。</chat_title>\n<python>\nprint(1)\n</python>")
+        self.assertEqual(t2, "修复自动标题")
+        self.assertEqual(rest2, "<python>\nprint(1)\n</python>")
+
+        # Preserves leading indentation of next line
+        t3, rest3 = titles.extract_inline_title("<chat_title>缩进测试</chat_title>\n    indented()")
+        self.assertEqual(t3, "缩进测试")
+        self.assertEqual(rest3, "    indented()")
+
+        # Refusal strings are rejected as titles while tag is still stripped
+        t4, rest4 = titles.extract_inline_title("<chat_title>I cannot generate a title</chat_title>\nHello!")
+        self.assertIsNone(t4)
+        self.assertEqual(rest4, "Hello!")
+
+        # Non-leading tag is untouched
+        t5, rest5 = titles.extract_inline_title("Normal text mentioning <chat_title>demo</chat_title>")
+        self.assertIsNone(t5)
+        self.assertEqual(rest5, "Normal text mentioning <chat_title>demo</chat_title>")
+
+        # Incremental streaming filter
+        self.assertEqual(titles.strip_inline_title_stream("你好"), (None, "你好", False))
+        self.assertEqual(titles.strip_inline_title_stream("<div>"), (None, "<div>", False))
+        self.assertEqual(titles.strip_inline_title_stream("<chat_"), (None, "", True))
+        self.assertEqual(titles.strip_inline_title_stream("<chat_title>排查"), (None, "", True))
+        self.assertEqual(
+            titles.strip_inline_title_stream("<chat_title>排查问题</chat_title>\n正文开始"),
+            ("排查问题", "正文开始", False),
+        )
+        # Unclosed malformed tag releases once blank line or max length is exceeded
+        unclosed = "<chat_title>forgot to close\n\nActual reply body"
+        self.assertEqual(titles.strip_inline_title_stream(unclosed), (None, unclosed, False))
+        long_unclosed = "<chat_title>" + ("a" * 170)
+        self.assertEqual(titles.strip_inline_title_stream(long_unclosed), (None, long_unclosed, False))
+
     def test_auto_title_inline_model_title_upgrades_acp_fallback_and_respects_user_rename(self):
-        """ACP/external-agent chats fall back cleanly without extra calls, manual renames always win,
-        and life.write_artifact(title=...) never mutates the chat title."""
+        """ACP/external-agent chats upgrade fallback titles inline across plain text and <python> turns
+        without mutating TaskRun verbatim history, while HTTP backends avoid Turn-1 prompt overhead and
+        manual renames always win."""
         class _AcpLikeModel:
-            def __init__(self, payloads):
+            def __init__(self, payloads, *, stream_chunks=False, on_mid_stream=None):
                 self.payloads = list(payloads)
+                self.streams_text = stream_chunks
+                self.stream_chunks = stream_chunks
+                self.on_mid_stream = on_mid_stream
+                self.systems = []
 
-            def complete(self, system, messages, **kwargs):
-                return ChatReply(text=self.payloads.pop(0), usage={})
+            def complete(self, system, messages, on_text=None, **kwargs):
+                self.systems.append(system)
+                text = self.payloads.pop(0)
+                if self.stream_chunks and callable(on_text):
+                    # Stream in small chunks splitting right through <chat_title>
+                    for i in range(0, len(text), 4):
+                        on_text("text", text[i:i + 4])
+                    if callable(self.on_mid_stream):
+                        self.on_mid_stream()
+                return ChatReply(text=text, usage={})
 
-        # 1. ACP chat: fallback runs cleanly without borrowing chat model
-        model = _AcpLikeModel(["已定位原因。"])
+        # 1. ACP chat (plain-text reply): upgrades fallback live during streaming, strips tag from
+        #    visible reply & return value, preserves verbatim TaskRun.messages for ACP cache, and
+        #    disarms inline titling on Turn 2 so <chat_title> in later turns is never stripped.
+        live_seen = []
+        mid_stream_titles = []
+        model = _AcpLikeModel([
+            "<chat_title>排查 ACP 自动标题缺失</chat_title>\n已定位到根因。",
+            "<chat_title>演示标签</chat_title> 这是原文。",
+        ], stream_chunks=True)
         life = Life(
             self.identity,
             model=lambda *a, **k: model,
@@ -531,6 +594,7 @@ class AppUiPolishTests(TestCase):
         )
         self.addCleanup(life.close)
         chat_id = life.chats.new("新对话")
+        model.on_mid_stream = lambda: mid_stream_titles.append(life.chats.meta(chat_id)["title"])
         self.assertTrue(life._maybe_auto_title(chat_id, "请帮我看看为什么 ACP 后端对话没有模型自动取名"))
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and life.chats.meta(chat_id)["title_source"] == "default":
@@ -539,17 +603,94 @@ class AppUiPolishTests(TestCase):
         self.assertEqual(meta_fb["title_source"], "auto")
         self.assertTrue(meta_fb.get("title_fallback"))
 
-        # 2. Manual user rename always wins
-        manual_model = _AcpLikeModel(["好的"])
-        life2 = Life(self.identity, model=lambda *a, **k: manual_model)
+        sess = life._session(chat_id)
+        orig_live = sess.on_live
+        def _capture_live(text, reasoning):
+            if text:
+                live_seen.append(text)
+            if callable(orig_live):
+                orig_live(text, reasoning)
+        sess.on_live = _capture_live
+
+        reply1 = sess.turn("请帮我看看为什么 ACP 后端对话没有模型自动取名")
+        self.assertEqual(reply1, "已定位到根因。")
+        self.assertIn("<chat_title>", model.systems[0])
+        # Live stream never flashed <chat_title>, and title upgraded LIVE before complete() returned
+        self.assertTrue(live_seen)
+        self.assertTrue(all("<chat_title" not in chunk for chunk in live_seen))
+        self.assertEqual(mid_stream_titles[0], "排查 ACP 自动标题缺失")
+        # Chat title upgraded atomically and title_fallback cleared
+        meta_upgraded = life.chats.meta(chat_id)
+        self.assertEqual(meta_upgraded["title"], "排查 ACP 自动标题缺失")
+        self.assertEqual(meta_upgraded["title_source"], "auto")
+        self.assertFalse(meta_upgraded.get("title_fallback"))
+        # Recorded reply event is clean, while TaskRun.messages retains verbatim assistant text
+        reply_events = [r for r in life.chats.read(chat_id) if r.get("event") == "reply"]
+        self.assertEqual(reply_events[-1]["text"], "已定位到根因。")
+        assistant_msgs = [m for m in sess._task_run.messages if m.get("role") == "assistant"]
+        self.assertTrue(assistant_msgs[-1]["content"].startswith("<chat_title>排查 ACP 自动标题缺失</chat_title>"))
+
+        # Turn 2: no inline prompt injected, and literal <chat_title> in reply is preserved verbatim
+        reply2 = sess.turn("再演示一下标签")
+        self.assertNotIn("<chat_title>", model.systems[1])
+        self.assertEqual(reply2, "<chat_title>演示标签</chat_title> 这是原文。")
+        self.assertEqual(life.chats.meta(chat_id)["title"], "排查 ACP 自动标题缺失")
+
+        # 2. ACP chat (<python> tool turn): upgrades on Step 1, Step 2 drops prompt
+        tool_model = _AcpLikeModel([
+            "<chat_title>检查仓库状态</chat_title>\n<python>\nprint('ok')\n</python>",
+            "仓库状态正常。",
+        ])
+        life_tool = Life(
+            self.identity,
+            model=lambda *a, **k: tool_model,
+            model_config=lambda name=None: {"backend": "acp", "model": "claude-acp"},
+        )
+        self.addCleanup(life_tool.close)
+        chat_tool = life_tool.chats.new("新对话")
+        out_tool = life_tool._session(chat_tool).turn("帮我检查仓库状态")
+        self.assertEqual(out_tool, "仓库状态正常。")
+        self.assertEqual(life_tool.chats.meta(chat_tool)["title"], "检查仓库状态")
+        self.assertFalse(life_tool.chats.meta(chat_tool).get("title_fallback"))
+        self.assertIn("<chat_title>", tool_model.systems[0])
+        self.assertNotIn("<chat_title>", tool_model.systems[1])
+
+        # 3. BUILT_IN HTTP chat: Turn 1 does not inject inline prompt while title_source=='default';
+        #    if HTTP fails and sets title_fallback=True, inline rescues on the next turn.
+        http_model = _AcpLikeModel(["第一轮回答。", "<chat_title>HTTP 兜底升级标题</chat_title>\n第二轮回答。"])
+        life_http = Life(
+            self.identity,
+            model=lambda *a, **k: http_model,
+            model_config=lambda name=None: {"backend": "openrouter", "model": "openai/gpt-4o-mini"},
+        )
+        self.addCleanup(life_http.close)
+        chat_http = life_http.chats.new("New conversation")
+        life_http._session(chat_http).turn("hello")
+        self.assertNotIn("<chat_title>", http_model.systems[0])
+        # Simulate failed out-of-band HTTP call falling back
+        life_http.chats.set_auto_title(chat_http, "hello", fallback=True)
+        out_http2 = life_http._session(chat_http).turn("continue")
+        self.assertIn("<chat_title>", http_model.systems[1])
+        self.assertEqual(out_http2, "第二轮回答。")
+        self.assertEqual(life_http.chats.meta(chat_http)["title"], "HTTP 兜底升级标题")
+        self.assertFalse(life_http.chats.meta(chat_http).get("title_fallback"))
+
+        # 4. Manual user rename always wins
+        manual_model = _AcpLikeModel(["<chat_title>试图覆盖</chat_title>\n好的"])
+        life2 = Life(
+            self.identity,
+            model=lambda *a, **k: manual_model,
+            model_config=lambda name=None: {"backend": "acp", "model": "antigravity"},
+        )
         self.addCleanup(life2.close)
         chat_manual = life2.chats.new("New conversation")
         life2.chats.rename(chat_manual, "我的手动标题")
         life2._session(chat_manual).turn("hello")
+        self.assertNotIn("<chat_title>", manual_model.systems[0])
         self.assertEqual(life2.chats.meta(chat_manual)["title"], "我的手动标题")
         self.assertEqual(life2.chats.meta(chat_manual)["title_source"], "user")
 
-        # 3. life.write_artifact's own `title` field must NEVER be mistaken for chat title
+        # 5. life.write_artifact's own `title` field must NEVER be mistaken for chat title
         art_model = _AcpLikeModel([
             "<python>\nlife.write_artifact(name='plan.md', title='Artifact Document Heading', content='# Plan\\nbody')\n</python>",
             "方案写好了。",

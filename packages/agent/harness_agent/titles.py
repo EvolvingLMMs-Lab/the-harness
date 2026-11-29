@@ -15,6 +15,25 @@ import re
 
 MAX_TITLE_LEN = 48
 
+INLINE_TITLE_OPEN = "<chat_title>"
+INLINE_TITLE_CLOSE = "</chat_title>"
+_INLINE_TITLE_MAX_UNCLOSED = 160
+_INLINE_TITLE_RE = re.compile(
+    r"^\s*<chat_title>(.*?)</chat_title>(?:[ \t]*\r?\n+|[ \t]+)?",
+    re.IGNORECASE | re.DOTALL,
+)
+_INLINE_TITLE_REFUSAL_RE = re.compile(
+    r"^(?:i\s+(?:cannot|can't|am unable to|only)\b|sorry\b|抱歉|无法生成)",
+    re.IGNORECASE,
+)
+
+INLINE_TITLE_PROMPT = (
+    "This chat does not have a summary title yet. Start this response with a single leading "
+    "<chat_title>concise 3-7 word title in the user's language</chat_title> tag "
+    "(max 48 characters, plain text, no quotes or trailing punctuation; stripped before display), "
+    "immediately followed on the next line by your normal plain-text reply or <python> block."
+)
+
 _QUOTE_CHARS = "\"'\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f`*"
 _TITLE_PREFIX_RE = re.compile(r"^(?:title|标题|主题|conversation title)\s*[:：-]\s*", re.IGNORECASE)
 _MD_PREFIX_RE = re.compile(r"^(?:#+\s*|[-*+>]\s+|\d+[.)]\s+)+")
@@ -47,8 +66,8 @@ def clean_title(raw: str, max_len: int = MAX_TITLE_LEN) -> str:
     first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
     first_line = _TITLE_PREFIX_RE.sub("", first_line)
     first_line = _MD_PREFIX_RE.sub("", first_line)
-    first_line = _strip_quotes(first_line)
     first_line = " ".join(first_line.split()).rstrip(".。:：;；")
+    first_line = _strip_quotes(first_line).rstrip(".。:：;；")
     if len(first_line) > max_len:
         cut = first_line[: max_len - 1].rstrip()
         if " " in cut and cut.rfind(" ") >= max_len // 2:
@@ -169,3 +188,50 @@ def generate_title(seed_text: str, *, model_complete=None, max_len: int = MAX_TI
     """Generate a concise title via `model_complete(seed_text)` when given, falling back cleanly."""
     title, _ = generate_title_with_source(seed_text, model_complete=model_complete, max_len=max_len)
     return title
+
+
+def extract_inline_title(text: str, *, max_len: int = MAX_TITLE_LEN) -> tuple[str | None, str]:
+    """Extract and strip a leading `<chat_title>...</chat_title>` tag from model output.
+
+    Returns `(cleaned_title_or_none, remaining_text)`. Never mutates text that does not begin
+    with `<chat_title>`.
+    """
+    raw = str(text or "")
+    if not raw:
+        return None, ""
+    match = _INLINE_TITLE_RE.match(raw)
+    if not match:
+        return None, raw
+    cleaned = clean_title(match.group(1), max_len=max_len)
+    if cleaned and _INLINE_TITLE_REFUSAL_RE.match(cleaned):
+        cleaned = ""
+    return (cleaned or None), raw[match.end():]
+
+
+def strip_inline_title_stream(raw: str, *, max_len: int = MAX_TITLE_LEN) -> tuple[str | None, str, bool]:
+    """Incremental streaming filter for an optional leading `<chat_title>...</chat_title>`.
+
+    Returns `(extracted_title, visible_body, holding)`:
+    - Non-tag replies pass through immediately with zero buffering (`holding=False`).
+    - Partial `<chat_title...` prefixes or open tags hold briefly until `</chat_title>` arrives.
+    - Once closed, returns the cleaned title and stripped body immediately.
+    - Unclosed malformed tags exceeding `_INLINE_TITLE_MAX_UNCLOSED` chars or containing a blank
+      line release immediately so streaming never stalls.
+    """
+    text = str(raw or "")
+    if not text:
+        return None, "", False
+    if _INLINE_TITLE_RE.match(text):
+        title, rest = extract_inline_title(text, max_len=max_len)
+        return title, rest, False
+    stripped = text.lstrip()
+    if not stripped:
+        return None, "", True
+    low = stripped.lower()
+    if INLINE_TITLE_OPEN.startswith(low):
+        return None, "", True
+    if low.startswith(INLINE_TITLE_OPEN):
+        if len(stripped) > _INLINE_TITLE_MAX_UNCLOSED or "\n\n" in stripped:
+            return None, text, False
+        return None, "", True
+    return None, text, False

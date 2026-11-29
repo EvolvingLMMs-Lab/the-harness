@@ -656,6 +656,20 @@ class Life:
 
     # What comes in.
 
+    def _has_out_of_band_title(self, chat: str) -> bool:
+        """Whether `chat` can generate a model title out-of-band via a dedicated HTTP call."""
+        from .titles import build_title_model_config
+
+        if self.title_model_fn is not None:
+            return True
+        if not callable(self.model_config_fn):
+            return False
+        try:
+            model_entry = self.chats.meta(chat).get("model") if chat in self.chats.ids() else None
+            return build_title_model_config(self.model_config_fn(model_entry)) is not None
+        except Exception:
+            return False
+
     def _maybe_auto_title(self, chat: str, seed_text: str) -> bool:
         """Asynchronously generate a first-turn title when `title_source == 'default'`."""
         from .titles import complete_title_from_config, generate_title_with_source
@@ -1608,6 +1622,7 @@ class Life:
             session.on_trace_step = self.task_rows(chat)
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
             session.approval_handler = self._session_approval(chat, row)
+            session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
             session.extras = {"intend": lambda request, chat=chat: self.intend(chat, request),
                               "persona": lambda request, chat=chat: self.persona(chat, request),
                               "reaction": lambda request, chat=chat: self.owner_reaction(chat, request),
