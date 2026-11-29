@@ -729,7 +729,8 @@ function getState(host) {
             zoom: null, // { start, end } in current projection domain
             selectedId: null,
             inspectorTab: 'overview',
-            collapsedTurns: new Set(),
+            turnOrder: 'desc',
+            turnOverrides: new Map(), // turn -> true (expanded) | false (collapsed)
             wired: false,
             records: [],
             extraLanes: [],
@@ -841,6 +842,17 @@ function renderInspector(span, st) {
     </section>`
 }
 
+export function orderTurnGroups(entries, order = 'desc') {
+    const sorted = [...entries].sort((a, b) => (order === 'asc' ? a[0] - b[0] : b[0] - a[0]))
+    return sorted
+}
+
+export function isTurnCollapsed(tNum, latestTurn, overrides, { forceExpand = false } = {}) {
+    if (overrides && overrides.has(tNum)) return !overrides.get(tNum)
+    if (forceExpand) return false
+    return latestTurn !== null && tNum !== latestTurn
+}
+
 function renderPanelView(host, st) {
     const model = st.model
     if (!model || (!model.spans.length && !model.marks.length)) {
@@ -882,6 +894,9 @@ function renderPanelView(host, st) {
         </div>
         <button type="button" class="tl-chip${st.errorsOnly ? ' on' : ''}${allStats.failedCount ? ' has-err' : ''}" data-tl-errors="1" aria-pressed="${st.errorsOnly}">
             <span>${tt('失败', 'Errors')}</span>${allStats.failedCount ? `<b>${allStats.failedCount}</b>` : ''}
+        </button>
+        <button type="button" class="tl-chip" data-tl-order="1" aria-pressed="${st.turnOrder === 'asc'}" title="${st.turnOrder === 'desc' ? tt('最新轮次在前', 'Newest turn first') : tt('最早轮次在前', 'Oldest turn first')}">
+            ${icon(st.turnOrder === 'desc' ? 'down' : 'up', 12)}<span>${st.turnOrder === 'desc' ? tt('最新', 'Newest') : tt('最早', 'Oldest')}</span>
         </button>
         ${st.zoom ? `<button type="button" class="tl-chip on" data-tl-reset-zoom="1">${tt('重置缩放', 'Reset zoom')}</button>` : ''}
         <label class="tl-search">
@@ -991,9 +1006,12 @@ function renderPanelView(host, st) {
         byTurn.get(tNum).push(it.span)
     }
     const turnMeta = new Map(model.turns.map((x) => [x.turn, x]))
-    const ledgerGroups = [...byTurn.entries()].map(([tNum, list]) => {
+    const orderedTurns = orderTurnGroups(byTurn.entries(), st.turnOrder)
+    const latestTurn = byTurn.size ? Math.max(...byTurn.keys()) : null
+    const forceExpand = Boolean(st.errorsOnly || hasQuery || st.zoom)
+    const ledgerGroups = orderedTurns.map(([tNum, list]) => {
         const meta = turnMeta.get(tNum)
-        const collapsed = st.collapsedTurns.has(tNum)
+        const collapsed = isTurnCollapsed(tNum, latestTurn, st.turnOverrides, { forceExpand })
         const tStats = summarize(list)
         const tHeadTitle = tNum > 0
             ? `T${tNum}${meta && meta.title ? ` · ${meta.title}` : ''}`
@@ -1111,6 +1129,13 @@ function wirePanelEvents(host, st) {
             renderPanelView(host, st)
             return
         }
+        if (target.closest('[data-tl-order]')) {
+            st.turnOrder = st.turnOrder === 'desc' ? 'asc' : 'desc'
+            const prev = host.querySelector('.tl-ledger')
+            if (prev) prev.scrollTop = 0
+            renderPanelView(host, st)
+            return
+        }
         if (target.closest('[data-tl-reset-zoom]')) {
             st.zoom = null
             renderPanelView(host, st)
@@ -1124,8 +1149,9 @@ function wirePanelEvents(host, st) {
         const turnBtn = target.closest('[data-tl-turn]')
         if (turnBtn) {
             const tNum = Number(turnBtn.dataset.tlTurn)
-            if (st.collapsedTurns.has(tNum)) st.collapsedTurns.delete(tNum)
-            else st.collapsedTurns.add(tNum)
+            const group = turnBtn.closest('.tl-tgroup')
+            const wasCollapsed = Boolean(group && group.classList.contains('is-collapsed'))
+            st.turnOverrides.set(tNum, wasCollapsed)
             renderPanelView(host, st)
             return
         }
@@ -1153,7 +1179,12 @@ function wirePanelEvents(host, st) {
         const spanBtn = target.closest('[data-tl-span]')
         if (spanBtn) {
             const id = spanBtn.dataset.tlSpan
-            st.selectedId = st.selectedId === id ? null : id
+            const nextSel = st.selectedId === id ? null : id
+            st.selectedId = nextSel
+            if (nextSel) {
+                const sp = findSpan(nextSel)
+                if (sp && sp.turn != null) st.turnOverrides.set(sp.turn, true)
+            }
             renderPanelView(host, st)
             const row = host.querySelector(`[data-tl-row="${CSS && CSS.escape ? CSS.escape(id) : id}"]`)
             if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' })
@@ -1315,7 +1346,7 @@ export async function draw(host, records, { isCurrent, chatKey = '', onFocusReco
         st.selectedId = null
         st.query = ''
         st.errorsOnly = false
-        st.collapsedTurns = new Set()
+        st.turnOverrides = new Map()
         st.extraLanes = []
     }
     st.records = Array.isArray(records) ? records : []
