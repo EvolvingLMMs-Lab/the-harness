@@ -119,6 +119,16 @@ export const agent = {
     newChat: (identity, title, more = {}) => post('/api/agent/new_chat', { identity, title, ...more }),
     // {action: 'project', folder}: the place of that project folder, connected when it was not: {places, place}.
     places: (identity, body = {}) => post('/api/agent/places', { identity, ...body }),
+    placesList: (identity) => get('/api/agent/places', { identity }),
+    space: (identity, query = {}) => get('/api/agent/space', { identity, ...query }),
+    spaceAct: (identity, body = {}) => post('/api/agent/space', { identity, ...body }),
+    spaceStreamUrl: (identity, place = '', after = 0) => {
+        const q = new URLSearchParams({ identity })
+        if (place) q.set('place', place)
+        if (after > 0) q.set('after', String(after))
+        if (token) q.set('key', token)
+        return `/api/agent/space_stream?${q}`
+    },
     opened: (identity, chat) => post('/api/agent/opened', { identity, chat }),
     commands: (identity, chat) => get('/api/agent/commands', { identity, chat }),
     worktree: (identity, chat, more = {}) => get('/api/agent/worktree', { identity, chat, ...more }),

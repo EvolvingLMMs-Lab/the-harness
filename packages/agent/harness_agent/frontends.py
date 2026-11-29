@@ -184,6 +184,46 @@ class Client:
         # Reading a repository can take a while.
         return self.post("skill_sources", {"action": action, **given}, timeout=330)
 
+    def spaces(self) -> dict:
+        return self.get("space", op="list")
+
+    def connect_space(self, *, id=None, title=None, address=None, serve=None, token=None, role=None, proactive=None) -> dict:
+        body = {"action": "connect", "kind": "space",
+                **{k: v for k, v in (("id", id), ("title", title), ("address", address), ("serve", serve),
+                                     ("token", token), ("role", role), ("proactive", proactive)) if v is not None}}
+        return self.post("places", body)
+
+    def disconnect_space(self, place: str) -> dict:
+        return self.post("places", {"action": "disconnect", "place": place})
+
+    def space_state(self, place: str | None = None) -> dict:
+        return self.get("space", place=place, op="state")
+
+    def space_observe(self, place: str | None = None, forms: str | list | None = None) -> dict:
+        f = ",".join(forms) if isinstance(forms, (list, tuple)) else forms
+        return self.get("space", place=place, op="observe", forms=f)
+
+    def space_act(self, place: str, verb: str, *, object=None, args=None, basis=None, id=None) -> dict:
+        body = {"op": "act", "place": place, "verb": verb, "args": args or {}}
+        if object is not None:
+            body["object"] = object
+        if basis is not None:
+            body["basis"] = int(basis)
+        if id is not None:
+            body["id"] = str(id)
+        return self.post("space", body, timeout=120)
+
+    def space_edit(self, place: str, changes: list, *, basis=None, id=None) -> dict:
+        body = {"op": "edit", "place": place, "changes": list(changes)}
+        if basis is not None:
+            body["basis"] = int(basis)
+        if id is not None:
+            body["id"] = str(id)
+        return self.post("space", body, timeout=120)
+
+    def space_record(self, place: str | None = None, *, after=None, limit: int = 50) -> dict:
+        return self.get("space", place=place, op="record", after=after, limit=limit)
+
 
 def _iso(value):
     """A time for the host: ISO as given, seconds or a datetime turned into ISO."""
@@ -885,3 +925,110 @@ def library_main(words) -> int:
         return 0
 
     return _guard("library", run)
+
+
+def _format_space_outcome_line(outcome: dict | None) -> str:
+    if not isinstance(outcome, dict):
+        return "✓ done"
+    end = str(outcome.get("end") or "done")
+    mark = MARKS.get(end, "·")
+    reason = outcome.get("reason")
+    why = ": ".join(str(p) for p in (reason.get("code"), reason.get("text")) if p) if isinstance(reason, dict) else str(reason or "")
+    parts = [f"{mark} {end}" + (f" #{outcome['seq']}" if outcome.get("seq") is not None else "")]
+    if why:
+        parts.append(why)
+    if end == "unknown":
+        if outcome.get("known"):
+            parts.append(f"known={json.dumps(outcome['known'], ensure_ascii=False)}")
+        if outcome.get("unconfirmed"):
+            parts.append(f"unconfirmed={', '.join(str(x) for x in outcome['unconfirmed'])}")
+    return " · ".join(parts)
+
+
+def space_main(words) -> int:
+    """harness space [list | connect | disconnect | observe | act | edit | record]:
+    manage and interact with any connected ASP v0 Space (same host routes as GUI & TUI)."""
+    common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness space", parents=[common],
+                                     description="Connected ASP v0 Spaces: list, connect, disconnect, observe, act, edit, record")
+    commands = parser.add_subparsers(dest="what")
+    commands.add_parser("list", parents=[common], help="list connected spaces and installable space packages")
+    conn = commands.add_parser("connect", parents=[common], help="connect an external ws:// or packaged ASP space")
+    conn.add_argument("id", nargs="?", help="place id (auto-generated when omitted)")
+    conn.add_argument("--address", help="WebSocket address (ws://...)")
+    conn.add_argument("--serve", nargs="+", help="package space name and args (harness.space.serve)")
+    conn.add_argument("--title", help="display title")
+    conn.add_argument("--token", help="optional auth token")
+    conn.add_argument("--role", help="optional role to join as")
+    conn.add_argument("--proactive", choices=["off", "learn", "do"], help="autonomous policy")
+    disc = commands.add_parser("disconnect", parents=[common], help="disconnect a non-system space")
+    disc.add_argument("place")
+    obs = commands.add_parser("observe", parents=[common], help="observe a space")
+    obs.add_argument("place", nargs="?", default=None)
+    obs.add_argument("--forms", default="text", help="comma-separated observation forms")
+    act = commands.add_parser("act", parents=[common], help="execute a verb in a space as owner")
+    act.add_argument("place")
+    act.add_argument("verb")
+    act.add_argument("--object", dest="object_id", default=None)
+    act.add_argument("--args", default="{}", help="JSON object of verb arguments")
+    act.add_argument("--basis", type=int, default=None)
+    edit = commands.add_parser("edit", parents=[common], help="edit a space directly as owner")
+    edit.add_argument("place")
+    edit.add_argument("--changes", required=True, help="JSON list of ASP edit changes")
+    edit.add_argument("--basis", type=int, default=None)
+    rec = commands.add_parser("record", parents=[common], help="read recent record entries of a space")
+    rec.add_argument("place", nargs="?", default=None)
+    rec.add_argument("--after", type=int, default=None)
+    rec.add_argument("--limit", type=int, default=50)
+    args = parser.parse_args(words)
+
+    def run():
+        client = _client(args)
+        what = args.what or "list"
+        if what == "list":
+            found = client.spaces()
+            lines = [f"spaces of {client.identity}"]
+            for p in found.get("places") or []:
+                if p.get("channel"):
+                    continue
+                st = "online" if p.get("online") else "offline"
+                lines.append(f"  {str(p.get('id')):<16} {str(p.get('title') or p.get('id')):<20} {st:<8} seq {p.get('seq', 0):<6} proactive:{p.get('proactive', 'off')}")
+            if len(lines) == 1:
+                lines.append("  no spaces connected")
+            _print(args, found, lines)
+        elif what == "connect":
+            if not args.address and not args.serve:
+                raise ValueError("connect requires --address ws://... or --serve NAME")
+            res = client.connect_space(id=args.id, title=args.title, address=args.address, serve=args.serve,
+                                       token=args.token, role=args.role, proactive=args.proactive)
+            _print(args, res, [f"connected space {res.get('place')}"])
+        elif what == "disconnect":
+            res = client.disconnect_space(args.place)
+            _print(args, res, [f"disconnected space {args.place}"])
+        elif what == "observe":
+            res = client.space_observe(args.place, forms=args.forms)
+            o = res.get("observation") or {}
+            text = (((o.get("forms") or {}).get("text") or {}).get("data") or "").strip()
+            things = ((o.get("structure") or {}).get("things") or [])
+            lines = text.splitlines() if text else [f"{res.get('place')} · seq {o.get('seq', 0)} · {len(things)} things"]
+            _print(args, res, lines)
+        elif what == "act":
+            parsed_args = json.loads(args.args) if args.args else {}
+            if not isinstance(parsed_args, dict):
+                raise ValueError("--args must be a JSON object")
+            res = client.space_act(args.place, args.verb, object=args.object_id, args=parsed_args, basis=args.basis)
+            _print(args, res, [_format_space_outcome_line(res.get("outcome"))])
+        elif what == "edit":
+            parsed_changes = json.loads(args.changes)
+            if not isinstance(parsed_changes, list) or not parsed_changes:
+                raise ValueError("--changes must be a non-empty JSON list")
+            res = client.space_edit(args.place, parsed_changes, basis=args.basis)
+            _print(args, res, [_format_space_outcome_line(res.get("outcome"))])
+        elif what == "record":
+            res = client.space_record(args.place, after=args.after, limit=args.limit)
+            entries = (res.get("record") or {}).get("entries") or []
+            lines = [f"  #{e.get('seq', '?'):<5} {str(e.get('source', 'space')):<16} {e.get('type', '')}" for e in entries]
+            _print(args, res, lines or ["  no record entries"])
+        return 0
+
+    return _guard("space", run)

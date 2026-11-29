@@ -1976,6 +1976,46 @@ class Commands:
         count = sum(row["enabled"] for row in rows)
         self.note(f"{count} enabled models · /model to select · {path}")
 
+    def do_spaces(self, words):
+        """/spaces [/space | /home] [<place> | act <place> <verb> [object] [json]]:
+        first-class ASP Space browser (tui/spaces.py) or one-line generic act."""
+        from . import spaces as spaces_ui
+
+        text = str(words or "").strip()
+
+        async def run():
+            client = await self._request(self._client)
+            if client is None:
+                return
+            if text.lower().startswith("act "):
+                try:
+                    payload = spaces_ui.parse_quick_act(text)
+                except Exception as err:  # noqa: BLE001
+                    self.note(f"Use /space act <place> <verb> [object] [json] ({err})", "yellow")
+                    return
+                if not payload:
+                    self.note("Use /space act <place> <verb> [object] [json]", "yellow")
+                    return
+                res = await asyncio.to_thread(client.post, "space", payload)
+                msg, color = spaces_ui.format_outcome((res or {}).get("outcome"))
+                self.note(f"Space {payload['place']} · {payload['verb']}: {msg}", color)
+                return
+
+            def open_space_chat(chat_id: str, title: str):
+                conv = self.conversation
+                if isinstance(conv, life.AgentChat):
+                    self._follow(life.AgentChat(conv.host, conv.identity, chat_id, title))
+
+            initial_place = text or None
+            await self._view(spaces_ui.spaces_view(client, self.note, open_chat=open_space_chat, initial_place=initial_place))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_home(self, words):
+        """Alias for /spaces defaulting to `home` when invoked with no argument."""
+        arg = str(words or "").strip() or "home"
+        self.do_spaces(arg)
+
     def do_calendar(self, _):
         """/calendar: the identity's calendar by day, week and month (tui/calendar.py)."""
         async def show():

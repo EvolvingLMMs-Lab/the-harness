@@ -46,6 +46,7 @@ wait stay where they are until the queue is resumed. While the model writes a re
 it has written so far is in `live` for the frontends to show."""
 import inspect
 import json
+import os
 from pathlib import Path
 import queue
 import re
@@ -170,6 +171,9 @@ class Life:
         self.chats.record(MAIN, "life", state="started", paused=self.paused)
         for row in places_module.load(self.identity):
             self._open_place(row)
+        for row in places_module.default_system_rows(self.identity):
+            if row["id"] not in self.places:
+                self._open_place(row)
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
         self._recover_interrupted()
@@ -561,6 +565,9 @@ class Life:
                             title=label, host=raw_host, user=raw_user, port=norm_port, folder=remote_path)
 
     def disconnect(self, place) -> None:
+        existing = self.places.get(place)
+        if existing is not None and existing.row.get("system"):
+            raise ValueError("the built-in Home Space cannot be disconnected")
         found = self.places.pop(place, None)
         if found is not None:
             found.close()
@@ -649,7 +656,9 @@ class Life:
         spent = self.identity.account().day()
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused,
                 "paused_own": self.paused_own, "asleep": bool(self.asleep_since),
-                "busy": sorted(self.busy), "places": [place.describe() for place in self.places.values()],
+                "busy": sorted(self.busy),
+                "places": [{**place.describe(), "proactive": places_module.proactive(self.identity, place.row)}
+                           for place in self.places.values()],
                 "queued": len(self._queued), "held": sorted(self.holding),
                 "spent_today": spent["cost_usd"], "budget": spent["daily_budget"],
                 "intentions": len(self.intentions)}
@@ -1107,13 +1116,88 @@ class Life:
         presence = getattr(found, "presence", None)
         return presence is not None and entry.get("source") == f"presence/{presence}"
 
+    def _sync_presence(self, state: str, *, where: str = "", note: str = "", only: str | None = None) -> None:
+        """Best-effort, non-blocking projection of Life state into any connected Space that
+        declares a `presence_verb` (either in its row or in hello['harness.presence_verb'])."""
+        targets = []
+        for pid, place in list(self.places.items()):
+            if only is not None and pid != only:
+                continue
+            if place.kind != "space" or not getattr(place, "online", False) or not hasattr(place, "act"):
+                continue
+            verb = place.row.get("presence_verb") or (place.hello().get("harness.presence_verb") if hasattr(place, "hello") else None)
+            if not verb:
+                continue
+            obj = place.row.get("presence_object") or (place.hello().get("harness.presence_object") if hasattr(place, "hello") else None)
+            targets.append((place, str(verb), obj, where or pid))
+        if not targets:
+            return
+
+        def _send() -> None:
+            for place, verb, obj, loc in targets:
+                try:
+                    place.act(verb, {"state": state, "where": loc, "note": note}, obj)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_send, name="space-presence", daemon=True).start()
+
+    def _space_summaries(self, chat: str, meta: dict, max_chars: int = 1200) -> list[str]:
+        """Collect compact text observations for connected Spaces whose `context_inject` policy
+        matches this chat (`always`, or `main_and_own` for main / that space's chat / own wakes)."""
+        out = []
+        is_own = self.levels.get(chat) == "own"
+        for place in list(self.places.values()):
+            if place.kind != "space" or not getattr(place, "online", False) or not hasattr(place, "observe"):
+                continue
+            policy = str(place.row.get("context_inject") or "none").lower()
+            if policy == "always":
+                include = True
+            elif policy == "main_and_own":
+                include = (chat == MAIN or meta.get("place") == place.id or is_own)
+            else:
+                include = False
+            if not include:
+                continue
+            try:
+                obs = place.observe(forms=["text"], timeout=2.0)
+                text = str(((obs.get("forms") or {}).get("text") or {}).get("data") or "").strip()
+            except Exception:
+                continue
+            if not text:
+                continue
+            if len(text) > max_chars:
+                text = text[:max_chars].rstrip() + "\n...(truncated)"
+            title = place.row.get("title") or place.id
+            out.append(
+                f'{title} Space (place="{place.id}", act via life.act(verb, obj, args, place="{place.id}")):\n'
+                + text
+            )
+        return out
+
+    def space_chat(self, place_id: str) -> str:
+        """Ensure and return the dedicated conversation ID for a connected Space."""
+        if place_id not in self.places:
+            raise Problem(f"no place {place_id!r}", "connect the space first", code="no_place")
+        chat, _ = self._chat_of(place_id, {})
+        return chat
+
     def _event(self, place, entry) -> None:
         kind = entry.get("type") or ""
         if kind.startswith("asp.") and kind != "asp.outcome":
             return
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {"value": entry.get("data")}
-        chat, how = self._chat_of(place, entry)
+        place_obj = self.places.get(place)
+        if kind == "place.online" and place_obj is not None and place_obj.kind == "space":
+            self._sync_presence("sleeping" if self.asleep_since else "awake", where=place, only=place)
+            if not self.channel_kinds.get(place):
+                return
+        if kind == "place.offline" and place_obj is not None and place_obj.kind == "space" and not self.channel_kinds.get(place):
+            return
         own = self._own(place, entry)
+        if own and kind != "asp.outcome":
+            return
+        chat, how = self._chat_of(place, entry)
         channel = self.channel_kinds.get(place) or {}
         if channel.get("owner") and kind == channel["owner"]["bound"] and place in self.places:
             # The owner's account in this channel: approvals reach their private chat there.
@@ -1139,11 +1223,18 @@ class Life:
             self.chats.record(MAIN, "channel", account=place, pairing={key: data.get(key) for key in
                                                                       ("user", "name", "code", "expires")})
         if kind == "asp.outcome":
+            raw_reason = entry.get("reason")
+            reason_str = (
+                (raw_reason.get("text") or raw_reason.get("code"))
+                if isinstance(raw_reason, dict) else raw_reason
+            )
+            extra_outcome = {k: entry[k] for k in ("known", "unconfirmed", "effects") if entry.get(k)}
+            if entry.get("seq") is not None:
+                extra_outcome["space_seq"] = entry["seq"]
             row = self.chats.record(chat, "outcome", verb=entry.get("verb"), end=entry.get("end"),
-                                    reason=entry.get("reason"), place=place, **({"data": data} if data else {}),
-                                    **({"own": True} if own else {}))
+                                    reason=reason_str, place=place, **({"data": data} if data else {}),
+                                    **extra_outcome, **({"own": True} if own else {}))
         else:
-            place_obj = self.places.get(place)
             quiet_ws = bool(place_obj is not None and place_obj.kind in ("folder", "ssh"))
             row = self.chats.record(chat, "event", quiet=quiet_ws, kind=kind, place=place, data=data,
                                     source=entry.get("source"), addressed=bool(data.get("addressed")),
@@ -1612,7 +1703,7 @@ class Life:
                 bound_factory = _make_runner
             session = Session(self.identity, self._model(chat), session=chat,
                               chats=self.chats, place=place, bound_place=meta.get("place"),
-                              actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
+                              actor=(lambda verb, obj, args, place=None, chat=chat: self.act(chat, verb, obj, args, place=place)),
                               runner_factory=bound_factory)
             session.notes = lambda chat=chat: self.notes(chat)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
@@ -1707,6 +1798,7 @@ class Life:
                              + (f" It runs in an isolated copy of that folder, {copied['folder']} (a git worktree on the "
                                 f"branch {copied['branch']}): nothing changes in the folder itself until that branch is "
                                 "merged, so say so when you report what was done." if copied.get("folder") else ""))
+        lines.extend(self._space_summaries(chat, meta))
         if chat == MAIN or meta.get("kind") == "new":
             lines.append(OWNER_REACTION)
             lines.append("Places your owner connected (a task names one with \"place\"): " + json.dumps(
@@ -1903,6 +1995,8 @@ class Life:
                     body.acquire()
                 self.chats.update(chat, waiting=None)
                 self.busy.add(chat)
+                _where = self.chats.meta(chat).get("place") or chat
+                self._sync_presence("working", where=str(_where))
                 session = self._session(chat)
                 # The model as it is chosen now: the identity's, or this chat's own.
                 session.chat = self._model(chat)
@@ -1939,6 +2033,8 @@ class Life:
             finally:
                 self._live(chat, None, None)
                 self.busy.discard(chat)
+                if not self.busy:
+                    self._sync_presence("sleeping" if self.asleep_since else "awake")
                 if body is not None and body.locked():
                     body.release()
                 self._over(chat, job)
@@ -2160,25 +2256,29 @@ class Life:
 
     # Doing something in a place.
 
-    def act(self, chat, verb, obj, args):
-        """One action of the model in `chat`'s place: its outcome (the safety layer first)."""
+    def act(self, chat, verb, obj, args, *, place=None):
+        """One action of the model in `chat`'s place (or an explicit space `place` such as `"home"`):
+        its outcome (the safety layer first)."""
         meta = self.chats.meta(chat)
-        place = self.places.get(meta.get("place")) or (self.places.get(self.reply_to.get(chat, (None,))[0])
-                                                       if chat == MAIN else None)
-        if place is None or not hasattr(place, "act"):
-            return {"end": "refused", "reason": "this chat's place has no verbs to act with"}
+        if place is not None:
+            target = self.places.get(place)
+        else:
+            target = self.places.get(meta.get("place")) or (self.places.get(self.reply_to.get(chat, (None,))[0])
+                                                            if chat == MAIN else None)
+        if target is None or not hasattr(target, "act"):
+            return {"end": "refused", "reason": f"place {place!r} has no verbs to act with" if place else "this chat's place has no verbs to act with"}
         if self.paused:
             return {"end": "refused", "reason": "the identity is paused"}
-        verdict, reason = self.check(chat, verb, place=place, obj=obj)
+        verdict, reason = self.check(chat, verb, place=target, obj=obj)
         if verdict == "refuse":
             return {"end": "refused", "reason": reason}
         if verdict == "approve":
             state, why = self.approvals.ask(chat, f"{verb} {json.dumps(args, ensure_ascii=False)[:200]}"
-                                            + (f" ({obj})" if obj else ""), verb=verb, place=place.id)
+                                            + (f" ({obj})" if obj else ""), verb=verb, place=target.id)
             if state != "approved":
                 return {"end": "cancelled" if state == "cancelled" else "refused",
                         "reason": f"approval {state}: {why}"}
-        return place.act(verb, args, obj)
+        return target.act(verb, args, obj)
 
     def _chat_folder(self, chat) -> Path | None:
         meta = self.chats.meta(chat)
@@ -2364,7 +2464,10 @@ class Life:
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
         proactive = places_module.proactive(self.identity, row) if row else "do"
-        own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN
+        cross_chat = bool(row.get("cross_chat"))
+        if cross_chat and meta.get("place") != getattr(place, "id", None):
+            in_chat = False
+        own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN or cross_chat
         level = self.levels.get(chat, "own")
         eff = (effect or "change").lower()
         verdict, reason = safety.check(level=level, effect=eff, place_kind=row.get("kind"),
@@ -2660,7 +2763,7 @@ class Life:
             verb = ((self.channel_kinds.get(place) or {}).get("messages") or {}).get("reply")
             if found is not None and hasattr(found, "act") and verb:
                 outcome = found.act(verb, {"text": answer}, message)
-                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome)
+                self.chats.record(chat, "outcome", verb="reply", channel=channel, **self._chat_outcome(outcome))
             return
         if meta.get("kind") == "place":
             found = self.places.get(meta.get("place"))
@@ -2680,7 +2783,22 @@ class Life:
                 return
             self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
             outcome = self.act(chat, verb, obj, {"text": answer})
-            self.chats.record(chat, "outcome", verb=verb, **outcome)
+            self.chats.record(chat, "outcome", verb=verb, **self._chat_outcome(outcome))
+
+    @staticmethod
+    def _chat_outcome(outcome: dict) -> dict:
+        """Shape an ASP outcome for `chats.record()` without colliding with the chat's own `seq`."""
+        out = {}
+        for k, v in (outcome or {}).items():
+            if k == "seq":
+                if v is not None:
+                    out["space_seq"] = v
+            elif k == "reason" and isinstance(v, dict):
+                out["reason"] = v.get("text") or v.get("code")
+                out["reason_code"] = v.get("code")
+            elif v not in (None, [], {}):
+                out[k] = v
+        return out
 
 
 WAKE = """You were woken because there is something worth thinking about. Decide whether to do something and

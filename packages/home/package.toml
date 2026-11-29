@@ -1,0 +1,5 @@
+[package]
+name = "home"
+version = "0.1.0"
+summary = "An agent's persistent Home Space over the Agent Space Protocol (ASP v0)"
+harness = ">=0.87,<2"

@@ -448,24 +448,62 @@ def resume(server, body):
     return found.status()
 
 
+def _describe_place(identity, place) -> dict:
+    from . import places as places_module
+
+    info = place.describe()
+    info["proactive"] = places_module.proactive(identity, getattr(place, "row", {}) or {"id": place.id, "kind": place.kind})
+    return info
+
+
 def places(server, body):
     """POST {action: connect, kind, ...}, {action: disconnect, place} or {action: project,
     folder} (the place of that project folder, connected now when it was not: `place` is its
     id); else the places."""
+    import shlex
+    from . import places as places_module
+
     found = _life(server, body)
     if body.get("action") == "project":
         row = found.project(body.get("folder"))
-        return {"places": [place.describe() for place in found.places.values()], "place": row["id"]}
+        return {"places": [_describe_place(found.identity, place) for place in found.places.values()], "place": row["id"]}
     if body.get("action") == "ssh":
         row = found.ssh_project(body.get("host"), body.get("folder") or body.get("path") or "~",
                                 user=body.get("user"), port=body.get("port"), title=body.get("title"))
-        return {"places": [place.describe() for place in found.places.values()], "place": row["id"]}
+        return {"places": [_describe_place(found.identity, place) for place in found.places.values()], "place": row["id"]}
     if body.get("action") == "connect":
-        fields = {key: value for key, value in body.items() if key not in ("action", "identity", "kind")}
-        found.connect(body["kind"], **fields)
+        kind = body["kind"]
+        fields = {key: value for key, value in body.items() if key not in ("action", "identity", "kind") and value not in (None, "")}
+        if kind == "space":
+            if isinstance(fields.get("serve"), str):
+                fields["serve"] = shlex.split(fields["serve"])
+            if isinstance(fields.get("serve"), list) and fields["serve"]:
+                avail = {s["name"]: s for s in places_module.available_spaces()}
+                spec = avail.get(str(fields["serve"][0]))
+                if spec and spec.get("dual_identity") and "dual_identity" not in fields:
+                    fields["dual_identity"] = True
+            if not fields.get("id"):
+                raw_hint = fields.get("title") or (fields["serve"][0] if isinstance(fields.get("serve"), list) and fields["serve"] else "space")
+                base = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in str(raw_hint).lower()).strip("-")[:32] or "space"
+                if not base[0].isalnum():
+                    base = "s-" + base
+                taken = set(found.places) | {r["id"] for r in places_module.load(found.identity)}
+                cand, idx = base, 2
+                while cand in taken:
+                    cand, idx = f"{base}-{idx}", idx + 1
+                fields["id"] = cand
+        row = found.connect(kind, **fields)
+        return {
+            "places": [_describe_place(found.identity, place) for place in found.places.values()],
+            "available_spaces": places_module.available_spaces(),
+            "place": row["id"],
+        }
     elif body.get("action") == "disconnect":
         found.disconnect(body["place"])
-    return {"places": [place.describe() for place in found.places.values()]}
+    return {
+        "places": [_describe_place(found.identity, place) for place in found.places.values()],
+        "available_spaces": places_module.available_spaces(),
+    }
 
 
 def _one(value):
@@ -609,7 +647,8 @@ def settings(server, body):
         value = body.get("value")
         if section == "spaces":
             place = key.removesuffix(".proactive")
-            if place not in {row["id"] for row in places_module.load(identity)}:
+            known_places = set(found.places) | {row["id"] for row in places_module.load(identity)}
+            if place not in known_places:
                 raise Problem(f"no place {place!r} is connected to {identity.id}", "its places are listed by "
                               "harness agent about", code="no_place")
             if value not in (None, *places_module.PROACTIVE):
@@ -636,10 +675,13 @@ def settings(server, body):
     values["learning.mode"] = found.learning.mode()
     schema = {f"{section}.{key}": describe_setting(section, key, spec) for section, keys in settings_schema.items()
               for key, spec in keys.items() if spec.scope == "identity"}
+    space_rows = {row["id"]: row for row in places_module.load(identity)}
+    for pid, pobj in found.places.items():
+        space_rows.setdefault(pid, getattr(pobj, "row", {"id": pid, "kind": pobj.kind}))
     return {"identity": identity.id, "values": values, "own": identity.own(), "schema": schema,
             "agent": identity.settings(), "learning": {"mode": found.learning.mode(),
                                                         **identity.settings_section("learning")},
-            "spaces": {row["id"]: places_module.proactive(identity, row) for row in places_module.load(identity)}}
+            "spaces": {pid: places_module.proactive(identity, row) for pid, row in space_rows.items()}}
 
 
 def learned(server, body):
@@ -797,10 +839,266 @@ def worktree(server, body):
     raise Problem(f"no worktree action {action!r}", "the actions are status, list, merge and discard", code="no_action")
 
 
+
+def _resolve_space(found, body):
+    space_places = [p for p in found.places.values() if p.kind == "space"]
+    explicit = _one(body.get("place"))
+    if explicit:
+        target = found.places.get(explicit)
+        if target is not None and target.kind == "space":
+            return target, space_places, explicit
+        return None, space_places, explicit
+    if not space_places:
+        return None, space_places, None
+    preferred = next((p for p in space_places if p.row.get("system")), space_places[0])
+    return preferred, space_places, preferred.id
+
+
+def space(server, body):
+    """GET/POST /api/agent/space: generic ASP v0 Space bridge for any connected SpacePlace.
+
+    All mutating operations (`act`, `edit`) execute through the SpacePlace's dedicated human
+    Owner presence (separate from the resident agent's presence) and return full five-state
+    ASP v0 Outcomes (including `reason`, `effects`, `known`, `unconfirmed`, `seq`).
+
+    ops:
+      - list: {places, available_spaces}
+      - state (default): {place, title, online, system, proactive, owner_mode, owner_presence,
+          agent_presence, places, available_spaces, capabilities, vocabulary, observation, record, views}
+      - chat (POST): {place} -> {place, chat} (ensures dedicated conversation for this Space)
+      - observe: {place, observation}
+      - record: {place, record}
+      - views: {place, views}
+      - blob: {place, hash, media, text | data_base64}
+      - act (POST): {place, verb, object?, args?, basis?, id?} -> {place, outcome, observation, ...}
+      - edit (POST): {place, changes, basis?, id?} -> {place, outcome, observation, ...}
+    """
+    import base64
+    from . import places as places_module
+
+    found = _life(server, body)
+    op = str(_one(body.get("op")) or _one(body.get("action")) or "state").strip().lower()
+    target, space_places, wanted = _resolve_space(found, body)
+    places_list = [_describe_place(found.identity, p) for p in space_places]
+    avail = places_module.available_spaces()
+
+    if op == "list":
+        return {"places": places_list, "available_spaces": avail}
+
+    if target is None:
+        return {
+            "place": wanted,
+            "online": False,
+            "places": places_list,
+            "available_spaces": avail,
+            "views": [],
+            "record": [],
+            "error": f"no space place {wanted!r}" if wanted else "no space connected",
+        }
+
+    if op == "chat":
+        return {"place": target.id, "chat": found.space_chat(target.id)}
+
+    proactive_val = places_module.proactive(found.identity, target.row)
+
+    if not getattr(target, "online", False) or getattr(target, "environment", None) is None:
+        return {
+            "place": target.id,
+            "title": target.row.get("title") or target.id,
+            "online": False,
+            "system": bool(target.row.get("system")),
+            "proactive": proactive_val,
+            "places": places_list,
+            "available_spaces": avail,
+            "views": [],
+            "record": [],
+        }
+
+    if op == "observe":
+        raw_forms = _one(body.get("forms"))
+        forms = [f.strip() for f in str(raw_forms).split(",") if f.strip()] if raw_forms else ["text"]
+        obs = target.observe(forms=forms, timeout=10.0, as_owner=True)
+        return {
+            "place": target.id,
+            "online": True,
+            "observation": obs,
+            "owner_presence": target.owner_presence,
+            "agent_presence": target.presence,
+            "owner_mode": target.owner_mode,
+        }
+
+    if op == "record":
+        after = _one(body.get("after")) or _one(body.get("start"))
+        limit = int(_one(body.get("limit")) or 50)
+        start = int(after) if after not in (None, "") else None
+        rec = target.record(start=start, limit=max(1, min(limit, 200)), timeout=10.0, as_owner=True)
+        return {
+            "place": target.id,
+            "online": True,
+            "record": rec,
+            "owner_presence": target.owner_presence,
+            "agent_presence": target.presence,
+        }
+
+    if op == "views":
+        return {"place": target.id, "online": True, "views": target.views(timeout=10.0)}
+
+    if op == "blob":
+        content_hash = str(_one(body.get("hash")) or "").strip()
+        if not content_hash:
+            raise Problem("blob hash is required", "pass hash=<content_hash>", code="bad_request")
+        media, raw = target.blob(content_hash, timeout=10.0)
+        if media.startswith("text/") or media in ("application/json", "application/javascript"):
+            return {"place": target.id, "hash": content_hash, "media": media, "text": raw.decode("utf-8", errors="replace")}
+        return {"place": target.id, "hash": content_hash, "media": media, "data_base64": base64.b64encode(raw).decode("ascii")}
+
+    if op == "act":
+        verb = str(body.get("verb") or "").strip()
+        if not verb:
+            raise Problem("verb is required", "provide a verb name from the space vocabulary", code="bad_request")
+        obj = body.get("object")
+        args = body.get("args") if isinstance(body.get("args"), dict) else {}
+        basis = body.get("basis")
+        req_id = str(body.get("id")).strip() if body.get("id") else None
+        outcome = target.act(verb, args, obj, basis=basis, id=req_id, as_owner=True)
+        obs = None
+        try:
+            obs = target.observe(forms=["text"], timeout=10.0, as_owner=True)
+        except Exception:
+            pass
+        return {
+            "place": target.id,
+            "online": True,
+            "outcome": outcome,
+            "observation": obs,
+            "owner_presence": target.owner_presence,
+            "agent_presence": target.presence,
+            "owner_mode": target.owner_mode,
+        }
+
+    if op == "edit":
+        changes = body.get("changes")
+        if not isinstance(changes, list) or not changes:
+            raise Problem("changes list is required", "provide one or more ASP edit changes", code="bad_request")
+        basis = body.get("basis")
+        req_id = str(body.get("id")).strip() if body.get("id") else None
+        outcome = target.edit(changes, basis=basis, id=req_id, as_owner=True)
+        obs = None
+        try:
+            obs = target.observe(forms=["text"], timeout=10.0, as_owner=True)
+        except Exception:
+            pass
+        return {
+            "place": target.id,
+            "online": True,
+            "outcome": outcome,
+            "observation": obs,
+            "owner_presence": target.owner_presence,
+            "agent_presence": target.presence,
+            "owner_mode": target.owner_mode,
+        }
+
+    # Default op == "state": single round-trip snapshot for Space UI & TUI
+    obs = target.observe(forms=["text"], timeout=10.0, as_owner=True)
+    try:
+        rec = target.record(limit=50, timeout=10.0, as_owner=True)
+    except Exception:
+        rec = {"entries": []}
+    try:
+        views = target.views(timeout=10.0) if (target.capabilities().get("views") or {}).get("count") else []
+    except Exception:
+        views = []
+    # Refresh places_list after lazy owner join so owner_presence/owner_mode are current
+    places_list = [_describe_place(found.identity, p) for p in space_places]
+    return {
+        "place": target.id,
+        "title": target.row.get("title") or target.id,
+        "online": True,
+        "system": bool(target.row.get("system")),
+        "proactive": proactive_val,
+        "owner_mode": target.owner_mode,
+        "owner_presence": target.owner_presence,
+        "agent_presence": target.presence,
+        "places": places_list,
+        "available_spaces": avail,
+        "capabilities": target.capabilities(),
+        "vocabulary": target.vocabulary(),
+        "observation": obs,
+        "record": rec.get("entries", []) if isinstance(rec, dict) else [],
+        "views": views,
+    }
+
+
+def space_stream(server, body):
+    """GET /api/agent/space_stream?identity=...&place=...&after=N:
+    Server-Sent Events stream pushing real-time ASP space events, outcomes, and observations."""
+    import json
+    import time
+
+    found = _life(server, body)
+    target, _, wanted = _resolve_space(found, body)
+    cursor = int(_one(body.get("after")) or 0)
+
+    def _serve(handler):
+        nonlocal cursor
+        handler.answered = True
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "keep-alive")
+        handler.end_headers()
+        if target is None:
+            payload = {"place": wanted, "online": False, "error": "no space connected"}
+            handler.wfile.write(f"event: space\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
+            handler.wfile.flush()
+            return
+        last_ver = -1
+        last_ping = time.monotonic()
+        try:
+            while found.alive and not getattr(target, "_closing", False):
+                ver = target.stream_version()
+                entries = target.entries_since(cursor)
+                if ver != last_ver or entries:
+                    if entries:
+                        max_seq = max(int(e.get("seq") or 0) for e in entries)
+                        if max_seq > cursor:
+                            cursor = max_seq
+                    obs = None
+                    if getattr(target, "online", False) and getattr(target, "environment", None) is not None:
+                        try:
+                            obs = target.observe(forms=["text"], timeout=5.0, as_owner=True)
+                        except Exception:
+                            obs = None
+                    obs_seq = int(obs["seq"]) if isinstance(obs, dict) and isinstance(obs.get("seq"), int) else 0
+                    payload = {
+                        "place": target.id,
+                        "online": bool(getattr(target, "online", False)),
+                        "seq": max(cursor, obs_seq, int(getattr(target, "_last_seq", 0) or 0)),
+                        "entries": entries,
+                        "observation": obs,
+                        "owner_presence": target.owner_presence,
+                        "agent_presence": target.presence,
+                        "owner_mode": target.owner_mode,
+                    }
+                    handler.wfile.write(f"event: space\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    handler.wfile.flush()
+                    last_ver = ver
+                    last_ping = time.monotonic()
+                target.wait_change(ver, timeout=5.0)
+                if time.monotonic() - last_ping >= 15.0:
+                    handler.wfile.write(b": keepalive\n\n")
+                    handler.wfile.flush()
+                    last_ping = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
+
+    return _serve
+
+
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
        "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "opened": opened,
        "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
-       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "usage": usage}
+       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "space": space, "space_stream": space_stream, "memory": memory, "identities": identities, "identity": identity_change, "usage": usage}
 
 
 def identity(name=None, ask=None) -> dict:
