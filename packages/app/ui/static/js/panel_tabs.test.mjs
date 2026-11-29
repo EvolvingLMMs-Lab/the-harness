@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createTabStore, browserHostLabel, fileTabLabel, normalizeTabPath } from './panel_tabs.js'
+import { icon } from './icons.js'
 
 test('browser tabs allocate globally unique WebView-safe IDs and support multi-open', () => {
     const store = createTabStore()
@@ -95,4 +96,12 @@ test('label helpers produce compact domain and filename strings', () => {
     assert.equal(browserHostLabel(''), '')
     assert.equal(normalizeTabPath('./packages\\app/panel.js'), 'packages/app/panel.js')
     assert.equal(fileTabLabel('packages/app/ui/static/js/panel.js'), 'panel.js')
+})
+
+test('all workbench tab bar icons exist in icons.js with non-empty SVG paths', () => {
+    for (const name of ['home', 'plus', 'close', 'browser', 'file', 'files', 'changes', 'timeline']) {
+        const svg = icon(name, 14)
+        const match = svg.match(/<path d="([^"]+)"/)
+        assert.ok(match && match[1].trim().length > 0, `missing SVG path for workbench icon "${name}"`)
+    }
 })
