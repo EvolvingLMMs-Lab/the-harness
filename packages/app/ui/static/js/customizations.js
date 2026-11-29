@@ -249,9 +249,14 @@ async function renderSkills(app, body) {
     await drawDetail()
 }
 
+const chatScope = (app) => (
+    app.chatScope ? app.chatScope()
+        : (app.isDraft && app.isDraft() ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat: app.chat })
+)
+
 // ── 2. Rules (Global / Project / Persona — Memory separated into its own tab) ──
 async function renderRules(app, body) {
-    const got = await get('/api/app/rules', { identity: app.identity.id, chat: app.chat })
+    const got = await get('/api/app/rules', { identity: app.identity.id, ...chatScope(app) })
     if (!got) { body.innerHTML = problem(failed.get('/api/app/rules'), { retry: 'customizations' }); return }
     const files = (got.files || []).filter((f) => f.scope !== 'memory' && f.name !== 'MEMORY.md')
     const keyOf = (f) => `${f.scope}:${f.name}`
@@ -297,7 +302,7 @@ async function renderRules(app, body) {
         const save = e.target.closest('[data-rl-save]')
         if (save && cur && ta) {
             save.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: cur.scope, file: cur.name, text: ta.value })
+            const r = await post('/api/app/rules', { identity: app.identity.id, ...chatScope(app), scope: cur.scope, file: cur.name, text: ta.value })
             save.disabled = false
             if (!r.ok) return said(r)
             cur.text = ta.value
@@ -312,7 +317,7 @@ async function renderRules(app, body) {
 let memoryFilter = 'all'
 
 async function renderMemory(app, body) {
-    const got = await get('/api/app/rules', { identity: app.identity.id, chat: app.chat })
+    const got = await get('/api/app/rules', { identity: app.identity.id, ...chatScope(app) })
     if (!got) { body.innerHTML = problem(failed.get('/api/app/rules'), { retry: 'customizations' }); return }
     const placeId = got.place || null
     const placeTitle = got.place_title || got.project || placeId || ''
@@ -483,7 +488,7 @@ async function renderMemory(app, body) {
                 + (chosenScope === 'project' && placeId ? `place: ${JSON.stringify(placeId)}\n` : '')
                 + `---\n${content || keyVal}\n`
             const r = await post('/api/app/rules', {
-                identity: app.identity.id, chat: app.chat, scope: 'memory',
+                identity: app.identity.id, ...chatScope(app), scope: 'memory',
                 mem_scope: chosenScope, ...(chosenScope === 'project' && placeId ? { place: placeId } : {}),
                 file, text: md,
             })
@@ -532,7 +537,7 @@ async function renderMemory(app, body) {
             const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
             if (!cur || cur.scope !== 'memory') return
             arch.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory', file: cur.name, action: 'archive' })
+            const r = await post('/api/app/rules', { identity: app.identity.id, ...chatScope(app), scope: 'memory', file: cur.name, action: 'archive' })
             arch.disabled = false
             if (!r.ok) return said(r)
             selectedMemory = null
@@ -546,7 +551,7 @@ async function renderMemory(app, body) {
             const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
             if (!cur || cur.scope !== 'memory_archive') return
             rest.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: 'memory_archive', file: cur.name, action: 'restore' })
+            const r = await post('/api/app/rules', { identity: app.identity.id, ...chatScope(app), scope: 'memory_archive', file: cur.name, action: 'restore' })
             rest.disabled = false
             if (!r.ok) return said(r)
             selectedMemory = `memory:${cur.name}`
@@ -567,7 +572,7 @@ async function renderMemory(app, body) {
                 danger: true,
             }))) return
             del.disabled = true
-            const r = await post('/api/app/rules', { identity: app.identity.id, chat: app.chat, scope: cur.scope, file: cur.name, action: 'delete' })
+            const r = await post('/api/app/rules', { identity: app.identity.id, ...chatScope(app), scope: cur.scope, file: cur.name, action: 'delete' })
             del.disabled = false
             if (!r.ok) return said(r)
             selectedMemory = null
@@ -584,7 +589,7 @@ async function renderMemory(app, body) {
             const nextScope = scSel ? scSel.value : undefined
             save.disabled = true
             const r = await post('/api/app/rules', {
-                identity: app.identity.id, chat: app.chat, scope: 'memory', file: cur.name, text: ta.value,
+                identity: app.identity.id, ...chatScope(app), scope: 'memory', file: cur.name, text: ta.value,
                 ...(nextScope ? { mem_scope: nextScope, ...(nextScope === 'project' && placeId ? { place: placeId } : {}) } : {}),
             })
             save.disabled = false

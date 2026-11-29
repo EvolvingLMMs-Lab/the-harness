@@ -161,5 +161,80 @@ class ChatSessionLifecycleTests(unittest.TestCase):
         self.assertEqual(meta["title_source"], "default")
 
 
+    def test_app_rules_and_place_endpoints_support_draft_place_scope_without_weakening_id_check(self):
+        from types import SimpleNamespace
+        from harness_app import host as app_host
+
+        proj_a = Path(self.tmp.name) / "proj-a"
+        proj_a.mkdir()
+        (proj_a / "AGENTS.md").write_text("# Project A rules\n", encoding="utf-8")
+        (proj_a / "hello.txt").write_text("hello world\n", encoding="utf-8")
+
+        life = Life(self.identity, tasks=lambda row=None: None)
+        self.addCleanup(life.close)
+        life.places["proj-a"] = SimpleNamespace(
+            row={"id": "proj-a", "kind": "folder", "title": "folder · proj-a", "folder": str(proj_a)}, close=lambda: None
+        )
+        srv = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _ident: life)})
+
+        # Security boundary: passing UI sentinel "__draft__" as chat must still be rejected.
+        with self.assertRaisesRegex(ValueError, "identity/session IDs"):
+            app_host.rules(srv, {"identity": "default", "chat": "__draft__"})
+
+        # 1. Loose draft (no chat, no place): succeeds with global + persona files only.
+        loose = app_host.rules(srv, {"identity": "default"})
+        self.assertIsNone(loose["project"])
+        self.assertIsNone(loose["place"])
+        self.assertTrue(any(f["scope"] == "global" and f["name"] == "AGENTS.md" for f in loose["files"]))
+        self.assertFalse(any(f["scope"] == "project" for f in loose["files"]))
+
+        # 2. Project draft (no chat, explicit registered place): resolves project rules and supports writes.
+        scoped = app_host.rules(srv, {"identity": "default", "place": "proj-a"})
+        self.assertEqual(scoped["project"], "proj-a")
+        self.assertEqual(scoped["place"], "proj-a")
+        proj_rules = {f["name"]: f for f in scoped["files"] if f["scope"] == "project"}
+        self.assertIn("AGENTS.md", proj_rules)
+        self.assertIn("Project A rules", proj_rules["AGENTS.md"]["text"])
+
+        app_host.rules(srv, {
+            "identity": "default",
+            "place": "proj-a",
+            "scope": "project",
+            "file": "AGENTS.md",
+            "text": "# Updated A\n",
+        })
+        self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Updated A\n")
+
+        # Editing a memory belonging to another project while in proj-a draft must NOT overwrite its place.
+        saved_b = self.identity.save_memory_file("note_b.md", "Project B note", scope="project", place="proj-b")
+        self.assertEqual(saved_b["place"], "proj-b")
+        raw_b = (self.identity.directory / "memory" / "note_b.md").read_text(encoding="utf-8")
+        app_host.rules(srv, {
+            "identity": "default",
+            "place": "proj-a",
+            "scope": "memory",
+            "file": "note_b.md",
+            "text": raw_b.replace("Project B note", "Project B note edited"),
+        })
+        after_b = (self.identity.directory / "memory" / "note_b.md").read_text(encoding="utf-8")
+        self.assertIn('place: "proj-b"', after_b)
+        self.assertNotIn("proj-a", after_b)
+
+        # 3. Workspace helpers (place_tree, place_file, place_search, place_changes) resolve explicit place.
+        tree = app_host.place_tree(srv, {"identity": "default", "place": "proj-a"})
+        self.assertEqual(tree["folder"], "proj-a")
+        self.assertIn("hello.txt", [e["name"] for e in tree["entries"]])
+
+        f_read = app_host.place_file(srv, {"identity": "default", "place": "proj-a", "path": "hello.txt"})
+        self.assertIn("hello world", f_read["text"])
+
+        found = app_host.place_search(srv, {"identity": "default", "place": "proj-a", "q": "hello"})
+        self.assertEqual(found["folder"], "proj-a")
+        self.assertTrue(any(m["path"] == "hello.txt" for m in found["matches"]))
+
+        changes = app_host.place_changes(srv, {"identity": "default", "place": "proj-a"})
+        self.assertEqual(changes["folder"], "proj-a")
+        self.assertEqual(changes["worktree"], {"is_worktree": False})
+
 if __name__ == "__main__":
     unittest.main()

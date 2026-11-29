@@ -58,6 +58,11 @@ const app = window.harnessApp = {
 }
 app.DRAFT_CHAT = DRAFT_CHAT
 app.isDraft = (chat = app.chat) => chat === DRAFT_CHAT
+app.chatScope = (chat = app.chat) => (
+    app.isDraft(chat)
+        ? (app.draft && app.draft.place ? { place: app.draft.place } : {})
+        : { chat }
+)
 const lastSseBusyAt = {}
 const navHistory = []
 let navIndex = -1

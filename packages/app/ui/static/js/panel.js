@@ -323,6 +323,11 @@ export async function syncTerminal(app) {
 }
 
 // Jump directly from a chat message or Changes card into the syntax-highlighted file preview.
+const chatScope = (app, chat = app.chat) => (
+    app.chatScope ? app.chatScope(chat)
+        : (app.isDraft && app.isDraft(chat) ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat })
+)
+
 export async function openFile(app, relPath, line = null) {
     const clean = String(relPath || '').replace(/^\.\//, '').replace(/\\/g, '/')
     if (!clean) return
@@ -330,7 +335,7 @@ export async function openFile(app, relPath, line = null) {
     const st = getFileState(app.chat)
     st.targetLine = targetLine
     open(app, 'files')
-    const data = await get('/api/app/place_file', { identity: app.identity.id, chat: app.chat, path: clean })
+    const data = await get('/api/app/place_file', { identity: app.identity.id, ...chatScope(app), path: clean })
     if (!data) {
         const why = failed.get('/api/app/place_file')
         if (why) said({ ok: false, ...why })
@@ -344,7 +349,7 @@ export async function openFile(app, relPath, line = null) {
 // Open a session Markdown artifact (e.g. implementation_plan.md) rendered inside the Right Side Panel.
 export async function openArtifact(app, name) {
     const clean = String(name || '').trim()
-    if (!clean) return
+    if (!clean || (app.isDraft && app.isDraft())) return
     const st = getArtifactState(app.chat)
     tabs.set(app.chat, { on: 'artifact' })
     sidePanelOpen = true
@@ -493,7 +498,7 @@ export function getTerminalContext(app) {
 export async function revertFile(app, relPath) {
     if (!relPath) return false
     if (!(await confirm({ title: tt(`撤销 ${relPath} 的改动？`, `Revert changes to ${relPath}?`), text: tt('该文件将恢复为最近一次提交的内容。', 'Uncommitted changes to this file will be lost.'), yes: tt('撤销', 'Revert'), danger: true }))) return false
-    const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, chat: app.chat, path: relPath })
+    const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, ...chatScope(app), path: relPath })
     if (!r.ok) { said(r); return false }
     toast(tt(`已撤销 ${relPath}`, `Reverted ${relPath}`))
     render(app, { force: true })
@@ -812,7 +817,7 @@ async function startTermSession(app, chat, s) {
     const sshAuth = pendingSshAuth
     pendingSshAuth = null
     const r = await post('/api/app/terminal', {
-        action: 'open', identity: app.identity.id, chat, cols, rows,
+        action: 'open', identity: app.identity.id, ...chatScope(app, chat), cols, rows,
         ...(sshAuth ? { ssh_auth: sshAuth } : {}),
     })
     s.starting = false
@@ -1196,7 +1201,7 @@ const VIEWS = {
             return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${hl ? ` · L${hl}` : ''}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
                 + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
         }
-        const got = await get('/api/app/place_tree', { identity: app.identity.id, chat: app.chat, path: '' })
+        const got = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: '' })
         if (!got) return broke('/api/app/place_tree')
         if (!got.folder) {
             return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
@@ -1214,7 +1219,7 @@ const VIEWS = {
     },
 
     async changes(app) {
-        const got = await get('/api/app/place_changes', { identity: app.identity.id, chat: app.chat })
+        const got = await get('/api/app/place_changes', { identity: app.identity.id, ...chatScope(app) })
         if (!got) return broke('/api/app/place_changes')
         if (!got.folder) {
             return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
@@ -1260,7 +1265,7 @@ function wireView(app, pane, shown) {
             const runSearch = async (q) => {
                 const seq = ++searchSeq
                 if (!q) { if (pop) { pop.hidden = true; pop.innerHTML = '' } return }
-                const res = await get('/api/app/place_search', { identity: app.identity.id, chat: app.chat, q, limit: 12 })
+                const res = await get('/api/app/place_search', { identity: app.identity.id, ...chatScope(app), q, limit: 12 })
                 if (seq !== searchSeq || !pop || !pop.isConnected) return
                 const hits = (res && Array.isArray(res.matches)) ? res.matches : []
                 const items = []
@@ -1407,7 +1412,7 @@ function wireView(app, pane, shown) {
             const rel = row.dataset.ftPath
             if (row.dataset.ftDir === '1') {
                 if (st.expanded.has(rel)) { st.expanded.delete(rel); render(app, { force: true }); return }
-                const sub = await get('/api/app/place_tree', { identity: app.identity.id, chat: app.chat, path: rel })
+                const sub = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: rel })
                 if (!sub) return said(failed.get('/api/app/place_tree'))
                 st.children.set(rel, sub.entries || [])
                 st.expanded.add(rel)
@@ -1431,6 +1436,7 @@ function wireView(app, pane, shown) {
             }
             const wt = e.target.closest('[data-wt-act]')
             if (wt) {
+                if (app.isDraft && app.isDraft()) return
                 const act = wt.dataset.wtAct
                 if (act === 'discard') {
                     if (!(await confirm({ title: tt('丢弃该 Worktree？', 'Discard this worktree?'), text: tt('孤立工作目录与分支将被删除。', 'The isolated directory and its branch will be deleted.'), yes: tt('丢弃', 'Discard'), danger: true }))) return

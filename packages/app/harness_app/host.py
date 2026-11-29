@@ -118,16 +118,22 @@ def skill(server, body):
     return {"name": name, "files": files}
 
 
-def _place_folder(server, identity, chat):
+def _place_folder(server, identity, chat, *, place_id=None):
     life = _life(server, identity)
     if life is None:
         return None
-    meta = life.chats.meta(chat)
-    place = life.places.get(meta.get("place")) if meta.get("place") else None
+    if chat:
+        meta = life.chats.meta(chat)
+        pid = meta.get("place")
+        copy_folder = (meta.get("copy") or {}).get("folder")
+    else:
+        pid = place_id
+        copy_folder = None
+    place = life.places.get(pid) if pid else None
     row = getattr(place, "row", None) or {}
     folder = row.get("folder") if row.get("kind") == "folder" else None
-    if folder and (meta.get("copy") or {}).get("folder"):
-        folder = meta["copy"]["folder"]  # this chat works in an isolated copy of the project
+    if folder and copy_folder:
+        folder = copy_folder  # this chat works in an isolated copy of the project
     return Path(folder) if folder and Path(folder).is_dir() else None
 
 
@@ -168,9 +174,9 @@ def folders(server, body):
 
 
 def place(server, body):
-    """GET {identity, chat}: the folder the chat's place works in, its changes and its files."""
+    """GET {identity, chat?, place?}: the folder the chat's or draft's place works in, its changes and its files."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
-    folder = _place_folder(server, identity, _one(body, "chat") or "main")
+    folder = _place_folder(server, identity, _one(body, "chat") or None, place_id=_one(body, "place") or None)
     if folder is None:
         return {"folder": None, "diff": "", "files": []}
     diff = ""
@@ -291,12 +297,12 @@ def _git_status_map(folder: Path) -> dict[str, str]:
     return out
 
 
-def _place_ssh(server, identity, chat) -> dict | None:
+def _place_ssh(server, identity, chat, *, place_id=None) -> dict | None:
     life = _life(server, identity)
     if life is None:
         return None
-    meta = life.chats.meta(chat)
-    place = life.places.get(meta.get("place")) if meta.get("place") else None
+    pid = life.chats.meta(chat).get("place") if chat else place_id
+    place = life.places.get(pid) if pid else None
     row = getattr(place, "row", None) or {}
     return dict(row) if row.get("kind") == "ssh" else None
 
@@ -381,17 +387,18 @@ def ssh_browse(server, body):
 
 
 def place_tree(server, body):
-    """GET {identity, chat, path?}: lazy directory listing inside a chat's project/worktree or SSH project."""
+    """GET {identity, chat?, place?, path?}: lazy directory listing inside a project/worktree or SSH project."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
-    chat = _one(body, "chat") or "main"
-    ssh_row = _place_ssh(server, identity, chat)
+    chat = _one(body, "chat") or None
+    place_id = _one(body, "place") or None
+    ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
     if ssh_row is not None:
         rel = str(_one(body, "path") or "").strip().replace("\\", "/").strip("/")
         got = _ssh_call(ssh_row, "tree", {"root": ssh_row.get("folder", "~"), "path": rel}, timeout=15.0)
         title = ssh_row.get("title") or f"{got.get('folder') or '~'} @ {ssh_row.get('target')}"
         return {"folder": title, "root": f"ssh://{ssh_row.get('target')}:{got.get('root') or ssh_row.get('folder')}",
                 "path": got.get("path", rel), "entries": got.get("entries", []), "ssh": True}
-    root = _place_folder(server, identity, chat)
+    root = _place_folder(server, identity, chat, place_id=place_id)
     if root is None:
         return {"folder": None, "root": None, "path": "", "entries": []}
     rel = str(_one(body, "path") or "").strip().replace("\\", "/")
@@ -424,17 +431,18 @@ def place_tree(server, body):
 
 
 def place_file(server, body):
-    """GET {identity, chat, path}: read a text file inside a chat's project/worktree or SSH project."""
+    """GET {identity, chat?, place?, path}: read a text file inside a project/worktree or SSH project."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
-    chat = _one(body, "chat") or "main"
+    chat = _one(body, "chat") or None
+    place_id = _one(body, "place") or None
     rel = str(_one(body, "path") or "").strip().replace("\\", "/").strip("/")
     if not rel:
         raise ValueError("path is required")
-    ssh_row = _place_ssh(server, identity, chat)
+    ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
     if ssh_row is not None:
         got = _ssh_call(ssh_row, "read", {"root": ssh_row.get("folder", "~"), "path": rel, "mode": "viewer"}, timeout=15.0)
         return {**got, "full_path": f"ssh://{ssh_row.get('target')}:{got.get('full_path') or rel}", "ssh": True}
-    root = _place_folder(server, identity, chat)
+    root = _place_folder(server, identity, chat, place_id=place_id)
     if root is None:
         raise ValueError("this chat has no project folder")
     target = _safe_inside(root, rel)
@@ -452,11 +460,12 @@ def place_file(server, body):
 
 
 def place_search(server, body):
-    """GET {identity, chat, q}: fuzzy path search inside a chat's project (local or SSH) for @ mentions."""
+    """GET {identity, chat?, place?, q}: fuzzy path search inside a project (local or SSH) for @ mentions."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
-    chat = _one(body, "chat") or "main"
+    chat = _one(body, "chat") or None
+    place_id = _one(body, "place") or None
     query = str(_one(body, "q") or "").strip().lower()
-    ssh_row = _place_ssh(server, identity, chat)
+    ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
     if ssh_row is not None:
         title = str(ssh_row.get("title") or "").removeprefix("ssh · ").strip() or (
             f"{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
@@ -466,7 +475,7 @@ def place_search(server, body):
         except Exception:
             return {"folder": title, "matches": [], "ssh": True}
         return {"folder": got.get("folder") or title, "matches": got.get("matches", []), "ssh": True}
-    root = _place_folder(server, identity, chat)
+    root = _place_folder(server, identity, chat, place_id=place_id)
     if root is None:
         return {"folder": None, "matches": []}
     base = root.resolve()
@@ -493,11 +502,12 @@ def place_search(server, body):
 
 
 def place_changes(server, body):
-    """GET {identity, chat}: structured per-file git diff + worktree status (local or SSH).
-    POST {action: revert, identity, chat, path}: revert one file in the project/worktree/SSH repo."""
+    """GET {identity, chat?, place?}: structured per-file git diff + worktree status (local or SSH).
+    POST {action: revert, identity, chat?, place?, path}: revert one file in the project/worktree/SSH repo."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
-    chat = _one(body, "chat") or "main"
-    ssh_row = _place_ssh(server, identity, chat)
+    chat = _one(body, "chat") or None
+    place_id = _one(body, "place") or None
+    ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
     if ssh_row is not None:
         action = _one(body, "action")
         if action == "revert":
@@ -508,7 +518,7 @@ def place_changes(server, body):
         else:
             got = _ssh_call(ssh_row, "git_changes", {"root": ssh_row.get("folder", "~")}, timeout=15.0)
         return {**got, "ssh": True}
-    root = _place_folder(server, identity, chat)
+    root = _place_folder(server, identity, chat, place_id=place_id)
     if root is None:
         return {"folder": None, "branch": "", "files": [], "worktree": {"is_worktree": False}}
     action = _one(body, "action")
@@ -568,7 +578,7 @@ def place_changes(server, body):
         files.append({"path": rel, "status": code, "added": added, "removed": removed, "diff": diff_text})
     worktree = {"is_worktree": False}
     life = _life(server, identity)
-    if life is not None:
+    if life is not None and chat:
         try:
             from harness_agent import places as agent_places
 
@@ -602,13 +612,14 @@ def terminal(server, body):
         elif not cwd:
             try:
                 identity = _identity_row(server, _one(body, "identity"))["id"]
-                chat = _one(body, "chat") or "main"
-                ssh_row = _place_ssh(server, identity, chat)
+                chat = _one(body, "chat") or None
+                place_id = _one(body, "place") or None
+                ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
                 if ssh_row is not None:
                     ssh_cmd = harness_ssh.interactive_terminal_cmd(ssh_row)
                     label = f"ssh · {ssh_row.get('target')}"
                 else:
-                    folder = _place_folder(server, identity, chat)
+                    folder = _place_folder(server, identity, chat, place_id=place_id)
                     cwd = str(folder) if folder else None
             except Exception:
                 cwd = None
@@ -677,14 +688,19 @@ def rules(server, body):
     from harness_agent.state import Identity
 
     row = _identity_row(server, _one(body, "identity"))
-    chat = _one(body, "chat") or "main"
+    chat = _one(body, "chat") or None
+    raw_place = _one(body, "place") or None
     identity_dir = Path(row["folder"])
     global_dir = harness_paths.home()
-    project_dir = _place_folder(server, row["id"], chat)
     life = _life(server, row["id"])
-    meta = life.chats.meta(chat) if (life is not None and hasattr(life, "chats")) else {}
-    place_id = meta.get("place") if isinstance(meta, dict) else None
     places_map = getattr(life, "places", None) or {}
+    if chat:
+        meta = life.chats.meta(chat) if (life is not None and hasattr(life, "chats")) else {}
+        place_id = meta.get("place") if isinstance(meta, dict) else None
+        project_dir = _place_folder(server, row["id"], chat)
+    else:
+        place_id = raw_place if raw_place in places_map else None
+        project_dir = _place_folder(server, row["id"], None, place_id=place_id)
     place_titles = {}
     for pid, pobj in places_map.items():
         prow = getattr(pobj, "row", None) or {}
@@ -719,7 +735,7 @@ def rules(server, body):
                 identity_obj.restore_memory(file=name, expected=identity_obj.memory()["revision"])
             else:
                 mem_scope = body.get("mem_scope")
-                mem_place = body.get("place")
+                mem_place = body.get("place") if mem_scope == "project" else None
                 if mem_scope == "project" and not mem_place:
                     mem_place = place_id
                 identity_obj.save_memory_file(name, str(body["text"]), scope=mem_scope, place=mem_place)
@@ -775,7 +791,7 @@ def rules(server, body):
     mem_stats = {}
     if hasattr(identity_obj, "memory_context"):
         try:
-            mem_stats = identity_obj.memory_context(chat=chat, place=place_id, private=True).get("stats") or {}
+            mem_stats = identity_obj.memory_context(chat=chat or "main", place=place_id, private=True).get("stats") or {}
         except Exception:
             mem_stats = {}
     return {

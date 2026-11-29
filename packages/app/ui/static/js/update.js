@@ -17,8 +17,10 @@ const readyVersion = () => (st && st.shell && st.shell.phase === 'ready' ? st.sh
 const windows = () => !!(st && st.shell && st.shell.os === 'windows')
 const closesNote = () => tt('应用将短暂关闭并自动重启', 'The app will briefly close and reopen')
 
+const realChat = (app) => (app.isDraft && app.isDraft() ? 'main' : app.chat)
+
 export async function refresh(app) {
-    const got = await get('/api/app/update', { chat: app.view === 'chat' ? app.chat : '' })
+    const got = await get('/api/app/update', { chat: app.view === 'chat' ? realChat(app) : '' })
     if (got) st = got
     else if (asked) { installing(); return schedule(app) } // the host stopped: the shell is installing
     draw(app)
@@ -56,7 +58,7 @@ export function menuItem(app) {
 export async function restart(app, interrupt = false) {
     closeMenu()
     const view = app.view === 'calendar' ? 'calendar' : app.section ? `settings:${app.section}` : ''
-    const r = await post('/api/app/update', { action: 'restart', chat: app.chat, view, interrupt })
+    const r = await post('/api/app/update', { action: 'restart', chat: realChat(app), view, interrupt })
     if (!r.ok) return said(r, tt('没有可安装的更新', 'No update is ready'))
     st = r.data; asked = true
     if ((st.busy || []).length && !interrupt) waiting(app)
@@ -144,7 +146,7 @@ function aboutState() {
         + (s.phase === 'ready' && windows() ? `<p class="note">${esc(closesNote())}</p>` : '')
 }
 export async function about(app, setting) {
-    st = (await get('/api/app/update', { chat: app.chat })) || st
+    st = (await get('/api/app/update', { chat: realChat(app) })) || st
     return `<div class="lg">${tt('更新', 'Updates')}</div>`
         + (st && st.installer === 'desktop' ? setting('app.update') : '')
         + `<div data-upd-about>${aboutState()}</div>`

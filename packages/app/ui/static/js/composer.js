@@ -473,8 +473,9 @@ async function loadScopedMention(app, scope, q, mySeq) {
         drill: '@',
     }
     let rows = []
+    const scopeParams = app.chatScope ? app.chatScope() : (app.isDraft && app.isDraft() ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat: app.chat })
     if (scope === 'rule') {
-        const got = await get('/api/app/rules', { identity: app.identity.id, chat: app.chat })
+        const got = await get('/api/app/rules', { identity: app.identity.id, ...scopeParams })
         if (mySeq !== ac.seq) return
         const files = ((got && got.files) || [])
             .filter((f) => f.scope !== 'memory' && f.name !== 'MEMORY.md')
@@ -489,7 +490,7 @@ async function loadScopedMention(app, scope, q, mySeq) {
         }))
         if (!rows.length) rows = [{ icon: 'log', label: tt('没有匹配的规则文件', 'No matching rule files'), sub: q || tt('可在自定义中创建规则', 'Create rules in Customizations'), hint: true }]
     } else if (scope === 'memory') {
-        const got = await get('/api/app/rules', { identity: app.identity.id, chat: app.chat })
+        const got = await get('/api/app/rules', { identity: app.identity.id, ...scopeParams })
         if (mySeq !== ac.seq) return
         const placeId = (got && got.place) || null
         const visibleMem = (f) => {
@@ -535,7 +536,7 @@ async function loadScopedMention(app, scope, q, mySeq) {
         }))
         if (!rows.length) rows = [{ icon: 'chat', label: tt('没有匹配的对话', 'No matching conversations'), sub: q, hint: true }]
     } else if (scope === 'artifact') {
-        const arts = await get('/api/app/artifacts', { identity: app.identity.id, chat: app.chat })
+        const arts = app.isDraft && app.isDraft() ? { artifacts: [] } : await get('/api/app/artifacts', { identity: app.identity.id, chat: app.chat })
         if (mySeq !== ac.seq) return
         const list = ((arts && arts.artifacts) || [])
             .filter((x) => !ql || `${x.name} ${x.title || ''}`.toLowerCase().includes(ql))
@@ -547,7 +548,7 @@ async function loadScopedMention(app, scope, q, mySeq) {
         }))
         if (!rows.length) rows = [{ icon: 'plan', label: tt('当前对话暂无方案文档', 'No artifacts in this chat'), sub: q || tt('在计划模式或方案输出后会自动生成', 'Generated plans and specs appear here'), hint: true }]
     } else if (scope === 'file') {
-        const got = await get('/api/app/place_search', { identity: app.identity.id, chat: app.chat, q })
+        const got = await get('/api/app/place_search', { identity: app.identity.id, ...scopeParams, q })
         if (mySeq !== ac.seq) return
         rows = ((got && got.matches) || []).slice(0, 14).map((m) => ({
             icon: m.dir ? 'folder' : 'file',
@@ -585,10 +586,11 @@ async function loadScopedMention(app, scope, q, mySeq) {
 
 async function loadGlobalMentionSearch(app, q, mySeq) {
     const ql = q.toLowerCase()
+    const scopeParams = app.chatScope ? app.chatScope() : (app.isDraft && app.isDraft() ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat: app.chat })
     const [rulesRes, artsRes, filesRes] = await Promise.all([
-        get('/api/app/rules', { identity: app.identity.id, chat: app.chat }),
-        get('/api/app/artifacts', { identity: app.identity.id, chat: app.chat }),
-        get('/api/app/place_search', { identity: app.identity.id, chat: app.chat, q }),
+        get('/api/app/rules', { identity: app.identity.id, ...scopeParams }),
+        app.isDraft && app.isDraft() ? Promise.resolve({ artifacts: [] }) : get('/api/app/artifacts', { identity: app.identity.id, chat: app.chat }),
+        get('/api/app/place_search', { identity: app.identity.id, ...scopeParams, q }),
     ])
     if (mySeq !== ac.seq) return
     const items = []
@@ -1614,10 +1616,14 @@ async function describe(app, m) {
     if (mig && mig.from && mig.to) {
         const row = chatRow(app)
         if (row && row.model === mig.from) {
-            const up = await agent.chatsAct(app.identity.id, 'model', app.chat, {
-                model: mig.to, effort: row.effort || null, model_options: row.model_options || null,
-            })
-            if (up.ok && up.data && Array.isArray(up.data.chats)) app.chats = up.data.chats
+            if (app.isDraft && app.isDraft()) {
+                app.updateDraft({ model: mig.to })
+            } else {
+                const up = await agent.chatsAct(app.identity.id, 'model', app.chat, {
+                    model: mig.to, effort: row.effort || null, model_options: row.model_options || null,
+                })
+                if (up.ok && up.data && Array.isArray(up.data.chats)) app.chats = up.data.chats
+            }
         }
     }
     if (changed || mig) {
