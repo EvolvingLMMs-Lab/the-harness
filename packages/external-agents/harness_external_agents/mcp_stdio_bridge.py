@@ -1,0 +1,141 @@
+"""Minimal stdio MCP (2025-11-25) bridge subprocess forwarding `tools/list` and `tools/call`
+to an authenticated loopback `HostToolServer`.
+
+Invoked directly by path (`[sys.executable, ".../mcp_stdio_bridge.py"]`) so it works across
+editable checkouts, installed wheels, and isolated package directories with zero extra
+PYTHONPATH setup. Standard library only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def _rpc(url: str, token: str, payload: dict) -> dict:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    # Bypass any system HTTP(S) proxy for local 127.0.0.1 loopback calls.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=300) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _write(message: dict) -> None:
+    line = json.dumps(message, ensure_ascii=False, allow_nan=False) + "\n"
+    sys.stdout.write(line)
+    sys.stdout.flush()
+
+
+def main() -> int:
+    url = os.environ.get("HARNESS_BRIDGE_URL", "").strip()
+    token = os.environ.get("HARNESS_BRIDGE_TOKEN", "").strip()
+    if not url or not token:
+        sys.stderr.write("harness-host MCP bridge requires HARNESS_BRIDGE_URL and HARNESS_BRIDGE_TOKEN\n")
+        return 2
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        identifier = msg.get("id")
+        if identifier is None:
+            # JSON-RPC notification (e.g., notifications/initialized): no reply.
+            continue
+
+        if method == "initialize":
+            asked = params.get("protocolVersion")
+            version = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+            _write({
+                "jsonrpc": "2.0",
+                "id": identifier,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "harness-host", "version": "1"},
+                },
+            })
+            continue
+
+        if method == "ping":
+            _write({"jsonrpc": "2.0", "id": identifier, "result": {}})
+            continue
+
+        if method == "tools/list":
+            try:
+                ans = _rpc(url, token, {"action": "list"})
+                _write({"jsonrpc": "2.0", "id": identifier, "result": {"tools": ans.get("tools") or []}})
+            except (OSError, urllib.error.URLError, ValueError) as exc:
+                _write({
+                    "jsonrpc": "2.0",
+                    "id": identifier,
+                    "error": {"code": -32000, "message": f"host tool bridge unavailable: {exc}"},
+                })
+            continue
+
+        if method == "tools/call":
+            name = str(params.get("name") or "")
+            arguments = params.get("arguments") or {}
+            try:
+                ans = _rpc(url, token, {"action": "call", "name": name, "arguments": arguments})
+                if ans.get("ok"):
+                    _write({
+                        "jsonrpc": "2.0",
+                        "id": identifier,
+                        "result": {
+                            "content": [{"type": "text", "text": str(ans.get("text") or "")}],
+                            "isError": False,
+                        },
+                    })
+                else:
+                    _write({
+                        "jsonrpc": "2.0",
+                        "id": identifier,
+                        "result": {
+                            "content": [{"type": "text", "text": str(ans.get("error") or "tool failed")}],
+                            "isError": True,
+                        },
+                    })
+            except (OSError, urllib.error.URLError, ValueError) as exc:
+                _write({
+                    "jsonrpc": "2.0",
+                    "id": identifier,
+                    "result": {
+                        "content": [{"type": "text", "text": f"host tool bridge error: {exc}"}],
+                        "isError": True,
+                    },
+                })
+            continue
+
+        _write({
+            "jsonrpc": "2.0",
+            "id": identifier,
+            "error": {"code": -32601, "message": f"Unsupported MCP method: {method}"},
+        })
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
