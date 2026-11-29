@@ -1173,6 +1173,7 @@ function actions() {
     on('overview-back', () => panel.backToOverview(app))
     on('tab-select', (n) => n.dataset.tabId && panel.activateTab(app, n.dataset.tabId))
     on('tab-close', (n) => n.dataset.tabId && panel.closeTab(app, n.dataset.tabId))
+    on('tab-new', () => panel.openNewTab(app, { focusInput: true }))
     on('tab-new-browser', () => panel.openBrowserTab(app, '', { focusInput: true }))
     on('overview-refresh', () => panel.render(app, { force: true }))
     on('overview-menu', (n) => panel.overviewMenu(app, n))

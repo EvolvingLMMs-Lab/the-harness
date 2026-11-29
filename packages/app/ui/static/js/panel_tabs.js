@@ -52,6 +52,7 @@ export function tabIdForSpec(spec) {
 export function createTabStore() {
     const chats = new Map() // chat -> { activeId: string|null, items: Tab[] }
     let browserSeq = 0
+    let newTabSeq = 0
 
     const ensure = (chat) => {
         const key = String(chat || '')
@@ -83,12 +84,23 @@ export function createTabStore() {
 
     const openTab = (chat, spec = {}) => {
         const st = ensure(chat)
-        const kind = spec.kind || 'browser'
+        const kind = spec.kind || 'newtab'
+
+        if (kind === 'newtab') {
+            const tab = { id: `nt_${++newTabSeq}`, kind: 'newtab', data: {} }
+            st.items.push(tab)
+            st.activeId = tab.id
+            return { tab, created: true }
+        }
+
+        const cur = activeTab(chat)
+        const replaceIdx = (cur && cur.kind === 'newtab' && spec.replaceActiveNewTab !== false)
+            ? st.items.indexOf(cur)
+            : -1
 
         if (kind === 'browser') {
             const url = String(spec.url || '').trim()
-            if (spec.reuseExisting && !url) {
-                const cur = activeTab(chat)
+            if (replaceIdx < 0 && spec.reuseExisting && !url) {
                 if (cur && cur.kind === 'browser') return { tab: cur, created: false }
                 const existing = [...st.items].reverse().find((t) => t.kind === 'browser')
                 if (existing) {
@@ -96,8 +108,7 @@ export function createTabStore() {
                     return { tab: existing, created: false }
                 }
             }
-            if (spec.reuseBlank && url) {
-                const cur = activeTab(chat)
+            if (replaceIdx < 0 && spec.reuseBlank && url) {
                 const blank = (cur && cur.kind === 'browser' && !cur.data.url && cur.data.mode === 'preview')
                     ? cur
                     : st.items.find((t) => t.kind === 'browser' && !t.data.url && t.data.mode === 'preview')
@@ -117,7 +128,8 @@ export function createTabStore() {
                 kind: 'browser',
                 data: createBrowserData(url, spec.mode),
             }
-            st.items.push(tab)
+            if (replaceIdx >= 0) st.items.splice(replaceIdx, 1, tab)
+            else st.items.push(tab)
             st.activeId = tab.id
             return { tab, created: true }
         }
@@ -134,6 +146,7 @@ export function createTabStore() {
             } else if (kind === 'space' && spec.place !== undefined) {
                 existing.data.place = spec.place
             }
+            if (replaceIdx >= 0) st.items.splice(replaceIdx, 1)
             st.activeId = existing.id
             return { tab: existing, created: false }
         }
@@ -155,7 +168,8 @@ export function createTabStore() {
         }
 
         const tab = { id, kind, data }
-        st.items.push(tab)
+        if (replaceIdx >= 0) st.items.splice(replaceIdx, 1, tab)
+        else st.items.push(tab)
         st.activeId = tab.id
         return { tab, created: true }
     }
