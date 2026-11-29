@@ -28,10 +28,12 @@ session of Claude Code or Codex is opened on a project: its work is then done th
 project folder that is a git repository it can be an isolated copy instead (copy): a git
 worktree on a branch of the chat's own, so that nothing changes in the project itself until
 that branch is merged."""
+import ctypes
 import fnmatch
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -45,9 +47,198 @@ KINDS = ("space", "folder", "ssh", "browser", "desktop")
 SINGLE_BODY = ("desktop",)
 PROACTIVE = ("off", "learn", "do")
 DEFAULT_PROACTIVE = {"folder": "do", "ssh": "do", "browser": "do", "desktop": "learn", "space": "off"}
-# A folder's files are looked at this often; a change is told once nothing changed for QUIET.
+# A folder's files are looked at this often on fallback polling; a change is told once nothing changed for QUIET.
 LOOK_SECONDS, QUIET_SECONDS = 3.0, 2.0
-IGNORED = (".git", "__pycache__", ".pytest_cache", "node_modules", ".venv", ".harness")
+IGNORED = frozenset({
+    ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    "node_modules", ".venv", "venv", ".tox", ".nox", ".harness",
+    ".claude", ".worktrees", "target", "dist", "build", ".next", ".nuxt",
+    ".cache", "out", "coverage",
+})
+IGNORED_PREFIXES = (".wt-",)
+
+
+def _gitignore_dirs(folder: Path) -> frozenset[str]:
+    """Simple top-level directory names listed in `.gitignore` (no globs or negations)."""
+    gitignore = folder / ".gitignore"
+    try:
+        lines = gitignore.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return frozenset()
+    names = set()
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        if any(ch in line for ch in "*?[]"):
+            continue
+        cleaned = line.lstrip("/").rstrip("/")
+        if cleaned and "/" not in cleaned and "\\" not in cleaned:
+            names.add(cleaned)
+    return frozenset(names)
+
+
+def _ignored_dir_name(name: str, extra: frozenset[str] = frozenset()) -> bool:
+    return name in IGNORED or name in extra or any(name.startswith(prefix) for prefix in IGNORED_PREFIXES)
+
+
+def _ignored_rel(rel: str, extra: frozenset[str] = frozenset()) -> bool:
+    parts = rel.replace("\\", "/").strip("/").split("/")
+    return any(_ignored_dir_name(part, extra) for part in parts if part)
+
+
+class _WinDirWatcher:
+    """Zero-polling Windows directory watcher backed by overlapped ReadDirectoryChangesW.
+    Blocks cleanly in kernel space (0% CPU while idle) and wakes immediately on file
+    changes or close()."""
+
+    _FILE_LIST_DIRECTORY = 0x0001
+    _FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+    _OPEN_EXISTING = 3
+    _FILE_FLAG_BACKUP_AND_OVERLAPPED = 0x02000000 | 0x40000000
+    _NOTIFY_FILTER = 0x00000001 | 0x00000002 | 0x00000008 | 0x00000010  # file/dir name, size, last_write
+    _WAIT_OBJECT_0 = 0x00000000
+    _WAIT_TIMEOUT = 0x00000102
+    _INFINITE = 0xFFFFFFFF
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    _ERROR_IO_PENDING = 997
+    _BUF_SIZE = 65536
+
+    def __init__(self, folder: Path):
+        from ctypes import wintypes
+
+        if os.name != "nt":
+            raise OSError("Windows ReadDirectoryChangesW is only available on Windows")
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class _OVERLAPPED(ctypes.Structure):
+            _fields_ = [
+                ("Internal", ctypes.c_void_p),
+                ("InternalHigh", ctypes.c_void_p),
+                ("Offset", wintypes.DWORD),
+                ("OffsetHigh", wintypes.DWORD),
+                ("hEvent", wintypes.HANDLE),
+            ]
+
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.CreateEventW.restype = wintypes.HANDLE
+        k32.SetEvent.argtypes = [wintypes.HANDLE]
+        k32.SetEvent.restype = wintypes.BOOL
+        k32.ResetEvent.argtypes = [wintypes.HANDLE]
+        k32.ResetEvent.restype = wintypes.BOOL
+        k32.ReadDirectoryChangesW.argtypes = [
+            wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(_OVERLAPPED), ctypes.c_void_p,
+        ]
+        k32.ReadDirectoryChangesW.restype = wintypes.BOOL
+        k32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD]
+        k32.WaitForMultipleObjects.restype = wintypes.DWORD
+        k32.GetOverlappedResult.argtypes = [wintypes.HANDLE, ctypes.POINTER(_OVERLAPPED), ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+        k32.GetOverlappedResult.restype = wintypes.BOOL
+        k32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        k32.CancelIoEx.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        self._k32 = k32
+        self._wintypes = wintypes
+        self._closed = False
+        self._armed = False
+        self._lock = threading.Lock()
+        self._buf = ctypes.create_string_buffer(self._BUF_SIZE)
+        self._handle = k32.CreateFileW(
+            str(folder), self._FILE_LIST_DIRECTORY, self._FILE_SHARE_ALL, None,
+            self._OPEN_EXISTING, self._FILE_FLAG_BACKUP_AND_OVERLAPPED, None,
+        )
+        if not self._handle or self._handle == self._INVALID_HANDLE_VALUE:
+            raise OSError(ctypes.get_last_error(), f"CreateFileW failed for {folder}")
+        self._io_event = k32.CreateEventW(None, True, False, None)
+        self._stop_event = k32.CreateEventW(None, True, False, None)
+        if not self._io_event or not self._stop_event:
+            self.close()
+            raise OSError(ctypes.get_last_error(), "CreateEventW failed")
+        self._ov = _OVERLAPPED()
+        self._ov.hEvent = self._io_event
+        self._wait_handles = (wintypes.HANDLE * 2)(self._stop_event, self._io_event)
+
+    def _arm(self) -> None:
+        if self._armed:
+            return
+        self._k32.ResetEvent(self._io_event)
+        self._ov.Internal = 0
+        self._ov.InternalHigh = 0
+        self._ov.Offset = 0
+        self._ov.OffsetHigh = 0
+        ok = self._k32.ReadDirectoryChangesW(
+            self._handle, self._buf, self._BUF_SIZE, True, self._NOTIFY_FILTER,
+            None, ctypes.byref(self._ov), None,
+        )
+        if not ok:
+            err = ctypes.get_last_error()
+            if err != self._ERROR_IO_PENDING:
+                raise OSError(err, "ReadDirectoryChangesW failed")
+        self._armed = True
+
+    def _parse(self, nbytes: int) -> list[str]:
+        raw = self._buf.raw[:nbytes]
+        offset = 0
+        paths: list[str] = []
+        while offset + 12 <= len(raw):
+            next_off, _action, name_len = struct.unpack_from("<III", raw, offset)
+            name_start = offset + 12
+            name_end = min(len(raw), name_start + name_len)
+            name = raw[name_start:name_end].decode("utf-16-le", errors="ignore")
+            if name:
+                paths.append(name)
+            if not next_off:
+                break
+            offset += next_off
+        return paths
+
+    def wait_changes(self, timeout: float | None = None) -> list[str] | None:
+        """Return changed relative paths, [] on timeout, or None when closed."""
+        if self._closed:
+            return None
+        self._arm()
+        ms = self._INFINITE if timeout is None else max(0, int(timeout * 1000))
+        res = self._k32.WaitForMultipleObjects(2, self._wait_handles, False, ms)
+        if res == self._WAIT_OBJECT_0:
+            return None
+        if res == self._WAIT_TIMEOUT:
+            return []
+        if res != self._WAIT_OBJECT_0 + 1:
+            raise OSError(ctypes.get_last_error(), f"WaitForMultipleObjects failed ({res})")
+        self._armed = False
+        transferred = self._wintypes.DWORD(0)
+        if not self._k32.GetOverlappedResult(self._handle, ctypes.byref(self._ov), ctypes.byref(transferred), False):
+            if self._closed:
+                return None
+            raise OSError(ctypes.get_last_error(), "GetOverlappedResult failed")
+        return self._parse(int(transferred.value)) if transferred.value else []
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            stop_ev = getattr(self, "_stop_event", None)
+            io_ev = getattr(self, "_io_event", None)
+            handle = getattr(self, "_handle", None)
+            if stop_ev:
+                self._k32.SetEvent(stop_ev)
+            if handle and handle != self._INVALID_HANDLE_VALUE:
+                self._k32.CancelIoEx(handle, None)
+                self._k32.CloseHandle(handle)
+                self._handle = None
+            if io_ev:
+                self._k32.CloseHandle(io_ev)
+                self._io_event = None
+            if stop_ev:
+                self._k32.CloseHandle(stop_ev)
+                self._stop_event = None
 
 
 def load(identity) -> list:
@@ -515,6 +706,8 @@ class FolderPlace(Place):
         self._stop = threading.Event()
         self._seen = None
         self._git = None
+        self._watcher = None
+        self._thread = None
 
     def describe(self) -> dict:
         # where it is, and whether a chat can work in an isolated copy of it (a git worktree)
@@ -523,41 +716,119 @@ class FolderPlace(Place):
         return {**super().describe(), "folder": str(self.folder), "git": self._git}
 
     def _snapshot(self) -> dict:
-        found = {}
-        for root, folders, files in os.walk(self.folder):
-            folders[:] = [name for name in folders if name not in IGNORED]
-            for name in files:
-                path = Path(root) / name
-                try:
-                    found[str(path.relative_to(self.folder))] = path.stat().st_mtime_ns
-                except OSError:
-                    pass
+        """Fast recursive os.scandir snapshot skipping VCS, caches, build artifacts, worktrees,
+        and top-level .gitignore directories."""
+        found: dict[str, int] = {}
+        extra = _gitignore_dirs(self.folder)
+        stack: list[tuple[str, str]] = [(str(self.folder), "")]
+        while stack and not self._stop.is_set():
+            cur_dir, rel_prefix = stack.pop()
+            try:
+                with os.scandir(cur_dir) as it:
+                    for entry in it:
+                        name = entry.name
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                if not _ignored_dir_name(name, extra):
+                                    stack.append((entry.path, f"{rel_prefix}{name}/"))
+                            elif entry.is_file(follow_symlinks=False):
+                                rel = f"{rel_prefix}{name}"
+                                found[rel] = entry.stat(follow_symlinks=False).st_mtime_ns
+                        except OSError:
+                            pass
+            except OSError:
+                pass
         return found
 
     def start(self) -> None:
+        # Non-blocking startup: never stall host/life boot walking huge repositories synchronously.
         self.online = True
-        self._seen = self._snapshot()
-        threading.Thread(target=self._watch, name=f"place-{self.id}", daemon=True).start()
+        self._thread = threading.Thread(target=self._watch, name=f"place-{self.id}", daemon=True)
+        self._thread.start()
         if self.row.get("check"):
             # Where the check stands when it is connected (or the life starts again).
             threading.Thread(target=self.check, name=f"check-{self.id}", daemon=True).start()
 
-    def _watch(self) -> None:
-        pending, since = set(), 0.0
-        while not self._stop.wait(LOOK_SECONDS):
+    def _emit_changes(self, pending: set[str]) -> None:
+        files = sorted(pending)[:50]
+        self.tell(self.id, {"type": "folder.changed", "data": {"files": files}, "source": "outside"})
+        if self.row.get("check") and not all(fnmatch.fnmatch(f, "*.md") for f in files):
+            self.check()
+
+    def _watch_windows(self) -> bool:
+        """Use native Windows ReadDirectoryChangesW when available (0% idle CPU)."""
+        if os.name != "nt" or not self.folder.is_dir():
+            return False
+        try:
+            watcher = _WinDirWatcher(self.folder)
+        except OSError:
+            return False
+        self._watcher = watcher
+        extra = _gitignore_dirs(self.folder)
+        pending: set[str] = set()
+        since = 0.0
+        try:
+            while not self._stop.is_set():
+                wait_for = None
+                if pending:
+                    left = QUIET_SECONDS - (time.monotonic() - since)
+                    if left <= 0:
+                        batch = set(pending)
+                        pending.clear()
+                        self._emit_changes(batch)
+                        continue
+                    wait_for = left
+                changed = watcher.wait_changes(timeout=wait_for)
+                if changed is None:
+                    break
+                if changed:
+                    for raw in changed:
+                        norm = raw.replace("\\", "/")
+                        if norm == ".gitignore":
+                            extra = _gitignore_dirs(self.folder)
+                        if not _ignored_rel(norm, extra):
+                            pending.add(norm)
+                            since = time.monotonic()
+        except OSError:
+            return False
+        finally:
+            watcher.close()
+            if self._watcher is watcher:
+                self._watcher = None
+        return True
+
+    def _watch_poll(self) -> None:
+        """Adaptive os.scandir polling fallback for platforms without native recursive watching."""
+        if self._seen is None:
+            self._seen = self._snapshot()
+        pending: set[str] = set()
+        since = 0.0
+        scan_seconds = 0.0
+        while not self._stop.is_set():
+            wait_for = min(LOOK_SECONDS, QUIET_SECONDS) if pending else max(LOOK_SECONDS, scan_seconds * 4.0)
+            if self._stop.wait(wait_for):
+                break
+            began = time.monotonic()
             now = self._snapshot()
+            scan_seconds = time.monotonic() - began
+            if self._stop.is_set():
+                break
             changed = {path for path in set(now) | set(self._seen) if now.get(path) != self._seen.get(path)}
             self._seen = now
             if changed:
                 pending |= changed
-                since = time.time()
+                since = time.monotonic()
                 continue
-            if pending and time.time() - since >= QUIET_SECONDS:
-                files = sorted(pending)[:50]
-                pending = set()
-                self.tell(self.id, {"type": "folder.changed", "data": {"files": files}, "source": "outside"})
-                if self.row.get("check") and not all(fnmatch.fnmatch(f, "*.md") for f in files):
-                    self.check()
+            if pending and time.monotonic() - since >= QUIET_SECONDS:
+                batch = set(pending)
+                pending.clear()
+                self._emit_changes(batch)
+
+    def _watch(self) -> None:
+        if self._watch_windows():
+            return
+        if not self._stop.is_set():
+            self._watch_poll()
 
     def check(self) -> dict:
         """Run the declared check now: an outcome of the verb folder.check."""
@@ -579,6 +850,9 @@ class FolderPlace(Place):
 
     def close(self) -> None:
         self._stop.set()
+        watcher = self._watcher
+        if watcher is not None:
+            watcher.close()
         super().close()
 
 
