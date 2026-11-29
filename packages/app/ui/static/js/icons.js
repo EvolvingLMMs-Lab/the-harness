@@ -4,6 +4,7 @@
 
 const PATHS = {
     bell: 'M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14.5h3',
+    inbox: 'M2.5 3.5h11l1 6v3.5h-13V9.5zM2.5 9.5h3l1.2 1.8h2.6l1.2-1.8h3',
     search: 'M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.8 10.8l3.7 3.7',
     sidebar: 'M2 3h12v10H2zM6 3v10',
     edit: 'M3 13h3l7-7-3-3-7 7zM9 4l3 3',

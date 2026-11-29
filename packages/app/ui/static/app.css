@@ -100,8 +100,37 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 .pg-ic { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-sm, 6px); color: var(--ar-muted); position: relative; font: 400 14px var(--ar-mono); flex: none; }
 button.pg-ic:hover:not(:disabled), button.pg-ic[aria-expanded="true"] { color: var(--ar-fg); background: var(--ar-raise); }
 button.pg-ic:disabled { opacity: .34; cursor: default; }
-.pg-ic.bell.ping { color: var(--ar-accent); }
-.pg-ic.bell.ping::after { content: ''; position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ar-accent); }
+.pg-ic.inbox-btn.on { color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 16%, transparent); }
+.pg-ic.inbox-btn.on:hover { background: color-mix(in srgb, var(--ar-accent) 24%, transparent); }
+.pg-ic.inbox-btn.ping { color: var(--ar-accent); }
+.pg-ic.inbox-btn.ping::after { content: ''; position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ar-accent); }
+.pg-ic.inbox-btn.has-approval { color: var(--ar-outcome-refused); }
+.pg-ic.inbox-btn .inbox-cnt {
+	position: absolute; right: 0; top: 0; min-width: 15px; height: 15px; padding: 0 3.5px; box-sizing: border-box;
+	border-radius: var(--r-pill, 999px); background: var(--ar-outcome-refused); color: var(--ar-bg);
+	font: 600 9.5px/15px var(--ar-mono); text-align: center; pointer-events: none;
+}
+
+/* ── Sidebar Priority / Inbox mode (Codex-style two-line triage rows) ── */
+.inbox-head-cnt { display: inline-block; margin-left: 6px; font: 500 10.5px var(--ar-mono); color: var(--ar-muted); }
+.inbox-row { margin-bottom: 2px; }
+.inbox-item { padding: 7px 8px 7px 10px; gap: 3px; align-items: stretch; }
+.inbox-item .inbox-l1 { display: flex; align-items: center; gap: 5px; min-width: 0; width: 100%; }
+.inbox-item .inbox-name { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ar-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-item.unread .inbox-name { font-weight: 600; }
+.inbox-item .inbox-proj { flex: 0 1 72px; min-width: 0; font-size: 11px; color: var(--ar-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.inbox-item .inbox-st { flex: none; display: inline-flex; align-items: center; font: 500 11px var(--ar-mono); white-space: nowrap; transition: opacity .1s; }
+.inbox-item .inbox-st.is-wait { color: var(--ar-outcome-refused); }
+.inbox-item .inbox-st.is-err { color: var(--ar-outcome-failed); }
+.inbox-item .inbox-st.is-busy { color: var(--ar-accent); animation: dot 1s ease infinite; }
+.inbox-item .inbox-st.is-dot { padding: 0 2px; }
+.inbox-row:hover .inbox-st, .inbox-row:focus-within .inbox-st { opacity: 0; }
+.inbox-row .more { top: 6px; }
+.inbox-item .inbox-l2 { display: flex; align-items: center; gap: 5px; min-width: 0; width: 100%; }
+.inbox-item .inbox-sub { display: block; flex: 1 1 auto; min-width: 0; font-size: 12px; line-height: 1.35; color: var(--ar-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-item .inbox-sub.is-proj { color: var(--ar-dim); }
+.inbox-item .inbox-sub-ic { flex: none; display: inline-flex; color: var(--ar-dim); opacity: .75; }
+.inbox-item .inbox-auto { flex: none; padding: 0 4px; border-radius: 3px; font: 500 10px/1.5 var(--ar-mono); color: var(--ar-outcome-refused); background: color-mix(in srgb, var(--ar-outcome-refused) 14%, transparent); }
 .pg-nav { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
 .pg-new { display: flex; align-items: center; gap: 9px; height: var(--nav-item-h, 32px); padding: 0 10px; border-radius: var(--r-sm, 6px); font-size: 13.5px; color: var(--ar-muted); width: 100%; justify-content: flex-start; }
 .pg-new:hover { background: var(--ar-raise); color: var(--ar-fg); }
@@ -314,7 +343,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 
 /* shared centered reading column for chrome around the composer */
 .pg-composer-dock { flex: none; width: 100%; padding-inline: var(--chat-pad-x); box-sizing: border-box; display: flex; flex-direction: column; }
-.pg-composer-dock > .tl, .pg-composer-dock > .pg-queue, .pg-composer-dock > .pg-notice, .pg-composer-dock > .pg-diffbar, .pg-composer-dock > .pg-compose, .pg-composer-dock > .pg-status { width: 100%; max-width: var(--chat-max-width); margin-inline: auto; box-sizing: border-box; }
+.pg-composer-dock > .tl, .pg-composer-dock > .pg-queue, .pg-composer-dock > .pg-approval-bar, .pg-composer-dock > .pg-notice, .pg-composer-dock > .pg-diffbar, .pg-composer-dock > .pg-compose, .pg-composer-dock > .pg-status { width: 100%; max-width: var(--chat-max-width); margin-inline: auto; box-sizing: border-box; }
 /* When floating Overview overlay is visible, keep .pg-feed 100% full width (scrollbar stays at far right edge!)
    while asymmetrically reserving right padding so chat text & composer stay aligned and never hide under the card */
 .pg-chatarea:has(> .pg-ov-float:not([hidden])) .pg-feed,
@@ -361,10 +390,22 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-notice { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-color: var(--ar-outcome-failed); color: var(--ar-fg); }
 .pg-notice span { flex: 1; min-width: 0; } .pg-notice .i { color: var(--ar-outcome-failed); }
 .pg-notice .b { padding: 3px 9px; font-size: 12px; }
+.pg-approval-bar {
+	display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin: 4px 0 6px;
+	border: 1px solid color-mix(in srgb, var(--ar-outcome-refused) 55%, var(--ar-line));
+	border-radius: var(--r-md, 10px);
+	background: color-mix(in srgb, var(--ar-outcome-refused) 8%, var(--ar-surface));
+	font-size: 12.5px; color: var(--ar-fg); flex: none;
+}
+.pg-approval-bar[hidden] { display: none; }
+.pg-approval-bar .ab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ar-outcome-refused); flex: none; }
+.pg-approval-bar .ab-lbl { font-weight: 600; color: var(--ar-outcome-refused); flex: none; white-space: nowrap; }
+.pg-approval-bar .ab-what { flex: 1; min-width: 0; color: var(--ar-muted); font-family: var(--ar-mono); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pg-approval-bar .b { padding: 2px 9px; font-size: 12px; flex: none; }
 
 /* the composer */
 .pg-compose { margin-top: 0; margin-bottom: 6px; border: 1px solid var(--ar-line); border-radius: 12px; background: var(--ar-surface); padding: 10px 12px 8px; flex: none; position: relative; min-width: 0; overflow: visible; }
-.pg-queue[hidden] + .pg-notice[hidden] + .pg-compose { margin-top: 4px; }
+.pg-queue[hidden] + .pg-approval-bar[hidden] + .pg-notice[hidden] + .pg-compose { margin-top: 4px; }
 .pg-compose:focus-within { border-color: var(--ar-accent); }
 .pg-compose textarea { display: block; width: 100%; resize: none; border: 0; outline: 0; background: transparent; font-size: 15px; min-height: 22px; max-height: 180px; padding: 0; }
 .pg-compose textarea::placeholder { color: var(--ar-dim); }

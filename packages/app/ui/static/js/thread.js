@@ -566,6 +566,18 @@ function approvalFocus(feed) {
         if (idle && !document.querySelector('.pg-layer.open, .menu, .pal-layer')) card.querySelector('.ao').focus({ preventScroll: !follow })
     }
 }
+// Jump directly to a waiting approval card in the open thread and focus its first option.
+export function focusApproval(code = null) {
+    const feed = $('.pg-feed')
+    if (!feed) return false
+    const cards = [...feed.querySelectorAll('.card.ask.waiting')]
+    const target = (code && cards.find((c) => c.dataset.code === code)) || cards[cards.length - 1]
+    if (!target) return false
+    if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const btn = target.querySelector('.ao')
+    if (btn) btn.focus({ preventScroll: true })
+    return true
+}
 // "No, and tell it what to do differently": the line to say it in.
 export function declineWhy(node) {
     const card = node.closest('.card.ask'), why = card.querySelector('.why')

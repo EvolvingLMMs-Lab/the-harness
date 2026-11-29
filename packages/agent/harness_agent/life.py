@@ -1761,7 +1761,7 @@ class Life:
                 return True, "full access"
             what = (request.get("description") or request.get("what") or request.get("target")
                     or json.dumps(request, ensure_ascii=False)[:200])
-            state, why = self.approvals.ask(chat, str(what), verb=kind, place=(row or {}).get("id"))
+            state, why = self.approvals.ask(chat, str(what), verb=kind, place=(row or {}).get("id"), authority=level)
             if state == "cancelled":
                 self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
             return state == "approved", f"approval {state}" + (f": {why}" if why else "")

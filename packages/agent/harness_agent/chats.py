@@ -23,6 +23,7 @@ reactions, actions and their outcomes, model calls. Frontends read it by number
 (read(after=N)) and all see the same life."""
 import json
 import mimetypes
+import re
 import shutil
 import threading
 import time
@@ -75,6 +76,38 @@ def _counts_as_activity(event: str, data: dict, *, quiet: bool = False) -> bool:
     if event == "user":
         return True
     return _counts_as_unread(event, data, quiet=quiet)
+
+
+def _compact_preview(raw, limit: int = 120) -> str:
+    """Single-line compact snippet for Inbox/sidebar thread previews."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    # Skip fenced-code markers and heading prefixes on the first readable line.
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("```")]
+    joined = " ".join(lines) if lines else text
+    joined = re.sub(r"^[#>*\-\s]+", "", joined).strip()
+    joined = " ".join(joined.split())
+    if len(joined) > limit:
+        return joined[: max(1, limit - 1)].rstrip() + "…"
+    return joined
+
+
+def _preview_text(event: str, data: dict) -> str:
+    """Short user-facing preview text derived from a chat record, or empty string."""
+    if data.get("in_chat"):
+        return ""
+    if event in ("reply", "user"):
+        return _compact_preview(data.get("text"))
+    if event == "artifact":
+        return _compact_preview(data.get("title") or data.get("name"))
+    if event == "error" and data.get("job"):
+        return _compact_preview(data.get("error"))
+    if event == "approval" and data.get("state") == "waiting":
+        return _compact_preview(data.get("what") or data.get("verb"))
+    return ""
+
+
 TITLE_LENGTH = 200
 # The largest file attached to a message.
 ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -92,6 +125,7 @@ class Chats:
         self._version = 0
         self._seq = {}
         self._legacy_updated = {}
+        self._legacy_preview = {}
         self.ensure(MAIN, kind="main", title="Main conversation")
 
     def notify(self) -> int:
@@ -246,12 +280,21 @@ class Chats:
             return False
         return False
 
-    def listing(self, busy=(), *, archived=False, q=None) -> list:
+    def listing(self, busy=(), *, pending_approvals=(), archived=False, q=None) -> list:
         """The list: the main conversation first, then the pinned, then by the last record,
         newest first. Without `archived` the chats that are not archived, with it the
         archived ones. `q`: only chats whose title or whose words (what the owner or it
         said) hold that text, each with the place it was found (`match`)."""
         wanted = str(q or "").strip().casefold()
+        approval_counts: dict[str, int] = {}
+        approval_preview: dict[str, str] = {}
+        for item in pending_approvals or ():
+            cid = item.get("chat") if isinstance(item, dict) else None
+            if not cid:
+                continue
+            approval_counts[cid] = approval_counts.get(cid, 0) + 1
+            if cid not in approval_preview:
+                approval_preview[cid] = _compact_preview(item.get("what") or item.get("verb") or "")
         rows = []
         for chat in self.ids():
             meta = self.meta(chat)
@@ -264,11 +307,18 @@ class Chats:
                     continue
             created = float(meta.get("created") or 0)
             updated = self._activity_time(chat, meta)
+            acount = approval_counts.get(chat, 0)
+            waiting = "approval" if acount > 0 else meta.get("waiting")
+            preview = approval_preview.get(chat) or self._last_preview(chat, meta)
             rows.append({"chat": chat, "kind": meta.get("kind"), "title": meta.get("title") or chat,
                          "title_source": meta.get("title_source") or "user",
                          "place": meta.get("place"), "thing": meta.get("thing"),
                          "created": created, "updated": updated,
-                         "unread": int(meta.get("unread") or 0), "waiting": meta.get("waiting"),
+                         "unread": int(meta.get("unread") or 0), "waiting": waiting,
+                         "approval_count": acount,
+                         "preview": preview,
+                         "needs_plan_approval": bool(meta.get("needs_plan_approval")),
+                         "last_error": meta.get("last_error") or None,
                          "busy": chat in busy, "pinned": bool(meta.get("pinned")), "model": meta.get("model"),
                          "effort": meta.get("effort"),
                          "model_options": dict(meta["model_options"]) if isinstance(meta.get("model_options"), dict) and meta.get("model_options") else None,
@@ -438,6 +488,47 @@ class Chats:
         self._legacy_updated[chat] = (cache_key, last)
         return last
 
+    def _last_preview(self, chat, meta: dict) -> str:
+        """Latest compact preview snippet for Inbox rows (O(1) from meta, mtime-cached tail fallback)."""
+        saved = meta.get("preview")
+        if isinstance(saved, str) and saved.strip():
+            return saved
+        events = self.folder(chat) / "events.jsonl"
+        if not events.exists():
+            return ""
+        try:
+            st = events.stat()
+            cache_key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return ""
+        cached = self._legacy_preview.get(chat)
+        if cached and cached[0] == cache_key:
+            return cached[1]
+        found = ""
+        try:
+            with events.open("rb") as fh:
+                size = st.st_size
+                if size > 32768:
+                    fh.seek(size - 32768)
+                chunk = fh.read().decode("utf-8", errors="replace")
+            for line in reversed(chunk.splitlines()):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                snippet = _preview_text(str(row.get("event") or ""), row)
+                if snippet:
+                    found = snippet
+                    break
+        except OSError:
+            return ""
+        self._legacy_preview[chat] = (cache_key, found)
+        return found
+
     def record(self, chat, event, *, quiet=False, **data) -> dict:
         """Append one record to the chat (numbered) and mark it for the list."""
         with self._lock:
@@ -450,10 +541,20 @@ class Chats:
             inc_unread = _counts_as_unread(event, data, quiet=quiet)
             bump_updated = _counts_as_activity(event, data, quiet=quiet)
             mark_turns = event in _TURN_EVENTS
-            if inc_unread or bump_updated or mark_turns:
+            preview = _preview_text(event, data)
+            plan_flag = True if (event == "artifact" and data.get("request_approval")) else (
+                False if event in ("user", "approval_answer") else None
+            )
+            err_val = _compact_preview(data.get("error"), 140) if (event == "error" and data.get("job")) else (
+                "" if event in ("user", "reply") else None
+            )
+            if inc_unread or bump_updated or mark_turns or preview or plan_flag is not None or err_val is not None:
                 meta = self.meta(chat)
                 need_turns = mark_turns and not meta.get("has_turns")
-                if inc_unread or bump_updated or need_turns:
+                need_preview = bool(preview) and meta.get("preview") != preview
+                need_plan = plan_flag is not None and bool(meta.get("needs_plan_approval")) != plan_flag
+                need_err = (err_val is not None) and ((meta.get("last_error") or "") != err_val)
+                if inc_unread or bump_updated or need_turns or need_preview or need_plan or need_err:
                     changed = {**meta}
                     if inc_unread:
                         changed["unread"] = int(meta.get("unread") or 0) + 1
@@ -462,6 +563,13 @@ class Chats:
                         self._legacy_updated.pop(chat, None)
                     if need_turns:
                         changed["has_turns"] = True
+                    if need_preview:
+                        changed["preview"] = preview
+                        self._legacy_preview.pop(chat, None)
+                    if need_plan:
+                        changed["needs_plan_approval"] = plan_flag
+                    if need_err:
+                        changed["last_error"] = err_val or None
                     save(folder / "meta.json", changed)
             self.notify()
             return row

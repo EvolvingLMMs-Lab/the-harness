@@ -303,6 +303,7 @@ export function rows(records, ctx) {
             push({ html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
             flushArtifacts()
         } else if (ev === 'event') {
+            if (r.kind === 'approval.waiting') continue
             const d = r.data || {}
             if (d.text && (d.name || d.from)) {
                 push({ html: `<div class="pe say"><small><span class="k event">${L('event')}</span> · ${esc(d.name || d.from)}</small><div class="tx">${esc(d.text)}</div></div>` })
@@ -314,6 +315,7 @@ export function rows(records, ctx) {
             const e = r.entry || {}
             push({ html: line('event', L('calendar'), esc([e.title, e.at ? when(e.at) : ''].filter(Boolean).join(' · '))) })
         } else if (ev === 'reaction') {
+            if (r.node === 'approval_waiting' || r.about === 'needs approval -> remind the owner') continue
             const t = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
             push({ html: line('reaction', L('reaction'), esc(t)) })
         } else if (ev === 'woken') {
@@ -931,7 +933,8 @@ function activity(actions, live, rowIdx = 0, ctx = {}) {
 export function approvalCard(a, ctx) {
     const pending = !a.state || a.state === 'waiting'
     const code = esc(a.code || '')
-    const where = [a.verb, ctx.titles && a.in_chat ? ctx.titles[a.in_chat] || a.in_chat : a.place, a.why].filter(Boolean).map(esc).join(' · ')
+    const auth = a.authority === 'own' ? tt('自主运行', 'Autonomous') : ''
+    const where = [auth, a.verb, ctx.titles && a.in_chat ? ctx.titles[a.in_chat] || a.in_chat : a.place, a.why].filter(Boolean).map(esc).join(' · ')
     const head = `<div class="ah"><b>${esc(a.what || a.verb || tt('需要批准', 'Approval required'))}</b><span class="code">${code}</span></div>` + (where ? `<p>${where}</p>` : '')
     if (!pending) {
         const done = { approved: ['done', tt('已批准', 'Approved')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('超时已取消', 'Timed out · cancelled')],

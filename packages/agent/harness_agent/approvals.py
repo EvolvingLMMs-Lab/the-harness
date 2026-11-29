@@ -81,8 +81,12 @@ class Approvals:
             if code not in used:
                 return code
 
-    def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None) -> tuple:
+    def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None, authority=None) -> tuple:
         """Put a request to the owner and wait: ("approved" | "rejected" | "cancelled", reason)."""
+        if authority is None:
+            levels = getattr(self.life, "levels", None)
+            if isinstance(levels, dict):
+                authority = levels.get(chat)
         scope_key = (str(chat), str(verb or effect or ""))
         with self._lock:
             if scope_key[1] and effect not in ("login", "credentials") and scope_key in self._session_allowed:
@@ -93,12 +97,13 @@ class Approvals:
             expires = (now + dur) if dur > 0 else None
             row = {"code": code, "chat": chat, "what": what, "verb": verb, "place": place, "effect": effect,
                    "created": now, "expires": expires,
-                   "state": "waiting"}
+                   "state": "waiting", **({"authority": authority} if authority else {})}
             self.rows.append(row)
             # Kept here: an answer may come (and take it from _waits) before the card is out.
             waited = self._waits[code] = threading.Event()
             self._save()
-        card = {"code": code, "what": what, "verb": verb, "state": "waiting", "expires": row["expires"]}
+        card = {"code": code, "what": what, "verb": verb, "state": "waiting", "expires": row["expires"],
+                **({"authority": authority} if authority else {})}
         self.life.chats.record(MAIN, "approval", **card, **({"in_chat": chat} if chat != MAIN else {}))
         if chat != MAIN:
             self.life.chats.record(chat, "approval", **card)

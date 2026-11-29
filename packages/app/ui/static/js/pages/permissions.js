@@ -1,20 +1,15 @@
 // Settings › Permissions and limits, after Hermes Desktop's Safety and Claude Code's
-// /permissions: what waits for the owner's approval, what an identity may spend a day, and
-// how much it does on its own.
-import { esc, tt, when } from '../i18n.js'
+// /permissions: what an identity may spend a day, and how much it does on its own.
+import { tt } from '../i18n.js'
 import { post } from '../api.js'
-import { on, toggle, flash, row, act, lock } from '../ui.js'
+import { toggle, flash, lock } from '../ui.js'
 
 export const identity = true
 
 export async function draw(ctx) {
-    const [pending, life] = await Promise.all([ctx.get('/api/agent/approvals', { identity: ctx.id }), ctx.get('/api/agent/life', { identity: ctx.id })])
-    const waiting = (pending && pending.pending) || []
+    const life = await ctx.get('/api/agent/life', { identity: ctx.id })
     const paused = !!(life && life.paused)
     return ``
-        + (waiting.length ? `<div class="lg">${tt('待批准', 'Pending approvals')}</div>` + waiting.map((a) => row({ title: `${esc(a.what || a.verb)} <span class="code">${esc(a.code)}</span>`,
-            sub: esc([a.place, a.expires ? tt(`到 ${when(a.expires, { day: false })}`, `until ${when(a.expires, { day: false })}`) : ''].filter(Boolean).join(' · ')),
-            actions: ctx.id === ctx.app.identity.id ? act(tt('去处理', 'Review'), 'permissions-chat', a.chat || 'main') : '' })).join('') : '')
         + `<div class="lg">${tt('权限模式', 'Permissions')}</div>` + ctx.setting('approvals.mode') + ctx.setting('approvals.timeout_minutes')
         + `<div class="lg">${tt('细粒度审批规则', 'Fine-grained rules')}</div>` + ctx.setting('approvals.ask') + ctx.setting('approvals.programs') + ctx.setting('approvals.rules')
         + `<div class="lg">${tt('额度', 'Limits')}</div>` + ctx.setting('agent.daily_budget') + ctx.setting('agent.reserve') + ctx.setting('agent.daily_calls')
@@ -40,6 +35,4 @@ export function wire(ctx, pane) {
     }
 }
 
-export function actions(app) {
-    on('permissions-chat', async (n) => { await app.openChat(n.dataset.arg) })
-}
+export function actions() {}

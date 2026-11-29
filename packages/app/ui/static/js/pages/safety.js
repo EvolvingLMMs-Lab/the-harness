@@ -1,19 +1,11 @@
 // Settings › Safety & Defaults (Global): execution permission defaults, fine-grained approval
 // rules, global task limits, physical input & privacy guards, and workspace/display defaults.
-import { esc, tt, when } from '../i18n.js'
-import { on, row, act } from '../ui.js'
+import { tt } from '../i18n.js'
 
 export const identity = false
 
 export async function draw(ctx) {
-    const pending = await ctx.get('/api/agent/approvals', { identity: ctx.app.identity.id })
-    const waiting = (pending && pending.pending) || []
     return ``
-        + (waiting.length ? `<div class="lg">${tt('待批准', 'Pending approvals')}</div>` + waiting.map((a) => row({
-            title: `${esc(a.what || a.verb)} <span class="code">${esc(a.code)}</span>`,
-            sub: esc([a.place, a.expires ? tt(`到 ${when(a.expires, { day: false })}`, `until ${when(a.expires, { day: false })}`) : ''].filter(Boolean).join(' · ')),
-            actions: act(tt('去处理', 'Review'), 'permissions-chat', a.chat || 'main'),
-        })).join('') : '')
         + ctx.group(tt('权限与审批', 'Permissions & Approvals'), [
             'approvals.mode', 'approvals.timeout_minutes', 'approvals.ask', 'approvals.programs', 'approvals.rules',
         ])
@@ -33,6 +25,4 @@ export async function draw(ctx) {
         ])
 }
 
-export function actions(app) {
-    on('permissions-chat', async (n) => { await app.openChat(n.dataset.arg) })
-}
+export function actions() {}

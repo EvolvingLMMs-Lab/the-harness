@@ -255,7 +255,8 @@ def chats(server, body):
                                     restore_files=bool(body.get("restore_files")))
     archived = body.get("archived")
     return {"identity": found.identity.id,
-            "chats": found.chats.listing(busy=found.busy, archived=archived is True or _flag(archived),
+            "chats": found.chats.listing(busy=found.busy, pending_approvals=found.approvals.pending(),
+                                         archived=archived is True or _flag(archived),
                                          q=_one(body.get("q"))),
             **({"rewound": rewound} if rewound is not None else {})}
 
