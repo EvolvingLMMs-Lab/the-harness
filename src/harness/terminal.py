@@ -89,6 +89,8 @@ COMMANDS = {
     "doctor": Command(note="Check this installation: what is missing and how to fix it"),
     "update": Command(note="Whether a newer version is out, and how to get it"),
     "version": Command(note="The version of The Harness and where it runs"),
+    "spaces": Command(words="[<place> | act <place> <verb> [object] [json]]", aliases=("space", "home"),
+                      note="Connected ASP Spaces: browse structure, record, edit, act from vocabulary, connect/disconnect, or switch to a space chat"),
     "calendar": Command(note="The identity's calendar by day, week and month: what it did, who (tree, on its own, "
                              "you), outcomes, refusals, when it slept; add, edit, remove, undo; pause its own work"),
     "channels": Command(aliases=("platforms",),

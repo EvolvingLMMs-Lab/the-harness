@@ -309,6 +309,35 @@ class Agent:
         list). With `account`: that one, with its `groups` and what its login shows now."""
         return self._client().channels(account)
 
+    def spaces(self) -> list:
+        """Connected ASP v0 Spaces for this identity (harness space list, /spaces)."""
+        return self._client().spaces().get("places") or []
+
+    def connect_space(self, *, id=None, title=None, address=None, serve=None, token=None, role=None, proactive=None) -> dict:
+        """Connect an external ws:// or packaged ASP v0 Space (harness space connect)."""
+        return self._client().connect_space(id=id, title=title, address=address, serve=serve, token=token,
+                                            role=role, proactive=proactive)
+
+    def disconnect_space(self, place: str) -> dict:
+        """Disconnect a non-system ASP Space (harness space disconnect)."""
+        return self._client().disconnect_space(place)
+
+    def space_observe(self, place: str | None = None, *, forms=("text",)) -> dict:
+        """Observe a connected ASP Space as owner (harness space observe)."""
+        return self._client().space_observe(place, forms=list(forms))
+
+    def space_act(self, place: str, verb: str, *, object=None, args=None, basis=None, id=None) -> dict:
+        """Execute a verb in a connected ASP Space as owner, returning full five-state Outcome."""
+        return self._client().space_act(place, verb, object=object, args=args, basis=basis, id=id)
+
+    def space_edit(self, place: str, changes: list, *, basis=None, id=None) -> dict:
+        """Edit a connected ASP Space directly as owner, returning full five-state Outcome."""
+        return self._client().space_edit(place, changes, basis=basis, id=id)
+
+    def space_record(self, place: str | None = None, *, after=None, limit: int = 50) -> dict:
+        """Read recent record entries of a connected ASP Space (harness space record)."""
+        return self._client().space_record(place, after=after, limit=limit)
+
     def channel_add(self, kind, *, title=None, **values) -> dict:
         """Connect an account of the channel `kind` to this identity (harness channels add):
         `values` are the fields the kind declares (channel_kinds()). Then it logs in as its
