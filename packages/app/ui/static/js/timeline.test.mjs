@@ -18,6 +18,8 @@ globalThis.document = {
     querySelectorAll: () => [],
 }
 
+const i18nTop = await import('./i18n.js')
+i18nTop.setLanguage('en')
 const timeline = await import('./timeline.js')
 
 function sampleSessionRecords() {
@@ -97,12 +99,14 @@ test('fold parses four-layer events, task_step skills, model usage/TTFT, reply l
 
     const toolSpans = model.lanes.find((l) => l.kind === 'tools').spans
     assert.equal(toolSpans.length, 2, 'redundant ok cell wrapper is elided when structured skills exist in same turn')
-    assert.equal(toolSpans[0].title, 'read_file')
-    assert.match(toolSpans[0].subtitle, /timeline\.js#L1-80/)
+    assert.equal(toolSpans[0].title, 'Read')
+    assert.equal(toolSpans[0].skill, 'read_file')
+    assert.match(toolSpans[0].subtitle, /timeline\.js #L1-80/)
     assert.equal(toolSpans[0].status, 'done')
     assert.equal(toolSpans[0].stepKey, 's:5')
 
-    assert.equal(toolSpans[1].title, 'run_command')
+    assert.equal(toolSpans[1].title, 'Run')
+    assert.equal(toolSpans[1].skill, 'run_command')
     assert.equal(toolSpans[1].status, 'failed')
     assert.match(toolSpans[1].error, /AssertionError/)
 
@@ -177,7 +181,8 @@ test('matchesSearch filters across skill names, arguments, models, and errors', 
     const model = timeline.fold(sampleSessionRecords())
     const errHits = model.spans.filter((s) => timeline.matchesSearch(s, 'assertionerror'))
     assert.equal(errHits.length, 1)
-    assert.equal(errHits[0].title, 'run_command')
+    assert.equal(errHits[0].title, 'Run')
+    assert.equal(errHits[0].skill, 'run_command')
 
     const fileHits = model.spans.filter((s) => timeline.matchesSearch(s, 'timeline.js'))
     assert.ok(fileHits.length >= 2)
@@ -193,4 +198,64 @@ test('panel integration keeps timeline in right Split Work Pane and removes lega
     const paneDecl = panelJs.indexOf("const pane = panel.querySelector('.pg-pane')")
     const paneCancel = panelJs.indexOf("pane.querySelector('.tl-host')")
     assert.ok(paneDecl > 0 && paneCancel > paneDecl, 'pane must be declared before cancelling previous timeline host')
+})
+
+test('chat feed and timeline panel share steps.js single source of truth without [object Object] or duplicate run Run', async () => {
+    const i18n = await import('./i18n.js')
+    const { formatSkillStep } = await import('./chat.js')
+    const prevLang = i18n.language()
+    try {
+        i18n.setLanguage('zh')
+        const t0 = 1700002000
+        const readRec = {
+            seq: 5, event: 'task_step', time: t0 + 2, kind: 'skill', skill: 'read', ok: true, seconds: 0.032,
+            args: { path: 'packages/app/ui/static/js/sidebar.js', start_line: 1, end_line: 480 },
+            result: { start_line: 1, end_line: 480 },
+        }
+        const runRec = {
+            seq: 6, event: 'task_step', time: t0 + 3, kind: 'skill', skill: 'run', ok: true, seconds: 0.547,
+            label: 'Run git grep -n sidebar',
+            args: {}, result: { exit_code: 0 },
+        }
+        const recs = [
+            { seq: 1, event: 'user', time: t0, text: '排查侧边栏显示' },
+            { seq: 2, event: 'checkpoint', time: t0 + 0.01, checkpoint: { sha: '885aae6deadbeef', untracked: [] }, target_seq: 1 },
+            { seq: 3, event: 'model_request', time: t0 + 0.1, role: 'dialogue' },
+            { seq: 4, event: 'model_reply', time: t0 + 1.5, role: 'dialogue', text: '<python>read_file("sidebar.js")</python>' },
+            readRec,
+            runRec,
+        ]
+        const model = timeline.fold(recs)
+        const cp = model.spans.find((s) => s.kind === 'checkpoint')
+        assert.ok(cp, 'checkpoint span present')
+        assert.doesNotMatch(cp.subtitle, /\[object Object\]/, 'object checkpoint must never stringify as [object Object]')
+        assert.match(cp.subtitle, /885aae6/, 'object checkpoint displays short sha snapshot label')
+
+        const mSpan = model.spans.find((s) => s.kind === 'model')
+        assert.match(mSpan.subtitle, /^→ 读取 sidebar\.js \(\+1\)$/, 'tool-calling model_reply gets intent hint instead of empty label')
+
+        const tools = model.lanes.find((l) => l.kind === 'tools').spans
+        const tlRead = tools[0]
+        const tlRun = tools[1]
+        const chatReadHtml = formatSkillStep(readRec)
+        const chatRunHtml = formatSkillStep(runRec)
+
+        // Exact cross-view consistency between chat.js and timeline.js
+        assert.equal(tlRead.title, '读取')
+        assert.match(chatReadHtml, />读取</)
+        assert.equal(tlRead.stepDesc.target, 'sidebar.js')
+        assert.equal(tlRead.stepDesc.meta, '#L1-480')
+        assert.match(tlRead.stepDesc.badgeHtml, /class="ts-ext is-js">JS<\/span>/)
+        assert.match(chatReadHtml, /class="ts-ext is-js">JS<\/span>/)
+        assert.match(chatReadHtml, /#L1-480/)
+
+        assert.equal(tlRun.title, '运行')
+        assert.match(chatRunHtml, />运行</)
+        assert.equal(tlRun.stepDesc.target, 'git grep -n sidebar')
+        assert.doesNotMatch(`${tlRun.title} ${tlRun.subtitle}`, /\brun\s+Run\b/i, 'must never duplicate run Run prefix')
+        assert.match(chatRunHtml, /git grep -n sidebar/)
+        assert.doesNotMatch(chatRunHtml, /Run git grep/, 'chat.js run preview must strip redundant Run prefix too')
+    } finally {
+        i18n.setLanguage(prevLang)
+    }
 })

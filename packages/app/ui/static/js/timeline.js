@@ -8,6 +8,7 @@ import { esc, tt } from './i18n.js'
 import { get } from './api.js'
 import { icon } from './icons.js'
 import { copy } from './ui.js'
+import { clipSingleLine, describeStep, formatCheckpointSummary } from './steps.js'
 
 const IDLE_GAP_SEC = 0.6
 const IDLE_COMPRESS_KEEP = 0.12
@@ -44,14 +45,14 @@ export function formatClock(t, withSeconds = true) {
 }
 
 function clip(text, max = 64) {
-    const s = String(text || '').replace(/\s+/g, ' ').trim()
-    return s.length > max ? `${s.slice(0, max - 1)}…` : s
+    return clipSingleLine(text, max)
 }
 
-function baseName(p) {
-    const s = String(p || '').trim()
-    if (!s) return ''
-    return s.split(/[\\/]/).filter(Boolean).pop() || s
+function stripControlXml(text) {
+    const raw = String(text || '').trim()
+    if (!raw) return ''
+    if (/^<\s*(?:python|done|finish|wait|action)\b/i.test(raw)) return ''
+    return raw.replace(/<\s*(?:python|done|finish|wait|action)\b[\s\S]*$/i, '').trim()
 }
 
 function normalizeUsage(u) {
@@ -72,54 +73,9 @@ function prettyJson(v) {
 }
 
 function describeTaskStep(r) {
-    const a = r.args && typeof r.args === 'object' ? r.args : {}
-    const res = r.result && typeof r.result === 'object' ? r.result : {}
-    const skill = String(r.skill || '').trim()
-    const kind = String(r.kind || 'step').trim()
-    const errText = String(res.error || res.message || r.error || '').trim()
-    if (kind === 'cell') {
-        const num = r.number != null ? `#${r.number}` : ''
-        return {
-            title: num ? `python ${num}` : 'python',
-            subtitle: clip(r.code || r.label || '', 72),
-            error: errText || (r.status && r.status !== 'ok' && r.status !== 'finished' ? String(r.status) : ''),
-        }
-    }
-    if (kind === 'error') {
-        return {
-            title: tt('错误', 'Error'),
-            subtitle: clip(r.label || errText || '', 80),
-            error: errText || String(r.label || ''),
-        }
-    }
-    const low = skill.toLowerCase()
-    if (low === 'read_file' || low.endsWith('.read_file') || low === 'read') {
-        const p = baseName(a.path || a.file || res.path)
-        const sl = res.start_line ?? a.start_line
-        const el = res.end_line ?? a.end_line
-        const rng = sl != null ? (el != null && el !== sl ? `#L${sl}-${el}` : `#L${sl}`) : ''
-        return { title: skill || 'read_file', subtitle: clip(`${p}${rng}` || r.label || '', 72), error: errText }
-    }
-    if (low === 'edit_file' || low === 'write_file' || low.endsWith('.edit_file') || low.endsWith('.write_file')) {
-        const p = baseName(a.path || a.file || res.path)
-        const stat = typeof res.added === 'number' || typeof res.removed === 'number'
-            ? ` +${res.added || 0}/-${res.removed || 0}` : ''
-        return { title: skill || 'write_file', subtitle: clip(`${p}${stat}` || r.label || '', 72), error: errText }
-    }
-    if (low === 'run_command' || low === 'start_process' || low === 'shell' || low === 'bash') {
-        const cmd = Array.isArray(a.command) ? a.command.join(' ') : (a.command || a.cmd || r.label || '')
-        return { title: skill || 'run_command', subtitle: clip(cmd, 72), error: errText }
-    }
-    if (low === 'search' || low === 'search_web' || low === 'fetch') {
-        const q = a.query || a.url || res.url || r.label || ''
-        return { title: skill || low, subtitle: clip(q, 72), error: errText }
-    }
-    const sub = a.path || a.url || a.query || a.name || a.key || (r.label && r.label !== skill ? r.label : '')
-    return {
-        title: skill || kind || tt('步骤', 'Step'),
-        subtitle: clip(sub, 72),
-        error: errText,
-    }
+    const d = describeStep(r)
+    const subtitle = [d.target, d.meta].filter(Boolean).join(' ')
+    return { title: d.verb, subtitle, error: d.error, stepDesc: d }
 }
 
 function isStepFailed(r) {
@@ -301,7 +257,7 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
                 duration: 0,
                 point: true,
                 title: tt('检查点', 'Checkpoint'),
-                subtitle: clip(r.checkpoint || '', 48),
+                subtitle: formatCheckpointSummary(r.checkpoint),
                 output: { checkpoint: r.checkpoint, target_seq: r.target_seq },
                 seq: r.seq ?? null,
                 focusSeq: r.target_seq ?? r.seq ?? null,
@@ -351,8 +307,9 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
             const usage = normalizeUsage(r.usage)
             const ttft = (typeof r.first_token_time === 'number' && r.first_token_time >= start && r.first_token_time <= t)
                 ? (r.first_token_time - start) : null
-            const preview = clip(r.text || '', 80)
-            const label = modelName || (role !== 'main' ? `${tt('模型', 'Model')} (${role})` : tt('模型推理', 'Model'))
+            const cleanText = stripControlXml(r.text || '')
+            const preview = clip(cleanText, 80)
+            const label = modelName || (role !== 'main' && role !== 'dialogue' ? `${tt('模型', 'Model')} (${role})` : tt('模型推理', 'Model'))
             const isErr = Boolean(r.error)
             lastModelSpan = pushSpan('model', tt('模型', 'Model'), 'model', 1, {
                 kind: 'model',
@@ -366,8 +323,10 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
                 role,
                 usage,
                 title: label,
-                subtitle: preview || (role !== 'main' ? role : ''),
-                preview: r.text || '',
+                subtitle: preview || (role !== 'main' && role !== 'dialogue' ? role : ''),
+                preview: cleanText || r.text || '',
+                _hasTextSubtitle: Boolean(preview || (role !== 'main' && role !== 'dialogue')),
+                _toolHints: [],
                 input: pendingReq ? { model: modelName, role, messages: pendingReq.messages, memory_revision: pendingReq.memory_revision } : null,
                 output: r.text || r.error || null,
                 error: r.error ? String(r.error) : '',
@@ -414,6 +373,16 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
                 ? r.start_time
                 : Math.max(0, t - dur)
             const desc = describeTaskStep(r)
+            if (lastModelSpan && lastModelSpan.turn === currentTurn && !lastModelSpan._hasTextSubtitle && Array.isArray(lastModelSpan._toolHints)) {
+                const hint = [desc.title, desc.stepDesc && desc.stepDesc.target].filter(Boolean).join(' ')
+                if (hint) {
+                    lastModelSpan._toolHints.push(hint)
+                    const count = lastModelSpan._toolHints.length
+                    lastModelSpan.subtitle = count === 1
+                        ? `→ ${clip(hint, 64)}`
+                        : `→ ${clip(lastModelSpan._toolHints[0], 44)} (+${count - 1})`
+                }
+            }
             pushSpan('tools', tt('工具', 'Tools'), 'tools', 2, {
                 kind: 'tool',
                 stepKind: k,
@@ -425,6 +394,7 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
                 duration: dur,
                 title: desc.title,
                 subtitle: desc.subtitle,
+                stepDesc: desc.stepDesc,
                 error: desc.error,
                 input: r.args !== undefined ? r.args : (r.code ? { code: r.code } : null),
                 output: r.result !== undefined ? r.result : (r.output !== undefined ? r.output : null),
@@ -1028,6 +998,37 @@ function renderPanelView(host, st) {
         const tHeadTitle = tNum > 0
             ? `T${tNum}${meta && meta.title ? ` · ${meta.title}` : ''}`
             : tt('自治活动', 'Autonomous')
+        const renderRowMain = (s) => {
+            const d = s.stepDesc
+            if (d && (d.category === 'read' || d.category === 'write')) {
+                let metaHtml = ''
+                if (d.added !== null || d.removed !== null) {
+                    const parts = []
+                    if (d.added !== null) parts.push(`<span class="ts-add">+${d.added}</span>`)
+                    if (d.removed !== null) parts.push(`<span class="ts-del">-${d.removed}</span>`)
+                    metaHtml = `<span class="ts-diff-stat">${parts.join(' ')}</span>`
+                } else if (d.meta) {
+                    metaHtml = `<span class="ts-meta">${esc(d.meta)}</span>`
+                }
+                return `<span class="tl-lrow-main">`
+                    + `<b class="tl-lrow-t">${esc(d.verb)}</b>`
+                    + `${d.badgeHtml}<span class="tl-lrow-file">${esc(d.target)}</span>${metaHtml}`
+                    + `</span>`
+            }
+            if (d && d.category === 'run') {
+                const exitHtml = d.exitCode !== null && d.exitCode !== 0
+                    ? `<span class="ts-exit err">exit ${esc(String(d.exitCode))}</span>`
+                    : ''
+                return `<span class="tl-lrow-main">`
+                    + `<b class="tl-lrow-t">${esc(d.verb)}</b>`
+                    + `<code class="ts-cmd-prev">${esc(d.target)}</code>${exitHtml}`
+                    + `</span>`
+            }
+            return `<span class="tl-lrow-main">`
+                + `<b class="tl-lrow-t">${esc(s.title)}</b>`
+                + `${s.subtitle ? `<span class="tl-lrow-sub">${esc(s.subtitle)}</span>` : ''}`
+                + `</span>`
+        }
         const rowsHtml = collapsed ? '' : list.map((s) => {
             const isSel = st.selectedId === s.id
             const tok = s.usage ? `${formatTokens(s.usage.input)}/${formatTokens(s.usage.output)}` : ''
@@ -1036,12 +1037,9 @@ function renderPanelView(host, st) {
             return `<div class="tl-lrow${isSel ? ' is-selected' : ''}${s.status === 'failed' ? ' is-err' : ''}" data-tl-row="${esc(s.id)}">
                 <i class="tl-lane-pill ${esc(s.cls || s.laneKind)}"></i>
                 ${laneGlyph(s)}
-                <span class="tl-lrow-main">
-                    <b class="tl-lrow-t">${esc(s.title)}</b>
-                    ${s.subtitle ? `<span class="tl-lrow-sub">${esc(s.subtitle)}</span>` : ''}
-                </span>
+                ${renderRowMain(s)}
                 ${tok ? `<span class="tl-lrow-tok">${esc(tok)}</span>` : ''}
-                <span class="tl-lrow-dur">${esc(dur)}</span>
+                ${dur ? `<span class="tl-lrow-dur">${esc(dur)}</span>` : ''}
                 ${canJump ? `<button type="button" class="tl-lrow-jump" data-tl-jump="${esc(String(s.focusSeq))}" data-tl-step="${esc(s.stepKey || '')}" title="${tt('在对话中定位', 'Jump in chat')}">${icon('right', 11)}</button>` : ''}
             </div>`
         }).join('')

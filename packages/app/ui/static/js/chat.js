@@ -12,6 +12,17 @@ import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
 import { diffHtml } from './panel.js'
+import {
+    baseNameOf,
+    cleanRunPreview,
+    clipSingleLine,
+    fileExtBadgeHtml,
+    formatCmd,
+    localizeStatusLabel,
+    readPathOf,
+    readRangeInfo,
+    skillCategory,
+} from './steps.js'
 
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
     'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue',
@@ -415,52 +426,6 @@ function safeHttpUrl(url) {
     return /^https?:\/\//i.test(raw) ? raw : ''
 }
 
-function formatCmd(cmd) {
-    if (Array.isArray(cmd)) {
-        return cmd.map((part) => {
-            const s = String(part ?? '')
-            return /\s/.test(s) && !/^["'].*["']$/.test(s) ? JSON.stringify(s) : s
-        }).join(' ')
-    }
-    return String(cmd || '')
-}
-
-function clipSingleLine(text, limit = 84) {
-    const one = String(text || '').replace(/\s+/g, ' ').trim()
-    return one.length > limit ? one.slice(0, limit - 1) + '…' : one
-}
-
-function cleanRunPreview(cmdFull, fallback = 'run') {
-    const raw = String(cmdFull || '').trim()
-    if (!raw) return clipSingleLine(fallback, 84)
-    // Inline python -c "..." with a leading # comment: surface the human intent comment.
-    const pyComment = raw.match(/(?:^|\s)(?:"[^"]*python[^"]*"|[^\s]*python(?:\d+(?:\.\d+)*)?(?:\.exe)?)\s+-c\s+["']?\s*(?:\\r?\\n|\r?\n)*#\s*((?:(?!\\r|\\n)[^\r\n"'])+)/i)
-    if (pyComment && pyComment[1] && pyComment[1].trim().length >= 3) {
-        return clipSingleLine(`python: ${pyComment[1].trim()}`, 84)
-    }
-    // Strip verbose absolute executable paths (e.g. C:\Users\...\python.exe -> python, C:\Program Files\Git\usr\bin\ssh.exe -> ssh).
-    let simplified = raw.replace(
-        /^(?:"(?:[A-Za-z]:\\|\/)[^"]*?[\\/]([^\\/"']+?)(?:\.exe)?"|(?:[A-Za-z]:\\|\/)[^\s]*?[\\/]([^\s\\/]+?)(?:\.exe)?)(?=\s|$)/i,
-        (_, qName, bareName) => qName || bareName || '',
-    )
-    // Unwrap powershell -NoProfile -Command "..." wrappers to show the inner command.
-    const psInner = simplified.match(/^(?:powershell|pwsh)(?:\.exe)?\s+(?:-[a-z]+\s+)*-(?:c|command)\s+["']?(.+?)["']?$/i)
-    if (psInner && psInner[1]) simplified = psInner[1]
-    return clipSingleLine(simplified || raw, 84)
-}
-
-function fileExtTone(ext) {
-    if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return 'js'
-    if (['ts', 'tsx'].includes(ext)) return 'ts'
-    if (ext === 'py') return 'py'
-    if (['css', 'scss', 'less'].includes(ext)) return 'css'
-    if (['md', 'markdown', 'mdx'].includes(ext)) return 'md'
-    if (['json', 'jsonc', 'jsonl', 'toml', 'yaml', 'yml'].includes(ext)) return 'data'
-    if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return 'sh'
-    if (['rs', 'go', 'c', 'cpp', 'h', 'java'].includes(ext)) return 'code'
-    return 'file'
-}
-
 function fileLink(path, line = null, labelText = null) {
     const clean = String(path || '').trim()
     if (!clean) return ''
@@ -468,51 +433,9 @@ function fileLink(path, line = null, labelText = null) {
     if (labelText) {
         return `<button type="button" class="ts-file" data-act="open-file" data-path="${esc(clean)}"${ln ? ` data-line="${esc(String(ln))}"` : ''} title="${esc(clean)}">${esc(labelText)}</button>`
     }
-    const base = clean.split(/[\\/]/).pop() || clean
-    const dot = base.lastIndexOf('.')
-    const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase().slice(0, 4) : ''
-    const badgeHtml = ext ? `<span class="ts-ext is-${esc(fileExtTone(ext))}">${esc(ext.toUpperCase())}</span>` : ''
+    const base = baseNameOf(clean)
+    const badgeHtml = fileExtBadgeHtml(clean)
     return `<button type="button" class="ts-file" data-act="open-file" data-path="${esc(clean)}"${ln ? ` data-line="${esc(String(ln))}"` : ''} title="${esc(clean)}">${badgeHtml}<span class="ts-fname">${esc(base)}</span></button>`
-}
-
-function skillCategory(skill) {
-    const sk = String(skill || '').trim().toLowerCase()
-    if (!sk) return ''
-    if (sk === 'read' || sk === 'read_file' || sk.endsWith('.read')) return 'read'
-    if (sk === 'write' || sk === 'write_file' || sk === 'edit' || sk === 'edit_file' || sk.endsWith('.write') || sk.endsWith('.edit')) return 'write'
-    if (sk === 'run' || sk === 'start' || sk === 'run_command' || sk === 'start_process' || sk === 'shell' || sk === 'bash' || sk.endsWith('.run') || sk.endsWith('.start')) return 'run'
-    if (sk === 'web_search' || sk === 'search' || sk.endsWith('.web_search') || sk.endsWith('.search')) return 'web_search'
-    if (sk === 'fetch' || sk === 'navigate' || sk.startsWith('browser') || ['click', 'type', 'screenshot', 'scroll', 'open_url', 'snapshot', 'hover', 'press'].includes(sk)) return 'browser'
-    if (sk === 'mcp' || sk.startsWith('mcp.') || sk.startsWith('mcp:')) return 'mcp'
-    return 'other'
-}
-
-function readRangeInfo(s) {
-    const a = s.args && typeof s.args === 'object' ? s.args : {}
-    const r = s.result && typeof s.result === 'object' ? s.result : {}
-    const startLine = r.start_line ?? a.start_line ?? null
-    const endLine = r.end_line ?? a.end_line ?? null
-    if (startLine != null) {
-        const sNum = Number(startLine), eNum = endLine != null ? Number(endLine) : sNum
-        const span = Number.isFinite(sNum) && Number.isFinite(eNum) && eNum !== sNum ? `#L${sNum}-${eNum}` : `#L${startLine}`
-        return { startLine: Number.isFinite(sNum) ? sNum : null, endLine: Number.isFinite(eNum) ? eNum : null, text: span }
-    }
-    const off = r.offset ?? a.offset
-    const nxt = r.next_offset
-    const bytes = r.bytes
-    if (typeof off === 'number' && typeof nxt === 'number' && nxt >= off) {
-        return { startLine: null, endLine: null, offset: off, endOffset: nxt, text: `${off}–${nxt} B` }
-    }
-    if (typeof bytes === 'number') {
-        return { startLine: null, endLine: null, offset: typeof off === 'number' ? off : 0, endOffset: (typeof off === 'number' ? off : 0) + bytes, text: `${bytes} B` }
-    }
-    return { startLine: null, endLine: null, text: '' }
-}
-
-function readPathOf(s) {
-    const a = s.args && typeof s.args === 'object' ? s.args : {}
-    const r = s.result && typeof s.result === 'object' ? s.result : {}
-    return String(a.path || a.file || r.path || '').trim()
 }
 
 export function formatSkillStep(s, dk = '') {
@@ -579,7 +502,10 @@ export function formatSkillStep(s, dk = '') {
     }
 
     if (cat === 'run') {
-        const cmdFull = formatCmd(a.command ?? a.cmd ?? r.command ?? s.label ?? '')
+        const rawCmd = a.command ?? a.cmd ?? r.command
+        const cmdFull = rawCmd != null && rawCmd !== ''
+            ? formatCmd(rawCmd)
+            : String(s.label || '').replace(/^(?:Run|Start)\s+/i, '').trim()
         const preview = cleanRunPreview(cmdFull, s.label || 'run')
         const exitCode = typeof r.exit_code === 'number' ? r.exit_code : null
         const exitBadge = exitCode !== null && exitCode !== 0
@@ -828,16 +754,6 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
     const statusMap = { 'preparing the workspace': tt('正在准备工作区…', 'Preparing workspace…') }
     const txt = statusMap[s.label] || s.label || ''
     return `<div class="ts-row dim"><span class="ts-ok">·</span><span class="ts-t">${esc(txt)}</span></div>`
-}
-
-function localizeStatusLabel(raw) {
-    const text = String(raw || '').trim()
-    if (!text) return ''
-    const low = text.toLowerCase().replace(/\.{3}$|…$/, '').trim()
-    if (low === 'preparing workspace' || low === 'preparing the workspace') return tt('正在准备工作区…', 'Preparing workspace…')
-    if (low === 'connecting to ssh') return tt('正在连接 SSH…', 'Connecting to SSH…')
-    if (low === 'checking workspace') return tt('正在检查工作区…', 'Checking workspace…')
-    return text
 }
 
 function formatLiveLabel(step) {

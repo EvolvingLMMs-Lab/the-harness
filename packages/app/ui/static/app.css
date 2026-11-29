@@ -595,8 +595,10 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .tl-st.is-user { color: var(--ar-fg); font-size: 9px; }
 .tl-st.is-react, .tl-st.is-learn { color: var(--ar-event-learned); }
 .tl-st.is-dim { color: var(--ar-dim); }
-.tl-lrow-main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
-.tl-lrow-t { flex: none; max-width: 55%; font: 500 12px var(--ar-mono); color: var(--ar-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-lrow-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.tl-lrow-t { flex: none; max-width: 48%; font: 600 12px var(--ar-mono); color: var(--ar-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-lrow-file { flex: 0 1 auto; min-width: 0; font: 400 12px var(--ar-mono); color: var(--ar-accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-lrow-main .ts-cmd-prev { font: 400 12px var(--ar-mono); color: var(--ar-muted); }
 .tl-lrow-sub { flex: 1; min-width: 0; font: 400 11.5px var(--ar-body); color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-lrow-tok { flex: none; font: 400 10.5px var(--ar-mono); color: var(--ar-dim); }
 .tl-lrow-dur { flex: none; min-width: 42px; text-align: right; font: 400 11px var(--ar-mono); color: var(--ar-muted); }
