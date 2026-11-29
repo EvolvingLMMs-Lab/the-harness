@@ -431,6 +431,18 @@ def offered(directory: Path, provider: str, model: str | None = None, log=None) 
     return answer
 
 
+def _acp_adapter_factory(provider: str):
+    """Return the installed ACP `session_adapter` factory for `provider`, or None."""
+    from .extensions import modules
+
+    for module in modules():
+        if getattr(module, "session_adapter", None) and any(
+                agent["id"] == provider and agent["kind"] == "acp" and agent["installed"]
+                for agent in getattr(module, "agents", lambda: [])()):
+            return module.session_adapter
+    return None
+
+
 def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = None) -> dict:
     """What an ACP agent declares in a session opened for the question (its config options:
     the models, and the thought levels of the model it is on). Reuses one warm probe session
@@ -438,15 +450,7 @@ def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = No
     cold-spawning a new agent process every time (~5s)."""
     from tempfile import TemporaryDirectory
 
-    from .extensions import modules
-
-    factory = None
-    for module in modules():
-        if getattr(module, "session_adapter", None) and any(
-                agent["id"] == provider and agent["kind"] == "acp" and agent["installed"]
-                for agent in getattr(module, "agents", lambda: [])()):
-            factory = module.session_adapter
-            break
+    factory = _acp_adapter_factory(provider)
     if factory is None:
         raise ValueError(f"{source_name(provider)} is not connected (harness agents add)")
 
@@ -655,6 +659,26 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
     previous = None
     if providers.is_agent(entry["provider"]):
         prepare_agent(entry["provider"], log)
+        if _acp_adapter_factory(entry["provider"]) is not None:
+            log(f"connecting to {name}")
+            started = time.monotonic()
+            try:
+                found = _declared(entry["provider"], entry["model"])
+                wanted = entry["model"]
+                if wanted and wanted != "default" and found.get("models"):
+                    from . import model_list
+
+                    ids = {row["id"] for row in found["models"]}
+                    parsed = model_list.parse_legacy_cursor_model(wanted)
+                    base = parsed[0] if parsed else wanted
+                    if base not in ids:
+                        raise ValueError(f"{name} offers no model {wanted!r}: choose one of {', '.join(sorted(ids))}")
+                _cache_offered(entry["provider"], wanted, found)
+            except Problem:
+                raise
+            except Exception as error:  # noqa: BLE001 - whatever the probe raised is explained
+                raise refused(entry, name, error) from None
+            return {"seconds": round(time.monotonic() - started, 1), "reply": "ok"}
     elif provider is not None and provider.key_env:
         Credentials(Path(directory), [provider.key_env]).load()
         key = (key or "").strip() or os.environ.get(provider.key_env) or ""
