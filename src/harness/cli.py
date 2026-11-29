@@ -258,7 +258,7 @@ def package_commands() -> dict:
 
 
 # Commands the core installs a package for on first use: {name: package}.
-FIRST_USE = {"agent": "agent", "usage": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
+FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
              "agents": "external-agents", "mcp": "mcp-server"}
 # harness library's words that are an agent identity's (the agent package's library_command).
 AGENT_LIBRARY = ("skills", "tree", "memory", "undo")
@@ -2591,8 +2591,10 @@ def _completion(words) -> int:
               "calendar": ("list", "add", "update", "move", "remove", "restore", "pause"),
               "sessions": ("list", "rename", "archive", "unarchive", "pin", "unpin", "delete", "ls", "show", "stop",
                            "resume", "attach"),
-              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "memory",
-                        "share", "adopt", "backup", "restore", "retire", "import"),
+              "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
+                        "memory", "share", "adopt", "backup", "restore", "retire", "import"),
+              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
+                        "memory", "share", "adopt", "backup", "restore", "retire", "import"),
               "library": ("ls", "show", "skills", "tree", "memory", "undo"), "logs": ("list", "host"),
               "usage": ("--range", "--week", "--raise-today")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})

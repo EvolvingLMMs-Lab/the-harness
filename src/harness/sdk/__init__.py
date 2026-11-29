@@ -286,7 +286,7 @@ _NAMES = {
     "read_records": "harness.core.episodes:read_records",
 }
 
-__all__ = sorted((*_NAMES, "validate_position", "Agent"))
+__all__ = sorted((*_NAMES, "validate_position", "Ghost", "Agent"))
 
 
 def validate_position(arguments, bounds):
@@ -300,7 +300,7 @@ def validate_position(arguments, bounds):
 
 # Names an installed package gives (its host module's), installed on first use:
 # {name: (what the package provides, which)}. The core imports no package itself.
-_PROVIDED = {"Agent": ("commands", "agent")}
+_PROVIDED = {"Ghost": ("commands", "ghost"), "Agent": ("commands", "agent")}
 
 
 def __getattr__(name):

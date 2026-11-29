@@ -1,25 +1,25 @@
-"""harness.sdk.Agent: the identities in Python, one to one with harness agent.
+"""harness.sdk.Ghost (alias Agent): Ghost Bots in Python, one to one with `the-harness ghost`.
 
-    from harness.sdk import Agent
-    work = Agent.new("work", name="工作助手")
+    from harness.sdk import Ghost
+    work = Ghost.new("work", name="工作助手")
     work.say("Remember that PRs are in English")     # into its main conversation; the answer
     work.say("and tidy the notes", wait=False)       # queued behind it: {"queued": id, "chat"}
     work.queue()                                     # what waits, what runs, whether it is held
     work.stop()                                      # the turn in progress, as Esc does
-    Agent("work").memory()
+    Ghost("work").memory()
 
-Agent() with no id is the current identity (or the only one); with several and none
-chosen it raises, as a script does: nothing is guessed."""
+Ghost() (or Agent()) with no id is the current Ghost Bot (or the only one); with several and
+none chosen it raises, as a script does: nothing is guessed."""
 from . import state
 from .state import Identity
 
 
-class Agent:
+class Ghost:
     def __init__(self, id=None):
         self._identity = Identity(state.resolve(id), create=False)
 
     def __repr__(self):
-        return f"Agent({self.id!r})"
+        return f"Ghost({self.id!r})"
 
     @property
     def id(self) -> str:
@@ -428,9 +428,13 @@ class Agent:
         return take.retire(self._identity)
 
     @classmethod
-    def import_from(cls, kind, folder=None, *, id=None) -> "Agent":
-        """A new identity from an OpenClaw workspace or a Hermes profile: persona, memory and
+    def import_from(cls, kind, folder=None, *, id=None) -> "Ghost":
+        """A new Ghost Bot from an OpenClaw workspace or a Hermes profile: persona, memory and
         skills, never channel tokens or keys."""
         from . import take
 
         return cls(take.import_from(kind, folder, id=id)["identity"])
+
+
+# Equivalent alias: `from harness.sdk import Ghost` and `from harness.sdk import Agent` are identical.
+Agent = Ghost

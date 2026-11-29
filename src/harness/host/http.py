@@ -130,15 +130,16 @@ def pages() -> dict:
 
 
 def package_api(path: str):
-    """The handler a package's host module gives for /api/<package>/<name> (its `api`,
-    harness/extensions.py), or None."""
+    """The handler a package's host module gives for /api/<package>/<name> (or any declared
+    `api_aliases` prefix such as /api/ghost/* -> agent), or None."""
     from ..extensions import hosts
 
     package, _, name = path.removeprefix("/api/").partition("/")
     if not path.startswith("/api/") or not name:
         return None
     for found, module in hosts():
-        if found.name == package:
+        aliases = getattr(module, "api_aliases", None) or ()
+        if found.name == package or package in aliases:
             return (getattr(module, "api", None) or {}).get(name)
     return None
 

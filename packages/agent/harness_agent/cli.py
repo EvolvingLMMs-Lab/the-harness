@@ -79,17 +79,17 @@ def open_identity(name=None) -> Identity:
     return Identity(state.resolve(name, ask=state.terminal_choice if interactive() else None), create=False)
 
 
-def _parser():
+def _parser(prog: str = "the-harness ghost"):
     def options(default):
         given = argparse.ArgumentParser(add_help=False)
         given.add_argument("--identity", default=default,
-                           help="the identity (default: the current one, harness agent use)")
+                           help=f"the Ghost Bot identity (default: the current one, {prog} use)")
         given.add_argument("--json", action="store_true", default=default or False, help="print JSON")
         return given
     # Given before the command or after it: the command's parser keeps what came before.
     top, common = options(None), options(argparse.SUPPRESS)
-    parser = argparse.ArgumentParser(prog="the-harness agent", parents=[top],
-                                     description="Identities that live on and talk with you, over Harness tasks")
+    parser = argparse.ArgumentParser(prog=prog, parents=[top],
+                                     description="Ghost Bots (persistent identities) that live on and talk with you, over Harness tasks")
     commands = parser.add_subparsers(dest="command")
     dialogue = argparse.ArgumentParser(add_help=False)
     dialogue.add_argument("--session", help="continue a session of this identity")
@@ -153,18 +153,18 @@ def _parser():
     delete.add_argument("--yes", action="store_true", help="do not ask")
     commands.add_parser("memory", parents=[common], help="its memory entries")
     _take_parsers(commands, common)
-    chat = argparse.ArgumentParser(prog="the-harness agent", parents=[top, dialogue])
+    chat = argparse.ArgumentParser(prog=prog, parents=[top, dialogue])
     chat.add_argument("--show-memory", action="store_true", help=argparse.SUPPRESS)
     return parser, chat
 
 
-def main(arguments=None):
+def main(arguments=None, *, prog: str = "the-harness ghost"):
     words = list(sys.argv[1:] if arguments is None else arguments)
-    parser, chat = _parser()
+    parser, chat = _parser(prog=prog)
     at = _first_positional(words)
     if at is not None and words[at] not in COMMANDS:
-        # harness agent "TEXT": the form before say.
-        print('harness agent "TEXT" is now harness agent say "TEXT"; the earlier form goes away in the next '
+        # the-harness ghost "TEXT": the form before say.
+        print(f'{prog} "TEXT" is now {prog} say "TEXT"; the earlier form goes away in the next '
               "release", file=sys.stderr)
         words.insert(at, "say")
     try:
@@ -175,11 +175,16 @@ def main(arguments=None):
             args.command = None
         return _run(args)
     except IdentityError as error:
-        print(f"harness agent: {error}", file=sys.stderr)
+        print(f"{prog}: {error}", file=sys.stderr)
         return 2
     except SpendingLimit as error:
-        print(f"harness agent: {error} ({_raise_hint(error)})", file=sys.stderr)
+        print(f"{prog}: {error} ({_raise_hint(error)})", file=sys.stderr)
         return 3
+
+
+def agent_main(arguments=None):
+    """Equivalent `the-harness agent` entry point (identical to `the-harness ghost`)."""
+    return main(arguments, prog="the-harness agent")
 
 
 def _first_positional(words):

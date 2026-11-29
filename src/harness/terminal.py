@@ -98,7 +98,7 @@ COMMANDS = {
     "acp": Command(aliases=("external-agents",),
                    note="The external agents (ACP): found here, from the registry or a command of yours; add, "
                         "test, remove"),
-    "agent": Command(aliases=("profile",), note="The identities: use, new, rename, delete"),
+    "ghost": Command(aliases=("agent", "profile"), note="Ghost Bots (identities): use, new, rename, delete"),
     "timeline": Command(note="The timeline of this conversation: who did what when"),
     "transcript": Command(note="The transcript: every step in detail, with times and the model used"),
     "environment": Command(note="Where this conversation works; choose where the next one does"),

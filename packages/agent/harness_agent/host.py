@@ -11,13 +11,16 @@ these by name, harness/extensions.py, and imports nothing of this package):
                /api/agent/resume, /api/agent/places (connect, disconnect)
     background the resident life of every identity (life.Service): keeps the host up
     identity   the identity a terminal chat runs as (harness --identity)
-    Agent      harness.sdk.Agent"""
+    Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
 from harness.sdk import Host, Problem
 from . import state
 from .cli import model
-from .sdk import Agent  # noqa: F401  (harness.sdk.Agent)
+from .sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
 from .state import Identity
 from .session import Session
+
+# Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
+api_aliases = ("ghost",)
 
 
 def _identity(body):
@@ -601,8 +604,11 @@ def setting_name(body) -> tuple:
     else:
         section, _, key = key.partition(".")
     if not section or not key:
-        raise Problem("name the setting as section.key", "for example agent.daily_budget", code="no_setting")
-    return str(section), key
+        raise Problem("name the setting as section.key", "for example ghost.daily_budget", code="no_setting")
+    section_text = str(section)
+    if section_text == "ghost":
+        section_text = "agent"
+    return section_text, key
 
 
 def settings(server, body):

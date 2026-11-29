@@ -315,9 +315,9 @@ class Commands:
 
         self.app.create_background_task(self._guarded(run))
 
-    def do_agent(self, _):
-        """/agent (/profile): the identities: use, new, rename, delete; the one made current
-        opens here."""
+    def do_ghost(self, _):
+        """/ghost (/agent, /profile): Ghost Bots (identities): use, new, rename, delete;
+        the one made current opens here."""
         async def manage():
             host = await self._request(self._host)
             picked = await self._view(tui_settings.identities_view(host, (self.identity or {}).get("id")))
@@ -328,6 +328,8 @@ class Commands:
                 self._background(self._load_skills, self.generation)
 
         self.app.create_background_task(self._guarded(manage))
+
+    do_agent = do_ghost
 
     def _connectors(self, group):
         async def show():

@@ -386,8 +386,18 @@ def defaults() -> dict:
             for section, keys in SCHEMA.items()}
 
 
+# Equivalent section aliases (canonical table name stays on disk for backward compatibility).
+SECTION_ALIASES = {"ghost": "agent"}
+
+
+def canonical_section(section: str) -> str:
+    """Resolve user-facing section aliases (e.g. `ghost` -> `agent`) to their canonical table name."""
+    return SECTION_ALIASES.get(str(section or ""), str(section or ""))
+
+
 def check(section: str, key: str, value):
     """`value` for section.key as its kind takes it, or ValueError."""
+    section = canonical_section(section)
     if section not in SCHEMA or key not in SCHEMA[section]:
         raise ValueError(f"no setting {section}.{key}")
     kind, bounds = SCHEMA[section][key].kind, SCHEMA[section][key].bounds
@@ -639,6 +649,7 @@ class Settings:
 
     def require_choice(self, section, key, *, title, options, override=None):
         """Use an explicit valid value, never a schema default, for a user decision."""
+        section = canonical_section(section)
         value = override if override is not None else self._read().get(section, {}).get(key)
         if value is not None:
             try:
@@ -652,10 +663,12 @@ class Settings:
     def remembered(self, section, key):
         """What the harness itself kept under section.key (remember), or None: state beside
         the settings (the last environment a conversation chose), never a setting."""
+        section = canonical_section(section)
         return (self._read().get(section) or {}).get(key)
 
     def remember(self, section, key, value) -> None:
         """Keep `value` under section.key for remembered() (None forgets it)."""
+        section = canonical_section(section)
         if key in SCHEMA.get(section, {}):
             raise ValueError(f"{section}.{key} is a setting; use update()")
 
@@ -701,10 +714,13 @@ class Settings:
         if not isinstance(changes, dict):
             raise ValueError("send {section: {key: value}}")
         checked = {}
-        for section, values in changes.items():
+        for raw_section, values in changes.items():
             if not isinstance(values, dict):
-                raise ValueError(f"{section}: send {{key: value}}")
-            checked[section] = {key: check(section, key, value) for key, value in values.items()}
+                raise ValueError(f"{raw_section}: send {{key: value}}")
+            section = canonical_section(raw_section)
+            bucket = checked.setdefault(section, {})
+            for key, value in values.items():
+                bucket[key] = check(section, key, value)
         for section, values in checked.items():
             for key in [key for key in values if SCHEMA[section][key].system]:
                 _system(SCHEMA[section][key].system)(values.pop(key))
@@ -718,6 +734,7 @@ class Settings:
 
     def reset(self, section: str, key: str) -> dict:
         """Forget the saved value of section.key: its default holds again. Every setting after it."""
+        section = canonical_section(section)
         if section not in SCHEMA or key not in SCHEMA[section]:
             raise ValueError(f"no setting {section}.{key}")
         if SCHEMA[section][key].system:
@@ -838,6 +855,7 @@ _CURRENCY_KEYS = frozenset({"agent.daily_budget", "agent.reserve"})
 
 def page_of(section: str, key: str, spec: Setting | None = None) -> str:
     """Canonical settings page id for section.key (shared by GUI and TUI)."""
+    section = canonical_section(section)
     name = f"{section}.{key}"
     if name in _KEY_PAGE:
         return _KEY_PAGE[name]
@@ -850,6 +868,7 @@ def page_of(section: str, key: str, spec: Setting | None = None) -> str:
 
 def widget_of(section: str, key: str, spec: Setting) -> str:
     """Control hint for section.key so GUI and TUI render consistent editors."""
+    section = canonical_section(section)
     name = f"{section}.{key}"
     if name in _MODEL_KEYS:
         return "model"
@@ -888,7 +907,8 @@ def described() -> dict:
 
 def split(name: str) -> tuple:
     """(section, key) of a setting's name section.key; a ValueError says that there is none."""
-    section, dot, key = str(name or "").partition(".")
+    raw_section, dot, key = str(name or "").partition(".")
+    section = canonical_section(raw_section)
     if not dot or section not in SCHEMA or key not in SCHEMA[section]:
         import difflib
 

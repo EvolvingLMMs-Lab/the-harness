@@ -952,6 +952,8 @@ class Identity:
         setting whose scope is identity has one; a ValueError says so for any other."""
         from harness.sdk import check_setting, settings_schema, toml_dumps
 
+        if section_name == "ghost":
+            section_name = "agent"
         spec = (settings_schema.get(section_name) or {}).get(key)
         if spec is None:
             raise ValueError(f"no setting {section_name}.{key}")
