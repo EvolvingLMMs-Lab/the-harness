@@ -44,6 +44,14 @@ export function showProjectPlaceChat(c, { currentChat = null, busy = null } = {}
     return !!(c.has_turns || isBusy || c.unread || c.chat === currentChat)
 }
 
+export function isHiddenPlaceShell(c, { projectIds = null, connectedPlaceIds = null, currentChat = null, busy = null } = {}) {
+    if (!c || c.kind !== 'place') return false
+    if (showProjectPlaceChat(c, { currentChat, busy })) return false
+    if (projectIds && c.place && projectIds.has(c.place)) return true
+    if (connectedPlaceIds && (!c.place || !connectedPlaceIds.has(c.place))) return true
+    return false
+}
+
 export function sliceProjectChats(chats, { expanded = false, activeChat = null, limit = PROJECT_PREVIEW_LIMIT, filtering = false } = {}) {
     const list = Array.isArray(chats) ? chats : []
     if (filtering || expanded || list.length <= limit) {
@@ -293,17 +301,16 @@ export function draw(app) {
         const mainRows = app.chats.filter((c) => c.kind === 'main')
         const nonMain = app.chats.filter((c) => c.kind !== 'main' && !isEmptyDraftGhost(c, app.chat)).filter(matchesFilter)
         // All connected local folders and SSH remote projects are first-class items
-        const rawProjects = (app.life.places || []).filter((p) => p.kind === 'folder' || p.kind === 'ssh')
+        const allPlaces = app.life.places || []
+        const connectedPlaceIds = new Set(allPlaces.map((p) => p.id))
+        const rawProjects = allPlaces.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
         const byProject = new Map(rawProjects.map((p) => [p.id, []]))
+        const projectIds = new Set(byProject.keys())
         const loosePinned = []
         const loose = []
         const pinnedFirst = (arr) => [...sortChatsList(arr.filter((c) => c.pinned)), ...sortChatsList(arr.filter((c) => !c.pinned))]
         for (const c of nonMain) {
-            // Hide untouched folder/ssh place event-log shells; show once autonomous turns run or while active
-            if (c.kind === 'place' && c.place && byProject.has(c.place)) {
-                if (showProjectPlaceChat(c, { currentChat: app.chat, busy })) byProject.get(c.place).push(c)
-                continue
-            }
+            if (isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy })) continue
             if (c.place && byProject.has(c.place)) byProject.get(c.place).push(c)
             else if (c.pinned) loosePinned.push(c)
             else loose.push(c)
@@ -344,7 +351,7 @@ export function draw(app) {
         let projectsHtml = ''
         let convsHtml = ''
         if (v.groupBy === 'none') {
-            const visibleAll = sortChatsList(nonMain.filter((c) => !(c.kind === 'place' && c.place && byProject.has(c.place) && !showProjectPlaceChat(c, { currentChat: app.chat, busy }))))
+            const visibleAll = sortChatsList(nonMain.filter((c) => !isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy })))
             const flatPinned = visibleAll.filter((c) => c.pinned)
             const flatRest = visibleAll.filter((c) => !c.pinned)
             projectsHtml = projHeader + filterBar

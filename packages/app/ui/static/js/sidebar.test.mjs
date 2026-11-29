@@ -74,3 +74,19 @@ test('showProjectPlaceChat hides untouched place shells and reveals active or ru
     assert.equal(sidebar.showProjectPlaceChat(shell, { currentChat: 'place-repo' }), true)
     assert.equal(sidebar.showProjectPlaceChat({ chat: 'chat-1', kind: 'new', has_turns: true }, { currentChat: 'main' }), false)
 })
+
+test('isHiddenPlaceShell hides untouched connected project and disconnected orphan place shells', () => {
+    const projectIds = new Set(['ssh-jd-weiyang-weiyang'])
+    const connectedPlaceIds = new Set(['ssh-jd-weiyang-weiyang', 'qq'])
+    const orphanShell = { chat: 'place-ssh-jd-weiyang', kind: 'place', place: 'ssh-jd-weiyang', has_turns: false, busy: false, unread: 0 }
+    const connectedProjectShell = { chat: 'place-ssh-jd-weiyang-weiyang', kind: 'place', place: 'ssh-jd-weiyang-weiyang', has_turns: false, busy: false, unread: 0 }
+    const channelPlace = { chat: 'place-qq-1', kind: 'place', place: 'qq', has_turns: false, busy: false, unread: 0 }
+
+    assert.equal(sidebar.isHiddenPlaceShell(orphanShell, { projectIds, connectedPlaceIds, currentChat: 'main' }), true)
+    assert.equal(sidebar.isHiddenPlaceShell({ ...orphanShell, has_turns: true }, { projectIds, connectedPlaceIds, currentChat: 'main' }), false)
+    assert.equal(sidebar.isHiddenPlaceShell(orphanShell, { projectIds, connectedPlaceIds, currentChat: 'place-ssh-jd-weiyang' }), false)
+    assert.equal(sidebar.isHiddenPlaceShell(connectedProjectShell, { projectIds, connectedPlaceIds, currentChat: 'main' }), true)
+    assert.equal(sidebar.isHiddenPlaceShell({ ...connectedProjectShell, has_turns: true }, { projectIds, connectedPlaceIds, currentChat: 'main' }), false)
+    assert.equal(sidebar.isHiddenPlaceShell(channelPlace, { projectIds, connectedPlaceIds, currentChat: 'main' }), false)
+    assert.equal(sidebar.isHiddenPlaceShell({ chat: 'chat-1', kind: 'new', place: 'ssh-jd-weiyang' }, { projectIds, connectedPlaceIds, currentChat: 'main' }), false)
+})
