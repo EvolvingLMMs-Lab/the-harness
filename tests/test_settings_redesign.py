@@ -227,5 +227,90 @@ class AtomicIdentityCreationTests(unittest.TestCase):
         self.assertIn("7 calls", en_summary)
 
 
+class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
+    def test_identity_to_dict_reports_places_today_cost_and_resolved_model_name(self):
+        import json
+        from unittest import mock
+        from harness import model_list
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            agents_root = Path(tmp) / "agents"
+            saved = model_list.models(data_dir, {
+                "action": "save",
+                "provider": "acp:claude-code",
+                "model": "claude-opus-4-6",
+                "name": "Claude Opus 4.6",
+            })
+            claude_entry = next(r for r in saved if r["model"] == "claude-opus-4-6")
+            default_saved = model_list.models(data_dir, {
+                "action": "save",
+                "provider": "acp:claude-code",
+                "model": "default",
+                "name": "its own default",
+            })
+            acp_default_entry = next(r for r in default_saved if r["model"] == "default")
+            orphan_hash = "f543bed437cadee0df864cd46273732d5d3689ab0123456789abcdef01234567"
+
+            with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": str(data_dir)}):
+                ident = state.Identity("claude", root=agents_root)
+                (ident.directory / "places.json").write_text(
+                    json.dumps([{"id": "repo-a", "kind": "folder"}, {"id": "repo-b", "kind": "folder"}]),
+                    encoding="utf-8",
+                )
+                usage_dir = ident.directory / "usage"
+                usage_dir.mkdir(parents=True, exist_ok=True)
+                (usage_dir / f"{spending.today()}.jsonl").write_text(
+                    json.dumps({"cost_usd": 0.125, "priced": True}) + "\n"
+                    + json.dumps({"cost_usd": 0.025, "priced": True}) + "\n",
+                    encoding="utf-8",
+                )
+                ident.set_setting("model", claude_entry["id"])
+
+                row = ident.to_dict()
+                self.assertEqual(row["places_count"], 2)
+                self.assertAlmostEqual(row["today_cost_usd"], 0.15, places=6)
+                self.assertEqual(row["model"], claude_entry["id"])
+                self.assertEqual(row["model_name"], "Claude Opus 4.6")
+
+                # Unresolved ACP default resolves to adapter name rather than "its own default"
+                ident.set_setting("model", acp_default_entry["id"])
+                self.assertEqual(ident.to_dict()["model_name"], "claude-code")
+
+                # Orphan 64-char SHA-256 entry ID must never leak as model_name
+                ident.set_setting("model", orphan_hash)
+                self.assertEqual(ident.to_dict()["model_name"], "")
+
+                # Untouched identity stays read-only: no limits.json created, zero places/cost
+                idle = state.Identity("grok", root=agents_root)
+                idle_row = idle.to_dict()
+                self.assertEqual(idle_row["places_count"], 0)
+                self.assertEqual(idle_row["today_cost_usd"], 0.0)
+                self.assertEqual(idle_row["model_name"], "")
+                self.assertFalse((idle.directory / "usage" / "limits.json").exists())
+
+    def test_tui_identity_summary_and_model_label_never_leak_hash(self):
+        orphan_hash = "f543bed437cadee0df864cd46273732d5d3689ab0123456789abcdef01234567"
+        row = {
+            "id": "claude",
+            "name": "claude",
+            "model": orphan_hash,
+            "model_name": "",
+            "places_count": 1,
+            "today_cost_usd": 0.0025,
+        }
+        self.assertEqual(tui_settings.identity_summary(row, "zh"), "1 个环境 · $0.0025 今天")
+        self.assertEqual(tui_settings.identity_summary(row, "en"), "1 place · $0.0025 today")
+        self.assertEqual(tui_settings.identity_model_label(row, "zh"), "全局默认")
+        self.assertEqual(tui_settings.identity_model_label(row, "en"), "default")
+        self.assertNotIn("f543bed", tui_settings.identity_model_label(row, "en"))
+
+        named = {**row, "model_name": "Claude Opus 4.6", "places_count": 4, "today_cost_usd": 0.0}
+        self.assertEqual(tui_settings.identity_summary(named, "zh"), "4 个环境 · $0.00 今天")
+        self.assertEqual(tui_settings.identity_summary(named, "en"), "4 places · $0.00 today")
+        self.assertEqual(tui_settings.identity_model_label(named, "en"), "Claude Opus 4.6")
+
+
 if __name__ == "__main__":
     unittest.main()

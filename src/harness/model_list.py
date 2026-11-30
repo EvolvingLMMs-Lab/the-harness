@@ -241,6 +241,36 @@ def models(directory, change=None):
     return rows
 
 
+def is_entry_id(value: str | None) -> bool:
+    """Whether `value` looks like a 64-character hex SHA-256 model entry ID."""
+    text = str(value or "").strip()
+    return len(text) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in text)
+
+
+def display_name(directory, identifier: str | None) -> str:
+    """Resolve a model list entry ID (or model identifier) to a human-readable name.
+    Read-only: never writes `models.json`. Returns '' for empty values or unresolved
+    SHA-256 entry IDs so raw hashes are never displayed to users."""
+    ident = str(identifier or "").strip()
+    if not ident:
+        return ""
+    try:
+        rows = _read(directory / "models.json")
+    except (SelectionError, OSError):
+        rows = []
+    for row in rows:
+        if ident in (row.get("id"), row.get("model"), f"{row.get('provider')}/{row.get('model')}"):
+            name = str(row.get("name") or "").strip()
+            model = str(row.get("model") or "").strip()
+            provider = str(row.get("provider") or "").strip()
+            if provider.startswith(("acp:", "terminal:", "cloud:")) and model in ("", "default") and name in (
+                "", "its own default", "Default", "default",
+            ):
+                return provider.split(":", 1)[1] if ":" in provider else provider
+            return name or model or provider
+    return "" if is_entry_id(ident) else ident
+
+
 def select(directory, identifier=None, *, native=False):
     """Resolve a model for a new run. An ambiguous name must be qualified with the provider or entry ID."""
     rows = [row for row in models(directory) if row["enabled"]

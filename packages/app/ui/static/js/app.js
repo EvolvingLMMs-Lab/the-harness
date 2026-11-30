@@ -16,11 +16,11 @@
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
 import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
-import { esc, tt, usd, setLanguage, SECTIONS, sectionName } from './i18n.js'
+import { esc, tt, language, setLanguage, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
-import { sortIdentities, slugifyIdentityId } from './settings_logic.js'
+import { sortIdentities, slugifyIdentityId, identitySubtitle } from './settings_logic.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts } from './palette.js'
@@ -704,14 +704,12 @@ async function loadIdentity(preloaded) {
 }
 
 function idMenu(anchor) {
-    const places = (app.life.places || []).length
+    const lang = language()
     const upd = update.menuItem(app)
     menu(anchor, [
         { head: tt('Ghost Bot', 'Ghost Bots') },
         ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
-            sub: i.id === app.identity.id
-                ? `${i.id} · ${tt(`${places} 个环境`, `${places} place${places === 1 ? '' : 's'}`)} · ${usd((app.usage.today || {}).cost_usd)} ${tt('今天', 'today')}`
-                : [i.id, i.model || ''].filter(Boolean).join(' · '),
+            sub: identitySubtitle(i, { lang }),
             run: () => { if (i.id !== app.identity.id) useIdentity(i.id) } })),
     ], {
         side: 'top',
@@ -902,6 +900,8 @@ async function list() {
             life.busy = nextBusy
         }
         app.life = life
+        const cur = app.identities.find((x) => x.id === id)
+        if (cur && Array.isArray(life.places)) cur.places_count = life.places.length
     }
     if (chats) app.chats = chats.chats || []
     if (approvals) app.approvals = approvals.pending || []
@@ -912,10 +912,23 @@ async function list() {
 async function slow() {
     const id = app.identity.id
     if (!id) return
-    const [usage, learned] = await Promise.all([get('/api/agent/usage', { identity: id }), get('/api/agent/learned', { identity: id }), composer.loadSources()])
+    const [usage, learned, idRows] = await Promise.all([
+        get('/api/agent/usage', { identity: id }),
+        get('/api/agent/learned', { identity: id }),
+        get('/api/agent/identities'),
+        composer.loadSources(),
+    ])
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
     if (learned && Array.isArray(learned.skills)) app.skills = learned.skills
+    if (idRows) {
+        const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
+        app.identities = sortIdentities(raw, app.identity.id)
+    }
+    const cur = app.identities.find((x) => x.id === id)
+    if (cur) {
+        if (app.usage?.today && app.usage.today.cost_usd != null) cur.today_cost_usd = Number(app.usage.today.cost_usd) || 0
+    }
     sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
 }

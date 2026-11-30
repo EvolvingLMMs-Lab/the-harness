@@ -11,6 +11,7 @@ import locale
 import os
 from types import SimpleNamespace
 
+from .. import model_list
 from ..core import format as formats
 from ..settings import CATALOG_PAGES, page_of as _catalog_page_of
 from . import views
@@ -101,6 +102,27 @@ def sort_identities(rows: list, current_id: str | None = None) -> list:
         return (-is_cur, -last, label)
 
     return sorted(list(rows or ()), key=key)
+
+
+def identity_model_label(row: dict, lang: str = "en") -> str:
+    """Human-readable model name for an identity row (never a raw SHA-256 entry ID)."""
+    name = str(row.get("model_name") or "").strip()
+    if name:
+        return name
+    raw = str(row.get("model") or "").strip()
+    if raw and not model_list.is_entry_id(raw):
+        return raw
+    return t("全局默认", "default", lang)
+
+
+def identity_summary(row: dict, lang: str = "en") -> str:
+    """Unified identity summary matching the desktop switcher: places count · today's spend."""
+    places = int(row.get("places_count") or 0)
+    cost = float(row.get("today_cost_usd") or 0.0)
+    places_text = f"{places} 个环境" if lang == "zh" else f"{places} place{'' if places == 1 else 's'}"
+    cost_str = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
+    cost_text = f"{cost_str} 今天" if lang == "zh" else f"{cost_str} today"
+    return f"{places_text} · {cost_text}"
 
 
 def described() -> dict:
@@ -422,7 +444,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
         picked = entries[at]
         if picked.get("_action") == "switch_identity":
             id_lines = [
-                f"{'●' if i.get('id') == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {str(i.get('model') or '')}"
+                f"{'●' if i.get('id') == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {identity_summary(i, lang)}"
                 for i in identities
             ]
             idx = await views.choose(
@@ -512,12 +534,11 @@ async def identities_view(host, current: str | None):
             return None
         rows = []
         for row in found:
-            budget = float(row.get("daily_budget") or 0)
-            budget_text = f"${budget:.2f}/d" if budget > 0 else t("不限", "unlimited", lang)
-            model_text = formats.clip(str(row.get("model") or t("全局默认", "default", lang)), 20)
+            model_text = formats.clip(identity_model_label(row, lang), 18)
+            summary_text = identity_summary(row, lang)
             mark = "●" if row.get("current") else " "
             here = t("（当前对话）", "(open here)", lang) if row["id"] == current else ""
-            rows.append(f"{mark} {row['id'][:16]:<16} {str(row.get('name') or '')[:18]:<18} {model_text:<20} {budget_text:<10} {here}".rstrip())
+            rows.append(f"{mark} {row['id'][:14]:<14} {str(row.get('name') or '')[:16]:<16} {model_text:<18} {summary_text} {here}".rstrip())
         picked = await views.browse(
             t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "x"], current=min(at, max(len(rows) - 1, 0)),
             top=t("● 当前 Ghost Bot · 排序：当前 → 最近活跃 → 名称", "● current Ghost Bot · sorted: active → recent → name", lang),

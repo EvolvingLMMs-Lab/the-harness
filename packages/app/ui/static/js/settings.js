@@ -12,7 +12,7 @@ import { icon } from './icons.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
-import { resolveSection, isIdentityPage, sortIdentities, searchSettings } from './settings_logic.js'
+import { resolveSection, isIdentityPage, sortIdentities, searchSettings, identitySubtitle } from './settings_logic.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
 import * as safety from './pages/safety.js'
@@ -119,12 +119,13 @@ function context(app, id) {
 function openIdentityPicker(app, anchor) {
     const who = activeIdentity(app)
     const rows = sortIdentities(app.identities, app.identity.id)
+    const lang = language()
     menu(anchor, [
         { head: tt('Ghost Bot', 'Ghost Bots') },
         ...rows.map((i) => ({
             label: i.name || i.id,
             right: i.id === app.identity.id ? tt('当前', 'Active') : '',
-            sub: [i.id, i.model || ''].filter(Boolean).join(' · '),
+            sub: identitySubtitle(i, { lang }),
             checked: i.id === who.id,
             run: () => {
                 target = i.id === app.identity.id ? null : i.id

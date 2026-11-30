@@ -1056,6 +1056,29 @@ class Identity:
                 continue
         return best
 
+    def _places_count(self) -> int:
+        raw = read(self.directory / "places.json", [])
+        return len(raw) if isinstance(raw, list) else 0
+
+    def _today_cost_usd(self) -> float:
+        from harness.sdk import spending
+
+        try:
+            calls = spending.Account(self.directory / "usage").calls()
+            return round(sum(float(row.get("cost_usd") or 0.0) for row in calls), 6)
+        except Exception:
+            return 0.0
+
+    def _model_name(self, entry_id: str) -> str:
+        from harness.sdk import model_list
+
+        if not entry_id:
+            return ""
+        try:
+            return model_list.display_name(data(), entry_id)
+        except Exception:
+            return "" if model_list.is_entry_id(entry_id) else str(entry_id)
+
     def to_dict(self, *, verbose=False) -> dict:
         row = {"id": self.id, "name": self.name, "folder": str(self.directory),
                **({"moved": True} if (self.directory / RETIRED).exists() else {})}
@@ -1070,6 +1093,9 @@ class Identity:
             row.setdefault("daily_budget", 0.0)
             row.setdefault("daily_calls", 0)
             row.setdefault("proactive", "off")
+        row["model_name"] = self._model_name(row.get("model") or "")
+        row["places_count"] = self._places_count()
+        row["today_cost_usd"] = self._today_cost_usd()
         row["last_active"] = self._last_active()
         if verbose:
             row["fingerprint"] = self.fingerprint

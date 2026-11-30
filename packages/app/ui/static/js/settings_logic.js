@@ -46,9 +46,26 @@ export function filterIdentities(identities, query = '', currentId = '') {
     const q = String(query || '').trim().toLowerCase()
     if (!q) return sorted
     return sorted.filter((i) => {
-        const hay = [i.name, i.id, i.model].filter(Boolean).join(' ').toLowerCase()
+        const hay = [i.name, i.id, i.model_name, i.model].filter(Boolean).join(' ').toLowerCase()
         return hay.includes(q)
     })
+}
+
+function formatUsd(v) {
+    const n = Number(v) || 0
+    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`
+}
+
+// Unified second line for Ghost Bot switcher rows (sidebar & settings):
+// "<id> · <N> 个环境 · $<cost> 今天" / "<id> · <N> places · $<cost> today".
+export function identitySubtitle(identity, { lang = 'en', placesCount, todayCostUsd } = {}) {
+    const row = identity || {}
+    const id = String(row.id || '')
+    const places = placesCount != null ? Number(placesCount) || 0 : Number(row.places_count) || 0
+    const cost = todayCostUsd != null ? Number(todayCostUsd) || 0 : Number(row.today_cost_usd) || 0
+    const placesText = lang === 'zh' ? `${places} 个环境` : `${places} place${places === 1 ? '' : 's'}`
+    const costText = `${formatUsd(cost)} ${lang === 'zh' ? '今天' : 'today'}`
+    return [id, placesText, costText].filter(Boolean).join(' · ')
 }
 
 // Clean slug for identity id from display name.

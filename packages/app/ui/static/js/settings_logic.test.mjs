@@ -12,6 +12,7 @@ import {
     isIdentityPage,
     sortIdentities,
     filterIdentities,
+    identitySubtitle,
     slugifyIdentityId,
     modelVariantTags,
     searchSettings,
@@ -121,4 +122,35 @@ test('filterUsageRows supports search, sorting, hideDeleted, and Top-N paginatio
 test('slugifyIdentityId creates clean valid ids', () => {
     assert.equal(slugifyIdentityId('My Code Agent!'), 'my-code-agent')
     assert.equal(slugifyIdentityId('  ---Test_01--- '), 'test_01')
+})
+
+test('identitySubtitle unifies places count and today cost for every identity without leaking model hash', () => {
+    const hash = 'f543bed437cadee0df864cd46273732d5d3689ab0123456789abcdef01234567'
+    const claude = { id: 'claude', name: 'claude', model: hash, model_name: 'Claude Opus 4.6', places_count: 2, today_cost_usd: 0.15 }
+    const grok = { id: 'grok', name: 'grok', places_count: 1, today_cost_usd: 0.0025 }
+    const empty = { id: 'default', name: 'default' }
+
+    assert.equal(identitySubtitle(claude, { lang: 'zh' }), 'claude · 2 个环境 · $0.15 今天')
+    assert.equal(identitySubtitle(claude, { lang: 'en' }), 'claude · 2 places · $0.15 today')
+    assert.equal(identitySubtitle(grok, { lang: 'en' }), 'grok · 1 place · $0.0025 today')
+    assert.equal(identitySubtitle(empty, { lang: 'zh' }), 'default · 0 个环境 · $0.00 今天')
+    assert.ok(!identitySubtitle(claude, { lang: 'zh' }).includes('f543bed'))
+})
+
+test('filterIdentities matches resolved model_name in addition to id and name', () => {
+    const hash = 'f543bed437cadee0df864cd46273732d5d3689ab0123456789abcdef01234567'
+    const ids = [
+        { id: 'claude', name: 'claude', model: hash, model_name: 'Claude Opus 4.6', last_active: 10 },
+        { id: 'gemini', name: 'gemini', model: '', model_name: '', last_active: 20, current: true },
+    ]
+    assert.deepEqual(filterIdentities(ids, 'opus', 'gemini').map((x) => x.id), ['claude'])
+})
+
+test('SSOT: both app.js and settings.js Ghost Bot menus use identitySubtitle', () => {
+    const appJs = readFileSync(resolve(here, 'app.js'), 'utf8')
+    const settingsJs = readFileSync(resolve(here, 'settings.js'), 'utf8')
+    assert.ok(appJs.includes('identitySubtitle('), 'app.js must use identitySubtitle')
+    assert.ok(settingsJs.includes('identitySubtitle('), 'settings.js must use identitySubtitle')
+    assert.ok(!appJs.includes('[i.id, i.model'), 'app.js must not render raw i.model in Ghost Bot menu')
+    assert.ok(!settingsJs.includes('[i.id, i.model'), 'settings.js must not render raw i.model in Settings Ghost Bot picker')
 })

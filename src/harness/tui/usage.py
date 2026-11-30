@@ -197,7 +197,7 @@ async def usage_view(client, note, stretch: str = "today") -> None:
                 ids = tui_settings.sort_identities(raw if isinstance(raw, list) else (raw or {}).get("identities") or [], active_identity)
                 idx = await views.choose(
                     "选择身份" if zh else "Select identity",
-                    [f"{'●' if i['id'] == active_identity else ' '} {i['id']:<18} {i.get('name') or i['id']}" for i in ids],
+                    [f"{'●' if i['id'] == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {tui_settings.identity_summary(i, 'zh' if zh else 'en')}" for i in ids],
                 )
                 if idx is not None:
                     active_identity = ids[idx]["id"]
