@@ -31,7 +31,7 @@ import threading
 import tomllib
 
 from .config import dumps
-from .core import atomic_write
+from .core import atomic_read_bytes, atomic_write
 
 
 # One setting: `applies` is now, next_conversation or app_start; a list of rules has the fields a
@@ -502,8 +502,7 @@ def read(directory) -> dict:
             if not file.is_file():
                 write(directory, _merged_old(Path(directory)))
     try:
-        with file.open("rb") as handle:
-            data = tomllib.load(handle)
+        data = tomllib.loads(atomic_read_bytes(file).decode("utf-8"))
     except FileNotFoundError:
         return {}
     except UnicodeError:

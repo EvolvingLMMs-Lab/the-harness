@@ -29,7 +29,7 @@ version. Its names, by what they are for:
     Services       ensure, McpClient, McpError, McpSession, McpSessionGone, MCP_PROTOCOL_VERSION (an MCP
                    session over another transport), load_services, SERVICES_ROOT, ServiceSpec
     Paths          ROOT, CHECKOUT_ROOT, home, active_packages, import_roots, python_path, third_party, find,
-                   atomic_write (a whole file or none)
+                   atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O)
     Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations)
     Connectors     connectors (mcp_servers, mcp_add, mcp_remove, mcp_enable, mcp_test; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
@@ -265,6 +265,8 @@ _NAMES = {
     "load_skills": "harness.runtime.execution.skills:load_skills",
     "write_json": "harness.core.trace:write_json",
     "atomic_write": "harness.core:atomic_write",
+    "atomic_read_bytes": "harness.core:atomic_read_bytes",
+    "atomic_read_text": "harness.core:atomic_read_text",
     "ssh": "harness.core.ssh",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",

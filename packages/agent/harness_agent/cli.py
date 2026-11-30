@@ -29,7 +29,6 @@ import argparse
 import json
 from pathlib import Path
 import sys
-import tomllib
 from harness.sdk import providers, model_list
 from harness.sdk import data
 from harness.sdk import ChatModel
@@ -61,9 +60,7 @@ def model_config(identifier=None) -> dict:
     effort, levels = advanced.get("reasoning_effort"), list(chosen.get("efforts") or ())
     if effort and effort != "default" and effort not in levels and (levels or providers.is_agent(chosen.get("provider"))):
         advanced["reasoning_effort"] = "default"
-    path = providers.model_file(chosen, directory, advanced)
-    with path.open("rb") as stream:
-        return tomllib.load(stream)["main"]
+    return providers.model_role(chosen, advanced)
 
 
 def model(identifier=None):

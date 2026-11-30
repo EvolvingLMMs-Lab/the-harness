@@ -291,13 +291,28 @@ def model_file(settings: dict, directory: Path, advanced: dict | None = None) ->
                                                                    if advanced.get("checker") else {})}}
     from .config import dumps
 
-    from .core import atomic_write, sha256
+    from .core import atomic_read_bytes, atomic_write, sha256
 
     slug = re.sub(r"[^A-Za-z0-9.-]+", "-", f"{name}-{settings['model']}")[:100]
     slug += "-" + sha256(roles)[:16]
     path = directory / "models" / (slug + ".toml")
     label = name if is_agent(name) else PROVIDERS[name].name
-    atomic_write(path, dumps({"description": f"{label}: {settings['model']} (the app's model)", **roles}))
+    encoded = dumps({"description": f"{label}: {settings['model']} (the app's model)", **roles}).encode("utf-8")
+    try:
+        if atomic_read_bytes(path) == encoded:
+            return path
+    except OSError:
+        pass
+    try:
+        atomic_write(path, encoded)
+    except PermissionError:
+        if os.name == "nt":
+            try:
+                if atomic_read_bytes(path) == encoded:
+                    return path
+            except OSError:
+                pass
+        raise
     return path
 
 

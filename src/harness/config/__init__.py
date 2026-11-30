@@ -23,13 +23,13 @@ from pathlib import Path
 import re
 import tomllib
 
+from ..core import atomic_read_bytes
 from ..embodiments import KINDS
 
 
 def read_toml(path: Path) -> dict:
     """One TOML file as a tree, without following its includes."""
-    with Path(path).open("rb") as handle:
-        return tomllib.load(handle)
+    return tomllib.loads(atomic_read_bytes(path).decode("utf-8"))
 
 
 def deep_merge(base: dict, override: dict) -> dict:

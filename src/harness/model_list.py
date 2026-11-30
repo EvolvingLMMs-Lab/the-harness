@@ -12,7 +12,7 @@ import os
 import re
 
 from . import providers, settings
-from .core import atomic_write, sha256
+from .core import atomic_read_text, atomic_write, sha256
 from .core.procs import file_lock
 from harness.runtime.decision.model import valid_effort
 
@@ -182,7 +182,7 @@ def reads_images(directory, choice: dict) -> bool:
 def _read(path):
     if path.exists():
         try:
-            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            raw = json.loads(atomic_read_text(path, encoding="utf-8-sig"))
             if not isinstance(raw, list) or any(not isinstance(row, dict) for row in raw):
                 raise ValueError("expected an array of model entries")
             rows = [entry(row) for row in raw]

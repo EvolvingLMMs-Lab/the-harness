@@ -34,7 +34,7 @@ import shutil
 import time
 import uuid
 import tomllib
-from harness.sdk import atomic_write, sha256
+from harness.sdk import atomic_read_text, atomic_write, sha256
 from harness.sdk import file_lock
 from harness.sdk import home, data
 from . import cards, keys
@@ -70,7 +70,9 @@ def read(path, default, *, recover=False):
     if not path.exists():
         return default
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(atomic_read_text(path))
+    except FileNotFoundError:
+        return default
     except ValueError:
         if recover:
             return default
@@ -945,7 +947,10 @@ class Identity:
 
     def _own_settings(self) -> dict:
         path = self.directory / "settings.toml"
-        return tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        try:
+            return tomllib.loads(atomic_read_text(path))
+        except FileNotFoundError:
+            return {}
 
     def set_setting(self, key, value, section_name="agent") -> dict:
         """This identity's own value of <section>.<key> (None: the global one again). Only a

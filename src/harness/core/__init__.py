@@ -8,6 +8,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
+
+
+_NT_RETRY_ATTEMPTS = 10
+
+
+def _nt_backoff(attempt: int) -> None:
+    time.sleep(min(0.05, 0.005 * (attempt + 1)))
 
 
 def canonical(value) -> str:
@@ -51,15 +59,34 @@ def atomic_write(path, data, *, private=False) -> None:
             os.chmod(temporary, 0o600 if private else 0o644)
         except OSError:
             pass
-        for attempt in range(5):
+        for attempt in range(_NT_RETRY_ATTEMPTS):
             try:
                 os.replace(temporary, path)
                 break
             except PermissionError:
-                if os.name != "nt" or attempt == 4:
+                if os.name != "nt" or attempt == _NT_RETRY_ATTEMPTS - 1:
                     raise
-                import time as _time
-                _time.sleep(0.01 * (attempt + 1))
+                _nt_backoff(attempt)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def atomic_read_bytes(path) -> bytes:
+    """Read `path` as bytes, retrying transient Windows PermissionError while a
+    concurrent `atomic_write` replaces it."""
+    path = Path(path)
+    for attempt in range(_NT_RETRY_ATTEMPTS):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if os.name != "nt" or attempt == _NT_RETRY_ATTEMPTS - 1:
+                raise
+            _nt_backoff(attempt)
+    raise AssertionError("unreachable")
+
+
+def atomic_read_text(path, encoding: str = "utf-8", errors: str = "strict") -> str:
+    """Read `path` as text, retrying transient Windows PermissionError while a
+    concurrent `atomic_write` replaces it."""
+    return atomic_read_bytes(path).decode(encoding, errors)
