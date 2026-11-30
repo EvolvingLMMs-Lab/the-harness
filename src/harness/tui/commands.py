@@ -237,7 +237,22 @@ class Commands:
             q2 = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat, "name": name})
             art = await self._request(conversation.host.get, f"/api/app/artifact?{q2}")
             text = str(art.get("text") or "")
-            await self._view(views.read(name, lambda: text, keymap=self.keymap))
+            is_html = art.get("mime") == "text/html" or name.lower().endswith((".html", ".htm"))
+            if is_html:
+                art_path = str(art.get("path") or "")
+                options = ["Open in browser", "View HTML source", "Close"]
+                picked_act = await self._view(views.choose(
+                    f"{art.get('title') or name} ({name})",
+                    options,
+                    hint="Interactive HTML widget · ↑↓ move · Enter select · Esc close",
+                ))
+                if picked_act == 0 and art_path:
+                    await self._request(conversation.host.post, "/api/app/open_path", {"path": art_path})
+                    self.note(f"Opened {art_path}")
+                elif picked_act == 1:
+                    await self._view(views.read(name, lambda: text, keymap=self.keymap))
+            else:
+                await self._view(views.read(name, lambda: text, keymap=self.keymap))
             if self._artifact_awaiting_approval(name, art=art, row=matched_row):
                 choice = await self._view(views.choose(
                     name,

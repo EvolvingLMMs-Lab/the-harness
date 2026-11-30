@@ -600,16 +600,23 @@ def notice(title, records):
 
 
 def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> list:
-    """Format one artifact turn-footer entry."""
+    """Format one artifact turn-footer entry (Markdown doc or interactive HTML widget)."""
     name = str(record.get("name") or "artifact.md")
     title = str(record.get("title") or name)
     summary = _text(record.get("summary"), 120)
+    is_html = record.get("mime") == "text/html" or name.lower().endswith((".html", ".htm"))
     awaiting = bool(record.get("request_approval")) if awaiting_approval is None else bool(awaiting_approval)
     suffix = " · awaiting approval" if awaiting else ""
-    out = [(f"📄 artifact  {title} ({name}){suffix}", "cyan")]
+    label = "🧩 widget  " if is_html else "📄 artifact  "
+    out = [(f"{label}{title} ({name}){suffix}", "cyan")]
     if summary:
         out.append((f"  {summary}", "dim"))
-    hint = f"  /artifacts {name} to review & approve" if awaiting else f"  /artifacts {name} to read"
+    if awaiting:
+        hint = f"  /artifacts {name} to review & approve"
+    elif is_html:
+        hint = f"  /artifacts {name} to open or inspect"
+    else:
+        hint = f"  /artifacts {name} to read"
     out.append((hint, "dim"))
     return out
 

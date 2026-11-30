@@ -140,6 +140,34 @@ class TestInteractiveWidgetArtifacts(unittest.TestCase):
         self.assertEqual(props["display"]["enum"], ["inline", "card"])
         self.assertIn(".html", props["name"]["description"])
 
+    def test_tui_artifact_lines_renders_clean_html_widget_fallback(self):
+        from harness.tui.agent import artifact_lines
+
+        lines = artifact_lines({
+            "event": "artifact",
+            "name": "logo_variants.html",
+            "title": "WhaleBot Logo Variants",
+            "summary": "Compare M1 and M2 curves.",
+            "mime": "text/html",
+            "display": "inline",
+        })
+        rendered = "\n".join(text for text, _ in lines)
+        self.assertIn("widget", rendered)
+        self.assertIn("WhaleBot Logo Variants", rendered)
+        self.assertIn("/artifacts logo_variants.html to open or inspect", rendered)
+        self.assertNotIn("<div", rendered)
+
+        md_lines = artifact_lines({
+            "event": "artifact",
+            "name": "plan.md",
+            "title": "Plan",
+            "mime": "text/markdown",
+            "request_approval": True,
+        })
+        md_rendered = "\n".join(text for text, _ in md_lines)
+        self.assertIn("artifact", md_rendered)
+        self.assertIn("/artifacts plan.md to review & approve", md_rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

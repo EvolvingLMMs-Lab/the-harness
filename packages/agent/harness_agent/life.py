@@ -2107,12 +2107,20 @@ class Life:
                              'Artifact panel with the host MCP tool life__write_artifact(name="implementation_plan.md", '
                              'title="...", summary="...", content="# ...", request_approval=True) instead of a '
                              'private/local agent artifact folder so the owner can review and approve it directly in the app '
-                             '(do not create artifacts for short Q&A).')
+                             '(do not create artifacts for short Q&A). '
+                             'For interactive visual comparisons, pickers, diagrams, or charts, publish a self-contained .html '
+                             'widget with life__write_artifact(name="preview.html", title="...", content="<!doctype html>...") '
+                             '(renders inline by default; no external CDNs; use CSS variables --bg, --surface, --card, --fg, '
+                             '--muted, --border, --accent; call window.harness.draft(text) or window.harness.send(text) on user click).')
             else:
                 lines.append('For a full design/implementation plan or spec before coding, save it as a local Markdown '
                              'artifact with life.write_artifact(name="implementation_plan.md", title="...", '
                              'summary="...", content="# ...", request_approval=True) so the owner can review the .md '
-                             'file directly (do not create artifacts for short Q&A).')
+                             'file directly (do not create artifacts for short Q&A). '
+                             'For interactive visual comparisons, pickers, diagrams, or charts, publish a self-contained .html '
+                             'widget with life.write_artifact(name="preview.html", title="...", content="<!doctype html>...") '
+                             '(renders inline by default; no external CDNs; use CSS variables --bg, --surface, --card, --fg, '
+                             '--muted, --border, --accent; call window.harness.draft(text) or window.harness.send(text) on user click).')
         bound = self.places.get(meta.get("place")) if meta.get("kind") in ("new", "place") else None
         if bound is not None:
             copied = meta.get("copy") or {}
