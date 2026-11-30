@@ -1250,9 +1250,18 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .pc-ev.ghost { left: 2px; right: 5px; z-index: 5; pointer-events: none; background: color-mix(in srgb, var(--ar-accent) 30%, var(--ar-bg)); border: 1.5px solid var(--ar-accent); box-shadow: 0 6px 18px rgba(0,0,0,.2); }
 .pc-ev.bar { display: flex; align-items: center; gap: 6px; height: 20px; margin: 1px 3px 1px 2px; z-index: 1; } .pc-ev.bar b { flex: 1; min-width: 0; }
 .pc-sleep { position: absolute; left: 0; right: 0; background: repeating-linear-gradient(135deg, var(--ar-asleep) 0 4px, transparent 4px 9px); pointer-events: none; }
-.pc-col .pc-dot { left: 4px; right: 4px; height: 0; padding: 0; overflow: visible; z-index: 2; box-shadow: none; }
-.pc-dot i { position: absolute; left: 0; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--ar-who-tree); }
-.pc-dot span { position: absolute; left: 12px; right: 0; top: -8px; font: 400 9.5px/16px var(--ar-mono); color: var(--ar-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-col .pc-dot { padding: 0 2px; gap: 4px; align-items: center; display: flex; box-shadow: none; }
+.pc-dot i { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--ar-who-tree); }
+.pc-dot span { min-width: 0; font: 400 9.5px/16px var(--ar-mono); color: var(--ar-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-col .pc-group { display: flex; flex-direction: column; align-items: stretch; justify-content: start; gap: 2px; padding: 3px 5px; border: 1px solid var(--ar-line); border-inline-start: 3px solid var(--ar-muted); background: var(--ar-surface); box-shadow: inset 0 -2px var(--ar-line); }
+.pc-col .pc-group:hover { background: var(--ar-raise); }
+.pc-col .pc-group.flagged { border-inline-start-color: var(--ar-outcome-refused); }
+.pc-col .pc-group.planned { border-inline-start-color: var(--ar-who-owner); }
+.pc-group span { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.pc-group strong { flex: none; font-weight: 600; }
+.pc-group em, .pc-group small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ar-muted); }
+.pc-group em { font: 500 10px var(--ar-body); }
+.pc-group.flagged em { color: var(--ar-outcome-refused); }
 .pc-dot.sel { outline: 0; } .pc-dot.sel i, .pc-dot:focus-visible i { box-shadow: 0 0 0 2px var(--ar-fg); }
 /* month */
 .pc-wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: none; font: 400 11px var(--ar-mono); color: var(--ar-muted); text-align: center; padding: 6px 0 4px; }
@@ -1281,6 +1290,16 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 /* the small boxes: quick create, and an entry's card */
 .pc-pop { position: fixed; z-index: var(--z-popover, 60); width: 320px; max-width: calc(100vw - 16px); padding: 12px 14px; background: var(--ar-bg); border: 1px solid var(--ar-line); border-radius: var(--r-md, 10px); box-shadow: 0 8px 24px rgba(0,0,0,.22); font-size: 13px; animation: fadein .12s ease both; }
 .pc-pop:focus { outline: 0; }
+.pc-pop.pc-group-pop { width: 368px; max-height: calc(100vh - 16px); overflow: auto; }
+.pc-group-list { max-height: min(440px, 60vh); overflow: auto; margin-top: 8px; }
+.pc-group-list button { display: flex; align-items: center; gap: 8px; min-height: 34px; width: 100%; padding: 4px 6px; text-align: left; border-top: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); }
+.pc-group-list button:is(:hover, :focus-visible), .pc-group-back:is(:hover, :focus-visible) { background: var(--ar-raise); }
+.pc-group-list button:focus-visible { outline-offset: -2px; }
+.pc-group-list b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-group-list time, .pc-group-list small, .pc-group-list button > span:last-child { flex: none; color: var(--ar-muted); }
+.pc-group-list time { font: 400 11px var(--ar-mono); }
+.pc-group-list .oc { flex: none; margin: 0; }
+.pc-group-back { display: inline-flex; padding: 3px 6px; margin-bottom: 6px; color: var(--ar-muted); border-radius: var(--r-sm, 6px); }
 .pc-pop p { margin: 4px 0 8px; font: 400 12px var(--ar-mono); color: var(--ar-muted); }
 .pc-pop [data-title] { width: 100%; padding: 4px 0 6px; border: 0; border-bottom: 2px solid var(--ar-line); background: none; color: var(--ar-fg); font: 500 17px var(--ar-display); outline: 0; }
 .pc-pop [data-title]:focus { border-bottom-color: var(--ar-accent); }

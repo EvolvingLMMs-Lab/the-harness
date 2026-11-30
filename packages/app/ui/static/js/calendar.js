@@ -19,6 +19,7 @@ import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast,
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { meant, keysOf } from './keys.js'
+import { laneCapacity, layoutTimed } from './calendar-layout.js'
 
 // Pixels an hour in the day and week views; minutes a drag snaps to; pixels before a press is a drag.
 const HOUR = 44, SNAP = 15, SLOP = 4
@@ -36,7 +37,8 @@ let pop = null // the small box that is open: quick create, or an entry's card
 let chosen = null // the entry the keyboard acts on
 let undo = null // how to take the last change back
 let query = '', found = null // the search, and what the host found for it
-let clock = null, reloading = null
+let clock = null, reloading = null, resizing = null
+let groups = [], gridCapacity = 0
 
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x }
 function weekStart(d) { const x = startOfDay(d); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return x }
@@ -118,7 +120,14 @@ export async function open(given) {
     const find = host.querySelector('.pc-find')
     let asking = null
     find.oninput = () => { query = find.value.trim(); clearTimeout(asking); asking = setTimeout(search, 200) }
-    wirePointer(host.querySelector('.pc-body'))
+    const body = host.querySelector('.pc-body')
+    wirePointer(body)
+    if (resizing) resizing.disconnect()
+    resizing = new ResizeObserver(() => {
+        const col = body.querySelector('.pc-col')
+        if (app.view === 'calendar' && col && !pop && !dragging && laneCapacity(col.clientWidth, view) !== gridCapacity) draw()
+    })
+    resizing.observe(body)
     clearInterval(clock); clock = setInterval(() => { if (app.view === 'calendar') nowLine(); else clearInterval(clock) }, 30000)
     clearInterval(reloading); reloading = setInterval(() => { if (app.view !== 'calendar') return clearInterval(reloading); if (!pop && !dragging && !dialogOpen() && !document.hidden) load(true) }, 30000)
     await load()
@@ -132,7 +141,7 @@ export async function load(quiet = false) {
     if (!got) { if (!loaded || !quiet) { broken = failed.get('/api/agent/calendar'); draw() } return }
     broken = null; loaded = true
     entries = got.entries || []; pausedOwn = !!got.paused_own
-    if (!quiet || !dragging) draw()
+    if (!quiet || (!dragging && !pop && !document.activeElement?.closest('.pc-group'))) draw()
 }
 export const refresh = () => load()
 
@@ -221,23 +230,22 @@ function schedulesView(body) {
     })
 }
 
-// Entries of one day that overlap stand side by side: each gets a lane of its cluster.
-function lanes(list) {
-    const sorted = [...list].sort((a, b) => a.s - b.s || b.f - a.f)
-    let cluster = [], ends = [], last = -Infinity
-    const close = () => { for (const item of cluster) item.of = ends.length; cluster = []; ends = [] }
-    for (const item of sorted) {
-        if (item.s >= last) close()
-        let lane = ends.findIndex((end) => end <= item.s)
-        if (lane < 0) { lane = ends.length; ends.push(item.f) } else ends[lane] = item.f
-        item.lane = lane; cluster.push(item)
-        last = Math.max(last, item.f)
-    }
-    close()
-    return sorted
+const priority = (e) => e.outcome === 'waiting' || e.refused || ['failed', 'refused'].includes(e.outcome) ? 0
+    : e.planned && !missed(e) && e.start >= Date.now() / 1000 ? 1 : 2
+function sameEntry(a, b) {
+    if (a.start !== b.start) return false
+    if (!String(a.id).startsWith('log-') || !String(b.id).startsWith('log-')) return String(a.id) === String(b.id)
+    // Log IDs are assigned within each response, so search and day view can number the same entry differently.
+    return ['end', 'title', 'kind', 'who', 'chat', 'outcome', 'note'].every((k) => a[k] === b[k])
 }
+const entryCount = (n) => tt(`${n} 项`, `${n} ${n === 1 ? 'event' : 'events'}`)
+const groupTime = ({ start, end }) => {
+    const a = hm(date(start)), b = hm(date(end))
+    return a === b ? a : `${a}–${b}`
+}
+const statusText = (status) => status === 'waiting' ? tt('待处理', 'Pending') : outcome(status)
 const mark = (e) => { const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome; return oc && oc !== 'waiting' ? `<span class="oc ${esc(oc)}" title="${esc(outcome(oc))}"></span>` : '' }
-const label = (e) => `${e.title}, ${span(e)}, ${who(e)}${e.refused ? ', ' + tt('被安全层拒绝', 'refused by the safety layer') : missed(e) ? ', ' + outcome('missed') : e.outcome ? ', ' + outcome(e.outcome) : ''}`
+const label = (e) => `${e.title}, ${span(e)}, ${who(e)}${e.refused ? ', ' + tt('被安全层拒绝', 'refused by the safety layer') : missed(e) ? ', ' + outcome('missed') : e.outcome ? ', ' + statusText(e.outcome) : ''}`
 const nodeOf = (e) => $(`.pc-body .pc-ev[data-id="${CSS.escape(String(e.id))}"][data-start="${e.start}"]`)
 const attrs = (e) => `data-id="${esc(e.id)}" data-start="${e.start}" aria-label="${esc(label(e))}"`
 
@@ -256,30 +264,53 @@ function grid(body) {
     const allday = `<div class="pc-allday" style="--days:${ds.length}"><span class="gut">${tt('全天', 'all day')}</span><div class="lanes" style="--lanes:${Math.max(1, ...top.map((t) => t.lane + 1))}">`
         + ds.map((d, i) => `<div class="cell" data-day="${d.getTime()}" style="grid-column:${i + 1};grid-row:1 / -1"></div>`).join('')
         + top.map((t) => `<button type="button" class="pc-ev bar ${look(t.e)}${movable(t.e) ? ' can' : ''}" ${attrs(t.e)} style="grid-column:${t.a + 1} / ${t.b + 1};grid-row:${t.lane + 1}"><b>${esc(t.e.title)}</b>${mark(t.e)}</button>`).join('') + `</div></div>`
-    // the hours: each day's entries by time, side by side where they overlap
-    const columns = ds.map((d, i) => {
-        const start = secs(d), end = secs(plus(d, 1))
-        const here = list.filter((e) => !whole(e) || cls(e) === 'sleep').filter((e) => e.start < end && e.end > start)
-        const bands = here.filter((e) => cls(e) === 'sleep').map((e) => { const s = Math.max(e.start, start), f = Math.min(e.end, end); return `<div class="pc-sleep" style="top:${(s - start) / 3600 * HOUR}px;height:${(f - s) / 3600 * HOUR}px" title="${esc(tt('休眠中', 'Asleep'))}"></div>` }).join('')
-        const dots = here.filter((e) => cls(e) === 'reflex').map((e) => `<button type="button" class="pc-ev pc-dot" ${attrs(e)} style="top:${(Math.max(e.start, start) - start) / 3600 * HOUR}px"><i></i><span>${esc(e.title)}</span></button>`).join('')
-        const blocks = lanes(here.filter((e) => !['sleep', 'reflex'].includes(cls(e))).map((e) => ({ e, s: Math.max(e.start, start), f: Math.max(Math.min(e.end, end), Math.max(e.start, start) + 900) })))
-            .map(({ e, s, f, lane, of }) => {
-                const h = Math.max(18, (f - s) / 3600 * HOUR - 2), c = cls(e)
-                return `<button type="button" class="pc-ev ${look(e)}${movable(e) ? ' can' : ''}" ${attrs(e)} style="top:${(s - start) / 3600 * HOUR}px;height:${h}px;left:calc(${(lane / of) * 100}% + 2px);width:calc(${100 / of}% - 5px)">`
-                    + `<b>${esc(e.title)}</b>${mark(e)}${h > 30 ? `<small>${hm(date(e.start))}${e.has_end === false ? '' : '–' + hm(date(e.end))}</small>` : ''}${movable(e) && e.end <= end ? '<i class="rs"></i>' : ''}</button>`
-            }).join('')
-        return `<div class="pc-col${d.getTime() === today ? ' on' : ''}" data-day="${d.getTime()}" style="grid-column:${i + 2}">${bands}${blocks}${dots}</div>`
-    }).join('')
+    const columns = ds.map((d, i) => `<div class="pc-col${d.getTime() === today ? ' on' : ''}" data-day="${d.getTime()}" style="grid-column:${i + 2}"></div>`).join('')
     const keep = body.querySelector('.pc-scroll') ? body.querySelector('.pc-scroll').scrollTop : null
     body.style.setProperty('--days', ds.length)
     body.innerHTML = `<div class="pc-days" style="--days:${ds.length}"><span class="gut"></span>${ds.map((d) => `<button type="button" class="pc-dayh${d.getTime() === today ? ' on' : ''}" data-act="cal-day" data-arg="${d.getTime()}" aria-label="${esc(dayName(d))}"><span>${names[(d.getDay() + 6) % 7]}</span><b>${d.getDate()}</b></button>`).join('')}</div>`
         + allday + `<div class="pc-scroll" tabindex="-1"><div class="pc-grid" style="--days:${ds.length};--hour:${HOUR}px">`
         + Array.from({ length: 24 }, (_, i) => `<div class="pc-hour" style="top:${i * HOUR}px"><span>${i ? String(i).padStart(2, '0') + ':00' : ''}</span></div>`).join('')
         + columns + `<div class="pc-now" hidden></div></div></div>`
+    groups = []
+    const cols = $$('.pc-col', body)
+    gridCapacity = laneCapacity(cols[0].clientWidth, view)
+    cols.forEach((col, i) => {
+        const start = secs(ds[i]), end = secs(plus(ds[i], 1))
+        const here = list.filter((e) => (!whole(e) || cls(e) === 'sleep') && e.start < end && e.end > start)
+        const px = (time) => (time - start) / 3600 * HOUR
+        const bands = here.filter((e) => cls(e) === 'sleep').map((e) => `<div class="pc-sleep" style="top:${px(Math.max(e.start, start))}px;height:${px(Math.min(e.end, end)) - px(Math.max(e.start, start))}px" title="${esc(tt('休眠中', 'Asleep'))}"></div>`).join('')
+        const dayBottom = 24 * HOUR
+        const items = here.filter((e) => cls(e) !== 'sleep').map((e) => {
+            const dot = cls(e) === 'reflex', y = px(Math.max(e.start, start))
+            const top = Math.max(0, Math.min(y - (dot ? 8 : 0), dayBottom - (dot ? 16 : 18)))
+            return { entry: e, priority: priority(e), dot, top, bottom: dot ? top + 16 : Math.min(dayBottom, Math.max(top + 18, px(Math.min(e.end, end)) - 2)) }
+        })
+        col.innerHTML = bands + layoutTimed(items, gridCapacity, HOUR, dayBottom).map((item) => timedEntry(item, start, end)).join('')
+    })
     const scroll = body.querySelector('.pc-scroll')
     scroll.scrollTop = keep !== null ? keep : Math.max(0, (new Date().getHours() - 2) * HOUR)
     nowLine()
 }
+function timedEntry({ entry: e, group, dot, top, bottom, lane, of }, day, dayEnd) {
+    const height = bottom - top
+    const style = `top:${top}px;height:${height}px;left:calc(${lane / of * 100}% + 2px);width:calc(${100 / of}% - 5px)`
+    if (group) {
+        const start = Math.max(day, Math.min(...group.map((x) => x.start)))
+        const end = Math.min(dayEnd, Math.max(...group.map((x) => x.end)))
+        const g = { start, end, entries: group }
+        const index = groups.push(g) - 1
+        const urgent = group.filter((x) => priority(x) === 0).length
+        const plans = group.filter((x) => priority(x) === 1).length
+        const badge = urgent ? tt(`${urgent} 需关注`, `${urgent} flagged`) : plans ? tt(`${plans} 计划`, `${plans} planned`) : ''
+        const summary = [groupTime(g), entryCount(group.length), urgent && plans ? tt(`${urgent} 需关注，${plans} 计划`, `${urgent} flagged, ${plans} planned`) : badge].filter(Boolean).join(' · ')
+        const title = group.find((x) => priority(x) === (urgent ? 0 : 1))?.title
+        return `<button type="button" class="pc-ev pc-group${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" title="${esc(summary)}"><span><strong>${esc(entryCount(group.length))}</strong>${badge ? `<em>${esc(badge)}</em>` : ''}</span>${height >= 34 ? `<small>${esc(title || groupTime(g))}</small>` : ''}</button>`
+    }
+    if (dot) return `<button type="button" class="pc-ev pc-dot" ${attrs(e)} style="${style}"><i></i><span>${esc(e.title)}</span></button>`
+    return `<button type="button" class="pc-ev ${look(e)}${movable(e) ? ' can' : ''}" ${attrs(e)} style="${style}">`
+        + `<b>${esc(e.title)}</b>${mark(e)}${height > 30 ? `<small>${hm(date(e.start))}${e.has_end === false ? '' : '–' + hm(date(e.end))}</small>` : ''}${movable(e) && e.end <= dayEnd ? '<i class="rs"></i>' : ''}</button>`
+}
+
 function nowLine() {
     const line = $('.pc-now'); if (!line) return
     const ds = days(), now = new Date(), k = ds.findIndex((d) => d.getTime() === startOfDay(now).getTime())
@@ -343,24 +374,31 @@ function results(body) {
 function closePop(refocus = false) {
     if (!pop) return false
     const back = pop._back
+    if (back?.matches('.pc-group')) { back.setAttribute('aria-expanded', 'false'); back.classList.remove('sel'); chosen = null }
     pop.remove(); pop = null
     $$('.pc .ghost').forEach((g) => g.remove())
     if (refocus && back && document.contains(back)) back.focus()
     return true
 }
-function place(box, rect) {
-    $('.pc').append(box)
+function positionPop(box, rect) {
     const w = box.offsetWidth, h = box.offsetHeight
     let left = rect.right + 8
     if (left + w > innerWidth - 8) left = rect.left - w - 8
     if (left < 8) left = Math.max(8, Math.min(innerWidth - w - 8, rect.left))
     box.style.left = left + 'px'
     box.style.top = Math.max(8, Math.min(innerHeight - h - 8, rect.top - 8)) + 'px'
+}
+function place(box, rect) {
+    $('.pc').append(box)
+    positionPop(box, rect)
     pop = box
     box.addEventListener('keydown', (e) => {
         if (e.key !== 'Tab') return
         const all = $$('button, input, select, textarea', box).filter((n) => !n.disabled && n.offsetParent !== null)
-        if (e.shiftKey && document.activeElement === all[0]) { e.preventDefault(); all[all.length - 1].focus() } else if (!e.shiftKey && document.activeElement === all[all.length - 1]) { e.preventDefault(); all[0].focus() }
+        if (!all.length) return
+        const focused = document.activeElement
+        if (e.shiftKey && (focused === box || focused === all[0])) { e.preventDefault(); all.at(-1).focus() }
+        else if (!e.shiftKey && focused === all.at(-1)) { e.preventDefault(); all[0].focus() }
     })
 }
 
@@ -387,8 +425,8 @@ function quick(start, end, rect, back) {
 }
 
 // An entry's card: who put it there, what was done, how it ended; edit and delete for what the owner can change.
-function card(e, target) {
-    closePop()
+function card(e, target, container = null) {
+    if (!container) closePop()
     chosen = e
     $$('.pc-ev.sel').forEach((n) => n.classList.remove('sel')); target.classList.add('sel')
     const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome
@@ -396,23 +434,80 @@ function card(e, target) {
     const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : tt('由助手创建', 'Created by assistant'))
         : c === 'reflex' ? tt('行为树触发', 'Behavior tree trigger') : e.who === 'owner' ? tt('受托执行', 'Requested task') : c === 'learn' ? tt('学习任务', 'Learning session') : tt('自主执行', 'Autonomous run')
     const kind = e.planned ? (KINDS.find((k) => k[0] === e.kind) || [e.kind, e.kind === 'plan' ? '它的打算' : e.kind, e.kind === 'plan' ? 'its own plan' : e.kind]) : null
-    const box = el('div', 'pc-pop card', `<div class="ph"><i class="sw ${c}"></i><b>${esc(e.title)}</b><span class="pt">`
+    const box = container || el('div', 'pc-pop card')
+    box.classList.add('card')
+    box.innerHTML = (container ? `<button type="button" class="pc-group-back" data-back>← ${esc(groupTime(groups[+target.dataset.group]))}</button>` : '')
+        + `<div class="ph"><i class="sw ${c}"></i><b>${esc(e.title)}</b><span class="pt">`
         + (mine(e) ? ic('edit', tt('编辑', 'Edit'), { keys: 'E', attrs: 'data-edit' }) + ic('trash', tt('删除', 'Delete'), { keys: 'Delete', attrs: 'data-delete' }) : '')
         + ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' }) + `</span></div><p>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'every day') : tt('每周', 'every week')}` : ''}</p>`
         + `<dl><dt>${tt('谁', 'Who')}</dt><dd>${esc(what)}</dd>`
         + (kind ? `<dt>${tt('种类', 'Kind')}</dt><dd>${esc(tt(kind[1], kind[2]))}</dd>` : '')
-        + (oc && oc !== 'waiting' ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(outcome(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
+        + (oc ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(statusText(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
         + (e.place ? `<dt>${tt('在哪里', 'Where')}</dt><dd>${esc(e.place)}</dd>` : '')
         + (e.note ? `<dt>${tt('备注', 'Note')}</dt><dd>${esc(e.note)}</dd>` : '') + `</dl>`
-        + (e.chat ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : ''))
+        + (e.chat ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', e.title)
     box._back = target
-    place(box, target.getBoundingClientRect())
+    if (container) positionPop(box, target.getBoundingClientRect()); else place(box, target.getBoundingClientRect())
     const open = box.querySelector('[data-chat]'); if (open) open.onclick = () => { closePop(); app.openChat(e.chat) }
     const edit = box.querySelector('[data-edit]'); if (edit) edit.onclick = () => { closePop(); form({ ...e, edit: e }) }
     const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => { closePop(); chosen = null; remove(e) }
     box.querySelector('[data-close]').onclick = () => closePop(true)
     box.tabIndex = -1; box.focus() // the card has the keyboard: E, Delete and Esc act on it, Tab reaches its buttons
+}
+
+function showGroup(target, selected = null) {
+    const group = groups[+target.dataset.group]
+    if (!group) return
+    closePop()
+    $$('.pc-ev.sel').forEach((n) => n.classList.remove('sel'))
+    target.classList.add('sel')
+    target.setAttribute('aria-expanded', 'true')
+    const box = el('div', 'pc-pop pc-group-pop')
+    box._back = target
+    box.tabIndex = -1
+    box.setAttribute('role', 'dialog')
+    const heading = `${groupTime(group)} · ${entryCount(group.entries.length)}`
+    const ordered = [...group.entries].sort((a, b) => priority(a) - priority(b) || a.start - b.start)
+    let scroll = 0, index = -1
+    const list = () => {
+        chosen = null
+        box.classList.remove('card')
+        box._return = null
+        box.setAttribute('aria-label', heading)
+        box.innerHTML = `<div class="ph"><b>${esc(heading)}</b><span class="pt">${ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' })}</span></div>`
+            + `<div class="pc-group-list">${ordered.map((e, i) => `<button type="button" data-row="${i}" aria-label="${esc(label(e))}"><i class="sw ${cls(e)}"></i><time>${hm(date(e.start))}</time><b>${esc(e.title)}</b>${e.outcome === 'waiting' ? `<small>${tt('待处理', 'Pending')}</small>` : mark(e)}<span aria-hidden="true">›</span></button>`).join('')}</div>`
+        box.querySelector('[data-close]').onclick = () => closePop(true)
+        const rows = box.querySelector('.pc-group-list')
+        rows.onclick = (ev) => { const row = ev.target.closest('[data-row]'); if (row) detail(+row.dataset.row) }
+        rows.onkeydown = (ev) => {
+            const row = ev.target.closest('[data-row]')
+            if (!row || !['ArrowDown', 'ArrowUp'].includes(ev.key)) return
+            ev.preventDefault()
+            const next = +row.dataset.row + (ev.key === 'ArrowDown' ? 1 : -1)
+            rows.querySelector(`[data-row="${next}"]`)?.focus()
+        }
+        positionPop(box, target.getBoundingClientRect())
+        rows.scrollTop = scroll
+        const row = rows.querySelector(`[data-row="${index}"]`)
+        if (row) row.focus({ preventScroll: true }); else box.focus()
+    }
+    const detail = (i) => {
+        scroll = box.querySelector('.pc-group-list').scrollTop
+        index = i
+        box._return = list
+        card(ordered[i], target, box)
+        box.querySelector('[data-back]').onclick = list
+    }
+    place(box, target.getBoundingClientRect())
+    list()
+    if (selected) {
+        const i = ordered.findIndex((e) => sameEntry(e, selected))
+        if (i >= 0) {
+            box.querySelector(`[data-row="${i}"]`).scrollIntoView({ block: 'nearest' })
+            detail(i)
+        }
+    }
 }
 
 // The whole form ("More options", Edit, and Create from the keyboard).
@@ -481,7 +576,7 @@ function wirePointer(body) {
         return g
     }
     body.addEventListener('pointerdown', (ev) => {
-        if (ev.button !== 0 || ev.target.closest('.pc-pop')) return
+        if (ev.button !== 0 || ev.target.closest('.pc-pop, .pc-group')) return
         const node = ev.target.closest('.pc-ev:not(.ghost)')
         const cell = ev.target.closest('.pc-month .cell, .pc-allday .cell')
         const inGrid = !!ev.target.closest('.pc-grid')
@@ -560,6 +655,7 @@ function wirePointer(body) {
     }
     body.addEventListener('pointerup', finish)
     body.addEventListener('pointercancel', finish)
+    body.addEventListener('click', (ev) => { const target = ev.target.closest('.pc-group'); if (target) showGroup(target) })
     // the keyboard on an entry: Enter or Space opens its card
     body.addEventListener('keydown', (ev) => {
         const node = ev.target.closest && ev.target.closest('.pc-ev:not(.ghost)')
@@ -567,7 +663,7 @@ function wirePointer(body) {
         const e = entry(node)
         if (e) { ev.preventDefault(); card(e, node) }
     })
-    body.addEventListener('focusin', (ev) => { const node = ev.target.closest && ev.target.closest('.pc-ev:not(.ghost)'); if (node) { const e = entry(node); if (e) chosen = e } })
+    body.addEventListener('focusin', (ev) => { const node = ev.target.closest && ev.target.closest('.pc-ev:not(.ghost)'); if (node) chosen = entry(node) || null })
 }
 
 async function budget() {
@@ -618,6 +714,7 @@ async function goTo() {
 
 // Esc: the small box first, then the search.
 export function escape() {
+    if (pop?._return) { pop._return(); return true }
     if (closePop(true)) return true
     const find = $('.pc-find')
     if (find && (query || document.activeElement === find)) { find.value = ''; query = ''; found = null; find.blur(); draw(); return true }
@@ -662,8 +759,12 @@ export function actions(given, { blocked }) {
         if (!e) return
         $('.pc-find').value = ''; query = ''
         await show('day', e.start * 1000)
-        const node = nodeOf(e)
-        if (node) { node.scrollIntoView({ block: 'center' }); card(entries.find((x) => String(x.id) === String(e.id) && x.start === e.start) || e, node) }
+        const selected = entries.find((x) => sameEntry(x, e))
+        const node = selected && nodeOf(selected)
+        if (node) { node.scrollIntoView({ block: 'center' }); return card(selected, node) }
+        const i = groups.findIndex((g) => g.entries.some((x) => sameEntry(x, e)))
+        const group = i >= 0 && $(`.pc-group[data-group="${i}"]`)
+        if (group) { group.scrollIntoView({ block: 'center' }); showGroup(group, e) }
     })
     // a press anywhere outside the small box closes it
     document.addEventListener('pointerdown', (ev) => { closedBy = pop && !pop.contains(ev.target) && closePop() ? ev : null }, true)
@@ -676,7 +777,7 @@ export function actions(given, { blocked }) {
         if (!key) return
         // Enter and Space on a button are the button's; in a small box only what acts on its entry
         if (key.id === 'cal-open' && ev.key === 'Enter') return
-        if (pop && !['cal-edit', 'cal-delete'].includes(key.id)) return
+        if (pop && (!chosen || !['cal-edit', 'cal-delete'].includes(key.id))) return
         ev.preventDefault()
         KEYS[key.id]()
     })
