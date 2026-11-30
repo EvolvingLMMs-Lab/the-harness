@@ -221,7 +221,7 @@ def model_backend(config):
         raise ValueError("an acp model role names its agent: agent = \"acp:<id>\"")
     settings = _acp_settings(name)
     if not isinstance(settings, dict):
-        raise ValueError(f"connect {name!r} first (harness agents add {name.removeprefix('acp:')}) "
+        raise ValueError(f"connect {name!r} first (the-harness agents add {name.removeprefix('acp:')}) "
                          f"or configure it in {config_path()}")
     from .model import AcpModel
 
@@ -242,7 +242,7 @@ def conversation_runner(config, directory, *, cwd, restore=None, authority="owne
         raise ValueError('an acp model role names its agent: agent = "acp:<id>"')
     settings = _acp_settings(name)
     if not isinstance(settings, dict):
-        raise ValueError(f"connect {name!r} first (harness agents add {name.removeprefix('acp:')}) "
+        raise ValueError(f"connect {name!r} first (the-harness agents add {name.removeprefix('acp:')}) "
                          f"or configure it in {config_path()}")
     from .conversation import AcpConversationRun
 
@@ -278,8 +278,8 @@ def agent_ready(name, log=None):
         log("reading the ACP Registry")
         registry.refresh()
     if identifier not in registry.catalog():
-        raise ValueError(f"the ACP Registry has no agent {identifier!r}: harness agents list --registry lists them, "
-                         "harness agents add NAME -- COMMAND adds one of your own")
+        raise ValueError(f"the ACP Registry has no agent {identifier!r}: the-harness agents list --registry lists them, "
+                         "the-harness agents add NAME -- COMMAND adds one of your own")
     log(f"installing the adapter that connects {registry.catalog()[identifier].get('name') or identifier}")
     registry.install(identifier)
 
@@ -300,7 +300,7 @@ def agent_sign_in(name, method=None, timeout=900.0):
 
     settings = _acp_settings(name)
     if not isinstance(settings, dict):
-        raise ValueError(f"{name} is not connected here (harness agents add)")
+        raise ValueError(f"{name} is not connected here (the-harness agents add)")
     # (the agent may still hold its folder for a moment after it is closed: Windows refuses to remove it then)
     with tempfile.TemporaryDirectory(prefix="harness-acp-sign-in-", ignore_cleanup_errors=True) as folder:
         peer = Peer(command(settings), folder, lambda message: None, lambda problem: None, environment(settings))

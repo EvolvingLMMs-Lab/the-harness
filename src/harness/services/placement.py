@@ -62,7 +62,7 @@ def load_deploy(name=None, **options):
     if deploys is None:
         if name:
             raise ValueError(f"deploy {name}: placing services needs the local-models package "
-                             "(harness install local-models)")
+                             "(the-harness install local-models)")
         return NoDeploy()
     return deploys.load_deploy(name, **options)
 

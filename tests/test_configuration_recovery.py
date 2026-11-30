@@ -312,7 +312,7 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                 patch("harness.host.Host.connect", return_value=host), patch("harness.tui.chat") as chat, \
                 redirect_stderr(io.StringIO()) as error:
             self.assertEqual(cli.main(["-r", "trip"]), 1)   # two chats are called like that
-            self.assertIn("harness sessions", error.getvalue())
+            self.assertIn("the-harness sessions", error.getvalue())
             chat.assert_not_called()
 
     def test_run_continue_and_session_skip_new_model_readiness(self):

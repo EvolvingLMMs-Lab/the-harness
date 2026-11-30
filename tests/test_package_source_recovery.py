@@ -124,7 +124,7 @@ class PackageSourceRecoveryTests(Temporary):
                     if project:
                         manager.project().set_wanted({"widget": {"range": "^0.1", "source": ""}})
                     if project and kind == "registry":
-                        with self.assertRaisesRegex(ResolveError, "harness install --update --project widget"):
+                        with self.assertRaisesRegex(ResolveError, "the-harness install --update --project widget"):
                             manager.install(project=True, log=self.quiet)
                         manager.install(["widget"], project=True, log=self.quiet)
                     else:
@@ -145,7 +145,7 @@ class PackageSourceRecoveryTests(Temporary):
                        depends={"new-dep": "^0.2"}, payload="registry-b-new")
         manager.project().set_wanted({"widget": {"range": "^0.1", "source": ""}})
         before = manager.project().lock_file.read_bytes()
-        with self.assertRaisesRegex(ResolveError, "harness install --update --project widget"):
+        with self.assertRaisesRegex(ResolveError, "the-harness install --update --project widget"):
             manager.install(project=True, log=self.quiet)
         self.assertEqual(manager.project().lock_file.read_bytes(), before)
         manager.install(["widget"], project=True, log=self.quiet)
@@ -175,7 +175,7 @@ class PackageSourceRecoveryTests(Temporary):
                              if project else [manager.user().path])
                     before = {path: path.read_bytes() for path in files}
                     stored = sorted(state.store_root().glob("*/*"))
-                    command = "harness install --update" + (" --project" if project else "")
+                    command = "the-harness install --update" + (" --project" if project else "")
                     with self.assertRaisesRegex(ResolveError, command):
                         manager.install([] if project else [str(side)], project=project,
                                         consent=lambda _: True, log=self.quiet)
@@ -211,7 +211,7 @@ class PackageSourceRecoveryTests(Temporary):
                 manager.project().set_wanted(wanted)
                 lock = manager.project().lock_file.read_bytes()
                 stored = sorted(state.store_root().glob("*/*"))
-                with self.assertRaisesRegex(ResolveError, "harness install --update --project"):
+                with self.assertRaisesRegex(ResolveError, "the-harness install --update --project"):
                     manager.install(project=True, consent=lambda _: True, log=self.quiet)
                 self.assertEqual(manager.project().lock_file.read_bytes(), lock)
                 self.assertEqual(sorted(state.store_root().glob("*/*")), stored)
@@ -231,8 +231,8 @@ class PackageSourceRecoveryTests(Temporary):
         manager.project().set_wanted({"widget": {"range": "^0.2", "source": ""}})
         with self.assertRaises(ResolveError) as failure:
             manager.install(project=True, log=self.quiet)
-        self.assertIn("harness install --update --project", str(failure.exception))
-        self.assertIn("harness remove --project NAME", str(failure.exception))
+        self.assertIn("the-harness install --update --project", str(failure.exception))
+        self.assertIn("the-harness remove --project NAME", str(failure.exception))
 
     def test_explicit_project_registry_switch_clears_dev_source_and_survives_implicit_install(self):
         case, registry, manager = self.switch_fixture("path", True, "explicit-project")
@@ -301,7 +301,7 @@ class PackageSourceRecoveryTests(Temporary):
                     self.cache("widget", records["widget"]).rename(case / "detached-cache")
                 before = manager.project().lock_file.read_bytes()
                 offline = self.manager(case, mirror)
-                with self.assertRaisesRegex(ResolveError, "harness install --update --project"):
+                with self.assertRaisesRegex(ResolveError, "the-harness install --update --project"):
                     offline.install(project=True, log=self.quiet)
                 self.assertEqual(offline.project().lock_file.read_bytes(), before)
                 self.assertEqual(offline.project().locked()["widget"].version, "0.1.1")
@@ -367,7 +367,7 @@ class PackageSourceRecoveryTests(Temporary):
         manager.install(["widget"], log=self.quiet)
         self.assertEqual(manager.user().packages["widget"].version, "0.1.0")
         self.locked_fixture(manager, registry, incompatible, project=True, version="0.2.0")
-        with self.assertRaisesRegex(ResolveError, "harness install --update --project"):
+        with self.assertRaisesRegex(ResolveError, "the-harness install --update --project"):
             manager.install(project=True, log=self.quiet)
         manager.update(["widget"], project=True, log=self.quiet)
         self.assertEqual(manager.project().locked()["widget"].version, "0.1.0")
@@ -442,7 +442,7 @@ class PackageSourceRecoveryTests(Temporary):
                 if project:
                     files += [selected.project().file, selected.project().lock_file]
                 before = {path: path.read_bytes() for path in files}
-                command = "harness install --update" + (" --project" if project else "") + " widget"
+                command = "the-harness install --update" + (" --project" if project else "") + " widget"
                 with self.assertRaisesRegex(MissingPackage, command):
                     selected.ensure("skills", "probe", log=self.quiet)
                 self.assertEqual({path: path.read_bytes() for path in files}, before)
@@ -511,7 +511,7 @@ class PackageSourceRecoveryTests(Temporary):
                 manager = self.manager(case, a)
                 manager.install(["widget@^0.1"], project=project, log=self.quiet)
                 selected = self.manager(case, b)
-                command = "harness install --update" + (" --project" if project else "") + " widget"
+                command = "the-harness install --update" + (" --project" if project else "") + " widget"
                 with self.assertRaises(MissingPackage) as failure:
                     selected.ensure("skills", "probe", log=self.quiet)
                 self.assertIn(command, str(failure.exception))
@@ -541,7 +541,7 @@ class PackageSourceRecoveryTests(Temporary):
                     user = manager.user()
                     user.packages["widget"].range = "^0.1"
                     user.write()
-                command = "harness install" + (" --project" if project else "") + " " + shlex.quote("widget@^0.1")
+                command = "the-harness install" + (" --project" if project else "") + " " + shlex.quote("widget@^0.1")
                 with self.assertRaises(MissingPackage) as failure:
                     manager.ensure("skills", "probe", log=self.quiet)
                 self.assertIn(command, str(failure.exception))
@@ -566,7 +566,7 @@ class PackageSourceRecoveryTests(Temporary):
                 selected = self.manager(case, b)
                 before = selected.project().lock_file.read_bytes(), selected.project().file.read_bytes()
                 stored = sorted(state.store_root().glob("*/*"))
-                command = "harness install --update --project lib"
+                command = "the-harness install --update --project lib"
                 with self.assertRaisesRegex(ResolveError, "then retry the original") as failure:
                     selected.install(["newpkg"], project=True, log=self.quiet)
                 self.assertIn(command, str(failure.exception))
@@ -593,7 +593,7 @@ class PackageSourceRecoveryTests(Temporary):
                     dev.rename(case / "detached-dev")
                 before = manager.user().path.read_bytes()
                 stored = sorted(state.store_root().glob("*/*"))
-                with self.assertRaisesRegex(ResolveError, "repair.*harness install dep"):
+                with self.assertRaisesRegex(ResolveError, "repair.*the-harness install dep"):
                     manager.ensure("skills", "probe", log=self.quiet)
                 self.assertEqual(manager.user().path.read_bytes(), before)
                 self.assertEqual(sorted(state.store_root().glob("*/*")), stored)
@@ -623,7 +623,7 @@ class PackageSourceRecoveryTests(Temporary):
                     self.assertEqual((self.cache("widget", old) / "payload.txt").read_text(), "original")
                 else:
                     self.cache("widget", old).rename(case / "detached-widget")
-                    command = "harness install --update --project widget"
+                    command = "the-harness install --update --project widget"
                     with self.assertRaisesRegex(ResolveError, command):
                         selected.install(project=True, log=self.quiet)
                     self.assertEqual(selected.project().lock_file.read_bytes(), before)
@@ -654,7 +654,7 @@ class PackageSourceRecoveryTests(Temporary):
                 selected = self.manager(case, a)
                 files = [selected.user().path] + ([selected.project().file, selected.project().lock_file] if project else [])
                 before = {path: path.read_bytes() for path in files}
-                command = "harness install --update" + (" --project" if project else "") + " widget"
+                command = "the-harness install --update" + (" --project" if project else "") + " widget"
                 with self.assertRaisesRegex(ResolveError, command):
                     selected.ensure("skills", "probe", log=self.quiet)
                 self.assertEqual({path: path.read_bytes() for path in files}, before)
@@ -687,7 +687,7 @@ class PackageSourceRecoveryTests(Temporary):
                     files = [selected.user().path] + ([selected.project().file, selected.project().lock_file] if project else [])
                     before = {path: path.read_bytes() for path in files}
                     stored = sorted(state.store_root().glob("*/*"))
-                    with self.assertRaisesRegex(ResolveError, "harness install --update"):
+                    with self.assertRaisesRegex(ResolveError, "the-harness install --update"):
                         selected.ensure("skills", "probe", log=self.quiet)
                     self.assertEqual({path: path.read_bytes() for path in files}, before)
                     self.assertEqual(sorted(state.store_root().glob("*/*")), stored)
@@ -703,7 +703,7 @@ class PackageSourceRecoveryTests(Temporary):
         manager.install(["widget@^0.1"], project=True, log=self.quiet)
         selected = self.manager(case, b)
         before = selected.project().file.read_bytes()
-        command = "harness install --update --project widget lib"
+        command = "the-harness install --update --project widget lib"
         with self.assertRaises(ResolveError) as failure:
             selected.update(["widget"], project=True, log=self.quiet)
         self.assertIn(command, str(failure.exception))
@@ -773,7 +773,7 @@ class PackageSourceRecoveryTests(Temporary):
         target.write_lock([manager.user().packages["dep"]])
         self.assertIsNone(manager.project())
         before = target.lock_file.read_bytes()
-        with self.assertRaisesRegex(ResolveError, "repair.*harness install --project dep"):
+        with self.assertRaisesRegex(ResolveError, "repair.*the-harness install --project dep"):
             manager.install(["parent"], project=True, log=self.quiet)
         self.assertFalse(target.file.exists())
         self.assertEqual(target.lock_file.read_bytes(), before)
@@ -797,7 +797,7 @@ class PackageSourceRecoveryTests(Temporary):
         self.published(case / "b-source", b, "lib", payload="selected")
         self.published(case / "b-source", b, "newpkg", depends={"lib": "^0.1"})
         selected = self.manager(case, b)
-        command = "harness install --update --project lib"
+        command = "the-harness install --update --project lib"
         with self.assertRaises(ResolveError) as failure:
             selected.install(["newpkg"], project=True, log=self.quiet)
         self.assertIn(command, str(failure.exception))
@@ -821,7 +821,7 @@ class PackageSourceRecoveryTests(Temporary):
         publish(b, other, log=self.quiet)
         self.published(case / "b-source", b, "other", "0.1.1", payload="unrequested newer")
         selected = self.manager(case, b)
-        command = "harness install --update --project lib"
+        command = "the-harness install --update --project lib"
         with self.assertRaises(ResolveError) as failure:
             selected.install(project=True, log=self.quiet)
         self.assertIn(command + " to explicitly", str(failure.exception))
@@ -843,7 +843,7 @@ class PackageSourceRecoveryTests(Temporary):
         target.write_lock([manager.user().packages["lib"]])
         selected = self.manager(case, b)
         self.assertIsNone(selected.project())
-        command = "harness install --project lib"
+        command = "the-harness install --project lib"
         with self.assertRaises(ResolveError) as failure:
             selected.install(["newpkg"], project=True, log=self.quiet)
         self.assertIn(command, str(failure.exception))
@@ -873,7 +873,7 @@ class PackageSourceRecoveryTests(Temporary):
                 selected = self.manager(case, mirror)
                 before = selected.user().path.read_bytes()
                 stored = sorted(state.store_root().glob("*/*"))
-                command = "harness install --update lib"
+                command = "the-harness install --update lib"
                 with self.assertRaises(ResolveError) as failure:
                     selected.ensure("skills", "probe", log=self.quiet)
                 self.assertIn(command, str(failure.exception))

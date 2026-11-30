@@ -266,7 +266,7 @@ def _readme(name, version, summary, learned, entries, install) -> str:
     lines = [README_MARK, f"# {name}", "", summary + ".", "",
              "A library learned by an agent of [The Harness](https://harness.lmms-lab.com): what it learned, "
              "with the evidence each entry was admitted on.", "",
-             "```sh", install or f"harness install <where this folder is>", f'harness run "your task" --library {name}',
+             "```sh", install or f"the-harness install <where this folder is>", f'the-harness run "your task" --library {name}',
              "```", "",
              f"Add `--learn-while-working` to keep learning in your copy ($HARNESS_HOME/libraries/{name}).", "",
              *([("Its tree of reflexes comes into a run not started: the model starts it with `start_reflex()` "
@@ -339,7 +339,7 @@ def share(library, where: str, *, name: str | None = None, version: str | None =
     name = package_name(name or library.name)
 
     def write(folder, version, source):
-        install = f"harness install {source}"
+        install = f"the-harness install {source}"
         built = build(library, folder, name=name, version=version, summary=summary, with_memory=with_memory,
                       install=install)
         return {"library": str(library), "library_version": built["version"], "entries": built["entries"],

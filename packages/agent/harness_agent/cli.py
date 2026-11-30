@@ -131,7 +131,7 @@ def _parser(prog: str = "the-harness ghost"):
     stop = commands.add_parser("stop", parents=[common], help="stop the turn in progress in a chat")
     stop.add_argument("--chat", default="main", help="the chat (default: the main conversation)")
     stop.add_argument("--hold", action="store_true", help="also hold the messages that wait there until "
-                                                          "harness agent queue resume")
+                                                          "the-harness agent queue resume")
     new = commands.add_parser("new", parents=[common], help="a new identity")
     new.add_argument("id", help="its id: letters, digits, _ and -; it never changes")
     new.add_argument("--name", help="its display name, in any language (default: the id)")
@@ -201,8 +201,8 @@ def _first_positional(words):
 
 
 def _raise_hint(error) -> str:
-    return ("harness usage --raise-today DOLLARS" if "budget" in str(error)
-            else "harness usage --calls N")
+    return ("the-harness usage --raise-today DOLLARS" if "budget" in str(error)
+            else "the-harness usage --calls N")
 
 
 def _print(args, value, text):
@@ -214,7 +214,7 @@ def _run(args):
     if command == "new":
         identity = state.create(args.id, display=args.name, source=args.source, card=args.card)
         _print(args, identity.to_dict(), f"new identity {identity.id} ({identity.name}): {identity.directory}"
-               + ("" if state.current() else f"\nharness agent use {identity.id} makes it the current one"))
+               + ("" if state.current() else f"\nthe-harness agent use {identity.id} makes it the current one"))
         return 0
     if command == "use":
         state.use(args.id)
@@ -269,7 +269,7 @@ def _life_command(args):
         if args.json:
             print(json.dumps(answer, ensure_ascii=False))
         elif args.no_wait:
-            print(f"queued in {answer['chat']} ({client.identity}): harness agent queue shows what waits")
+            print(f"queued in {answer['chat']} ({client.identity}): the-harness agent queue shows what waits")
         else:
             print(f"[{client.identity}]", file=sys.stderr)
             if answer.get("interrupted"):
@@ -285,7 +285,7 @@ def _life_command(args):
         answer = client.stop(args.chat, args.hold)
         text = "stopped" if answer["stopped"] else "nothing was running"
         if answer["queued"]:
-            text += f"; {answer['queued']} waiting" + (", held (harness agent queue resume)" if answer["held"] else
+            text += f"; {answer['queued']} waiting" + (", held (the-harness agent queue resume)" if answer["held"] else
                                                        ", the next one starts")
         _print(args, answer, text)
         return 0
@@ -302,7 +302,7 @@ def _life_command(args):
         return 0
     if action == "place":
         if not args.chat:
-            raise ValueError("harness agent chats place CHAT [--in FOLDER | --place ID] [--worktree]")
+            raise ValueError("the-harness agent chats place CHAT [--in FOLDER | --place ID] [--worktree]")
         rows = client.chat_change("place", args.chat, place=where, isolation="worktree" if args.worktree else None)
         row = next((item for item in rows if item["chat"] == args.chat), {})
         _print(args, rows, f"{args.chat} works in {where}" + (f", in an isolated copy at {row.get('folder')} (branch "
@@ -311,10 +311,10 @@ def _life_command(args):
         return 0
     if action != "list":
         if not args.chat or (action == "rename" and not args.title):
-            raise ValueError(f"harness agent chats {action} CHAT" + (" TITLE" if action == "rename" else ""))
+            raise ValueError(f"the-harness agent chats {action} CHAT" + (" TITLE" if action == "rename" else ""))
         if action == "delete" and not args.yes:
             if not interactive():
-                print("harness agent: give --yes to delete without a terminal to ask", file=sys.stderr)
+                print("the-harness agent: give --yes to delete without a terminal to ask", file=sys.stderr)
                 return 2
             print(f"Delete the chat {args.chat} and its record? [y/N] ", end="", file=sys.stderr, flush=True)
             if input().strip().lower() not in ("y", "yes"):
@@ -357,13 +357,13 @@ def _queue(args, client, clock):
         given = args.id
         if action in ("edit", "remove", "send_now"):
             if not given or (action == "edit" and args.text is None):
-                raise ValueError(f"harness agent queue {args.action} ID" + (" TEXT" if action == "edit" else ""))
+                raise ValueError(f"the-harness agent queue {args.action} ID" + (" TEXT" if action == "edit" else ""))
             waiting = client.queue(args.chat)["queued"]
             if given.isdigit() and 1 <= int(given) <= len(waiting):
                 given = waiting[int(given) - 1]["id"]  # its number in the list
         queue = client.queue_change(action, args.chat, given if action in ("edit", "remove", "send_now") else None,
                                     args.text if action == "edit" else None)
-    lines = [f"{queue['chat']}" + (" · held (harness agent queue resume)" if queue["held"] else "")]
+    lines = [f"{queue['chat']}" + (" · held (the-harness agent queue resume)" if queue["held"] else "")]
     running = queue.get("running")
     if running:
         lines.append(f"  now  {str(running.get('text') or '')[:70]}  (since {clock(running['since'])})")
@@ -385,7 +385,7 @@ def _delete(args):
           "Its channels: none bound. This cannot be undone.", file=sys.stderr)
     if not args.yes:
         if not interactive():
-            print("harness agent: give --yes to delete without a terminal to ask", file=sys.stderr)
+            print("the-harness agent: give --yes to delete without a terminal to ask", file=sys.stderr)
             return 2
         print(f"Type the id ({identity.id}) to delete it: ", end="", file=sys.stderr, flush=True)
         try:
@@ -460,8 +460,8 @@ def _take_parsers(commands, common):
     """harness agent share, adopt, backup, restore, retire and import (take.py)."""
     share = commands.add_parser("share", parents=[common], help="share it as a package: persona, avatar, skills, "
                                 "reactions; never its key or credentials",
-                                epilog="harness agent share default --to github:you/yu-agent; harness agent share "
-                                       "default --to ./shared; harness agent share default --card --to yu.png")
+                                epilog="the-harness agent share default --to github:you/yu-agent; the-harness agent share "
+                                       "default --to ./shared; the-harness agent share default --card --to yu.png")
     share.add_argument("id", help="the identity to share")
     share.add_argument("--to", required=True, help="github:OWNER/REPO[#FOLDER], git:URL[#FOLDER], USER@HOST:FOLDER, "
                        "a folder or .tar.gz file here; with --card a .png or .json file")
@@ -534,7 +534,7 @@ def _take(args):
     try:
         return _take_run(args, take)
     except ValueError as error:
-        print(f"harness agent {args.command}: {error}", file=sys.stderr)
+        print(f"the-harness agent {args.command}: {error}", file=sys.stderr)
         return 2
 
 
@@ -546,7 +546,7 @@ def _take_run(args, take):
         if args.yes:
             return True
         if not interactive():
-            print("harness agent share --yes publishes it", file=sys.stderr)
+            print("the-harness agent share --yes publishes it", file=sys.stderr)
             return False
         return input("Publish? [y/N] ").strip().lower() in ("y", "yes")
 
@@ -577,7 +577,7 @@ def _take_run(args, take):
         _print(args, result, f"✓ new identity {result['identity']} ({result['name']}) · new key · "
                f"{len(result['skills'])} skills → proposed · {len(result['reactions'])} reactions off until you "
                "enable them" + ("" if args.test or not result["skills"] else
-                                f"\n  each skill runs after its own test passes here: harness agent adopt --test "
+                                f"\n  each skill runs after its own test passes here: the-harness agent adopt --test "
                                 f"--identity {result['identity']}"))
         return 0
     if command == "backup":
@@ -617,7 +617,7 @@ def usage(arguments=None):
     """harness usage: what an identity's model calls cost today and this week, and its limits."""
     parser = argparse.ArgumentParser(prog="the-harness usage", description="What an agent identity spent on model calls "
                                      "today (reset at 0:00), by conversation and task, and its daily limits")
-    parser.add_argument("--identity", help="the identity (default: the current one, harness agent use)")
+    parser.add_argument("--identity", help="the identity (default: the current one, the-harness agent use)")
     parser.add_argument("--range", choices=["today", "week", "month"], help="the stretch: today (default), week "
                         "(the last 7 days) or month (the last 30)")
     parser.add_argument("--from", dest="start", metavar="DAY", help="from this day (YYYY-MM-DD) instead of a range")
@@ -641,16 +641,16 @@ def usage(arguments=None):
         if args.raise_today is not None:
             account.raise_today(args.raise_today)
     except IdentityError as error:
-        print(f"harness usage: {error}", file=sys.stderr)
+        print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
     except ValueError as error:
-        print(f"harness usage: {error}", file=sys.stderr)
+        print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
     stretch = args.range or ("week" if args.week else "today")
     try:
         span = account.span(stretch, start=args.start, end=args.end)
     except ValueError as error:
-        print(f"harness usage: {error}", file=sys.stderr)
+        print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps({"identity": identity.id, **span, "today": account.day(),

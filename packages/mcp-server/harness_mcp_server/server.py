@@ -225,7 +225,7 @@ class McpServer:
         self._host = host
         self._connect = connect
         self._lock = threading.Lock()
-        self.log = log or (lambda message: print(f"harness mcp: {message}", file=sys.stderr, flush=True))
+        self.log = log or (lambda message: print(f"the-harness mcp: {message}", file=sys.stderr, flush=True))
         self.poll = poll
         self.version = harness_version()
 

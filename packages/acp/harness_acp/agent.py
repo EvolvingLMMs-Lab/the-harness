@@ -45,7 +45,7 @@ FAILED = ("error", "escalated", "timeout", "protocol_error")
 
 
 def _log(message: str) -> None:
-    print(f"harness acp: {message}", file=sys.stderr, flush=True)
+    print(f"the-harness acp: {message}", file=sys.stderr, flush=True)
 
 
 def _connect(log):

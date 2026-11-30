@@ -489,10 +489,10 @@ def said(found: dict, new: bool = True) -> str:
 
 
 def main(argv=None) -> int:
-    parsed = argparse.ArgumentParser(prog="shell.py", description="The harness command of the desktop app in a terminal.")
+    parsed = argparse.ArgumentParser(prog="shell.py", description="The the-harness command of the desktop app in a terminal.")
     parts = parsed.add_subparsers(dest="part", required=True)
-    given = parts.add_parser("command", help="put the app's harness command on the PATH, take it off, or say which "
-                                             "harness a new terminal runs")
+    given = parts.add_parser("command", help="put the app's the-harness command on the PATH, take it off, or say which "
+                                             "the-harness a new terminal runs")
     given.add_argument("action", choices=("on", "off", "status"))
     given.add_argument("--json", action="store_true", help="print JSON")
     given.add_argument("--report", type=Path, metavar="FILE",

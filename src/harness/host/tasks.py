@@ -1092,7 +1092,7 @@ class TaskHost:
                     found = [{"id": None, "run": rel_run, "directory": str(candidate), "live": False, "title": leaf}]
         if len(found) != 1:
             raise ValueError("no session to continue" if identifier is None else
-                             f"no session {identifier} to continue (harness sessions ls --all lists them)")
+                             f"no session {identifier} to continue (the-harness sessions ls --all lists them)")
         row = found[0]
         if row["live"]:
             server.conversations.interact(row["run"])

@@ -18,10 +18,10 @@ def main(arguments) -> int:
     arguments = list(arguments)
     if arguments[:1] == ["serve"]:
         arguments.pop(0)
-    parser = argparse.ArgumentParser(prog="harness mcp serve",
+    parser = argparse.ArgumentParser(prog="the-harness mcp serve",
                                      description="The Harness as an MCP server, for apps, editors and agents that "
                                                  "are MCP clients: on stdin and stdout, or with --http on "
-                                                 "127.0.0.1. (harness mcp list | add | remove | test manage the "
+                                                 "127.0.0.1. (the-harness mcp list | add | remove | test manage the "
                                                  "MCP servers the agent uses.)")
     parser.add_argument("--http", action="store_true", help="serve streamable HTTP at http://127.0.0.1:PORT/mcp")
     parser.add_argument("--port", type=int, default=None, help="the HTTP port (default 8790; 0: any free port)")
@@ -31,7 +31,7 @@ def main(arguments) -> int:
     server = McpServer()
     if args.http:
         httpd = http_server(server, 8790 if args.port is None else args.port)
-        print(f"harness mcp: serving http://127.0.0.1:{httpd.server_address[1]}/mcp", file=sys.stderr, flush=True)
+        print(f"the-harness mcp: serving http://127.0.0.1:{httpd.server_address[1]}/mcp", file=sys.stderr, flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

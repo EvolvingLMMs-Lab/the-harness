@@ -120,7 +120,7 @@ def notice() -> str | None:
     """The terminal chat's line when the kept answer names a newer release."""
     version = cached().get("version")
     if version and newer(version, current()):
-        return f"— The Harness {version} is available (this is {current()}): harness update"
+        return f"— The Harness {version} is available (this is {current()}): the-harness update"
     return None
 
 
@@ -149,7 +149,7 @@ def check_in_background(say) -> None:
 def main(arguments=None) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(prog="harness update", description="Update this pip install of The Harness "
+    parser = argparse.ArgumentParser(prog="the-harness update", description="Update this pip install of The Harness "
                                      "(pip install -U the-harness) and its installed packages")
     parser.add_argument("--check", action="store_true", help="only say whether PyPI has a newer version")
     given = parser.parse_args(arguments)
@@ -163,7 +163,7 @@ def main(arguments=None) -> int:
             print(f"PyPI did not answer: {found['error']}", file=sys.stderr)
             return 1
         if newer(found["version"], current()):
-            print(f"{found['version']} is available (this is {current()}): harness update")
+            print(f"{found['version']} is available (this is {current()}): the-harness update")
         else:
             print(f"{current()} is the newest")
         return 0
@@ -179,7 +179,7 @@ def main(arguments=None) -> int:
     # The new version's own process: it knows which package versions work with it.
     after = subprocess.run([sys.executable, "-c", "import harness; print(harness.__version__)"], capture_output=True,
                            text=True).stdout.strip() or before
-    print(f"+ harness install --update", flush=True)
+    print(f"+ the-harness install --update", flush=True)
     packages = subprocess.run([sys.executable, "-m", "harness", "install", "--update"]).returncode
     try:
         _cache_path().unlink()
@@ -188,5 +188,5 @@ def main(arguments=None) -> int:
     if after == before:
         print(f"✓ {after} is the newest")
     else:
-        print(f"✓ {before} → {after} · the session host takes it when it is next idle (harness host stop: now)")
+        print(f"✓ {before} → {after} · the session host takes it when it is next idle (the-harness host stop: now)")
     return 0 if packages == 0 else 1

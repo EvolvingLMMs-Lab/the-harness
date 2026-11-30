@@ -361,7 +361,7 @@ def parser():
     """The worker's arguments (python -m harness.core.worker, harness serve)."""
     import argparse
 
-    parser = argparse.ArgumentParser(prog="harness serve", description="Serve a worker (an environment) in "
+    parser = argparse.ArgumentParser(prog="the-harness serve", description="Serve a worker (an environment) in "
                                                                        "its own Python process")
     parser.add_argument("--factory", required=True,
                         help="module:callable, e.g. benches.NAME.runtime:create_environment")

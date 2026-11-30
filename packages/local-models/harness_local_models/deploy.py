@@ -68,11 +68,11 @@ DEPLOY_KEYS = {
                "default ~/.cache/harness/weights)",
     "state": "pid files and logs of the services it starts (default ~/.cache/harness/services)",
     "robodojo": "the RoboDojo checkout (default $HARNESS_ROBODOJO_ROOT, else a checkout's third_party/RoboDojo, "
-                "else the one `harness install robodojo` puts under ~/.cache/harness)",
+                "else the one `the-harness install robodojo` puts under ~/.cache/harness)",
     "xpolicylab": "the XPolicyLab checkout (default <robodojo>/XPolicyLab)",
     "gpus": "the GPUs services and simulators may use",
     "gpu_memory_gb": "memory of each of those GPUs (default 24); gpu = \"auto\" plans with it",
-    "sim": "simulator workers of `harness run`: gpus, workers_per_gpu, base_port",
+    "sim": "simulator workers of `the-harness run`: gpus, workers_per_gpu, base_port",
     "benches": "[benches.<name>]: a bench's settings on this machine, the keys of its bench.toml `deploy` "
                "(OS-Omni: checkout, python, base_port, machines)",
     "services": "[services.<name>] for each service that runs here; a service not listed is off",

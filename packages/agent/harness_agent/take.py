@@ -315,7 +315,7 @@ def write_package(identity, folder, *, name, version, found, source) -> dict:
                f"{count(len(found['reactions']), 'reaction')}")
     (folder / "package.toml").write_text(dumps({"package": {"name": name, "version": version, "summary": summary},
                                                 "provides": {"identity": [name]}}), encoding="utf-8", newline="\n")
-    adopt = f"harness agent adopt {source}"
+    adopt = f"the-harness agent adopt {source}"
     readme = folder / "README.md"
     if not readme.is_file() or "<!-- written by harness agent share -->" in _text(readme):
         readme.write_text("\n".join([
@@ -388,7 +388,7 @@ def _identity_folder(folder: Path) -> Path:
     if not found:
         found = sorted(path.parent for path in folder.glob("*/identity/*/IDENTITY.md"))
     if len(found) != 1:
-        raise ValueError("no identity there: a package of harness agent share (identity/<name>/), an identity "
+        raise ValueError("no identity there: a package of the-harness agent share (identity/<name>/), an identity "
                          "folder, or a character card")
     return found[0]
 
@@ -450,7 +450,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
             if waits:
                 os.replace(target / "program.py", target / "program.proposed.py")
             save(target / "origin.json", {"source": "adopted", "from": text, "time": time.time(), "evidence": "proposed",
-                                          **({"waits": "its own test here (harness agent adopt --test)"} if waits else {})})
+                                          **({"waits": "its own test here (the-harness agent adopt --test)"} if waits else {})})
             skills.append(name)
         tree, reactions, skipped = Tree(identity), [], []
         nodes = [node for node in (read(folder / "reactions.json", {}) or {}).get("nodes", [])
@@ -574,7 +574,7 @@ def encrypt(plain: bytes, passphrase: str, info: dict | None = None) -> bytes:
 
 def header_of(blob: bytes) -> dict:
     if not blob.startswith(BACKUP_MAGIC):
-        raise ValueError("not a backup of harness agent backup")
+        raise ValueError("not a backup of the-harness agent backup")
     head, _, _ = blob[len(BACKUP_MAGIC):].partition(b"\n")
     return json.loads(head.decode("utf-8"))
 
@@ -699,7 +699,7 @@ def refusal(error) -> Problem:
     if "passphrase" in text:
         return Problem(text, "type the passphrase the backup was made with; a file that was changed cannot be "
                        "restored", code="backup_passphrase")
-    return Problem(text, "choose a file that harness agent backup made (ID.harness-backup)", code="not_backup")
+    return Problem(text, "choose a file that the-harness agent backup made (ID.harness-backup)", code="not_backup")
 
 
 def retire(identity) -> dict:

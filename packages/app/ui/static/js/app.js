@@ -1312,7 +1312,7 @@ async function main() {
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
         $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
-            : failed.get('/api/agent/identities') || { error: tt('服务未返回身份信息。', 'Host returned no identity.'), fix: tt('在终端运行 harness doctor 查看原因。', 'Run harness doctor in a terminal to see why.') },
+            : failed.get('/api/agent/identities') || { error: tt('服务未返回身份信息。', 'Host returned no identity.'), fix: tt('在终端运行 the-harness doctor 查看原因。', 'Run the-harness doctor in a terminal to see why.') },
         { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
         return
     }

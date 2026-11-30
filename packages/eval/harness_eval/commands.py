@@ -92,7 +92,7 @@ def parser():
     program.add_argument("--script", type=script_file, help="model replies to replay instead of calling a model "
                                                             "(a name of configs/scripts/ or a JSON file)")
     program.add_argument("--continue", dest="continued", type=Path, metavar="EPISODE",
-                         help="go on with the episode in this directory (one that harness program ran): one more "
+                         help="go on with the episode in this directory (one that the-harness program ran): one more "
                               "turn in its own session, started by --message")
     program.add_argument("--message", help="with --continue: what to tell the agent")
     config = commands.add_parser("config", help="Show what the agent (or an experiment) resolves to on a deploy: "
@@ -208,7 +208,7 @@ def _view(args):
         raise ValueError(f"No runs directory {args.runs}")
     argv = sys.argv
     try:
-        sys.argv = ["harness view", str(args.runs)]
+        sys.argv = ["the-harness view", str(args.runs)]
         view.main()
     finally:
         sys.argv = argv
@@ -241,10 +241,10 @@ def _load_quietly(args):
 
 def doctor_parser():
     doctor = argparse.ArgumentParser(prog="the-harness doctor", description="Whether this machine can run an "
-                                     "experiment as harness run --dry-run resolves it")
+                                     "experiment as the-harness run --dry-run resolves it")
     doctor.add_argument("names", nargs="*", help="an experiment: a name of configs/experiments/ or a .toml file")
     run_arguments(doctor)
-    doctor.add_argument("--gpus", help="the simulator GPUs, as harness run --gpus (default: the deploy's [sim] gpus)")
+    doctor.add_argument("--gpus", help="the simulator GPUs, as the-harness run --gpus (default: the deploy's [sim] gpus)")
     doctor.add_argument("--json", action="store_true")
     return doctor
 
@@ -281,7 +281,7 @@ def doctor_experiment(argv) -> int:
                 print(f"  fix {item['check']} {item['name']}: {item['fix']}")
         if report["to_install"]:
             print(f"the first run installs: {', '.join(report['to_install'])} "
-                  f"(or now: harness install {' '.join(report['to_install'])})")
+                  f"(or now: the-harness install {' '.join(report['to_install'])})")
     return 0 if report["ok"] else 1
 
 
@@ -437,7 +437,7 @@ def _runs(args):
         config = run.task_config(args.task, endpoint=args.endpoint)
         if not config.environment.get("endpoint"):
             raise ValueError("No worker endpoint: give --endpoint or set endpoint in the experiment file "
-                             "(or use harness run, which starts workers)")
+                             "(or use the-harness run, which starts workers)")
         if args.continued is not None:
             from harness.sdk import scripted_models
             from harness_eval.run import continue_program_episode
@@ -486,7 +486,7 @@ def _inspect_runs(args):
                           "problem": row.get("error", "")} for row in rows],
                         ["output", "liveness", "completed", "error", "incomplete", "missing", "unknown", "unreadable",
                          "cost_usd", "coverage", "evidence_updated", "problem"]))
-            print("Liveness is checked on the host that runs a suite only. Use harness inspect OUTPUT for details.")
+            print("Liveness is checked on the host that runs a suite only. Use the-harness inspect OUTPUT for details.")
         return 0
     result = inspect_suite(args.output)
     if args.json:

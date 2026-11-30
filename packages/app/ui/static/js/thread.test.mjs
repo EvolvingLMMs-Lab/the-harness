@@ -984,6 +984,29 @@ test('UI JS copy stays free of retired colloquial and telegraphic phrases', () =
     assert.deepEqual(hits, [], `retired UI phrases found:\n${hits.join('\n')}`)
 })
 
+test('UI JS user-facing CLI hints use the-harness instead of bare harness', () => {
+    const jsDir = new URL('./', import.meta.url)
+    const walk = (dirUrl) => {
+        const out = []
+        for (const ent of readdirSync(dirUrl, { withFileTypes: true })) {
+            const child = new URL(ent.name + (ent.isDirectory() ? '/' : ''), dirUrl)
+            if (ent.isDirectory()) out.push(...walk(child))
+            else if (ent.name.endsWith('.js')) out.push(child)
+        }
+        return out
+    }
+    const bareCli = /(?<![a-zA-Z0-9_.-])(?<!the )harness\s+(?:doctor|app|update|install|remove|host|config|status|logs|sessions|setup|model|usage|agent|agents|mcp|channels|skills|calendar|run)\b/
+    const hits = []
+    for (const fileUrl of walk(jsDir)) {
+        const lines = readFileSync(fileUrl, 'utf8').split(/\r?\n/)
+        lines.forEach((line, idx) => {
+            if (line.trim().startsWith('//')) return
+            if (bareCli.test(line)) hits.push(`${fileUrl.pathname}:${idx + 1}: ${line.trim()}`)
+        })
+    }
+    assert.deepEqual(hits, [], `bare harness CLI strings found in UI JS:\n${hits.join('\n')}`)
+})
+
 test('draft attachment pending reconciles without duplicate bubble or collapsing live tool logs', () => {
     // 1. Draft-staged image (id: null) reconciles cleanly against server confirmed file by name + size
     const draftPending = [{

@@ -1,6 +1,6 @@
 # One line for each command this package adds to harness (harness --help shows it).
 program = "run an experiment: tasks over seeds, with a model"
-config = "an experiment's resolved configuration (harness config EXPERIMENT)"
+config = "an experiment's resolved configuration (the-harness config EXPERIMENT)"
 lock = "an agent's lock: the hash of everything it runs"
 runs = "the runs of experiments: list, compare, export"
 inspect = "one run in detail"

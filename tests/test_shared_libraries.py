@@ -61,7 +61,7 @@ class SharedLibraryTests(Temporary):
         code, out, err = self.run_cli("share", str(library), str(self.root / "site"), "--yes")
         self.assertEqual(code, 0, err)
         packed = self.root / "site" / "my-app.tar.gz"
-        self.assertIn(f"harness install {packed.resolve()}", out)
+        self.assertIn(f"the-harness install {packed.resolve()}", out)
         with tarfile.open(packed) as tar:
             names = tar.getnames()
             index = tar.extractfile("my-app/libraries/my-app/index.json").read().decode()
@@ -119,7 +119,7 @@ class SharedLibraryTests(Temporary):
         with mock.patch.dict(os.environ, identity):
             code, out, err = self.run_cli("share", str(self.learned()), f"git:{url}#my-app", "--yes")
         self.assertEqual(code, 0, err)
-        self.assertIn(f"harness install git:{url}#my-app", out)
+        self.assertIn(f"the-harness install git:{url}#my-app", out)
         code, out, err = self.run_cli("install", f"git:{url}#my-app", "--yes")
         self.assertEqual(code, 0, err)
         self.assertIn("library my-app: copied", out)

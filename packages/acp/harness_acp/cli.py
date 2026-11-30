@@ -15,7 +15,7 @@ def main(arguments=None) -> int:
                                                  "Client Protocol (Zed and others): JSON-RPC on stdin and stdout, "
                                                  "logs on stderr.")
     parser.add_argument("--workspace", default="auto",
-                        help="where a session's tasks run, as harness run --workspace takes it (default auto: "
+                        help="where a session's tasks run, as the-harness run --workspace takes it (default auto: "
                              "the session host picks)")
     args = parser.parse_args(list(arguments or []))
     # The protocol gets the process's stdout to itself: anything else written there

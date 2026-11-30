@@ -118,7 +118,7 @@ class Take(TestCase):
         self.assertEqual(preview["other_files"], ["identity/yu/avatar.png"])
         self.assertIn("memory", preview["left_out"])
         self.assertIn("private key", preview["left_out"])
-        self.assertTrue(result["install"].startswith("harness agent adopt "))
+        self.assertTrue(result["install"].startswith("the-harness agent adopt "))
 
     def test_nothing_goes_without_consent_and_a_credential_stops_it(self):
         from harness_agent import take

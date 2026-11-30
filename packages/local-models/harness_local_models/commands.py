@@ -72,7 +72,7 @@ def up(argv) -> int:
 
 
 def down(argv) -> int:
-    return _deploy_command("down", "Stop services that harness up started", argv)
+    return _deploy_command("down", "Stop services that the-harness up started", argv)
 
 
 def status(argv) -> int:

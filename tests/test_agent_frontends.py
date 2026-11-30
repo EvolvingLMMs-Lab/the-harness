@@ -284,7 +284,7 @@ class ChannelTests(Base):
         status, _, err = run(channels_main, "pair", "approve", "qq", "ABC")
         self.assertEqual(status, 1)
         self.assertIn("no channel account 'qq'", err)
-        self.assertIn("harness channels lists the accounts", err)
+        self.assertIn("the-harness channels lists the accounts", err)
 
     def test_without_a_channel_package_there_are_no_kinds_and_it_says_where_they_come_from(self):
         from harness_agent.frontends import channels_main
@@ -294,12 +294,12 @@ class ChannelTests(Base):
         with mock.patch("harness.sdk.served_spaces", lambda: {}):
             found = self.host.get("/api/agent/channels?identity=default")
             self.assertEqual((found["kinds"], found["channels"]), ([], []))
-            self.assertIn("harness install", found["from"]["en"])
+            self.assertIn("the-harness install", found["from"]["en"])
             self.assertIn("扩展包", found["from"]["zh"])
             self.assertEqual(Agent.channel_kinds(), [])
             status, out, _ = run(channels_main)
             self.assertIn("no channel is installed", out)
-            self.assertIn("harness install", out)
+            self.assertIn("the-harness install", out)
             # Adding a kind nobody provides says so, with what to do.
             with mock.patch("harness.packages.ensure", lambda *a, **k: None):
                 status, _, err = run(channels_main, "add", "pigeon", "--no-wait")

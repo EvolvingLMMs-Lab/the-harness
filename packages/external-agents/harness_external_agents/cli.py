@@ -39,8 +39,8 @@ def _state(row) -> str:
 def _lines(rows) -> list:
     if not rows:
         return ["no agents connected, and none found on this computer.",
-                "harness agents list --registry lists the ACP Registry's; harness agents add NAME connects one, "
-                "harness agents add NAME -- COMMAND one of your own."]
+                "the-harness agents list --registry lists the ACP Registry's; the-harness agents add NAME connects one, "
+                "the-harness agents add NAME -- COMMAND one of your own."]
     width = max(len(row["id"]) for row in rows)
     return [f"  {row['id']:<{width}}  {row['name'][:28]:<28}  {_state(row)}" for row in rows]
 
@@ -57,7 +57,7 @@ def main(arguments=None):
         listing.add_argument("--json", action="store_true")
     add = commands.add_parser("add", help="connect an agent: NAME of the ACP Registry, or NAME -- COMMAND ARGS for "
                                           "a command of your own that speaks ACP",
-                              epilog="harness agents add gemini; harness agents add mine -- my-agent --acp")
+                              epilog="the-harness agents add gemini; the-harness agents add mine -- my-agent --acp")
     add.add_argument("--terminal", action="store_true", help="a command line that does not speak ACP, driven in a terminal")
     add.add_argument("--env", action="append", default=[], help="an environment variable the program may receive")
     add.add_argument("name")
@@ -101,7 +101,7 @@ def main(arguments=None):
             row = next((row for row in _rows(False) if row["id"] == wanted), None) or \
                 next((row for row in _rows(True) if row["id"] == wanted), None)
             if row is None:
-                raise problems.Problem(f"no agent called {args.id}", "harness agents list --registry shows them",
+                raise problems.Problem(f"no agent called {args.id}", "the-harness agents list --registry shows them",
                                        code="no_agent")
             print(json.dumps(row, ensure_ascii=False, indent=2) if args.json else
                   "\n".join([f"{row['id']}  {row['name']}", f"  {_state(row)}"]
@@ -113,13 +113,13 @@ def main(arguments=None):
             argv = [word for word in getattr(args, "argv", []) if word != "--"] if action == "add" else []
             if action == "add" and args.terminal:
                 if not argv:
-                    parser.error("a terminal agent needs its command: harness agents add --terminal NAME -- COMMAND")
+                    parser.error("a terminal agent needs its command: the-harness agents add --terminal NAME -- COMMAND")
                 print(f"Added {host.agent_add(args.name, argv, args.env, terminal=True)}")
             else:
                 name = args.name if action == "add" else args.id
                 found = connectors.agent_add(name, argv or None, env=getattr(args, "env", ()))
                 print(f"Added {found['id']}" + ("" if argv else " (its adapter is installed)")
-                      + f": harness agents test {found['id'].removeprefix('acp:').removeprefix('custom/')} tries it")
+                      + f": the-harness agents test {found['id'].removeprefix('acp:').removeprefix('custom/')} tries it")
         elif action in ("remove", "rm"):
             wanted = args.id if ":" in args.id else connectors._agent_id(args.id)
             host.agent_remove(wanted) if wanted.startswith(("terminal:", "cloud:")) else connectors.agent_remove(wanted)

@@ -114,7 +114,7 @@ class ConfigTests(Base):
         self.assertNotIn("model.think_interval", run("config", "show")[1])
         self.assertIn("model.think_interval", run("config", "show", "--all")[1])
         self.assertEqual(run("config", "unset", "approvals.ask")[1].split("  ")[0], 'approvals.ask = "sensitive"')
-        for words, said in ((("config", "set", "approvals.ask", "maybe"), "harness config set approvals.ask sensitive | programs"),
+        for words, said in ((("config", "set", "approvals.ask", "maybe"), "the-harness config set approvals.ask sensitive | programs"),
                             (("config", "get", "approvals.aks"), "did you mean approvals.ask?"),
                             (("config", "set", "limits.max_steps", "many"), "a number is expected")):
             status, _, err = run(*words)
@@ -138,7 +138,7 @@ class ConfigTests(Base):
         with mock.patch("harness.cli.package_commands", return_value={}):
             status, _, err = run("config", "shwo")
             self.assertEqual(status, 2)
-            self.assertIn("Did you mean harness config show?", err)
+            self.assertIn("Did you mean the-harness config show?", err)
 
 
 class LookTests(Base):
@@ -152,25 +152,25 @@ class LookTests(Base):
             self.assertRegex(out.splitlines()[0], r"^The Harness \d+\.\d+\S* · Python 3")
             self.assertIn("host       not running", out)
             self.assertIn("model      not set up", out)
-            self.assertIn("harness setup", out)
+            self.assertIn("the-harness setup", out)
             report = json.loads(run("status", "--json")[1])
             self.assertEqual((report["host"], report["model"]["ready"], report["mcp"]), (None, False, []))
 
     def test_doctor_lists_each_thing_with_its_fix(self):
         checks = [{"name": "python", "ok": True, "detail": "Python 3.12.1", "fix": ""},
                   {"name": "model", "ok": False, "detail": "no model is set up (OPENROUTER_API_KEY is not set)",
-                   "fix": "harness setup"}]
+                   "fix": "the-harness setup"}]
         lines = cli.doctor_lines(checks)
         self.assertEqual(lines[:3], ["✓ python         Python 3.12.1",
                                      "✗ model          no model is set up (OPENROUTER_API_KEY is not set)",
-                                     "                 → harness setup"])
+                                     "                 → the-harness setup"])
         self.assertEqual(lines[-1], "1 thing to fix, each with what to do after →.")
         with mock.patch.dict(os.environ):
             os.environ.pop("OPENROUTER_API_KEY", None)
             report = cli._core_report()   # no host is started for the library's report
         self.assertFalse(report["ok"])
         self.assertEqual([row["name"] for row in report["checks"]], ["python", "model"])
-        self.assertTrue(report["problems"][0].endswith(": harness setup"))
+        self.assertTrue(report["problems"][0].endswith(": the-harness setup"))
 
     def test_logs_are_listed_and_shown_from_their_end(self):
         logs = Path(self.folder.name) / "logs"
@@ -180,7 +180,7 @@ class LookTests(Base):
         self.assertRegex(run("logs", "list")[1], r"host +\d+\.\d KB")
         status, _, err = run("logs", "nothing")
         self.assertEqual(status, 1)
-        self.assertIn("harness logs list", err)
+        self.assertIn("the-harness logs list", err)
 
     def test_completion_names_the_commands_and_their_first_words(self):
         for shell in ("bash", "zsh", "fish"):
@@ -188,3 +188,51 @@ class LookTests(Base):
             self.assertEqual(status, 0)
             for word in ("doctor", "sessions", "restart", "unset"):
                 self.assertIn(word, out)
+
+    def test_user_facing_cli_hints_use_the_harness_across_core_packages_and_frontends(self):
+        import ast
+        import re
+
+        root = Path(__file__).resolve().parents[1]
+        bare_cli = re.compile(
+            r"(?:^|[^a-zA-Z0-9_.-])(?<!the )harness\s+"
+            r"(?:doctor|install|remove|update|host|config|status|logs|login|logout|sessions|"
+            r"chat|app|up|down|run|runs|fetch|models|model|space|mcp|agent|agents|completion|help|"
+            r"list|search|info|setup|channels|calendar|library|timeline|program|record|share|"
+            r"usage|skills|replay|view|inspect|checkout|report|serve|acp|"
+            r"--help|-v|--version|-p|-c|-r|--continue|--resume)\b"
+        )
+        hits = []
+        for base in ("src", "packages"):
+            base_dir = root / base
+            if not base_dir.is_dir():
+                continue
+            for path in sorted(base_dir.rglob("*.py")):
+                if "tests" in path.parts:
+                    continue
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                doc_ids = {
+                    id(node.body[0].value)
+                    for node in ast.walk(tree)
+                    if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.body
+                    and isinstance(node.body[0], ast.Expr)
+                    and isinstance(node.body[0].value, ast.Constant)
+                    and isinstance(node.body[0].value.value, str)
+                }
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+                        if "<!-- written by harness" in node.value:
+                            continue
+                        if bare_cli.search(node.value):
+                            hits.append(f"{path.relative_to(root).as_posix()}:{node.lineno}: {node.value[:100]!r}")
+            for path in sorted(base_dir.rglob("*.toml")):
+                if path.name not in ("settings.toml", "commands.toml"):
+                    continue
+                for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                    if not line.strip().startswith("#") and bare_cli.search(line):
+                        hits.append(f"{path.relative_to(root).as_posix()}:{idx}: {line.strip()[:100]}")
+        tray_rs = root / "packages" / "app" / "shell" / "src-tauri" / "src" / "main.rs"
+        if tray_rs.is_file():
+            self.assertNotIn('&tagged("harness", channel())', tray_rs.read_text(encoding="utf-8"))
+        self.assertEqual(hits, [], "User-facing CLI strings must use 'the-harness':\n" + "\n".join(hits))

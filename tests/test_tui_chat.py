@@ -523,8 +523,8 @@ class WorkingTests(Driven):
         chat.console = SimpleNamespace(print=lambda line: said.append(line.plain))
         chat._farewell()
         self.assertEqual(said[0], "default goes on in the background.")
-        self.assertTrue(any("harness" in line and "come back" in line for line in said))
-        self.assertTrue(any("harness host stop" in line for line in said))
+        self.assertTrue(any("the-harness" in line and "come back" in line for line in said))
+        self.assertTrue(any("the-harness host stop" in line for line in said))
 
 
 class SettingsTests(Driven):

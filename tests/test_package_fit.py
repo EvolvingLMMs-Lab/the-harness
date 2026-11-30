@@ -72,7 +72,7 @@ class ProviderFitTests(unittest.TestCase):
                 offered = [row["value"] for row in workspaces.environments()]
             self.assertEqual(offered, ["none", "space", "lab"])
             self.assertEqual(list(workspaces.problems), ["computer"])
-            self.assertTrue(workspaces.problems["computer"].endswith(": harness install --update"))
+            self.assertTrue(workspaces.problems["computer"].endswith(": the-harness install --update"))
             with self.assertRaises(ValueError) as raised:
                 workspaces.provider("browser")
             self.assertIn("computer 0.5.14 was skipped", str(raised.exception))
@@ -95,7 +95,7 @@ class ProviderFitTests(unittest.TestCase):
             report = {"ok": True, "problems": [], "packages": [{"name": "computer"}]}
             cli._package_problems(report)
         self.assertFalse(report["ok"])
-        self.assertTrue(report["problems"][0].endswith(": harness install --update"))
+        self.assertTrue(report["problems"][0].endswith(": the-harness install --update"))
         self.assertIn("computer 0.5.14 was skipped", report["packages"][0]["problem"])
 
 
@@ -124,7 +124,7 @@ class HostModuleTests(unittest.TestCase):
         problem = extensions.host_problems()["old"]
         self.assertIn("old 0.4.2 was skipped", problem)
         self.assertIn("ImportError", problem)
-        self.assertTrue(problem.endswith(": harness install --update"))
+        self.assertTrue(problem.endswith(": the-harness install --update"))
 
     def test_doctor_finds_a_host_module_that_does_not_import_in_a_new_process(self):
         found = [package("old", "0.4.2", host="fit_old_host")]

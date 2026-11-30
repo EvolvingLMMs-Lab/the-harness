@@ -156,7 +156,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                  "learned without learning), off (nothing learned, and nothing learned loaded); replay_always "
                  "(an advanced option: also recheck eligible entries at the start of ordinary conversations)"),
         "active_minutes": (30, "int", (1, 240), "minutes of live time a \"learn this environment\" conversation "
-                                                "takes (the app's Learn, /learn, harness run --learn)"),
+                                                "takes (the app's Learn, /learn, the-harness run --learn)"),
         "admission": ("fixture", "choice", ("off", "fixture", "own_test"),
                       "how a skill or reactive rule the agent wrote itself is admitted to a library that learns: "
                       "fixture (only a fixture this computer provides for that entry verifies it; without one "

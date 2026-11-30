@@ -106,7 +106,7 @@ def skipped(package, problem: str) -> str:
     """The line that says a package's workspaces were left out, and how to get them."""
     version = getattr(package, "version", "")
     # All of them: a package that depends on it may be as old (browser on computer).
-    fix = ": harness install --update" if "harness version" in problem else ""
+    fix = ": the-harness install --update" if "harness version" in problem else ""
     return f"{package.name} {version}".strip() + f" was skipped: {problem}{fix}"
 
 

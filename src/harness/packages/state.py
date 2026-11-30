@@ -156,7 +156,7 @@ class Project:
 
         rows = [{"name": r.name, "version": r.version, "sha256": r.sha256, "source": r.source}
                 for r in sorted(records, key=lambda r: r.name)]
-        comment = "harness.lock: the packages harness.toml resolved to (harness install). Check it in."
+        comment = "harness.lock: the packages harness.toml resolved to (the-harness install). Check it in."
         atomic_write(self.lock_file, dumps({"version": LOCK_VERSION, "package": rows}, comment))
 
 

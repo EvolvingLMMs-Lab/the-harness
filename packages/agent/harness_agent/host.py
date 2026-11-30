@@ -52,8 +52,8 @@ def background(server):
 def _life(server, body):
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is None:
-        raise Problem("the agent's life does not run in this session host", "harness host restart starts it; "
-                      "harness doctor says what is missing", code="no_life")
+        raise Problem("the agent's life does not run in this session host", "the-harness host restart starts it; "
+                      "the-harness doctor says what is missing", code="no_life")
     return service.life(_identity(body).id)
 
 
@@ -642,7 +642,7 @@ def settings(server, body):
             place = key.removesuffix(".proactive")
             if place not in {row["id"] for row in places_module.load(identity)}:
                 raise Problem(f"no place {place!r} is connected to {identity.id}", "its places are listed by "
-                              "harness agent about", code="no_place")
+                              "the-harness agent about", code="no_place")
             if value not in (None, *places_module.PROACTIVE):
                 raise Problem(f"spaces.{place}.proactive is one of {', '.join(places_module.PROACTIVE)}",
                               f"not {value!r}", code="setting_value")
@@ -659,7 +659,7 @@ def settings(server, body):
             except ValueError as error:
                 spec = (settings_schema.get(section) or {}).get(key)
                 raise Problem(str(error), "" if spec is None else
-                              ("it is set for the whole computer (Settings, or harness config set without --identity)"
+                              ("it is set for the whole computer (Settings, or the-harness config set without --identity)"
                                if spec.scope != "identity" else "give a value of its kind, or null for the global one"),
                               code="no_setting" if spec is None else "global_setting" if spec.scope != "identity"
                               else "setting_value") from None
@@ -759,7 +759,7 @@ def _restore(server, body, taking):
     try:
         name = state.identifier(taking.header_of(blob).get("identity") or "")
     except (ValueError, AttributeError) as error:
-        raise taking.refusal(ValueError("not a backup of harness agent backup")) from None
+        raise taking.refusal(ValueError("not a backup of the-harness agent backup")) from None
     service = (getattr(server, "background", None) or {}).get("agent")
     with tempfile.TemporaryDirectory(prefix="harness-restore-") as folder:
         path = Path(folder) / (Path(str(body.get("name") or "backup")).name or "backup")

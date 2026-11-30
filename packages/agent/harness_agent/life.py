@@ -1087,7 +1087,7 @@ class Life:
 
     def _chat(self, chat) -> str:
         if chat not in self.chats.ids():
-            raise Problem(f"no chat {chat!r}", "the chats are listed by harness sessions", code="no_chat")
+            raise Problem(f"no chat {chat!r}", "the chats are listed by the-harness sessions", code="no_chat")
         return chat
 
     def work_in(self, chat, place=None, isolation=None, *, base_branch=None, worktree_path=None) -> dict:
@@ -1121,7 +1121,7 @@ class Life:
         found = self.places.get(place) if place else None
         if place and (found is None or found.kind not in ("folder", "ssh", "browser", "desktop")):
             raise Problem(f"no folder, ssh project, browser or desktop {place!r} is connected",
-                          "the places are listed by harness agent places; a folder or SSH project can be connected from the sidebar",
+                          "the places are listed by the-harness agent places; a folder or SSH project can be connected from the sidebar",
                           code="no_place")
         with self._ready:
             if chat in self.current or chat in self.busy:
@@ -1197,7 +1197,7 @@ class Life:
             try:
                 entry = model_list.select(data(), str(model) if model else self.identity.model_entry(), native=True)
             except ValueError as error:
-                raise Problem(str(error), "the model list has the entries (harness model, Settings > Model)",
+                raise Problem(str(error), "the model list has the entries (the-harness model, Settings > Model)",
                               code="no_model") from None
             efforts = list((entry or {}).get("efforts") or ())
             if effort and efforts and effort not in efforts:
@@ -2710,7 +2710,7 @@ class Life:
             return {"interrupted": str(stopped), "chat": chat}
         except SpendingLimit as error:
             self.chats.record(chat, "asleep", reason=str(error), job=job.id, code="spending_limit",
-                              fix="harness usage --raise-today DOLLARS raises today's limit (Settings > Usage); "
+                              fix="the-harness usage --raise-today DOLLARS raises today's limit (Settings > Usage); "
                                   "it is new at 0:00")
             if job.kind == "wake":
                 # What woke it waits for the model, after the reset.

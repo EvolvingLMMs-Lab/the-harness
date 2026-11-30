@@ -200,7 +200,7 @@ def _iso(value):
 
 def _common():
     given = argparse.ArgumentParser(add_help=False)
-    given.add_argument("--identity", help="the identity (default: the current one, harness agent use)")
+    given.add_argument("--identity", help="the identity (default: the current one, the-harness agent use)")
     given.add_argument("--json", action="store_true", help="print JSON")
     return given
 
@@ -344,7 +344,7 @@ def calendar_main(arguments=None):
     add.add_argument("--kind", default="task", choices=["goal", "task", "reminder", "plan"])
     add.add_argument("--repeat", choices=["daily", "weekly"])
     add.add_argument("--note", default="")
-    move = commands.add_parser("move", parents=[common], help="move an entry (its id: harness calendar list)")
+    move = commands.add_parser("move", parents=[common], help="move an entry (its id: the-harness calendar list)")
     move.add_argument("id")
     move.add_argument("--at", required=True)
     move.add_argument("--until")
@@ -385,7 +385,7 @@ def calendar_main(arguments=None):
             if args.repeat:
                 changes["repeat"] = None if args.repeat == "none" else args.repeat
             if not changes:
-                raise ValueError("harness calendar update ID with what changes: --title, --at, --until, --kind, --note")
+                raise ValueError("the-harness calendar update ID with what changes: --title, --at, --until, --kind, --note")
             week = client.post("calendar", {"action": "update", "id": args.id, **changes})
             entry = week.get("result") or {}
             _print(args, week, [f"✓ {args.id} · {entry.get('title')} · {day_name(entry['at'])} {clock(entry['at'])}"
@@ -393,7 +393,7 @@ def calendar_main(arguments=None):
             return 0
         if args.command == "remove":
             week = client.calendar_change("remove", id=args.id)
-            _print(args, week, [f"✓ removed {args.id} (harness calendar restore puts it back)"])
+            _print(args, week, [f"✓ removed {args.id} (the-harness calendar restore puts it back)"])
             return 0
         if args.command == "restore":
             week = client.calendar_change("restore", id=args.id)
@@ -425,9 +425,9 @@ def channel_lines(rows, kinds=None) -> list:
     if not rows:
         found = (kinds or {}).get("kinds") or []
         if found:
-            return ["no channel accounts yet: harness channels add KIND (" + ", ".join(k["kind"] for k in found) + ")"]
+            return ["no channel accounts yet: the-harness channels add KIND (" + ", ".join(k["kind"] for k in found) + ")"]
         return ["no channel accounts, and no channel is installed.", said((kinds or {}).get("from"))
-                or "Channels come from packages: harness install NAME."]
+                or "Channels come from packages: the-harness install NAME."]
     lines = [f"  {'account':<12} {'kind':<10} {'state':<14} {'groups':<12} owner"]
     for row in rows:
         entered = row.get("entered") or {}
@@ -444,7 +444,7 @@ def channel_lines(rows, kinds=None) -> list:
             lines.append(f"  pairing request {request['code']} · {row['account']} · {request.get('user')}"
                          + (f" ({request['name']})" if request.get("name") else "")
                          + f" · until {clock(float(request.get('expires') or 0))}"
-                         + f"  (harness channels pair approve {row['account']} {request['code']})")
+                         + f"  (the-harness channels pair approve {row['account']} {request['code']})")
         if row.get("paired"):
             lines.append(f"  paired on {row['account']}: " + ", ".join(row["paired"]))
     return lines
@@ -521,7 +521,7 @@ def channels_main(arguments=None):
     common = _common()
     parser = argparse.ArgumentParser(prog="the-harness channels", parents=[common],
                                      description="Chat channels: each account belongs to one identity, chosen "
-                                                 "first. The kinds come from the installed packages (harness "
+                                                 "first. The kinds come from the installed packages (the-harness "
                                                  "channels kinds), with the fields each asks for")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("list", parents=[common], help="the channel accounts and pairing requests")
@@ -529,9 +529,9 @@ def channels_main(arguments=None):
                                                         "what each asks for")
     add = commands.add_parser("add", parents=[common], help="connect an account: identity and policies first, then "
                                                             "the login, the groups and the owner",
-                              epilog="The kind's own fields are given as --FIELD VALUE (harness channels kinds "
+                              epilog="The kind's own fields are given as --FIELD VALUE (the-harness channels kinds "
                                      "lists them); a terminal is asked for the ones left out.")
-    add.add_argument("kind", help="the kind of channel (harness channels kinds)")
+    add.add_argument("kind", help="the kind of channel (the-harness channels kinds)")
     add.add_argument("--group", action="append", default=[], help="let it into this group (repeat; default: none)")
     add.add_argument("--mode", help="how it is woken in those groups (default: the kind's first mode)")
     add.add_argument("--title", help="what the account is called in the list")
@@ -570,7 +570,7 @@ def channels_main(arguments=None):
             return _channel_add(args, client, values)
         if args.command == "set":
             if not values:
-                raise ValueError("harness channels set ACCOUNT --FIELD VALUE ...")
+                raise ValueError("the-harness channels set ACCOUNT --FIELD VALUE ...")
             answer = client.channel("set", account=args.account, values=values)
             _print(args, answer, [f"✓ {args.account}: " + " · ".join(f"{k} {v}" for k, v in
                                                                      (answer.get("result") or {}).get("values", {}).items())])
@@ -607,7 +607,7 @@ def channels_main(arguments=None):
             return 0
         if args.command == "pair" and args.what != "list":
             if not args.account or not args.code:
-                raise ValueError(f"harness channels pair {args.what} ACCOUNT " + ("CODE" if args.what == "approve" else "USER"))
+                raise ValueError(f"the-harness channels pair {args.what} ACCOUNT " + ("CODE" if args.what == "approve" else "USER"))
             if args.what == "approve":
                 answer = client.channel("pair", account=args.account, code=args.code)
                 user = (answer.get("result") or {}).get("user") or ""
@@ -676,12 +676,12 @@ def _channel_add(args, client, values):
                 print(f"  {line}", file=sys.stderr)
     if args.no_wait:
         _print(args, answer, [f"✓ {account} added to {client.identity}" + (f" · {login}" if login else ""),
-                              "  harness channels shows when it is logged in"])
+                              "  the-harness channels shows when it is logged in"])
         return 0
     row = _wait(lambda: next((r for r in client.channels(account) if r.get("state") == "logged_in"), None), 600,
                 "waiting for the account to log in")
     if row is None:
-        _print(args, answer, [f"{account} is added; it has not logged in yet. harness channels shows when it has"])
+        _print(args, answer, [f"{account} is added; it has not logged in yet. the-harness channels shows when it has"])
         return 1
     lines = [f"✓ {account} · logged in"]
     groups = list(args.group)
@@ -697,7 +697,7 @@ def _channel_add(args, client, values):
             entered = client.channel("groups", account=account, groups=groups, mode=args.mode).get("result") or {}
             lines.append(f"✓ entered {len(groups)} group(s) · {entered.get('mode')}")
         else:
-            lines.append("  no groups (harness channels groups " + account + " --enter ID)")
+            lines.append("  no groups (the-harness channels groups " + account + " --enter ID)")
     code = None
     if "owner" in kind["steps"]:
         result = client.channel("owner_code", account=account).get("result") or {}
@@ -709,7 +709,7 @@ def _channel_add(args, client, values):
         if code:
             bound = _wait(lambda: next((r.get("owner") for r in client.channels(account) if r.get("owner")), None), 600,
                           "waiting for your message")
-            lines = [f"✓ bound {bound}" if bound else f"not bound yet: harness channels owner-code {account} gives a new code"]
+            lines = [f"✓ bound {bound}" if bound else f"not bound yet: the-harness channels owner-code {account} gives a new code"]
     _print(args, {**answer, "groups": groups, "owner_code": code}, lines)
     return 0
 
@@ -724,7 +724,7 @@ def source_lines(found) -> list:
         for skill in there:
             lines.append(f"  {'':<24}   {skill['name']} · {EVIDENCE.get(skill.get('evidence'), skill.get('evidence') or '')}")
     if not lines:
-        lines.append("no skill sources yet: harness skills add SOURCE (a folder or a SKILL.md here, "
+        lines.append("no skill sources yet: the-harness skills add SOURCE (a folder or a SKILL.md here, "
                      "github:OWNER/REPO[#FOLDER], or the address of an archive or of a SKILL.md)")
     for row in found.get("shared") or ():
         lines.append(f"  shared library {row['name']} · {row.get('entries')} entries · read only"

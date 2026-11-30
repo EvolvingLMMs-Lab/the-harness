@@ -90,7 +90,7 @@ def check_data(base: Path | None = None) -> None:
     if newer:
         raise Problem(f"the data folder {path.parent} was last used by a newer The Harness "
                       f"({stamp.get('version') or 'unknown version'}); this one is {__version__} and cannot read it",
-                      "use the newer one (its harness command, or the desktop app), or update this one: harness update",
+                      "use the newer one (its the-harness command, or the desktop app), or update this one: the-harness update",
                       code="data_newer")
 
 
@@ -390,7 +390,7 @@ def _same_code(host: Host, log) -> Host | None:
     if info.get("running"):
         raise Problem(f"the session host runs different code ({info.get('version')} from {info.get('source')}) "
                       "and still has open sessions, so nothing new was started",
-                      "end its sessions (harness sessions ls, then harness sessions stop SESSION) and try again: "
+                      "end its sessions (the-harness sessions ls, then the-harness sessions stop SESSION) and try again: "
                       "an idle host is replaced by itself", code="host_other_code")
     log(f"harness: replacing the session host of other code ({info.get('version')} from {info.get('source')})")
     return _replace(host)
@@ -423,7 +423,7 @@ def _replace(host: Host) -> None:
         pass
     if not wait_until(lambda: _reachable(read_address()) is None, 15, 0.2):
         raise Problem("the previous session host did not stop, so no new one was started",
-                      "try again once it has exited (harness host stop ends it)", code="host_not_replaced")
+                      "try again once it has exited (the-harness host stop ends it)", code="host_not_replaced")
     return None
 
 
@@ -437,7 +437,7 @@ def _start_lock(seconds: float = 90.0):
         lock.__enter__()
     except TimeoutError:
         raise Problem(f"another program has been starting the session host for {seconds:.0f} s",
-                      "wait a moment and try again; harness host shows whether it runs", code="host_starting",
+                      "wait a moment and try again; the-harness host shows whether it runs", code="host_starting",
                       log=data() / "logs" / "host.log") from None
     try:
         yield
@@ -475,7 +475,7 @@ def _spawn(port: int | None, log) -> Host:
     if host := wait_until(answers, START_SECONDS):
         return host
     raise Problem(f"the session host did not answer within {START_SECONDS:.0f} s",
-                  "it may still be preparing what it needs: try again in a moment (harness host shows whether it runs)",
+                  "it may still be preparing what it needs: try again in a moment (the-harness host shows whether it runs)",
                   code="host_timeout", log=logs / "host.log")
 
 

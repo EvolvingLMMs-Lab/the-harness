@@ -90,7 +90,7 @@ ACCEL_HINT = {
     "darwin": "this Mac has no hypervisor (kern.hv_support is 0)",
     "linux": "KVM: /dev/kvm must exist and be readable and writable by you (sudo usermod -aG kvm $USER, then log in "
              "again)"}
-IMAGE_HINT = ("set the disk image it starts from (Settings, Computer: VM image; or harness settings set "
+IMAGE_HINT = ("set the disk image it starts from (Settings, Computer: VM image; or the-harness config set "
               "computer.vm_image PATH): an x86-64 desktop as qcow2, vmdk, vhdx, vdi, raw or a live ISO, or a VMware "
               "folder (OS-Omni's Ubuntu VM: Hugging Face dataset Cloudriver/OS-Omni-VM, linux/v3, 13 GB to download)")
 

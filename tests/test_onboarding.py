@@ -145,7 +145,7 @@ class SourcesTests(Fresh):
                                       RuntimeError("ACP request failed (-32000). The agent wants its user signed in "
                                                    "first (authentication required)."))
             self.assertEqual(said.code, "not_signed_in")
-            self.assertIn("harness agents login gemini", said.fix)
+            self.assertIn("the-harness agents login gemini", said.fix)
             self.assertEqual(onboarding.sign_in_offer("acp:gemini", said), {"sign_in": ways})
             self.assertEqual(onboarding.sign_in_offer("acp:gemini", Problem("it has reached its limit", code="plan_limit")), {})
             self.assertEqual(onboarding.sign_in_offer("openrouter", said), {})

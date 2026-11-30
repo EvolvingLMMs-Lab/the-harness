@@ -459,7 +459,7 @@ def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = No
 
     factory = _acp_adapter_factory(provider)
     if factory is None:
-        raise ValueError(f"{source_name(provider)} is not connected (harness agents add)")
+        raise ValueError(f"{source_name(provider)} is not connected (the-harness agents add)")
 
     def flatten(option):
         rows = [choice for item in (option or {}).get("options", []) for choice in item.get("options", [item])]
@@ -739,14 +739,14 @@ def prepare_agent(provider: str, log) -> None:
             # The package is one from before an agent could be the model: it would be started
             # without its adapter, and say something of its own that helps nobody.
             raise Problem("the package that connects agents (external-agents) is older than this version of "
-                          "The Harness", "harness install --update external-agents, then start The Harness again",
+                          "The Harness", "the-harness install --update external-agents, then start The Harness again",
                           code="package_old")
         ready(provider, log)
     except Problem:
         raise
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise Problem(f"{source_name(provider)} could not be connected: {error}",
-                      "harness agents list shows the agents here, harness agents list --registry the ones that can be added", code="agent_unavailable") from None
+                      "the-harness agents list shows the agents here, the-harness agents list --registry the ones that can be added", code="agent_unavailable") from None
 
 
 def refused(entry: dict, name: str, error: Exception) -> Problem:
@@ -761,7 +761,7 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
             here = known is not None and providers.which_agent(known.executable) is not None
             return Problem(f"{name} is not signed in",
                            (known.sign_in if here else
-                            f"sign in to it (harness agents login {entry['provider'].removeprefix('acp:')})") + ", then try again",
+                            f"sign in to it (the-harness agents login {entry['provider'].removeprefix('acp:')})") + ", then try again",
                            code="not_signed_in")
         if any(word in low for word in ("limit", "quota", "429", "usage")):
             return Problem(f"{name} has reached its plan's limit ({text[:200]})",
@@ -805,7 +805,7 @@ def sign_in(provider: str, method: str | None = None, log=None):
         if method is None:
             return []
         raise Problem("the package that connects agents (external-agents) is older than this version of The Harness",
-                      "harness install --update external-agents, then start The Harness again", code="package_old")
+                      "the-harness install --update external-agents, then start The Harness again", code="package_old")
     try:
         return hook(provider, method)
     except Problem:

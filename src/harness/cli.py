@@ -293,7 +293,7 @@ def _continue_arguments(command, name: str):
     which.add_argument("--continue", dest="continue_last", action="store_true",
                        help="go on with the session you last messaged or resumed, in the same session id")
     which.add_argument(name, dest="session", metavar="SESSION",
-                       help="go on with that session (its id, as harness sessions ls --all lists it)")
+                       help="go on with that session (its id, as the-harness sessions ls --all lists it)")
 
 
 def _continued(args):
@@ -340,13 +340,13 @@ def parser(packages: bool = True):
     root.add_argument("--effort", help="the selected model's reasoning effort ID")
     run_flags(root)
     _coding_arguments(root)
-    root.add_argument("--identity", help="the agent identity this chat runs as (default: the current one, harness "
+    root.add_argument("--identity", help="the agent identity this chat runs as (default: the current one, the-harness "
                                          "agent use; with several and none chosen it asks)")
     root.add_argument("--managed-workspace", action="store_true", help="use an isolated managed workspace (supported Linux hosts)")
     commands = root.add_subparsers(dest="command")
-    run = commands.add_parser("run", help="Do a task on this computer and end (harness run \"rename the photos by "
-                                          "date\"); harness run rpc: drive the agent from another program",
-                              epilog="harness run rpc: JSON lines on stdin ({\"type\": \"prompt\", \"text\"}, then "
+    run = commands.add_parser("run", help="Do a task on this computer and end (the-harness run \"rename the photos by "
+                                          "date\"); the-harness run rpc: drive the agent from another program",
+                              epilog="the-harness run rpc: JSON lines on stdin ({\"type\": \"prompt\", \"text\"}, then "
                                      "message, pause, continue, approve, reject, end) and the records of its trace "
                                      "as JSON lines on stdout.")
     run.add_argument("task", help="a task, or rpc for the JSON-lines protocol")
@@ -371,9 +371,9 @@ def parser(packages: bool = True):
     _session_commands(commands.add_parser("sessions", help="Manage the session host's coding sessions"))
     install = commands.add_parser("install", help="Install packages (and what they depend on), or update them; and "
                                                   "the services and benches they provide",
-                                  epilog="harness install browser; harness install computer@^0.9; harness install "
-                                         "git:github.com/x/y@main#packages/z; harness install ./my-package --link; "
-                                         "harness install --update (all); harness install NAME (a service). With no "
+                                  epilog="the-harness install browser; the-harness install computer@^0.9; the-harness install "
+                                         "git:github.com/x/y@main#packages/z; the-harness install ./my-package --link; "
+                                         "the-harness install --update (all); the-harness install NAME (a service). With no "
                                          "names in a folder with harness.toml: the project's packages, from its "
                                          "harness.lock.")
     install.add_argument("names", nargs="*", help="packages (a registry name with an optional range, a git or archive "
@@ -410,9 +410,9 @@ def parser(packages: bool = True):
     share = commands.add_parser("share", help="Send what an agent learned (a library) as a package that one line "
                                               "installs: to GitHub, another git remote, a folder (a website's files) "
                                               "or another computer",
-                                epilog="harness share my-app github:alice/my-app; harness share my-app "
-                                       "git:https://git.example.com/alice/agents.git#my-app; harness share my-app "
-                                       "./site/agents --url https://alice.dev/agents; harness share my-app "
+                                epilog="the-harness share my-app github:alice/my-app; the-harness share my-app "
+                                       "git:https://git.example.com/alice/agents.git#my-app; the-harness share my-app "
+                                       "./site/agents --url https://alice.dev/agents; the-harness share my-app "
                                        "alice@alice.dev:/var/www/agents --url https://alice.dev/agents. Others "
                                        "install it with the line it prints. Memory entries (what the agent saw on "
                                        "this computer) stay unless --with-memory.")
@@ -443,7 +443,7 @@ def parser(packages: bool = True):
     update.add_argument("--check", action="store_true", help="only say whether PyPI has a newer version")
     doctor = commands.add_parser("doctor", help="Whether this computer can run the agent: Python, the model and its "
                                                 "key, the packages; or services, or an experiment (the eval "
-                                                "package's: harness doctor EXPERIMENT --help)",
+                                                "package's: the-harness doctor EXPERIMENT --help)",
                                  epilog="Exit status: 0 nothing missing, 1 something missing, 2 a usage error.")
     doctor.add_argument("names", nargs="*", help="services (default: the core), or an experiment")
     doctor.add_argument("--deploy", help="the deploy that places the services (default $HARNESS_DEPLOY)")
@@ -477,7 +477,7 @@ def _services(args):
     # The deploy and its GPUs matter only where a package places services and a deploy says where.
     placed = doctor is not None and not isinstance(deploy, NoDeploy)
     if args.names and not placed:
-        return _usage("doctor", "checking services needs the local-models package (harness install local-models)")
+        return _usage("doctor", "checking services needs the local-models package (the-harness install local-models)")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
     report = _core_report(host=True) if not args.names else {"ok": True, "problems": [], "notes": [], "checks": []}
@@ -504,7 +504,7 @@ def _services(args):
             print(table(report["installed"], ["name", "what", "installed", "environment"]))
         if report.get("to_install"):
             print(f"the agent would still install: {', '.join(report['to_install'])} (on its first run, "
-                  f"or now: harness install {' '.join(report['to_install'])})")
+                  f"or now: the-harness install {' '.join(report['to_install'])})")
         for problem in services.get("problems", []):
             print(f"  problem: {problem}")
         for note in services.get("notes", []):
@@ -542,7 +542,7 @@ def _print_packages(rows, columns="installed"):
     from .packages import COLUMNS, rows as package_rows
 
     if not rows and columns == "installed":
-        print("packages: none installed (harness list --available lists the registry's; a task installs what it "
+        print("packages: none installed (the-harness list --available lists the registry's; a task installs what it "
               "needs)")
         return
     print(table(package_rows(rows, columns, 70), list(COLUMNS[columns])))
@@ -631,7 +631,7 @@ def _install(args):
                 return True
             if not sys.stdin.isatty():
                 print("these packages are not from the registry and run code on this computer: "
-                      "harness install --yes to install them", file=sys.stderr)
+                      "the-harness install --yes to install them", file=sys.stderr)
                 return False
             return input("They are not from the registry and run code on this computer. Install? [y/N] ") \
                 .strip().lower() in ("y", "yes")
@@ -671,7 +671,7 @@ def _install(args):
             print(f"  not installed: {problem}")
         for row in result.get("libraries", ()):
             print(f"  library {row['name']}: {row['status']}, {row['path']}"
-                  + (f" (use it: harness run \"...\" --library {row['name']})" if row["status"] != "kept" else ""))
+                  + (f" (use it: the-harness run \"...\" --library {row['name']})" if row["status"] != "kept" else ""))
         if rows:
             print(table(rows, ["name", "what", "installed", "environment"]))
     return 0
@@ -691,14 +691,14 @@ def _mcp(words) -> int:
     harness mcp with no command, are the mcp-server package's: The Harness as an MCP server."""
     from .host import connectors
 
-    parser = argparse.ArgumentParser(prog="harness mcp", description="The MCP servers the agent may use: list, add, "
-                                     "remove, test. (harness mcp serve: The Harness itself as an MCP server.)")
+    parser = argparse.ArgumentParser(prog="the-harness mcp", description="The MCP servers the agent may use: list, add, "
+                                     "remove, test. (the-harness mcp serve: The Harness itself as an MCP server.)")
     commands = parser.add_subparsers(dest="action", required=True)
     for name in ("list", "ls"):
         commands.add_parser(name, help="the MCP servers you connected").add_argument("--json", action="store_true")
     add = commands.add_parser("add", help="connect an MCP server: NAME URL, or NAME -- COMMAND ARGS",
-                              epilog="harness mcp add --transport http notes https://mcp.example.com/mcp; "
-                                     "harness mcp add --env API_KEY=... files -- npx -y @example/files-server")
+                              epilog="the-harness mcp add --transport http notes https://mcp.example.com/mcp; "
+                                     "the-harness mcp add --env API_KEY=... files -- npx -y @example/files-server")
     add.add_argument("--transport", choices=("stdio", "http"), help="stdio: a command started on this computer "
                      "(the default for a command); http: a server at a URL (the default for a URL)")
     add.add_argument("--env", "-e", action="append", default=[], metavar="KEY=VALUE",
@@ -727,12 +727,12 @@ def _mcp(words) -> int:
             output(rows)
         else:
             print("\n".join(line(row) for row in rows) if rows else
-                  "no MCP servers yet: harness mcp add NAME URL, or harness mcp add NAME -- COMMAND ARGS")
+                  "no MCP servers yet: the-harness mcp add NAME URL, or the-harness mcp add NAME -- COMMAND ARGS")
         return 0
     if args.action == "add":
         target = [word for index, word in enumerate(args.target) if not (index == 0 and word == "--")]
         if not target:
-            raise UsageError("harness mcp add NAME URL, or harness mcp add NAME -- COMMAND ARGS")
+            raise UsageError("the-harness mcp add NAME URL, or the-harness mcp add NAME -- COMMAND ARGS")
         remote = target[0].startswith(("http://", "https://")) and len(target) == 1
         if args.transport == "http" and not remote:
             raise UsageError("--transport http takes one URL")
@@ -758,7 +758,7 @@ def _mcp(words) -> int:
                                  tools=[tool.strip() for tool in args.tools.split(",") if tool.strip()]
                                  if args.tools else None)
         print(f"Added {row['transport']} MCP server {row['name']}: {row['target']}")
-        print(f"  harness mcp test {row['name']} connects to it and lists its tools")
+        print(f"  the-harness mcp test {row['name']} connects to it and lists its tools")
         return 0
     if args.action in ("remove", "rm"):
         connectors.mcp_remove(args.name)
@@ -809,7 +809,7 @@ def _doctor(args, words) -> int:
                                 f"file (configs/experiments/{both[0]}.toml)")
     options = [word for word in words if word.startswith("--") and word.split("=")[0] not in ("--deploy", "--json")]
     if args.names and all(name in services for name in args.names) and options:
-        return _usage("doctor", f"{', '.join(options)} need an experiment: harness doctor EXPERIMENT {options[0]} ...")
+        return _usage("doctor", f"{', '.join(options)} need an experiment: the-harness doctor EXPERIMENT {options[0]} ...")
     if experiments or options:
         from .extensions import require
 
@@ -851,9 +851,9 @@ def _setup(words: list) -> int:
 
     rest = words[1:]
     if rest in (["-h"], ["--help"]) or (rest and rest[0] not in ("model", "--list")):
-        for line in ("usage: harness setup [model]    the first run again: the model, an agent to bring over, the background",
-                     "       harness model            choose the model: an agent signed in here, a provider's key, a local model",
-                     "       harness model --list     what on this computer can be the model (JSON)"):
+        for line in ("usage: the-harness setup [model]    the first run again: the model, an agent to bring over, the background",
+                     "       the-harness model            choose the model: an agent signed in here, a provider's key, a local model",
+                     "       the-harness model --list     what on this computer can be the model (JSON)"):
             print(line)
         return 0 if rest in (["-h"], ["--help"]) else 2
     if rest == ["--list"]:
@@ -863,7 +863,7 @@ def _setup(words: list) -> int:
         output(onboarding.found(data()))
         return 0
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise UsageError("harness setup asks its questions in a terminal; harness model --list shows what is here")
+        raise UsageError("the-harness setup asks its questions in a terminal; the-harness model --list shows what is here")
     return 0 if _first_run(only_model=words[0] == "model" or rest == ["model"]) else 1
 
 
@@ -885,10 +885,10 @@ def _ready_model(interactive: bool, *, recovery: bool = False) -> str | None:
             return f"{model['detail']}; use /model to choose an enabled model or /models to edit the list"
         raise UsageError(model["detail"])
     if not (interactive and sys.stdin.isatty() and sys.stdout.isatty()):
-        raise UsageError("no model is set up yet: run harness setup in a terminal (it finds an agent signed in "
+        raise UsageError("no model is set up yet: run the-harness setup in a terminal (it finds an agent signed in "
                          "here, a provider's key or a local model and tries it), or export a provider's key")
     if not _first_run(only_model=True):
-        raise UsageError("no model is set up: harness setup")
+        raise UsageError("no model is set up: the-harness setup")
 
 
 def _run_options(args) -> dict:
@@ -921,7 +921,7 @@ def _minutes(value: str) -> float:
     try:
         return float(value)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"MINUTES is a number, not {value!r}: harness run \"for what\" --learn "
+        raise argparse.ArgumentTypeError(f"MINUTES is a number, not {value!r}: the-harness run \"for what\" --learn "
                                          "[MINUTES]") from None
 
 
@@ -1198,7 +1198,7 @@ def _answer(what: str) -> tuple[bool, str]:
     program under approvals.ask = programs, a sensitive step, physical input); without a
     terminal, no, with the reason."""
     if not sys.stdin.isatty():
-        return False, "nobody to ask: harness run without a terminal (harness, or harness run rpc, can answer)"
+        return False, "nobody to ask: the-harness run without a terminal (the-harness, or the-harness run rpc, can answer)"
     try:
         print(f"{what}\nAllow it? [y/N] ", file=sys.stderr, end="", flush=True)
         answer = input().strip().lower()
@@ -1245,7 +1245,7 @@ def _rpc(args):
     from .terminal import COMMANDS, command as run_command
 
     if getattr(args, "continue_last", False) or getattr(args, "session", None):
-        raise UsageError("run rpc starts a new conversation; use harness run --continue or --session ID "
+        raise UsageError("run rpc starts a new conversation; use the-harness run --continue or --session ID "
                          "for an existing conversation")
     if args.model and _coding(args).get("agent"):
         raise UsageError("--model selects its own provider; use either --model or --agent")
@@ -1368,10 +1368,10 @@ def _default(args):
     selecting = getattr(args, "model", None) is not None or getattr(args, "effort", None) is not None
     if selecting and _coding(args).get("agent"):
         raise UsageError("the terminal's --agent cannot be combined with --model or --effort; "
-                         "use harness run --agent NAME --effort LEVEL for an explicit agent effort")
+                         "use the-harness run --agent NAME --effort LEVEL for an explicit agent effort")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise UsageError("the terminal chat needs a terminal: harness -p \"question\" answers without one "
-                         "(harness run \"task\" does a task, harness run rpc is driven by a program)")
+        raise UsageError("the terminal chat needs a terminal: the-harness -p \"question\" answers without one "
+                         "(the-harness run \"task\" does a task, the-harness run rpc is driven by a program)")
     from . import tui
 
     resuming = bool(getattr(args, "continue_last", False)) or getattr(args, "session", None) is not None
@@ -1383,7 +1383,7 @@ def _default(args):
     if resuming and not as_identity:
         # Without an agent identity: a session of the session host, in its own id.
         if not getattr(args, "continue_last", False) and not args.session:
-            raise UsageError("-r needs the session: harness -r SESSION (harness sessions ls lists them)")
+            raise UsageError("-r needs the session: the-harness -r SESSION (the-harness sessions ls lists them)")
         continued = _continued(args)
     start = _starter(args)
     start.warning = None
@@ -1610,7 +1610,7 @@ def _library_command(args):
             print(f"No library under {home() / 'libraries'}")
         return 0
     if not args.path:
-        raise ValueError("harness library show LIBRARY or RUN (a directory, or a library's name under "
+        raise ValueError("the-harness library show LIBRARY or RUN (a directory, or a library's name under "
                          "$HARNESS_HOME/libraries)")
     path = Path(args.path)
     if not path.is_dir():
@@ -1666,7 +1666,7 @@ def host_lines(host) -> list[str]:
     try:
         from .host.login import status
 
-        lines.append("  starts at login · " + ("yes" if status().get("on") else "no (harness host install)"))
+        lines.append("  starts at login · " + ("yes" if status().get("on") else "no (the-harness host install)"))
     except Exception:
         pass
     return lines
@@ -1702,10 +1702,10 @@ def _host_command(words) -> int:
             pass
         print("✓ stopped" + (" · starts again at the next login" if on else ""))
         if on:
-            print("  harness host uninstall · no longer start at login")
+            print("  the-harness host uninstall · no longer start at login")
         return 0
     if host is None:
-        print("no session host runs (harness starts it; harness host install starts it at login)")
+        print("no session host runs (the-harness starts it; the-harness host install starts it at login)")
         return 0
     if "--json" in words:
         output(host.info())
@@ -1732,7 +1732,7 @@ def _share(args):
         if args.yes:
             return True
         if not sys.stdin.isatty():
-            print("harness share --yes sends it", file=sys.stderr)
+            print("the-harness share --yes sends it", file=sys.stderr)
             return False
         return input("Send it? [y/N] ").strip().lower() in ("y", "yes")
 
@@ -1765,7 +1765,7 @@ def _identity(args):
 
 def _choose_identity(found):
     """Ask which identity (a terminal; the chat has not opened yet)."""
-    print("Several agent identities and none chosen (harness agent use ID remembers one):", file=sys.stderr)
+    print("Several agent identities and none chosen (the-harness agent use ID remembers one):", file=sys.stderr)
     for index, name in enumerate(found, 1):
         print(f"  {index}. {name}", file=sys.stderr)
     while True:
@@ -1792,7 +1792,7 @@ DAILY = (
     ("update", "update The Harness and the installed packages"),
     ("config", "settings: show | get KEY | set KEY VALUE | unset KEY | edit | path"),
     ("sessions", "the chats: list | rename | archive | delete; and the sessions of tasks"),
-    ("logs", "the logs: harness logs [NAME] [-n N] [-f], harness logs list"),
+    ("logs", "the logs: the-harness logs [NAME] [-n N] [-f], the-harness logs list"),
     ("agent", "identities: new | use | list | rename | delete; say, queue, stop; share, backup"),
     ("usage", "what an identity spent: today, --range week | month"),
     ("calendar", "an identity's calendar: list | add | update | move | remove | restore"),
@@ -1810,7 +1810,7 @@ CONNECT = (
     ("completion", "print a completion script: bash | zsh | fish"),
 )
 TASKS = (
-    ("run", "do one task and end (harness run \"task\" [-p] [--json]); run rpc: JSON lines"),
+    ("run", "do one task and end (the-harness run \"task\" [-p] [--json]); run rpc: JSON lines"),
     ("replay", "a run as it went, in the terminal"),
     ("instructions", "the instruction files a conversation in a folder reads"),
     ("share", "send what an agent learned (a library) as a package"),
@@ -1965,7 +1965,7 @@ def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
     wanted = args.session.strip()
     if not wanted:
         if not ask:
-            raise UsageError("-r needs the chat here: harness -r CHAT (harness sessions lists them)")
+            raise UsageError("-r needs the chat here: the-harness -r CHAT (the-harness sessions lists them)")
         print("Which chat?", file=sys.stderr)
         for index, row in enumerate(rows, 1):
             print(f"  {index}. {row['title']}  ({row['chat']})", file=sys.stderr)
@@ -1983,7 +1983,7 @@ def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
     if len(near) == 1:
         return near[0]["chat"]
     raise Problem(f"no chat called {wanted!r}" if not near else f"{len(near)} chats are called like {wanted!r}",
-                  "harness sessions lists the chats with their ids", code="no_chat")
+                  "the-harness sessions lists the chats with their ids", code="no_chat")
 
 
 def _print_mode(args, prompt: str) -> int:
@@ -1993,7 +1993,7 @@ def _print_mode(args, prompt: str) -> int:
     piped = _piped()
     text = "\n\n".join(part for part in (prompt, piped) if part)
     if not text:
-        raise UsageError("harness -p needs a question: harness -p \"...\", or pipe one in")
+        raise UsageError("the-harness -p needs a question: the-harness -p \"...\", or pipe one in")
     from .extensions import first
     from .packages import activate
 
@@ -2021,7 +2021,7 @@ def _answer_as_identity(args, text: str) -> int:
     wanted = getattr(args, "identity", None) or next((row["id"] for row in rows if row.get("current")), None) \
         or (rows[0]["id"] if len(rows) == 1 else None)
     if wanted is None:
-        raise UsageError("several agent identities and none chosen: harness -p --identity ID, or harness agent use ID")
+        raise UsageError("several agent identities and none chosen: the-harness -p --identity ID, or the-harness agent use ID")
     chat = _the_chat(host, wanted, args, ask=False)
     if chat is None:
         chat = host.post("/api/agent/new_chat", {"identity": wanted, "title": " ".join(text.split())[:60]})["chat"]
@@ -2230,9 +2230,9 @@ def doctor_checks(host: bool = True) -> list[dict]:
         # the model by its own name, then where it comes from: "Opus 5.5 · Claude Code"
         which = f"{(chosen or {}).get('model_name') or model.get('model')} · {name}"
         if model.get("selection_error"):
-            check("model", False, model["detail"], "harness model (or edit the model list it names)")
+            check("model", False, model["detail"], "the-harness model (or edit the model list it names)")
         elif chosen is None or not model["ready"]:
-            check("model", False, f"no model is set up ({model.get('detail') or 'none chosen'})", "harness setup")
+            check("model", False, f"no model is set up ({model.get('detail') or 'none chosen'})", "the-harness setup")
         elif providers.is_agent(chosen["provider"]):
             known = providers.AGENTS.get(chosen["provider"].removeprefix("acp:"))
             path = shutil.which(known.executable) if known else None
@@ -2246,11 +2246,11 @@ def doctor_checks(host: bool = True) -> list[dict]:
         elif not onboarding.kept_ready(data()):
             check("model", False, f"{which}: its key is only in this terminal's environment "
                   f"({model.get('key_env')}), which a session host started at login does not see",
-                  "harness setup keeps it with the credentials")
+                  "the-harness setup keeps it with the credentials")
         else:
             check("model", True, f"{which} (key kept with the credentials)" if model.get("key_env") else which)
     except (ValueError, OSError) as error:
-        check("model", False, str(error), "harness setup")
+        check("model", False, str(error), "the-harness setup")
     if not host:
         return checks
     from .host import Host
@@ -2264,7 +2264,7 @@ def doctor_checks(host: bool = True) -> list[dict]:
     except Exception as error:  # noqa: BLE001 - whatever stopped it is the finding
         problem = explain(error)
         check("session host", False, problem.reason + (f" (log: {problem.log})" if problem.log else ""),
-              problem.fix or "harness host start shows why")
+              problem.fix or "the-harness host start shows why")
         left_out = {}
     from .host.workspaces import package_problems
 
@@ -2274,7 +2274,7 @@ def doctor_checks(host: bool = True) -> list[dict]:
         pass
     for name, why in left_out.items():
         reason, _, fix = str(why).rpartition(": ")
-        check(f"package {name}", False, reason or str(why), fix if reason else f"harness install --update {name}")
+        check(f"package {name}", False, reason or str(why), fix if reason else f"the-harness install --update {name}")
     if not left_out:
         check("packages", True, "every installed package loaded")
     try:
@@ -2350,7 +2350,7 @@ def _config(words) -> int:
     show.add_argument("--all", action="store_true", help="also the keys that are kept but no longer do anything")
     get = commands.add_parser("get", help="one setting's value")
     get.add_argument("key")
-    change = commands.add_parser("set", help="set one: harness config set approvals.ask programs")
+    change = commands.add_parser("set", help="set one: the-harness config set approvals.ask programs")
     change.add_argument("key")
     change.add_argument("value")
     unset = commands.add_parser("unset", help="back to its default (for an identity: to the global value)")
@@ -2409,7 +2409,7 @@ def _config(words) -> int:
                 rows.append({"setting": full, "value": values.get(section, {}).get(name_, spec.default),
                              "changed": changed, "scope": spec.scope, "kind": spec.kind})
         if args.section and not rows:
-            raise Problem(f"no settings section {args.section}", "harness config show lists them", code="no_setting")
+            raise Problem(f"no settings section {args.section}", "the-harness config show lists them", code="no_setting")
         if args.json:
             output(rows)
             return 0
@@ -2443,7 +2443,7 @@ def _config(words) -> int:
     try:
         section, name_ = settings_module.split(key)
     except ValueError as error:
-        raise Problem(str(error), "harness config show lists the settings", code="no_setting") from None
+        raise Problem(str(error), "the-harness config show lists the settings", code="no_setting") from None
     spec = SCHEMA[section][name_]
     if args.identity:
         host, name = own(args.identity)
@@ -2460,7 +2460,7 @@ def _config(words) -> int:
         try:
             value = store.update({section: {name_: _value_of(spec.kind, args.value)}})[section][name_]
         except ValueError as error:
-            fix = f"harness config set {key} {' | '.join(map(str, spec.bounds))}" if spec.kind == "choice" else \
+            fix = f"the-harness config set {key} {' | '.join(map(str, spec.bounds))}" if spec.kind == "choice" else \
                 f"{key}: {spec.about}"
             raise Problem(str(error), fix, code="setting_value") from None
     else:
@@ -2504,7 +2504,7 @@ def _logs(words) -> int:
     path = folder / f"{args.name.removesuffix('.log')}.log"
     if not path.is_file():
         raise Problem(f"no log called {args.name} in {folder}",
-                      "harness logs list shows the ones there are" if files else
+                      "the-harness logs list shows the ones there are" if files else
                       "none was written yet: the session host writes host.log when it starts", code="no_log")
     with path.open("rb") as stream:
         stream.seek(0, 2)
@@ -2675,8 +2675,8 @@ def _main(argv=None):
         if all(word in ("--json", "-h", "--help") for word in words[1:]):
             return _guarded(lambda: _status(words[1:]))
         if "status" not in package_commands():
-            raise UsageError("harness status takes --json; the services of a deploy (harness status NAME, "
-                             "--deploy) need the local-models package: harness install local-models")
+            raise UsageError("the-harness status takes --json; the services of a deploy (the-harness status NAME, "
+                             "--deploy) need the local-models package: the-harness install local-models")
         return _guarded(lambda: _package_command("status", words[1:]))
     if words[:1] == ["config"]:
         if len(words) == 1 or words[1] in CONFIG_COMMANDS or words[1] in ("-h", "--help"):
@@ -2684,7 +2684,7 @@ def _main(argv=None):
         if "config" in package_commands():
             return _guarded(lambda: _package_command("config", words[1:]))  # the eval package's: an experiment
         near = mistyped_among(words[1], CONFIG_COMMANDS)
-        print(f"harness config: no command {words[1]!r}." + (f" Did you mean harness config {near}?" if near else "")
+        print(f"the-harness config: no command {words[1]!r}." + (f" Did you mean the-harness config {near}?" if near else "")
               + " It takes show, get, set, unset, edit and path.", file=sys.stderr)
         return 2
     if words[:1] == ["logs"]:
@@ -2743,7 +2743,7 @@ def _main(argv=None):
     if args.command == "run":
         if args.task == "rpc" and not explicit_task:
             if args.print or args.json:
-                command_parser.error("harness run rpc already uses JSON lines")
+                command_parser.error("the-harness run rpc already uses JSON lines")
             return _guarded(lambda: _rpc(args))
         return _guarded(lambda: _run_task(args))
     if args.command == "doctor":

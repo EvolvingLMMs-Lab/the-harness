@@ -476,7 +476,7 @@ class QQSpace:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="harness space qq", description="A QQ account (OneBot 11) as a space")
+    parser = argparse.ArgumentParser(prog="the-harness space qq", description="A QQ account (OneBot 11) as a space")
     parser.add_argument("--onebot", default=os.environ.get("HARNESS_QQ_ONEBOT", "ws://127.0.0.1:3001"),
                         help="the OneBot 11 implementation's forward WebSocket")
     parser.add_argument("--config", help="the account's settings and pairings (JSON)")

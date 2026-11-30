@@ -522,7 +522,7 @@ def recorded_invocation(output):
     output = Path(output).resolve()
     path = output / "suite.json"
     if not path.is_file():
-        raise ValueError(f"Cannot resume {output}: no suite.json there (harness runs lists the suites)")
+        raise ValueError(f"Cannot resume {output}: no suite.json there (the-harness runs lists the suites)")
     suite = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(suite, dict):
         raise ValueError(f"Cannot resume {output}: suite metadata must be a JSON object")
@@ -602,7 +602,7 @@ def preview(run, output, *, script=None, rerun_errors=False, max_total_cost_usd=
         "resume": {"existing_suite": (output / "suite.json").is_file(),
                    "unchecked_legacy_fields": unchecked, "rerun_errors": rerun_errors,
                    "policy": "skip episodes with summaries; restart incomplete episodes from reset"},
-        "readiness": "not checked; harness doctor with the same experiment and options checks it",
+        "readiness": "not checked; the-harness doctor with the same experiment and options checks it",
     }
 
 

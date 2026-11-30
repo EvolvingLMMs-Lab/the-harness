@@ -64,7 +64,7 @@ PROVIDES = {
                  "copies it to $HARNESS_HOME/libraries/<name>, where runs use it and keep learning (libraries.py)",
     "pages": "ui/static/<name>.html: the pages of the app",
     "identity": "identity/<name>/IDENTITY.md: an agent identity (persona, avatar, skills and reactions) that "
-                "harness agent adopt makes a new identity of",
+                "the-harness agent adopt makes a new identity of",
     "settings": "the sections of settings.toml (the app's settings)",
     "config_keys": "the keys of config_keys.toml (an agent's configuration keys and what they do)",
     "commands": "CLI commands, declared only: { name = \"module:function\" }",

@@ -175,7 +175,7 @@ class PackageRecoveryTests(Temporary):
                 installed_before = sorted(path for path in state.store_root().glob("*/*"))
             finally:
                 release.set()
-            with self.assertRaisesRegex(ResolveError, "changed.*harness install --project"):
+            with self.assertRaisesRegex(ResolveError, "changed.*the-harness install --project"):
                 install.result(timeout=5)
         self.assertEqual(project.file.read_bytes(), manifest_before)
         self.assertEqual(project.lock_file.read_bytes(), lock_before)
@@ -319,7 +319,7 @@ class PackageRecoveryTests(Temporary):
         before = target.lock_file.read_bytes()
         self.publish("dep", "0.2.0")
         manager.registry.index(refresh=True)
-        with self.assertRaisesRegex(ResolveError, "harness remove --project"):
+        with self.assertRaisesRegex(ResolveError, "the-harness remove --project"):
             manager.install(project=True, log=self.quiet)
         self.assertEqual(target.lock_file.read_bytes(), before)
         manager.remove(["parent"], project=True, log=self.quiet)
@@ -348,7 +348,7 @@ class PackageRecoveryTests(Temporary):
         with mock.patch("harness.packages.manager.harness_version", return_value="0.81.1"):
             manager.install(["browser"], log=self.quiet)
         manager.enabled()
-        self.assertIn("harness install computer@^0.9 browser", manager.problems["computer"])
+        self.assertIn("the-harness install computer@^0.9 browser", manager.problems["computer"])
         self.publish("computer", "0.9.0")
         self.publish("browser", "0.5.2", depends={"computer": "^0.9"})
         manager = self.fresh()
@@ -393,7 +393,7 @@ class PackageRecoveryTests(Temporary):
         manager.install([str(browser.path)], consent=lambda _: True, log=self.quiet)
         self.assertEqual(manager.user().packages["computer"].version, "0.9.0")
         old = make_package(self.root / "old", "browser", "0.5.0", depends={"computer": "^0.7"})
-        with self.assertRaisesRegex(ResolveError, "incompatible.*harness install computer@\^0.9 browser"):
+        with self.assertRaisesRegex(ResolveError, r"incompatible.*the-harness install computer@\^0.9 browser"):
             manager.install([str(old)], consent=lambda _: True, log=self.quiet)
         self.assertEqual(manager.user().packages["computer"].version, "0.9.0")
 
@@ -404,7 +404,7 @@ class PackageRecoveryTests(Temporary):
             manager.install(["computer"], log=self.quiet)
             self.assertEqual(len(manager.enabled()), 1)
         self.assertEqual(manager.enabled(), [])
-        self.assertIn("harness install computer@^0.9", manager.problems["computer"])
+        self.assertIn("the-harness install computer@^0.9", manager.problems["computer"])
         with self.assertRaisesRegex(ResolveError, "incompatible"):
             self.fresh().install(["computer"], log=self.quiet)
 

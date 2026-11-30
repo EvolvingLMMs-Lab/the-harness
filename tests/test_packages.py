@@ -555,7 +555,7 @@ class CommandTests(Temporary):
         folder = make_package(self.root / "f", "tool")
         code, _, err = self.run_cli("install", str(folder))
         self.assertEqual(code, 1)
-        self.assertIn("harness install --yes", err)
+        self.assertIn("the-harness install --yes", err)
         code, out, err = self.run_cli("install", str(folder), "--yes")
         self.assertEqual(code, 0, err)
         self.assertIn("tool 0.1.0 (path:", out)

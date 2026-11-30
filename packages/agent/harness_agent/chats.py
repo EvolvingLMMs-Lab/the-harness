@@ -418,7 +418,7 @@ class Chats:
 
     def _known(self, chat) -> str:
         if not chat or chat not in self.ids():
-            raise Problem(f"no chat {chat!r}", "the chats are listed by harness sessions", code="no_chat")
+            raise Problem(f"no chat {chat!r}", "the chats are listed by the-harness sessions", code="no_chat")
         return chat
 
     def find(self, place, thing=None):

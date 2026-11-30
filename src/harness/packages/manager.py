@@ -160,11 +160,11 @@ class Packages:
         if self._is_registry(record) and (not project or target is not None):
             names = list(dict.fromkeys([*sorted(requested), name]))
             names = [item for item in names if records is None or item in records]
-            return f"harness install --update{scope}" + (" " + " ".join(names) if names else "")
+            return f"the-harness install --update{scope}" + (" " + " ".join(names) if names else "")
         range_ = target.wanted().get(name, {}).get("range", "") if target is not None else record.range
         range_ = check_range(range_)
         spec = f"{name}@{range_}" if range_ else name
-        return f"harness install{scope} {self._quote_spec(spec)}"
+        return f"the-harness install{scope} {self._quote_spec(spec)}"
 
     def _require_locked_content(self, name, record, *, project=True, requested=(), records=None) -> None:
         if not self._is_registry(record):
@@ -239,7 +239,7 @@ class Packages:
             if name not in self.problems:
                 parts = check_contents(record.path)
                 if parts:
-                    self.problems[name] = "; ".join(parts.values())[:500] + " (left out; harness install a newer one)"
+                    self.problems[name] = "; ".join(parts.values())[:500] + " (left out; the-harness install a newer one)"
             rows.append({"name": name, "version": record.version, "scope": scope, "source": record.source,
                          "path": record.path, "link": record.link, "enabled": record.enabled,
                          "trusted": record.trusted, "summary": package.summary if package else "",
@@ -393,7 +393,7 @@ class Packages:
         problems, temporary = prepared["problems"], prepared["temporary"]
         if prepared.get("wanted") is not None and target.wanted() != prepared["wanted"]:
             raise ResolveError(f"{target.file} changed while preparing its packages; "
-                               "run harness install --project again to review the current requests")
+                               "run the-harness install --project again to review the current requests")
         records = self.user().packages if target is None else target.locked()
         restoring = prepared.get("wanted") is not None
         if restoring:
@@ -411,9 +411,9 @@ class Packages:
                                                                 and self._use_installed(name, records[name], requests)))
         except ResolveError as error:
             if prepared.get("wanted") is not None:
-                raise ResolveError(f"{error}. For changed ranges, run harness install --update --project. "
+                raise ResolveError(f"{error}. For changed ranges, run the-harness install --update --project. "
                                    "For a package removed from harness.toml, also remove its lock entry "
-                                   "with harness remove --project NAME, then retry.") from None
+                                   "with the-harness remove --project NAME, then retry.") from None
             raise
         explicit = set(requests) | {package.name for package, _, _ in local}
         declared = target.wanted() if target is not None else {}
@@ -504,7 +504,7 @@ class Packages:
                 if (cached / "package.toml").is_file():
                     self._fits(load(cached))
         except ValueError as error:
-            command = "harness install --update" + (" --project" if project else "")
+            command = "the-harness install --update" + (" --project" if project else "")
             raise ResolveError(f"{error}; run {command} to select compatible packages, "
                                "or use a compatible harness core/platform") from None
         return reuse
@@ -551,8 +551,8 @@ class Packages:
         # immutable archives declare a broad core range that predates that change.
         if name == "computer" and satisfies(harness_version(), ">=0.82") and not satisfies(version, ">=0.8"):
             raise ResolveError(f"computer {version} is incompatible with harness {harness_version()}; "
-                               "if browser is installed, run harness install computer@^0.9 browser together; "
-                               "otherwise run harness install computer@^0.9. Add --project for project packages")
+                               "if browser is installed, run the-harness install computer@^0.9 browser together; "
+                               "otherwise run the-harness install computer@^0.9. Add --project for project packages")
 
     def _fits(self, package: Package) -> None:
         self._runtime_fits(package.name, package.version)
@@ -735,7 +735,7 @@ class Packages:
             package, what, capability = required
             selected = plan.get(package)
             if selected is None or capability not in self.registry.entry(package, selected).get("provides", {}).get(what, []):
-                command = "harness install" + (" --project" if project else "")
+                command = "the-harness install" + (" --project" if project else "")
                 raise MissingPackage(f"{package} cannot provide the {SINGULAR.get(what, what)} {capability} "
                                      f"within its compatible recorded range {requests.get(package) or 'any'}; "
                                      f"explicitly choose the intended version/range with {command} {package}@RANGE")
@@ -786,7 +786,7 @@ class Packages:
         singular = SINGULAR.get(what, what)
         if self.auto_install() == "off":
             raise MissingPackage(f"no installed package provides the {singular} {name}; "
-                                 f"select and install its package with harness install "
+                                 f"select and install its package with the-harness install "
                                  f"(packages.auto_install is off)")
         try:
             candidates = self.registry.providers(what, name)
@@ -812,7 +812,7 @@ class Packages:
                                      f"configured registry with {command} before retrying")
         mode = self.auto_install()
         if mode == "off":
-            raise MissingPackage(f"the {singular} {name} is in the package {choice}: harness install {choice} "
+            raise MissingPackage(f"the {singular} {name} is in the package {choice}: the-harness install {choice} "
                                  "(packages.auto_install is off)")
         if mode == "ask" and not (ask and ask({"package": choice, "what": singular, "name": name,
                                                "registry": self.registry.base})):

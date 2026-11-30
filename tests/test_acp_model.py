@@ -460,7 +460,7 @@ for line in sys.stdin:
 
     def test_without_a_package_the_backend_says_what_to_install(self):
         with patch("harness.extensions.modules", return_value=[SimpleNamespace()]):
-            with self.assertRaisesRegex(ValueError, "harness install external-agents"):
+            with self.assertRaisesRegex(ValueError, "the-harness install external-agents"):
                 ChatModel({"backend": "acp", "agent": "acp:test", "model": "large"})
 
     def test_persisted_session_resumes_across_process_restart_via_session_resume(self):

@@ -449,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
         found = pages()
         if not self._authorized(query):
             if url.path in found:
-                return self._send(HTTPStatus.UNAUTHORIZED, b"Open the address harness app printed (it has the "
+                return self._send(HTTPStatus.UNAUTHORIZED, b"Open the address the-harness app printed (it has the "
                                                            b"session key).\n", "text/plain; charset=utf-8")
             return self._error(HTTPStatus.UNAUTHORIZED, "missing or wrong session key")
         try:

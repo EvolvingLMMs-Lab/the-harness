@@ -121,7 +121,7 @@ def _task_xml(words: list[str], folder: str) -> str:
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Starts the session host of The Harness when you log in (harness host uninstall removes it).</Description>
+    <Description>Starts the session host of The Harness when you log in (the-harness host uninstall removes it).</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -488,7 +488,7 @@ def _say(found: dict) -> None:
 
 
 def main(argv=None) -> int:
-    parsed = argparse.ArgumentParser(prog="harness host", description="The session host at login.")
+    parsed = argparse.ArgumentParser(prog="the-harness host", description="The session host at login.")
     commands = parsed.add_subparsers(dest="command", required=True)
     for name, about in (("install", "start the session host at login (Windows: a scheduled task; macOS: a "
                                     "LaunchAgent; Linux: a systemd user service)"),
@@ -516,7 +516,7 @@ def main(argv=None) -> int:
     try:
         found = {"install": install, "uninstall": uninstall, "status": status}[given.command]()
     except (OSError, RuntimeError, ValueError) as error:
-        print(f"harness host {given.command}: {error}", file=sys.stderr)
+        print(f"the-harness host {given.command}: {error}", file=sys.stderr)
         return 1
     if given.command == "status":
         from . import _reachable, read_address

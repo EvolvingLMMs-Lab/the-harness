@@ -71,9 +71,9 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 # Where channels come from, told wherever none is installed.
 FROM = {"en": "Channels come from packages. None is installed: install one that provides a channel "
-              "(harness list --available lists the registry's packages; harness install NAME installs one).",
+              "(the-harness list --available lists the registry's packages; the-harness install NAME installs one).",
         "zh": "渠道由扩展包提供。现在一个都没有安装：安装一个提供渠道的扩展包"
-              "（harness list --available 列出可安装的包，harness install 名字 安装）。"}
+              "（the-harness list --available 列出可安装的包，the-harness install 名字 安装）。"}
 
 
 def words(value, fallback="") -> dict:
@@ -204,12 +204,12 @@ def _declaration(kind) -> dict:
     if kind in found:
         return found[kind]
     if kind in problems:
-        raise Problem(problems[kind], "update the package that provides it (harness install --update)",
+        raise Problem(problems[kind], "update the package that provides it (the-harness install --update)",
                       code="channel_declaration")
     have = ", ".join(sorted(found))
     raise Problem(f"no installed package provides a channel called {kind!r}",
-                  (f"the installed ones are {have}; " if have else "") + "harness install NAME installs a package "
-                  "that provides one (harness list --available lists them)", code="no_channel_kind")
+                  (f"the installed ones are {have}; " if have else "") + "the-harness install NAME installs a package "
+                  "that provides one (the-harness list --available lists them)", code="no_channel_kind")
 
 
 def render(text: str, values: dict) -> str:
@@ -272,7 +272,7 @@ def _row(life, account) -> dict:
     row = next((row for row in accounts(life) if row["id"] == account), None)
     if row is None:
         raise Problem(f"no channel account {account!r} on identity {life.identity.id}",
-                      "harness channels lists the accounts", code="no_account")
+                      "the-harness channels lists the accounts", code="no_account")
     return row
 
 
@@ -352,7 +352,7 @@ def owner_act(life, account, verb, args):
     place = life.places.get(account)
     environment = getattr(place, "environment", None)
     if environment is None or not getattr(place, "online", False):
-        raise Problem(f"channel {account} is not connected yet", "it starts with the session host; harness channels "
+        raise Problem(f"channel {account} is not connected yet", "it starts with the session host; the-harness channels "
                       "shows when it is there", code="channel_offline")
     from harness.space.environment import SpaceEnvironment
 

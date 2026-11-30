@@ -69,14 +69,14 @@ def check_experiment(run, *, sim_gpus=None, environ=None) -> dict:
             lacking = ([f"environment {state['environment']}"] if not state["environment_installed"] else []) + \
                       ([_files(state["missing_files"])] if state["missing_files"] else [])
             add("service", name, WILL_INSTALL, f"{where}; not installed yet: {', '.join(lacking)}",
-                f"harness install {name}")
+                f"the-harness install {name}")
         else:
             argv, _environment, cwd = deploys.launch(deploy, name)
             if argv and not (Path(argv[0]).exists() or shutil.which(argv[0])):
                 add("service", name, MISSING, f"interpreter {argv[0]} not found",
                     f"set python for it in the deploy file's [services.{name}]")
             elif argv and not Path(cwd).is_dir():
-                add("service", name, MISSING, f"working directory {cwd} not found", f"harness install {name}")
+                add("service", name, MISSING, f"working directory {cwd} not found", f"the-harness install {name}")
             else:
                 running = rows[name].get("up")
                 add("service", name, READY, where + ("; running" if running else ""))
@@ -91,7 +91,7 @@ def check_experiment(run, *, sim_gpus=None, environ=None) -> dict:
             else:
                 add("weights", name, WILL_INSTALL,
                     f"{', '.join(entry['dir'] for entry in absent)} not downloaded to {deploy.weights} yet",
-                    f"harness fetch {name}")
+                    f"the-harness fetch {name}")
         if not rows[name].get("up") and isinstance(placement.gpu, int):
             users.setdefault(placement.gpu, []).append(name)
             if placement.mode == "on_demand" and placement.swap:
@@ -109,7 +109,7 @@ def check_experiment(run, *, sim_gpus=None, environ=None) -> dict:
         lacking = ([f"environment {state['environment']}"] if not state["environment_installed"] else []) + \
                   ([f"{_files(state['missing_files'])} in {state['checkout']}"] if state["missing_files"] else [])
         add("benchmark", run.bench, WILL_INSTALL, f"not installed yet: {', '.join(lacking)}",
-            f"harness checkout {run.bench}")
+            f"the-harness checkout {run.bench}")
     table = (getattr(deploy, "benches", {}) or {}).get(run.bench, {})
     for key in ("checkout", "python"):
         if table.get(key) and not Path(table[key]).exists():

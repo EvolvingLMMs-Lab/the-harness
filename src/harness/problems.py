@@ -108,12 +108,12 @@ def from_log(text: str, log=None, *, what: str = "the session host stopped while
     if not raised:
         tail = next((row.strip() for row in reversed(rows) if row.strip()), "")
         reason = what + (f": {tail[:300]}" if tail else " and left nothing in its log")
-        return Problem(reason, "harness doctor checks this computer", code="host_exited", log=log)
+        return Problem(reason, "the-harness doctor checks this computer", code="host_exited", log=log)
     if package:
         return Problem(f"{what}, in the package {package}: {raised[:400]}",
-                       f"update the package (harness install --update {package}) or remove it "
-                       f"(harness remove {package}), then try again", code="host_exited", log=log)
-    return Problem(f"{what}: {raised[:400]}", "harness doctor checks this computer",
+                       f"update the package (the-harness install --update {package}) or remove it "
+                       f"(the-harness remove {package}), then try again", code="host_exited", log=log)
+    return Problem(f"{what}: {raised[:400]}", "the-harness doctor checks this computer",
                    code="host_exited", log=log)
 
 

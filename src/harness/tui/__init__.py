@@ -46,7 +46,7 @@ def load(*, log=print) -> None:
         return
     modules = ("prompt_toolkit", "rich", "wcwidth", "markdown_it", "mdurl", "pygments")
     if any(name in sys.modules for name in modules):
-        raise RuntimeError("incompatible terminal libraries are already loaded; restart harness in a clean "
+        raise RuntimeError("incompatible terminal libraries are already loaded; restart the-harness in a clean "
                            "Python environment, or install its terminal pins with "
                            f"{sys.executable} -m pip install " + " ".join(LIBRARIES + PINS))
     env = environments.on_first_use(environment(), "prompt_toolkit and rich for the terminal chat", log=log)
@@ -59,7 +59,7 @@ def load(*, log=print) -> None:
     importlib.invalidate_caches()
     if not _compatible():
         raise RuntimeError(f"terminal libraries in {env.directory} do not match the declared pins; "
-                           "remove that managed environment and restart harness to rebuild it")
+                           "remove that managed environment and restart the-harness to rebuild it")
 
 
 def chat(conversation=None, records=None, *, host=None, start=None, log=print):

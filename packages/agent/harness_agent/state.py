@@ -113,7 +113,7 @@ def current(root=None):
 
 def use(name, root=None) -> None:
     if name not in identities(root):
-        raise IdentityError(f"no identity {name!r}: harness agent new {name}")
+        raise IdentityError(f"no identity {name!r}: the-harness agent new {name}")
     atomic_write(agents_root(root) / ".current", name + "\n")
 
 
@@ -138,7 +138,7 @@ def check_here(directory) -> None:
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(gone.get("time") or 0))
         raise IdentityError(f"identity {Path(directory).name} has moved to another computer (retired here {when}); "
                             "it no longer lives on this one. To bring it back here, restore a backup of it "
-                            "(harness agent restore FILE)")
+                            "(the-harness agent restore FILE)")
 
 
 def _resolve(name=None, *, root=None, ask=None) -> str:
@@ -150,7 +150,7 @@ def _resolve(name=None, *, root=None, ask=None) -> str:
         if name == "default" and not found:
             return Identity("default", root=root).id
         raise IdentityError(f"no identity {name!r}" + (f" (there are: {', '.join(found)})" if found else "")
-                            + f": harness agent new {name}")
+                            + f": the-harness agent new {name}")
     if not found:
         return Identity("default", root=root).id
     chosen = current(root)
@@ -160,7 +160,7 @@ def _resolve(name=None, *, root=None, ask=None) -> str:
         return found[0]
     if ask is None:
         raise IdentityError(f"several identities ({', '.join(found)}) and none chosen: give --identity ID, "
-                            "or choose one with harness agent use ID")
+                            "or choose one with the-harness agent use ID")
     picked = ask(found)
     if picked not in found:
         raise IdentityError("no identity chosen")
@@ -174,7 +174,7 @@ def terminal_choice(found):
     for index, name in enumerate(found, 1):
         print(f"  {index}. {name} ({display_name(agents_root() / name)})", file=sys.stderr)
     while True:
-        print(f"Choose a number (q cancels; harness agent use ID remembers one): ", end="", file=sys.stderr, flush=True)
+        print(f"Choose a number (q cancels; the-harness agent use ID remembers one): ", end="", file=sys.stderr, flush=True)
         try:
             answer = input().strip()
         except EOFError:
@@ -309,7 +309,7 @@ class Identity:
         self.root = agents_root(root)
         self.directory = self.root / self.id
         if not (self.directory / "identity.json").is_file() and not create:
-            raise IdentityError(f"no identity {self.id!r}: harness agent new {self.id}")
+            raise IdentityError(f"no identity {self.id!r}: the-harness agent new {self.id}")
         self.directory.mkdir(parents=True, exist_ok=True)
         with file_lock(self.directory / ".identity.lock"):
             path = self.directory / "identity.json"
@@ -964,7 +964,7 @@ class Identity:
             raise ValueError(f"no setting {section_name}.{key}")
         if spec.scope != "identity":
             raise ValueError(f"{section_name}.{key} is one setting for this computer, not an identity's: "
-                             f"harness config set {section_name}.{key} VALUE without --identity")
+                             f"the-harness config set {section_name}.{key} VALUE without --identity")
         own = self._own_settings()
         section = own.setdefault(section_name, {})
         if value is None:

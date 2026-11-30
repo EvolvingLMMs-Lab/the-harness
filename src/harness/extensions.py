@@ -115,7 +115,7 @@ def _unfit(package) -> str:
 
 def report(package, why: str) -> None:
     """Note that `package` is left out of this process and why (host_problems)."""
-    _PROBLEMS[package.name] = f"{package.name} {package.version} was skipped: {why}: harness install --update"
+    _PROBLEMS[package.name] = f"{package.name} {package.version} was skipped: {why}: the-harness install --update"
 
 
 def host_problems() -> dict:
@@ -170,7 +170,7 @@ def require(name: str, what: str, provider: str):
         activate(packages)  # its folder on the import path, its host module found
         value = first(name)
     if value is None:
-        raise ValueError(f"no package gives {name} (harness install {provider})")
+        raise ValueError(f"no package gives {name} (the-harness install {provider})")
     return value
 
 

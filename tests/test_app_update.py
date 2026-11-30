@@ -121,7 +121,7 @@ class AppUpdateTests(TestCase):
             view = update.update(self.server, {"action": "check"})
         self.assertEqual(view["installer"], "pip")
         self.assertTrue(view["pip"]["newer"])
-        self.assertEqual(view["pip"]["command"], "harness update")
+        self.assertEqual(view["pip"]["command"], "the-harness update")
         self.assertIsNone(view["shell"])
 
     def test_the_app_update_setting_is_declared(self):
@@ -161,7 +161,7 @@ class PipUpdateTests(TestCase):
             self.assertEqual(core_update.latest()["version"], "99.0.0")
         self.assertEqual(asked.call_count, 1)
         self.assertIn("99.0.0 is available", core_update.notice())
-        self.assertIn("harness update", core_update.notice())
+        self.assertIn("the-harness update", core_update.notice())
 
     def test_the_terminal_does_not_ask_in_tests_or_when_off(self):
         with mock.patch.dict(os.environ, {core_update.ENV: "1"}):

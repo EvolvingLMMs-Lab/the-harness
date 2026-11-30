@@ -182,7 +182,7 @@ def add(life, source, log=None) -> dict:
     text = str(source or "").strip()
     rows = _kept(life.identity)
     if any(row["from"] == text for row in rows):
-        raise Problem(f"{text} is a skill source already", "harness skills update reads it again", code="source_exists")
+        raise Problem(f"{text} is a skill source already", "the-harness skills update reads it again", code="source_exists")
     taken = {row["id"] for row in rows}
     base = _slug(Path(text.split("#")[-1].rstrip("/")).stem or "source")[:24]
     identifier = base if base not in taken else next(f"{base}_{n}" for n in range(2, 1000) if f"{base}_{n}" not in taken)
@@ -198,7 +198,7 @@ def update(life, identifier=None, log=None) -> dict:
     log = log or (lambda message: None)
     rows = _kept(life.identity)
     if identifier and not any(row["id"] == identifier for row in rows):
-        raise Problem(f"no skill source {identifier!r}", "harness skills sources lists them", code="no_source")
+        raise Problem(f"no skill source {identifier!r}", "the-harness skills sources lists them", code="no_source")
     updated = {}
     for row in rows:
         if identifier in (None, row["id"]):
@@ -212,7 +212,7 @@ def remove(life, identifier, keep=False) -> dict:
     rows = _kept(life.identity)
     row = next((row for row in rows if row["id"] == identifier), None)
     if row is None:
-        raise Problem(f"no skill source {identifier!r}", "harness skills sources lists them", code="no_source")
+        raise Problem(f"no skill source {identifier!r}", "the-harness skills sources lists them", code="no_source")
     removed = []
     if not keep:
         for name in row.get("skills", []):

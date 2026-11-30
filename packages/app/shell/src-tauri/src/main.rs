@@ -1338,7 +1338,7 @@ fn refresh_command(state: &State, item: &MenuItem<Wry>) {
         if let Ok(found) = serde_json::from_str::<Value>(text.trim()) {
             let linked = found["on_path"].as_bool().unwrap_or(false);
             state.lock().unwrap().command = linked;
-            let _ = item.set_text(command_label(linked, chinese(), &tagged("harness", channel())));
+            let _ = item.set_text(command_label(linked, chinese(), &tagged("the-harness", channel())));
         }
     }
 }

@@ -154,7 +154,7 @@ document.addEventListener("DOMContentLoaded", () => {
 </script>"""
 
 
-SCRIPT = "harness view"
+SCRIPT = "the-harness view"
 # Filters: a header cell with data-filter="Name" makes its column filterable; each cell
 # lists its values in data-f, separated by "|". One bar (.filters) drives every
 # table.filterable on the page. Each column gets a checkbox dropdown: checked values in a
@@ -427,7 +427,7 @@ def experiment_row(name, group):
 
 RUNS_GUIDE = """
 <details class=guide><summary><b>How to read this table</b></summary><dl>
-<dt>Run</dt><dd>When the experiment started. One run is one <code>harness program</code> command: a set of
+<dt>Run</dt><dd>When the experiment started. One run is one <code>the-harness program</code> command: a set of
 episodes (task × seed) with the same model and settings. Click it to see its episodes.</dd>
 <dt>Rung</dt><dd>How much help the model gets. <b>R0</b>: it outputs one arm target per turn.
 <b>R1</b>: R0 plus fixed skills and a learned policy. <b>R2</b>: it writes Python programs that call skills, with event
@@ -437,17 +437,17 @@ every control tick. "− handlers" / "− verifier" are R4 with that part remove
 <dt>Tasks · seeds</dt><dd>Which RoboDojo tasks were run. The seed picks the layout: which objects, and where.</dd>
 <dt>Successes</dt><dd>Episodes the RoboDojo evaluator counted as complete, out of the scored episodes.
 "+N dropped": episodes the simulator dropped as unstable; RoboDojo does not score them.</dd>
-<dt>Score</dt><dd>RoboDojo's main metric, 0–100, as <code>harness report</code> computes it. A success counts
+<dt>Score</dt><dd>RoboDojo's main metric, 0–100, as <code>the-harness report</code> computes it. A success counts
 100; a failure counts its partial progress (the evaluator's process score). Episodes that crashed count 0.</dd>
-<dt>Suites</dt><dd>A folder whose subfolders are runs of several tasks (e.g. a <code>harness run</code>
+<dt>Suites</dt><dd>A folder whose subfolders are runs of several tasks (e.g. a <code>the-harness run</code>
 output) gets a row in the Suites table: Score / SR per capability dimension (the mean over its tasks) and overall
-(the mean of the five dimensions), computed by <code>harness report</code>'s own code over the episodes of those
+(the mean of the five dimensions), computed by <code>the-harness report</code>'s own code over the episodes of those
 runs, as on RoboDojo's leaderboard. <b>Overall</b> is the benchmark number: it is shown only when every
-task of every dimension has a scored episode, exactly as <code>harness report</code>. <b>Partial overall*</b>
+task of every dimension has a scored episode, exactly as <code>the-harness report</code>. <b>Partial overall*</b>
 is the same average (the mean of the five dimensions, each over its tasks) over only the tasks that have
 scored episodes, with their count. It stands in when tasks are missing (e.g. a task that could not load, or
 one whose episodes were all dropped) but is then not comparable to the leaderboard, which is why it is marked
-with *. When every task is scored it reads "= Overall". A folder holding runs of different rungs or models pools them, as <code>harness report</code> does; the
+with *. When every task is scored it reads "= Overall". A folder holding runs of different rungs or models pools them, as <code>the-harness report</code> does; the
 row lists every rung and model it contains.</dd>
 <dt>Ended</dt><dd><b>finished</b>: the model said it was done. <b>out of budget</b>: it used up its model
 calls, time or cost limit. <b>step limit</b>: the task's simulation step limit ran out. <b>error</b>: the
@@ -556,7 +556,7 @@ def suites_html(experiments):
             + "".join(f"<th>{escape(d)}<br><small>Score / SR</small></th>" for d in _scores().DIMENSIONS)
             + "<th>Overall<br><small>Score / SR<br>all 42 tasks</small></th>"
             + "<th>Partial overall*<br><small>Score / SR<br>tasks scored only</small></th><th>Cost</th></tr>")
-    return (f"<h2>Suites · {len(rows)}</h2><p>Score / SR as <code>harness report</code> computes them, over the "
+    return (f"<h2>Suites · {len(rows)}</h2><p>Score / SR as <code>the-harness report</code> computes them, over the "
             f"episodes of the folder's task runs. <b>Overall</b> is the benchmark number and needs every task; "
             f"<b>Partial overall*</b> is the same average over only the tasks that have scored episodes, so it is "
             f"not comparable to the leaderboard when tasks are missing.</p>{head}{''.join(rows)}</table>")

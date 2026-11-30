@@ -59,7 +59,7 @@ MANIFEST_KEYS = {
     "weights": "[[weights]] entries: dir below the deploy's weights root and one source "
                f"({', '.join(WEIGHT_SOURCES)}), with include/exclude globs, a dataset's root, and parallel "
                "(files at once, for many small ones); downloaded with the service",
-    "needs_files": "paths that must exist before it can start (checked by harness doctor and up)",
+    "needs_files": "paths that must exist before it can start (checked by the-harness doctor and up)",
     "notes": "anything an operator should know",
 }
 

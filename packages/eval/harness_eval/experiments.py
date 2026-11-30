@@ -50,11 +50,11 @@ EXPERIMENT_KEYS = {
     "dev_layout_dir": "development layouts' directory (default <RoboDojo>/harness_dev_layouts/arx_x5)",
     "deploy": "the deploy to resolve against (else --deploy or $HARNESS_DEPLOY)",
     "strict": "fail instead of dropping a skill or service (default: true for eval layouts)",
-    "endpoint": "`harness program`: a worker that already runs",
+    "endpoint": "`the-harness program`: a worker that already runs",
     "timeout_seconds": "worker request timeout (default 600)",
     "budget": "max_wall_seconds, max_cost_usd, max_model_calls per episode; max_total_cost_usd per suite",
     "worker": "options of the bench's worker: the keys of its bench.toml [worker]",
-    "suite": "options of `harness run` (boot_timeout, ...)",
+    "suite": "options of `the-harness run` (boot_timeout, ...)",
     "overrides": "[overrides.agent] and [overrides.model]: changes for this experiment only",
 }
 # Keys that make a file an experiment rather than an agent file.

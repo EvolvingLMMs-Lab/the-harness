@@ -96,9 +96,9 @@ check = "harness_computer.workspaces:browser_area"
 default = "off"
 kind = "choice"
 choices = ["off", "on"]
-about = "record the screen of each conversation (screen.mkv beside its trace, each frame with its time), for harness replay: where its browser windows show (tiled, cascade), or a desktop conversation's whole screen with its pointer (Windows; Linux on X11)"
+about = "record the screen of each conversation (screen.mkv beside its trace, each frame with its time), for the-harness replay: where its browser windows show (tiled, cascade), or a desktop conversation's whole screen with its pointer (Windows; Linux on X11)"
 title = { en = "Record the screen", zh = "录屏" }
-about_zh = "为每个对话录屏（trace 旁边的 screen.mkv，每帧带时间），给 harness replay 用：显示出来的浏览器窗口，或者桌面对话的整个屏幕和指针（Windows；Linux 的 X11）。"
+about_zh = "为每个对话录屏（trace 旁边的 screen.mkv，每帧带时间），给 the-harness replay 用：显示出来的浏览器窗口，或者桌面对话的整个屏幕和指针（Windows；Linux 的 X11）。"
 labels = { off = { en = "Off", zh = "关" }, on = { en = "On", zh = "开" } }
 
 [computer.displays]

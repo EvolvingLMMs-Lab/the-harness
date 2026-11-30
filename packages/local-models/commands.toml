@@ -2,5 +2,5 @@
 services = "the model services there are (services/*.toml)"
 up = "start the services of a deploy"
 down = "stop the services of a deploy"
-status = "the services of a deploy (harness status NAME, or --deploy)"
+status = "the services of a deploy (the-harness status NAME, or --deploy)"
 fetch = "download the weights of services"

@@ -55,7 +55,7 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
 
         model = providers.ready(data())
         if not model["ready"]:
-            problems.append(f"no model set up ({model['provider']}: {model['key_env']} is not set): run harness once "
+            problems.append(f"no model set up ({model['provider']}: {model['key_env']} is not set): run the-harness once "
                             "in a terminal, or export the key")
     installed = [service_status(deploy, name) for name in names if name in deploy.services
                  and deploy.placement(name).mode != "off"]
@@ -73,7 +73,7 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
                 problems.append(f"{name}: external URL {placement.url} does not answer")
             continue
         if not service_status(deploy, name)["installed"]:
-            notes.append(f"{name}: not installed yet; the first run that uses it installs it (or: harness install "
+            notes.append(f"{name}: not installed yet; the first run that uses it installs it (or: the-harness install "
                          f"{name})")
             argv = None
         else:
@@ -93,7 +93,7 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
             problems.append(f"{name}: GPU {placement.gpu} does not exist here")
         port = deploys.port(deploy, name)
         if rows[name].get("up") and not rows[name].get("started_by_harness"):
-            notes.append(f"{name}: port {port} already answers (started outside harness up); it will be used as is")
+            notes.append(f"{name}: port {port} already answers (started outside the-harness up); it will be used as is")
     for (index, _group), need in groups.items():
         planned[index] = planned.get(index, 0.0) + need
     for index, need in sorted(planned.items()):

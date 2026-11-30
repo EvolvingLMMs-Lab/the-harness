@@ -54,7 +54,7 @@ MODEL_KEYS = {
     "service": "a service of the deploy instead of a hosted model: its client config, with this role's keys on top",
     "backend": "openrouter (default), openai_chat (any OpenAI-compatible server) or one a package provides "
                "(acp: an ACP agent answers as the model, the external-agents package)",
-    "agent": "acp: the agent, acp:<id> as harness agents list names it",
+    "agent": "acp: the agent, acp:<id> as the-harness agents list names it",
     "mode": "acp: the agent's session mode (default: the first it offers that asks before it acts)",
     "session_meta": "acp: fields added to the _meta of the agent's new sessions",
     "model_options": "acp: extra session/set_config_option values ({config_id: value}, e.g. context, fast, thinking)",
@@ -187,7 +187,7 @@ def package_transport(config: dict):
             return transport
     backend = config.get("backend")
     raise ValueError(f"no installed package provides the {backend} model backend"
-                     + (": harness install external-agents" if backend == "acp" else ""))
+                     + (": the-harness install external-agents" if backend == "acp" else ""))
 
 
 class ChatModel:

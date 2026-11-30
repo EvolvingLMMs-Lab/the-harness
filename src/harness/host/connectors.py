@@ -71,7 +71,7 @@ def mcp_servers(directory=None) -> list:
 def _record(settings, name: str) -> dict:
     record = next((row for row in settings.get().get("connectors", []) if row.get("id") == name), None)
     if record is None:
-        raise Problem(f"no MCP server called {name!r}", "harness mcp list shows the ones there are",
+        raise Problem(f"no MCP server called {name!r}", "the-harness mcp list shows the ones there are",
                       code="no_mcp_server")
     return record
 
@@ -95,7 +95,7 @@ def mcp_add(name: str, *, command=None, args=(), url=None, env=None, headers=Non
     settings, credentials = _settings(directory)
     records = [row for row in settings.get().get("connectors", []) if isinstance(row, dict)]
     if any(row.get("id") == name for row in records):
-        raise Problem(f"an MCP server called {name!r} is there already", f"remove it first (harness mcp remove "
+        raise Problem(f"an MCP server called {name!r} is there already", f"remove it first (the-harness mcp remove "
                       f"{name}), or pick another name", code="mcp_exists")
     record = {"id": name, "name": str(title or name), "enabled": True,
               "allowed_tools": ["*"] if tools is None else [str(tool) for tool in tools]}
@@ -161,7 +161,7 @@ def mcp_test(name: str, directory=None) -> dict:
 
             if shutil.which(config["command"]) is None and not Path(config["command"]).is_file():
                 raise Problem(f"{name}: the command {config['command']!r} is not on this computer",
-                              "install it, or give its full path (harness mcp remove, then add again)",
+                              "install it, or give its full path (the-harness mcp remove, then add again)",
                               code="mcp_command")
             log = Path(tempfile.mkdtemp(prefix="harness-mcp-test-")) / "server.log"
             client = StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
@@ -259,7 +259,7 @@ def agent_add(name: str, argv=None, *, env=()) -> dict:
         raise
     except (ValueError, OSError, RuntimeError) as error:
         raise Problem(f"the agent {name} could not be connected: {error}",
-                      "harness agents list --registry lists the registry's agents; harness agents add NAME -- "
+                      "the-harness agents list --registry lists the registry's agents; the-harness agents add NAME -- "
                       "COMMAND adds one of your own", code="agent_unavailable") from None
 
 
@@ -269,7 +269,7 @@ def agent_remove(identifier: str) -> dict:
     try:
         _hook("agent_remove")(identifier)
     except (ValueError, OSError) as error:
-        raise Problem(f"{identifier} is not connected: {error}", "harness agents list shows the ones that are",
+        raise Problem(f"{identifier} is not connected: {error}", "the-harness agents list shows the ones that are",
                       code="no_agent") from None
     return {"removed": identifier}
 
@@ -298,7 +298,7 @@ def _agent_id(identifier: str) -> str:
     """The id of the agent a person named: acp:<name>, or their own command acp:custom/<name>."""
     identifier = str(identifier or "").strip()
     if not identifier:
-        raise Problem("name the agent", "harness agents list shows them", code="no_agent")
+        raise Problem("name the agent", "the-harness agents list shows them", code="no_agent")
     if identifier.startswith("acp:"):
         return identifier
     known = {row["id"] for row in agents()}

@@ -122,7 +122,7 @@ def view(server, pip=None) -> dict:
     if installer == "pip":
         found = pip if pip is not None else cached()
         answer["pip"] = {**found, "newer": bool(found.get("version")) and newer(found["version"], __version__),
-                         "command": "harness update"}
+                         "command": "the-harness update"}
     return answer
 
 

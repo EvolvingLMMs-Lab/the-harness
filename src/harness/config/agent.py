@@ -56,7 +56,7 @@ KNOWLEDGE_DOC = ("what the agent knows of the environment: \"learned\" (the defa
                  "may load)")
 # The keys of configs/default.toml (and of an agent file that includes it).
 AGENT_KEYS = {
-    "description": "one line, shown by harness config and the run viewer",
+    "description": "one line, shown by the-harness config and the run viewer",
     "prompt": "the prompt: a pack directory (assembled for the enabled skills) or files, in order; or a table "
               "of them by embodiment kind; without one, the prompt of the kind's package",
     "mode": "program (default: the model writes programs) or direct (one action per call)",
@@ -143,16 +143,16 @@ RUNTIME_KEYS = {
     "mode": "written by the resolution from the agent's mode",
     "actions": "written by the resolution: direct mode's action vocabulary (the agent's actions)",
     "physical": "the physical-input policy of this run over the user's settings (a package's "
-                "harness_computer/physical.py): {level, rules}; harness run EXPERIMENT sets it from --physical, "
+                "harness_computer/physical.py): {level, rules}; the-harness run EXPERIMENT sets it from --physical, "
                 "--allow-app, --deny-app, --ask-app",
     "privacy": "what the model learns of the user's windows in this run, over the user's settings (the computer "
-               "package's harness_computer/privacy.py): {level, rules}; harness run EXPERIMENT sets the level "
+               "package's harness_computer/privacy.py): {level, rules}; the-harness run EXPERIMENT sets the level "
                "from --window-details",
     "pointer": "written by the resolution: the pointer role's client config",
     "policies": "written by the resolution: the learned policies' client configs",
     "python": "the kernel's interpreter (default the conversation's)",
     "reactive_budget_ms": "total time for reactive callbacks on a control period (default 5 ms)",
-    "sandbox": "written by `harness run` for an active run only: the bench's [sandbox] (runtime/learning/active.py), the "
+    "sandbox": "written by `the-harness run` for an active run only: the bench's [sandbox] (runtime/learning/active.py), the "
                "practice sandbox its kernel gets; a task run never has one",
     "reaction_delay_ms": "time between an observation and the action decided on it, rounded up to whole control "
                          "periods (runtime/tick.py): 0 (the default) for development and practice; 150-200 for a "

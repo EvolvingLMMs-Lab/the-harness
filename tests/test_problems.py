@@ -39,7 +39,7 @@ class SaidTests(unittest.TestCase):
         found = problems.from_log(TRACEBACK, "host.log", what="the session host exited (1) while starting")
         self.assertIn("in the package agent", found.reason)
         self.assertIn("ImportError: cannot import name 'SpendingLimit'", found.reason)
-        self.assertIn("harness install --update agent", found.fix)
+        self.assertIn("the-harness install --update agent", found.fix)
         self.assertEqual(found.log, "host.log")
 
     def test_a_log_without_a_traceback_gives_its_last_line(self):
@@ -56,7 +56,7 @@ class DataTests(unittest.TestCase):
             with self.assertRaises(Problem) as raised:
                 check_data(Path(folder))
         self.assertIn("newer The Harness (9.0.0)", raised.exception.reason)
-        self.assertIn("harness update", raised.exception.fix)
+        self.assertIn("the-harness update", raised.exception.fix)
 
 
 class LeftOutTests(unittest.TestCase):

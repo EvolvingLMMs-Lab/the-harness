@@ -142,7 +142,7 @@ def stop(deploy, name: str, *, grace: float = 15.0, log=print) -> bool:
     started = record(deploy, name)
     pid = (started or {}).get("pid")
     if not _alive(pid):
-        log(f"{name}: not started by harness up here")
+        log(f"{name}: not started by the-harness up here")
         _record_path(deploy, name).unlink(missing_ok=True)
         return False
     _terminate(pid, (signal.SIGINT, signal.SIGTERM, signal.SIGKILL), grace)

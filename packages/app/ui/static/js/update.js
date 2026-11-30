@@ -126,7 +126,7 @@ function aboutState() {
     if (st.installer === 'pip') {
         const p = st.pip || {}
         const line = p.newer ? tt(`PyPI 上有 ${p.version}。`, `PyPI has ${p.version}.`) : p.version ? tt(`已是最新（PyPI：${p.version}）。`, `Up to date (PyPI: ${p.version}).`) : ''
-        return `<p>${esc(line)} ${tt('通过 pip 安装的版本请在终端运行', 'Installed via pip; update by running')} <code>harness update</code>${tt('。', '.')}${p.error ? ` <span class="c-failed">${esc(p.error)}</span>` : ''}</p>`
+        return `<p>${esc(line)} ${tt('通过 pip 安装的版本请在终端运行', 'Installed via pip; update by running')} <code>the-harness update</code>${tt('。', '.')}${p.error ? ` <span class="c-failed">${esc(p.error)}</span>` : ''}</p>`
     }
     const s = st.shell || {}
     const pct = s.total ? Math.round((s.got / s.total) * 100) : null
