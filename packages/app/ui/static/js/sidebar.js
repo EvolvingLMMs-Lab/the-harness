@@ -9,6 +9,7 @@ import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
 import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
+import { renderAvatarHtml } from './avatars.js'
 import { buildInboxModel, markableReadChats, renderInboxHtml } from './inbox.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
@@ -493,7 +494,11 @@ export function draw(app) {
         }
     }
     const me = app.identity
-    $('.pg-me .pg-avatar').textContent = (me.name || me.id || '?').slice(0, 1).toUpperCase()
+    const avEl = $('.pg-me .pg-avatar')
+    if (avEl) {
+        const nextAv = renderAvatarHtml(me, { size: 26 })
+        if (avEl._html !== nextAv) { avEl._html = nextAv; avEl.innerHTML = nextAv }
+    }
     $('.pg-me b').textContent = me.name || me.id
     $('.pg-me small').textContent = me.name && me.name !== me.id ? me.id : ''
 }

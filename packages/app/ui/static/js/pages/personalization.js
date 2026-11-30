@@ -6,15 +6,20 @@ import { esc, tt } from '../i18n.js'
 import { post } from '../api.js'
 import { on, flash, lock, empty, problem } from '../ui.js'
 import { failed } from '../api.js'
+import { renderAvatarPickerHtml, wireAvatarPicker } from '../avatars.js'
 
 export const identity = true
 let c = null
+let lastPersona = null
 
 export async function draw(ctx) {
     c = ctx
     const p = await ctx.get('/api/app/persona', { identity: ctx.id })
     if (!p) return problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
+    lastPersona = p
+    const identObj = { id: ctx.id, avatar_preset: p.avatar_preset, has_avatar: !!p.has_avatar, avatar_mtime: p.avatar_mtime || 0 }
     return `<p>${''} <code>${esc(p.folder || `agents/${ctx.id}/`)}</code></p>`
+        + `<div class="sr" data-avatar-row><div><b>${tt('头像', 'Avatar')}</b><small data-av-status role="status"></small></div><div class="ctl">${renderAvatarPickerHtml({ preset: p.avatar_preset || 'ghost-cyan', existingIdentity: identObj })}</div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${'id '}${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
         + `<div class="lg">${tt('人设文件', 'Persona files')}</div>`
         + (p.files.length ? p.files.map((f) => `<div class="file" data-file="${esc(f.name)}"><div class="fn"><span>${esc(f.name)}</span><span class="fs" role="status"></span><button type="button" data-act="persona-edit" data-arg="${esc(f.name)}">${tt('编辑', 'Edit')}</button></div><pre>${esc(f.text || tt('（空）', '(empty)'))}</pre></div>`).join('')
@@ -23,6 +28,40 @@ export async function draw(ctx) {
 }
 
 export function wire(ctx, pane) {
+    const p = lastPersona || {}
+    const avState = {
+        avatarPreset: p.avatar_preset || 'ghost-cyan',
+        avatarDataUrl: '',
+        existingHasAvatar: !!p.has_avatar,
+        clearCustomAvatar: false,
+        existingIdentity: { id: ctx.id, avatar_preset: p.avatar_preset, has_avatar: !!p.has_avatar, avatar_mtime: p.avatar_mtime || 0 },
+    }
+    const avStatus = pane.querySelector('[data-av-status]')
+    wireAvatarPicker(pane, avState, {
+        onChange: async (st, err) => {
+            if (err) {
+                if (avStatus) avStatus.innerHTML = `<span class="c-failed">${esc(err.message || String(err))}</span>`
+                return
+            }
+            if (avStatus) avStatus.textContent = tt('保存中…', 'Saving…')
+            const body = {
+                identity: ctx.id,
+                ...(st.avatarDataUrl ? { avatar_png_b64: st.avatarDataUrl } : { avatar_preset: st.avatarPreset, clear: !!st.clearCustomAvatar }),
+            }
+            const r = await post('/api/app/avatar', body)
+            if (!r.ok) {
+                if (avStatus) avStatus.innerHTML = `<span class="c-failed">${esc(r.error || tt('保存失败', 'Failed to save'))}</span>`
+                return
+            }
+            st.existingHasAvatar = !!(r.data && r.data.has_avatar)
+            st.existingIdentity = { id: ctx.id, ...(r.data || {}) }
+            st.avatarDataUrl = ''
+            st.clearCustomAvatar = false
+            if (avStatus) avStatus.innerHTML = `<span class="c-done">${tt('已保存', 'Saved')}</span>`
+            setTimeout(() => { if (avStatus) avStatus.textContent = '' }, 2000)
+            if (ctx.app && ctx.app.reloadIdentities) ctx.app.reloadIdentities()
+        },
+    })
     const name = pane.querySelector('[data-rename] input')
     name.dataset.was = name.value
     name.onchange = () => lock(name, post('/api/agent/identity', { action: 'rename', id: ctx.id, name: name.value }).then((r) => {
