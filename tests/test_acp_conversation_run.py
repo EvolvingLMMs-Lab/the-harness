@@ -991,6 +991,90 @@ class AcpConversationRunTests(unittest.TestCase):
             run.close()
             thread.join(timeout=5)
 
+    def test_life_extra_tools_expose_mcp_schemas_and_native_acp_artifact_notes(self):
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+        from harness_external_agents.tool_bridge import DEFAULT_MAX_SCHEMA_BYTES, HostToolServer
+
+        env_home = str(self.root / "home-schema")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("schema-bot", create=True)
+            life = Life(identity, model=lambda: type("M", (), {"model": "default", "images": False})())
+            sess = life._session("main")
+            try:
+                tools = sess._life_tools()
+                server = HostToolServer({"life": tools})
+                try:
+                    descriptors = server.list_descriptors()
+                    encoded = json.dumps({"tools": descriptors}, ensure_ascii=False).encode("utf-8")
+                    self.assertLessEqual(len(encoded), DEFAULT_MAX_SCHEMA_BYTES)
+                    by_name = {row["name"]: row for row in descriptors}
+
+                    # Extra tools must expose real JSON Schemas instead of empty **kwargs shells.
+                    wa = by_name["life__write_artifact"]
+                    self.assertIn("Artifact panel", wa["description"])
+                    self.assertEqual(wa["inputSchema"]["required"], ["content"])
+                    self.assertEqual(
+                        set(wa["inputSchema"]["properties"]),
+                        {"content", "name", "title", "summary", "request_approval"},
+                    )
+                    self.assertEqual(wa["inputSchema"]["properties"]["request_approval"]["type"], "boolean")
+
+                    for tool_name, expected_keys in (
+                        ("life__calendar", {"op", "title", "at", "until", "kind", "repeat", "mine", "note", "id"}),
+                        ("life__persona", {"name", "soul", "mode"}),
+                        ("life__intend", {"op", "what", "at", "in_minutes", "after_event", "kind", "id"}),
+                        ("life__place_policy", {"place", "proactive"}),
+                        ("life__tree_evolve", {"op", "name", "about", "when", "do", "under", "before"}),
+                        ("life__read_skill", {"name"}),
+                    ):
+                        self.assertIn(tool_name, by_name)
+                        self.assertTrue(expected_keys.issubset(set(by_name[tool_name]["inputSchema"]["properties"])))
+                        self.assertNotEqual(by_name[tool_name]["description"], f"Call host tool {tool_name}.")
+
+                    # Round-trip invoking life__write_artifact through HostToolServer writes the chat artifact.
+                    inv = server.invoke("life__write_artifact", {
+                        "name": "implementation_plan.md",
+                        "title": "Plan",
+                        "summary": "Summary",
+                        "content": "# Plan\nDetails",
+                        "request_approval": True,
+                    })
+                    self.assertTrue(inv["ok"], inv)
+                    self.assertTrue((life.chats.folder("main") / "artifacts" / "implementation_plan.md").is_file())
+                finally:
+                    server.close()
+
+                # Native ACP notes direct plans to host MCP tool `life__write_artifact` and never leak `<python>`/`<done>`.
+                native_notes = life.notes("main", job_kind="owner", native_agent=True)
+                self.assertIn("life__write_artifact", native_notes)
+                self.assertIn("Artifact panel", native_notes)
+                self.assertNotIn("<python>", native_notes)
+
+                wake_native_notes = life.notes("main", job_kind="wake", native_agent=True)
+                self.assertIn("end_turn_silent", wake_native_notes)
+                self.assertNotIn("<done>", wake_native_notes)
+                self.assertNotIn("<python>", wake_native_notes)
+
+                # Plan mode on native ACP also targets life__write_artifact.
+                life.chats.update("main", mode="plan")
+                plan_native_notes = life.notes("main", job_kind="owner", native_agent=True)
+                self.assertIn("Mode: Plan", plan_native_notes)
+                self.assertIn("life__write_artifact", plan_native_notes)
+
+                # Built-in (non-native) sessions retain their existing Python tool guidance.
+                builtin_notes = life.notes("main", job_kind="owner", native_agent=False)
+                self.assertIn("life.write_artifact", builtin_notes)
+                self.assertIn("<python>", builtin_notes)
+
+                # Session._dynamic_system forwards native_agent=True to life.notes.
+                sess._task_run = type("FakeNativeRun", (), {"native_agent": True})()
+                dyn = sess._dynamic_system()
+                self.assertIn("life__write_artifact", dyn)
+                self.assertNotIn("<python>", dyn)
+            finally:
+                sess.close()
+
 
 if __name__ == "__main__":
     unittest.main()

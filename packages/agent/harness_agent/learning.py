@@ -545,14 +545,15 @@ class Learning:
                                         "source": read(self.skills_root / path.stem / "origin.json", {}, recover=True)})
         return sorted(rows.values(), key=lambda row: row["name"])
 
-    def notes(self, chat) -> str:
+    def notes(self, chat, *, native_agent=False) -> str:
         """Names and descriptions of its skills, for the model (the full text when used)."""
         if self.mode() == "off":
             return ""
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
         if not rows:
             return ""
-        return "Your skills (read one with life.read_skill(name)):\n" + "\n".join(
+        reader = "life__read_skill(name=...)" if native_agent else "life.read_skill(name)"
+        return f"Your skills (read one with {reader}):\n" + "\n".join(
             f"- {row['name']}: {row.get('description') or ''} [{row['evidence']}]" for row in rows[:60])
 
     def undo(self, name) -> dict:

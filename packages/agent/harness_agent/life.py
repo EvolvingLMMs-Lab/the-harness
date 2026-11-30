@@ -1929,7 +1929,9 @@ class Life:
                               chats=self.chats, place=place, bound_place=meta.get("place"),
                               actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
                               runner_factory=bound_factory)
-            session.notes = lambda chat=chat, job_kind="owner": self.notes(chat, job_kind=job_kind)
+            session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
+                chat, job_kind=job_kind, native_agent=native_agent
+            )
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
@@ -1950,7 +1952,7 @@ class Life:
             self.sessions[chat] = session
         return session
 
-    def notes(self, chat, *, job_kind="owner") -> str:
+    def notes(self, chat, *, job_kind="owner", native_agent=False) -> str:
         """What the model is told beside the chat: operational state, tree of reactions,
         intentions, and (on autonomous wakes only) personality-neutral wake guidance."""
         lines = []
@@ -1967,7 +1969,8 @@ class Life:
                                "think less often and pick cheaper things.")
             else:
                 budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
-            lines.append(WAKE.format(
+            wake_tpl = WAKE_NATIVE if native_agent else WAKE
+            lines.append(wake_tpl.format(
                 budget=budget_note,
                 proactive=self.identity.settings().get("proactive", "on")
                 + (" (paused on its own)" if self.paused_own else ""),
@@ -1978,21 +1981,38 @@ class Life:
             lines.append("Intentions you left here: " + json.dumps(mine, ensure_ascii=False))
         for name, hook in list(self.hooks.items()):
             if name.startswith("notes:"):
-                text = hook(chat)
+                params = inspect.signature(hook).parameters
+                text = hook(chat, native_agent=native_agent) if "native_agent" in params else hook(chat)
                 if text:
                     lines.append(text)
         meta = self.chats.meta(chat)
         if self._chat_mode(chat) == "plan":
-            lines.append('Mode: Plan. Read-only: inspect if needed, then write the full design/implementation plan '
-                         'as a local Markdown artifact by calling life.write_artifact(name="implementation_plan.md", '
-                         'title="short title", summary="1-2 sentence summary", content="# ...", request_approval=True), '
-                         'and reply concisely asking the owner to review and approve it. '
-                         'Do not edit project source files or run commands with side effects until approved.')
+            if native_agent:
+                lines.append('Mode: Plan. Read-only: inspect if needed, then publish the full design/implementation plan '
+                             "to this chat's Artifact panel by calling the host MCP tool "
+                             'life__write_artifact(name="implementation_plan.md", title="short title", '
+                             'summary="1-2 sentence summary", content="# ...", request_approval=True) '
+                             '(do not write only to a private/local agent artifact directory), '
+                             'and reply concisely asking the owner to review and approve it. '
+                             'Do not edit project source files or run commands with side effects until approved.')
+            else:
+                lines.append('Mode: Plan. Read-only: inspect if needed, then write the full design/implementation plan '
+                             'as a local Markdown artifact by calling life.write_artifact(name="implementation_plan.md", '
+                             'title="short title", summary="1-2 sentence summary", content="# ...", request_approval=True), '
+                             'and reply concisely asking the owner to review and approve it. '
+                             'Do not edit project source files or run commands with side effects until approved.')
         else:
-            lines.append('For a full design/implementation plan or spec before coding, save it as a local Markdown '
-                         'artifact with life.write_artifact(name="implementation_plan.md", title="...", '
-                         'summary="...", content="# ...", request_approval=True) so the owner can review the .md '
-                         'file directly (do not create artifacts for short Q&A).')
+            if native_agent:
+                lines.append('For a full design/implementation plan or spec before coding, publish it to this chat\'s '
+                             'Artifact panel with the host MCP tool life__write_artifact(name="implementation_plan.md", '
+                             'title="...", summary="...", content="# ...", request_approval=True) instead of a '
+                             'private/local agent artifact folder so the owner can review and approve it directly in the app '
+                             '(do not create artifacts for short Q&A).')
+            else:
+                lines.append('For a full design/implementation plan or spec before coding, save it as a local Markdown '
+                             'artifact with life.write_artifact(name="implementation_plan.md", title="...", '
+                             'summary="...", content="# ...", request_approval=True) so the owner can review the .md '
+                             'file directly (do not create artifacts for short Q&A).')
         bound = self.places.get(meta.get("place")) if meta.get("kind") == "new" else None
         if bound is not None:
             copied = meta.get("copy") or {}
@@ -2026,7 +2046,7 @@ class Life:
                                 f"branch {copied['branch']}): nothing changes in the folder itself until that branch is "
                                 "merged, so say so when you report what was done." if copied.get("folder") else ""))
         if chat == MAIN or meta.get("kind") in ("new", "place"):
-            lines.append(OWNER_REACTION)
+            lines.append(OWNER_REACTION_NATIVE if native_agent else OWNER_REACTION)
             lines.append("Connected places and their proactive policy (off=muted, learn=read-only, do=full): " + json.dumps(
                 [{"id": p.id, "kind": p.kind, "title": p.row.get("title"), "online": p.online,
                   "proactive": places_module.proactive(self.identity, p.row)}
@@ -2493,10 +2513,10 @@ class Life:
             return {"error": str(error)}
         return {"added": row}
 
-    def _calendar_notes(self, chat) -> str:
+    def _calendar_notes(self, chat, *, native_agent=False) -> str:
         now = self.clock()
         soon = [r for r in self.calendar.week(now - 3600, now + 86400)["entries"] if r.get("planned")]
-        lines = [CALENDAR]
+        lines = [CALENDAR_NATIVE if native_agent else CALENDAR]
         if soon:
             lines.append("On the calendar in the next day: " + json.dumps(
                 [{"title": r["title"], "at": datetime.fromtimestamp(r["start"]).isoformat(timespec="minutes"),
@@ -3257,10 +3277,24 @@ Let your SOUL.md govern how you respond — every option below is an equal first
 - End silently with <done>brief reason</done> whenever silence fits your SOUL.md or nothing is needed.
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
+WAKE_NATIVE = """You were woken autonomously by an observation or due item.
+Let your SOUL.md govern how you respond — every option below is an equal first-class choice:
+- Speak to your owner (plain text) if your character and judgment say it is worth saying.
+- Perform read-only inspection or bounded work allowed by the place's proactive policy.
+- Leave a follow-up intention with the host MCP tool life__intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
+  or refine a recurring reaction rule with life__tree_evolve(...).
+- End silently by calling end_turn_silent(reason="...") whenever silence fits your SOUL.md or nothing is needed.
+{budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
+
 CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Add entries inside a <python> block with
 life.calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|reminder|plan",
 repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
 store it with life.remember(...) and do not do that kind of thing on your own."""
+
+CALENDAR_NATIVE = """Your calendar is an ordinary calendar you and your owner both use. Add entries with the host MCP tool
+life__calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|reminder|plan",
+repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
+store it with life__remember(...) and do not do that kind of thing on your own."""
 
 OWNER_REACTION = """When your owner tells you how to react to something and it is an objective condition needed even when
 you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree inside a <python> block:
@@ -3270,6 +3304,15 @@ CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]},
 {"fact":"battery|owner_active|working_in|asleep|pace_ok|proactive_mode|learning_mode","below|above|is|in|has":VALUE},
 or all/any/not of these. ANSWER is one of {"wake":True}, {"stop":True|{"place_kind":"desktop"}},
 {"remind":"text"}, {"skill":"name"}, {"nothing":True}. Preferences belong in life.remember(...), not the tree."""
+
+OWNER_REACTION_NATIVE = """When your owner tells you how to react to something and it is an objective condition needed even when
+you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree with the host MCP tool
+life__tree_evolve(op="add|edit|move|enable|disable|remove", name="short name", about="condition -> answer",
+when=CONDITION, do=ANSWER, under="learned_reactive|learned_proactive|None").
+CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]},
+{"fact":"battery|owner_active|working_in|asleep|pace_ok|proactive_mode|learning_mode","below|above|is|in|has":VALUE},
+or all/any/not of these. ANSWER is one of {"wake":True}, {"stop":True|{"place_kind":"desktop"}},
+{"remind":"text"}, {"skill":"name"}, {"nothing":True}. Preferences belong in life__remember(...), not the tree."""
 
 
 class Service:
