@@ -363,6 +363,32 @@ export function fold(records, now = Date.now() / 1000, extraLanes = []) {
         } else if (ev === 'task_step') {
             const k = r.kind || 'step'
             if (k === 'think' || k === 'status') continue
+            if (k === 'thought') {
+                const text = String(r.text || '').trim()
+                if (!text) continue
+                const secRaw = typeof r.seconds === 'number' ? r.seconds : 0
+                const dur = Number.isFinite(secRaw) && secRaw > 0 ? secRaw : 0
+                const start = typeof r.start_time === 'number' && Number.isFinite(r.start_time)
+                    ? r.start_time
+                    : Math.max(0, t - dur)
+                pushSpan('model', tt('模型', 'Model'), 'model', 1, {
+                    kind: 'thought',
+                    stepKind: 'thought',
+                    cls: 'model',
+                    status: 'done',
+                    start,
+                    end: t,
+                    duration: dur,
+                    title: tt('思考', 'Thought'),
+                    subtitle: clip(text, 72),
+                    preview: text,
+                    output: text,
+                    seq: r.seq ?? null,
+                    focusSeq: r.seq ?? null,
+                    stepKey: r.seq != null ? `s:${r.seq}` : null,
+                })
+                continue
+            }
             const failed = isStepFailed(r)
             if (k === 'cell' && !failed && turnHasSkills.has(currentTurn)) continue
             const secRaw = typeof r.seconds === 'number'
