@@ -147,18 +147,33 @@ class Learning:
         self.skills_root.mkdir(exist_ok=True)
         self.state_path = self.identity.directory / "learning-state.json"
         self.state = read(self.state_path, {})
+        self.reviews = {}            # chat -> when its last turn ended
+        self._dreaming = False
+        self._lock = threading.RLock()
         now = life.clock()
         if "last_consolidated" not in self.state:
             self.state["last_consolidated"] = now
             self.state.setdefault("unconsolidated_turns", 0)
             self.state.setdefault("last_activity", 0.0)
             self._save()
-        self.reviews = {}            # chat -> when its last turn ended
-        self._dreaming = False
-        self._lock = threading.RLock()
 
     def _save(self) -> None:
-        save(self.state_path, self.state)
+        with self._lock:
+            save(self.state_path, self.state)
+
+    def _record_diagnostic(self, kind: str, name: str, reason: str) -> None:
+        """Persist bounded rejection/validation diagnostics in learning-state.json instead of
+        silently swallowing PolicyCompiler or Tree.evolve errors."""
+        with self._lock:
+            diags = list(self.state.get("recent_diagnostics") or ())
+            diags.append({
+                "time": self.life.clock(),
+                "kind": str(kind),
+                "name": str(name),
+                "reason": str(reason)[:300],
+            })
+            self.state["recent_diagnostics"] = diags[-20:]
+            self._save()
 
     def mode(self) -> str:
         own = (self.identity.settings_section("learning") or {}).get("mode")
@@ -389,6 +404,7 @@ class Learning:
                     origin_chat=chat,
                 )
                 if not admitted["ok"]:
+                    self._record_diagnostic("reaction", str(proposal.get("name") or ""), admitted["reason"])
                     self.life.chats.record(chat, "learning_rejected", kind="reaction",
                                            name=str(proposal.get("name") or ""), reason=admitted["reason"])
                     return {"propose": "nothing", "why": admitted["reason"]}
@@ -411,6 +427,7 @@ class Learning:
                     origin={"chat": chat, "time": self.life.clock()},
                 )
             except (ValueError, TypeError) as error:
+                self._record_diagnostic("reaction", str(proposal.get("name") or ""), str(error))
                 self.life.chats.record(chat, "learning_rejected", kind="reaction",
                                        name=str(proposal.get("name") or ""), reason=str(error))
                 return {"propose": "nothing", "why": str(error)}

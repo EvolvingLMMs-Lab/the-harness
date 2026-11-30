@@ -682,6 +682,7 @@ class Life:
                 "id": row["id"],
                 "kind": row["kind"],
                 "title": row.get("title") or row["id"],
+                "proactive": places_module.proactive(self.identity, row),
                 **({"folder": row["folder"]} if row.get("folder") else {}),
                 **({"git": git_info} if git_info else {}),
             }
@@ -1392,6 +1393,10 @@ class Life:
                 return
         except (OSError, ValueError):
             pass
+        try:
+            has_mem = bool((self.identity.memory(private=True) or {}).get("entries"))
+        except Exception:
+            has_mem = False
         ev = {
             "kind": "world.ready",
             "scope": "world",
@@ -1400,8 +1405,16 @@ class Life:
             "addressed": False,
             "data": {
                 "first_start": True,
+                "has_user_profile": self._user_profile_populated(),
+                "has_memory": has_mem,
                 "places": [
-                    {"id": p.id, "kind": p.kind, "title": p.row.get("title") or p.id, "online": p.online}
+                    {
+                        "id": p.id,
+                        "kind": p.kind,
+                        "title": p.row.get("title") or p.id,
+                        "online": p.online,
+                        "proactive": places_module.proactive(self.identity, p.row),
+                    }
                     for p in self.places.values()
                 ],
             },
@@ -2686,14 +2699,26 @@ class Life:
             place_obj = self.places.get(place_id) if place_id else None
             primary = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
             rows = [r for r in self.chats.read(chat) if r.get("time", 0) >= started]
-            skills_used = sorted({
-                str(r.get("skill")) for r in rows
-                if r.get("event") == "task_step" and r.get("kind") == "skill" and r.get("skill")
-            })
-            verbs_used = sorted({
-                str(r.get("verb")) for r in rows
-                if r.get("event") == "action" and r.get("verb")
-            })
+            learned_names = {s["name"] for s in self.learning.skills() if not s.get("archived") and s.get("name")}
+            used_skills: set[str] = set()
+            verbs_set: set[str] = set()
+            for r in rows:
+                ev_kind_row = r.get("event")
+                if ev_kind_row == "task_step" and r.get("kind") == "skill" and r.get("skill"):
+                    used_skills.add(str(r["skill"]))
+                elif ev_kind_row == "action" and r.get("verb"):
+                    verb = str(r["verb"])
+                    verbs_set.add(verb)
+                    if verb == "read_skill" and isinstance(r.get("args"), dict) and r["args"].get("name"):
+                        used_skills.add(str(r["args"]["name"]))
+                    elif verb in learned_names:
+                        used_skills.add(verb)
+                elif ev_kind_row == "outcome" and isinstance(r.get("verb"), str) and r["verb"].startswith("skill "):
+                    sname = r["verb"][6:].strip()
+                    if sname:
+                        used_skills.add(sname)
+            skills_used = sorted(used_skills)
+            verbs_used = sorted(verbs_set)
             if answer:
                 decision = "replied"
             elif skills_used or verbs_used:
