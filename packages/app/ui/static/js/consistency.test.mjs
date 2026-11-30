@@ -146,6 +146,7 @@ test('filterCatalogModels supports multi-keyword search, relevance ranking, exac
     assert.deepEqual(descHit.items.map((m) => m.id), ['anthropic/claude-opus-4.6'])
 })
 
+<<<<<<< HEAD
 test('composer resolves chat model with 3-tier SSOT: chat override -> identity default -> global default', () => {
     const modelsList = [
         { id: 'm-dpsk', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
@@ -169,11 +170,22 @@ test('composer resolves chat model with 3-tier SSOT: chat override -> identity d
     // 4. Contract: app.js preserves current.model on app.identity and redraws composer on reloadIdentities,
     //    and composer.js passes app into defaultEntry(app) / ready(app) everywhere.
     const appJs = read('js/app.js')
-    assert.match(appJs, /app\.identity\s*=\s*\{\s*id:\s*current\.id,\s*name:\s*current\.name \|\| current\.id,\s*model:\s*current\.model \|\| ''\s*\}/)
+    assert.match(appJs, /\{\s*id:\s*current\.id,\s*name:\s*current\.name \|\| current\.id,\s*model:\s*current\.model \|\| ''\s*\}/)
     assert.match(appJs, /app\.reloadIdentities\s*=\s*async\s*\(\)\s*=>\s*\{[^}]*composer\.draw\(app\)/)
     const composerJs = read('js/composer.js')
     assert.match(composerJs, /models\.resolveDefaultEntry\(/)
     assert.match(composerJs, /models\.resolveChatModel\(/)
     assert.doesNotMatch(composerJs, /defaultEntry\(\s*\)/, 'composer.js must always pass app into defaultEntry(app)')
     assert.doesNotMatch(composerJs, /ready\(\s*\)/, 'composer.js must always pass app into ready(app)')
+})
+
+test('useIdentity invalidates in-flight pulls/streams with an epoch and updates app.identity before clearing app.last', () => {
+    const appJs = read('js/app.js')
+    assert.match(appJs, /let identityEpoch = 0/, 'app.js must track a monotonic identityEpoch')
+    assert.match(appJs, /function resetIdentitySessionState\(/, 'app.js must centralize identity switch reset')
+    assert.match(appJs, /if \(epoch !== identityEpoch \|\| app\.chat !== chat \|\| app\.identity\.id !== id\) return/, 'applyChatPayload and read must reject stale-epoch responses')
+    assert.match(appJs, /const want = `\$\{epoch\}:\$\{id\}\/\$\{chat\}`/, 'SSE streamKey must include identityEpoch')
+    assert.match(appJs, /const epoch = resetIdentitySessionState\(\{ id, name:/, 'useIdentity must update app.identity and bump identityEpoch before awaiting loadIdentity')
+    assert.match(appJs, /if \(prevId && prevId !== current\.id\) resetIdentitySessionState\(next\)/, 'loadIdentity must also reset cursors on out-of-band identity change')
+    assert.match(appJs, /if \(!pulling \|\| pulling\.epoch !== epoch\)/, 'pull() must not reuse an in-flight pull from a previous identity epoch')
 })

@@ -331,13 +331,20 @@ app.updatePendingFiles = (chat, clientId, files) => {
 }
 
 // Read the open chat: its record after what is held, the reply being written, its queue.
-let pulling = null
+let identityEpoch = 0
+let pulling = null // { epoch, promise }
 function pull(opts = {}) {
-    if (!pulling) pulling = read(opts).finally(() => { pulling = null })
-    return pulling
+    const epoch = identityEpoch
+    if (!pulling || pulling.epoch !== epoch) {
+        const promise = read({ ...opts, epoch }).finally(() => {
+            if (pulling && pulling.promise === promise) pulling = null
+        })
+        pulling = { epoch, promise }
+    }
+    return pulling.promise
 }
-function applyChatPayload(id, chat, got, { fromStream = false, initial = false } = {}) {
-    if (app.chat !== chat || app.identity.id !== id) return
+function applyChatPayload(id, chat, got, { fromStream = false, initial = false, epoch = identityEpoch } = {}) {
+    if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     delete app.problems[chat]
     app.loaded[chat] = true
     if (got.meta) {
@@ -408,9 +415,9 @@ function closeChatStream() {
     streamKey = ''; streamUp = false
 }
 function ensureChatStream() {
-    const id = app.identity.id, chat = app.chat
+    const id = app.identity.id, chat = app.chat, epoch = identityEpoch
     if (!id || app.view !== 'chat' || app.isDraft(chat) || typeof EventSource !== 'function') { closeChatStream(); return }
-    const want = `${id}/${chat}`
+    const want = `${epoch}:${id}/${chat}`
     if (chatStream && streamKey === want && chatStream.readyState !== EventSource.CLOSED) return
     closeChatStream()
     streamKey = want
@@ -419,22 +426,22 @@ function ensureChatStream() {
         + (tok ? `&token=${encodeURIComponent(tok)}` : '')
     const es = new EventSource(u)
     chatStream = es
-    es.onopen = () => { if (chatStream === es) streamUp = true }
+    es.onopen = () => { if (chatStream === es && epoch === identityEpoch) streamUp = true }
     es.addEventListener('chat', (ev) => {
-        if (chatStream !== es) return
+        if (chatStream !== es || epoch !== identityEpoch) return
         streamUp = true
-        try { applyChatPayload(id, chat, JSON.parse(ev.data), { fromStream: true }) } catch { /* ignore */ }
+        try { applyChatPayload(id, chat, JSON.parse(ev.data), { fromStream: true, epoch }) } catch { /* ignore */ }
     })
     es.onerror = () => { if (chatStream === es) streamUp = false }
 }
 
-async function read({ initial = false } = {}) {
+async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id || app.isDraft(chat)) return
     const after = app.last[chat] || 0
     const query = after === 0 ? { all: 1, slim: 1 } : { limit: 0, slim: 1 }
     const [got, queue] = await Promise.all([agent.chat(id, chat, after, query), app.hasQueue ? agent.queue(id, chat) : null])
-    if (app.chat !== chat || app.identity.id !== id) return
+    if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     // a host without the queue is asked once, not four times a second
     if (app.hasQueue && queue === null && (failed.get('/api/agent/queue') || {}).status === 404) app.hasQueue = false
     if (queue) app.queue[chat] = queue
@@ -442,24 +449,28 @@ async function read({ initial = false } = {}) {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
     }
-    applyChatPayload(id, chat, got, { initial })
+    applyChatPayload(id, chat, got, { initial, epoch })
 }
 const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect
     || !!(app.queue[app.chat] && app.queue[app.chat].queued.length && !app.queue[app.chat].held))
 let timer = null
 function loop() {
     clearTimeout(timer)
+    const epoch = identityEpoch
     timer = setTimeout(async () => {
+        if (epoch !== identityEpoch) return
         if (app.view === 'chat' && app.identity.id && !streamUp) await pull()
-        loop()
+        if (epoch === identityEpoch) loop()
     }, streamUp ? 4000 : (active() && !document.hidden ? LIVE_MS : IDLE_MS))
 }
 // Something was just sent, stopped or changed: read now, and keep the fast pace for a moment.
 app.kick = async () => {
+    const epoch = identityEpoch
     app.expect = Date.now() + EXPECT_MS
-    if (pulling) await pulling
+    if (pulling && pulling.epoch === epoch) await pulling.promise
+    if (epoch !== identityEpoch) return
     await pull()
-    loop()
+    if (epoch === identityEpoch) loop()
 }
 
 let userNavigated = false
@@ -482,12 +493,15 @@ async function openChat(chat) {
     root.dataset.view = 'chat'; root.classList.remove('side-open')
     settings.closeSettings(app)
     composer.show(app)
+    const myEpoch = identityEpoch
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
-    if (pulling) await pulling
+    if (pulling && pulling.epoch === myEpoch) await pulling.promise
+    if (identityEpoch !== myEpoch || app.chat !== chat) return
     await pull({ initial: true })
+    if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
@@ -695,11 +709,30 @@ async function find() {
 }
 
 // ── the identity ──
+function resetIdentitySessionState(nextIdentity = null) {
+    identityEpoch += 1
+    clearTimeout(timer)
+    closeChatStream()
+    pulling = null
+    for (const k of Object.keys(lastSseBusyAt)) delete lastSseBusyAt[k]
+    for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
+    for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
+    if (nextIdentity) app.identity = nextIdentity
+    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    navHistory.length = 0; navIndex = -1
+    return identityEpoch
+}
+
 async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     const raw = Array.isArray(rows) ? rows : rows.identities || []
     const current = raw.find((i) => i.current) || raw[0]
-    if (current) app.identity = { id: current.id, name: current.name || current.id, model: current.model || '' }
+    if (current) {
+        const prevId = app.identity && app.identity.id
+        const next = { id: current.id, name: current.name || current.id, model: current.model || '' }
+        if (prevId && prevId !== current.id) resetIdentitySessionState(next)
+        else app.identity = next
+    }
     app.identities = sortIdentities(raw, app.identity.id)
 }
 
@@ -728,13 +761,15 @@ async function useIdentity(id) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     if (!r.ok) return said(r)
     if (app.view === 'chat') composer.leave(app)
-    closeChatStream()
-    for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
-    for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
-    navHistory.length = 0; navIndex = -1
+    const target = (app.identities || []).find((i) => i.id === id)
+    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '' })
     settings.follow()
-    await loadIdentity(); await refreshList(); await slow()
+    await loadIdentity()
+    if (identityEpoch !== epoch) return
+    await refreshList()
+    if (identityEpoch !== epoch) return
+    await slow()
+    if (identityEpoch !== epoch) return
     openChat('main')
 }
 app.switchIdentity = useIdentity
