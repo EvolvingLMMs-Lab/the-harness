@@ -72,7 +72,7 @@ class PackageSourceRecoveryTests(Temporary):
     def recover(self, command, manager, registry):
         """Run the shown recovery command at the actual CLI with isolated data/cache."""
         argv = shlex.split(command)
-        self.assertEqual(argv.pop(0), "harness")
+        self.assertEqual(argv.pop(0), "the-harness")
         env = {**os.environ, "HARNESS_DATA": str(manager.data), "HARNESS_REGISTRY": str(registry),
                "PYTHONPATH": str(ROOT / "src")}
         result = subprocess.run([sys.executable, "-m", "harness", *argv], cwd=manager.cwd, env=env,

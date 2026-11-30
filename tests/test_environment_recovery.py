@@ -161,6 +161,6 @@ class TerminalDependencyTests(unittest.TestCase):
                 mock.patch.object(tui.importlib.util, "find_spec", return_value=object()), \
                 mock.patch.dict(sys.modules, {"prompt_toolkit": object()}), \
                 mock.patch.object(tui.environments, "on_first_use") as prepare:
-            with self.assertRaisesRegex(RuntimeError, "restart harness.*pip install"):
+            with self.assertRaisesRegex(RuntimeError, "restart the-harness.*pip install"):
                 tui.load()
             prepare.assert_not_called()
