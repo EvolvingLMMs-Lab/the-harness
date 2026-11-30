@@ -58,7 +58,7 @@ from harness.sdk import Problem, SpendingLimit
 from datetime import date as Date, datetime
 from . import channels as channels_module
 from . import places as places_module
-from .chats import MAIN, Chats
+from .chats import MAIN, Chats, outcome_fields
 from .reactions import Tree
 from . import safety
 from .approvals import Approvals, parse as parse_code
@@ -2794,17 +2794,23 @@ class Life:
     # Doing something in a place.
 
     def act(self, chat, verb, obj, args):
-        """One action of the model in `chat`'s place: its outcome (the safety layer first)."""
+        """One action of the model in `chat`'s place: its outcome (the safety layer first), as
+        the place gives it (SpacePlace.act: end, result, reason {code, text, data}, ...); one
+        this life refuses has the same shape."""
         meta = self.chats.meta(chat)
         place = self.places.get(meta.get("place")) or (self.places.get(self.reply_to.get(chat, (None,))[0])
                                                        if chat == MAIN else None)
+
+        def refused(code, text, end="refused"):
+            return {"end": end, "reason": {"code": code, "text": text}}
+
         if place is None or not hasattr(place, "act"):
-            return {"end": "refused", "reason": "this chat's place has no verbs to act with"}
+            return refused("unsupported", "this chat's place has no verbs to act with")
         if self.paused:
-            return {"end": "refused", "reason": "the identity is paused"}
+            return refused("harness.paused", "the identity is paused")
         verdict, reason = self.check(chat, verb, place=place, obj=obj)
         if verdict == "refuse":
-            return {"end": "refused", "reason": reason}
+            return refused("forbidden", reason)
         if verdict == "approve":
             from harness.sdk import approval as approval_ssot
 
@@ -2827,8 +2833,8 @@ class Life:
                 detail=presented.get("detail"),
             )
             if state != "approved":
-                return {"end": "cancelled" if state == "cancelled" else "refused",
-                        "reason": f"approval {state}: {why}"}
+                return refused("harness.approval", f"approval {state}: {why}",
+                               "cancelled" if state == "cancelled" else "refused")
         return place.act(verb, args, obj)
 
     def _chat_folder(self, chat) -> Path | None:
@@ -3370,7 +3376,7 @@ class Life:
             verb = ((self.channel_kinds.get(place) or {}).get("messages") or {}).get("reply")
             if found is not None and hasattr(found, "act") and verb:
                 outcome = found.act(verb, {"text": answer}, message)
-                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome)
+                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome_fields(outcome))
             return
         if meta.get("kind") == "place":
             found = self.places.get(meta.get("place"))
@@ -3390,7 +3396,7 @@ class Life:
                 return
             self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
             outcome = self.act(chat, verb, obj, {"text": answer})
-            self.chats.record(chat, "outcome", verb=verb, **outcome)
+            self.chats.record(chat, "outcome", verb=verb, **outcome_fields(outcome))
 
 
 WAKE = """You were woken autonomously by an observation or due item.

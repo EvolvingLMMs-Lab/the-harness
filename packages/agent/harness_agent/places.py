@@ -49,6 +49,8 @@ PROACTIVE = ("off", "learn", "do")
 DEFAULT_PROACTIVE = {"folder": "learn", "ssh": "learn", "browser": "learn", "desktop": "learn", "space": "off"}
 # A folder's files are looked at this often on fallback polling; a change is told once nothing changed for QUIET.
 LOOK_SECONDS, QUIET_SECONDS = 3.0, 2.0
+# A space's action outcome is waited for ACT; a space not there is tried again after RETRY, doubling up to RETRY_MAX.
+ACT_SECONDS, RETRY_SECONDS, RETRY_MAX = 90.0, 10.0, 300.0
 IGNORED = frozenset({
     ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     "node_modules", ".venv", "venv", ".tox", ".nox", ".harness",
@@ -611,14 +613,32 @@ class Place:
 
 
 class SpacePlace(Place):
-    """A space entered at its address; started first when a package serves it."""
+    """A space entered at its address; started first when a package serves it.
 
-    def __init__(self, row, tell, *, key=None, folder=None):
+    It follows its connection: offline while the connection is down, online again when the
+    participant is back with its presence. When the space restarted (the presence could not be
+    resumed) it enters again; when the space did not come back within `reconnect_for` seconds, or
+    the process serving it ended, it connects again (starting that process again), at once when
+    the place had been up for a while, else after `retry` seconds, doubling up to RETRY_MAX. Either
+    way the life hears every entry after the last one it heard."""
+
+    def __init__(self, row, tell, *, key=None, folder=None, act_timeout=ACT_SECONDS, reconnect_for=None,
+                 retry=RETRY_SECONDS):
         super().__init__(row, tell)
         self.key, self.folder = key, folder
+        # act_timeout: how long an action's outcome is waited for; reconnect_for: how long a
+        # dropped connection may take to come back (None: the environment's default).
+        self.act_timeout, self.reconnect_for, self.retry = act_timeout, reconnect_for, retry
         self.environment = None
+        self.presence = None
         self.child = None
-        self._closing = False
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._entering = None    # the token of the thread that is entering
+        self._after = None       # where the life was in the space's record when the place lost it
+        self._wait = retry       # how long to wait before the next try
+        self._entered = 0.0      # when it was entered last (time.monotonic)
+        self._told = None        # the reason it is offline, as last told
 
     def _serve(self) -> str:
         args = [sys.executable, "-m", "harness.space.serve", *self.row["serve"]]
@@ -645,57 +665,181 @@ class SpacePlace(Place):
         return json.loads(line)["space"]
 
     def start(self) -> None:
-        threading.Thread(target=self._enter, name=f"place-{self.id}", daemon=True).start()
+        self._begin()
 
-    def _enter(self) -> None:
+    def _begin(self, delay=0.0, *, closing=None) -> None:
+        """Enter on a thread of its own, one at a time: after closing the environment it lost
+        (and the process that served it) and waiting `delay` seconds."""
+        with self._lock:
+            if self._entering is not None or self._stop.is_set():
+                return
+            self._entering = token = object()
+        threading.Thread(target=self._enter, args=(token, delay, closing), name=f"place-{self.id}",
+                         daemon=True).start()
+
+    def _enter(self, token, delay=0.0, closing=None) -> None:
         from harness.space.environment import SpaceEnvironment
 
-        told, wait = None, 10
-        while not self._closing:
-            try:
-                address = self.row.get("address") or self._serve()
-                role = "owner" if self.row.get("serve") and self.key is not None else None
-                self.environment = SpaceEnvironment.connect(address, key=self.key, timeout=60, role=role)
-                self.presence = self.environment.presence
-                self.environment.listen(lambda entry: self.tell(self.id, entry))
-                self.environment.on_outcome(lambda outcome, verb: self.tell(self.id, {
-                    "type": "asp.outcome", "verb": verb, "end": getattr(outcome.end, "value", outcome.end),
-                    "reason": getattr(outcome.reason, "code", None) if outcome.reason else None,
-                    "source": f"presence/{self.presence}"}))
-                self.online = True
-                self.tell(self.id, {"type": "place.online", "data": {"online": True}, "source": "place"})
+        try:
+            if closing is not None:
+                closing.close()
+                self._stop_child()
+            if delay and self._stop.wait(delay):
                 return
-            except Exception as error:  # an environment that is not there yet: tried again, less often
-                self.online = False
-                reason = f"{type(error).__name__}: {error}"
-                if reason != told:   # told once, not every try
-                    told = reason
-                    self.tell(self.id, {"type": "place.offline", "data": {"reason": reason}, "source": "place"})
-                if self.child is not None and self.child.poll() is None:
-                    self.child.terminate()
-                time.sleep(wait)
-                wait = min(wait * 2, 300)
+            while not self._stop.is_set():
+                environment = None
+                try:
+                    address = self.row.get("address") or self._serve()
+                    role = "owner" if self.row.get("serve") and self.key is not None else None
+                    options = {} if self.reconnect_for is None else {"reconnect_for": self.reconnect_for}
+                    environment = SpaceEnvironment.connect(address, key=self.key, timeout=60, role=role, **options)
+                    environment.on_connection(lambda change, environment=environment:
+                                              self._connection(environment, change))
+                    environment.listen(lambda entry: self.tell(self.id, entry), after=self._after)
+                    environment.on_outcome(lambda outcome, verb: self.tell(self.id, {
+                        "type": "asp.outcome", "verb": verb, "end": getattr(outcome.end, "value", outcome.end),
+                        "reason": getattr(outcome.reason, "code", None) if outcome.reason else None,
+                        "source": f"presence/{self.presence}"}))
+                    with self._lock:
+                        stopped = self._stop.is_set()
+                        if not stopped:   # entered: losing it from now on enters again
+                            self.environment, self.presence = environment, environment.presence
+                            self._entered, self._entering = time.monotonic(), None
+                    if stopped:
+                        environment.close()
+                        return
+                    self._set_online(True, environment)
+                    self._watch(self.child, environment)
+                    return
+                except Exception as error:  # an environment that is not there yet: tried again, less often
+                    if environment is not None:
+                        environment.close()
+                    self._set_online(False, reason=f"{type(error).__name__}: {error}")
+                    self._stop_child()
+                    if self._stop.wait(self._wait):
+                        return
+                    self._wait = min(self._wait * 2, RETRY_MAX)
+        finally:
+            with self._lock:
+                if self._entering is token:
+                    self._entering = None
+
+    def _connection(self, environment, change) -> None:
+        """What came of the connection to the space (SpaceEnvironment.on_connection), on its
+        participant's thread."""
+        if environment is not self.environment or self._stop.is_set():
+            return
+        if change == "disconnect":
+            self._set_online(False, reason="the connection to the space dropped")
+        elif change == "reconnect":
+            self._set_online(True, environment)
+        elif change == "lost":
+            self._set_online(False, reason="the space restarted")
+            threading.Thread(target=self._again, args=(environment,), name=f"place-{self.id}", daemon=True).start()
+        elif change == "gone":
+            self._lose(environment, "the space did not come back")
+
+    def _again(self, environment) -> None:
+        """Enter the space that restarted again: a new presence, listening on from the last entry."""
+        try:
+            environment.enter()
+        except Exception as error:
+            self._lose(environment, f"the space restarted and could not be entered again ({type(error).__name__}: "
+                                    f"{error})")
+            return
+        with self._lock:
+            if environment is not self.environment:
+                return
+            self.presence = environment.presence
+            self._entered = time.monotonic()
+        self._set_online(True, environment)
+
+    def _lose(self, environment, reason) -> None:
+        """The place lost `environment` for good: offline, and connected again."""
+        with self._lock:
+            if environment is not self.environment or self._stop.is_set():
+                return
+            self.environment = None
+            self._after = environment.position()
+            if time.monotonic() - self._entered >= self._wait:
+                delay, self._wait = 0.0, self.retry   # it had been up for a while: again at once
+            else:
+                delay, self._wait = self._wait, min(self._wait * 2, RETRY_MAX)
+        self._set_online(False, reason=reason)
+        self._begin(delay, closing=environment)
+
+    def _watch(self, child, environment) -> None:
+        """When the process that serves the space ends, the place has lost it."""
+        if child is None:
+            return
+
+        def wait():
+            code = child.wait()
+            if child.stdout is not None:
+                child.stdout.close()
+            self._lose(environment, f"the process serving the space ended (exit {code})")
+
+        threading.Thread(target=wait, name=f"place-{self.id}-serve", daemon=True).start()
+
+    def _stop_child(self) -> None:
+        child = self.child
+        if child is None:
+            return
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(5)
+        if child.stdout is not None:
+            child.stdout.close()
+
+    def _set_online(self, online, environment=None, *, reason=None) -> None:
+        """Online (with `environment`, while it is the place's and connected with its presence)
+        or offline, told to the life when that changes (and when it is offline for another
+        reason; a reason is told once, not every try)."""
+        with self._lock:
+            if online and (environment is not self.environment or not environment.connected):
+                return
+            tell = online != self.online or (not online and reason != self._told)
+            self.online, self._told = online, (None if online else reason)
+        if tell:
+            self.tell(self.id, {"type": "place.online", "data": {"online": True}, "source": "place"} if online
+                      else {"type": "place.offline", "data": {"reason": reason}, "source": "place"})
 
     def vocabulary(self) -> dict:
         return self.environment.vocabulary() if self.environment is not None else {}
 
-    def act(self, verb, args=None, object=None):
-        """One action in the space: its outcome {end, result, reason}."""
-        if self.environment is None:
-            return {"end": "refused", "reason": "the place is not connected"}
-        outcome = self.environment.participant.act(verb, object, args or {}, id=self.environment.next_id(),
-                                                   timeout=90)
-        end = getattr(outcome.end, "value", outcome.end)
-        reason = outcome.reason
-        return {"end": end, "result": outcome.result,
-                "reason": (getattr(reason, "code", None) or str(reason)) if reason else None}
+    def act(self, verb, args=None, object=None) -> dict:
+        """One action in the space: its outcome as the space gave it (id, end, result, reason
+        with code, text and data, effects, known, unconfirmed, seq). When none comes within
+        `act_timeout` seconds, an unknown outcome that says the action may still finish and
+        names its ID; the life is told its outcome if it comes."""
+        from harness.space.environment import outcome_message
+
+        environment = self.environment
+        if environment is None or not self.online:
+            return {"end": "refused", "reason": {
+                "code": "closed", "text": f"the place is offline: {self._told}" if self._told
+                else "the place is not connected"}}
+
+        def late(outcome, presence=self.presence):
+            message = outcome_message(outcome)
+            self.tell(self.id, {"type": "asp.outcome", "verb": verb, "end": message.get("end"),
+                                "reason": (message.get("reason") or {}).get("code"), "data": message,
+                                "source": f"presence/{presence}"})
+
+        return outcome_message(environment.attempt(verb, args or {}, object=object, timeout=self.act_timeout,
+                                                   late=late))
 
     def close(self) -> None:
-        self._closing = True
-        if self.environment is not None:
-            self.environment.close()
-        if self.child is not None and self.child.poll() is None:
-            self.child.terminate()
+        with self._lock:
+            self._stop.set()
+            environment, self.environment = self.environment, None
+        if environment is not None:
+            environment.close()
+        self._stop_child()
         super().close()
 
 
