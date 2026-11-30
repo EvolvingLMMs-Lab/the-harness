@@ -533,12 +533,17 @@ class Session:
                 "- Reply in plain text to answer the user directly and end the turn.",
                 "- Call the provided `life__*` host tools directly for live state, memory, calendar,",
                 "  intentions, persona, place policy, artifacts, skills, and reaction tree evolution.",
-                "- Call `python(code=...)` when you need to inspect or act on the workspace, run commands,",
-                "  read/write files, use connected environments, or run persistent/concurrent Layer 2",
-                "  programs (long-running units return a handle immediately so you can keep thinking,",
-                "  call `wait`, or answer `decide()` via `answer_program`).",
-                "- When you are woken autonomously and decide nothing needs to be said to anyone, call",
+                "- Call `python(code=..., background=false)` when you need to inspect or act on the workspace,",
+                "  run commands, read/write files, use connected environments, or run Layer 2 programs",
+                "  (ordinary commands finish and return output directly; set `background=true` for long-running",
+                "  tasks you want to run asynchronously while you keep thinking, call `wait`, or answer",
+                "  `decide()` via `answer_program`).",
+                "- When you are woken autonomously and decide nothing needs to be said to anyone (including",
+                "  after silent inspection, tool troubleshooting, or recording memories), call",
                 "  `end_turn_silent(reason=...)` to end the turn silently.",
+                "- Speak naturally to the user: never mention internal runtime/scheduler symbols (`e1`, `e2`,",
+                "  `after()`, `entries()`, `units`, `state()`, `end_turn_silent`) or post internal debugging",
+                "  monologues into user-facing replies.",
             ]
             if self._has_skill("agents"):
                 lines.append("- Delegate to sub-agents (delegate(...)) inside `python` only for genuinely parallel or isolated long-running work.")
@@ -787,6 +792,8 @@ class Session:
             verifier={},
             runtime={
                 "purpose": "optional",
+                "reflex_method": "optional",
+                "turn_grace_seconds": 30.0,
                 "lazy_kernel": True,
                 "verifier": False,
                 "isolation": False,

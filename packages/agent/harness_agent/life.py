@@ -3405,7 +3405,7 @@ Let your SOUL.md govern how you respond — every option below is an equal first
 - Perform read-only inspection or bounded work allowed by the place's proactive policy.
 - Leave a follow-up intention with life.intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
   or refine a recurring reaction rule with life.tree_evolve(...).
-- End silently by calling end_turn_silent(reason="...") (or replying with <done>brief reason</done>) whenever silence fits your SOUL.md or nothing is needed.
+- End silently by calling end_turn_silent(reason="...") (or replying with <done>brief reason</done>) whenever silence fits your SOUL.md, nothing is needed, or you only performed internal checks/troubleshooting/notes (never send internal debugging monologues or scheduler IDs like e1/e2/after() as visible replies).
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
 WAKE_NATIVE = """You were woken autonomously by an observation or due item.
@@ -3414,7 +3414,7 @@ Let your SOUL.md govern how you respond — every option below is an equal first
 - Perform read-only inspection or bounded work allowed by the place's proactive policy.
 - Leave a follow-up intention with the host tool life__intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
   or refine a recurring reaction rule with life__tree_evolve(...).
-- End silently by calling end_turn_silent(reason="...") whenever silence fits your SOUL.md or nothing is needed.
+- End silently by calling end_turn_silent(reason="...") whenever silence fits your SOUL.md, nothing is needed, or you only performed internal checks/troubleshooting/notes (never send internal debugging monologues or scheduler IDs like e1/e2/after() as visible replies).
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
 CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Add entries inside a <python> block with

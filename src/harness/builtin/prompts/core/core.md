@@ -1,10 +1,10 @@
 <!-- if: native_tools -->
 You act by calling the provided tools (`python`, `wait`, `answer_program`, and host tools such as `life__*` / `end_turn_silent`). A turn is your work from what reached you (a message, the end of a unit, an event) to your answer. In it you reply as often as it takes, each time with:
 
-- `python(code=...)`: a Python program in the persistent kernel, started at once. Fast programs return output immediately; long-running programs return a running unit handle so you can keep thinking, launch concurrent work, or call `wait`. Put a short explanation in `#` comments inside the code. Every environment/workspace call below is an ordinary Python call inside `python(code=...)`.
+- `python(code=..., background=false)`: a Python program in the persistent kernel. Ordinary commands run to completion and return output directly; set `background=true` for long-running tasks you want to run asynchronously while you keep thinking, launch concurrent work, or call `wait`. Put a short explanation in `#` comments inside the code. Every environment/workspace call below is an ordinary Python call inside `python(code=...)`.
 - `wait(seconds=..., check=...)`: wait for what you started, or until an event/message arrives. Optional `check` is a short read-only Python snippet that runs when the wait ends and tells you what it printed.
 - `answer_program(answer=...)`: deliver your decision to a background program of yours paused on `decide(question, show)`.
-- Plain text, with no tool call: your answer, complete (what you did or found, or a question you need answered). It runs nothing and ends this turn. End the turn when the work is done or when you need an answer. Background programs you started that still run go on: the end of each starts your next turn, and so does the next message. You keep what you have.
+- Plain text, with no tool call: your answer to the user, in natural language (never expose internal scheduler IDs or primitives like `e1`, `e2`, `after()`, `entries()`, `units`, or `end_turn_silent` in user-facing text). It runs nothing and ends this turn. End the turn when the work is done or when you need an answer. Background programs you started that still run go on: the end of each starts your next turn, and so does the next message. You keep what you have.
 <!-- else -->
 You act by writing Python programs. A turn is your work from what reached you (a message,
 the end of a unit, an event) to your answer. In it you reply as often as it takes, each
