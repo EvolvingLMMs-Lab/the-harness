@@ -81,33 +81,80 @@ class Approvals:
             if code not in used:
                 return code
 
-    def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None) -> tuple:
-        """Put a request to the owner and wait: ("approved" | "rejected" | "cancelled", reason)."""
-        scope_key = (str(chat), str(verb or effect or ""))
+    def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None,
+            title=None, target=None, effect_label=None, detail=None) -> tuple:
+        """Put a structured human-readable request to the owner and wait:
+        ("approved" | "rejected" | "cancelled", reason)."""
+        from harness.sdk import approval as approval_ssot
+
+        presented = approval_ssot.present({
+            "what": what,
+            **({"verb": verb} if verb else {}),
+            **({"effect": effect} if effect else {}),
+            **({"title": title} if title else {}),
+            **({"target": target} if target else {}),
+            **({"detail": detail} if detail else {}),
+        })
+        eff = str(effect or presented["effect"])
+        canonical_verb = str(presented["verb"] if (not verb or str(verb).strip().lower() in ("other", "tool", "action", "task step")) else verb)
+        structured_title = title if isinstance(title, dict) else presented["title"]
+        structured_target = target if target is not None else presented["target"]
+        structured_effect_label = effect_label if isinstance(effect_label, dict) else presented["effect_label"]
+        structured_detail = detail if isinstance(detail, dict) and detail else presented.get("detail")
+        clean_what = presented["what"] if (not what or approval_ssot.is_host_bridge_tool(str(what)) or "— {" in str(what)) else str(what)
+
+        scope_key = (str(chat), str(canonical_verb or eff or ""))
         with self._lock:
-            if scope_key[1] and effect not in ("login", "credentials") and scope_key in self._session_allowed:
+            if scope_key[1] and eff not in ("login", "credentials") and scope_key in self._session_allowed:
                 return "approved", "allowed for this session"
             code = self._code()
             now = self.life.clock()
             dur = float(timeout) if timeout is not None else self.timeout()
             expires = (now + dur) if dur > 0 else None
-            row = {"code": code, "chat": chat, "what": what, "verb": verb, "place": place, "effect": effect,
-                   "created": now, "expires": expires,
-                   "state": "waiting"}
+            row = {
+                "code": code,
+                "chat": chat,
+                "what": clean_what,
+                "title": structured_title,
+                "target": structured_target,
+                "verb": canonical_verb,
+                "place": place,
+                "effect": eff,
+                "effect_label": structured_effect_label,
+                **({"detail": structured_detail} if structured_detail else {}),
+                "created": now,
+                "expires": expires,
+                "state": "waiting",
+            }
             self.rows.append(row)
             # Kept here: an answer may come (and take it from _waits) before the card is out.
             waited = self._waits[code] = threading.Event()
             self._save()
-        card = {"code": code, "what": what, "verb": verb, "state": "waiting", "expires": row["expires"]}
+        card = {
+            "code": code,
+            "what": clean_what,
+            "title": structured_title,
+            "target": structured_target,
+            "verb": canonical_verb,
+            "effect": eff,
+            "effect_label": structured_effect_label,
+            **({"place": place} if place else {}),
+            **({"detail": structured_detail} if structured_detail else {}),
+            "state": "waiting",
+            "expires": row["expires"],
+        }
         self.life.chats.record(MAIN, "approval", **card, **({"in_chat": chat} if chat != MAIN else {}))
         if chat != MAIN:
             self.life.chats.record(chat, "approval", **card)
-        self.notify("approval", f"{self.life.identity.name} asks: {code}", f"{what} — reply \"{code} approve\" or "
+        summary = f"{structured_title.get('en') or clean_what}" + (
+            f": {structured_target}" if structured_target and structured_target.lower() != str(structured_title.get("en") or "").lower() else ""
+        )
+        self.notify("approval", f"{self.life.identity.name} asks: {code}", f"{summary} — reply \"{code} approve\" or "
                     f"\"{code} reject\"", chat=chat)
-        self._to_channel(f"{code} — {what}\nReply \"{code} approve\" or \"{code} reject\".")
+        self._to_channel(f"{code} — {summary}\nReply \"{code} approve\" or \"{code} reject\".")
         # The tree hears it too: the built-in node reminds the owner (notified=True avoids duplicate notification).
         self.life.tell(None, {"type": "approval.waiting",
-                              "data": {"code": code, "what": what, "chat": chat, "notified": True},
+                              "data": {"code": code, "what": clean_what, "chat": chat, "notified": True},
                               "source": "agent"})
         while not waited.wait(1.0):
             stopped = self.life.stopping(chat)

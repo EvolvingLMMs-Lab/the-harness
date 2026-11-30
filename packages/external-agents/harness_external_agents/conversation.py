@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any
 
-from harness.sdk import Trace, atomic_write
+from harness.sdk import Trace, approval, atomic_write
 
 from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
 from .tool_bridge import HostToolServer
@@ -41,26 +41,8 @@ RESTRICTED_MODES = ("read-only", "readonly", "ask", "plan")
 
 
 def _format_permission_description(tool: dict) -> str:
-    title = str(tool.get("title") or "").strip()
-    kind = str(tool.get("kind") or "").strip()
-    raw = tool.get("rawInput")
-    locations = tool.get("locations") or []
-    parts = []
-    if title:
-        parts.append(title)
-    elif kind:
-        parts.append(kind)
-    if isinstance(locations, list) and locations:
-        loc_paths = [str(row.get("path") or "") for row in locations if isinstance(row, dict) and row.get("path")]
-        if loc_paths:
-            parts.append(", ".join(loc_paths[:3]))
-    if isinstance(raw, dict) and raw:
-        preview = json.dumps(raw, ensure_ascii=False, default=str)[:200]
-        if preview and preview not in " ".join(parts):
-            parts.append(preview)
-    elif isinstance(raw, str) and raw.strip():
-        parts.append(raw.strip()[:200])
-    return " — ".join(parts) if parts else "ACP tool permission request"
+    presented = approval.present(tool)
+    return presented["what"]
 
 
 _GENERIC_TOOL_TITLES = frozenset({
@@ -426,6 +408,24 @@ class AcpConversationRun:
         except Exception:
             pass
 
+    def _is_host_bridge_permission(self, tool: dict) -> bool:
+        """True when an ACP permission request targets Harness's own loopback stdio MCP
+        bridge (`harness-host`, including `end_turn_silent` and `life.*` host tools).
+        Those tools enforce their own authorization inside the host and must not pop
+        a redundant outer ACP permission card."""
+        if approval.is_host_bridge_tool(tool):
+            return True
+        server = self._tool_server
+        if server is None:
+            return False
+        title = str(tool.get("title") or "").strip()
+        if not title:
+            return False
+        for mcp_name in list(getattr(server, "_tools", {}).keys()):
+            if mcp_name and mcp_name in title:
+                return True
+        return False
+
     def _resolve_permission(self, identifier, params: dict) -> None:
         try:
             options = params.get("options") or []
@@ -440,18 +440,42 @@ class AcpConversationRun:
                 (row.get("optionId") for row in options if isinstance(row, dict) and row.get("kind") == "reject_once"),
                 None,
             )
+            tool = params.get("toolCall") or {}
+            is_bridge = self._is_host_bridge_permission(tool)
             if self.authority == "other":
-                self._reply_permission(identifier, reject_id)
+                # Only allow the pure host silence control primitive for non-owner turns.
+                title_low = str(tool.get("title") or "").lower()
+                if is_bridge and "end_turn_silent" in title_low:
+                    self._reply_permission(identifier, allow_id)
+                else:
+                    self._reply_permission(identifier, reject_id)
+                return
+            if is_bridge:
+                self._reply_permission(identifier, allow_id)
                 return
 
-            tool = params.get("toolCall") or {}
-            request = {
+            raw_input = tool.get("rawInput")
+            norm_input = _extract_canonical_input(raw_input) if isinstance(raw_input, dict) else raw_input
+            tool_summary = str(norm_input.get("toolSummary") or "").strip() if isinstance(norm_input, dict) else ""
+            raw_request = {
                 "id": str(tool.get("toolCallId") or identifier),
                 "kind": str(tool.get("kind") or "tool"),
+                "tool": str(tool.get("title") or "").strip(),
                 "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
-                "description": _format_permission_description(tool),
+                **({"tool_summary": tool_summary} if tool_summary else {}),
                 **({"locations": tool.get("locations")} if tool.get("locations") else {}),
-                **({"input": tool.get("rawInput")} if tool.get("rawInput") is not None else {}),
+                **({"input": norm_input} if norm_input is not None else {}),
+            }
+            presented = approval.present(raw_request)
+            request = {
+                **raw_request,
+                "kind": presented["verb"],
+                "effect": presented["effect"],
+                "effect_label": presented["effect_label"],
+                "title": presented["title"],
+                "target": presented["target"],
+                "description": presented["what"],
+                **({"detail": presented["detail"]} if presented.get("detail") else {}),
             }
             if callable(self.approval_handler):
                 self.trace.emit("physical_request", **request)
