@@ -2271,7 +2271,11 @@ class TaskRun:
 
     def _tree_told(self) -> str:
         """What this turn is told of the tree of reflexes: what changed in it since the
-        model was last told (runtime/reactive/tree.py told)."""
+        model was last told (runtime/reactive/tree.py told). Resident Ghost Bot sessions
+        own their Behavior Tree at the host Life layer (`life.state()` / `turn_context`),
+        so never emit the empty episode-kernel reflex placeholder there."""
+        if isinstance(self.host_tools, dict) and "life" in self.host_tools:
+            return ""
         nodes = getattr(self, "_reflex_nodes", {})
         text = tree_told(nodes, getattr(self, "_reflex_told", {}))
         self._reflex_told = dict(nodes)

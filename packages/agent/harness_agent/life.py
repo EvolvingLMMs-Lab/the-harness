@@ -1938,7 +1938,8 @@ class Life:
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
             session.approval_handler = self._session_approval(chat, row)
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
-            session.extras = {"intend": lambda request, chat=chat: self.intend(chat, request),
+            session.extras = {"state": lambda request=None, chat=chat: self.state_snapshot(chat),
+                              "intend": lambda request, chat=chat: self.intend(chat, request),
                               "persona": lambda request, chat=chat: self.persona(chat, request),
                               "place_policy": lambda request, chat=chat: self.place_policy(chat, request),
                               "reaction": lambda request, chat=chat: self.owner_reaction(chat, request),
@@ -1949,6 +1950,92 @@ class Life:
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
             self.sessions[chat] = session
         return session
+
+    def _user_profile_populated(self) -> bool:
+        """True if USER.md contains real owner information beyond the blank default template."""
+        from .state import TEMPLATES
+
+        path = self.identity.directory / "USER.md"
+        if not path.is_file():
+            return False
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return False
+        if not text:
+            return False
+        template = str(TEMPLATES.get("USER.md") or "").strip()
+        return text != template
+
+    def state_snapshot(self, chat: str = MAIN) -> dict:
+        """Single source of truth read-only snapshot of live resident Life state,
+        consumed identically by API (`life.state`, `facts`, `reflexes()`) and ACP (`life_state`)."""
+        view_facts = dict(self._view().get("facts") or {})
+        nodes = list(self.tree.data.get("nodes") or ())
+        try:
+            budget = self.identity.account().day()
+        except Exception:
+            budget = {}
+        try:
+            has_mem = bool((self.identity.memory(private=True) or {}).get("entries"))
+        except Exception:
+            has_mem = False
+        return {
+            "identity": self.identity.id,
+            "name": self.identity.name,
+            "chat": chat,
+            "chat_mode": self._chat_mode(chat),
+            "authority": self.levels.get(chat, "own"),
+            "proactive_mode": view_facts.get("proactive_mode"),
+            "learning_mode": view_facts.get("learning_mode"),
+            "paused": bool(self.paused),
+            "paused_own": bool(self.paused_own),
+            "asleep": bool(view_facts.get("asleep")),
+            "pace_ok": bool(view_facts.get("pace_ok")),
+            "has_user_profile": self._user_profile_populated(),
+            "has_memory": has_mem,
+            "facts": view_facts,
+            "places": [
+                {
+                    "id": p.id,
+                    "kind": p.kind,
+                    "title": p.row.get("title") or p.id,
+                    **({"folder": p.row.get("folder")} if p.row.get("folder") else {}),
+                    "online": bool(p.online),
+                    "proactive": places_module.proactive(self.identity, p.row),
+                }
+                for p in self.places.values()
+            ],
+            "intentions": [row for row in self.intentions if row.get("chat") == chat],
+            "tree": {
+                "total": len(nodes),
+                "enabled": sum(1 for n in nodes if n.get("enabled", True)),
+                "learned": sum(1 for n in nodes if n.get("source") == "learned"),
+                "summary": self.tree.describe(),
+            },
+            "tree_nodes": [
+                {
+                    "name": n.get("name"),
+                    "under": n.get("under"),
+                    "enabled": bool(n.get("enabled", True)),
+                    "source": n.get("source", "builtin"),
+                    "about": n.get("about", ""),
+                    "when": n.get("when"),
+                    "do": n.get("do"),
+                }
+                for n in nodes
+            ],
+            "skills": [
+                {
+                    "name": s["name"],
+                    "evidence": s.get("evidence"),
+                    "description": (s.get("description") or "")[:120],
+                }
+                for s in self.learning.skills()
+                if not s.get("archived")
+            ],
+            "budget": budget,
+        }
 
     def notes(self, chat, *, job_kind="owner") -> str:
         """What the model is told beside the chat: operational state, tree of reactions,

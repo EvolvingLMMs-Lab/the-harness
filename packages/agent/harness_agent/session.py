@@ -341,6 +341,8 @@ class Session:
         if self._has_skill("agents"):
             lines.append("- Delegate to sub-agents (delegate(...)) only for genuinely parallel or isolated long-running work.")
         tool_lines = [
+            "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, budget)",
+            '- life.end_turn_silent(reason="") -> end an autonomous turn silently without sending a visible reply',
             "- life.remember(key, text, scope=None) -> memory dict (store stable preferences/facts, never secrets;",
             '  in a project chat scope defaults to "project", use scope="global" for cross-project preferences;',
             "  reuse an existing key to update outdated facts instead of duplicating)",
@@ -496,6 +498,12 @@ class Session:
                 raise ValueError("act needs a verb of this place")
             return self.actor(verb, obj, args or {})
 
+        def end_turn_silent(reason: str = ""):
+            """End the current autonomous turn silently without sending a visible reply to the user."""
+            note = str(reason or "").strip() or "no reply needed"
+            self._silent_tool_note = note
+            return {"ok": True, "silent": True, "note": note}
+
         tools = {
             "remember": remember,
             "forget": forget,
@@ -503,6 +511,8 @@ class Session:
             "history": history,
             "act": act,
         }
+        if not bool(getattr(self._task_run, "native_agent", False)):
+            tools["end_turn_silent"] = end_turn_silent
         for name, fn in dict(self.extras or {}).items():
             if name == "approve_send":
                 continue
@@ -841,8 +851,8 @@ class Session:
             return
         if ev == "host_tool":
             name = str(row.get("name") or "tool")
-            if name == "write_artifact":
-                return  # write_artifact emits its own artifact card
+            if name in ("write_artifact", "end_turn_silent"):
+                return  # write_artifact emits its own card; end_turn_silent ends silently
             args_payload = dict(row.get("kwargs") or {})
             if row.get("args"):
                 args_payload["_args"] = row["args"]
@@ -882,10 +892,12 @@ class Session:
             from harness.sdk import parse_silent_done
 
             raw_text = str(row.get("text") or "").strip()
-            silent_note = parse_silent_done(raw_text)
+            silent_note = getattr(self, "_silent_tool_note", None)
+            if silent_note is None:
+                silent_note = parse_silent_done(raw_text)
             if silent_note is not None:
                 with self.chats.together():
-                    self._event("done", note=silent_note[:500])
+                    self._event("done", note=str(silent_note)[:500])
                     self._live(None, None)
                 self._sync_state_messages()
                 self._save()
@@ -1008,6 +1020,7 @@ class Session:
         self._thought_started: float | None = None
         self._thought_segments_emitted = False
         self._reply_emitted = False
+        self._silent_tool_note = None
         self._in_turn = True
         try:
             run.turn_whose = self.whose
@@ -1041,7 +1054,7 @@ class Session:
                 raise (self.explain(err) if self.explain is not None else err) from None
             msg = (run.summary or {}).get("error") or "turn failed"
             raise RuntimeError(msg)
-        if reason == "done":
+        if reason == "done" or self._silent_tool_note is not None:
             return None
         if self._inline_title_active and isinstance(result, str):
             _, clean_body = extract_inline_title(result)

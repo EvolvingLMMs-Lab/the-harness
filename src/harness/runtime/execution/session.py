@@ -152,6 +152,53 @@ class _HostTools:
         return f"HostTools({self._namespace}: {', '.join(self._names)})"
 
 
+class _HostFactsView:
+    """Read-through SSOT view binding kernel `facts` reads to resident `life.state()['facts']`
+    while keeping local `Facts.set`/`drop` compatibility for programs."""
+
+    def __init__(self, life_proxy: _HostTools, local_facts):
+        self._life = life_proxy
+        self._local = local_facts
+
+    def _merged(self) -> dict:
+        base = self._local.view() if hasattr(self._local, "view") else {}
+        try:
+            snap = self._life.state()
+            host_facts = snap.get("facts") if isinstance(snap, dict) else None
+            if isinstance(host_facts, dict):
+                return {**base, **host_facts}
+        except Exception:
+            pass
+        return base
+
+    def get(self, name, default=None):
+        return self._merged().get(name, default)
+
+    def __getitem__(self, name):
+        return self._merged()[name]
+
+    def __contains__(self, name):
+        return name in self._merged()
+
+    def keys(self):
+        return self._merged().keys()
+
+    def items(self):
+        return self._merged().items()
+
+    def view(self):
+        return self._merged()
+
+    def set(self, name, value):
+        return self._local.set(name, value)
+
+    def drop(self, name):
+        return self._local.drop(name)
+
+    def __repr__(self):
+        return f"Facts({self._merged()!r})"
+
+
 def _space(options):
     """The session's environment as a space (harness.space): the space a conversation entered
     (its address, with the token programs enter with), or a worker's endpoint, whose
@@ -307,6 +354,22 @@ class EpisodeCore:
         for ns_name, tool_names in (options.get("host_tools") or {}).items():
             if isinstance(ns_name, str) and ns_name.isidentifier() and tool_names:
                 self.namespace[ns_name] = _HostTools(ns_name, tool_names)
+        if "life" in self.namespace and "state" in ((options.get("host_tools") or {}).get("life") or ()):
+            # Single source of truth for resident Ghost Bots: bind `facts` and `reflexes()` to
+            # the live host `Life` state/tree instead of exposing an empty benchmark-only shell.
+            _life_proxy = self.namespace["life"]
+            self.namespace["facts"] = _HostFactsView(_life_proxy, self.facts)
+
+            def _host_reflexes():
+                try:
+                    snap = _life_proxy.state()
+                    if isinstance(snap, dict) and isinstance(snap.get("tree_nodes"), list):
+                        return snap["tree_nodes"]
+                except Exception:
+                    pass
+                return self.reactive.listing()
+
+            self.namespace["reflexes"] = _host_reflexes
         self._embodiment_ready(options)
         self.reactive.wake_observer = self._ticker.judge
 

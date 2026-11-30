@@ -342,6 +342,8 @@ class AcpConversationRun:
 
     def _merged_tools(self) -> dict[str, Any]:
         merged = dict(self._host_tools)
+        if isinstance(merged.get("life"), dict) and "end_turn_silent" in merged["life"]:
+            merged["life"] = {k: v for k, v in merged["life"].items() if k != "end_turn_silent"}
         # Generic host-control primitive (orthogonal to any caller orchestration model).
         merged["end_turn_silent"] = self._end_turn_silent
         return merged
