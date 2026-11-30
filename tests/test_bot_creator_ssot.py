@@ -245,6 +245,28 @@ class BotCreatorSsotTests(unittest.TestCase):
         finally:
             life.alive = False
 
+    def test_cli_agent_new_consumes_presets_owner_nickname_and_custom_avatar(self):
+        from harness_agent import cli, presets, state
+
+        png_path = Path(self._tmp.name) / "custom.png"
+        png_path.write_bytes(_make_tiny_png())
+
+        rc1 = cli.main(["new", "cli-nova", "--name", "Nova", "--proactive", "active", "--style", "friendly",
+                        "--owner-name", "Alex", "--avatar", "#aa55ff", "--json"])
+        self.assertEqual(rc1, 0)
+        ident1 = state.Identity("cli-nova", create=False)
+        self.assertEqual(ident1.settings()["proactive"], "on")
+        self.assertEqual(ident1.avatar_preset, "#aa55ff")
+        self.assertIn("Preferred name: Alex", (ident1.directory / "USER.md").read_text(encoding="utf-8"))
+        self.assertIn("greet them proactively", (ident1.directory / "SOUL.md").read_text(encoding="utf-8"))
+        self.assertEqual(presets.read_owner_profile()["owner_name"], "Alex")
+
+        rc2 = cli.main(["new", "cli-img", "--name", "ImgBot", "--proactive", "off", "--avatar", str(png_path)])
+        self.assertEqual(rc2, 0)
+        ident2 = state.Identity("cli-img", create=False)
+        self.assertEqual(ident2.settings()["proactive"], "off")
+        self.assertTrue(ident2.avatar_info()["has_avatar"])
+
 
 if __name__ == "__main__":
     unittest.main()
