@@ -376,6 +376,7 @@ class Session:
         self._thought = ""
         self._step_thought = ""
         self._thought_started: float | None = None
+        self._thought_ended: float | None = None
         self._thought_segments_emitted = False
         self._reply_emitted = False
         self._live_suppressed = False
@@ -450,6 +451,7 @@ class Session:
         if kind == "reasoning_clear":
             self._thought = ""
             self._thought_started = None
+            self._thought_ended = None
             body = self._raw if getattr(self._task_run, "native_agent", False) else ""
             self._live(body, "")
             return
@@ -458,6 +460,8 @@ class Session:
                 self._thought_started = time.monotonic()
             self._thought += piece
         elif kind == "text":
+            if piece and self._thought_started is not None and self._thought_ended is None:
+                self._thought_ended = time.monotonic()
             self._raw += piece
         else:
             return
@@ -491,10 +495,12 @@ class Session:
         if not seg:
             return
         started = self._thought_started
-        elapsed = round(max(0.0, time.monotonic() - started), 3) if started is not None else None
+        ended = self._thought_ended if self._thought_ended is not None else time.monotonic()
+        elapsed = round(max(0.0, ended - started), 3) if started is not None else None
         self._thought = ""
         self._step_thought = ""
         self._thought_started = None
+        self._thought_ended = None
         self._thought_segments_emitted = True
         self._event(
             "task_step",
@@ -943,6 +949,7 @@ class Session:
             self._thought = ""
             self._step_thought = ""
             self._thought_started = None
+            self._thought_ended = None
             self._live_suppressed = False
             self._cell_tool_steps = 0
             if self.on_live_step is not None:
@@ -957,6 +964,7 @@ class Session:
             self._thought = ""
             self._step_thought = ""
             self._thought_started = None
+            self._thought_ended = None
             self._thought_segments_emitted = True
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
@@ -1155,6 +1163,7 @@ class Session:
                 self._thought = ""
                 self._step_thought = ""
                 self._thought_started = None
+                self._thought_ended = None
                 with self.chats.together():
                     self._event("done", note=str(silent_note)[:500])
                     self._live(None, None)
@@ -1172,12 +1181,25 @@ class Session:
                 thought = ""
             else:
                 thought = self._thought or self._step_thought
+            started = self._thought_started
+            ended = self._thought_ended if self._thought_ended is not None else time.monotonic()
+            thinking_seconds = (
+                round(max(0.0, ended - started), 1)
+                if thought and started is not None and (ended - started) >= 0.05
+                else None
+            )
             self._thought = ""
             self._step_thought = ""
             self._thought_started = None
+            self._thought_ended = None
             self._reply_emitted = True
             with self.chats.together():
-                self._event("reply", text=text, **({"reasoning": thought} if thought else {}))
+                extra = {}
+                if thought:
+                    extra["reasoning"] = thought
+                    if thinking_seconds is not None:
+                        extra["thinking_seconds"] = thinking_seconds
+                self._event("reply", text=text, **extra)
                 self._live(None, None)
             self._sync_state_messages()
             self._save()
@@ -1186,6 +1208,7 @@ class Session:
             self._thought = ""
             self._step_thought = ""
             self._thought_started = None
+            self._thought_ended = None
             with self.chats.together():
                 self._event("done", note=str(row.get("note") or "")[:500])
                 self._live(None, None)
@@ -1286,6 +1309,7 @@ class Session:
         self._thought = ""
         self._step_thought = ""
         self._thought_started: float | None = None
+        self._thought_ended: float | None = None
         self._thought_segments_emitted = False
         self._reply_emitted = False
         self._silent_tool_note = None
@@ -1301,6 +1325,7 @@ class Session:
             self._thought = ""
             self._step_thought = ""
             self._thought_started = None
+            self._thought_ended = None
             self._live(None, None)
 
         reason, result = self._turn_outcome or ("error", None)

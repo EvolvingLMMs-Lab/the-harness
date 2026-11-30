@@ -992,6 +992,11 @@ app.applied = (section, key, value) => {
     app.values[section] = { ...(app.values[section] || {}), [key]: value }
     if (section === 'general' && key === 'theme') theme(value)
     if (section === 'general' && key === 'language') { setLanguage(value); redraw() }
+    if (section === 'general' && key === 'thinking') {
+        const feed = $('.pg-feed')
+        if (feed) feed._rows = ['']
+        if (app.view === 'chat') thread.draw(app)
+    }
     if (section === 'approvals' && key === 'mode' && app.view === 'chat') {
         composer.draw(app)
         panel.scheduleOverviewRefresh(app, 0)
@@ -1003,8 +1008,13 @@ async function setGeneral(key, value) {
     if (!r.ok) return said(r)
     app.applied('general', key, value)
 }
-// Thinking shown or hidden in every chat (a preference of this window, like the reading positions).
-app.showThinking = (shown) => { prefs.set('thinking.show', !!shown); $('.pg-feed')._rows = ['']; if (app.view === 'chat') thread.draw(app) }
+// Thinking display mode: SSOT from general.thinking ('collapsed' | 'expanded' | 'hidden').
+app.thinkingMode = () => {
+    const v = app.values && app.values.general && app.values.general.thinking
+    if (v === 'collapsed' || v === 'expanded' || v === 'hidden') return v
+    if (prefs.get('thinking.show', null) === false) return 'hidden'
+    return 'collapsed'
+}
 
 // The frame again in the page's language, on the view that was open.
 function redraw() {
@@ -1137,7 +1147,7 @@ function commands() {
     const tool = (id) => ({ title: tt(`打开${panel.toolName(id)}`, `Open ${panel.toolName(id)}`), group: tt('工具', 'Tools'), icon: id, run: async () => { if (!inChat) await openChat(app.chat); panel.open(app, id) } })
     const themes = [['system', '跟随系统', 'follow the system'], ['light', '亮色', 'light'], ['dark', '暗色', 'dark']]
     const languages = [['system', '跟随系统', 'follow the system'], ['zh', '中文', '中文'], ['en', 'English', 'English']]
-    const thinking = prefs.get('thinking.show', true)
+    const thinkingModes = [['collapsed', '默认折叠', 'collapsed'], ['expanded', '展开', 'expanded'], ['hidden', '隐藏', 'hidden']]
     return [
         { title: tt('新对话', 'New chat'), group: act, icon: 'edit', keys: keys.keysOf('new-chat'), run: newChat },
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
@@ -1154,7 +1164,7 @@ function commands() {
         { title: tt('打开或收起底部终端', 'Toggle bottom terminal'), group: act, icon: 'terminal', keys: keys.keysOf('terminal'), run: async () => { if (!inChat) await openChat(app.chat); panel.toggleTerminal(app) } },
         ...panel.RAIL.filter(([id]) => id !== 'terminal').map(([id]) => tool(id)),
         { title: tt('显示或隐藏时间线', 'Show or hide the timeline'), group: act, icon: 'timeline', run: toggleTimeline },
-        { title: thinking ? tt('隐藏思考内容', 'Hide thinking') : tt('显示思考内容', 'Show thinking'), group: look, also: 'thinking reasoning 思考', run: () => app.showThinking(!thinking) },
+        ...thinkingModes.map(([id, zh, en]) => ({ title: tt(`思考过程：${zh}`, `Thinking display: ${en}`), group: look, also: 'thinking reasoning 思考', run: () => setGeneral('thinking', id) })),
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
         ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),

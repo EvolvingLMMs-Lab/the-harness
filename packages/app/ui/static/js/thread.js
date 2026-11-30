@@ -407,7 +407,11 @@ export function draw(app) {
     const pending = (app.pending && app.pending[chat]) || []
     const busy = app.busy(chat)
     const live = app.live[chat]
-    const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking: prefs.get('thinking.show', true), busy, live, handoffUrls: (app.handoff && app.handoff[chat]) || null }
+    const thinking = typeof app.thinkingMode === 'function'
+        ? app.thinkingMode()
+        : (app.values && app.values.general && app.values.general.thinking)
+            || (prefs.get('thinking.show', null) === false ? 'hidden' : 'collapsed')
+    const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking, busy, live, handoffUrls: (app.handoff && app.handoff[chat]) || null }
     let html
     if (!app.loaded[chat] && !pending.length) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : loading()]

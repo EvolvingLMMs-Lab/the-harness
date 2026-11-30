@@ -2339,9 +2339,21 @@ class Life:
                 row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
                                          "since": self.clock()}
             prev_reasoning = row.get("reasoning") or ""
+            prev_text = row.get("text") or ""
             row["text"], row["reasoning"] = text, reasoning
             if reasoning and not prev_reasoning and not text:
-                row["since"] = self.clock()
+                now = self.clock()
+                row["since"] = now
+                row["thinking_since"] = now
+            elif reasoning and "thinking_since" not in row:
+                row["thinking_since"] = row.get("since") or self.clock()
+            elif not reasoning:
+                row.pop("thinking_since", None)
+                row.pop("thinking_seconds", None)
+            if text and not prev_text and row.get("thinking_since") is not None and "thinking_seconds" not in row:
+                elapsed = max(0.0, float(self.clock()) - float(row["thinking_since"]))
+                if elapsed >= 0.05:
+                    row["thinking_seconds"] = round(elapsed, 1)
             if text or reasoning:
                 row.pop("step", None)
             self.chats.notify()

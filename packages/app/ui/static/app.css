@@ -267,10 +267,12 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .md .math-block { overflow-x: auto; overflow-y: hidden; max-width: 100%; margin: 12px 0; padding: 6px 2px; text-align: center; }
 .md .math-block .katex-display { margin: 0; }
 .md .math-inline { display: inline; }
-/* thinking: above the reply, opened to read */
+/* thinking: above the reply, collapsed by default until opened */
 .thinking { margin: 0 0 6px; font-size: 13px; color: var(--ar-muted); }
 .thinking summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; font: 400 13px/1.4 var(--ar-body); color: var(--ar-muted); padding: 4px 0; }
+.thinking summary:hover { color: var(--ar-fg); }
 .thinking summary::-webkit-details-marker { display: none; }
+.thinking summary .ts-elapsed { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--ar-dim); }
 .thinking[open] summary .i { transform: rotate(90deg); }
 .thinking .tx { margin-top: 4px; padding-left: 10px; border-left: 1px solid var(--ar-line); max-height: 240px; overflow-y: auto; }
 .think { display: flex; align-items: center; gap: 8px; padding: 4px 0; font: 400 13px/1.4 var(--ar-body); color: var(--ar-muted); }

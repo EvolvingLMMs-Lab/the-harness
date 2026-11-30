@@ -193,7 +193,7 @@ const timeline = await import('./timeline.js')
 const { rows, renderFeed, deriveFeedModel, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
 const { setLanguage, language } = await import('./i18n.js')
 
-function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
+function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false, thinking = 'collapsed' } = {}) {
     return {
         identity: { id: 'default', name: 'Harness' },
         chat,
@@ -206,6 +206,8 @@ function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live =
         busy: () => busy,
         titles: () => ({}),
         row: () => ({}),
+        values: { general: { thinking } },
+        thinkingMode: () => thinking,
         showTimeline,
     }
 }
@@ -345,17 +347,17 @@ test('thread.draw preserves details open state across group transitions, sumup, 
     assert.equal(sumup.open, true, 'sumup details stays open across row replacement')
     assert.equal(sumup.querySelectorAll('details.act')[0].open, true, 'inner act stays open inside sumup')
 
-    // 3. Live thinking starts open, respects user collapse during streaming, and resets to closed on final reply
-    draw(makeApp({ chat: 'chat-trans', records: recs, live: { reasoning: 'part 1', text: '' }, busy: true }))
+    // 3. Live thinking in expanded mode starts open, respects user collapse during streaming, and resets to closed on final reply
+    draw(makeApp({ chat: 'chat-trans', records: recs, live: { reasoning: 'part 1', text: '' }, busy: true, thinking: 'expanded' }))
     let liveThink = feed.querySelector('details.thinking')
     assert.equal(liveThink.open, true)
     liveThink.open = false
-    draw(makeApp({ chat: 'chat-trans', records: recs, live: { reasoning: 'part 1 + part 2', text: 'hi' }, busy: true }))
+    draw(makeApp({ chat: 'chat-trans', records: recs, live: { reasoning: 'part 1 + part 2', text: '' }, busy: true, thinking: 'expanded' }))
     liveThink = feed.querySelector('details.thinking')
     assert.equal(liveThink.open, false, 'manually collapsed live thinking stays collapsed while streaming')
 
     recs.push({ seq: 17, event: 'reply', reasoning: 'part 1 + part 2', text: 'hi', time: 207 })
-    draw(makeApp({ chat: 'chat-trans', records: recs, live: null, busy: false }))
+    draw(makeApp({ chat: 'chat-trans', records: recs, live: null, busy: false, thinking: 'expanded' }))
     const replyThink = feed.querySelector('details.thinking')
     assert.equal(replyThink.open, false)
 
@@ -1150,7 +1152,8 @@ test('Plan B single projection: every active turn state has at most ONE spinner 
         assert.doesNotMatch(rendered, /4 步/)
 
         // State 3: mid-turn thinking after prior tools (live.reasoning active, no live.step).
-        // Header owns the ONLY spinner ("思考中"), preview shows calm snippet, ZERO detached liveRow below!
+        // Header owns the ONLY spinner ("思考中"), ZERO detached liveRow below!
+        // Default collapsed mode keeps raw monologue out of .task-live; expanded mode shows calm snippet.
         draw(makeApp({
             chat: 'chat-planb-midthink',
             records: recs,
@@ -1160,6 +1163,16 @@ test('Plan B single projection: every active turn state has at most ONE spinner 
         assert.equal(countSpins(), 1, 'mid-turn thinking must render EXACTLY 1 spinner across the entire feed')
         assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'mid-turn thinking must stay inside activity group, not spawn a second live row')
         assert.match(actSummary().textContent, /思考中/)
+        assert.equal(feed.querySelectorAll('.task-live .ts-thought-live').length, 0, 'collapsed mode must not leak raw monologue into .task-live')
+
+        draw(makeApp({
+            chat: 'chat-planb-midthink-expanded',
+            records: recs,
+            live: { reasoning: 'Verifying CI check statuses before reporting.', text: '', since: 112 },
+            busy: true,
+            thinking: 'expanded',
+        }))
+        assert.equal(countSpins(), 1)
         assert.match(feed.querySelector('.task-live .ts-thought-live').textContent, /Verifying CI check statuses/)
 
         // State 4: streaming final visible reply after tools -> activity group settles (no spinner), reply streams below (0 spinners).
@@ -1324,4 +1337,107 @@ draw({
     })
     assert.equal(result.error, undefined, `Node child hung with active timer interval: ${result.error?.message || ''}`)
     assert.equal(result.status, 0, `unexpected exit status ${result.status}: ${result.stderr}`)
+})
+
+test('general.thinking modes (collapsed, expanded, hidden) govern streaming, auto-collapse, and duration labels', () => {
+    const prevLang = language()
+    try {
+        setLanguage('en')
+        const userRec = [{ seq: 1, event: 'user', text: 'explain this', time: 100 }]
+
+        // 1. Collapsed (default): streaming thinking is CLOSED by default with spinner + elapsed timer
+        draw(makeApp({
+            chat: 'chat-think-collapsed',
+            records: userRec,
+            live: { reasoning: 'Step 1: inspect architecture.', text: '', since: 100, thinking_since: 102 },
+            busy: true,
+            thinking: 'collapsed',
+        }))
+        let det = feed.querySelector('details.thinking')
+        assert.ok(det, 'collapsed mode renders clickable thinking details')
+        assert.equal(det.open, false, 'collapsed mode must NOT auto-open raw thinking during streaming')
+        assert.match(det.children[0].textContent, /Thinking/)
+        assert.equal(det.querySelector('[data-since]')?.getAttribute('data-since'), '102')
+
+        // User explicitly opens thinking while streaming -> preserved across subsequent reasoning & answer ticks
+        det.open = true
+        draw(makeApp({
+            chat: 'chat-think-collapsed',
+            records: userRec,
+            live: { reasoning: 'Step 1: inspect architecture.\nStep 2: summarize.', text: '', since: 100, thinking_since: 102 },
+            busy: true,
+            thinking: 'collapsed',
+        }))
+        assert.equal(feed.querySelector('details.thinking').open, true, 'manual open must survive streaming updates')
+
+        draw(makeApp({
+            chat: 'chat-think-collapsed',
+            records: userRec,
+            live: { reasoning: 'Step 1: inspect architecture.\nStep 2: summarize.', text: 'Here is the answer.', since: 100, thinking_since: 102, thinking_seconds: 4.2 },
+            busy: true,
+            thinking: 'collapsed',
+        }))
+        det = feed.querySelector('details.thinking')
+        assert.equal(det.open, true, 'manual open stays open while user is reading')
+        assert.match(det.children[0].textContent, /Thought for 4\.2s/)
+
+        // 2. Expanded: streaming thinking starts OPEN, then auto-collapses once answer text begins streaming
+        draw(makeApp({
+            chat: 'chat-think-expanded',
+            records: userRec,
+            live: { reasoning: 'Debugging internal steps...', text: '', since: 200, thinking_since: 200 },
+            busy: true,
+            thinking: 'expanded',
+        }))
+        det = feed.querySelector('details.thinking')
+        assert.ok(det)
+        assert.equal(det.open, true, 'expanded mode opens thinking during reasoning phase')
+
+        draw(makeApp({
+            chat: 'chat-think-expanded',
+            records: userRec,
+            live: { reasoning: 'Debugging internal steps...', text: 'Final answer starts...', since: 200, thinking_since: 200, thinking_seconds: 3.5 },
+            busy: true,
+            thinking: 'expanded',
+        }))
+        det = feed.querySelector('details.thinking')
+        assert.ok(det)
+        assert.equal(det.open, false, 'expanded mode must auto-collapse thinking once answer text starts streaming')
+        assert.match(det.children[0].textContent, /Thought for 3\.5s/)
+
+        // 3. Hidden: streaming thinking falls back to plain .pe.think status row; completed reply omits thinking block
+        draw(makeApp({
+            chat: 'chat-think-hidden',
+            records: userRec,
+            live: { reasoning: 'Secret monologue', text: '', since: 300, thinking_since: 300 },
+            busy: true,
+            thinking: 'hidden',
+        }))
+        assert.equal(feed.querySelectorAll('details.thinking').length, 0, 'hidden mode omits details.thinking while thinking')
+        assert.equal(feed.querySelectorAll('.pe.think').length, 1, 'hidden mode still shows calm single-line Thinking status')
+
+        const doneRecs = [
+            ...userRec,
+            { seq: 2, event: 'reply', text: 'Done!', reasoning: 'Internal trace', thinking_seconds: 6.0, time: 110 },
+            { seq: 3, event: 'reply', text: 'Legacy!', reasoning: 'Old trace without seconds', time: 120 },
+        ]
+        draw(makeApp({ chat: 'chat-think-hidden', records: doneRecs, live: null, busy: false, thinking: 'hidden' }))
+        assert.equal(feed.querySelectorAll('details.thinking').length, 0, 'hidden mode omits thinking on completed replies')
+
+        // 4. Completed replies in collapsed mode show localized duration label (and clean fallback without seconds)
+        draw(makeApp({ chat: 'chat-think-done-en', records: doneRecs, live: null, busy: false, thinking: 'collapsed' }))
+        const doneDetailsEn = feed.querySelectorAll('details.thinking')
+        assert.equal(doneDetailsEn.length, 2)
+        assert.equal(doneDetailsEn[0].open, false)
+        assert.match(doneDetailsEn[0].children[0].textContent, /Thought for 6\.0s/)
+        assert.match(doneDetailsEn[1].children[0].textContent, /^Thinking$/)
+
+        setLanguage('zh')
+        draw(makeApp({ chat: 'chat-think-done-zh', records: doneRecs, live: null, busy: false, thinking: 'collapsed' }))
+        const doneDetailsZh = feed.querySelectorAll('details.thinking')
+        assert.match(doneDetailsZh[0].children[0].textContent, /已思考 6\.0s/)
+        assert.match(doneDetailsZh[1].children[0].textContent, /^思考过程$/)
+    } finally {
+        setLanguage(prevLang)
+    }
 })
