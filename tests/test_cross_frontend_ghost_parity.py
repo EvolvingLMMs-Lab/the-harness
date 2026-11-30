@@ -1,0 +1,135 @@
+"""Cross-frontend SSOT contract tests locking Web GUI (chat.js), Terminal TUI (tui/agent.py),
+and CLI (harness_agent/cli.py) to identical approval semantics and quiet-background folding."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+from harness.runtime.safety import approval as approval_ssot
+from harness.tui import agent as tui_agent
+from harness_agent.cli import format_cli_approval
+
+
+class CrossFrontendGhostParityTests(unittest.TestCase):
+    def test_approval_ssot_parity_across_web_tui_and_cli(self):
+        raw_request = {
+            "kind": "other",
+            "title": "Run shell command",
+            "input": {"command": "git push origin main", "cwd": "/repo"},
+        }
+        presented = approval_ssot.present(raw_request, place_name="demo-repo")
+        card_record = {
+            "event": "approval",
+            "code": "A4",
+            "state": "waiting",
+            "place": "demo-repo",
+            **presented,
+        }
+
+        # 1. CLI formatter
+        cli_text = format_cli_approval(raw_request)
+        self.assertIn("Push commits to remote", cli_text)
+        self.assertIn("git push origin main", cli_text)
+        self.assertIn("Send / Push", cli_text)
+        self.assertNotIn("{", cli_text)
+        self.assertNotIn("other", cli_text.lower())
+
+        # 2. TUI lines, approval_ask, and cross-chat notice
+        tui_line = tui_agent.lines(card_record)[0][0]
+        tui_ask = tui_agent.approval_ask(card_record)
+        tui_notice = tui_agent.notice("demo-repo", [card_record])[0]
+        for text in (tui_line, tui_ask["what"], tui_notice):
+            self.assertIn("Push commits to remote: git push origin main", text)
+            self.assertNotIn("{", text)
+        self.assertIn("Send / Push", tui_ask["why"])
+        self.assertNotIn("other", tui_ask["why"].lower())
+
+        # 3. Web chat.js (real Node.js execution, both en and zh)
+        if shutil.which("node") is not None:
+            static_js = Path(__file__).resolve().parents[1] / "packages" / "app" / "ui" / "static" / "js"
+            chat_js = (static_js / "chat.js").as_uri()
+            i18n_js = (static_js / "i18n.js").as_uri()
+            script = f"""
+globalThis.location = {{ origin: 'http://127.0.0.1', search: '' }};
+globalThis.window = {{ location: globalThis.location }};
+globalThis.document = {{ documentElement: {{ lang: 'en' }} }};
+const i18n = await import({json.dumps(i18n_js)});
+const mod = await import({json.dumps(chat_js)});
+i18n.setLanguage('en');
+const enHtml = mod.approvalCard({json.dumps(card_record)}, {{ name: 'Ghost', titles: {{}} }});
+i18n.setLanguage('zh');
+const zhHtml = mod.approvalCard({json.dumps(card_record)}, {{ name: 'Ghost', titles: {{}} }});
+console.log(JSON.stringify({{ enHtml, zhHtml }}));
+"""
+            done = subprocess.run(
+                ["node", "--input-type=module", "-e", script],
+                capture_output=True, text=True, encoding="utf-8", check=True, timeout=15,
+            )
+            rendered = json.loads(done.stdout)
+            en_html = rendered["enHtml"]
+            zh_html = rendered["zhHtml"]
+            self.assertIn("Push commits to remote", en_html)
+            self.assertIn("git push origin main", en_html)
+            self.assertIn("Send / Push", en_html)
+            self.assertNotIn(" · other", en_html)
+            self.assertIn("推送提交到远端", zh_html)
+            self.assertIn("发送 / 推送", zh_html)
+
+    def test_quiet_background_folding_parity_across_web_and_tui(self):
+        records = [
+            {"seq": 1, "event": "event", "kind": "folder.changed", "data": {}},
+            {"seq": 2, "event": "event", "kind": "folder.changed", "data": {}},
+            {"seq": 3, "event": "event", "kind": "folder.changed", "data": {}},
+            {"seq": 4, "event": "reaction", "node": "unhandled_world", "about": "wake System 2"},
+            {"seq": 5, "event": "woken", "why": ["3 file(s) changed"]},
+            {"seq": 6, "event": "done", "note": "quiet observation"},
+            {"seq": 7, "event": "user", "text": "status?"},
+            {"seq": 8, "event": "reply", "text": "All good."},
+        ]
+
+        # TUI folds the 6 quiet background rows into 1 compact summary + user + reply = 3 rows
+        tui_folded = tui_agent.fold_quiet_records(records)
+        self.assertEqual(len(tui_folded), 3)
+        self.assertEqual(tui_folded[0]["event"], "quiet_cluster")
+        tui_summary = tui_agent.lines(tui_folded[0])[0][0]
+        self.assertIn("background", tui_summary)
+        self.assertIn("3 events", tui_summary)
+        self.assertIn("1 wake", tui_summary)
+        # Human message events are NEVER folded
+        human_msg = {"seq": 9, "event": "event", "kind": "chat.message", "data": {"from": "Alice", "text": "hi"}}
+        self.assertEqual(len(tui_agent.fold_quiet_records([records[0], human_msg, records[1]])), 3)
+
+        # Web chat.js folds the exact same 6 quiet background rows into 1 <details class="pe quiet-run"> + user + reply = 3 rows
+        if shutil.which("node") is not None:
+            static_js = Path(__file__).resolve().parents[1] / "packages" / "app" / "ui" / "static" / "js"
+            chat_js = (static_js / "chat.js").as_uri()
+            i18n_js = (static_js / "i18n.js").as_uri()
+            script = f"""
+globalThis.location = {{ origin: 'http://127.0.0.1', search: '' }};
+globalThis.window = {{ location: globalThis.location }};
+globalThis.document = {{ documentElement: {{ lang: 'en' }} }};
+const i18n = await import({json.dumps(i18n_js)});
+const mod = await import({json.dumps(chat_js)});
+i18n.setLanguage('en');
+const enRows = mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
+i18n.setLanguage('zh');
+const zhRows = mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
+console.log(JSON.stringify({{ enRows, zhRows }}));
+"""
+            done = subprocess.run(
+                ["node", "--input-type=module", "-e", script],
+                capture_output=True, text=True, encoding="utf-8", check=True, timeout=15,
+            )
+            data = json.loads(done.stdout)
+            web_rows = data["enRows"]
+            self.assertEqual(len(web_rows), len(tui_folded))
+            self.assertIn('class="pe quiet-run"', web_rows[0])
+            self.assertIn("3 events", web_rows[0])
+            self.assertIn("1 wake", web_rows[0])
+            self.assertIn("3 条事件", data["zhRows"][0])
+            self.assertIn("1 次唤醒", data["zhRows"][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -399,11 +399,29 @@ def _delete(args):
     return 0
 
 
+def format_cli_approval(request: dict) -> str:
+    """Format an approval request for CLI prompts using the core SSOT `approval.present`."""
+    from harness.sdk import approval as approval_ssot
+
+    presented = approval_ssot.present(request)
+    title = (presented.get("title") or {}).get("en") or presented.get("what") or "Approval required"
+    target = str(presented.get("target") or "").strip()
+    eff = (presented.get("effect_label") or {}).get("en") or ""
+    lines = [f"{title}" + (f" [{eff}]" if eff else "")]
+    if target and target.lower() != title.lower():
+        lines.append(f"  {target}")
+    return "\n".join(lines)
+
+
 def _dialogue(args, identity):
     def approval(request):
-        print(json.dumps(request, ensure_ascii=False, indent=2))
+        from harness.sdk import approval as approval_ssot
+
+        if approval_ssot.is_host_bridge_tool(request):
+            return True, "host bridge tool"
+        print(format_cli_approval(request))
         try:
-            accepted = input("Allow this action? [y/N] ").strip().lower() in ("y", "yes")
+            accepted = input("Allow? [y/N] ").strip().lower() in ("y", "yes")
         except EOFError:
             accepted = False
         return accepted, "user approved" if accepted else "user declined"

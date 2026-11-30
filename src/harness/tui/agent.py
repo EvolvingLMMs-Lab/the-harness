@@ -266,6 +266,7 @@ class AgentChat:
         shown = [row for row in rows if row["seq"] >= first]
         # What still waits for the owner, however far back it was asked.
         shown = [row for row in self.pending.values() if row not in shown] + shown
+        shown = fold_quiet_records(shown)
         last_shown_idx = max((idx for idx, row in enumerate(shown) if row.get("event") not in QUIET), default=-1)
         for idx, row in enumerate(shown):
             extra = {"agent_chat": self.chat, "history": True}
@@ -575,7 +576,7 @@ def notice(title, records):
         return None
     for row in reversed(shown):
         if row.get("event") == "approval" and row.get("state") == "waiting":
-            return f"— {title}: waits for you · {row['code']} {_text(row.get('what'), 80)}", "#ff8700"
+            return f"— {title}: waits for you · {row['code']} {_text(_approval_headline(row), 80)}", "#ff8700"
     for row in reversed(shown):
         if row.get("event") == "outcome" and row.get("end") in ("refused", "failed", "unknown"):
             what = _text(row.get("reason") or row.get("summary"), 100)
@@ -613,11 +614,96 @@ def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> li
     return out
 
 
+def _is_quiet_bg_record(record: dict) -> bool:
+    """True for low-signal background autonomy records that fold together in history
+    (1:1 semantic parity with Web `chat.js` `foldQuietBackground`)."""
+    ev = record.get("event")
+    if ev == "event":
+        data = record.get("data") if isinstance(record.get("data"), dict) else {}
+        return not (data.get("text") and (data.get("name") or data.get("from")))
+    if ev in ("reaction", "woken"):
+        return True
+    if ev == "done" and record.get("note"):
+        return True
+    return False
+
+
+def fold_quiet_records(records: list) -> list:
+    """Collapse runs of 2+ consecutive quiet background records into a single compact
+    `quiet_cluster` summary record while leaving all dialogue, replies, approvals, actions,
+    and errors unfolded (mirrors Web `chat.js` `foldQuietBackground`)."""
+    out: list = []
+    run: list[dict] = []
+
+    def _flush() -> None:
+        if not run:
+            return
+        if len(run) == 1:
+            out.append(run[0])
+            run.clear()
+            return
+        events = wakes = reactions = dones = 0
+        last_event = ""
+        for item in run:
+            ev = item.get("event")
+            if ev == "event":
+                events += 1
+                if item.get("kind"):
+                    last_event = str(item["kind"])
+            elif ev == "woken":
+                wakes += 1
+            elif ev == "reaction":
+                reactions += 1
+            elif ev == "done":
+                dones += 1
+        out.append({
+            "event": "quiet_cluster",
+            "seq": run[0].get("seq"),
+            "time": run[-1].get("time"),
+            "events": events,
+            "wakes": wakes,
+            "reactions": reactions,
+            "dones": dones,
+            "last_event": last_event,
+            "count": len(run),
+        })
+        run.clear()
+
+    for row in records:
+        if isinstance(row, dict) and _is_quiet_bg_record(row):
+            run.append(row)
+        else:
+            _flush()
+            out.append(row)
+    _flush()
+    return out
+
+
 def lines(record) -> list:
     """A record of a chat as (text, style) lines; ("", "answer", text) for a reply in Markdown."""
     kind = record.get("event")
     if kind in QUIET or kind == "agent_state":
         return []
+    if kind == "quiet_cluster":
+        events = int(record.get("events") or 0)
+        wakes = int(record.get("wakes") or 0)
+        reactions = int(record.get("reactions") or 0)
+        dones = int(record.get("dones") or 0)
+        count = int(record.get("count") or 0)
+        last_ev = str(record.get("last_event") or "")
+        parts = []
+        if events:
+            suffix = f" ({last_ev})" if last_ev and events == count else ""
+            parts.append((f"1 event" if events == 1 else f"{events} events") + suffix)
+        if wakes:
+            parts.append("1 wake" if wakes == 1 else f"{wakes} wakes")
+        elif reactions and not events:
+            parts.append("1 reaction" if reactions == 1 else f"{reactions} reactions")
+        if dones and not wakes:
+            parts.append("1 silent turn" if dones == 1 else f"{dones} silent turns")
+        label = "background" if (wakes or dones) else "events"
+        summary = " · ".join(parts) or f"{count} items"
+        return [(f"— {label} · {summary}", "dim")]
     if kind == "notice":
         return [(record["text"] if record["text"].startswith("—") else f"— {record['text']}",
                  record.get("style") or "dim")]
