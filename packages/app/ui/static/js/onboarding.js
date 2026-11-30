@@ -463,6 +463,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
         res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         const r = await post('/api/app/onboard', body)
         if (r.ok && r.data && r.data.ok) {
+            f.chosenProvider = body.provider
             res.innerHTML = `<span class="c-done">✓ ${tt(`${r.data.source || ''} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${r.data.source || 'Model'} connected · ${r.data.seconds} s · saved`)}</span>`
             btn.textContent = tt('继续', 'Continue'); btn.dataset.next = '1'
             btn.focus()
@@ -545,10 +546,14 @@ export function identityStep(app, d, f) {
 
 export function preferencesStep(app, d, f) {
     const id = (app.identity && app.identity.id) || 'default'
-    d.innerHTML = `${steps(NAMES(), 2)}<h5 id="dlg-title">${tt('使用偏好', 'Preferences')}</h5>
+    const curRow = (app.identities || []).find((i) => i.id === id)
+    const hideBudget = String(f.chosenProvider || (curRow && curRow.model_provider) || '').startsWith('acp:')
+        || (curRow && curRow.budget_available === false)
+    const budgetFields = hideBudget ? '' : `
 <label><span>${tt('每日额度（美元）', 'Daily limit (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-budget placeholder="${tt('0 = 不设上限', '0 = no limit')}"></label>
 <label><span>${tt('无价调用每日上限', 'Daily unpriced calls')}</span><input class="field" type="number" min="0" max="1000000" step="10" data-pref-calls placeholder="${tt('0 = 不设上限', '0 = no limit')}"></label>
-<label><span>${tt('用户预留额度（美元）', 'Reserved for you (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-reserve placeholder="${tt('0 = 不预留', '0 = none')}"></label>
+<label><span>${tt('用户预留额度（美元）', 'Reserved for you (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-reserve placeholder="${tt('0 = 不预留', '0 = none')}"></label>`
+    d.innerHTML = `${steps(NAMES(), 2)}<h5 id="dlg-title">${tt('使用偏好', 'Preferences')}</h5>${budgetFields}
 <label><span>${tt('自主运行', 'Acting on its own')}</span>${selectTriggerHtml({ value: 'off', label: tt('关闭（仅在被调用时响应）', 'Off (only when invoked)'), attrs: `data-pref-proactive aria-label="${esc(tt('自主运行', 'Acting on its own'))}"` })}</label>
 <label><span>${tt('原始记录保留天数', 'Keep raw records (days)')}</span><input class="field" type="number" min="0" max="3650" step="1" data-pref-keep placeholder="${tt('0 = 一直保留', '0 = keep forever')}"></label>
 <label class="check"><input type="checkbox" data-pref-autostart${f.background === true ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>
@@ -566,7 +571,9 @@ export function preferencesStep(app, d, f) {
     d.querySelector('[data-skip]').onclick = () => ready(app, d, f)
     press(d.querySelector('[data-save]'), async () => {
         const num = (sel, parser) => {
-            const raw = d.querySelector(sel).value.trim()
+            const el = d.querySelector(sel)
+            if (!el) return null
+            const raw = el.value.trim()
             if (raw === '') return null
             const val = parser(raw)
             return Number.isFinite(val) && val >= 0 ? val : NaN

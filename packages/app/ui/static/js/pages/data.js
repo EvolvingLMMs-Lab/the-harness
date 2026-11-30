@@ -155,9 +155,11 @@ async function remove() {
     const [chats, channels, usage] = await Promise.all([get('/api/agent/chats', { identity: c.id }), get('/api/agent/channels', { identity: c.id }), get('/api/agent/usage', { identity: c.id, range: 'month' })])
     if (!d.isConnected) return
     const n = ((chats && chats.chats) || []).length, accounts = ((channels && channels.channels) || [])
+    const showCost = !usage || (usage.budget_available !== false && (usage.today || {}).budget_available !== false) || Number(usage.cost_usd) > 0
     d.querySelector('[data-goes]').innerHTML = `<ul class="goes"><li>${tt(`${n} 个对话和它们的记录`, `${n} chat${n === 1 ? '' : 's'} and their records`)}</li>`
         + `<li>${accounts.length ? tt(`${accounts.length} 个渠道账号：`, `${accounts.length} channel account${accounts.length === 1 ? '' : 's'}: `) + accounts.map((a) => esc(a.title || a.account)).join(tt('、', ', ')) : tt('没有渠道账号', 'no channel accounts')}</li>`
-        + `<li>${tt(`最近 30 天花了 ${usd((usage || {}).cost_usd)}（记录一起删）`, `${usd((usage || {}).cost_usd)} spent in the last 30 days (the record goes too)`)}</li></ul>`
+        + (showCost ? `<li>${tt(`最近 30 天花了 ${usd((usage || {}).cost_usd)}（记录一起删）`, `${usd((usage || {}).cost_usd)} spent in the last 30 days (the record goes too)`)}</li>` : '')
+        + `</ul>`
     press(d.querySelector('[data-default]'), async () => {
         if (d.querySelector('[data-confirm]').value.trim() !== c.id) return failedIn(d, { error: tt(`输入 ${c.id} 才能删除。`, `Type ${c.id} to delete it.`) })
         const r = await post('/api/agent/identity', { action: 'delete', id: c.id })

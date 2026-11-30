@@ -1079,7 +1079,26 @@ class Identity:
         except Exception:
             return "" if model_list.is_entry_id(entry_id) else str(entry_id)
 
+    def model_provider(self, entry_id: str | None = None) -> str:
+        """Resolve this identity's effective model provider (own model, else global default)."""
+        from harness.sdk import model_list
+
+        ident = self.model_entry() if entry_id is None else entry_id
+        try:
+            return model_list.provider_of(data(), ident)
+        except Exception:
+            return ""
+
+    def budget_available(self, entry_id: str | None = None) -> bool:
+        """Whether dollar cost/budget metering applies to this identity's active model.
+        ACP external agents run under the user's external plan and have no dollar quota."""
+        from harness.sdk import providers
+
+        return not providers.is_agent(self.model_provider(entry_id))
+
     def to_dict(self, *, verbose=False) -> dict:
+        from harness.sdk import providers
+
         row = {"id": self.id, "name": self.name, "folder": str(self.directory),
                **({"moved": True} if (self.directory / RETIRED).exists() else {})}
         try:
@@ -1093,9 +1112,14 @@ class Identity:
             row.setdefault("daily_budget", 0.0)
             row.setdefault("daily_calls", 0)
             row.setdefault("proactive", "off")
-        row["model_name"] = self._model_name(row.get("model") or "")
+        model_id = row.get("model") or ""
+        provider = self.model_provider(model_id)
+        budget_ok = not providers.is_agent(provider)
+        row["model_name"] = self._model_name(model_id)
+        row["model_provider"] = provider
+        row["budget_available"] = budget_ok
         row["places_count"] = self._places_count()
-        row["today_cost_usd"] = self._today_cost_usd()
+        row["today_cost_usd"] = self._today_cost_usd() if budget_ok else None
         row["last_active"] = self._last_active()
         if verbose:
             row["fingerprint"] = self.fingerprint

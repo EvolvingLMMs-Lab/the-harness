@@ -497,7 +497,7 @@ app.focusComposer = () => composer.focus()
 app.openSettings = (section) => { settings.open(app, section); panel.syncNativeBrowser(app) }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
-app.modelHint = async () => { await composer.loadSources({ found: true }); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
+app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
 function openCalendar() {
@@ -769,7 +769,7 @@ async function newIdentity(initial = {}) {
 <label><span>ID</span><input class="field" data-id value="${esc(initial.id || '')}" pattern="[A-Za-z0-9_-]+" placeholder="code-ghost" spellcheck="false"></label>
 </div>
 <label><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(selectedModelId), attrs: `data-model data-value="${esc(selectedModelId)}"` })}</label>
-<div class="dlg-grid2">
+<div class="dlg-grid2" data-budget-row>
 <label><span>${tt('每日额度（美元）', 'Daily budget (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" value="${esc(initial.budget || '')}" placeholder="${tt('不限', 'Unlimited')}"></label>
 <label><span>${tt('无计费调用上限', 'Daily unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(initial.calls || '')}" placeholder="${tt('不限', 'Unlimited')}"></label>
 </div>
@@ -784,7 +784,15 @@ async function newIdentity(initial = {}) {
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('创建', 'Create')}</button></div>`)
     const name = d.querySelector('[data-name]'), id = d.querySelector('[data-id]'), fromSel = d.querySelector('[data-from]'), res = d.querySelector('.res')
     const modelBtn = d.querySelector('[data-model]')
+    const budgetRow = d.querySelector('[data-budget-row]')
     const cloneBox = d.querySelector('[data-clone-opts]'), soulRow = d.querySelector('[data-soul-row]')
+    const effectiveModel = () => {
+        if (!selectedModelId) return llm
+        return allModels.find((m) => m.id === selectedModelId) || { provider: selectedModelId }
+    }
+    const syncBudgetRow = () => {
+        if (budgetRow) budgetRow.hidden = models.isAgent(effectiveModel())
+    }
     if (initial.idTouched) id.dataset.touched = '1'
     name.oninput = () => { if (!id.dataset.touched) id.value = slugifyIdentityId(name.value) }
     id.oninput = () => { id.dataset.touched = '1' }
@@ -828,6 +836,7 @@ async function newIdentity(initial = {}) {
                 modelBtn.dataset.value = selectedModelId
                 const lbl = modelBtn.querySelector('.mp-label')
                 if (lbl) lbl.textContent = modelTriggerLabel(selectedModelId)
+                syncBudgetRow()
             },
         })
     }
@@ -838,6 +847,7 @@ async function newIdentity(initial = {}) {
     }
     fromSel.onchange = syncSource
     syncSource()
+    syncBudgetRow()
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         const idVal = id.value.trim()
@@ -846,8 +856,9 @@ async function newIdentity(initial = {}) {
             id.focus(); return
         }
         const from = fromSel.value
-        const budgetRaw = d.querySelector('[data-budget]').value.trim()
-        const callsRaw = d.querySelector('[data-calls]').value.trim()
+        const hideBudget = models.isAgent(effectiveModel())
+        const budgetRaw = hideBudget ? '' : d.querySelector('[data-budget]').value.trim()
+        const callsRaw = hideBudget ? '' : d.querySelector('[data-calls]').value.trim()
         const modelVal = selectedModelId
         const proactive = d.querySelector('[data-proactive]').value
         const soulVal = d.querySelector('[data-soul]').value.trim()
@@ -926,8 +937,13 @@ async function slow() {
         app.identities = sortIdentities(raw, app.identity.id)
     }
     const cur = app.identities.find((x) => x.id === id)
-    if (cur) {
-        if (app.usage?.today && app.usage.today.cost_usd != null) cur.today_cost_usd = Number(app.usage.today.cost_usd) || 0
+    if (cur && app.usage) {
+        if (app.usage.budget_available === false || app.usage.today?.budget_available === false) {
+            cur.budget_available = false
+            cur.today_cost_usd = null
+        } else if (app.usage.today && app.usage.today.cost_usd != null) {
+            cur.today_cost_usd = Number(app.usage.today.cost_usd) || 0
+        }
     }
     sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }

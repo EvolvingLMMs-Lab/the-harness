@@ -289,13 +289,15 @@ def calendar_lines(week, usage=None, name="") -> list:
     lines = [head + (f" · {name}" if name else "")]
     if usage:
         today = usage.get("today") or usage
-        budget = float(today.get("daily_budget") or 0)
-        if budget > 0:
-            lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f} / "
-                         f"${max(0.0, budget - float(today.get('reserve') or 0)):.2f} · "
-                         f"${float(today.get('reserve') or 0):.2f} kept for you")
-        else:
-            lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f} · no daily limit")
+        budget_ok = usage.get("budget_available") is not False and today.get("budget_available") is not False
+        if budget_ok:
+            budget = float(today.get("daily_budget") or 0)
+            if budget > 0:
+                lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f} / "
+                             f"${max(0.0, budget - float(today.get('reserve') or 0)):.2f} · "
+                             f"${float(today.get('reserve') or 0):.2f} kept for you")
+            else:
+                lines.append(f"on its own ${float(today.get('own_usd') or 0):.2f} · no daily limit")
     lines.append("─" * 76)
     rows = calendar_rows(week)
     done = [row for row in rows if not row["upcoming"]]

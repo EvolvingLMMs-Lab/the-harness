@@ -818,12 +818,15 @@ class Life:
                                    "oriented": self._oriented})
 
     def status(self) -> dict:
-        spent = self.identity.account().day()
+        budget_ok = self.identity.budget_available()
+        spent = self.identity.account().day() if budget_ok else None
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused,
                 "paused_own": self.paused_own, "asleep": bool(self.asleep_since),
                 "busy": sorted(self.busy), "places": [place.describe() for place in self.places.values()],
                 "queued": len(self._queued), "held": sorted(self.holding),
-                "spent_today": spent["cost_usd"], "budget": spent["daily_budget"],
+                "budget_available": budget_ok,
+                "spent_today": spent["cost_usd"] if spent is not None else None,
+                "budget": spent["daily_budget"] if spent is not None else None,
                 "intentions": len(self.intentions)}
 
     # What comes in.
@@ -1694,6 +1697,10 @@ class Life:
         """Symmetric accounting-layer sleep state: enters asleep when own budget is exhausted
         (firing sleep_notice on rising edge in T_0) and exits asleep immediately whenever budget
         replenishes (day rollover, owner raising daily_budget, or removing the limit)."""
+        if not self.identity.budget_available():
+            if self.asleep_since:
+                self._wake_from_sleep("ACP model active (no dollar budget limit)")
+            return
         spent = self.identity.account().day()
         gone = (spent["daily_budget"] > 0
                 and spent["cost_usd"] >= spent["daily_budget"] - spent.get("reserve", 0))
@@ -1707,6 +1714,8 @@ class Life:
 
     def _pace_ok(self) -> bool:
         """Whether hourly own-budget pacing allows another bursty own wake right now."""
+        if not self.identity.budget_available():
+            return True
         try:
             spent = self.identity.account().day()
         except (ValueError, OSError):
@@ -1726,7 +1735,7 @@ class Life:
     def may_wake(self, whose, *, paced=True) -> str | None:
         """Why a wake for `whose` may not run now (it waits), or None. The owner's: on the
         reserve. Its own: not asleep, and (when `paced`) within the pace of the money and hours left today."""
-        if whose == "owner":
+        if whose == "owner" or not self.identity.budget_available():
             return None
         spent = self.identity.account().day()
         if spent["daily_budget"] <= 0:
@@ -2057,18 +2066,21 @@ class Life:
         intentions, and (on autonomous wakes only) personality-neutral wake guidance."""
         lines = []
         if job_kind == "wake":
-            spent = self.identity.account().day()
-            now = time.localtime(self.clock())
-            hours = 24 - now.tm_hour - now.tm_min / 60
-            if spent["daily_budget"] > 0:
-                left = spent.get("own_left_usd")
-                if left is None:
-                    left = spent.get("left_usd") or 0.0
-                budget_note = (f"Budget for your own work today: ${left:.2f} left over about {hours:.0f} hours "
-                               f"(${spent.get('reserve', 0):.2f} more is kept for your owner); with less left, "
-                               "think less often and pick cheaper things.")
+            if not self.identity.budget_available():
+                budget_note = "Daily dollar budget tracking is unavailable (ACP)."
             else:
-                budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
+                spent = self.identity.account().day()
+                now = time.localtime(self.clock())
+                hours = 24 - now.tm_hour - now.tm_min / 60
+                if spent["daily_budget"] > 0:
+                    left = spent.get("own_left_usd")
+                    if left is None:
+                        left = spent.get("left_usd") or 0.0
+                    budget_note = (f"Budget for your own work today: ${left:.2f} left over about {hours:.0f} hours "
+                                   f"(${spent.get('reserve', 0):.2f} more is kept for your owner); with less left, "
+                                   "think less often and pick cheaper things.")
+                else:
+                    budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
             wake_tpl = WAKE_NATIVE if native_agent else WAKE
             lines.append(wake_tpl.format(
                 budget=budget_note,

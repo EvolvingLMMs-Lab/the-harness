@@ -1132,6 +1132,6 @@ def details(records) -> list:
 
 
 def spend(life) -> str:
-    if not life or life.get("spent_today") is None:
+    if not life or life.get("budget_available") is False or life.get("spent_today") is None:
         return ""
     return f"${float(life['spent_today']):.2f} today / ${float(life.get('budget') or 0):.2f}"

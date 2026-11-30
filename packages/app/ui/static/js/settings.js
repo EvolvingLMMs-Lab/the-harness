@@ -105,6 +105,7 @@ function context(app, id) {
             if (!r.ok) return r
             if (mine(name)) {
                 if (r.data && r.data.values) { own = r.data; seen.set('/api/agent/settings' + JSON.stringify({ identity: who.id }), own) }
+                if (name === 'agent.model' && app.reloadIdentities) app.reloadIdentities()
             } else {
                 if (r.data && r.data.values) { core = { ...core, values: r.data.values }; seen.set('/api/app/settings{}', core) }
                 if (app.applied) app.applied(section, key, v)

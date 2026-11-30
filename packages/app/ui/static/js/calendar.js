@@ -668,7 +668,15 @@ function wirePointer(body) {
 
 async function budget() {
     const u = (await get('/api/agent/usage', { identity: app.identity.id })) || {}
-    const d = u.today || {}, total = d.daily_budget || 0, reserve = d.reserve ?? 0, own = d.own_usd ?? 0
+    const box = $('.pc-budget')
+    if (!box) return
+    const d = u.today || {}
+    if (u.budget_available === false || d.budget_available === false) {
+        box.hidden = true
+        return
+    }
+    box.hidden = false
+    const total = d.daily_budget || 0, reserve = d.reserve ?? 0, own = d.own_usd ?? 0
     const bar = $('.pc-budget i'); if (!bar) return
     if (total > 0) {
         const free = Math.max(0.01, total - reserve)

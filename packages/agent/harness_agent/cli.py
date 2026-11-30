@@ -633,12 +633,15 @@ def usage(arguments=None):
     args = parser.parse_args(arguments)
     try:
         identity = open_identity(args.identity)
+        budget_ok = identity.budget_available()
         if args.budget is not None:
             identity.set_setting("daily_budget", args.budget)
         if args.calls is not None:
             identity.set_setting("daily_calls", args.calls)
         account = identity.account()
         if args.raise_today is not None:
+            if not budget_ok:
+                raise ValueError("daily dollar budget is unavailable for ACP agents")
             account.raise_today(args.raise_today)
     except IdentityError as error:
         print(f"harness usage: {error}", file=sys.stderr)
@@ -652,12 +655,16 @@ def usage(arguments=None):
     except ValueError as error:
         print(f"harness usage: {error}", file=sys.stderr)
         return 2
+    today_data = {**account.day(), "budget_available": budget_ok}
     if args.json:
-        print(json.dumps({"identity": identity.id, **span, "today": account.day(),
+        print(json.dumps({"identity": identity.id, "budget_available": budget_ok, **span, "today": today_data,
                           **({"week": account.week()} if args.week else {})}, ensure_ascii=False, indent=2))
         return 0
     print(f"{identity.id} ({identity.name})")
-    print("\n".join(spending.report(account)))
+    if not budget_ok:
+        print(f"Today ({today_data['date']}): daily limit unavailable (ACP); {today_data['calls']} calls")
+    else:
+        print("\n".join(spending.report(account)))
     if span["range"] != "today":
         from .chats import Chats
 

@@ -247,6 +247,51 @@ def is_entry_id(value: str | None) -> bool:
     return len(text) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in text)
 
 
+def resolve_entry(directory, identifier: str | None = None) -> dict | None:
+    """Read-only lookup of a model entry by entry ID, model name, or provider/model.
+    When `identifier` is empty/None, resolves the configured global default model.
+    Never writes `models.json`."""
+    ident = str(identifier or "").strip()
+    try:
+        rows = _read(directory / "models.json")
+    except (SelectionError, OSError):
+        rows = []
+    if ident:
+        for row in rows:
+            if ident in (row.get("id"), row.get("model"), f"{row.get('provider')}/{row.get('model')}"):
+                return dict(row)
+        if providers.is_agent(ident):
+            return {"provider": ident, "model": "default"}
+        if "/" in ident:
+            head, tail = ident.split("/", 1)
+            if providers.is_agent(head):
+                return {"provider": head, "model": tail or "default"}
+        return None
+    try:
+        chosen = providers.load(directory)
+    except (SelectionError, OSError):
+        chosen = None
+    enabled = [row for row in rows if row.get("enabled", True)]
+    if isinstance(chosen, dict) and chosen.get("provider"):
+        matched = next((row for row in enabled if all(row.get(k) == chosen.get(k) for k in chosen)), None)
+        if matched is None:
+            matched = next((row for row in rows if all(row.get(k) == chosen.get(k) for k in chosen)), None)
+        if matched is not None:
+            return dict(matched)
+        if (settings.read(directory).get("model") or {}).get("provider"):
+            return dict(chosen)
+    if enabled:
+        return dict(enabled[0])
+    return dict(chosen) if isinstance(chosen, dict) and chosen.get("provider") else None
+
+
+def provider_of(directory, identifier: str | None = None) -> str:
+    """Resolve the provider ID (e.g. 'openrouter', 'acp:antigravity') for `identifier`,
+    or for the global default model when `identifier` is empty/None."""
+    found = resolve_entry(directory, identifier)
+    return str((found or {}).get("provider") or "").strip()
+
+
 def display_name(directory, identifier: str | None) -> str:
     """Resolve a model list entry ID (or model identifier) to a human-readable name.
     Read-only: never writes `models.json`. Returns '' for empty values or unresolved
