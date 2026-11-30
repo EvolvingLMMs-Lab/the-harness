@@ -78,6 +78,8 @@ function syncTimers(feed) {
                 timerHandle = null
             }
         }, 1000)
+        // Do not pin Node.js event loops (e.g. unit tests) open when a live [data-since] span remains mounted.
+        timerHandle?.unref?.()
     } else if (count === 0 && timerHandle) {
         clearInterval(timerHandle)
         timerHandle = null

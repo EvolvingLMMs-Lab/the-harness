@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 // Minimal DOM implementation for testing thread.draw() and chat.rows() in Node without external deps.
 const VOID_TAGS = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
@@ -1278,4 +1280,48 @@ test('Plan B single projection: every active turn state has at most ONE spinner 
     } finally {
         setLanguage(prevLang)
     }
+})
+
+test('thread.draw timer interval unrefs so Node exits cleanly while a live [data-since] span is mounted', () => {
+    const threadUrl = new URL('./thread.js', import.meta.url).href
+    const script = `
+const feed = {
+    dataset: {}, children: [], _rows: [], scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+    set innerHTML(_) { this.children = []; this._html = '' },
+    insertAdjacentHTML(_, html) { this._html = (this._html || '') + html },
+    querySelectorAll(sel) {
+        if (sel === '[data-since]' && /data-since=/.test(this._html || '')) {
+            return [{ getAttribute: (k) => (k === 'data-since' ? '100' : '1'), textContent: '' }]
+        }
+        return []
+    },
+    querySelector() { return null },
+}
+globalThis.location = { search: '' }
+globalThis.document = {
+    documentElement: { lang: 'en' },
+    querySelector: (sel) => (sel === '.pg-feed' ? feed : null),
+    querySelectorAll: () => [],
+}
+const { draw } = await import(${JSON.stringify(threadUrl)})
+draw({
+    identity: { id: 'default', name: 'Harness' },
+    chat: 'c1',
+    records: [{ seq: 1, event: 'user', text: 'hi', time: 100 }],
+    loaded: { c1: true },
+    problems: {},
+    live: { c1: { step: { label: 'Running', since: 100 }, text: '' } },
+    busy: () => true,
+    titles: () => ({}),
+    row: () => ({}),
+    showTimeline: false,
+})
+`
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: fileURLToPath(new URL('.', import.meta.url)),
+        encoding: 'utf8',
+        timeout: 4000,
+    })
+    assert.equal(result.error, undefined, `Node child hung with active timer interval: ${result.error?.message || ''}`)
+    assert.equal(result.status, 0, `unexpected exit status ${result.status}: ${result.stderr}`)
 })
