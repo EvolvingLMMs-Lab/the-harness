@@ -7,6 +7,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import helpers  # noqa: F401
 from harness.runtime.safety import permissions
@@ -82,6 +83,13 @@ class Decisions(unittest.TestCase):
         self.assertTrue(permissions.credentials(os.path.join("home", ".ssh", "known_hosts")))
         self.assertTrue(permissions.credentials(os.path.join("project", ".env.local")))
         self.assertFalse(permissions.credentials(os.path.join("site-packages", "certifi", "cacert.pem")))
+
+    def test_the_harness_keys_and_tools_sign_ins_are_credentials(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"HARNESS_DATA": folder}):
+            self.assertTrue(permissions.credentials(os.path.join(folder, "config.toml")))   # its [keys]
+            self.assertFalse(permissions.credentials(os.path.join(folder, "project", "config.toml")))
+        for path in ((".codex", "auth.json"), (".config", "gh", "hosts.yml"), (".docker", "config.json"), (".npmrc",)):
+            self.assertTrue(permissions.credentials(os.path.join("home", *path)), path)
 
 
 class OnTheMachine(unittest.TestCase):

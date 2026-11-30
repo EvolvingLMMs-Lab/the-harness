@@ -31,25 +31,31 @@ from pathlib import Path
 import sys
 import threading
 
+from harness.paths import data
 from harness.runtime.safety.approval import LEVELS
 
 ACTIONS = ("command", "network", "write")
 DEFAULT_LEVEL = "allow"
 # Folders and files that hold credentials, by name.
 _CREDENTIAL_FOLDERS = frozenset((".ssh", ".aws", ".gnupg", ".kube", ".azure"))
-_CREDENTIAL_FILES = frozenset((".env", ".netrc", ".git-credentials", ".harness_env", ".pypirc", "id_rsa", "id_ed25519",
-                               "id_ecdsa", ".credentials.json"))
+_CREDENTIAL_FILES = frozenset((".env", ".netrc", ".git-credentials", ".harness_env", ".pypirc", ".npmrc", "id_rsa",
+                               "id_ed25519", "id_ecdsa", ".credentials.json"))
+# Files that hold credentials by the folder they are in: (folder, file), tools' sign-ins.
+_CREDENTIAL_PLACES = frozenset(((".codex", "auth.json"), ("gh", "hosts.yml"), (".docker", "config.json")))
 _PROCESS_EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.startfile",
                    "pty.spawn")
 _DELETES = ("os.remove", "os.rmdir", "shutil.rmtree")
 
 
 def credentials(path: str) -> bool:
-    """Whether `path` is a file that holds credentials, by the names such files have."""
+    """Whether `path` is a file that holds credentials, by the names such files have, or
+    the harness's own config.toml (its [keys])."""
     parts = Path(path).parts
     name = parts[-1].lower() if parts else ""
     return (name in _CREDENTIAL_FILES or name.startswith(".env.")
-            or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts[:-1]))
+            or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts[:-1])
+            or len(parts) > 1 and (parts[-2].lower(), name) in _CREDENTIAL_PLACES
+            or name == "config.toml" and os.path.realpath(path) == os.path.realpath(data() / "config.toml"))
 
 
 def level_of(policy: dict, action: str, key: str) -> str:
