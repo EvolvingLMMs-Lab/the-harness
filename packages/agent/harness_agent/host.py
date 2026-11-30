@@ -128,28 +128,168 @@ def _is_untouched_default(ident_id: str) -> bool:
     return True
 
 
+def _decode_avatar_png(raw_b64) -> bytes | None:
+    import base64
+
+    if not raw_b64:
+        return None
+    text = str(raw_b64).strip()
+    if "," in text and text.lower().startswith("data:"):
+        text = text.split(",", 1)[1]
+    try:
+        blob = base64.b64decode(text, validate=True)
+    except Exception:
+        raise Problem("invalid avatar image encoding", "upload a PNG, JPEG or WebP image", code="invalid_avatar") from None
+    if len(blob) > 2 * 1024 * 1024 or not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise Problem("avatar must be a PNG image under 2 MB", "choose a smaller image", code="invalid_avatar")
+    return blob
+
+
+def avatar(server, body):
+    """GET {identity}: serve `agents/<id>/avatar.png` as image/png (404 when none).
+    POST {identity, avatar_preset?, avatar_png_b64?, clear?}: update preset ghost or uploaded PNG."""
+    from http import HTTPStatus
+    import json as _json
+
+    target = _identity(body)
+    is_write = any(k in body for k in ("avatar_preset", "avatar_png_b64", "clear"))
+    if is_write:
+        if body.get("clear"):
+            target.clear_avatar()
+        if body.get("avatar_preset"):
+            target.set_avatar_preset(
+                str(body["avatar_preset"]),
+                clear_custom=not bool(body.get("avatar_png_b64")),
+            )
+        if body.get("avatar_png_b64"):
+            blob = _decode_avatar_png(body.get("avatar_png_b64"))
+            if blob is not None:
+                target.save_avatar_png(blob)
+        return {"identity": target.id, **target.avatar_info()}
+
+    avatar_path = target.directory / "avatar.png"
+    if not avatar_path.is_file() or avatar_path.is_symlink():
+        payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
+
+        def _missing(handler):
+            handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
+                          [("X-Content-Type-Options", "nosniff")])
+
+        return _missing
+    data = avatar_path.read_bytes()
+    headers = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Cache-Control", "private, max-age=3600"),
+    ]
+
+    def _serve(handler):
+        handler._send(HTTPStatus.OK, data, "image/png", headers)
+
+    return _serve
+
+
+def presets(server, body):
+    """GET: SSOT presets catalog (8 cute ghost avatars, proactivity modes, base styles,
+    3-way characteristics, trait tags, defaults, global owner_name).
+    POST {action: 'synthesize', spec, name?, lang?}: synthesize a SOUL.md draft."""
+    from . import presets as presets_mod
+
+    if body.get("action") == "synthesize":
+        spec = body.get("spec") if isinstance(body.get("spec"), dict) else {}
+        return {
+            "soul": presets_mod.synthesize_soul(
+                spec,
+                name=str(body.get("name") or ""),
+                lang=str(body.get("lang") or "zh"),
+            )
+        }
+    return presets_mod.catalog_payload()
+
+
+def _extract_init_settings(body: dict) -> dict:
+    init_settings = dict(body.get("settings") or {}) if isinstance(body.get("settings"), dict) else {}
+    for short, full in (("model", "agent.model"), ("daily_budget", "agent.daily_budget"),
+                        ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
+                        ("proactive", "agent.proactive"), ("learning_mode", "learning.mode")):
+        if body.get(short) not in (None, ""):
+            init_settings[full] = body[short]
+    return init_settings
+
+
+def _apply_identity_settings(target: Identity, init_settings: dict) -> None:
+    from harness.sdk import check_setting, settings_schema
+
+    for full_key, raw_value in init_settings.items():
+        if raw_value is None or raw_value == "":
+            continue
+        section_name, dot, key = str(full_key).partition(".")
+        if not dot:
+            section_name, key = "agent", section_name
+        spec = (settings_schema.get(section_name) or {}).get(key)
+        if spec is None or spec.scope != "identity":
+            continue
+        checked = check_setting(section_name, key, raw_value)
+        target.set_setting(key, checked, section_name=section_name)
+
+
+def _orient_after_setup(server, target_id: str, *, proactive: str | None) -> None:
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is None:
+        return
+    try:
+        live = service.life(target_id)
+    except Exception:
+        return
+    # Clear any pre-onboarding cached main session so fresh SOUL.md/USER.md/proactive take effect.
+    old_sess = live.sessions.pop("main", None)
+    if old_sess is not None:
+        try:
+            old_sess.close()
+        except Exception:
+            pass
+    if proactive == "on" or live.identity.settings().get("proactive") == "on":
+        try:
+            live.trigger_initial_orientation()
+        except Exception:
+            pass
+
+
 def identity_change(server, body):
-    """POST {action: new | use | rename | delete | setup, id, name?, from?, new_id?, soul?, user?}:
+    """POST {action: new | use | rename | delete | setup, id, name?, from?, new_id?,
+    soul?, user?, owner_name?, avatar_preset?, avatar_png_b64?, ...}:
     what harness agent new, use, rename, delete and first-run setup do; returns the identities after it."""
     import time as _time
-    from harness.sdk import atomic_write
+    from . import presets as presets_mod
 
     action, name = body.get("action"), body.get("id")
+    owner_name = str(body.get("owner_name") or "").strip()
+    user_body = str(body.get("user") or "").strip()
+    lang = str(body.get("lang") or "zh")
+    if owner_name:
+        presets_mod.save_owner_profile(owner_name)
+    combined_user = (
+        user_body if (user_body and (not owner_name or owner_name in user_body))
+        else presets_mod.format_user_md(owner_name, user_body, lang=lang)
+    )
+    avatar_preset = str(body.get("avatar_preset") or "").strip() or None
+    avatar_bytes = _decode_avatar_png(body.get("avatar_png_b64"))
+
     if action == "new":
-        init_settings = dict(body.get("settings") or {}) if isinstance(body.get("settings"), dict) else {}
-        for short, full in (("model", "agent.model"), ("daily_budget", "agent.daily_budget"),
-                            ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
-                            ("proactive", "agent.proactive"), ("learning_mode", "learning.mode")):
-            if body.get(short) not in (None, ""):
-                init_settings[full] = body[short]
-        state.create(
+        init_settings = _extract_init_settings(body)
+        created = state.create(
             name,
             display=body.get("name"),
             source=body.get("from") or None,
             clone=body.get("clone") if isinstance(body.get("clone"), dict) else None,
             settings=init_settings or None,
             soul=body.get("soul"),
+            user=combined_user or None,
+            avatar_preset=avatar_preset,
+            avatar_bytes=avatar_bytes,
         )
+        if body.get("name") or body.get("soul") or combined_user:
+            state.save(created.directory / "named.json", {"at": _time.time(), "source": "new"})
+        _orient_after_setup(server, created.id, proactive=str(init_settings.get("agent.proactive") or ""))
     elif action == "use":
         state.use(name)
     elif action == "rename":
@@ -164,27 +304,48 @@ def identity_change(server, body):
         display = str(body.get("name") or "").strip()
         new_id = str(body.get("new_id") or "").strip()
         soul = str(body.get("soul") or "").strip()
-        user = str(body.get("user") or "").strip()
+        init_settings = _extract_init_settings(body)
         if new_id and new_id != cur_id:
             state.identifier(new_id)
-            target = state.create(new_id, display=display or new_id)
+            target = state.create(
+                new_id,
+                display=display or new_id,
+                source=body.get("from") or None,
+                clone=body.get("clone") if isinstance(body.get("clone"), dict) else None,
+                settings=init_settings or None,
+                soul=soul or None,
+                user=combined_user or None,
+                avatar_preset=avatar_preset,
+                avatar_bytes=avatar_bytes,
+            )
             state.use(new_id)
             if _is_untouched_default(cur_id):
                 _close_life(server, cur_id)
                 state.delete(cur_id)
-            service = (getattr(server, "background", None) or {}).get("agent")
-            if service is not None:
-                service.life(new_id)
         else:
             target = Identity(cur_id, create=False)
             if display:
                 target.rename(display)
-        if soul:
-            atomic_write(target.directory / "SOUL.md", state.TEMPLATES["SOUL.md"] + f"\n{soul}\n")
-        if user:
-            atomic_write(target.directory / "USER.md", state.TEMPLATES["USER.md"] + f"\n{user}\n")
-        if display or new_id or soul or user:
+            if soul:
+                state.write_persona_md(target.directory, "SOUL.md", soul)
+            if combined_user:
+                state.write_persona_md(target.directory, "USER.md", combined_user)
+            if avatar_preset:
+                target.set_avatar_preset(avatar_preset, clear_custom=avatar_bytes is None and bool(body.get("clear_avatar")))
+            if avatar_bytes is not None:
+                target.save_avatar_png(avatar_bytes)
+            if init_settings:
+                _apply_identity_settings(target, init_settings)
+        if display or new_id or soul or combined_user or avatar_preset or avatar_bytes is not None:
             state.save(target.directory / "named.json", {"at": _time.time(), "source": "onboarding"})
+        if "autostart" in body and body.get("autostart") is not None:
+            app_obj = getattr(server, "app", None)
+            if app_obj is not None and hasattr(app_obj, "settings"):
+                try:
+                    app_obj.settings.update({"agent": {"autostart": bool(body.get("autostart"))}})
+                except Exception:
+                    pass
+        _orient_after_setup(server, target.id, proactive=str(init_settings.get("agent.proactive") or ""))
     else:
         raise Problem(f"no action {action!r} for identities",
                       "the actions are new, use, rename, delete and setup", code="no_action")
@@ -829,7 +990,7 @@ def worktree(server, body):
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
        "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "opened": opened,
        "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
-       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "usage": usage}
+       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage}
 
 
 def identity(name=None, ask=None) -> dict:

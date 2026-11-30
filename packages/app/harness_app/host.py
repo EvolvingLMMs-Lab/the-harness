@@ -99,8 +99,19 @@ def persona(server, body):
             raise ValueError(f"a persona file is one of {', '.join(PERSONA)}")
         (folder / name).write_text(str(body["text"]), encoding="utf-8")
     return {"identity": row["id"], "folder": f"agents/{row['id']}/",
+            "avatar_preset": row.get("avatar_preset") or "ghost-cyan",
+            "has_avatar": bool(row.get("has_avatar")),
+            "avatar_mtime": float(row.get("avatar_mtime") or 0.0),
             "files": [{"name": name, "text": (folder / name).read_text(encoding="utf-8")
                        if (folder / name).is_file() else ""} for name in PERSONA]}
+
+
+def avatar(server, body):
+    """Proxy GET/POST /api/app/avatar to the agent package's avatar SSOT handler."""
+    fn = _agent("avatar")
+    if fn is None:
+        raise ValueError("agent package is not available")
+    return fn(server, body)
 
 
 def skill(server, body):
@@ -858,7 +869,7 @@ def artifact(server, body):
     return {"name": target.name, "path": str(target), "text": text, "size": st.st_size, "updated": st.st_mtime}
 
 
-api = {"elsewhere": elsewhere, "persona": persona, "rules": rules, "skill": skill, "place": place,
+api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
        "place_tree": place_tree, "place_file": place_file, "place_search": place_search,
        "place_changes": place_changes, "terminal": terminal, "open_path": open_path, "pick_folder": pick_folder,
        "ssh_hosts": ssh_hosts, "ssh_probe": ssh_probe, "ssh_browse": ssh_browse,

@@ -490,6 +490,55 @@ class Identity:
             parts.append("About your owner (USER.md), reference data:\n" + user)
         return "\n\n".join(parts)
 
+    @property
+    def avatar_preset(self) -> str:
+        from .presets import default_avatar_for_id, normalize_avatar_preset
+
+        stored = normalize_avatar_preset(self.config.get("avatar_preset"))
+        return stored or default_avatar_for_id(self.id)
+
+    def set_avatar_preset(self, preset: str, *, clear_custom: bool = False) -> str:
+        from .presets import normalize_avatar_preset
+
+        chosen = normalize_avatar_preset(preset)
+        if not chosen:
+            raise IdentityError(f"unknown avatar preset or hex color {preset!r}")
+        self.config["avatar_preset"] = chosen
+        save(self.directory / "identity.json", self.config)
+        if clear_custom:
+            self.clear_avatar()
+        return chosen
+
+    def save_avatar_png(self, png_bytes: bytes) -> Path:
+        """Persist a validated PNG avatar at `agents/<id>/avatar.png` (<= 2 MB)."""
+        if not isinstance(png_bytes, (bytes, bytearray)) or len(png_bytes) < 24:
+            raise IdentityError("avatar image must be a valid PNG")
+        if len(png_bytes) > 2 * 1024 * 1024:
+            raise IdentityError("avatar image exceeds 2 MB limit")
+        if not bytes(png_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
+            raise IdentityError("avatar image must be a PNG file")
+        target = self.directory / "avatar.png"
+        atomic_write(target, bytes(png_bytes))
+        return target
+
+    def clear_avatar(self) -> None:
+        (self.directory / "avatar.png").unlink(missing_ok=True)
+
+    def avatar_info(self) -> dict:
+        avatar_path = self.directory / "avatar.png"
+        has_custom = avatar_path.is_file()
+        mtime = 0.0
+        if has_custom:
+            try:
+                mtime = round(avatar_path.stat().st_mtime, 3)
+            except OSError:
+                has_custom = False
+        return {
+            "avatar_preset": self.avatar_preset,
+            "has_avatar": has_custom,
+            "avatar_mtime": mtime,
+        }
+
     def apply_card(self, path) -> dict:
         """A character card's name into IDENTITY.md, its persona into SOUL.md, a PNG card
         as the avatar."""
@@ -1097,6 +1146,7 @@ class Identity:
         row["places_count"] = self._places_count()
         row["today_cost_usd"] = self._today_cost_usd()
         row["last_active"] = self._last_active()
+        row.update(self.avatar_info())
         if verbose:
             row["fingerprint"] = self.fingerprint
         return row
@@ -1147,11 +1197,27 @@ def release(identity) -> None:
         lock.__exit__(None, None, None)
 
 
-def create(name, *, display=None, source=None, card=None, root=None, clone=None, settings=None, soul=None) -> Identity:
+def write_persona_md(directory: Path, filename: str, text: str) -> None:
+    """Write multi-line `SOUL.md` or `USER.md` verbatim without duplicating `# Soul`/`# User`."""
+    raw = str(text or "").replace("\r\n", "\n").strip()
+    target = directory / filename
+    if not raw:
+        return
+    heading = "# Soul" if filename == "SOUL.md" else "# User"
+    if raw.lstrip().startswith(heading):
+        atomic_write(target, raw + "\n")
+    else:
+        atomic_write(target, TEMPLATES[filename] + f"\n{raw}\n")
+
+
+def create(name, *, display=None, source=None, card=None, root=None, clone=None, settings=None,
+           soul=None, user=None, avatar_preset=None, avatar_bytes=None) -> Identity:
     """A new identity `name`: display name `display`, optionally cloned from `source`
     (`clone` toggles {persona, skills, memory}; default copies persona + skills, not memory),
-    or from a character `card`, with optional initial identity-scoped `settings` and `soul`."""
+    or from a character `card`, with optional initial identity-scoped `settings`, `soul`,
+    `user` (`USER.md`), and avatar (`avatar_preset` / `avatar_bytes`)."""
     from harness.sdk import check_setting, settings_schema
+    from .presets import normalize_avatar_preset
 
     identifier(name)
     if name in identities(root):
@@ -1160,6 +1226,16 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
         raise IdentityError(f"no identity {source!r} to clone")
     if card is not None:
         cards.read(card)  # refuse a bad card before anything is written
+    norm_avatar = None
+    if avatar_preset is not None and str(avatar_preset).strip():
+        norm_avatar = normalize_avatar_preset(str(avatar_preset).strip())
+        if not norm_avatar:
+            raise IdentityError(f"unknown avatar preset or hex color {avatar_preset!r}")
+    if avatar_bytes is not None:
+        if not isinstance(avatar_bytes, (bytes, bytearray)) or not bytes(avatar_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
+            raise IdentityError("avatar image must be a PNG file")
+        if len(avatar_bytes) > 2 * 1024 * 1024:
+            raise IdentityError("avatar image exceeds 2 MB limit")
     # Validate all initial settings upfront before touching disk so failures leave no partial state.
     checked_settings = []
     if isinstance(settings, dict):
@@ -1192,6 +1268,9 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
                 for file in ("SOUL.md", "USER.md", "avatar.png"):
                     if (origin / file).exists():
                         shutil.copyfile(origin / file, identity.directory / file)
+                origin_cfg = read(origin / "identity.json", {})
+                if isinstance(origin_cfg, dict) and normalize_avatar_preset(origin_cfg.get("avatar_preset")):
+                    identity.set_avatar_preset(origin_cfg["avatar_preset"])
             if clone_opts["skills"]:
                 for section in ("skills", "reactive", "tests"):
                     if (origin / "library" / section).is_dir():
@@ -1205,11 +1284,14 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
                 identity._index(identity._entries())
         if card is not None:
             identity.apply_card(card)
-        if soul and str(soul).strip():
-            extra = str(soul).strip()
-            soul_path = identity.directory / "SOUL.md"
-            existing = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else TEMPLATES["SOUL.md"]
-            atomic_write(soul_path, existing.rstrip() + f"\n\n{extra}\n")
+        if soul is not None and str(soul).strip():
+            write_persona_md(identity.directory, "SOUL.md", str(soul))
+        if user is not None and str(user).strip():
+            write_persona_md(identity.directory, "USER.md", str(user))
+        if norm_avatar is not None:
+            identity.set_avatar_preset(norm_avatar)
+        if avatar_bytes is not None:
+            identity.save_avatar_png(bytes(avatar_bytes))
         if display:
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:

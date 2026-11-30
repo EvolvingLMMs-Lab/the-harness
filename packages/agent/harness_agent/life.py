@@ -1427,6 +1427,26 @@ class Life:
             self._persist()
             self._answer(MAIN, taken, ev)
 
+    def trigger_initial_orientation(self) -> bool:
+        """Idempotently schedule first-start `world.ready` orientation once setup & model are ready.
+        Fires only when `proactive == 'on'`, not paused, not yet oriented, and `main` has no
+        prior user/reply messages."""
+        if not self.alive or self.paused or self._oriented:
+            return False
+        if self.identity.settings().get("proactive", "off") != "on":
+            return False
+        try:
+            existing = self.chats.read(MAIN, limit=50)
+            if any(r.get("event") in ("user", "reply") for r in existing):
+                self._oriented = True
+                self._persist()
+                return False
+        except (OSError, ValueError):
+            pass
+        self.orient_on_start = True
+        self.inbox.put(("orient",))
+        return True
+
     def _answer_code(self, text, place) -> bool:
         """A short code answering an approval ("A7 approve"): the channel side answers it
         through the approval interface; the model never judges it."""
