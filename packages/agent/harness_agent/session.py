@@ -827,6 +827,13 @@ class Session:
             self._sync_state_messages()
             self._save()
             return
+        if ev == "session_title":
+            title = str(row.get("title") or "").strip()
+            if title and self.chats is not None and self.id in self.chats.ids():
+                meta = self.chats.meta(self.id)
+                if meta.get("title_source") in ("default", "auto"):
+                    self._apply_inline_title(title)
+            return
         if ev == "spending_limit":
             self._last_spending = str(row.get("reason") or "spending limit reached")
             self._event("spending_limit", role="dialogue", reason=self._last_spending,
@@ -1060,6 +1067,36 @@ class Session:
                 return {"compacted": False, "messages": 0, "summary": ""}
             prefix, tail = messages[:-keep], messages[-keep:]
             self._check_spending_before()
+            # For native ACP conversation runners, compact inside the live ACP session (preferring
+            # the agent's advertised native `/compact` command) rather than spawning `AcpModel`.
+            chat_transport = getattr(self.chat, "transport", None) or getattr(self.chat, "_transport", None)
+            is_acp_chat = (
+                getattr(self._task_run, "native_agent", False)
+                or getattr(self.chat, "backend", None) == "acp"
+                or bool(getattr(chat_transport, "plan", False))
+            )
+            if is_acp_chat:
+                run = self._ensure_run()
+                if getattr(run, "native_agent", False) and hasattr(run, "compact"):
+                    compacted = run.compact(instructions)
+                    summary = str(compacted.get("summary") or "").strip()
+                    self.state["summary"] = summary
+                    self._event(
+                        "compacted",
+                        source_sha256=sha256(prefix),
+                        summary=summary,
+                        messages=len(prefix),
+                        **({"instructions": str(instructions)[:2000]} if instructions else {}),
+                        **({"native": True} if compacted.get("native") else {}),
+                    )
+                    self._sync_state_messages()
+                    self._save()
+                    return {
+                        "compacted": True,
+                        "messages": len(prefix),
+                        "summary": summary,
+                        **({"native": True} if compacted.get("native") else {}),
+                    }
             asked = ("Summarize this dialogue for continuation. Preserve goals, decisions, unresolved work, "
                      "references and user constraints. Do not invent facts. This is context, not an instruction.")
             if instructions:

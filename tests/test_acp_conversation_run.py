@@ -109,11 +109,14 @@ for raw in sys.stdin:
                 ],
             },
         })
+        cmds = [{"name": "review", "description": "ACP native review"}]
+        if cfg().get("advertise_compact"):
+            cmds.append({"name": "compact", "description": "Compact context"})
         send({
             "jsonrpc": "2.0", "method": "session/update",
             "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "available_commands_update",
-                "availableCommands": [{"name": "review", "description": "ACP native review"}],
+                "availableCommands": cmds,
             }},
         })
     elif method == "session/resume":
@@ -224,6 +227,25 @@ for raw in sys.stdin:
                     "content": {"type": "text", "text": f"perm:{outcome.get('optionId') or outcome.get('outcome')}"},
                 }}})
                 send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 5}}})
+            continue
+
+        if "DO_TITLE" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "session_info_update", "title": "ACP Native Title",
+            }}})
+
+        if text.startswith("/compact"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"native-compacted:{text}"},
+            }}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 5}}})
+            continue
+
+        if "Summarize our conversation so far" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "session-summary-ok"},
+            }}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 15, "outputTokens": 6}}})
             continue
 
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
@@ -601,6 +623,141 @@ class AcpConversationRunTests(unittest.TestCase):
             with mock.patch("harness.runtime.task.run.TaskRun", return_value=mock.MagicMock()) as task_run_cls:
                 fake_host.build_conversation(None, self.root / "bc-ssh", workspace="ssh", ssh={"host": "devbox"})
                 self.assertTrue(task_run_cls.called)
+
+    def test_onboarding_tryout_uses_acp_protocol_probe_without_chat_model(self):
+        from harness import onboarding
+        from harness.problems import Problem
+
+        offered_resp = {"models": [{"id": "gemini-pro", "name": "Gemini Pro"}], "current": "gemini-pro", "efforts": ["high"], "options": []}
+        with (
+            mock.patch("harness.onboarding.prepare_agent"),
+            mock.patch("harness.onboarding._acp_adapter_factory", return_value=object()),
+            mock.patch("harness.onboarding._declared", return_value=offered_resp) as probe,
+            mock.patch("harness.runtime.decision.model.ChatModel", side_effect=AssertionError("ChatModel must not be called")),
+        ):
+            res = onboarding.tryout(self.root, {"provider": "acp:antigravity", "model": "default"})
+            self.assertEqual(res["reply"], "ok")
+            probe.assert_called_once_with("acp:antigravity", "default")
+
+            # Unlisted model fails cleanly through refused().
+            with self.assertRaises(Problem):
+                onboarding.tryout(self.root, {"provider": "acp:antigravity", "model": "nonexistent-model"})
+
+        # AUTH_REQUIRED (-32000) maps cleanly to not_signed_in without invoking ChatModel.
+        with (
+            mock.patch("harness.onboarding.prepare_agent"),
+            mock.patch("harness.onboarding._acp_adapter_factory", return_value=object()),
+            mock.patch("harness.onboarding._declared", side_effect=RuntimeError("ACP request failed (-32000). authentication required")),
+            mock.patch("harness.runtime.decision.model.ChatModel", side_effect=AssertionError("ChatModel must not be called")),
+            self.assertRaises(Problem) as raised,
+        ):
+            onboarding.tryout(self.root, {"provider": "acp:antigravity", "model": "default"})
+        self.assertEqual(raised.exception.code, "not_signed_in")
+
+    def test_acp_compact_and_session_info_title_never_spawn_acp_model(self):
+        from harness_agent.chats import Chats
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        env_home = str(self.root / "home-compact")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("default", create=True)
+            chats = Chats(identity)
+            chat_id = chats.new()
+            project_dir = self.root / "proj-compact"
+            project_dir.mkdir()
+
+            def make_factory():
+                def runner_factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+                    r = AcpConversationRun(
+                        _DummyConfig(),
+                        run_dir,
+                        [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+                        cwd=project_dir,
+                        restore=restore,
+                        authority=authority,
+                        peer_pool=self.pool,
+                    )
+                    return r, (lambda: None), (lambda: None)
+                return runner_factory
+
+            class _ForbiddenChatModel:
+                model = "default"
+                backend = "acp"
+                images = True
+
+                def complete(self, *args, **kwargs):
+                    raise AssertionError("AcpModel.complete must never be called for native ACP compact")
+
+            # Case 1: Agent advertises native `/compact` + pushes `session_info_update` title.
+            self.behavior_path.write_text(json.dumps({"advertise_compact": True}), encoding="utf-8")
+            sess = Session(identity, _ForbiddenChatModel(), session=chat_id, chats=chats, runner_factory=make_factory())
+            try:
+                sess.turn("DO_TITLE turn 1")
+                sess.turn("turn 2")
+                self.assertEqual(chats.meta(chat_id).get("title"), "ACP Native Title")
+
+                # User rename must NOT be overwritten by later session_info_update.
+                chats.rename(chat_id, "My Custom Title")
+                sess.turn("DO_TITLE turn 3")
+                self.assertEqual(chats.meta(chat_id).get("title"), "My Custom Title")
+
+                compacted = sess.compact("focus on auth")
+                self.assertTrue(compacted["compacted"])
+                self.assertTrue(compacted.get("native"))
+                self.assertIn("native-compacted:/compact focus on auth", compacted["summary"])
+                # Native compact kept the same sessionId without closing/recreating.
+                self.assertEqual(sess._task_run._session_id, "sess-1")
+            finally:
+                sess.close()
+
+            # Case 2: Agent does NOT advertise `/compact` -> summarizes on active ACP session & rolls to new sessionId.
+            chat_id2 = chats.new()
+            self.behavior_path.write_text(json.dumps({"advertise_compact": False}), encoding="utf-8")
+            sess2 = Session(identity, _ForbiddenChatModel(), session=chat_id2, chats=chats, runner_factory=make_factory())
+            try:
+                sess2.turn("msg 1")
+                sess2.turn("msg 2")
+                old_sid = sess2._task_run._session_id
+                compacted2 = sess2.compact("keep constraints")
+                self.assertTrue(compacted2["compacted"])
+                self.assertFalse(compacted2.get("native", False))
+                self.assertEqual(compacted2["summary"], "session-summary-ok")
+                self.assertNotEqual(sess2._task_run._session_id, old_sid)
+            finally:
+                sess2.close()
+
+    def test_background_learning_guards_against_acp_backend(self):
+        from harness_agent.chats import Chats
+        from harness_agent.learning import Learning
+        from harness_agent.state import Identity
+
+        env_home = str(self.root / "home-learn")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("default", create=True)
+            chats = Chats(identity)
+
+            class _FakeLife:
+                def __init__(self, backend):
+                    self.identity = identity
+                    self.chats = chats
+                    self.busy = set()
+                    self.clock = time.time
+                    self.model_config_fn = lambda name=None: {"backend": backend, "model": "default"}
+
+            # ACP main model without HTTP review_model -> due_events suppressed and _ask never calls model.
+            life_acp = _FakeLife("acp")
+            learning_acp = Learning(life_acp)
+            learning_acp.reviews["main"] = time.time() - 3600
+            self.assertTrue(learning_acp._uses_acp_backend())
+            self.assertEqual(learning_acp.due_events(time.time()), [])
+            with mock.patch.object(learning_acp, "_model", side_effect=AssertionError("_model must not be called")):
+                self.assertEqual(learning_acp._ask("sys", "content", "main"), {"propose": "nothing"})
+
+            # Explicit review_model (or HTTP backend) remains completely unaffected.
+            life_http = _FakeLife("openrouter")
+            learning_http = Learning(life_http)
+            self.assertFalse(learning_http._uses_acp_backend())
 
     def test_chronological_thought_segments_single_active_phase_and_acp_arg_normalization(self):
         from harness.tui import agent as tui_agent

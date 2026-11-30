@@ -373,6 +373,10 @@ class AcpConversationRun:
         if self._replaying:
             self._replay_buffer.append(update)
             return
+        if update.get("sessionUpdate") == "session_info_update":
+            title = str(update.get("title") or "").strip()
+            if title:
+                self.trace.emit("session_title", title=title)
         self._updates.put(update)
 
     def on_acp_permission(self, identifier, params: dict) -> None:
@@ -595,6 +599,15 @@ class AcpConversationRun:
                 kind = item.get("kind")
                 if kind == "turn":
                     self._run_turn(str(item.get("text") or ""), tuple(item.get("files") or ()))
+                elif kind == "compact":
+                    done_ev = item["done"]
+                    box = item["box"]
+                    try:
+                        box["result"] = self._handle_compact(str(item.get("instructions") or ""))
+                    except Exception as exc:
+                        box["error"] = exc
+                    finally:
+                        done_ev.set()
                 elif kind == "reset_session":
                     self._reset_session_for_compaction(str(item.get("summary") or ""))
         except Exception as exc:
@@ -987,6 +1000,83 @@ class AcpConversationRun:
             self._cancelling = True
             self._next_prompt = None
             self._send_cancel_locked()
+
+    def _prompt_plain(self, prompt_text: str) -> str:
+        """Run one quiet internal prompt on the active ACP session (e.g. native `/compact`)
+        and return its plain-text reply without spawning any secondary model transport."""
+        shared = self._shared_peer
+        if shared is None or not self._session_id:
+            raise RuntimeError("ACP session is not connected")
+        while True:
+            try:
+                self._updates.get_nowait()
+            except Empty:
+                break
+        peer = shared.ensure_peer()
+        future = peer.request(
+            "session/prompt",
+            {"sessionId": self._session_id, "prompt": [{"type": "text", "text": prompt_text}]},
+        )
+        chunks: list[str] = []
+        lost_error: str | None = None
+        while not future.done() or not self._updates.empty():
+            try:
+                update = self._updates.get(timeout=0.05)
+            except Empty:
+                continue
+            if "_lost" in update:
+                lost_error = str(update["_lost"])
+                break
+            if update.get("sessionUpdate") == "agent_message_chunk":
+                part = update.get("content") or {}
+                if part.get("type") == "text" and part.get("text"):
+                    chunks.append(str(part["text"]))
+        if lost_error is not None:
+            raise OSError(f"{self.agent} ended: {lost_error}")
+        future.result()
+        return "".join(chunks).strip()
+
+    def _handle_compact(self, instructions: str = "") -> dict[str, Any]:
+        """Compact conversation context using the ACP agent's native `/compact` command when
+        advertised, otherwise summarize on the same live ACP session and roll to a clean
+        successor `session/new` carrying the summary — never spawning `AcpModel`."""
+        self.status = "RUNNING"
+        try:
+            advertised = {
+                str(row.get("name") or "").lstrip("/").lower()
+                for row in self.available_commands
+                if isinstance(row, dict)
+            }
+            extra = str(instructions or "").strip()[:2000]
+            if "compact" in advertised:
+                cmd = f"/compact {extra}".strip() if extra else "/compact"
+                summary = self._prompt_plain(cmd)
+                self._save()
+                return {"compacted": True, "native": True, "summary": summary}
+
+            prompt = (
+                "Summarize our conversation so far for continuation. Preserve goals, decisions, "
+                "unresolved work, references, and user constraints. Do not invent facts. "
+                "Reply with the summary only."
+            )
+            if extra:
+                prompt += f"\nFocus on: {extra}"
+            summary = self._prompt_plain(prompt)
+            self._reset_session_for_compaction(summary)
+            return {"compacted": True, "native": False, "summary": summary}
+        finally:
+            if not self._closing:
+                self.status = "IDLE"
+
+    def compact(self, instructions: str = "", *, timeout: float = 120.0) -> dict[str, Any]:
+        done = threading.Event()
+        box: dict[str, Any] = {}
+        self._inbox.put({"kind": "compact", "instructions": str(instructions or ""), "done": done, "box": box})
+        if not done.wait(timeout=timeout):
+            raise TimeoutError("timed out waiting for ACP compaction")
+        if "error" in box:
+            raise box["error"]
+        return box.get("result") or {"compacted": False, "native": False, "summary": ""}
 
     def reset_after_compact(self, summary: str) -> None:
         self._inbox.put({"kind": "reset_session", "summary": str(summary or "")})
