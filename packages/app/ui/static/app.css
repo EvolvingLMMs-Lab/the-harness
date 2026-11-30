@@ -1585,6 +1585,10 @@ details.act[open] + .task-live { display: none; }
 .ts-det > summary::before { content: '▸'; flex: none; width: 9px; font-size: 10px; color: var(--ar-dim); }
 .ts-det[open] > summary::before { content: '▾'; }
 .ts-det.err > summary { color: var(--ar-outcome-failed); }
+.ts-det.ts-thought > summary { color: var(--ar-dim); font-family: var(--ar-body); }
+.ts-det.ts-thought > summary:hover { color: var(--ar-muted); }
+.ts-det.ts-thought > summary .ts-t { color: inherit; }
+.ts-thought-tx { white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12.5px/1.55 var(--ar-body); color: var(--ar-muted); max-height: 240px; overflow-y: auto; }
 .ts-body { margin: 4px 0 6px 17px; padding-left: 8px; border-left: 1px solid var(--ar-line); display: flex; flex-direction: column; gap: 4px; }
 .ts-kv { font-size: 11.5px; color: var(--ar-dim); overflow-wrap: anywhere; }
 .ts-kv b { font-weight: 600; color: var(--ar-muted); }

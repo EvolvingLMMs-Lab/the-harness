@@ -63,6 +63,20 @@ def _format_permission_description(tool: dict) -> str:
     return " — ".join(parts) if parts else "ACP tool permission request"
 
 
+_GENERIC_TOOL_TITLES = frozenset({
+    "run", "execute", "command", "shell", "bash", "terminal", "run_command", "start",
+    "read", "read_file", "edit", "edit_file", "write", "write_file", "delete",
+    "search", "web_search", "fetch", "tool", "mcp",
+})
+
+
+def _meaningful_title(raw) -> str:
+    text = " ".join(str(raw or "").split()).strip()
+    if not text or text.lower() in _GENERIC_TOOL_TITLES:
+        return ""
+    return text[:300]
+
+
 def _normalize_tool_skill(update: dict) -> str:
     """Map an ACP `tool_call` update onto the concise skill labels `Life.task_rows` renders."""
     kind = str(update.get("kind") or "").strip().lower()
@@ -78,28 +92,116 @@ def _normalize_tool_skill(update: dict) -> str:
     return title or kind or "tool"
 
 
-def _tool_args_from_update(update: dict) -> dict:
+def _extract_canonical_input(raw: dict) -> dict:
+    """Normalize common ACP / vendor tool-input keys onto canonical Harness skill fields."""
+    out = dict(raw)
+    sources = [raw]
+    for nested_key in ("arguments", "args", "input", "parameters"):
+        nested = raw.get(nested_key)
+        if isinstance(nested, dict):
+            sources.append(nested)
+
+    def _pick(*keys: str):
+        for src in sources:
+            for k in keys:
+                v = src.get(k)
+                if v is None:
+                    continue
+                if isinstance(v, str) and not v.strip():
+                    continue
+                if isinstance(v, (list, tuple)) and not v:
+                    continue
+                return v
+        return None
+
+    if not out.get("command"):
+        cmd = _pick("command", "cmd", "CommandLine", "command_line", "cmd_line", "script", "shell_command", "bash")
+        if cmd is not None:
+            out["command"] = cmd
+    if not out.get("cwd"):
+        cwd = _pick("cwd", "Cwd", "workdir", "working_directory")
+        if cwd is not None:
+            out["cwd"] = str(cwd)
+    if not out.get("path"):
+        path = _pick("path", "file", "file_path", "filepath", "Path", "TargetFile", "AbsolutePath", "SearchPath", "DirectoryPath", "uri")
+        if path is not None:
+            text = str(path).strip()
+            if text.lower().startswith("file://"):
+                from urllib.parse import unquote
+                text = unquote(text[7:])
+                if len(text) >= 3 and text[0] == "/" and text[2] == ":":
+                    text = text[1:]
+            if text:
+                out["path"] = text
+    if not out.get("query"):
+        q = _pick("query", "Query", "q", "pattern", "Pattern", "search_term", "regex")
+        if q is not None:
+            out["query"] = str(q)
+    if not out.get("url"):
+        u = _pick("url", "Url")
+        if u is not None:
+            out["url"] = str(u)
+    if "start_line" not in out:
+        sl = _pick("start_line", "StartLine")
+        if sl is not None:
+            out["start_line"] = sl
+    if "end_line" not in out:
+        el = _pick("end_line", "EndLine")
+        if el is not None:
+            out["end_line"] = el
+    return out
+
+
+def _tool_args_from_update(update: dict, *, skill: str = "") -> dict:
     raw = update.get("rawInput")
     if isinstance(raw, dict):
-        args = dict(raw)
+        args = _extract_canonical_input(raw)
     elif isinstance(raw, str) and raw.strip():
         args = {"command": raw.strip()}
     else:
         args = {}
     locations = update.get("locations")
-    if isinstance(locations, list) and locations and "path" not in args:
+    if isinstance(locations, list) and locations and not args.get("path"):
         first = locations[0]
         if isinstance(first, dict) and first.get("path"):
             args["path"] = str(first["path"])
+    title = _meaningful_title(update.get("title"))
+    if title:
+        args.setdefault("title", title)
+        if skill == "run" and not args.get("command"):
+            stripped = title
+            for prefix in ("Run ", "run ", "Execute ", "execute ", "$ "):
+                if stripped.startswith(prefix):
+                    stripped = stripped[len(prefix):].strip()
+                    break
+            if stripped and stripped.lower() not in _GENERIC_TOOL_TITLES:
+                args["title"] = stripped[:300]
+        elif skill in ("read", "edit") and not args.get("path"):
+            stripped = title
+            for prefix in ("Read ", "read ", "Edit ", "edit ", "Write ", "write ", "Create ", "create ", "Delete ", "delete "):
+                if stripped.startswith(prefix):
+                    stripped = stripped[len(prefix):].strip()
+                    break
+            if stripped and stripped.lower() not in _GENERIC_TOOL_TITLES:
+                args["title"] = stripped[:300]
     return args
 
 
-def _tool_result_from_update(update: dict) -> dict:
+def _tool_result_from_update(update: dict, *, skill: str = "") -> dict:
     raw = update.get("rawOutput")
     if isinstance(raw, dict):
-        return raw
+        out = dict(raw)
+        if skill == "run":
+            if "exit_code" not in out and out.get("exitCode") is not None:
+                out["exit_code"] = out["exitCode"]
+            if "output" not in out:
+                parts = [str(out[k]) for k in ("stdout", "stderr", "text") if isinstance(out.get(k), str) and out.get(k)]
+                if parts:
+                    out["output"] = "\n".join(parts)[:4000]
+        return out
     if isinstance(raw, str) and raw.strip():
-        return {"text": raw.strip()[:2000]}
+        key = "output" if skill == "run" else "text"
+        return {key: raw.strip()[:4000]}
     content = update.get("content")
     if isinstance(content, list):
         texts = []
@@ -110,7 +212,8 @@ def _tool_result_from_update(update: dict) -> dict:
             if inner.get("type") == "text" and inner.get("text"):
                 texts.append(str(inner["text"]))
         if texts:
-            return {"text": "\n".join(texts)[:2000]}
+            key = "output" if skill == "run" else "text"
+            return {key: "\n".join(texts)[:4000]}
     return {}
 
 
@@ -553,7 +656,7 @@ class AcpConversationRun:
             return
         if kind == "tool_call":
             skill = _normalize_tool_skill(update)
-            args = _tool_args_from_update(update)
+            args = _tool_args_from_update(update, skill=skill)
             span_id = f"acp-{self._turns}-{call_id}"
             entry = {
                 "span_id": span_id,
@@ -570,7 +673,7 @@ class AcpConversationRun:
             entry = self._active_tools.get(call_id)
             if entry is None:
                 skill = _normalize_tool_skill(update)
-                args = _tool_args_from_update(update)
+                args = _tool_args_from_update(update, skill=skill)
                 span_id = f"acp-{self._turns}-{call_id}"
                 entry = {
                     "span_id": span_id,
@@ -580,8 +683,21 @@ class AcpConversationRun:
                 }
                 self._active_tools[call_id] = entry
                 self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
-            elif update.get("rawInput"):
-                entry["args"] = {**entry["args"], **_tool_args_from_update(update)}
+            else:
+                patch = _tool_args_from_update(update, skill=entry["skill"])
+                if patch:
+                    merged = {**entry["args"], **patch}
+                    if merged != entry["args"]:
+                        entry["args"] = merged
+                        status_now = str(update.get("status") or "").lower()
+                        if status_now not in ("completed", "failed"):
+                            self.trace.emit(
+                                "span_update",
+                                id=entry["span_id"],
+                                lane="skill",
+                                name=entry["skill"],
+                                parameters=merged,
+                            )
             status = str(update.get("status") or "").lower()
             if status in ("completed", "failed"):
                 self._finish_tool(call_id, status, update)
@@ -590,9 +706,12 @@ class AcpConversationRun:
         entry = self._active_tools.pop(call_id, None)
         if entry is None:
             return
+        patch = _tool_args_from_update(update, skill=entry["skill"])
+        if patch:
+            entry["args"] = {**entry["args"], **patch}
         elapsed = round(max(0.0, time.monotonic() - entry["started"]), 3)
         ok = status == "completed"
-        result = _tool_result_from_update(update)
+        result = _tool_result_from_update(update, skill=entry["skill"])
         self.trace.emit(
             "execution_event",
             execution={
@@ -647,8 +766,26 @@ class AcpConversationRun:
             self._turn_future = turn_future
 
             reply_chunks: list[str] = []
-            thought_chunks: list[str] = []
+            current_thought: list[str] = []
+            all_thoughts: list[str] = []
+            thought_started: float | None = None
+            saw_tools = False
+            emitted_thought_segments = 0
+            had_text_before_tool = False
             lost_error: str | None = None
+
+            def _flush_thought_segment() -> None:
+                nonlocal thought_started, emitted_thought_segments
+                seg_text = "".join(current_thought).strip()
+                current_thought.clear()
+                started = thought_started
+                thought_started = None
+                if seg_text:
+                    elapsed = round(max(0.0, time.monotonic() - (started if started is not None else time.monotonic())), 3)
+                    self.trace.emit("thought_segment", text=seg_text, seconds=elapsed)
+                    emitted_thought_segments += 1
+                    if callable(self.on_live):
+                        self.on_live("reasoning_clear", "")
 
             try:
                 while not turn_future.done() or not self._updates.empty():
@@ -665,14 +802,29 @@ class AcpConversationRun:
                         piece = str(part.get("text") or "") if part.get("type") == "text" else ""
                         if piece:
                             if ukind == "agent_message_chunk":
+                                if saw_tools and current_thought:
+                                    _flush_thought_segment()
+                                if had_text_before_tool:
+                                    if reply_chunks and not reply_chunks[-1].endswith("\n") and not piece.startswith("\n"):
+                                        reply_chunks.append("\n\n")
+                                        if callable(self.on_live) and self._silent_note is None:
+                                            self.on_live("text", "\n\n")
+                                    had_text_before_tool = False
                                 reply_chunks.append(piece)
                                 if callable(self.on_live) and self._silent_note is None:
                                     self.on_live("text", piece)
                             else:
-                                thought_chunks.append(piece)
+                                if thought_started is None:
+                                    thought_started = time.monotonic()
+                                current_thought.append(piece)
+                                all_thoughts.append(piece)
                                 if callable(self.on_live):
                                     self.on_live("reasoning", piece)
                     elif ukind in ("tool_call", "tool_call_update"):
+                        _flush_thought_segment()
+                        saw_tools = True
+                        if reply_chunks:
+                            had_text_before_tool = True
                         self._emit_tool_update(update)
                     elif ukind == "usage_update":
                         if isinstance(update.get("size"), (int, float)) and update["size"] > 0:
@@ -702,8 +854,11 @@ class AcpConversationRun:
                         self.on_turn_done("interrupted", None)
                     return
 
+                if saw_tools and current_thought:
+                    _flush_thought_segment()
+
                 reply_text = "".join(reply_chunks)
-                reasoning_text = "".join(thought_chunks)
+                reasoning_text = "".join(all_thoughts)
                 raw_usage = answer.get("usage") or {}
                 input_tokens = sum(
                     int(raw_usage.get(k) or 0) for k in ("inputTokens", "cachedReadTokens", "cachedWriteTokens")
@@ -732,7 +887,7 @@ class AcpConversationRun:
 
                 self.messages.append({"role": "assistant", "content": reply_text})
                 self._save()
-                self.trace.emit("agent_message", text=reply_text)
+                self.trace.emit("agent_message", text=reply_text, thoughts_recorded=bool(emitted_thought_segments))
                 self._in_turn = False
                 self.status = "IDLE"
                 if callable(self.on_turn_done):

@@ -18,6 +18,7 @@ import {
     clipSingleLine,
     fileExtBadgeHtml,
     formatCmd,
+    isGenericSkillWord,
     localizeStatusLabel,
     readPathOf,
     readRangeInfo,
@@ -457,10 +458,13 @@ export function formatSkillStep(s, dk = '') {
     if (cat === 'read') {
         const path = readPathOf(s)
         const range = readRangeInfo(s)
-        const head = `${mark}<span class="ts-verb">${esc(tt('读取', 'Read'))}</span>`
-            + (path ? fileLink(path, range.startLine) : `<span class="ts-t">${esc(s.label || 'read')}</span>`)
-            + (range.text ? `<span class="ts-meta">${esc(range.text)}</span>` : '')
-            + dur
+        const fallbackTitle = String(a.title || s.label || '').replace(/^Read\s+/i, '').trim()
+        const cleanFallback = fallbackTitle && !isGenericSkillWord(fallbackTitle) ? clipSingleLine(fallbackTitle, 72) : ''
+        const head = path
+            ? `${mark}<span class="ts-verb">${esc(tt('读取', 'Read'))}</span>${fileLink(path, range.startLine)}${range.text ? `<span class="ts-meta">${esc(range.text)}</span>` : ''}${dur}`
+            : (cleanFallback
+                ? `${mark}<span class="ts-verb">${esc(tt('读取', 'Read'))}</span><span class="ts-t">${esc(cleanFallback)}</span>${dur}`
+                : `${mark}<span class="ts-verb">${esc(tt('读取文件', 'Read file'))}</span>${dur}`)
         if (!ok) {
             const msg = errText || s.label || tt('读取失败', 'Read failed')
             return `<details class="ts-det err"${dkAttr}><summary>${head}</summary><div class="ts-body"><pre class="ts-err-msg">${esc(pretty(msg))}</pre></div></details>`
@@ -471,6 +475,7 @@ export function formatSkillStep(s, dk = '') {
     if (cat === 'write') {
         const path = String(a.path || a.file || r.path || '').trim()
         const verb = r.created === true ? tt('新建', 'Create') : tt('编辑', 'Edit')
+        const emptyVerb = r.created === true ? tt('新建文件', 'Create file') : tt('编辑文件', 'Edit file')
         let statHtml = ''
         if (typeof r.added === 'number' || typeof r.removed === 'number') {
             const parts = []
@@ -480,9 +485,13 @@ export function formatSkillStep(s, dk = '') {
         } else if (typeof r.lines === 'number') {
             statHtml = `<span class="ts-meta">${esc(tt(`${r.lines} 行`, `${r.lines} lines`))}</span>`
         }
-        const head = `${mark}<span class="ts-verb">${esc(verb)}</span>`
-            + (path ? fileLink(path) : `<span class="ts-t">${esc(s.label || verb)}</span>`)
-            + statHtml + dur
+        const fallbackTitle = String(a.title || s.label || '').replace(/^(?:Write|Edit|Create|Delete)\s+/i, '').trim()
+        const cleanFallback = fallbackTitle && !isGenericSkillWord(fallbackTitle) ? clipSingleLine(fallbackTitle, 72) : ''
+        const head = path
+            ? `${mark}<span class="ts-verb">${esc(verb)}</span>${fileLink(path)}${statHtml}${dur}`
+            : (cleanFallback
+                ? `${mark}<span class="ts-verb">${esc(verb)}</span><span class="ts-t">${esc(cleanFallback)}</span>${statHtml}${dur}`
+                : `${mark}<span class="ts-verb">${esc(emptyVerb)}</span>${statHtml}${dur}`)
         const bodyParts = []
         if (!ok) {
             const conflictNote = r.conflict ? tt('冲突：文件已被修改', 'Conflict: file changed on disk') : ''
@@ -503,15 +512,16 @@ export function formatSkillStep(s, dk = '') {
 
     if (cat === 'run') {
         const rawCmd = a.command ?? a.cmd ?? r.command
-        const cmdFull = rawCmd != null && rawCmd !== ''
-            ? formatCmd(rawCmd)
-            : String(s.label || '').replace(/^(?:Run|Start)\s+/i, '').trim()
-        const preview = cleanRunPreview(cmdFull, s.label || 'run')
+        const cmdFull = rawCmd != null && rawCmd !== '' ? formatCmd(rawCmd) : ''
+        const labelStrip = String(s.label || '').replace(/^(?:Run|Start|Execute)\s+/i, '').trim()
+        const preview = cleanRunPreview(cmdFull || a.title || '', labelStrip)
         const exitCode = typeof r.exit_code === 'number' ? r.exit_code : null
         const exitBadge = exitCode !== null && exitCode !== 0
             ? `<span class="ts-exit err">exit ${esc(String(exitCode))}</span>`
             : ''
-        const head = `${mark}<span class="ts-verb">${esc(tt('运行', 'Run'))}</span><code class="ts-cmd-prev">${esc(preview)}</code>${exitBadge}${dur}`
+        const head = preview
+            ? `${mark}<span class="ts-verb">${esc(tt('运行', 'Run'))}</span><code class="ts-cmd-prev">${esc(preview)}</code>${exitBadge}${dur}`
+            : `${mark}<span class="ts-verb">${esc(tt('运行命令', 'Run command'))}</span>${exitBadge}${dur}`
 
         const bodyParts = []
         if (cmdFull) bodyParts.push(`<pre class="ts-cmd">$ ${esc(pretty(cmdFull))}</pre>`)
@@ -525,7 +535,7 @@ export function formatSkillStep(s, dk = '') {
         if (r.process_id) kv.push(`<span><b>pid</b> ${esc(String(r.process_id))}</span>`)
         if (kv.length) bodyParts.push(`<div class="ts-kv">${kv.join(' · ')}</div>`)
 
-        const outRaw = r.output ?? r.stdout ?? r.stderr ?? ''
+        const outRaw = r.output ?? r.stdout ?? r.stderr ?? r.text ?? ''
         if (outRaw) {
             bodyParts.push(`<pre class="ts-out">${esc(pretty(String(outRaw)))}</pre>`)
         }
@@ -545,13 +555,14 @@ export function formatSkillStep(s, dk = '') {
     }
 
     if (cat === 'web_search') {
-        const query = String(a.query || a.q || r.query || s.label || '').trim()
+        const rawQuery = String(a.query || a.q || r.query || a.title || s.label || '').replace(/^Search\s+/i, '').trim()
+        const query = isGenericSkillWord(rawQuery) ? '' : rawQuery
         const items = Array.isArray(r.items) ? r.items : []
         const count = typeof r.count === 'number' ? r.count : (typeof r.results === 'number' ? r.results : items.length)
         const countHtml = ok && (items.length > 0 || typeof r.count === 'number' || typeof r.results === 'number')
             ? `<span class="ts-meta">(${esc(tt(`${count} 条结果`, `${count} results`))})</span>`
             : ''
-        const head = `${mark}<span class="ts-verb">${esc(tt('搜索', 'Search'))}</span><span class="ts-t">${esc(query)}</span>${countHtml}${dur}`
+        const head = `${mark}<span class="ts-verb">${esc(tt('搜索', 'Search'))}</span>${query ? `<span class="ts-t">${esc(query)}</span>` : ''}${countHtml}${dur}`
         const bodyParts = []
         if (items.length) {
             const list = items.map((it) => {
@@ -681,11 +692,15 @@ function formatMergedRead(chunks, dk = '') {
     return `<details class="ts-det ts-merged-read"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${head}</summary><div class="ts-body ts-chunks">${items}</div></details>`
 }
 
-function groupTaskSteps(steps) {
+function groupTaskSteps(steps, { thinking = true } = {}) {
     const hasSkills = steps.some((s) => s && s.kind === 'skill')
     const out = []
     for (let i = 0; i < steps.length; ) {
         const s = steps[i]
+        if (s && s.kind === 'thought' && (!thinking || !String(s.text || '').trim())) {
+            i++
+            continue
+        }
         // Hide redundant succeeded <python> cell wrappers when structured skill steps are present
         // (prevents child-before-parent reverse ordering and duplicate noise on legacy & live runs).
         if (hasSkills && s && s.kind === 'cell' && (!s.status || s.status === 'ok' || s.status === 'finished')) {
@@ -721,8 +736,16 @@ function withStepKey(html, key) {
     return html.replace(/^<([a-zA-Z0-9-]+)/, `<$1 data-step-key="${esc(key)}"`)
 }
 
-function stepLine(s, isLastLive, { hasSkills = false, dk = '' } = {}) {
+function stepLine(s, isLastLive, { hasSkills = false, dk = '', thinking = true } = {}) {
     const k = s.kind || 'status'
+    if (k === 'thought') {
+        const txt = String(s.text || '').trim()
+        if (!thinking || !txt) return ''
+        const d = fmtDur(typeof s.seconds === 'number' ? s.seconds : null)
+        const label = d ? tt(`思考 ${d}`, `Thought for ${d}`) : tt('思考过程', 'Thought')
+        const dkAttr = dk ? ` data-dk="${esc(dk)}"` : ''
+        return `<details class="ts-det ts-thought"${dkAttr}><summary><span class="ts-t">${esc(label)}</span></summary><div class="ts-body"><div class="ts-thought-tx">${esc(txt)}</div></div></details>`
+    }
     if (k === 'think') {
         const n = s.call ? tt(`第 ${s.call} 步`, `Step ${s.call}`) : tt('思考中', 'Thinking')
         const m = s.model ? ` · ${s.model}` : ''
@@ -760,28 +783,33 @@ function formatLiveLabel(step) {
     if (!step) return ''
     if (typeof step === 'string') return localizeStatusLabel(step)
     const skill = String(step.skill || '').trim()
-    const a = step.args && typeof step.args === 'object' ? step.args : null
-    if (skill && a) {
+    const a = step.args && typeof step.args === 'object' ? step.args : {}
+    if (skill) {
         const cat = skillCategory(skill)
         if (cat === 'read') {
             const p = String(a.path || a.file || '').trim()
             const base = p ? (p.split(/[\\/]/).pop() || p) : ''
             const sLn = a.start_line, eLn = a.end_line
             const span = sLn && eLn && eLn !== sLn ? ` #L${sLn}-${eLn}` : (sLn ? ` #L${sLn}` : '')
-            return base ? `${tt('读取', 'Reading')} ${base}${span}` : tt('读取文件', 'Reading file')
+            if (base) return `${tt('读取', 'Reading')} ${base}${span}`
+            const title = String(a.title || step.label || '').replace(/^Read\s+/i, '').trim()
+            return title && !isGenericSkillWord(title) ? `${tt('读取', 'Reading')} ${clipSingleLine(title, 64)}` : tt('读取文件', 'Reading file')
         }
         if (cat === 'write') {
             const p = String(a.path || a.file || '').trim()
             const base = p ? (p.split(/[\\/]/).pop() || p) : ''
-            return base ? `${tt('编辑', 'Editing')} ${base}` : tt('编辑文件', 'Editing file')
+            if (base) return `${tt('编辑', 'Editing')} ${base}`
+            const title = String(a.title || step.label || '').replace(/^(?:Write|Edit|Create|Delete)\s+/i, '').trim()
+            return title && !isGenericSkillWord(title) ? `${tt('编辑', 'Editing')} ${clipSingleLine(title, 64)}` : tt('编辑文件', 'Editing file')
         }
         if (cat === 'run') {
             const cmd = formatCmd(a.command ?? a.cmd ?? '')
-            if (cmd) return `${tt('运行', 'Running')} ${cleanRunPreview(cmd)}`
+            const preview = cleanRunPreview(cmd || a.title || '', String(step.label || '').replace(/^(?:Run|Start|Execute)\s+/i, '').trim(), 72)
+            return preview ? `${tt('运行', 'Running')} ${preview}` : tt('运行命令', 'Running command')
         }
         if (cat === 'web_search') {
-            const q = String(a.query || a.q || '').trim()
-            if (q) return `${tt('搜索', 'Searching')} ${clipSingleLine(q, 64)}`
+            const q = String(a.query || a.q || a.title || '').replace(/^Search\s+/i, '').trim()
+            return q && !isGenericSkillWord(q) ? `${tt('搜索', 'Searching')} ${clipSingleLine(q, 64)}` : tt('搜索中', 'Searching')
         }
         if (cat === 'mcp') {
             const tool = String(a.tool || a.name || '').trim()
@@ -789,7 +817,8 @@ function formatLiveLabel(step) {
             if (full) return `MCP ${full}`
         }
     }
-    return localizeStatusLabel(step.label || skill || '')
+    const raw = localizeStatusLabel(step.label || skill || '')
+    return isGenericSkillWord(raw) ? tt('工作中', 'Working') : raw
 }
 
 function renderLiveStep(step, now = null) {
@@ -826,11 +855,12 @@ function taskSummaryBadge(steps) {
 }
 
 // One action, opening to its structured input and output.
-function action(a, dk = '', liveStep = null, now = null) {
+function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
     const given = a.args && typeof a.args === 'object' && Object.keys(a.args).length ? a.args : a.object
     const steps = Array.isArray(a.steps) ? a.steps : []
     const hasSkills = steps.some((s) => s && s.kind === 'skill')
-    const grouped = groupTaskSteps(steps)
+    const showThinking = ctx.thinking !== false
+    const grouped = groupTaskSteps(steps, { thinking: showThinking })
     const stepKeyOf = (item) => {
         const ref = item.mergedRead ? item.chunks[0] : item.step
         const seq = ref && ref.seq != null ? ref.seq : item.keyIdx
@@ -840,7 +870,7 @@ function action(a, dk = '', liveStep = null, now = null) {
     const renderItem = (item, isLastLive) => withStepKey(
         item.mergedRead
             ? formatMergedRead(item.chunks, stepDk(item))
-            : stepLine(item.step, isLastLive, { hasSkills, dk: stepDk(item) }),
+            : stepLine(item.step, isLastLive, { hasSkills, dk: stepDk(item), thinking: showThinking }),
         stepKeyOf(item),
     )
     const liveRowHtml = !a.end && liveStep ? renderLiveStep(liveStep, now) : ''
@@ -862,12 +892,13 @@ function action(a, dk = '', liveStep = null, now = null) {
     const took = dur ? `<span class="tk">${dur}</span>` : ''
     let head
     if (a.synthetic && !a.orphan) {
-        // Antigravity / Codex style single-line collapsible header: live action summary (or Working) + step count + live elapsed timer.
+        // Single-line collapsible header: when an in-flight tool row already renders its own spinner
+        // and label right underneath, keep the group header calm ("Working · N steps · elapsed") so
+        // there is never a duplicate command line or two concurrent spinners.
         const countText = taskSummaryText(steps)
         const countHtml = countText ? `<span class="tk">${esc(countText)}</span>` : ''
         if (!a.end) {
-            const liveLabel = liveStep ? clipSingleLine(formatLiveLabel(liveStep), 72) : ''
-            const labelText = liveLabel || tt('工作中', 'Working')
+            const labelText = tt('工作中', 'Working')
             const startNum = a.start != null && Number.isFinite(Number(a.start)) ? Number(a.start) : null
             let liveElapsedHtml = ''
             if (startNum != null) {
@@ -876,7 +907,8 @@ function action(a, dk = '', liveStep = null, now = null) {
                     : ''
                 liveElapsedHtml = `<span class="tk ts-elapsed" data-since="${esc(String(startNum))}" data-min-sec="1">${esc(initial)}</span>`
             }
-            head = `<span class="spin"></span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}${liveElapsedHtml}`
+            const headSpin = liveRowHtml ? '' : '<span class="spin"></span>'
+            head = `${headSpin}<span class="t ts-sum">${esc(labelText)}</span>${countHtml}${liveElapsedHtml}`
         } else if (a.end === 'done') {
             const labelText = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done')
             head = `<span class="ts-ok">✓</span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}`
@@ -912,8 +944,8 @@ function activity(actions, live, rowIdx = 0, ctx = {}) {
             if (!actions[i].end) { lastOpenIdx = i; break }
         }
     }
-    if (actions.length === 1) return `<div class="pe acts one">${action(actions[0], actKey(actions[0], 0), lastOpenIdx === 0 ? liveStep : null, now)}</div>`
-    const list = actions.map((a, i) => action(a, actKey(a, i), i === lastOpenIdx ? liveStep : null, now)).join('')
+    if (actions.length === 1) return `<div class="pe acts one">${action(actions[0], actKey(actions[0], 0), lastOpenIdx === 0 ? liveStep : null, now, ctx)}</div>`
+    const list = actions.map((a, i) => action(a, actKey(a, i), i === lastOpenIdx ? liveStep : null, now, ctx)).join('')
     if (live) return `<div class="pe acts">${list}</div>`
     const counts = {}
     for (const a of actions) counts[a.end || 'pending'] = (counts[a.end || 'pending'] || 0) + 1
@@ -991,13 +1023,14 @@ export function artifactCard(r, awaiting) {
 }
 
 // The reply being written (the contract's `live`): unified single-line status language across
-// workspace preparation, thinking, and tool execution (same ring spinner, body font, and right-aligned elapsed timer).
+// workspace preparation, thinking, and tool execution (single active phase — never two spinners).
 export function liveRow(live, ctx, now = null) {
     const sinceNum = live.since != null && Number.isFinite(Number(live.since)) ? Number(live.since) : null
     const waited = sinceNum != null && typeof now === 'number' && Number.isFinite(now) ? Math.max(0, now - sinceNum) : 0
     const spin = `<span class="spin"></span>`
-    const thinking = live.reasoning && ctx.thinking
-        ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${live.text ? '' : spin}<span>${esc(tt('思考中', 'Thinking'))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>` : ''
+    const waitHtml = sinceNum != null
+        ? `<span class="tk ts-elapsed" data-since="${esc(String(sinceNum))}" data-min-sec="1">${waited >= 1 ? esc(fmtDur(waited)) : ''}</span>`
+        : ''
     const stepObj = live.step
         ? (typeof live.step === 'string'
             ? { label: live.step, since: live.since }
@@ -1006,15 +1039,18 @@ export function liveRow(live, ctx, now = null) {
     const stepHtml = stepObj ? renderLiveStep(stepObj, now) : ''
     if (!live.text) {
         if (stepHtml) {
-            if (thinking) return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="task-live" role="status">${stepHtml}</div></div>`
             return `<div class="pe think task-live" role="status">${stepHtml}</div>`
         }
-        const waitHtml = sinceNum != null
-            ? `<span class="tk ts-elapsed" data-since="${esc(String(sinceNum))}" data-min-sec="1">${waited >= 1 ? esc(fmtDur(waited)) : ''}</span>`
+        const thinking = live.reasoning && ctx.thinking
+            ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${spin}<span>${esc(tt('思考中', 'Thinking'))}</span>${waitHtml}</summary><div class="tx">${esc(live.reasoning)}</div></details>`
             : ''
-        return thinking ? `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}</div>`
+        return thinking
+            ? `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}</div>`
             : `<div class="pe think" role="status">${spin}<span class="t ts-sum">${esc(tt('思考中', 'Thinking'))}</span>${waitHtml}</div>`
     }
+    const thinking = live.reasoning && ctx.thinking
+        ? `<details class="thinking" data-dk="live:thinking"><summary>${icon('right', 12)}<span>${esc(tt('思考过程', 'Thinking'))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>`
+        : ''
     return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }
 export const working = () => `<div class="pe think" role="status"><span class="spin"></span><span class="t ts-sum">${esc(tt('工作中', 'Working'))}</span></div>`

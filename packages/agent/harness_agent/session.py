@@ -179,6 +179,8 @@ class Session:
         self._raw = ""
         self._thought = ""
         self._step_thought = ""
+        self._thought_started: float | None = None
+        self._thought_segments_emitted = False
         self._reply_emitted = False
         self._live_suppressed = False
         self._inline_title_active = False
@@ -247,7 +249,15 @@ class Session:
             pass
 
     def _on_live_chunk(self, kind: str, piece: str) -> None:
+        if kind == "reasoning_clear":
+            self._thought = ""
+            self._thought_started = None
+            body = self._raw if getattr(self._task_run, "native_agent", False) else ""
+            self._live(body, "")
+            return
         if kind == "reasoning":
+            if piece and self._thought_started is None:
+                self._thought_started = time.monotonic()
             self._thought += piece
         elif kind == "text":
             self._raw += piece
@@ -273,6 +283,28 @@ class Session:
         else:
             self._live_suppressed = False
             self._live(visible, self._thought)
+
+    def _flush_thought_step(self) -> None:
+        """Seal in-flight TaskRun thinking into a chronological `task_step(kind='thought')`
+        right before tool/cell execution so thinking and tools never invert or dual-spin."""
+        if getattr(self._task_run, "native_agent", False):
+            return
+        seg = (self._thought or self._step_thought or "").strip()
+        if not seg:
+            return
+        started = self._thought_started
+        elapsed = round(max(0.0, time.monotonic() - started), 3) if started is not None else None
+        self._thought = ""
+        self._step_thought = ""
+        self._thought_started = None
+        self._thought_segments_emitted = True
+        self._event(
+            "task_step",
+            kind="thought",
+            text=seg,
+            **({"seconds": elapsed} if elapsed is not None else {}),
+        )
+        self._live("", "")
 
     def _has_skill(self, name: str) -> bool:
         run = self._task_run
@@ -631,6 +663,8 @@ class Session:
         if ev == "model_request":
             self._raw = ""
             self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             self._live_suppressed = False
             self._cell_tool_steps = 0
             if self.on_live_step is not None:
@@ -640,6 +674,25 @@ class Session:
                         memory_revision=self.memory["revision"],
                         messages=_strip_image_bytes(row.get("new_messages") or []))
             return
+        if ev == "thought_segment":
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
+            self._thought_segments_emitted = True
+            if callable(self.on_trace_step):
+                self.on_trace_step(row)
+            else:
+                seg_text = str(row.get("text") or "").strip()
+                if seg_text:
+                    sec = row.get("seconds")
+                    self._event(
+                        "task_step",
+                        kind="thought",
+                        text=seg_text,
+                        **({"seconds": sec} if isinstance(sec, (int, float)) and not isinstance(sec, bool) else {}),
+                        run_seq=row.get("seq"),
+                    )
+            return
         if ev == "model_reply":
             usage = row.get("usage") or {}
             self.state.setdefault("usage", {"model_calls": 0, "cost_usd": 0.0})
@@ -648,8 +701,10 @@ class Session:
                 usage.get("cost_usd") or 0.0
             )
             reasoning = row.get("reasoning") or self._thought or ""
-            if reasoning:
+            if reasoning and not self._thought_segments_emitted:
                 self._step_thought = reasoning
+            elif self._thought:
+                self._step_thought = self._thought
             self.state["context"] = {
                 "input_tokens": int(usage.get("input_tokens") or 0),
                 "output_tokens": int(usage.get("output_tokens") or 0),
@@ -665,16 +720,20 @@ class Session:
                     self._apply_inline_title(extracted)
             self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
             return
-        if ev in ("span_start", "span_end", "mcp_submitted", "mcp_dispatched"):
+        if ev in ("span_start", "span_update", "span_end", "mcp_submitted", "mcp_dispatched"):
+            if ev in ("span_start", "mcp_submitted", "mcp_dispatched"):
+                self._flush_thought_step()
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
             return
         if ev in ("web_search", "mcp_receipt"):
+            self._flush_thought_step()
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
                 self._cell_tool_steps += 1
             return
         if ev == "cell":
+            self._flush_thought_step()
             if self.on_live_step is not None:
                 self.on_live_step(None)
             self._live(None, None)
@@ -716,6 +775,7 @@ class Session:
                         **({"result": row.get("result")} if ok and row.get("result") is not None else {}))
             return
         if ev == "execution_event":
+            self._flush_thought_step()
             execution = row.get("execution") or {}
             happened = execution.get("event") or {}
             if callable(self.on_trace_step):
@@ -749,7 +809,10 @@ class Session:
                 text = clean_body.strip() or raw_text
             else:
                 text = raw_text
-            thought = self._thought or self._step_thought
+            if row.get("thoughts_recorded") or (self._thought_segments_emitted and not self._thought.strip()):
+                thought = ""
+            else:
+                thought = self._thought or self._step_thought
             self._reply_emitted = True
             with self.chats.together():
                 self._event("reply", text=text, **({"reasoning": thought} if thought else {}))
@@ -847,6 +910,8 @@ class Session:
         self._raw = ""
         self._thought = ""
         self._step_thought = ""
+        self._thought_started: float | None = None
+        self._thought_segments_emitted = False
         self._reply_emitted = False
         self._in_turn = True
         try:

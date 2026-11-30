@@ -212,7 +212,9 @@ EVENTS = {
     "agent_cancelled": {"source": "program", "shown": False},
     "agent_report": {"source": "harness", "shown": False},
     "span_start": {"source": "harness", "shown": False},
+    "span_update": {"source": "harness", "shown": False},
     "span_end": {"source": "harness", "shown": False},
+    "thought_segment": {"source": "agent", "shown": False},
     "model_text": {"source": "agent", "shown": False},
     "mcp_submitted": {"source": "agent", "shown": False},
     "mcp_dispatched": {"source": "agent", "shown": False},
@@ -279,6 +281,33 @@ def _clip_json(value, limit: int = 500, depth: int = 0):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+_SEARCH_SKILLS = frozenset({"search", "web_search"})
+
+
+def _first_present(mapping: dict, *keys: str):
+    for key in keys:
+        val = mapping.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str) and not val.strip():
+            continue
+        if isinstance(val, (list, tuple)) and not val:
+            continue
+        return val
+    return None
+
+
+def _normalize_path_value(val) -> str:
+    text = str(val or "").strip()
+    if text.lower().startswith("file://"):
+        from urllib.parse import unquote
+        cleaned = unquote(text[7:])
+        if len(cleaned) >= 3 and cleaned[0] == "/" and cleaned[2] == ":":
+            cleaned = cleaned[1:]
+        return cleaned
+    return text
+
+
 def _skill_kind(skill: str) -> str:
     sk = str(skill or "").strip().lower()
     if sk in _READ_SKILLS or sk.endswith(".read"):
@@ -287,6 +316,8 @@ def _skill_kind(skill: str) -> str:
         return "write"
     if sk in _RUN_SKILLS or sk.endswith((".run", ".start")):
         return "run"
+    if sk in _SEARCH_SKILLS or sk.endswith((".search", ".web_search")):
+        return "search"
     return sk
 
 
@@ -297,33 +328,73 @@ def sanitize_skill_args(skill: str, parameters: Any) -> dict:
     kind = _skill_kind(skill)
     if kind == "read":
         out = {}
-        for key in ("path", "file", "offset", "limit", "start_line", "end_line"):
-            if key in parameters and parameters[key] is not None:
-                out[key] = _clip_json(parameters[key], 500)
+        path_val = _first_present(
+            parameters, "path", "file", "file_path", "filepath", "Path", "AbsolutePath", "TargetFile", "uri",
+        )
+        if path_val is not None:
+            out["path"] = _clip_json(_normalize_path_value(path_val), 500)
+        for canonical, aliases in (
+            ("offset", ("offset",)),
+            ("limit", ("limit",)),
+            ("start_line", ("start_line", "StartLine")),
+            ("end_line", ("end_line", "EndLine")),
+            ("title", ("title",)),
+        ):
+            val = _first_present(parameters, *aliases)
+            if val is not None:
+                out[canonical] = _clip_json(val, 300 if canonical == "title" else 500)
         return out
     if kind == "write":
         out = {}
-        for key in ("path", "file"):
-            if key in parameters and parameters[key] is not None:
-                out[key] = _clip_json(parameters[key], 500)
+        path_val = _first_present(
+            parameters, "path", "file", "file_path", "filepath", "Path", "TargetFile", "AbsolutePath", "uri",
+        )
+        if path_val is not None:
+            out["path"] = _clip_json(_normalize_path_value(path_val), 500)
+        title_val = _first_present(parameters, "title")
+        if title_val is not None:
+            out["title"] = _clip_json(title_val, 300)
         return out
     if kind == "run":
         out = {}
-        cmd = parameters.get("command") if "command" in parameters else parameters.get("cmd")
+        cmd = _first_present(
+            parameters,
+            "command", "cmd", "CommandLine", "command_line", "cmd_line",
+            "script", "shell_command", "bash", "input",
+        )
         if cmd is not None:
             if isinstance(cmd, (list, tuple)):
                 out["command"] = [str(part)[:500] for part in list(cmd)[:64]]
             else:
                 out["command"] = str(cmd)[:2000]
-        if parameters.get("cwd") is not None:
-            out["cwd"] = str(parameters["cwd"])[:500]
+        cwd_val = _first_present(parameters, "cwd", "Cwd", "workdir", "working_directory")
+        if cwd_val is not None:
+            out["cwd"] = str(cwd_val)[:500]
         if parameters.get("timeout") is not None:
             out["timeout"] = parameters["timeout"]
+        title_val = _first_present(parameters, "title")
+        if title_val is not None:
+            out["title"] = _clip_json(title_val, 300)
         env = parameters.get("env")
         if isinstance(env, dict) and env:
             out["env_keys"] = sorted(str(k) for k in env.keys())[:64]
         elif isinstance(parameters.get("env_keys"), (list, tuple)) and parameters["env_keys"]:
             out["env_keys"] = [str(k) for k in list(parameters["env_keys"])[:64]]
+        return out
+    if kind == "search":
+        out = {}
+        q_val = _first_present(parameters, "query", "Query", "q", "pattern", "Pattern", "search_term", "regex")
+        if q_val is not None:
+            out["query"] = _clip_json(q_val, 500)
+        path_val = _first_present(parameters, "path", "SearchPath", "DirectoryPath", "dir", "file")
+        if path_val is not None:
+            out["path"] = _clip_json(_normalize_path_value(path_val), 500)
+        url_val = _first_present(parameters, "url", "Url")
+        if url_val is not None:
+            out["url"] = _clip_json(url_val, 500)
+        title_val = _first_present(parameters, "title")
+        if title_val is not None:
+            out["title"] = _clip_json(title_val, 300)
         return out
     out = {}
     for idx, (k, v) in enumerate(parameters.items()):
@@ -379,11 +450,19 @@ def summarize_skill_result(skill: str, result: Any) -> dict:
             if key in result and result[key] is not None:
                 val = result[key]
                 out[key] = val[:500] if isinstance(val, str) else val
+        if "exit_code" not in out and result.get("exitCode") is not None:
+            out["exit_code"] = result["exitCode"]
         if "command" in result and result["command"] is not None:
             cmd = result["command"]
             out["command"] = [str(p)[:500] for p in list(cmd)[:64]] if isinstance(cmd, (list, tuple)) else str(cmd)[:2000]
+        raw_out = None
         if "output" in result:
             raw_out = result["output"]
+        else:
+            parts = [str(result[k]) for k in ("stdout", "stderr", "text") if isinstance(result.get(k), str) and result.get(k)]
+            if parts:
+                raw_out = "\n".join(parts)
+        if raw_out is not None:
             if isinstance(raw_out, dict):
                 out_text = str(raw_out.get("text") or "")
                 truncated = bool(raw_out.get("truncated")) or int(raw_out.get("offset") or 0) > 0

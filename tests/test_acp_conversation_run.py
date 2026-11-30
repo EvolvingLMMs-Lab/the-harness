@@ -135,6 +135,46 @@ for raw in sys.stdin:
         text = "\n".join(b.get("text", "") for b in params.get("prompt") or [] if b.get("type") == "text")
         sess = sessions.get(sid) or {}
 
+        if "DO_CHRONOLOGICAL_FLOW" in text:
+            # Segment 1: think -> bare tool_call -> enriched tool_call_update -> string output
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Planning gist upload..."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-cmd-1", "kind": "execute",
+                "title": "Run", "rawInput": {}, "status": "in_progress",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "tc-cmd-1", "kind": "execute",
+                "title": "Run", "rawInput": {"CommandLine": "gh auth status"}, "status": "in_progress",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "tc-cmd-1", "kind": "execute",
+                "status": "completed", "rawOutput": "Logged in to github.com",
+            }}})
+            # Segment 2: think -> edit with vendor TargetFile -> title-only execute with exitCode/stdout
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Writing PR body file..."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-edit-2", "kind": "edit",
+                "title": "Edit pr_body.md", "rawInput": {"TargetFile": "pr_body.md"}, "status": "completed",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-cmd-3", "kind": "execute",
+                "title": "Run gh pr create --title Fix", "rawInput": {}, "status": "completed",
+                "rawOutput": {"exitCode": 0, "stdout": "https://github.com/org/repo/pull/99"},
+            }}})
+            # Segment 3: final synthesis thought -> reply
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Final verification complete."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done! PR #99 created."},
+            }}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 60, "outputTokens": 15}}})
+            continue
+
         if "DO_NATIVE_TOOL" in text:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
                 "sessionUpdate": "tool_call", "toolCallId": "tc-1", "kind": "read",
@@ -561,6 +601,129 @@ class AcpConversationRunTests(unittest.TestCase):
             with mock.patch("harness.runtime.task.run.TaskRun", return_value=mock.MagicMock()) as task_run_cls:
                 fake_host.build_conversation(None, self.root / "bc-ssh", workspace="ssh", ssh={"host": "devbox"})
                 self.assertTrue(task_run_cls.called)
+
+    def test_chronological_thought_segments_single_active_phase_and_acp_arg_normalization(self):
+        from harness.tui import agent as tui_agent
+        from harness_agent.chats import Chats
+        from harness_agent.life import Life
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        env_home = str(self.root / "home-chrono")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("default", create=True)
+            chats = Chats(identity)
+            project_dir = self.root / "chrono-project"
+            project_dir.mkdir()
+            life = Life(identity)
+            life.chats = chats
+            life.clock = time.time
+
+            live_snapshots: list[dict] = []
+            orig_live = life._live
+            orig_step = life._set_live_step
+
+            def spy_live(chat, text, reasoning):
+                orig_live(chat, text, reasoning)
+                snap = life.live.get(chat)
+                if snap:
+                    live_snapshots.append(dict(snap))
+
+            def spy_step(chat, step):
+                orig_step(chat, step)
+                snap = life.live.get(chat)
+                if snap:
+                    live_snapshots.append(dict(snap))
+
+            life._live = spy_live
+            life._set_live_step = spy_step
+
+            def runner_factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+                r = AcpConversationRun(
+                    _DummyConfig(),
+                    run_dir,
+                    [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+                    cwd=project_dir,
+                    restore=restore,
+                    authority=authority,
+                    peer_pool=self.pool,
+                )
+                return r, (lambda: None), (lambda: None)
+
+            class _DummyModel:
+                model = "acp:antigravity"
+                images = True
+
+            sess = Session(
+                identity,
+                _DummyModel(),
+                session="main",
+                chats=chats,
+                runner_factory=runner_factory,
+            )
+            sess.on_live = lambda text, reasoning: life._live("main", text, reasoning)
+            sess.on_live_step = lambda step: life._set_live_step("main", step)
+            sess.on_trace_step = life.task_rows("main")
+            try:
+                reply = sess.turn("DO_CHRONOLOGICAL_FLOW")
+                self.assertEqual(reply, "Done! PR #99 created.")
+
+                recs = chats.read("main", after=0, limit=100)
+                steps = [r for r in recs if r.get("event") == "task_step"]
+                # Exact chronological sequence: thought1 -> run(gh auth status) -> thought2 -> edit(pr_body.md) -> run(gh pr create) -> thought3
+                self.assertEqual(
+                    [(s.get("kind"), s.get("skill")) for s in steps],
+                    [
+                        ("thought", None),
+                        ("skill", "run"),
+                        ("thought", None),
+                        ("skill", "edit"),
+                        ("skill", "run"),
+                        ("thought", None),
+                    ],
+                )
+                self.assertIn("Planning gist upload", steps[0]["text"])
+                self.assertEqual(steps[1]["args"].get("command"), "gh auth status")
+                self.assertEqual(steps[1]["label"], "Run gh auth status")
+                self.assertIn("Logged in to github.com", steps[1]["result"].get("output", ""))
+                self.assertIn("Writing PR body file", steps[2]["text"])
+                self.assertEqual(steps[3]["args"].get("path"), "pr_body.md")
+                self.assertEqual(steps[3]["label"], "Edit pr_body.md")
+                self.assertEqual(steps[4]["args"].get("title"), "gh pr create --title Fix")
+                self.assertEqual(steps[4]["label"], "Run gh pr create --title Fix")
+                self.assertEqual(steps[4]["result"].get("exit_code"), 0)
+                self.assertIn("pull/99", steps[4]["result"].get("output", ""))
+                self.assertIn("Final verification complete", steps[5]["text"])
+
+                # Single active phase invariant: never simultaneously active live.step + live.reasoning.
+                for snap in live_snapshots:
+                    has_step = bool(snap.get("step"))
+                    has_reasoning = bool(str(snap.get("reasoning") or "").strip())
+                    self.assertFalse(
+                        has_step and has_reasoning,
+                        f"dual active phase detected in live snapshot: {snap!r}",
+                    )
+
+                # Live step enrichment via span_update upgraded from generic "Run command" to "Run gh auth status".
+                step_labels = [s["step"]["label"] for s in live_snapshots if isinstance(s.get("step"), dict)]
+                self.assertIn("Run command", step_labels)
+                self.assertIn("Run gh auth status", step_labels)
+
+                # Final reply does not duplicate already-recorded chronological thought segments.
+                replies = [r for r in recs if r.get("event") == "reply"]
+                self.assertEqual(len(replies), 1)
+                self.assertFalse(replies[0].get("reasoning"))
+
+                # TUI parity: renders chronological thoughts & normalized commands with zero "Run Run".
+                tui_rendered = [line for s in steps for line, _ in tui_agent.lines(s)]
+                self.assertTrue(any("Thought" in line and "Planning gist upload" in line for line in tui_rendered))
+                self.assertTrue(any("Run gh auth status" in line for line in tui_rendered))
+                self.assertTrue(any("Edit pr_body.md" in line for line in tui_rendered))
+                self.assertTrue(any("Run gh pr create --title Fix" in line for line in tui_rendered))
+                for line in tui_rendered:
+                    self.assertNotIn("Run Run", line)
+            finally:
+                sess.close()
 
 
 if __name__ == "__main__":

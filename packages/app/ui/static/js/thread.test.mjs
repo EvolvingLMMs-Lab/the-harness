@@ -1090,3 +1090,74 @@ test('preparing, thinking, and working share one unified ring-spinner design lan
         setLanguage(prevLang)
     }
 })
+
+test('chronological thought segments, single active spinner invariant, and zero redundant Run labels', () => {
+    const prevLang = language()
+    try {
+        setLanguage('zh')
+        const recs = [
+            { seq: 1, event: 'user', text: 'submit PR', time: 100 },
+            { seq: 2, event: 'task_step', kind: 'thought', text: 'First check gh auth status before creating gist.', seconds: 2.4, time: 102.4 },
+            { seq: 3, event: 'task_step', kind: 'skill', skill: 'run', label: 'Run', args: {}, result: {}, ok: true, seconds: 1.1, time: 103.5 },
+            { seq: 4, event: 'task_step', kind: 'thought', text: 'Now write PR body file cleanly.', seconds: 1.8, time: 105.3 },
+            { seq: 5, event: 'task_step', kind: 'skill', skill: 'run', label: 'Run', args: { title: 'gh pr create --draft' }, result: { exit_code: 0 }, ok: true, seconds: 3.2, time: 108.5 },
+        ]
+        // Even if a legacy/racy live payload carries both step and reasoning, ONLY ONE spinner may render
+        // across the entire feed (no duplicate header spinner, no concurrent 思考中 below active tool).
+        draw(makeApp({
+            chat: 'chat-chrono-single-spin',
+            records: recs,
+            live: {
+                step: { skill: 'run', args: { command: 'gh pr checks --watch' }, label: 'Run gh pr checks --watch', since: 110 },
+                reasoning: 'stale reasoning from earlier step',
+                text: '',
+                since: 100,
+            },
+            busy: true,
+        }))
+        const rendered = feed.children.map((c) => c.textContent).join('\n')
+        // Exact chronological order inside activity: thought 1 before bare run before thought 2 before gh pr create
+        const idxT1 = rendered.indexOf('思考 2.4s')
+        const idxR1 = rendered.indexOf('运行命令')
+        const idxT2 = rendered.indexOf('思考 1.8s')
+        const idxR2 = rendered.indexOf('gh pr create --draft')
+        assert.ok(idxT1 >= 0 && idxR1 > idxT1 && idxT2 > idxR1 && idxR2 > idxT2,
+            `expected chronological order thought1 -> run1 -> thought2 -> run2, got:\n${rendered}`)
+        // Never render "运行 Run" or "Run Run"
+        assert.ok(!rendered.includes('运行 Run'), 'must never render redundant 运行 Run')
+        assert.ok(!rendered.includes('Run Run'), 'must never render redundant Run Run')
+        // Step count counts only substantive tool steps (2 步), not thought segments
+        assert.match(rendered, /2 步/)
+        assert.doesNotMatch(rendered, /4 步/)
+        // Single active spinner invariant across the entire feed (no concurrent live 思考中 row)
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'must not render parallel live thinking below active tool')
+        assert.equal(feed.querySelectorAll('.ts-live-step .spin').length, 2,
+            'only the single active step (details + collapsed preview) carries the spinner, never the header')
+        assert.equal(feed.querySelectorAll('details.act > summary .spin').length, 0,
+            'header omits second spinner when active live step row already spins underneath')
+
+        // Standalone liveRow with both step and reasoning enforces single active phase too
+        const standHtml = liveRow(
+            { step: { skill: 'run', args: {}, label: 'Run', since: 110 }, reasoning: 'stale', text: '', since: 100 },
+            { name: 'Harness', thinking: true },
+            114,
+        )
+        assert.match(standHtml, /运行命令/)
+        assert.doesNotMatch(standHtml, /思考中/)
+        assert.equal((standHtml.match(/class="spin"/g) || []).length, 1)
+
+        // Hiding thinking in settings hides chronological thought segments too
+        const hiddenHtml = rows(recs, { name: 'Harness', identity: 'default', chat: 'c-hide', titles: {}, thinking: false, busy: false }).join('')
+        assert.doesNotMatch(hiddenHtml, /思考 2\.4s/)
+        assert.match(hiddenHtml, /gh pr create --draft/)
+
+        // Trajectory timeline folds chronological thought segments onto the model lane
+        const folded = timeline.fold(recs, 120)
+        const thoughtSpans = folded.spans.filter((s) => s.kind === 'thought')
+        assert.equal(thoughtSpans.length, 2)
+        assert.equal(thoughtSpans[0].laneKey, 'model')
+        assert.match(thoughtSpans[0].subtitle, /First check gh auth status/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})

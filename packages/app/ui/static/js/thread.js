@@ -426,8 +426,10 @@ export function draw(app) {
             while (insertAt > 0 && html[insertAt - 1].startsWith('<div class="pe card artifact"')) insertAt--
         }
         const stepInTask = !!(live && live.step && /ts-live-step/.test(html[insertAt - 1] || ''))
-        const liveHasVisibleContent = Boolean(live && (live.text || (live.reasoning && ctx.thinking)))
-        const liveInTask = stepInTask && !liveHasVisibleContent
+        const liveHasText = Boolean(live && live.text)
+        // Single active phase: while an in-flight tool step is actively spinning inside the activity group,
+        // never render a second spinning thinking row below it.
+        const liveInTask = stepInTask && !liveHasText
         if (live && !liveInTask) html.splice(insertAt, 0, liveRow(stepInTask ? { ...live, step: null } : live, ctx))
         // at work with nothing of it to show yet; an action in progress or a request waiting for the owner says so itself
         else if (busy && !liveInTask && !/class="oc pending"|card ask waiting/.test(html[insertAt - 1] || '')) html.splice(insertAt, 0, working())
