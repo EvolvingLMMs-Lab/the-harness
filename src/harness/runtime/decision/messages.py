@@ -380,16 +380,22 @@ def prune_views(messages: list[dict], keep: int = 1, pins=(), others: int = 2) -
 
 def tokens(message) -> int:
     """About how many tokens a message is: a quarter of its characters, an image as 1200."""
-    content = message["content"]
+    content = message.get("content")
+    total = 0
     if isinstance(content, str):
-        return len(content) // 4
-    return sum(1200 if part["type"] == "input_image" else len(part.get("text") or "") // 4 for part in content)
+        total += len(content) // 4
+    elif isinstance(content, list):
+        total += sum(1200 if part.get("type") == "input_image" else len(part.get("text") or "") // 4 for part in content)
+    if message.get("tool_calls"):
+        total += len(json.dumps(message["tool_calls"], ensure_ascii=False)) // 4
+    return total
 
 
 def recent_start(messages: list[dict], minimum: int, least: int, most: int) -> int:
     """Where the messages begin that a compaction keeps as they are: from the end back
     until they hold `minimum` tokens and `least` messages, or `most` tokens; then on to a
-    reply of the model, so that no program is parted from its result. A conversation that
+    reply of the model (never starting on an orphaned `role: "tool"` message), so that no
+    program or `tool_calls` group is ever parted from its result. A conversation that
     fits whole keeps its last exchange."""
     total, start = 0, len(messages)
     for index in range(len(messages) - 1, 0, -1):
@@ -398,9 +404,43 @@ def recent_start(messages: list[dict], minimum: int, least: int, most: int) -> i
             break
     if start <= 1:
         start = max(1, len(messages) - 2)
-    while start < len(messages) - 1 and messages[start]["role"] != "assistant":
+    # Never start on an orphaned `role: "tool"` message: walk back to its owning
+    # `assistant(tool_calls)` when possible, else walk forward past the tool group.
+    if 0 < start < len(messages) and messages[start].get("role") == "tool":
+        owner = start - 1
+        while owner > 0 and messages[owner].get("role") == "tool":
+            owner -= 1
+        if owner > 0 and messages[owner].get("role") == "assistant" and messages[owner].get("tool_calls"):
+            start = owner
+        else:
+            while start < len(messages) - 1 and messages[start].get("role") == "tool":
+                start += 1
+    while start < len(messages) - 1 and messages[start].get("role") != "assistant":
         start += 1
+    # Safety: if the last message is a `role: "tool"`, never land on it alone.
+    if start == len(messages) - 1 and messages[start].get("role") == "tool":
+        owner = start - 1
+        while owner > 0 and messages[owner].get("role") == "tool":
+            owner -= 1
+        if owner > 0 and messages[owner].get("role") == "assistant" and messages[owner].get("tool_calls"):
+            start = owner
     return start
+
+
+def strip_prior_turn_reasoning(messages: list[dict], turn_start: int) -> list[dict]:
+    """Preserve `reasoning_details` / `reasoning_content` verbatim for intra-turn assistant
+    messages (`index >= turn_start`), while dropping reasoning fields from completed prior
+    turns (`index < turn_start`) per DeepSeek & OpenRouter multi-turn tool specs."""
+    out: list[dict] = []
+    for idx, msg in enumerate(messages):
+        if idx < turn_start and msg.get("role") == "assistant" and (
+            "reasoning_details" in msg or "reasoning_content" in msg
+        ):
+            cleaned = {k: v for k, v in msg.items() if k not in ("reasoning_details", "reasoning_content")}
+            out.append(cleaned)
+        else:
+            out.append(msg)
+    return out
 
 
 def clear_results(messages: list[dict], keep: int, cleared: str) -> int:
@@ -408,9 +448,10 @@ def clear_results(messages: list[dict], keep: int, cleared: str) -> int:
     `cleared`, but the last `keep`; how many were replaced."""
     seen = replaced = 0
     for message in reversed(messages):
-        if message["role"] != "user" or isinstance(message["content"], str):
+        content = message.get("content")
+        if message["role"] != "user" or not isinstance(content, list):
             continue
-        for part in reversed(message["content"]):
+        for part in reversed(content):
             if part.get("result"):
                 seen += 1
                 if seen > keep and part["text"] != cleared:
@@ -422,10 +463,10 @@ def text_only(messages: list[dict]) -> list[dict]:
     """`messages` for a model that reads no images: each image as a line saying it was not sent."""
     out = []
     for message in messages:
-        content = message["content"]
-        if not isinstance(content, str) and any(part["type"] == "input_image" for part in content):
+        content = message.get("content")
+        if isinstance(content, list) and any(part.get("type") == "input_image" for part in content):
             message = {**message, "content": [
-                {"type": "input_text", "text": NOT_SENT} if part["type"] == "input_image" else part
+                {"type": "input_text", "text": NOT_SENT} if part.get("type") == "input_image" else part
                 for part in content]}
         out.append(message)
     return out

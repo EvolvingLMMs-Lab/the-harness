@@ -172,6 +172,9 @@ RUNTIME_KEYS = {
     "turn_grace_seconds": "how long a program may hold the model's turn (default 2): one that is over by then "
                           "gives the turn back with its result, a longer one goes on as a unit and the turn comes "
                           "back with its handle",
+    "realtime_control": "whether running programs trigger continuous-control after(unit) pipelining and reply-pace "
+                        "coaching (default: follows purpose == 'required', i.e. true for embodied continuous control "
+                        "and false for interactive chat/workspace runs)",
     "longest_wait_seconds": "what a <wait> of the model without a time lasts; a wait with a time lasts that long "
                             "(default 60)",
     "reactions": "the reactions an agent has from the start (runtime/execution/session.py FACTORY_REACTIONS), each "
@@ -631,7 +634,7 @@ def resolve_agent(agent=None, *, model=None, deploy=None, strict: bool = False, 
     texts = []
     for source in sources:
         source = Path(source)
-        features = features_for(runtime, channels, embodiment=embodiment)
+        features = features_for(runtime, channels, embodiment=embodiment, main=main)
         texts.append(assemble_prompt(source, runtime["skills"], features=features,
                                      installed=runtime.get("installed_skills", ()),
                                      agent_skills=runtime.get("agent_skills"), embodiment=embodiment) if source.is_dir()

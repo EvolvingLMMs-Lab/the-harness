@@ -33,11 +33,10 @@ def wait_seconds(body: str) -> float | None:
     found = _SECONDS.search(_CHECK.sub("", body or ""))
     return float(found.group(0)) if found else None
 _FENCE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
-# DeepSeek models sometimes end a block with their own tool-call markup instead of its
-# closing tag ("</\uff5cDSML\uff5c parameter>", "</\uff5cDSML\uff5c invoke>", ...): 50 of
-# agent 1.4.0's 677 development replies, each a call that ran nothing. Lines of it are
-# dropped, and a block it left open is closed at the end of the reply.
-_MARK = r"\uff5c{1,2}DSML\uff5c{1,2}"
+# DeepSeek models sometimes emit their own tool-call markup (DSML), occasionally with
+# invisible zero-width characters (e.g. U+200B between `｜` and `DSML`) or ASCII pipes `|`.
+_ZW = r"[\u200b\u200c\u200d\ufeff]"
+_MARK = rf"(?:[\uff5c|]{_ZW}*){{1,2}}{_ZW}*DSML{_ZW}*(?:{_ZW}*[\uff5c|]){{1,2}}"
 _LEAKED = re.compile(rf"^\s*</?\s*{_MARK}[^>\n]*>\s*$", re.MULTILINE)
 # Or the whole block is their tool call: <\uff5cDSML\uff5c invoke name="python"> with the
 # program as its one parameter (an app conversation on DeepSeek V4.1 Flash wrote every
@@ -46,7 +45,7 @@ _INVOKE = re.compile(rf"<\s*{_MARK}\s*invoke\s+name=\"(\w+)\"\s*>(.*?)(?:<\s*/\s
                      re.DOTALL)
 _PARAMETER = re.compile(rf"<\s*{_MARK}\s*parameter\b[^>]*>(.*?)(?:<\s*/\s*{_MARK}\s*parameter\s*>|$)",
                         re.DOTALL)
-_CALLS = re.compile(rf"<\s*/?\s*{_MARK}\s*(?:function_)?calls\s*>")
+_CALLS = re.compile(rf"<\s*/?\s*{_MARK}\s*(?:(?:function_|tool_)?calls)\s*>")
 _TOOL_MARKUP = re.compile(r"<\s*/?\s*(?:python|verify|finish|action|wait|plan|step_done|search_web|navigate|read_page|tools)\b",
                           re.IGNORECASE)
 _SILENT_DONE = re.compile(r"^\s*<\s*done\s*>(.*?)</\s*done\s*>\s*$", re.DOTALL | re.IGNORECASE)

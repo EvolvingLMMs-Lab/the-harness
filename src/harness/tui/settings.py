@@ -116,10 +116,13 @@ def identity_model_label(row: dict, lang: str = "en") -> str:
 
 
 def identity_summary(row: dict, lang: str = "en") -> str:
-    """Unified identity summary matching the desktop switcher: places count · today's spend."""
+    """Unified identity summary matching the desktop switcher: places count · today's spend.
+    Omits today's spend when dollar cost/budget tracking is unavailable (e.g. ACP agents)."""
     places = int(row.get("places_count") or 0)
-    cost = float(row.get("today_cost_usd") or 0.0)
     places_text = f"{places} 个环境" if lang == "zh" else f"{places} place{'' if places == 1 else 's'}"
+    if row.get("budget_available") is False or row.get("today_cost_usd") is None:
+        return places_text
+    cost = float(row.get("today_cost_usd") or 0.0)
     cost_str = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
     cost_text = f"{cost_str} 今天" if lang == "zh" else f"{cost_str} today"
     return f"{places_text} · {cost_text}"
@@ -425,12 +428,18 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
             ))
             about.append(t("在 全部 / 仅本机 / 仅身份 之间切换", "Cycle between All / Global only / Identity only", lang))
 
+        cur_id_meta = next((i for i in identities if i.get("id") == active_identity), None)
+        budget_ok = cur_id_meta.get("budget_available", True) if isinstance(cur_id_meta, dict) else True
+        _BUDGET_KEYS = ("agent.daily_budget", "agent.reserve", "agent.daily_calls")
+
         for row in found:
-            entries.append(row)
+            unavailable = not budget_ok and row["name"] in _BUDGET_KEYS
+            entries.append({**row, "_unavailable": unavailable} if unavailable else row)
             scope_badge = t("身份", "ID", lang) if row["scope"] == "identity" else t("本机", "GL", lang)
             adv = t(" › 高级 › ", " › Advanced › ", lang) if row["advanced"] else " › "
             prefix = f"[{scope_badge}] {row['page']}{adv}{row['title']}"
-            lines.append(f"{formats.clip(prefix, 62):<64} {shown(row['description'], row['value'], lang)}")
+            val_text = t("不可用", "Unavailable", lang) if unavailable else shown(row["description"], row["value"], lang)
+            lines.append(f"{formats.clip(prefix, 62):<64} {val_text}")
             scope_note = t(f" · 身份 {active_identity}", f" · identity {active_identity}", lang) if row["scope"] == "identity" and active_identity else ""
             about.append(f"{row['about']}\n{row['name']}{scope_note}")
 
@@ -442,6 +451,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
         if at is None:
             return changed
         picked = entries[at]
+        if picked.get("_unavailable"):
+            await views.failed(t("每日额度不可用", "Daily limits unavailable", lang),
+                               t("ACP 模式下不支持美元额度配置", "Dollar limits are unavailable for ACP agents", lang))
+            continue
         if picked.get("_action") == "switch_identity":
             id_lines = [
                 f"{'●' if i.get('id') == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {identity_summary(i, lang)}"
@@ -572,18 +585,31 @@ async def identities_view(host, current: str | None):
                 model_val = await _pick_model(host, t("默认模型", "Default model", lang), "", lang, allow_default=True)
                 if model_val is None:
                     continue
-                budget_raw = await views.ask(
-                    t("每日额度（美元，留空不限）", "Daily budget in US$ (empty: unlimited)", lang),
-                    "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                )
-                if budget_raw is None:
-                    continue
-                calls_raw = await views.ask(
-                    t("每日无计费调用上限（留空不限）", "Daily unpriced call cap (empty: unlimited)", lang),
-                    "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                )
-                if calls_raw is None:
-                    continue
+                is_acp_model = False
+                try:
+                    if model_val:
+                        listed = await asyncio.to_thread(host.get, "/api/app/models")
+                        hit = next((m for m in ((listed or {}).get("models") or ()) if m.get("id") == model_val), None)
+                        is_acp_model = str((hit or {}).get("provider") or model_val).startswith("acp:")
+                    else:
+                        app_info = await asyncio.to_thread(host.get, "/api/app")
+                        is_acp_model = str(((app_info or {}).get("llm") or {}).get("provider") or "").startswith("acp:")
+                except Exception:
+                    is_acp_model = str(model_val or "").startswith("acp:")
+                budget_raw, calls_raw = "", ""
+                if not is_acp_model:
+                    budget_raw = await views.ask(
+                        t("每日额度（美元，留空不限）", "Daily budget in US$ (empty: unlimited)", lang),
+                        "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                    )
+                    if budget_raw is None:
+                        continue
+                    calls_raw = await views.ask(
+                        t("每日无计费调用上限（留空不限）", "Daily unpriced call cap (empty: unlimited)", lang),
+                        "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
+                    )
+                    if calls_raw is None:
+                        continue
                 proactive_choices = ("off", "learn_only", "on")
                 proactive_idx = await views.choose(
                     t("自主运行模式", "Autonomous mode", lang),
@@ -682,8 +708,13 @@ def _goes_with(host, identity: str, lang: str = "en") -> str:
     if usage and "calls" in usage:
         spent = float(usage.get("cost_usd") or 0)
         calls = int((usage.get("calls") or {}).get("total") or 0)
-        lines.append(t(f"  近30天    ${spent:.2f}，共 {calls} 次调用",
-                       f"  spent           ${spent:.2f} in the last 30 days, {calls} calls", lang))
+        budget_ok = usage.get("budget_available") is not False and (usage.get("today") or {}).get("budget_available") is not False
+        if budget_ok or spent > 0:
+            lines.append(t(f"  近30天    ${spent:.2f}，共 {calls} 次调用",
+                           f"  spent           ${spent:.2f} in the last 30 days, {calls} calls", lang))
+        elif calls > 0:
+            lines.append(t(f"  近30天    共 {calls} 次调用",
+                           f"  usage           {calls} calls in the last 30 days", lang))
     else:
         lines.append(t(f"  近30天    {unread}", f"  spent           {unread}", lang))
     lines.append(t(

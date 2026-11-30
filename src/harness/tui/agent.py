@@ -600,16 +600,23 @@ def notice(title, records):
 
 
 def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> list:
-    """Format one artifact turn-footer entry."""
+    """Format one artifact turn-footer entry (Markdown doc or interactive HTML widget)."""
     name = str(record.get("name") or "artifact.md")
     title = str(record.get("title") or name)
     summary = _text(record.get("summary"), 120)
+    is_html = record.get("mime") == "text/html" or name.lower().endswith((".html", ".htm"))
     awaiting = bool(record.get("request_approval")) if awaiting_approval is None else bool(awaiting_approval)
     suffix = " · awaiting approval" if awaiting else ""
-    out = [(f"📄 artifact  {title} ({name}){suffix}", "cyan")]
+    label = "🧩 widget  " if is_html else "📄 artifact  "
+    out = [(f"{label}{title} ({name}){suffix}", "cyan")]
     if summary:
         out.append((f"  {summary}", "dim"))
-    hint = f"  /artifacts {name} to review & approve" if awaiting else f"  /artifacts {name} to read"
+    if awaiting:
+        hint = f"  /artifacts {name} to review & approve"
+    elif is_html:
+        hint = f"  /artifacts {name} to open or inspect"
+    else:
+        hint = f"  /artifacts {name} to read"
     out.append((hint, "dim"))
     return out
 
@@ -679,8 +686,15 @@ def fold_quiet_records(records: list) -> list:
     return out
 
 
-def lines(record) -> list:
-    """A record of a chat as (text, style) lines; ("", "answer", text) for a reply in Markdown."""
+def _thinking_mode(value) -> str:
+    if value in ("collapsed", "expanded", "hidden"):
+        return value
+    return "collapsed"
+
+
+def lines(record, *, thinking: str = "collapsed") -> list:
+    """A record of a chat as (text, style) lines; ("answer", text) for a reply in Markdown."""
+    mode = _thinking_mode(thinking)
     kind = record.get("event")
     if kind in QUIET or kind == "agent_state":
         return []
@@ -714,7 +728,14 @@ def lines(record) -> list:
         attached = (("  " if text else "") + badges) if badges else ""
         return [(f"› {text}{attached}{channel}", "bold")]
     if kind == "reply":
-        return [("answer", str(record.get("text") or ""))]
+        out = []
+        reasoning = str(record.get("reasoning") or "").strip()
+        if reasoning and mode == "expanded":
+            clipped = "\n".join(formats.clip_lines(reasoning, 12))
+            if clipped:
+                out.append((clipped, "dim italic"))
+        out.append(("answer", str(record.get("text") or "")))
+        return out
     if kind == "action":
         verb = str(record.get("verb") or "action")
         args = record.get("args") or {}
@@ -802,12 +823,14 @@ def lines(record) -> list:
         sec = record.get("seconds")
         dur = f" · {float(sec):.1f}s" if isinstance(sec, (int, float)) and sec >= 0 else ""
         if step_kind == "thought":
-            text = _text(record.get("text"), 88)
-            if not text:
+            raw_text = str(record.get("text") or "").strip()
+            if not raw_text or mode == "hidden":
                 return []
             t_dur = _fmt_step_duration(record)
             dur_str = f" ({t_dur})" if t_dur else ""
-            return [(f"  · Thought{dur_str} — {text}", "dim")]
+            if mode == "expanded":
+                return [(f"  · Thought{dur_str} — {_text(raw_text, 88)}", "dim")]
+            return [(f"  · Thought{dur_str}", "dim")]
         if step_kind == "think":
             if record.get("history"):
                 return []
@@ -1076,10 +1099,11 @@ def _task_step_detail_lines(record: dict) -> list[str]:
     return rest
 
 
-def details(records) -> list:
+def details(records, *, live: dict | None = None) -> list:
     """The records in full for the transcript viewer, as (starts a turn, lines): each with its
-    time; a model call with its model, a reply with its tokens and cost, an action with all
-    of its arguments, an outcome with what came back."""
+    time; a model call with its model, a reply with its reasoning, tokens and cost, an action with
+    all of its arguments, an outcome with what came back. When `live` carries in-flight reasoning,
+    it is appended at the end so Ctrl+O can inspect thinking mid-turn."""
     out = []
     for record in records:
         kind = record.get("event")
@@ -1102,9 +1126,26 @@ def details(records) -> list:
             cost = usage.get("cost_usd")
             head = f"model reply ({record.get('role') or 'dialogue'}) · {int(usage.get('input_tokens') or 0)} in · " \
                    f"{int(usage.get('output_tokens') or 0)} out tokens" + (f" · ${float(cost):.4f}" if cost else "")
-            rest = str(record.get("text") or "").splitlines()
+            reasoning = str(record.get("reasoning") or "").strip()
+            body_lines = str(record.get("text") or "").splitlines()
+            if reasoning:
+                rest = ["thinking:", *[f"  {ln}" for ln in reasoning.splitlines()]]
+                if body_lines:
+                    rest.extend(["", *body_lines])
+            else:
+                rest = body_lines
         elif kind == "reply":
-            head, rest = "reply", str(record.get("text") or "").splitlines()
+            head = "reply"
+            reasoning = str(record.get("reasoning") or "").strip()
+            body_lines = str(record.get("text") or "").splitlines()
+            if reasoning:
+                t_dur = _fmt_step_duration({"seconds": record.get("thinking_seconds")})
+                t_head = f"thinking ({t_dur}):" if t_dur else "thinking:"
+                rest = [t_head, *[f"  {ln}" for ln in reasoning.splitlines()]]
+                if body_lines:
+                    rest.extend(["", *body_lines])
+            else:
+                rest = body_lines
         elif kind in ("action", "action_result", "outcome"):
             head = " ".join(str(part) for part in (kind, record.get("verb"), record.get("object"), record.get("end"))
                             if part)
@@ -1112,7 +1153,7 @@ def details(records) -> list:
                     if key in ("args", "goal", "reason", "summary", "data", "result", "place") and value not in (None, "", {})}
             rest = json.dumps(body, ensure_ascii=False, indent=2).splitlines() if body else []
         elif kind == "task_step":
-            shown = [text.strip() for text, _ in lines(record) if text != "answer"]
+            shown = [text.strip() for text, _ in lines(record, thinking="collapsed") if text != "answer"]
             if shown:
                 head, *rest = shown
             else:
@@ -1120,7 +1161,7 @@ def details(records) -> list:
                 head = f"task_step {step_kind}" + (f" · {record.get('label')}" if record.get("label") else "")
             rest.extend(_task_step_detail_lines(record))
         else:
-            shown = [text for text, _ in lines(record) if text != "answer"]
+            shown = [text for text, _ in lines(record, thinking="collapsed") if text != "answer"]
             if shown:
                 head, *rest = shown
             else:
@@ -1128,10 +1169,15 @@ def details(records) -> list:
                         if key not in ("seq", "event", "time", "agent_chat", "history")}
                 head = kind + (" " + json.dumps(body, ensure_ascii=False) if body else "")
         out.append((kind == "user", [f"{when}  {head}", *[f"          {line}" for line in rest]]))
+    live_reasoning = str((live or {}).get("reasoning") or "").strip()
+    if live_reasoning:
+        since = (live or {}).get("thinking_since") or (live or {}).get("since")
+        when = time.strftime("%H:%M:%S", time.localtime(float(since))) if isinstance(since, (int, float)) else "--:--:--"
+        out.append((False, [f"{when}  thinking (live)", *[f"          {ln}" for ln in live_reasoning.splitlines()]]))
     return out
 
 
 def spend(life) -> str:
-    if not life or life.get("spent_today") is None:
+    if not life or life.get("budget_available") is False or life.get("spent_today") is None:
         return ""
     return f"${float(life['spent_today']):.2f} today / ${float(life.get('budget') or 0):.2f}"

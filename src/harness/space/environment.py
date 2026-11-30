@@ -17,7 +17,13 @@ A call that is an action returns the worker's result when the outcome is done, a
 envelope of a refused tick as the worker gave it (the shield stopped the command); any other
 outcome raises ActionFailed, a RuntimeError whose text is the reason's text (the worker's own
 error text) and whose `outcome` is the typed outcome. `outcomes` keeps every outcome of this
-participant, for the trace.
+participant, for the trace. `attempt` is one action whose outcome comes back as the space gave
+it, whatever its end.
+
+A participant of a space at a ws:// or http:// address reconnects by itself when the connection
+drops and resumes its presence. `on_connection` tells what came of that: back with the same
+presence, back without it (the space restarted: `enter` enters again and listens on from the last
+entry seen), or not back in time (close it and connect again, listening on from its `position`).
 """
 
 from __future__ import annotations
@@ -34,11 +40,13 @@ import urllib.request
 from collections import deque
 from typing import Any
 
-from agent_space import End, Outcome, SyncParticipant, generate_key
+from agent_space import End, Outcome, OutcomeError, SyncParticipant, generate_key
 
 from harness.core.contracts import Observation
 
 PROTOCOL_VERSION = 0
+# How long a participant that lost its connection tries to reconnect (the SDK's default).
+RECONNECT_SECONDS = 60.0
 
 
 class ActionFailed(RuntimeError):
@@ -56,10 +64,13 @@ class SpaceEnvironment:
     name = "space"
 
     def __init__(self, participant: SyncParticipant, *, address: str, timeout: float = 600.0, approval_key=None,
-                 host_controls=(), relay=None, child=None, kernel_token=None, role=None, local=None):
+                 host_controls=(), relay=None, child=None, kernel_token=None, role=None, local=None,
+                 reconnect_for: float | None = None):
         self.participant = participant
         self.address = self.endpoint = address
         self.timeout = timeout
+        # How long it may take to come back after the connection drops; None: it does not try.
+        self.reconnect_for = reconnect_for
         self.approval_key = approval_key
         self.host_controls = frozenset(host_controls)
         self.program_controls = frozenset()
@@ -74,7 +85,13 @@ class SpaceEnvironment:
         self._tells = None
         self._listeners: list = []
         self._outcome_listeners: list = []
+        self._connection_listeners: list = []
         self._subscribed = False
+        self._closed = False
+        self._presence_lost = False   # the space could not resume the presence on reconnecting
+        self._gone_timer = None
+        self._waiting: dict[str, dict] = {}   # the attempts under way: {action ID: their wait}
+        self._wait_lock = threading.Lock()
         hello = participant.hello
         self.space = hello.get("space")
         self.capabilities = hello.get("capabilities") or {}
@@ -82,7 +99,10 @@ class SpaceEnvironment:
         self.kind = self.worker.get("kind")
         self.joined = participant.join(role) if role else participant.join()
         self.presence = self.joined.get("presence")
+        self._seen = participant.participant.last_seq   # the last entry taken (the head when it entered)
         self._vocabulary = None
+        for change in ("disconnect", "lost", "reconnect"):
+            participant.on(change, lambda change=change: self._connection(change))
 
     # -- Entering ---------------------------------------------------------------------------
 
@@ -123,13 +143,20 @@ class SpaceEnvironment:
 
     @classmethod
     def connect(cls, address: str, *, token: str | None = None, key=None, role: str | None = None,
-                timeout: float = 300.0, host_controls=(), relay=None) -> "SpaceEnvironment":
-        """Enter the space at `address` (a ws:// or http:// URL, or a command)."""
+                timeout: float = 300.0, host_controls=(), relay=None,
+                reconnect_for: float = RECONNECT_SECONDS) -> "SpaceEnvironment":
+        """Enter the space at `address` (a ws:// or http:// URL, or a command). At a URL, a
+        connection that drops is tried again for `reconnect_for` seconds."""
+        reconnect = address.startswith(("ws", "http"))
         participant = SyncParticipant.connect(address, key=key if token is None else None, token=token,
-                                              reconnect=address.startswith(("ws", "http")),
+                                              reconnect=reconnect, reconnect_for=reconnect_for,
                                               client={"name": "the-harness"})
-        return cls(participant, address=address, timeout=timeout, host_controls=host_controls, relay=relay,
-                   role=role)
+        try:
+            return cls(participant, address=address, timeout=timeout, host_controls=host_controls, relay=relay,
+                       role=role, reconnect_for=reconnect_for if reconnect else None)
+        except BaseException:
+            _close_participant(participant)   # entering was refused: the connection is not left open
+            raise
 
     @classmethod
     def local(cls, environment, *, timeout: float = 600.0) -> "SpaceEnvironment":
@@ -275,6 +302,76 @@ class SpaceEnvironment:
             return data
         raise ActionFailed(outcome)
 
+    def attempt(self, verb: str, args: dict | None = None, *, object: str | None = None, basis: int | None = None,
+                timeout: float | None = None, late=None) -> Outcome:
+        """One action, and its outcome as the space gave it, whatever its end. When none comes
+        within `timeout` seconds (the environment's by default), when the connection ends first,
+        or when the space restarted while it was under way, an unknown outcome under the action's
+        ID says so: the action may still finish, or may have been done. It is never sent again
+        under another ID; `late(outcome)` is called with its outcome if that comes after all."""
+        import asyncio
+
+        rid = self.next_id()
+        closed = Outcome.of({"type": "outcome", "id": rid, "end": "refused",
+                             "reason": {"code": "closed", "text": "the connection to the space is closed"}})
+        if self._closed:
+            return closed
+        # updates: the intermediate states that came (accepted, progress); timed_out: the wait
+        # ended without its outcome; ended: no outcome of it is told any more.
+        wait = {"id": rid, "event": threading.Event(), "outcome": None, "updates": [], "timed_out": False,
+                "ended": False}
+
+        async def go():
+            pending = self.participant.participant.act(verb, object, args or {}, basis=basis, id=rid)
+            pending.on_update(lambda message: wait["updates"].append(message.get("type")))
+            return await pending
+
+        def finished(future):
+            if future.cancelled() or future.exception() is not None:
+                return
+            with self._wait_lock:
+                if wait["ended"]:
+                    return
+                if not wait["timed_out"]:
+                    wait["outcome"] = future.result()
+                    wait["event"].set()
+                    return
+                self._waiting.pop(rid, None)   # it came after the wait ended
+            if late is not None:
+                late(future.result())
+
+        with self._wait_lock:
+            self._waiting[rid] = wait
+        try:
+            asyncio.run_coroutine_threadsafe(go(), self.participant._loop).add_done_callback(finished)
+        except RuntimeError:   # its loop was closed meanwhile
+            with self._wait_lock:
+                self._waiting.pop(rid, None)
+            return closed
+        seconds = self.timeout if timeout is None else timeout
+        wait["event"].wait(seconds)
+        with self._wait_lock:
+            if wait["outcome"] is None:
+                wait["timed_out"] = True
+                wait["outcome"] = _unknown(wait, "harness.no_outcome",
+                                           f"no outcome within {seconds:g} s; the action may still finish",
+                                           data={"id": rid, "seconds": seconds})
+            else:
+                self._waiting.pop(rid, None)
+            return wait["outcome"]
+
+    def _end_waits(self, code: str, text: str) -> None:
+        """Every attempt under way ends with an unknown outcome, and one whose wait ended
+        already is told of no outcome later: the presence that sent them is gone (on the
+        participant's thread, or on closing)."""
+        with self._wait_lock:
+            for rid, wait in list(self._waiting.items()):
+                wait["ended"] = True
+                if wait["outcome"] is None:
+                    wait["outcome"] = _unknown(wait, code, f"{text}; it may have been done")
+                    wait["event"].set()
+                self._waiting.pop(rid, None)
+
     def next_id(self) -> str:
         """An action ID of this participant: made by the runtime, unique for it."""
         return f"{self._prefix}.{next(self._ids)}"
@@ -289,12 +386,9 @@ class SpaceEnvironment:
         raise RuntimeError("This environment accepts actions only through call('tick')")
 
     def close(self) -> None:
-        loop = getattr(self.participant, "_loop", None)
-        try:
-            self.participant.close()
-        except Exception:
-            pass
-        _finish_loop(loop)
+        self._closed = True
+        self._end_waits("closed", "the connection to the space was closed before its outcome came")
+        _close_participant(self.participant)
         if self._child is not None:
             _stop(self._child)
             self._child = None
@@ -327,15 +421,133 @@ class SpaceEnvironment:
 
     # -- What the space pushes, and what came of this participant's actions ------------------------
 
-    def listen(self, fn) -> None:
+    def listen(self, fn, *, after: tuple | None = None) -> None:
         """Call `fn(entry)` with every record entry the space pushes from now on (events of the
         space and of other participants, and the protocol's own entries, `asp.*`), each once
-        and in order, on the participant's thread."""
+        and in order, on the participant's thread. With `after`, a `position()` of an earlier
+        participant in this space, from the entry after it instead (see `_start`). The first
+        listener decides where from."""
         self._listeners.append(fn)
         if not self._subscribed:
             self._subscribed = True
-            self.participant.on("event", self._entry)
-            self.participant.subscribe(timeout=self.timeout)
+            # Every pushed message, not the participant's "event": that one drops what comes with
+            # the answer to a subscription from an earlier entry (it reads the entries against
+            # the subscription before the answer has set it). Entries are taken once, in order,
+            # by their sequence number.
+            self.participant.on("message", self._message)
+            self._subscribe(self._start(after))
+
+    def _message(self, message: dict) -> None:
+        if message.get("type") != "event":
+            return
+        entry = message.get("entry") or {}
+        seq = entry.get("seq")
+        if not isinstance(seq, int) or seq <= self._seen:
+            return
+        if entry.get("type") != "asp.closing":   # sent outside the subscription too: not a position
+            self._seen = seq
+        self._entry(entry)
+
+    @property
+    def connected(self) -> bool:
+        """Whether the connection is up and the presence is there (not lost)."""
+        participant = self.participant.participant
+        return not self._closed and participant.connected and participant.presence is not None
+
+    def position(self) -> tuple:
+        """Where this participant is in the space's record: (the space, the sequence number of
+        the last entry it received, or of the record's head when it entered)."""
+        return self.space, self._seen
+
+    def _start(self, after: tuple | None) -> int | None:
+        """The sequence number to listen from to miss nothing after the position `after`: the
+        next entry when the record goes on from there; the first one it keeps when the record is
+        a new one (another space, or a record that started again); None, with no position: the
+        next new entry."""
+        if after is None:
+            return None
+        space, seq = after
+        record = self.participant.hello.get("record") or {}
+        head, earliest = int(record.get("head") or 0), int(record.get("earliest") or 1)
+        if space != self.participant.hello.get("space") or head < seq:
+            return max(earliest, 1)
+        return max(seq + 1, earliest, 1)
+
+    def _subscribe(self, start: int | None) -> None:
+        if start is not None:
+            # Set before asking: what comes with the answer is taken, not seen as old (and a
+            # participant that reconnects subscribes again from there).
+            self._seen = self.participant.participant.last_seq = start - 1
+        try:
+            self.participant.subscribe(start, timeout=self.timeout)
+        except OutcomeError as refused:
+            # The record no longer keeps that entry: from the first one it keeps.
+            reason = refused.outcome.reason
+            earliest = reason.data.get("earliest") if reason and reason.code == "expired" and \
+                isinstance(reason.data, dict) else None
+            if earliest is None:
+                raise
+            self._subscribe(int(earliest))
+
+    def enter(self) -> dict:
+        """Enter again, after the space could not resume this participant's presence (it
+        restarted: `lost`): a new presence in the same role, and what it listens to goes on from
+        the entry after the last one it received."""
+        after = self.position()
+        self.joined = self.participant.join(self.role, timeout=self.timeout)
+        self.presence = self.joined.get("presence")
+        hello = self.participant.hello
+        self.space, self.capabilities = hello.get("space"), hello.get("capabilities") or {}
+        self._vocabulary = None
+        if self._subscribed:
+            self._subscribe(self._start(after))
+        return self.joined
+
+    def on_connection(self, fn) -> None:
+        """Call `fn(change)` when the connection to the space changes, on the participant's
+        thread: "disconnect" (it dropped; a participant at a URL reconnects), "reconnect" (it is
+        back, with the same presence), "lost" (it is back, but the space could not resume the
+        presence: `enter` enters again), "gone" (it did not come back within `reconnect_for`
+        seconds, or does not try: close the environment)."""
+        self._connection_listeners.append(fn)
+
+    def _connection(self, change: str) -> None:
+        if self._closed:
+            return
+        if change == "disconnect":
+            import asyncio
+
+            if self._gone_timer is not None:
+                self._gone_timer.cancel()
+            delay = self.reconnect_for if self.reconnect_for is not None else 0.0
+            self._gone_timer = asyncio.get_running_loop().call_later(delay, self._gone)
+        elif change == "lost":
+            # Told once it is back (reconnect): entering again before the participant has sent
+            # what was waiting would send the new join twice.
+            self._presence_lost = True
+            self._end_waits("restarted", "the space restarted while it was under way")
+            return
+        elif change == "reconnect":
+            if self._gone_timer is not None:
+                self._gone_timer.cancel()
+                self._gone_timer = None
+            if self._presence_lost:
+                self._presence_lost, change = False, "lost"
+        self._tell_connection(change)
+
+    def _gone(self) -> None:
+        self._gone_timer = None
+        if self._closed or self.participant.participant.connected:
+            return
+        self._end_waits("closed", "the connection to the space ended before its outcome came")
+        self._tell_connection("gone")
+
+    def _tell_connection(self, change: str) -> None:
+        for fn in list(self._connection_listeners):
+            try:
+                fn(change)
+            except Exception as error:
+                print(f"connection listener: {type(error).__name__}: {error}", file=sys.stderr)
 
     def on_outcome(self, fn) -> None:
         """Call `fn(outcome, verb)` with the outcome of every action of this participant."""
@@ -435,6 +647,32 @@ def _report(observation: dict, kind) -> dict:
     order = thing.get("keys") or [*report, "images"]
     full = {**report, "images": images}
     return {key: full[key] for key in order if key in full}
+
+
+def outcome_message(outcome: Outcome) -> dict:
+    """An outcome as the space gave it (its message without `type`): id, end, result, reason
+    (code, text, data), effects, events, known, unconfirmed and seq, those it has."""
+    return {key: value for key, value in outcome.raw.items() if key != "type"}
+
+
+def _unknown(wait: dict, code: str, text: str, data=None) -> Outcome:
+    """An unknown outcome of an attempt whose outcome did not come: what is known of it (the
+    space accepted it, when it said so) and what is not."""
+    accepted = bool(wait["updates"])
+    reason = {"code": code, "text": f"{text} (its ID is {wait['id']})", **({"data": data} if data is not None else {})}
+    return Outcome.of({"type": "outcome", "id": wait["id"], "end": "unknown", "reason": reason,
+                       **({"known": {"accepted": True}} if accepted else {}),
+                       "unconfirmed": ["finished"] if accepted else ["delivered", "finished"]})
+
+
+def _close_participant(participant) -> None:
+    """Close a participant and the event loop it ran on (not from that loop's own thread)."""
+    loop = getattr(participant, "_loop", None)
+    try:
+        participant.close()
+    except Exception:
+        pass
+    _finish_loop(loop)
 
 
 def _finish_loop(loop) -> None:

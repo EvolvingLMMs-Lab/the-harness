@@ -76,6 +76,34 @@ class ProtocolMarkdownBoundaryTests(unittest.TestCase):
         self.assertIsNone(stream_reply_text("<py"))
         self.assertIsNone(stream_reply_text("Let me check.\n<python>\nprint(1)"))
 
+    def test_zero_width_dsml_and_ascii_pipe_never_leak_as_prose(self):
+        from harness import transcript
+        from harness_agent.session import stream_reply_text
+
+        # Exact byte pattern captured from real DeepSeek V4.1 Flash OpenRouter traces:
+        # U+FF5C + U+200B (ZERO WIDTH SPACE) + DSML + U+FF5C
+        leaked = (
+            "<\uff5c\u200bDSML\uff5c calls>\n"
+            '<\uff5c\u200bDSML\uff5c invoke name="python">\n'
+            '<\uff5c\u200bDSML\uff5c parameter name="code" string="true">\n'
+            "# Check state\nprint(1 + 1)\n"
+            "</\uff5c\u200bDSML\uff5c parameter>\n"
+            "</\uff5c\u200bDSML\uff5c invoke>\n"
+            "</\uff5c\u200bDSML\uff5c calls>"
+        )
+        self.assertTrue(protocol.looks_like_action(leaked))
+        self.assertIsNone(stream_reply_text(leaked))
+        parsed = protocol.parse_reply(leaked)
+        self.assertEqual(parsed.kind, "python")
+        self.assertIn("print(1 + 1)", parsed.body)
+
+        # ASCII pipe + tool_calls variant with malformed body must never render as chat prose
+        malformed_ascii = "<|DSML| tool_calls><|DSML| invoke name=\"unknown_tool\">x</|DSML| invoke></|DSML| tool_calls>"
+        self.assertTrue(protocol.looks_like_action(malformed_ascii))
+        shown = transcript.presentation({"text": malformed_ascii})
+        self.assertEqual(shown["kind"], "invalid")
+        self.assertEqual(shown["body"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

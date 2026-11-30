@@ -836,6 +836,8 @@ class Chat(Commands):
         self.level = approvals.get("programs", self.level)
         self.exec_mode = approvals.get("mode", self.exec_mode)
         self.vim = (values.get("terminal") or {}).get("editor_mode") == "vim"
+        thinking = (values.get("general") or {}).get("thinking")
+        self.thinking_mode = thinking if thinking in ("collapsed", "expanded", "hidden") else "collapsed"
         app = self.__dict__.get("app")
         if app is not None:
             app.editing_mode = EditingMode.VI if self.vim else EditingMode.EMACS
@@ -1143,10 +1145,11 @@ class Chat(Commands):
             self.answers.append(str(record.get("text") or ""))
         if kind == "error" and live:
             self._give_back()
+        thinking_mode = getattr(self, "thinking_mode", "collapsed")
         rendered_lines = None
         if kind == "task_step":
             step_kind = record.get("kind") or "status"
-            rendered_lines = life.lines(record)
+            rendered_lines = life.lines(record, thinking=thinking_mode)
             if live and rendered_lines:
                 label = rendered_lines[0][0].lstrip(" ·✓✗").strip()
                 self.task_step = formats.clip(label, 60)
@@ -1157,7 +1160,7 @@ class Chat(Commands):
                 self.app.invalidate()
                 return
             self._last_task_step = rendered_lines
-        for line in (rendered_lines if rendered_lines is not None else life.lines(record)):
+        for line in (rendered_lines if rendered_lines is not None else life.lines(record, thinking=thinking_mode)):
             if line[0] == "answer":
                 out += [Answer(line[1]), Text("")]
             else:
@@ -1557,7 +1560,9 @@ class Chat(Commands):
             self.answers.append(text.strip())
             return [Answer(text), Text("")]
         if kind == "reasoning":
-            return [Text("\n".join(formats.clip_lines(text, 12)), style="dim italic")]
+            if getattr(self, "thinking_mode", "collapsed") == "expanded":
+                return [Text("\n".join(formats.clip_lines(text, 12)), style="dim italic")]
+            return []
         if kind == "program":
             self.programs += 1
             self.program = {"number": self.programs, "code": text,
@@ -1605,7 +1610,7 @@ class Chat(Commands):
         program's code and whole output, a call's model, tokens and time), the last turns
         unless `everything`."""
         if isinstance(self.conversation, life.AgentChat):
-            rows = life.details(self.seen)
+            rows = life.details(self.seen, live=self.live)
         else:
             rows, names, programs = [], {}, 0
             for record in self.seen:

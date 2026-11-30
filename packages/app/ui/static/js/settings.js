@@ -9,6 +9,7 @@ import { esc, tt, language, sectionName, GLOBAL_SECTIONS, IDENTITY_SECTIONS } fr
 import { get as fetchJson, post, failed } from './api.js'
 import { $, $$, on, loading, problem, dialogOpen, menu, menuOpen, empty } from './ui.js'
 import { icon } from './icons.js'
+import { renderAvatarHtml } from './avatars.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
@@ -105,6 +106,7 @@ function context(app, id) {
             if (!r.ok) return r
             if (mine(name)) {
                 if (r.data && r.data.values) { own = r.data; seen.set('/api/agent/settings' + JSON.stringify({ identity: who.id }), own) }
+                if (name === 'agent.model' && app.reloadIdentities) app.reloadIdentities()
             } else {
                 if (r.data && r.data.values) { core = { ...core, values: r.data.values }; seen.set('/api/app/settings{}', core) }
                 if (app.applied) app.applied(section, key, v)
@@ -124,6 +126,7 @@ function openIdentityPicker(app, anchor) {
         { head: tt('Ghost Bot', 'Ghost Bots') },
         ...rows.map((i) => ({
             label: i.name || i.id,
+            avatarHtml: renderAvatarHtml(i, { size: 22 }),
             right: i.id === app.identity.id ? tt('当前', 'Active') : '',
             sub: identitySubtitle(i, { lang }),
             checked: i.id === who.id,
@@ -149,7 +152,7 @@ function renderNav(app, id) {
     const navBtn = ([sid, zh, en]) => `<button type="button" data-act="settings" data-arg="${sid}" class="${sid === id && !navSearch ? 'on' : ''}"${sid === id && !navSearch ? ' aria-current="page"' : ''}>${tt(zh, en)}</button>`
     const switcher = `<div class="id-pick-wrap">`
         + `<button type="button" class="id-pick" data-act="settings-picker" aria-haspopup="menu" aria-expanded="false">`
-        + `<span class="id-dot">${esc((who.name || who.id || '?').slice(0, 1).toUpperCase())}</span>`
+        + `<span class="id-av">${renderAvatarHtml(who, { size: 20 })}</span>`
         + `<span class="id-pick-name">${esc(who.name || who.id)}</span>`
         + `<span class="id-pick-chev">${icon('down', 12)}</span>`
         + `</button>`
@@ -238,7 +241,7 @@ export async function open(app, rawId, again = false) {
     const page = PAGES[id]
     const who = activeIdentity(app)
     const scopePill = page.identity
-        ? `<button type="button" class="id-pill" data-act="settings-picker"><span class="id-dot">${esc((who.name || who.id || '?').slice(0, 1).toUpperCase())}</span><span>${esc(who.name || who.id)}</span>${icon('down', 11)}</button>`
+        ? `<button type="button" class="id-pill" data-act="settings-picker"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span class="id-pill-name">${esc(who.name || who.id)}</span>${icon('down', 11)}</button>`
         : ''
     const head = () => `<div class="lt"><h2>${esc(sectionName(id))}</h2>${scopePill}</div>`
     const markKey = `${id}/${who.id}`
@@ -305,6 +308,21 @@ export function closeSettings(app) {
         const back = $('.pg-foot .set')
         if (back) back.focus()
     }
+}
+
+export function syncIdentityChrome(app) {
+    const s = $('.pg-settings')
+    if (!s || !s.classList.contains('open')) return
+    const who = activeIdentity(app)
+    const label = who.name || who.id
+    const pickAv = s.querySelector('nav .id-pick .id-av')
+    if (pickAv) pickAv.innerHTML = renderAvatarHtml(who, { size: 20 })
+    const pickName = s.querySelector('nav .id-pick .id-pick-name')
+    if (pickName) pickName.textContent = label
+    const pillAv = s.querySelector('.pane .id-pill .id-av')
+    if (pillAv) pillAv.innerHTML = renderAvatarHtml(who, { size: 18 })
+    const pillName = s.querySelector('.pane .id-pill .id-pill-name')
+    if (pillName) pillName.textContent = label
 }
 
 export function follow() { target = null; seen.clear() }

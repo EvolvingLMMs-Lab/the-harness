@@ -14,6 +14,7 @@ import { perChat, prefs } from './prefs.js'
 import { renderFeed, fmtDur } from './chat.js'
 import * as timeline from './timeline.js'
 import { label } from './keys.js'
+import { hydrateWidgets } from './widget.js'
 
 // Pixels from the bottom within which the chat counts as "at the latest".
 const NEAR = 48
@@ -78,6 +79,8 @@ function syncTimers(feed) {
                 timerHandle = null
             }
         }, 1000)
+        // Do not pin Node.js event loops (e.g. unit tests) open when a live [data-since] span remains mounted.
+        timerHandle?.unref?.()
     } else if (count === 0 && timerHandle) {
         clearInterval(timerHandle)
         timerHandle = null
@@ -296,6 +299,16 @@ export function reconcileFeed(feed, html) {
         const next = parseFragment(html[i])
         if (!cur || !next) break
         if (patchActivityRow(cur, next)) continue
+        const curWg = cur.getAttribute && cur.getAttribute('data-widget-key')
+        const nextWg = next.getAttribute && next.getAttribute('data-widget-key')
+        if (curWg && curWg === nextWg) {
+            // Preserve live mounted sandboxed iframe; only sync trailing approval bar if changed.
+            const curApprove = cur.querySelector && cur.querySelector('.wg-approve')
+            const nextApprove = next.querySelector && next.querySelector('.wg-approve')
+            if (curApprove && !nextApprove) curApprove.remove()
+            else if (!curApprove && nextApprove) cur.appendChild(nextApprove)
+            continue
+        }
         const openState = new Map()
         detailsIn(cur).forEach((d, j) => openState.set(d.getAttribute('data-dk') || `row:${i}:${j}`, !!d.open))
         next.classList.add('still')
@@ -405,7 +418,11 @@ export function draw(app) {
     const pending = (app.pending && app.pending[chat]) || []
     const busy = app.busy(chat)
     const live = app.live[chat]
-    const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking: prefs.get('thinking.show', true), busy, live, handoffUrls: (app.handoff && app.handoff[chat]) || null }
+    const thinking = typeof app.thinkingMode === 'function'
+        ? app.thinkingMode()
+        : (app.values && app.values.general && app.values.general.thinking)
+            || (prefs.get('thinking.show', null) === false ? 'hidden' : 'collapsed')
+    const ctx = { name: app.identity.name, identity: app.identity.id, chat, titles: app.titles(), thinking, busy, live, handoffUrls: (app.handoff && app.handoff[chat]) || null }
     let html
     if (!app.loaded[chat] && !pending.length) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : loading()]
@@ -432,6 +449,7 @@ export function draw(app) {
         if (findOpen()) refind()
     }
     syncTimers(feed)
+    hydrateWidgets(feed, app)
     if (restore !== null && app.loaded[chat]) {
         feed.scrollTop = feed.scrollHeight - feed.clientHeight - restore
         restore = null; follow = distance(feed) < NEAR

@@ -769,8 +769,9 @@ class ComputerEnvironment(BenchWorker):
         self._closed_windows = []
         if self._desk is not None:
             self._desk.reset()
-            if self._workspace == "apps" and hasattr(self._desk.backend, "require"):
-                # What the system must allow first (macOS): the refusal says where.
+            if self._workspace in ("apps", "desktop") and hasattr(self._desk.backend, "require"):
+                # What the system must allow first (macOS): the refusal says where. The desktop
+                # needs it too: without it its screenshots are blank and its input is dropped.
                 self._desk.backend.require("accessibility", "screen_recording")
         self._stopped = None
         self.new_outcome()

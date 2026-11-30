@@ -137,6 +137,13 @@ def _parser(prog: str = "the-harness ghost"):
     new.add_argument("--name", help="its display name, in any language (default: the id)")
     new.add_argument("--from", dest="source", help="clone persona, skills and reactions of this identity (no memory)")
     new.add_argument("--card", type=Path, help="a character card (.png or .json): name, persona, avatar")
+    new.add_argument("--proactive", choices=("active", "quiet", "learn_only", "off"),
+                     help="autonomous mode (active, quiet, learn_only, off)")
+    new.add_argument("--style", choices=("default", "professional", "friendly", "candid", "efficient", "cynical"),
+                     help="base style preset for SOUL.md synthesis")
+    new.add_argument("--owner-name", help="what the agent should call you (saved to USER.md and global default)")
+    new.add_argument("--soul", help="explicit SOUL.md text (overrides synthesized preset text)")
+    new.add_argument("--avatar", help="ghost preset id, custom #rrggbb hex color, or path to a .png avatar")
     use = commands.add_parser("use", parents=[common], help="choose the current identity")
     use.add_argument("id")
     listed = commands.add_parser("list", parents=[common], help="the identities")
@@ -212,7 +219,45 @@ def _print(args, value, text):
 def _run(args):
     command = args.command
     if command == "new":
-        identity = state.create(args.id, display=args.name, source=args.source, card=args.card)
+        from . import presets
+
+        init_settings = {}
+        soul_text = args.soul
+        if args.proactive:
+            init_settings["agent.proactive"] = presets.proactive_setting_for(args.proactive)
+        if not soul_text and not args.source and not args.card and (args.proactive or args.style):
+            soul_text = presets.synthesize_soul(
+                {"proactive_mode": args.proactive or "active", "base_style": args.style or "default"},
+                name=args.name or args.id,
+                lang="en",
+            )
+        owner_name = (args.owner_name or "").strip()
+        user_text = None
+        if owner_name:
+            presets.save_owner_profile(owner_name)
+            user_text = presets.format_user_md(owner_name, lang="en")
+        avatar_preset = None
+        avatar_bytes = None
+        if args.avatar:
+            raw_av = str(args.avatar).strip()
+            if presets.is_valid_avatar_preset(raw_av):
+                avatar_preset = raw_av
+            else:
+                av_path = Path(raw_av)
+                if not av_path.is_file():
+                    raise IdentityError(f"avatar preset/color or PNG file not found: {raw_av}")
+                avatar_bytes = av_path.read_bytes()
+        identity = state.create(
+            args.id,
+            display=args.name,
+            source=args.source,
+            card=args.card,
+            settings=init_settings or None,
+            soul=soul_text,
+            user=user_text,
+            avatar_preset=avatar_preset,
+            avatar_bytes=avatar_bytes,
+        )
         _print(args, identity.to_dict(), f"new identity {identity.id} ({identity.name}): {identity.directory}"
                + ("" if state.current() else f"\nthe-harness agent use {identity.id} makes it the current one"))
         return 0
@@ -633,12 +678,15 @@ def usage(arguments=None):
     args = parser.parse_args(arguments)
     try:
         identity = open_identity(args.identity)
+        budget_ok = identity.budget_available()
         if args.budget is not None:
             identity.set_setting("daily_budget", args.budget)
         if args.calls is not None:
             identity.set_setting("daily_calls", args.calls)
         account = identity.account()
         if args.raise_today is not None:
+            if not budget_ok:
+                raise ValueError("daily dollar budget is unavailable for ACP agents")
             account.raise_today(args.raise_today)
     except IdentityError as error:
         print(f"the-harness usage: {error}", file=sys.stderr)
@@ -652,12 +700,16 @@ def usage(arguments=None):
     except ValueError as error:
         print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
+    today_data = {**account.day(), "budget_available": budget_ok}
     if args.json:
-        print(json.dumps({"identity": identity.id, **span, "today": account.day(),
+        print(json.dumps({"identity": identity.id, "budget_available": budget_ok, **span, "today": today_data,
                           **({"week": account.week()} if args.week else {})}, ensure_ascii=False, indent=2))
         return 0
     print(f"{identity.id} ({identity.name})")
-    print("\n".join(spending.report(account)))
+    if not budget_ok:
+        print(f"Today ({today_data['date']}): daily limit unavailable (ACP); {today_data['calls']} calls")
+    else:
+        print("\n".join(spending.report(account)))
     if span["range"] != "today":
         from .chats import Chats
 

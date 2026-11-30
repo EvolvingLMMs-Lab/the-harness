@@ -99,8 +99,19 @@ def persona(server, body):
             raise ValueError(f"a persona file is one of {', '.join(PERSONA)}")
         (folder / name).write_text(str(body["text"]), encoding="utf-8")
     return {"identity": row["id"], "folder": f"agents/{row['id']}/",
+            "avatar_preset": row.get("avatar_preset") or "ghost-cyan",
+            "has_avatar": bool(row.get("has_avatar")),
+            "avatar_mtime": float(row.get("avatar_mtime") or 0.0),
             "files": [{"name": name, "text": (folder / name).read_text(encoding="utf-8")
                        if (folder / name).is_file() else ""} for name in PERSONA]}
+
+
+def avatar(server, body):
+    """Proxy GET/POST /api/app/avatar to the agent package's avatar SSOT handler."""
+    fn = _agent("avatar")
+    if fn is None:
+        raise ValueError("agent package is not available")
+    return fn(server, body)
 
 
 def skill(server, body):
@@ -816,49 +827,73 @@ def _artifacts_dir(server, identity_id: str, chat: str) -> Path:
 
 
 def _list_artifacts(directory: Path) -> list[dict]:
+    from harness.core.artifacts import chat_artifact_mime, extract_chat_artifact_title, is_valid_chat_artifact_name
+
     if not directory.is_dir():
         return []
     rows = []
     for path in directory.iterdir():
-        if not path.is_file() or path.suffix.lower() != ".md":
+        if not path.is_file() or path.is_symlink() or not is_valid_chat_artifact_name(path.name):
             continue
         try:
             st = path.stat()
-            text = path.read_text(encoding="utf-8", errors="replace")[:4096]
+            text = path.read_text(encoding="utf-8", errors="replace")[:16384]
         except OSError:
             continue
-        title = path.name
-        for line in text.splitlines():
-            s = line.strip()
-            if s.startswith("#"):
-                title = s.lstrip("#").strip()[:120] or path.name
-                break
-        rows.append({"name": path.name, "title": title, "path": str(path), "size": st.st_size, "updated": st.st_mtime})
+        mime = chat_artifact_mime(path.name)
+        title = extract_chat_artifact_title(text, mime, path.name)
+        rows.append({
+            "name": path.name,
+            "title": title,
+            "mime": mime,
+            "path": str(path),
+            "size": st.st_size,
+            "updated": st.st_mtime,
+        })
     rows.sort(key=lambda r: -r["updated"])
     return rows
 
 
 def artifacts(server, body):
-    """GET {identity, chat}: list local Markdown artifacts for a chat, newest first."""
+    """GET {identity, chat}: list local Markdown/HTML artifacts for a chat, newest first."""
     directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
     return {"artifacts": _list_artifacts(directory)}
 
 
 def artifact(server, body):
-    """GET {identity, chat, name}: read one local Markdown artifact of a chat."""
+    """GET {identity, chat, name}: read one local Markdown/HTML artifact of a chat as JSON."""
+    import hashlib
+    from harness.core.artifacts import chat_artifact_mime, extract_chat_artifact_title, is_valid_chat_artifact_name
+
     directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
     name = str(_one(body, "name") or "").strip()
-    if not name or "/" in name or "\\" in name or ".." in name or not name.lower().endswith(".md"):
-        raise ValueError("artifact name must be a plain .md filename")
-    target = (directory / name).resolve()
+    if not is_valid_chat_artifact_name(name):
+        raise ValueError("artifact name must be a plain .md or .html filename")
+    raw_target = directory / name
+    if raw_target.is_symlink():
+        raise ValueError(f"artifact not found: {name}")
+    target = raw_target.resolve()
     if directory.resolve() not in target.parents or not target.is_file():
         raise ValueError(f"artifact not found: {name}")
     st = target.stat()
-    text = target.read_text(encoding="utf-8", errors="replace")
-    return {"name": target.name, "path": str(target), "text": text, "size": st.st_size, "updated": st.st_mtime}
+    raw_bytes = target.read_bytes()
+    text = raw_bytes.decode("utf-8", errors="replace")
+    mime = chat_artifact_mime(target.name)
+    title = extract_chat_artifact_title(text, mime, target.name)
+    rev = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    return {
+        "name": target.name,
+        "title": title,
+        "mime": mime,
+        "rev": rev,
+        "path": str(target),
+        "text": text,
+        "size": st.st_size,
+        "updated": st.st_mtime,
+    }
 
 
-api = {"elsewhere": elsewhere, "persona": persona, "rules": rules, "skill": skill, "place": place,
+api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
        "place_tree": place_tree, "place_file": place_file, "place_search": place_search,
        "place_changes": place_changes, "terminal": terminal, "open_path": open_path, "pick_folder": pick_folder,
        "ssh_hosts": ssh_hosts, "ssh_probe": ssh_probe, "ssh_browse": ssh_browse,

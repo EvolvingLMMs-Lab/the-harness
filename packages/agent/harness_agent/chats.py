@@ -52,6 +52,20 @@ _TURN_EVENTS = frozenset({"user", "reply", "done", "turn_started"})
 SAID = ("user", "reply")
 
 
+def outcome_fields(outcome: dict) -> dict:
+    """An action's outcome (as a place gives it: end, result, reason {code, text, data}, ...)
+    as the fields of an `outcome` record: its end, its result, its reason as the line the
+    frontends show (the text, else the code), and the whole outcome under `outcome` (whose `seq`
+    numbers the space's record, not the chat's)."""
+    reason = outcome.get("reason")
+    if isinstance(reason, dict):
+        reason = reason.get("text") or reason.get("code")
+    return {"end": outcome.get("end"),
+            **({"result": outcome["result"]} if outcome.get("result") is not None else {}),
+            **({"reason": reason} if reason else {}),
+            "outcome": outcome}
+
+
 def _counts_as_unread(event: str, data: dict, *, quiet: bool = False) -> bool:
     """Whether a newly appended record should mark the chat unread for the owner."""
     if quiet or data.get("from_owner"):

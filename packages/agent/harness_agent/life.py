@@ -58,7 +58,7 @@ from harness.sdk import Problem, SpendingLimit
 from datetime import date as Date, datetime
 from . import channels as channels_module
 from . import places as places_module
-from .chats import MAIN, Chats
+from .chats import MAIN, Chats, outcome_fields
 from .reactions import Tree
 from . import safety
 from .approvals import Approvals, parse as parse_code
@@ -818,12 +818,15 @@ class Life:
                                    "oriented": self._oriented})
 
     def status(self) -> dict:
-        spent = self.identity.account().day()
+        budget_ok = self.identity.budget_available()
+        spent = self.identity.account().day() if budget_ok else None
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused,
                 "paused_own": self.paused_own, "asleep": bool(self.asleep_since),
                 "busy": sorted(self.busy), "places": [place.describe() for place in self.places.values()],
                 "queued": len(self._queued), "held": sorted(self.holding),
-                "spent_today": spent["cost_usd"], "budget": spent["daily_budget"],
+                "budget_available": budget_ok,
+                "spent_today": spent["cost_usd"] if spent is not None else None,
+                "budget": spent["daily_budget"] if spent is not None else None,
                 "intentions": len(self.intentions)}
 
     # What comes in.
@@ -1427,6 +1430,26 @@ class Life:
             self._persist()
             self._answer(MAIN, taken, ev)
 
+    def trigger_initial_orientation(self) -> bool:
+        """Idempotently schedule first-start `world.ready` orientation once setup & model are ready.
+        Fires only when `proactive == 'on'`, not paused, not yet oriented, and `main` has no
+        prior user/reply messages."""
+        if not self.alive or self.paused or self._oriented:
+            return False
+        if self.identity.settings().get("proactive", "off") != "on":
+            return False
+        try:
+            existing = self.chats.read(MAIN, limit=50)
+            if any(r.get("event") in ("user", "reply") for r in existing):
+                self._oriented = True
+                self._persist()
+                return False
+        except (OSError, ValueError):
+            pass
+        self.orient_on_start = True
+        self.inbox.put(("orient",))
+        return True
+
     def _answer_code(self, text, place) -> bool:
         """A short code answering an approval ("A7 approve"): the channel side answers it
         through the approval interface; the model never judges it."""
@@ -1694,6 +1717,10 @@ class Life:
         """Symmetric accounting-layer sleep state: enters asleep when own budget is exhausted
         (firing sleep_notice on rising edge in T_0) and exits asleep immediately whenever budget
         replenishes (day rollover, owner raising daily_budget, or removing the limit)."""
+        if not self.identity.budget_available():
+            if self.asleep_since:
+                self._wake_from_sleep("ACP model active (no dollar budget limit)")
+            return
         spent = self.identity.account().day()
         gone = (spent["daily_budget"] > 0
                 and spent["cost_usd"] >= spent["daily_budget"] - spent.get("reserve", 0))
@@ -1707,6 +1734,8 @@ class Life:
 
     def _pace_ok(self) -> bool:
         """Whether hourly own-budget pacing allows another bursty own wake right now."""
+        if not self.identity.budget_available():
+            return True
         try:
             spent = self.identity.account().day()
         except (ValueError, OSError):
@@ -1726,7 +1755,7 @@ class Life:
     def may_wake(self, whose, *, paced=True) -> str | None:
         """Why a wake for `whose` may not run now (it waits), or None. The owner's: on the
         reserve. Its own: not asleep, and (when `paced`) within the pace of the money and hours left today."""
-        if whose == "owner":
+        if whose == "owner" or not self.identity.budget_available():
             return None
         spent = self.identity.account().day()
         if spent["daily_budget"] <= 0:
@@ -2057,18 +2086,21 @@ class Life:
         intentions, and (on autonomous wakes only) personality-neutral wake guidance."""
         lines = []
         if job_kind == "wake":
-            spent = self.identity.account().day()
-            now = time.localtime(self.clock())
-            hours = 24 - now.tm_hour - now.tm_min / 60
-            if spent["daily_budget"] > 0:
-                left = spent.get("own_left_usd")
-                if left is None:
-                    left = spent.get("left_usd") or 0.0
-                budget_note = (f"Budget for your own work today: ${left:.2f} left over about {hours:.0f} hours "
-                               f"(${spent.get('reserve', 0):.2f} more is kept for your owner); with less left, "
-                               "think less often and pick cheaper things.")
+            if not self.identity.budget_available():
+                budget_note = "Daily dollar budget tracking is unavailable (ACP)."
             else:
-                budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
+                spent = self.identity.account().day()
+                now = time.localtime(self.clock())
+                hours = 24 - now.tm_hour - now.tm_min / 60
+                if spent["daily_budget"] > 0:
+                    left = spent.get("own_left_usd")
+                    if left is None:
+                        left = spent.get("left_usd") or 0.0
+                    budget_note = (f"Budget for your own work today: ${left:.2f} left over about {hours:.0f} hours "
+                                   f"(${spent.get('reserve', 0):.2f} more is kept for your owner); with less left, "
+                                   "think less often and pick cheaper things.")
+                else:
+                    budget_note = f"No daily budget limit is set (${spent['cost_usd']:.2f} spent today)."
             wake_tpl = WAKE_NATIVE if native_agent else WAKE
             lines.append(wake_tpl.format(
                 budget=budget_note,
@@ -2089,7 +2121,7 @@ class Life:
         if self._chat_mode(chat) == "plan":
             if native_agent:
                 lines.append('Mode: Plan. Read-only: inspect if needed, then publish the full design/implementation plan '
-                             "to this chat's Artifact panel by calling the host MCP tool "
+                             "to this chat's Artifact panel by calling the host tool "
                              'life__write_artifact(name="implementation_plan.md", title="short title", '
                              'summary="1-2 sentence summary", content="# ...", request_approval=True) '
                              '(do not write only to a private/local agent artifact directory), '
@@ -2104,15 +2136,23 @@ class Life:
         else:
             if native_agent:
                 lines.append('For a full design/implementation plan or spec before coding, publish it to this chat\'s '
-                             'Artifact panel with the host MCP tool life__write_artifact(name="implementation_plan.md", '
+                             'Artifact panel with the host tool life__write_artifact(name="implementation_plan.md", '
                              'title="...", summary="...", content="# ...", request_approval=True) instead of a '
                              'private/local agent artifact folder so the owner can review and approve it directly in the app '
-                             '(do not create artifacts for short Q&A).')
+                             '(do not create artifacts for short Q&A). '
+                             'For interactive visual comparisons, pickers, diagrams, or charts, publish a self-contained .html '
+                             'widget with life__write_artifact(name="preview.html", title="...", content="<!doctype html>...") '
+                             '(renders inline by default; no external CDNs; use CSS variables --bg, --surface, --card, --fg, '
+                             '--muted, --border, --accent; call window.harness.draft(text) or window.harness.send(text) on user click).')
             else:
                 lines.append('For a full design/implementation plan or spec before coding, save it as a local Markdown '
                              'artifact with life.write_artifact(name="implementation_plan.md", title="...", '
                              'summary="...", content="# ...", request_approval=True) so the owner can review the .md '
-                             'file directly (do not create artifacts for short Q&A).')
+                             'file directly (do not create artifacts for short Q&A). '
+                             'For interactive visual comparisons, pickers, diagrams, or charts, publish a self-contained .html '
+                             'widget with life.write_artifact(name="preview.html", title="...", content="<!doctype html>...") '
+                             '(renders inline by default; no external CDNs; use CSS variables --bg, --surface, --card, --fg, '
+                             '--muted, --border, --accent; call window.harness.draft(text) or window.harness.send(text) on user click).')
         bound = self.places.get(meta.get("place")) if meta.get("kind") in ("new", "place") else None
         if bound is not None:
             copied = meta.get("copy") or {}
@@ -2175,35 +2215,39 @@ class Life:
         return tasks
 
     def write_artifact(self, chat, request) -> dict:
-        """Write a local Markdown plan/spec artifact inside this chat's artifacts/ folder and
-        record an artifact card in the chat timeline (zero-latency, no project repo pollution)."""
+        """Write a local Markdown doc or interactive HTML widget inside this chat's artifacts/
+        folder and record an artifact event in the chat timeline (zero-latency, no repo pollution)."""
+        import hashlib
+        from harness.core.artifacts import (
+            CHAT_ARTIFACT_MAX_BYTES,
+            default_chat_artifact_display,
+            extract_chat_artifact_title,
+            normalize_chat_artifact_name,
+        )
         from harness.sdk import atomic_write
 
         content = request.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise ValueError("write_artifact requires non-empty markdown content")
-        raw_name = str(request.get("name") or "implementation_plan.md").strip()
-        if "/" in raw_name or "\\" in raw_name or ".." in raw_name:
-            raise ValueError("artifact name must be a plain filename without path separators")
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name).strip("._") or "implementation_plan"
-        if not safe.lower().endswith(".md"):
-            safe += ".md"
+            raise ValueError("write_artifact requires non-empty content")
+        encoded = content.encode("utf-8")
+        size = len(encoded)
+        if size > CHAT_ARTIFACT_MAX_BYTES:
+            raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
+        safe, mime = normalize_chat_artifact_name(request.get("name"))
+        display = default_chat_artifact_display(mime, request.get("display"))
         target = self.chats.folder(chat) / "artifacts" / safe
         atomic_write(target, content)
-        title = str(request.get("title") or "").strip()
+        title = str(request.get("title") or "").strip()[:120]
         if not title:
-            for line in content.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("#"):
-                    title = stripped.lstrip("#").strip()[:120]
-                    break
-        title = title or safe
+            title = extract_chat_artifact_title(content, mime, safe)
         summary = str(request.get("summary") or "").strip()[:400]
         req_approval = bool(request.get("request_approval"))
-        size = len(content.encode("utf-8"))
+        rev = hashlib.sha256(encoded).hexdigest()[:12]
         self.chats.record(chat, "artifact", name=safe, title=title, summary=summary,
+                          mime=mime, display=display, rev=rev,
                           path=str(target), size=size, request_approval=req_approval)
-        return {"ok": True, "name": safe, "title": title, "path": str(target), "size": size}
+        return {"ok": True, "name": safe, "title": title, "mime": mime, "display": display,
+                "rev": rev, "path": str(target), "size": size}
 
     def persona(self, chat, request) -> dict:
         """What the owner said it should be called and be like: into IDENTITY.md and SOUL.md.
@@ -2327,9 +2371,21 @@ class Life:
                 row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
                                          "since": self.clock()}
             prev_reasoning = row.get("reasoning") or ""
+            prev_text = row.get("text") or ""
             row["text"], row["reasoning"] = text, reasoning
             if reasoning and not prev_reasoning and not text:
-                row["since"] = self.clock()
+                now = self.clock()
+                row["since"] = now
+                row["thinking_since"] = now
+            elif reasoning and "thinking_since" not in row:
+                row["thinking_since"] = row.get("since") or self.clock()
+            elif not reasoning:
+                row.pop("thinking_since", None)
+                row.pop("thinking_seconds", None)
+            if text and not prev_text and row.get("thinking_since") is not None and "thinking_seconds" not in row:
+                elapsed = max(0.0, float(self.clock()) - float(row["thinking_since"]))
+                if elapsed >= 0.05:
+                    row["thinking_seconds"] = round(elapsed, 1)
             if text or reasoning:
                 row.pop("step", None)
             self.chats.notify()
@@ -2794,17 +2850,23 @@ class Life:
     # Doing something in a place.
 
     def act(self, chat, verb, obj, args):
-        """One action of the model in `chat`'s place: its outcome (the safety layer first)."""
+        """One action of the model in `chat`'s place: its outcome (the safety layer first), as
+        the place gives it (SpacePlace.act: end, result, reason {code, text, data}, ...); one
+        this life refuses has the same shape."""
         meta = self.chats.meta(chat)
         place = self.places.get(meta.get("place")) or (self.places.get(self.reply_to.get(chat, (None,))[0])
                                                        if chat == MAIN else None)
+
+        def refused(code, text, end="refused"):
+            return {"end": end, "reason": {"code": code, "text": text}}
+
         if place is None or not hasattr(place, "act"):
-            return {"end": "refused", "reason": "this chat's place has no verbs to act with"}
+            return refused("unsupported", "this chat's place has no verbs to act with")
         if self.paused:
-            return {"end": "refused", "reason": "the identity is paused"}
+            return refused("harness.paused", "the identity is paused")
         verdict, reason = self.check(chat, verb, place=place, obj=obj)
         if verdict == "refuse":
-            return {"end": "refused", "reason": reason}
+            return refused("forbidden", reason)
         if verdict == "approve":
             from harness.sdk import approval as approval_ssot
 
@@ -2827,8 +2889,8 @@ class Life:
                 detail=presented.get("detail"),
             )
             if state != "approved":
-                return {"end": "cancelled" if state == "cancelled" else "refused",
-                        "reason": f"approval {state}: {why}"}
+                return refused("harness.approval", f"approval {state}: {why}",
+                               "cancelled" if state == "cancelled" else "refused")
         return place.act(verb, args, obj)
 
     def _chat_folder(self, chat) -> Path | None:
@@ -2930,7 +2992,8 @@ class Life:
                                     body = _clip(raw_text, remaining)
                                     break
                 elif kind == "artifact":
-                    if "/" not in ref and "\\" not in ref and ".." not in ref and ref.lower().endswith(".md"):
+                    from harness.core.artifacts import is_valid_chat_artifact_name
+                    if is_valid_chat_artifact_name(ref):
                         art_dir = self.chats.folder(chat) / "artifacts"
                         raw_target = art_dir / ref
                         if not raw_target.is_symlink():
@@ -3370,7 +3433,7 @@ class Life:
             verb = ((self.channel_kinds.get(place) or {}).get("messages") or {}).get("reply")
             if found is not None and hasattr(found, "act") and verb:
                 outcome = found.act(verb, {"text": answer}, message)
-                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome)
+                self.chats.record(chat, "outcome", verb="reply", channel=channel, **outcome_fields(outcome))
             return
         if meta.get("kind") == "place":
             found = self.places.get(meta.get("place"))
@@ -3390,7 +3453,7 @@ class Life:
                 return
             self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
             outcome = self.act(chat, verb, obj, {"text": answer})
-            self.chats.record(chat, "outcome", verb=verb, **outcome)
+            self.chats.record(chat, "outcome", verb=verb, **outcome_fields(outcome))
 
 
 WAKE = """You were woken autonomously by an observation or due item.
@@ -3399,16 +3462,16 @@ Let your SOUL.md govern how you respond — every option below is an equal first
 - Perform read-only inspection or bounded work allowed by the place's proactive policy.
 - Leave a follow-up intention with life.intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
   or refine a recurring reaction rule with life.tree_evolve(...).
-- End silently by calling end_turn_silent(reason="...") (or replying with <done>brief reason</done>) whenever silence fits your SOUL.md or nothing is needed.
+- End silently by calling end_turn_silent(reason="...") (or replying with <done>brief reason</done>) whenever silence fits your SOUL.md, nothing is needed, or you only performed internal checks/troubleshooting/notes (never send internal debugging monologues or scheduler IDs like e1/e2/after() as visible replies).
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
 WAKE_NATIVE = """You were woken autonomously by an observation or due item.
 Let your SOUL.md govern how you respond — every option below is an equal first-class choice:
 - Speak to your owner (plain text) if your character and judgment say it is worth saying.
 - Perform read-only inspection or bounded work allowed by the place's proactive policy.
-- Leave a follow-up intention with the host MCP tool life__intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
+- Leave a follow-up intention with the host tool life__intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
   or refine a recurring reaction rule with life__tree_evolve(...).
-- End silently by calling end_turn_silent(reason="...") whenever silence fits your SOUL.md or nothing is needed.
+- End silently by calling end_turn_silent(reason="...") whenever silence fits your SOUL.md, nothing is needed, or you only performed internal checks/troubleshooting/notes (never send internal debugging monologues or scheduler IDs like e1/e2/after() as visible replies).
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
 CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Add entries inside a <python> block with
@@ -3416,7 +3479,7 @@ life.calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|r
 repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
 store it with life.remember(...) and do not do that kind of thing on your own."""
 
-CALENDAR_NATIVE = """Your calendar is an ordinary calendar you and your owner both use. Add entries with the host MCP tool
+CALENDAR_NATIVE = """Your calendar is an ordinary calendar you and your owner both use. Add entries with the host tool
 life__calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|reminder|plan",
 repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
 store it with life__remember(...) and do not do that kind of thing on your own."""
@@ -3431,7 +3494,7 @@ or all/any/not of these. ANSWER is one of {"wake":True}, {"stop":True|{"place_ki
 {"remind":"text"}, {"skill":"name"}, {"nothing":True}. Preferences belong in life.remember(...), not the tree."""
 
 OWNER_REACTION_NATIVE = """When your owner tells you how to react to something and it is an objective condition needed even when
-you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree with the host MCP tool
+you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree with the host tool
 life__tree_evolve(op="add|edit|move|enable|disable|remove", name="short name", about="condition -> answer",
 when=CONDITION, do=ANSWER, under="learned_reactive|learned_proactive|None").
 CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]},

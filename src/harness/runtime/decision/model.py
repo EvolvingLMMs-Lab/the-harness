@@ -40,8 +40,13 @@ class ChatReply:
     response_id: str | None = None
     seconds: float = 0.0
     # Reasoning text or summary, when the provider returns one (e.g. DeepSeek, GPT-6
-    # Luna on OpenRouter); for the trace only, never sent back to the model.
+    # Luna on OpenRouter); for the trace and intra-turn reasoning passback when tools are used.
     reasoning: str = ""
+    # Structured provider reasoning blocks (e.g. OpenRouter `reasoning_details`) preserved
+    # unmodified for intra-turn multi-step tool call replay.
+    reasoning_details: list | None = None
+    # Structured tool calls returned when the request offered native `tools=[...]`.
+    tool_calls: list[dict] = field(default_factory=list)
     # What the provider attached to the reply (the pages a web search cited: url_citation).
     annotations: list = field(default_factory=list)
     # Opaque JSON-serializable session handle owned 1:1 by a conversation (e.g. ACP sessionId).
@@ -76,6 +81,8 @@ MODEL_KEYS = {
     "prices": "{input, output}: US dollars per million tokens, for a provider that reports no cost; a spending "
               "account estimates a call's cost from them (spending.py)",
     "on_demand": "written by the resolution for an on-demand service: the broker starts it first",
+    "tool_calling": 'tool calling wire format: "auto" (default: native JSON tools on OpenRouter/OpenAI-compatible APIs), '
+                    '"native", or "text" (legacy <python>/<done> XML blocks)',
 }
 
 
@@ -165,6 +172,24 @@ def chat_part(part):
 
 
 BUILT_IN = ("openrouter", "openai_chat")
+
+
+def uses_native_tools_config(main: dict | None, runtime: dict | None = None) -> bool:
+    """SSOT decision for whether a model/runtime config uses native OpenAI `tools=[...]`
+    instead of XML `<python>`/`<done>` text blocks."""
+    if isinstance(runtime, dict) and runtime.get("mode", "program") == "direct":
+        return False
+    if not isinstance(main, dict):
+        return False
+    provider = str(main.get("backend", "openrouter") or "openrouter")
+    if provider not in BUILT_IN:
+        return False
+    mode = str(main.get("tool_calling") or "auto").strip().lower()
+    if mode == "text":
+        return False
+    if mode == "native":
+        return True
+    return bool(main.get("model"))
 # Prompt caching. Most providers cache the prefix of a request by themselves; those here
 # cache up to a mark (OpenRouter: Anthropic's models and Alibaba's Qwen). The request
 # marks the system prompt and the last part of its last message, so that what a call read
@@ -231,32 +256,74 @@ class ChatModel:
         # Streaming keeps bytes flowing while a reasoning model thinks; some networks reset
         # a connection that stays silent for minutes waiting for a non-streamed reply.
         self.stream = bool(config.get("stream", False))
+        raw_tc = str(config.get("tool_calling") or "auto").strip().lower()
+        if raw_tc not in ("auto", "native", "text"):
+            raise ValueError(f"tool_calling must be 'auto', 'native', or 'text', got {raw_tc!r}")
+        self.tool_calling = raw_tc
         self.transport = transport or (sse_transport if self.stream else urllib_transport)
         key_env = config.get("api_key_env") or ("OPENROUTER_API_KEY" if self.provider == "openrouter" else None)
         self._api_key = os.environ.get(key_env) if key_env else None
         if self.provider == "openrouter" and not self._api_key:
             raise ValueError(f"Set {key_env} before selecting the openrouter backend")
 
-    def payload(self, system: str, messages: list[dict]) -> dict:
-        """The request body: `system` and the harness messages as chat messages, the output
+    @property
+    def uses_native_tools(self) -> bool:
+        """Whether this model should receive OpenAI-format `tools=[...]` instead of XML tags."""
+        if self.packaged:
+            return False
+        return uses_native_tools_config({
+            "backend": self.provider,
+            "model": self.model,
+            "tool_calling": self.tool_calling,
+        })
+
+    def payload(self, system: str, messages: list[dict], *, tools: list[dict] | None = None) -> dict:
+        """The request body: `system` and the harness messages as chat messages, optional
+        OpenAI-format `tools`, intra-turn `tool_calls`/`reasoning_details` passback, the output
         limit and extra_body fields, and on OpenRouter usage accounting and reasoning."""
         # Some models take no system message; an empty one is left out.
         converted = [{"role": "system", "content": system}] if system else []
         for message in messages:
-            content = message["content"]
-            if isinstance(content, str):
-                converted.append({"role": message["role"], "content": content})
+            role = message["role"]
+            content = message.get("content")
+            if content is None:
+                entry = {"role": role, "content": None}
+            elif isinstance(content, str):
+                entry = {"role": role, "content": content}
             else:
-                converted.append({"role": message["role"],
-                                  "content": [chat_part(part) for part in content]})
+                entry = {"role": role, "content": [chat_part(part) for part in content]}
+            if role == "assistant":
+                if message.get("tool_calls"):
+                    entry["tool_calls"] = message["tool_calls"]
+                if message.get("reasoning_details"):
+                    entry["reasoning_details"] = message["reasoning_details"]
+                elif message.get("reasoning_content"):
+                    entry["reasoning_content"] = message["reasoning_content"]
+            elif role == "tool":
+                if message.get("tool_call_id"):
+                    entry["tool_call_id"] = message["tool_call_id"]
+                if message.get("name"):
+                    entry["name"] = message["name"]
+            converted.append(entry)
         if (self.provider == "openrouter" or urlsplit(self.url).hostname == "openrouter.ai") and marks_cache(self.model):
-            for message in ([converted[0]] if system else []) + converted[-1:]:
+            targets = [converted[0]] if system else []
+            # Never convert a `role: "tool"` message's string content into list-of-parts
+            # (some upstream providers require string content on tool results).
+            last_markable = next(
+                (m for m in reversed(converted) if m.get("role") in ("user", "assistant") and m.get("content")),
+                None,
+            )
+            if last_markable is not None and last_markable not in targets:
+                targets.append(last_markable)
+            for message in targets:
                 if isinstance(message["content"], str):
                     message["content"] = [{"type": "text", "text": message["content"]}]
-                if message["content"]:
+                if isinstance(message["content"], list) and message["content"]:
                     message["content"][-1] = {**message["content"][-1], "cache_control": CACHE_MARK}
         payload = {"model": self.model, "messages": converted, self.max_tokens_key: self.max_output_tokens,
                    **self.extra_body}
+        if tools:
+            payload["tools"] = list(tools)
         if self.stream:
             payload["stream"] = True
         if self.temperature is not None:
@@ -286,7 +353,8 @@ class ChatModel:
         return self.stream and self.transport is sse_transport or bool(getattr(self.transport, "streams_text", False))
 
     def complete(self, system: str, messages: list[dict], on_text=None, *,
-                 cancellation=None, session_state: dict | None = None) -> ChatReply:
+                 cancellation=None, session_state: dict | None = None,
+                 tools: list[dict] | None = None) -> ChatReply:
         """One completion of `messages` under `system`, starting an on-demand service through
         the broker first. Failed requests are retried (`retries` times, or until
         `retry_seconds` have passed), except client errors other than HTTP 429; the last
@@ -299,7 +367,7 @@ class ChatModel:
             from harness.services.broker import ensure
 
             ensure({"on_demand": self.on_demand})
-        payload = self.payload(system, messages)
+        payload = self.payload(system, messages, tools=tools)
         headers = {"authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         # Explicit OpenRouter backends include relays; compatible clients can also
         # target OpenRouter directly. Match the hostname, never URL substrings.
@@ -350,9 +418,18 @@ class ChatModel:
                 raise ValueError(f"Expected one completion choice, got {len(choices)}")
             message = choices[0].get("message") or {}
             usage = body.get("usage") or {}
+            raw_tool_calls = message.get("tool_calls") or []
+            structured_calls = _normalize_tool_calls(raw_tool_calls) if tools else []
+            raw_text = message.get("content") or ""
+            text_out = raw_text if tools else (raw_text + _tool_blocks(raw_tool_calls))
+            reasoning_text = message.get("reasoning") or message.get("reasoning_content") or ""
+            raw_details = message.get("reasoning_details")
+            reasoning_details = list(raw_details) if isinstance(raw_details, list) and raw_details else None
             return ChatReply(
-                text=(message.get("content") or "") + _tool_blocks(message.get("tool_calls")),
-                reasoning=message.get("reasoning") or "",
+                text=text_out,
+                reasoning=reasoning_text,
+                reasoning_details=reasoning_details,
+                tool_calls=structured_calls,
                 annotations=list(message.get("annotations") or ()),
                 usage={"input_tokens": usage.get("prompt_tokens", 0),
                        "output_tokens": usage.get("completion_tokens", 0),
@@ -379,6 +456,30 @@ class ChatModel:
 # is read as that block, its program the one text argument.
 _TOOL_KINDS = ("python", "verify", "finish", "action", "wait", "answer")
 _TOOL_ARGUMENTS = ("code", "program", "source", "script", "python", "input", "content", "text", "claim", "result")
+
+
+def _normalize_tool_calls(calls) -> list[dict]:
+    """Normalize provider tool_calls into standard OpenAI replay shape (`id`, `type`, `function`)."""
+    out: list[dict] = []
+    for idx, call in enumerate(calls or ()):
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function") or {}
+        name = str(fn.get("name") or "").strip()
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            args_str = raw_args
+        elif raw_args is None:
+            args_str = "{}"
+        else:
+            args_str = json.dumps(raw_args, ensure_ascii=False)
+        call_id = str(call.get("id") or f"call_{idx}")
+        out.append({
+            "id": call_id,
+            "type": str(call.get("type") or "function"),
+            "function": {"name": name, "arguments": args_str},
+        })
+    return out
 
 
 def _tool_blocks(calls) -> str:
@@ -437,11 +538,33 @@ def _provider_errors():
                            "Check the model endpoint and network connection, then retry.") from error
 
 
+def _merge_reasoning_details(acc: list[dict], incoming) -> None:
+    """Assemble streamed OpenRouter `delta.reasoning_details` items into full blocks."""
+    if not isinstance(incoming, list):
+        return
+    for item in incoming:
+        if not isinstance(item, dict):
+            continue
+        idx = item.get("index")
+        if (acc and idx is not None and acc[-1].get("index") == idx
+                and acc[-1].get("type") == item.get("type")):
+            prev = acc[-1]
+            for key in ("text", "summary", "data"):
+                if key in item and isinstance(item[key], str):
+                    prev[key] = (prev.get(key) or "") + item[key]
+            for key, value in item.items():
+                if key not in ("text", "summary", "data") and value is not None:
+                    prev[key] = value
+        else:
+            acc.append(dict(item))
+
+
 def _read_sse(lines, on_text=None):
     response_id, usage = None, None
     content, reasoning = [], []
+    reasoning_details: list[dict] = []
     finish = None
-    # Native tool calls, by index: their name and the pieces of their arguments.
+    # Native tool calls, by index: id, type, name and streamed argument fragments.
     tools = {}
     for event, data in read_sse(lines):
         if event is None:
@@ -461,16 +584,29 @@ def _read_sse(lines, on_text=None):
         usage = chunk.get("usage") or usage
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
-            content.append(delta.get("content") or "")
-            reasoning.append(delta.get("reasoning") or "")
+            text_piece = delta.get("content") or ""
+            reason_piece = delta.get("reasoning") or delta.get("reasoning_content") or ""
+            content.append(text_piece)
+            reasoning.append(reason_piece)
+            _merge_reasoning_details(reasoning_details, delta.get("reasoning_details"))
             for piece in delta.get("tool_calls") or []:
-                tool = tools.setdefault(piece.get("index", 0), {"name": "", "arguments": ""})
+                tool = tools.setdefault(
+                    piece.get("index", 0),
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if piece.get("id"):
+                    tool["id"] = str(piece["id"])
+                if piece.get("type"):
+                    tool["type"] = str(piece["type"])
                 function = piece.get("function") or {}
-                tool["name"] += function.get("name") or ""
+                tool["function"]["name"] += function.get("name") or ""
                 arguments = function.get("arguments")
-                tool["arguments"] += arguments if isinstance(arguments, str) else json.dumps(arguments or "")
+                if arguments is not None:
+                    tool["function"]["arguments"] += (
+                        arguments if isinstance(arguments, str) else json.dumps(arguments)
+                    )
             if on_text is not None:
-                for kind, piece in (("reasoning", reasoning[-1]), ("text", content[-1])):
+                for kind, piece in (("reasoning", reason_piece), ("text", text_piece)):
                     if piece:
                         on_text(kind, piece)
             finish = choice.get("finish_reason") or finish
@@ -481,7 +617,8 @@ def _read_sse(lines, on_text=None):
     return {"id": response_id, "usage": usage or {},
             "choices": [{"message": {"content": "".join(content),
                                      **({"reasoning": "".join(reasoning)} if any(reasoning) else {}),
-                                     **({"tool_calls": [{"function": tools[index]} for index in sorted(tools)]}
+                                     **({"reasoning_details": reasoning_details} if reasoning_details else {}),
+                                     **({"tool_calls": [tools[index] for index in sorted(tools)]}
                                         if tools else {})},
                          "finish_reason": finish}]}
 

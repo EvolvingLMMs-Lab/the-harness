@@ -1016,7 +1016,7 @@ class AcpConversationRunTests(unittest.TestCase):
                     self.assertEqual(wa["inputSchema"]["required"], ["content"])
                     self.assertEqual(
                         set(wa["inputSchema"]["properties"]),
-                        {"content", "name", "title", "summary", "request_approval"},
+                        {"content", "name", "title", "summary", "display", "request_approval"},
                     )
                     self.assertEqual(wa["inputSchema"]["properties"]["request_approval"]["type"], "boolean")
 

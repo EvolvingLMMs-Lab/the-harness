@@ -11,12 +11,16 @@ from harness.runtime.safety.approval import WORDS, say
 from .core.format import clip_lines
 from .core.lanes import Lanes
 from .runtime.status import ENDED
-from harness.runtime.decision.protocol import DIRECT_KINDS, KINDS, ProtocolError, parse_reply
+from harness.runtime.decision.protocol import (
+    DIRECT_KINDS,
+    KINDS,
+    ProtocolError,
+    looks_like_action,
+    parse_reply,
+)
 
 LOOK_TAGS = re.compile(r"</?(?:wait|assume|stop)>")  # what a look's reply marks its parts with
 _ASSUME = re.compile(r"<assume>.*?</assume>", re.DOTALL)
-_MARKUP = re.compile(r"<\s*/?\s*(python|verify|finish|action|plan|step_done|search_web|navigate|read_page|tools)\b"
-                     r"|｜{1,2}DSML｜{1,2}", re.IGNORECASE)
 # Records said in one item from their own fields: (kind, role, words[, only with `timeline`]).
 SAID = {
     "program_stopped": ("program_stopped", "note", "program {program} stops at its next step: {why}"),
@@ -55,7 +59,7 @@ def presentation(record: dict) -> dict:
         try:
             reply = parse_reply(text, tuple(dict.fromkeys(KINDS + DIRECT_KINDS)))
         except ProtocolError:
-            return {"kind": "invalid", "body": ""} if _MARKUP.search(text) else {"kind": "message", "body": text.strip()}
+            return {"kind": "invalid", "body": ""} if looks_like_action(text) else {"kind": "message", "body": text.strip()}
         shown = {"kind": reply.kind, "thought": reply.thought, "body": reply.body}
     return {**shown, "thought": _ASSUME.sub("", shown.get("thought") or "").strip()}  # <assume> before 1.47.6
 

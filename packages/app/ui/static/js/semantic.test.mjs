@@ -86,6 +86,35 @@ test('statusbar distinguishes amber warning (80-94%) from red danger (>=95%) on 
     assert.ok(!danger.includes('ctx-btn warn'))
 })
 
+test('statusbar hides spend pill when budget_available is false (ACP)', () => {
+    const drawWithUsage = (usage) => {
+        const meta = { _html: '', innerHTML: '' }
+        const bar = {}
+        globalThis.document = {
+            querySelector(sel) {
+                if (sel === '.pg-status') return bar
+                if (sel === '.pg-status-meta') return meta
+                return null
+            },
+        }
+        statusbar.draw({
+            chat: 'c1',
+            context: {},
+            records: { c1: [] },
+            usage,
+            workspaceStats: {},
+            life: { places: [] },
+            row: () => ({}),
+        })
+        return meta.innerHTML
+    }
+    const metered = drawWithUsage({ budget_available: true, today: { cost_usd: 0.42, daily_budget: 5 } })
+    assert.ok(metered.includes('$0.42'), `expected spend pill for metered usage, got: ${metered}`)
+
+    const acp = drawWithUsage({ budget_available: false, today: { cost_usd: 0.42, daily_budget: 5, budget_available: false } })
+    assert.ok(!acp.includes('$0.42'), `expected spend pill hidden for ACP, got: ${acp}`)
+})
+
 test('app.css binds semantic tokens accurately for PRs, statusbar warnings, conflicts, summaries, and task dots', () => {
     const css = readFileSync(new URL('../app.css', import.meta.url), 'utf8')
     // Open PRs must be green (--ar-outcome-done), never purple (--ar-outcome-unknown)
