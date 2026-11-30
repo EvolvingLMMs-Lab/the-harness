@@ -134,3 +134,368 @@ def confirmation_policy(given: str | None = None) -> str:
     except Exception:
         asks = False
     return "always" if asks else "never"
+
+
+# ---------------------------------------------------------------------------
+# Single source of truth for approval classification & human-readable cards.
+# Consumed by ACP runner, agent Life/Approvals, desktop/web UI, TUI, and channels.
+# ---------------------------------------------------------------------------
+
+EFFECT_LABELS: dict[str, dict[str, str]] = {
+    "read": {"en": "Read", "zh": "读取"},
+    "change": {"en": "Change", "zh": "修改"},
+    "send": {"en": "Send / Push", "zh": "发送 / 推送"},
+    "delete": {"en": "Delete", "zh": "删除"},
+    "publish": {"en": "Publish", "zh": "发布"},
+    "pay": {"en": "Payment", "zh": "支付"},
+    "irreversible": {"en": "Irreversible", "zh": "不可逆操作"},
+    "login": {"en": "Sign in", "zh": "登录"},
+    "credentials": {"en": "Credentials", "zh": "凭证"},
+    "policy": {"en": "Autonomy policy", "zh": "自主权限"},
+}
+
+_HOST_BRIDGE_RE = re.compile(
+    r"(?:^|[\s/:])(?:mcp_+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:_+([a-z0-9_.:-]+))?(?:$|[\s—–-])",
+    re.I,
+)
+_HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
+_JSON_TAIL_RE = re.compile(r"\s*[—–-]\s*\{.*$", re.S)
+_GENERIC_VERBS = frozenset({"", "other", "tool", "action", "task step", "acp tool", "mcp"})
+
+_SHELL_PUBLISH_RE = re.compile(
+    r"\b(?:npm\s+publish|pnpm\s+publish|yarn\s+publish|twine\s+upload|cargo\s+publish|"
+    r"gh\s+release\s+create|docker\s+push|pip\s+upload)\b",
+    re.I,
+)
+_SHELL_SEND_RE = re.compile(
+    r"\b(?:git\s+push|gh\s+pr\s+(?:create|merge)|gh\s+issue\s+create|scp\s|rsync\s|"
+    r"curl\b[^\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--data|-d\s|-F\s))\b",
+    re.I,
+)
+_SHELL_DELETE_RE = re.compile(
+    r"(?:\brm\s+(?:-[^\s]*[rf][^\s]*\s+|\S)|\brmdir\b|\bdel\s+|\berase\s+|\bRemove-Item\b|"
+    r"\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bgit\s+branch\s+-D\b|"
+    r"\bDROP\s+(?:TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b)",
+    re.I,
+)
+_SHELL_READ_HEAD_RE = re.compile(
+    r"^\s*(?:git\s+(?:status|diff|log|show|branch|rev-parse|describe|ls-files|remote\s+-v)\b|"
+    r"ls\b|dir\b|pwd\b|cat\b|head\b|tail\b|rg\b|grep\b|find\b|wc\b|stat\b|file\b|which\b|where\b|"
+    r"echo\b|Get-ChildItem\b|Get-Content\b|Select-String\b|Test-Path\b)",
+    re.I,
+)
+_SHELL_MUTATION_OP_RE = re.compile(r"(?:>>?|\|\s*tee\b|;|&&|\|\|)")
+
+
+def is_host_bridge_tool(tool_or_request) -> bool:
+    """True if a permission request targets Harness's own stdio MCP host bridge
+    (e.g. `mcp_harness-host_<hash>_end_turn_silent` or `harness-host` tools).
+    Host bridge tools enforce their own authorization inside the host and must
+    never trigger a redundant outer ACP permission card."""
+    if isinstance(tool_or_request, str):
+        text = tool_or_request.strip()
+        if not text:
+            return False
+        low = text.lower()
+        if low in _HOST_CONTROL_TOOLS:
+            return True
+        return bool(_HOST_BRIDGE_RE.search(text))
+    if not isinstance(tool_or_request, dict):
+        return False
+    if str(tool_or_request.get("server") or "").strip().lower() == "harness-host":
+        return True
+    candidates = [
+        tool_or_request.get("tool"),
+        tool_or_request.get("name"),
+        tool_or_request.get("title"),
+        tool_or_request.get("target"),
+        tool_or_request.get("description"),
+        tool_or_request.get("what"),
+    ]
+    nested = tool_or_request.get("toolCall")
+    if isinstance(nested, dict):
+        candidates.extend([nested.get("title"), nested.get("name"), nested.get("toolCallId")])
+    for cand in candidates:
+        if isinstance(cand, str) and cand.strip():
+            stripped = cand.strip()
+            if stripped.lower() in _HOST_CONTROL_TOOLS or _HOST_BRIDGE_RE.search(stripped):
+                return True
+    return False
+
+
+def _fmt_command(cmd) -> str:
+    if isinstance(cmd, (list, tuple)):
+        return " ".join(str(part) for part in cmd if part is not None).strip()
+    return str(cmd or "").strip()
+
+
+def _extract_input(request: dict) -> dict:
+    raw = request.get("input")
+    if isinstance(raw, dict):
+        return raw
+    raw = request.get("rawInput")
+    if isinstance(raw, dict):
+        return raw
+    raw = request.get("args")
+    if isinstance(raw, dict):
+        return raw
+    return {}
+
+
+def _extract_command(request: dict, inp: dict) -> str:
+    for src in (request, inp):
+        for key in ("command", "cmd", "CommandLine", "command_line", "script", "shell_command", "bash"):
+            val = src.get(key)
+            if val:
+                text = _fmt_command(val)
+                if text:
+                    return text
+    return ""
+
+
+def _extract_path(request: dict, inp: dict) -> str:
+    for src in (request, inp):
+        for key in ("path", "file", "file_path", "filepath", "TargetFile", "AbsolutePath", "DirectoryPath", "uri"):
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    locations = request.get("locations")
+    if isinstance(locations, list):
+        paths = [str(row.get("path") or "").strip() for row in locations if isinstance(row, dict) and row.get("path")]
+        if paths:
+            return ", ".join(paths[:3])
+    return ""
+
+
+def _extract_url(request: dict, inp: dict) -> str:
+    for src in (request, inp):
+        val = src.get("url")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _strip_noise(text: str) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    s = _JSON_TAIL_RE.sub("", s).strip()
+    s = re.sub(r"^(?:Run|Call|Execute)\s+(?:mcp_+)?harness[-_]host(?:_[0-9a-f]{4,16})?_+", "", s, flags=re.I).strip()
+    return " ".join(s.split())
+
+
+def classify_effect(request: dict) -> str:
+    """Map any permission/tool request onto a canonical safety effect:
+    `read`, `change`, `send`, `delete`, `publish`, `pay`, `irreversible`, `login`, or `credentials`."""
+    if not isinstance(request, dict):
+        return "change"
+    explicit = str(request.get("effect") or "").strip().lower()
+    if explicit in ("read", "change", "send", "delete", "publish", "pay", "irreversible", "login", "credentials"):
+        return explicit
+
+    sensitive = str(request.get("sensitive") or "").strip().lower()
+    sensitive_map = {
+        "credentials": "credentials",
+        "login": "login",
+        "payment": "pay",
+        "pay": "pay",
+        "sending": "send",
+        "send": "send",
+        "deleting": "delete",
+        "delete": "delete",
+        "publish": "publish",
+        "irreversible": "irreversible",
+        "environment": "irreversible",
+        "agents": "irreversible",
+        "program": "irreversible",
+    }
+    if sensitive in sensitive_map:
+        return sensitive_map[sensitive]
+
+    kind = str(request.get("kind") or request.get("verb") or "").strip().lower()
+    if kind in sensitive_map:
+        return sensitive_map[kind]
+    if kind in ("place_policy", "policy"):
+        return "irreversible"
+
+    annotations = request.get("annotations")
+    if isinstance(annotations, dict):
+        if annotations.get("destructiveHint") is True:
+            return "delete"
+        if annotations.get("readOnlyHint") is True and annotations.get("destructiveHint") is not True:
+            return "read"
+
+    inp = _extract_input(request)
+    cmd = _extract_command(request, inp)
+    probe_text = cmd or _strip_noise(str(request.get("description") or request.get("target") or request.get("what") or ""))
+
+    if kind in ("execute", "command", "shell", "bash", "terminal", "run", "run_command", "other", "tool", "action", "task step", ""):
+        if probe_text:
+            if _SHELL_PUBLISH_RE.search(probe_text):
+                return "publish"
+            if _SHELL_SEND_RE.search(probe_text):
+                return "send"
+            if _SHELL_DELETE_RE.search(probe_text):
+                return "delete"
+            if cmd and _SHELL_READ_HEAD_RE.search(cmd) and not _SHELL_MUTATION_OP_RE.search(cmd):
+                return "read"
+
+    if kind in ("read", "read_file", "list", "list_dir", "search", "find", "grep", "glob", "fetch", "web_search", "view", "inspect", "think"):
+        return "read"
+    if kind in ("delete", "remove", "rm", "unlink", "trash"):
+        return "delete"
+    if kind in ("send", "email", "message", "post", "push", "forward", "webhook"):
+        return "send"
+    if kind in ("publish", "deploy", "release"):
+        return "publish"
+    if kind in ("pay", "payment", "checkout", "purchase", "transfer"):
+        return "pay"
+    if kind in ("login", "auth", "oauth", "credential", "credentials", "password", "token", "secret"):
+        return "login"
+    return "change"
+
+
+def _canonical_verb(request: dict, effect: str, cmd: str, path: str, url: str) -> str:
+    raw = str(request.get("verb") or request.get("kind") or "").strip().lower()
+    if raw in ("place_policy", "environment", "agents", "program"):
+        return raw
+    if effect in ("send", "delete", "publish", "pay", "login", "credentials"):
+        return effect
+    if raw in ("read", "read_file", "search", "fetch", "web_search", "list", "grep", "glob"):
+        return "read"
+    if raw in ("edit", "write", "write_file", "edit_file", "patch", "create", "move", "rename"):
+        return "edit"
+    if raw in ("execute", "command", "shell", "bash", "terminal", "run", "run_command") or cmd:
+        return "run"
+    if path and effect == "read":
+        return "read"
+    if path and effect == "change":
+        return "edit"
+    if url and effect == "read":
+        return "read"
+    if raw and raw not in _GENERIC_VERBS:
+        return raw
+    return effect
+
+
+def _build_detail(request: dict, inp: dict, cmd: str, path: str, url: str) -> dict | None:
+    detail: dict = {}
+    if cmd:
+        detail["command"] = cmd[:400]
+    cwd = inp.get("cwd") or inp.get("Cwd") or request.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        detail["cwd"] = cwd.strip()[:260]
+    if path:
+        detail["path"] = path[:260]
+    if url:
+        detail["url"] = url[:260]
+    tool_name = str(request.get("tool") or "").strip()
+    if tool_name and not is_host_bridge_tool(tool_name):
+        detail["tool"] = tool_name[:120]
+    extra = {
+        k: v for k, v in inp.items()
+        if k not in ("command", "cmd", "CommandLine", "command_line", "script", "shell_command", "bash",
+                     "cwd", "Cwd", "path", "file", "file_path", "filepath", "TargetFile", "AbsolutePath",
+                     "DirectoryPath", "uri", "url", "toolSummary")
+        and v not in (None, "", [], {})
+    }
+    if extra:
+        try:
+            rendered = json.dumps(extra, ensure_ascii=False, default=str)
+        except Exception:
+            rendered = str(extra)
+        detail["args"] = rendered[:400]
+    return detail or None
+
+
+def present(request: dict, *, place_name: str | None = None) -> dict:
+    """Single source of truth for human-readable approval presentation across GUI, TUI,
+    notifications, and channels. Never exposes raw `mcp_harness-host_*` names, raw JSON
+    argument dumps, or opaque `other` verbs."""
+    req = request if isinstance(request, dict) else {"what": str(request or "")}
+    inp = _extract_input(req)
+    cmd = _extract_command(req, inp)
+    path = _extract_path(req, inp)
+    url = _extract_url(req, inp)
+    effect = classify_effect(req)
+    verb = _canonical_verb(req, effect, cmd, path, url)
+    effect_key = "policy" if verb == "place_policy" else effect
+    effect_label = dict(EFFECT_LABELS.get(effect_key, EFFECT_LABELS["change"]))
+
+    raw_title = req.get("title")
+    tool_summary = str(req.get("tool_summary") or inp.get("toolSummary") or "").strip()
+    clean_target_raw = _strip_noise(str(req.get("target") or ""))
+    clean_desc = _strip_noise(str(req.get("description") or req.get("what") or ""))
+
+    # Choose concrete human target (command > path > url > clean target/description).
+    target = cmd or path or url
+    if not target and clean_target_raw and clean_target_raw.lower() not in _GENERIC_VERBS:
+        target = clean_target_raw
+    if not target and req.get("app"):
+        app = str(req.get("app") or "").strip()
+        win = str(req.get("window") or "").strip()
+        target = f"{app} · {win}" if win else app
+    target = " ".join(target.split())[:180] if target else ""
+
+    # Choose concise bilingual action headline.
+    if isinstance(raw_title, dict) and (raw_title.get("en") or raw_title.get("zh")):
+        en = str(raw_title.get("en") or raw_title.get("zh")).strip()
+        zh = str(raw_title.get("zh") or raw_title.get("en")).strip()
+        title = {"en": en, "zh": zh}
+    elif verb == "place_policy":
+        title = {"en": "Change autonomy policy", "zh": "调整自主权限"}
+    elif effect == "send" and re.search(r"\bgit\s+push\b", target or clean_desc, re.I):
+        title = {"en": "Push commits to remote", "zh": "推送提交到远端"}
+    elif effect == "send":
+        title = {"en": "Send or push externally", "zh": "对外发送或推送"}
+    elif effect == "publish":
+        title = {"en": "Publish release", "zh": "发布版本"}
+    elif effect == "delete":
+        title = {"en": "Delete files or data", "zh": "删除文件或数据"}
+    elif effect == "pay":
+        title = {"en": "Make a payment", "zh": "发起支付"}
+    elif effect in ("login", "credentials"):
+        title = {"en": "Sign in or access credentials", "zh": "登录或访问凭证"}
+    elif verb == "environment":
+        title = {"en": "Attach environment", "zh": "挂载环境"}
+    elif verb == "agents":
+        title = {"en": "Enable sub-agents", "zh": "启用子代理"}
+    elif verb == "program":
+        title = {"en": "Run program step", "zh": "执行程序步骤"}
+    elif req.get("app"):
+        app = str(req.get("app") or "").strip()
+        title = {"en": f"Control {app}", "zh": f"操作 {app}"}
+    elif verb == "run":
+        title = {"en": tool_summary[:120] if tool_summary else "Run command", "zh": "运行命令"}
+    elif verb == "edit":
+        title = {"en": tool_summary[:120] if tool_summary else "Edit file", "zh": "修改文件"}
+    elif verb == "read":
+        title = {"en": tool_summary[:120] if tool_summary else "Read file", "zh": "读取文件"}
+    elif tool_summary:
+        title = {"en": tool_summary[:120], "zh": tool_summary[:120]}
+    elif clean_desc and clean_desc.lower() not in _GENERIC_VERBS:
+        title = {"en": clean_desc[:120], "zh": clean_desc[:120]}
+        if target == clean_desc[:180]:
+            target = ""
+    else:
+        title = {"en": effect_label["en"], "zh": effect_label["zh"]}
+
+    if not target and clean_desc and clean_desc.lower() != title["en"].lower() and clean_desc.lower() not in _GENERIC_VERBS:
+        target = clean_desc[:180]
+
+    what = f"{title['en']}: {target}" if target and target.lower() != title["en"].lower() else title["en"]
+    detail = _build_detail(req, inp, cmd, path, url)
+    out = {
+        "title": title,
+        "target": target,
+        "effect": effect,
+        "effect_label": effect_label,
+        "verb": verb,
+        "what": what,
+    }
+    if detail:
+        out["detail"] = detail
+    if place_name:
+        out["place_name"] = str(place_name)
+    return out
+
