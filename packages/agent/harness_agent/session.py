@@ -859,7 +859,17 @@ class Session:
                         reason=str(row.get("summary") or row.get("result") or "")[:400])
             return
         if ev in ("agent_message", "finish"):
+            from harness.sdk import parse_silent_done
+
             raw_text = str(row.get("text") or "").strip()
+            silent_note = parse_silent_done(raw_text)
+            if silent_note is not None:
+                with self.chats.together():
+                    self._event("done", note=silent_note[:500])
+                    self._live(None, None)
+                self._sync_state_messages()
+                self._save()
+                return
             if self._inline_title_active:
                 extracted, clean_body = extract_inline_title(raw_text)
                 if extracted:

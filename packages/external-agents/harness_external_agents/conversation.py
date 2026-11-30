@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any
 
-from harness.sdk import Trace, approval, atomic_write
+from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done
 
 from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
 from .tool_bridge import HostToolServer
@@ -859,6 +859,8 @@ class AcpConversationRun:
             self._turn_future = turn_future
 
             reply_chunks: list[str] = []
+            live_buffered: list[str] = []
+            live_streaming_unlocked = False
             current_thought: list[str] = []
             all_thoughts: list[str] = []
             thought_started: float | None = None
@@ -866,6 +868,21 @@ class AcpConversationRun:
             emitted_thought_segments = 0
             had_text_before_tool = False
             lost_error: str | None = None
+
+            def _emit_live_text(piece_text: str) -> None:
+                nonlocal live_streaming_unlocked
+                if not callable(self.on_live) or self._silent_note is not None:
+                    return
+                if live_streaming_unlocked:
+                    self.on_live("text", piece_text)
+                    return
+                live_buffered.append(piece_text)
+                joined = "".join(live_buffered)
+                if not joined.strip() or may_be_silent_done_prefix(joined):
+                    return
+                live_streaming_unlocked = True
+                live_buffered.clear()
+                self.on_live("text", joined)
 
             def _flush_thought_segment() -> None:
                 nonlocal thought_started, emitted_thought_segments
@@ -900,12 +917,10 @@ class AcpConversationRun:
                                 if had_text_before_tool:
                                     if reply_chunks and not reply_chunks[-1].endswith("\n") and not piece.startswith("\n"):
                                         reply_chunks.append("\n\n")
-                                        if callable(self.on_live) and self._silent_note is None:
-                                            self.on_live("text", "\n\n")
+                                        _emit_live_text("\n\n")
                                     had_text_before_tool = False
                                 reply_chunks.append(piece)
-                                if callable(self.on_live) and self._silent_note is None:
-                                    self.on_live("text", piece)
+                                _emit_live_text(piece)
                             else:
                                 if thought_started is None:
                                     thought_started = time.monotonic()
@@ -969,8 +984,9 @@ class AcpConversationRun:
                 self.trace.emit("model_reply", text=reply_text, reasoning=reasoning_text, usage=usage)
 
                 self.messages.append({"role": "user", "content": text})
-                if self._silent_note is not None:
-                    note = self._silent_note
+                silent_note = self._silent_note if self._silent_note is not None else parse_silent_done(reply_text)
+                if silent_note is not None:
+                    note = silent_note
                     self.messages.append({"role": "assistant", "content": f"[silent: {note}]"})
                     self._save()
                     self.trace.emit("done", note=note)
