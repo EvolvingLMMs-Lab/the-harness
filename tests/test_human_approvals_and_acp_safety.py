@@ -1,0 +1,340 @@
+"""Regression & contract tests for SSOT human-readable approvals, ACP host-bridge exemption,
+safety-layer mediation on autonomous wakes, and GUI/TUI cross-frontend parity."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+from harness.runtime.safety import approval as approval_ssot
+from harness.tui import agent as tui_agent
+
+
+def _wait_for(predicate, timeout=5.0, interval=0.02):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        val = predicate()
+        if val:
+            return val
+        time.sleep(interval)
+    raise AssertionError("timed out waiting for condition")
+
+
+class ApprovalSsotTests(unittest.TestCase):
+    def test_host_bridge_detection_exact_and_safe(self):
+        # Must match Harness loopback MCP bridge tools & silence control primitive
+        self.assertTrue(approval_ssot.is_host_bridge_tool("Run mcp_harness-host_b8ea94e0_end_turn_silent"))
+        self.assertTrue(approval_ssot.is_host_bridge_tool("mcp_harness-host_life_remember"))
+        self.assertTrue(approval_ssot.is_host_bridge_tool("end_turn_silent"))
+        self.assertTrue(approval_ssot.is_host_bridge_tool({
+            "kind": "other",
+            "title": "Run mcp_harness-host_b8ea94e0_end_turn_silent",
+            "rawInput": {"reason": "Routine git branch switch", "toolSummary": "End turn silently"},
+        }))
+        self.assertTrue(approval_ssot.is_host_bridge_tool({"server": "harness-host", "tool": "life_calendar"}))
+
+        # Must NOT false-positive on real external tools
+        self.assertFalse(approval_ssot.is_host_bridge_tool("git push origin main"))
+        self.assertFalse(approval_ssot.is_host_bridge_tool({"kind": "execute", "title": "Run git push origin main"}))
+        self.assertFalse(approval_ssot.is_host_bridge_tool({"kind": "other", "title": "mcp_github_create_pr"}))
+
+    def test_classify_effect_and_present_never_emit_other_or_raw_json(self):
+        push_req = {
+            "kind": "other",
+            "title": "Run command",
+            "input": {"command": "git push origin feat/clean", "cwd": "/repo", "toolSummary": "Push branch"},
+        }
+        presented = approval_ssot.present(push_req, place_name="harness-policy")
+        self.assertEqual(presented["effect"], "send")
+        self.assertEqual(presented["verb"], "send")
+        self.assertEqual(presented["title"]["en"], "Push commits to remote")
+        self.assertEqual(presented["title"]["zh"], "推送提交到远端")
+        self.assertEqual(presented["target"], "git push origin feat/clean")
+        self.assertEqual(presented["effect_label"], approval_ssot.EFFECT_LABELS["send"])
+        self.assertNotIn("{", presented["what"])
+        self.assertNotEqual(presented["verb"], "other")
+        self.assertEqual(presented["detail"]["command"], "git push origin feat/clean")
+        self.assertEqual(presented["detail"]["cwd"], "/repo")
+
+        # Read-only shell & MCP annotations
+        self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": "git status"}}), "read")
+        self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": "git status > out.txt"}}), "change")
+        self.assertEqual(approval_ssot.classify_effect({"kind": "other", "annotations": {"readOnlyHint": True}}), "read")
+        self.assertEqual(approval_ssot.classify_effect({"kind": "other", "annotations": {"destructiveHint": True}}), "delete")
+        self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": "rm -rf dist/"}}), "delete")
+        self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": "npm publish"}}), "publish")
+
+
+class AcpPermissionMediationTests(unittest.TestCase):
+    def test_acp_exempts_harness_host_bridge_and_structures_external_tool(self):
+        from harness_external_agents.conversation import AcpConversationRun
+        from harness_external_agents.tool_bridge import HostToolServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            replies = []
+            handler_calls = []
+
+            class _FakePeer:
+                def reply(self, identifier, *, result=None, error=None):
+                    replies.append((identifier, result, error))
+
+            def _handler(request):
+                handler_calls.append(request)
+                return True, "approved"
+
+            from types import SimpleNamespace
+
+            run = AcpConversationRun(
+                config=SimpleNamespace(main={"agent": "gemini"}),
+                directory=Path(tmp) / "run",
+                cwd=Path(tmp),
+                argv=["fake-acp"],
+                authority="own",
+            )
+            run.approval_handler = _handler
+            run._host_tools = {"life_remember": lambda **kw: {"ok": True}}
+            run._shared_peer = _FakePeer()
+            run._tool_server = HostToolServer(run._merged_tools())
+            try:
+                options = [
+                    {"optionId": "allow-1", "kind": "allow_once"},
+                    {"optionId": "reject-1", "kind": "reject_once"},
+                ]
+                # 1. Host bridge end_turn_silent MUST auto-allow with 0 approval_handler calls.
+                run._resolve_permission(
+                    "req-bridge",
+                    {
+                        "options": options,
+                        "toolCall": {
+                            "toolCallId": "tc-1",
+                            "kind": "other",
+                            "title": "Run mcp_harness-host_b8ea94e0_end_turn_silent",
+                            "rawInput": {
+                                "reason": "Routine git branch switch; no action needed.",
+                                "toolSummary": "End turn silently",
+                            },
+                        },
+                    },
+                )
+                self.assertEqual(len(handler_calls), 0)
+                self.assertEqual(replies[-1][0], "req-bridge")
+                self.assertEqual(replies[-1][1]["outcome"]["optionId"], "allow-1")
+
+                # 2. Real external tool (git push) MUST reach approval_handler with SSOT structured fields.
+                run._resolve_permission(
+                    "req-push",
+                    {
+                        "options": options,
+                        "toolCall": {
+                            "toolCallId": "tc-2",
+                            "kind": "other",
+                            "title": "Run shell command",
+                            "rawInput": {"command": "git push origin main"},
+                        },
+                    },
+                )
+                self.assertEqual(len(handler_calls), 1)
+                req = handler_calls[0]
+                self.assertEqual(req["effect"], "send")
+                self.assertEqual(req["kind"], "send")
+                self.assertEqual(req["target"], "git push origin main")
+                self.assertEqual(req["title"]["zh"], "推送提交到远端")
+                self.assertNotIn("{", req["description"])
+                self.assertNotIn("mcp_harness-host", req["description"])
+                self.assertEqual(replies[-1][1]["outcome"]["optionId"], "allow-1")
+            finally:
+                run._tool_server.close()
+
+
+class LifeSafetyMediationTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._prev_home = os.environ.get("HARNESS_HOME")
+        os.environ["HARNESS_HOME"] = self._tmp.name
+
+    def tearDown(self):
+        if self._prev_home is None:
+            os.environ.pop("HARNESS_HOME", None)
+        else:
+            os.environ["HARNESS_HOME"] = self._prev_home
+        self._tmp.cleanup()
+
+    def test_own_turn_learn_place_allows_reads_and_refuses_writes_with_zero_cards(self):
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        work = Path(self._tmp.name) / "repo"
+        work.mkdir()
+        life = Life(Identity("default"), model=lambda: None)
+        life.start()
+        try:
+            row = life.connect("folder", folder=str(work), name="repo")
+            place_id = row["id"]
+            # Default folder proactive policy is "learn"
+            spaces = life.identity.settings_section("spaces")
+            spaces.setdefault(place_id, {})["proactive"] = "learn"
+            life.identity.set_section("spaces", spaces)
+
+            chat = f"place-{place_id}"
+            if chat not in life.chats.ids():
+                chat = life.chats.new("repo", place=place_id)["id"]
+            life.levels[chat] = "own"
+            approve = life._session_approval(chat, row)
+
+            # 1. Host bridge tool -> auto-allowed, 0 cards
+            ok, why = approve({"kind": "other", "title": "Run mcp_harness-host_b8ea94e0_end_turn_silent"})
+            self.assertTrue(ok)
+            self.assertEqual(life.approvals.pending(), [])
+
+            # 2. Read-only file read & git status -> auto-allowed, 0 cards
+            ok_read, _ = approve({"kind": "read", "input": {"path": "README.md"}})
+            ok_status, _ = approve({"kind": "execute", "input": {"command": "git status"}})
+            self.assertTrue(ok_read)
+            self.assertTrue(ok_status)
+            self.assertEqual(life.approvals.pending(), [])
+
+            # 3. Write / edit / push in `own` turn on `learn` place -> objective refusal back to model, 0 cards!
+            ok_edit, why_edit = approve({"kind": "edit", "input": {"path": "README.md"}})
+            self.assertFalse(ok_edit)
+            self.assertIn("learn", why_edit.lower())
+            self.assertNotIn("ask the user", why_edit.lower())  # zero scripted behavior!
+
+            ok_push, why_push = approve({"kind": "execute", "input": {"command": "git push origin main"}})
+            self.assertFalse(ok_push)
+            self.assertIn("learn", why_push.lower())
+
+            # Verify zero approval cards were created in either main or place chat
+            all_approvals = [
+                r for cid in (chat, "main") for r in life.chats.read(cid) if r.get("event") == "approval"
+            ]
+            self.assertEqual(all_approvals, [])
+        finally:
+            life.close()
+
+    def test_owner_turn_structured_approval_card_and_tui_parity(self):
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        work = Path(self._tmp.name) / "repo"
+        work.mkdir()
+        life = Life(Identity("default"), model=lambda: None)
+        life.start()
+        try:
+            row = life.connect("folder", folder=str(work), name="repo")
+            place_id = row["id"]
+            chat = f"place-{place_id}"
+            if chat not in life.chats.ids():
+                chat = life.chats.new("repo", place=place_id)["id"]
+            life.levels[chat] = "owner"
+            life.chats.update(chat, mode="auto")
+            approve = life._session_approval(chat, row)
+
+            result = {}
+            threading.Thread(
+                target=lambda: result.update(
+                    ans=approve({
+                        "kind": "other",
+                        "title": "Run shell command",
+                        "input": {"command": "git push origin feat/ui", "cwd": str(work)},
+                    })
+                ),
+                daemon=True,
+            ).start()
+
+            cards = _wait_for(lambda: [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("state") == "waiting"])
+            card = cards[0]
+            self.assertEqual(card["title"], {"en": "Push commits to remote", "zh": "推送提交到远端"})
+            self.assertEqual(card["target"], "git push origin feat/ui")
+            self.assertEqual(card["effect"], "send")
+            self.assertEqual(card["verb"], "send")
+            self.assertEqual(card["effect_label"], {"en": "Send / Push", "zh": "发送 / 推送"})
+            self.assertEqual(card["detail"]["command"], "git push origin feat/ui")
+            self.assertNotIn("{", card["what"])
+
+            # TUI parity on the exact same SSOT record
+            tui_rendered = tui_agent.lines(card)
+            self.assertIn("Push commits to remote: git push origin feat/ui", tui_rendered[0][0])
+            tui_prompt = tui_agent.approval_ask(card)
+            self.assertEqual(tui_prompt["what"], "Push commits to remote: git push origin feat/ui")
+            self.assertIn("Send / Push", tui_prompt["why"])
+            self.assertNotIn("other", tui_prompt["why"].lower())
+
+            life.approvals.answer(card["code"], True)
+            _wait_for(lambda: "ans" in result)
+            self.assertTrue(result["ans"][0])
+        finally:
+            life.close()
+
+
+class GuiChatJsApprovalAndQuietFoldingTests(unittest.TestCase):
+    def test_chat_js_renders_structured_approval_and_folds_quiet_background_runs(self):
+        if shutil.which("node") is None:
+            self.skipTest("node is required to execute chat.js contract tests")
+
+        chat_js = (Path(__file__).resolve().parents[1] / "packages" / "app" / "ui" / "static" / "js" / "chat.js").as_uri()
+        script = f"""
+globalThis.location = {{ origin: 'http://127.0.0.1', search: '' }};
+globalThis.window = {{ location: globalThis.location }};
+globalThis.document = {{ documentElement: {{ lang: 'zh-CN' }} }};
+globalThis.localStorage = {{ getItem: () => 'zh' }};
+const mod = await import({json.dumps(chat_js)});
+
+const cardHtml = mod.approvalCard({{
+  code: 'A7',
+  state: 'waiting',
+  title: {{ en: 'Push commits to remote', zh: '推送提交到远端' }},
+  target: 'git push origin main',
+  verb: 'other',
+  effect: 'send',
+  effect_label: {{ en: 'Send / Push', zh: '发送 / 推送' }},
+  place: 'harness-policy',
+  detail: {{ command: 'git push origin main', cwd: '/repo' }},
+}}, {{ name: 'Ghost', titles: {{}} }});
+
+const foldedRows = mod.rows([
+  {{ seq: 1, event: 'event', kind: 'folder.changed', data: {{}} }},
+  {{ seq: 2, event: 'event', kind: 'folder.changed', data: {{}} }},
+  {{ seq: 3, event: 'reaction', node: 'unhandled_world', about: 'unhandled world observation -> wake System 2' }},
+  {{ seq: 4, event: 'woken', why: ['50 file(s) changed'] }},
+  {{ seq: 5, event: 'done', note: 'Routine git branch switch; no action needed.' }},
+  {{ seq: 6, event: 'user', text: 'hello' }},
+  {{ seq: 7, event: 'reply', text: 'hi there' }},
+], {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
+
+console.log(JSON.stringify({{ cardHtml, foldedRows }}));
+"""
+        done = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=15,
+        )
+        data = json.loads(done.stdout)
+        card = data["cardHtml"]
+        self.assertIn("推送提交到远端", card)
+        self.assertIn("git push origin main", card)
+        self.assertIn("发送 / 推送", card)
+        self.assertIn('class="ap-det"', card)
+        self.assertNotIn(">other<", card)
+        self.assertNotIn(" · other", card)
+
+        # 5 quiet background records MUST collapse into 1 <details class="pe quiet-run">,
+        # followed by unfolded user + reply rows (= 3 total rendered rows).
+        rows = data["foldedRows"]
+        self.assertEqual(len(rows), 3)
+        self.assertIn('class="pe quiet-run"', rows[0])
+        self.assertIn("后台观察", rows[0])
+        self.assertIn("2 条事件", rows[0])
+        self.assertIn("1 次唤醒", rows[0])
+        self.assertIn("hello", rows[1])
+        self.assertIn("hi there", rows[2])
+
+
+if __name__ == "__main__":
+    unittest.main()
