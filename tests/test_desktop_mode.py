@@ -84,6 +84,25 @@ class DesktopModeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'not window tools'):
                 method('test')
 
+    def test_desktop_and_apps_check_the_systems_permissions_before_the_first_screenshot(self):
+        for workspace in ('desktop', 'apps'):
+            with self.subTest(workspace=workspace):
+                needs = []
+
+                def require(*asked):
+                    needs.append(asked)
+                    raise PermissionError('macOS has not allowed Accessibility and Screen Recording')
+
+                worker = ComputerEnvironment.__new__(ComputerEnvironment)
+                worker._workspace = workspace
+                for name in ('_cursor', '_step', '_privacy', '_presence', 'new_outcome'):
+                    setattr(worker, name, mock.Mock())
+                worker._desk = SimpleNamespace(reset=lambda: None, backend=SimpleNamespace(require=require))
+                worker._screenshot = mock.Mock(side_effect=AssertionError('a screenshot before the permissions'))
+                with self.assertRaises(PermissionError):
+                    worker.reset('free', 0)
+                self.assertEqual(needs, [('accessibility', 'screen_recording')])
+
     def test_apps_still_dispatches_window_actions(self):
         worker = ComputerEnvironment.__new__(ComputerEnvironment)
         worker._workspace = 'apps'
