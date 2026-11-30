@@ -49,6 +49,41 @@ _PARAMETER = re.compile(rf"<\s*{_MARK}\s*parameter\b[^>]*>(.*?)(?:<\s*/\s*{_MARK
 _CALLS = re.compile(rf"<\s*/?\s*{_MARK}\s*(?:function_)?calls\s*>")
 _TOOL_MARKUP = re.compile(r"<\s*/?\s*(?:python|verify|finish|done|action|wait|plan|step_done|search_web|navigate|read_page|tools)\b",
                           re.IGNORECASE)
+_SILENT_DONE = re.compile(r"^\s*<\s*done\s*>(.*?)</\s*done\s*>\s*$", re.DOTALL | re.IGNORECASE)
+_SILENT_DONE_FENCED = re.compile(r"^\s*```(?:xml|html|text)?\s*\n?\s*<\s*done\s*>(.*?)</\s*done\s*>\s*\n?```\s*$", re.DOTALL | re.IGNORECASE)
+_SILENT_DONE_OPEN = re.compile(r"^\s*<\s*done(?:\s*>|$)", re.IGNORECASE)
+_SILENT_DONE_PREFIXES = ("<", "<d", "<do", "<don", "<done")
+
+
+def parse_silent_done(text: str) -> str | None:
+    """Return the silent completion note if the entire reply is a `<done>...</done>`
+    silent-end control block (optionally fenced), else None.
+    Never matches replies that contain visible prose outside `<done>...</done>`."""
+    raw = str(text or "")
+    if not raw.strip():
+        return None
+    m = _SILENT_DONE.match(raw) or _SILENT_DONE_FENCED.match(raw)
+    if not m:
+        return None
+    return m.group(1).strip() or "no reply needed"
+
+
+def may_be_silent_done_prefix(text: str) -> bool:
+    """True while a streamed reply could still be a full `<done>...</done>` control block,
+    so frontends never flash raw `<done>` markup before turn end."""
+    stripped = str(text or "").lstrip()
+    if not stripped:
+        return True
+    low = stripped.lower()
+    if any(p == low or p.startswith(low) for p in _SILENT_DONE_PREFIXES):
+        return True
+    if _SILENT_DONE_OPEN.match(stripped):
+        # Stop holding back if visible text appears after a closing </done>.
+        close = re.search(r"</\s*done\s*>", stripped, re.IGNORECASE)
+        if close is None:
+            return True
+        return not stripped[close.end():].strip()
+    return False
 
 
 def looks_like_action(text: str) -> bool:
