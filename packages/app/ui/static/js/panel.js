@@ -52,8 +52,9 @@ export const isTimelineOpen = (app) => sidePanelOpen && !!app && activeKind(app.
 let timelineRenderSeq = 0
 let timelineStampKey = ''
 
-const terms = new Map() // chat -> {id, cwd, shell, mode, term, fit, ro, es, wrap, host, alive, closing}
-const filesState = new Map() // chat -> {root, folder, expanded: Set, children: Map}
+const terms = new Map() // chat -> {id, cwd, shell, mode, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
+const filesState = new Map() // chat -> {root, folder, ssh, loaded, expanded: Set, children: Map}
+const changesState = new Map() // chat -> last /api/app/place_changes response
 const expandedLists = new Set() // keys like `${chat}:prs` or `${chat}:tasks`
 
 // Native child WebView controller (Tauri 2 Window::add_child("browser")):
@@ -224,7 +225,7 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
 }
 
 const getFileState = (chat) => {
-    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', ssh: false, expanded: new Set(), children: new Map() })
+    if (!filesState.has(chat)) filesState.set(chat, { root: '', folder: '', ssh: false, loaded: false, expanded: new Set(), children: new Map() })
     return filesState.get(chat)
 }
 
@@ -262,54 +263,57 @@ export function open(app, id = 'home') {
         tabStore.openTab(app.chat, { kind: target })
     }
     sidePanelOpen = true
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function openNewTab(app, { focusInput = true } = {}) {
     tabStore.openTab(app.chat, { kind: 'newtab' })
     sidePanelOpen = true
-    render(app, { force: true }).then(() => {
-        if (focusInput) {
-            const inp = document.querySelector('.pg-pane .sp-search-in')
-            if (inp) inp.focus()
-        }
-    })
+    const done = render(app, { force: false })
+    if (focusInput && typeof document !== 'undefined') {
+        const inp = document.querySelector('.pg-pane .sp-search-in')
+        if (inp) inp.focus()
+    }
+    return done
 }
 
 export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
     const norm = rawUrl ? normalizeBrowserUrl(rawUrl) : ''
     tabStore.openTab(app.chat, { kind: 'browser', url: norm })
     sidePanelOpen = true
-    render(app, { force: true }).then(() => {
-        if (focusInput && !norm) {
-            const inp = document.querySelector('.pg-pane .br-url')
-            if (inp) inp.focus()
-        }
-    })
+    const done = render(app, { force: false })
+    if (focusInput && !norm && typeof document !== 'undefined') {
+        const inp = document.querySelector('.pg-pane .br-url')
+        if (inp) inp.focus()
+    }
+    return done
 }
 
 export function activateTab(app, tabId) {
-    tabStore.activate(app.chat, tabId)
+    const prev = tabStore.activeTab(app.chat)
+    const same = !!(sidePanelOpen && prev && prev.id === tabId)
+    const hit = tabStore.activate(app.chat, tabId)
     sidePanelOpen = true
-    render(app, { force: true })
+    if (same && !(hit && hit.data && hit.data.error)) return
+    render(app, { force: false })
 }
 
 export function closeTab(app, tabId) {
     const { closed } = tabStore.closeTab(app.chat, tabId)
     if (closed) closeNativeBrowserTabs([closed])
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function closeOtherTabs(app, keepId) {
     const { closed } = tabStore.closeOtherTabs(app.chat, keepId)
     if (closed.length) closeNativeBrowserTabs(closed)
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function closeAllTabs(app) {
     const { closed } = tabStore.closeAllTabs(app.chat)
     if (closed.length) closeNativeBrowserTabs(closed)
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function close(app, id) {
@@ -321,18 +325,19 @@ export function close(app, id) {
 export function closePanel(app) {
     sidePanelOpen = false
     sidePanelExpanded = false
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function backToOverview(app) {
+    if (sidePanelOpen && !tabStore.activeTab(app.chat)) return
     tabStore.activate(app.chat, null)
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function toggle(app) {
     if (sidePanelOpen) { closePanel(app); return }
     sidePanelOpen = true
-    render(app, { force: true })
+    render(app, { force: false })
 }
 
 export function toggleTimeline(app) {
@@ -395,12 +400,7 @@ export function openTerminal(app) {
 
 export function openSshAuthTerminal(app, spec) {
     pendingSshAuth = spec ? { ...spec } : null
-    const prev = terms.get(app.chat)
-    if (prev) {
-        if (prev.id) post('/api/app/terminal', { action: 'close', id: prev.id })
-        disposeTerm(prev)
-        terms.delete(app.chat)
-    }
+    closeTermSession(app.chat)
     terminalOpen = true
     syncTerminal(app)
 }
@@ -431,8 +431,10 @@ export async function syncTerminal(app) {
     if (center) center.classList.toggle('has-term', terminalOpen)
     if (!terminalOpen) {
         detachLiveTerminal(drawer)
+        pauseOtherTermStreams(null)
         return
     }
+    pauseOtherTermStreams(app.chat)
     await renderTerminal(app, drawer)
 }
 
@@ -442,23 +444,54 @@ const chatScope = (app, chat = app.chat) => (
         : (app.isDraft && app.isDraft(chat) ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat })
 )
 
+async function loadFileTab(app, chat, tab) {
+    if (!tab || !tab.data || !tab.data.path) return
+    const loadSeq = (tab.data.loadSeq || 0) + 1
+    tab.data.loadSeq = loadSeq
+    tab.data.error = null
+    const data = await get('/api/app/place_file', { identity: app.identity.id, ...chatScope(app, chat), path: tab.data.path })
+    if (tab.data.loadSeq !== loadSeq) return
+    if (!data) {
+        const why = failed.get('/api/app/place_file') || { error: tt('无法加载文件。', 'Failed to load file.') }
+        tab.data.error = why
+        said({ ok: false, ...why })
+        if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+        return
+    }
+    tab.data.viewing = data
+    tab.data.error = null
+    if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
+}
+
 export async function openFile(app, relPath, line = null) {
     const clean = normalizeTabPath(relPath)
     if (!clean) return
     const targetLine = line != null && Number.isFinite(Number(line)) && Number(line) > 0 ? Math.floor(Number(line)) : null
     const chat = app.chat
     const { tab } = tabStore.openTab(chat, { kind: 'file', path: clean, targetLine })
+    tab.data.targetLine = targetLine
     sidePanelOpen = true
-    render(app, { force: true })
-    const data = await get('/api/app/place_file', { identity: app.identity.id, ...chatScope(app), path: clean })
+    render(app, { force: false })
+    await loadFileTab(app, chat, tab)
+}
+
+async function loadArtifactTab(app, chat, tab) {
+    if (!tab || !tab.data || !tab.data.name) return
+    const loadSeq = (tab.data.loadSeq || 0) + 1
+    tab.data.loadSeq = loadSeq
+    tab.data.error = null
+    const data = await get('/api/app/artifact', { identity: app.identity.id, chat, name: tab.data.name })
+    if (tab.data.loadSeq !== loadSeq) return
     if (!data) {
-        const why = failed.get('/api/app/place_file')
-        if (why) said({ ok: false, ...why })
+        const why = failed.get('/api/app/artifact') || { error: tt('无法加载产物文档。', 'Failed to load artifact.') }
+        tab.data.error = why
+        said({ ok: false, ...why })
+        if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
         return
     }
     tab.data.viewing = data
-    tab.data.targetLine = targetLine
-    if (app.chat === chat) render(app, { force: true })
+    tab.data.error = null
+    if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
 }
 
 // Open a session Markdown artifact (e.g. implementation_plan.md) rendered inside the Right Side Panel.
@@ -468,21 +501,27 @@ export async function openArtifact(app, name) {
     const chat = app.chat
     const { tab } = tabStore.openTab(chat, { kind: 'artifact', name: clean })
     sidePanelOpen = true
-    render(app, { force: true })
-    const data = await get('/api/app/artifact', { identity: app.identity.id, chat, name: clean })
-    if (!data) {
-        const why = failed.get('/api/app/artifact')
-        if (why) said({ ok: false, ...why })
-        return
-    }
-    tab.data.viewing = data
-    if (app.chat === chat) render(app, { force: true })
+    render(app, { force: false })
+    await loadArtifactTab(app, chat, tab)
 }
 
 function detachLiveTerminal(container) {
     if (!container) return
     for (const s of terms.values()) {
         if (s.wrap && s.wrap.parentNode === container) container.removeChild(s.wrap)
+    }
+}
+
+function pauseTermStream(s) {
+    if (s && s.es) {
+        try { s.es.close() } catch { /* ignore */ }
+        s.es = null
+    }
+}
+
+function pauseOtherTermStreams(activeChat = null) {
+    for (const [chat, s] of terms.entries()) {
+        if (activeChat == null || chat !== activeChat) pauseTermStream(s)
     }
 }
 
@@ -557,7 +596,7 @@ export function scheduleOverviewRefresh(app, delayMs = 600) {
     overviewRefreshTimer = setTimeout(() => {
         overviewRefreshTimer = null
         const activeView = activeKind(app.chat)
-        if (sidePanelOpen && activeView !== 'home') {
+        if (sidePanelOpen && activeView !== 'home' && activeView !== 'newtab') {
             refreshWorkspaceStats(app)
             return
         }
@@ -569,7 +608,7 @@ export function openUrl(app, rawUrl, { chat = app.chat, newTab = false } = {}) {
     if (!norm) return
     tabStore.openTab(chat, { kind: 'browser', url: norm, reuseBlank: !newTab })
     sidePanelOpen = true
-    if (chat === app.chat) render(app, { force: true })
+    if (chat === app.chat) render(app, { force: false })
 }
 export function getContextInfo(app) {
     const fst = getFileState(app.chat)
@@ -616,6 +655,7 @@ export async function revertFile(app, relPath) {
     if (!(await confirm({ title: tt(`撤销 ${relPath} 的改动？`, `Revert changes to ${relPath}?`), text: tt('该文件将恢复为最近一次提交的内容。', 'Uncommitted changes to this file will be lost.'), yes: tt('撤销', 'Revert'), danger: true }))) return false
     const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, ...chatScope(app), path: relPath })
     if (!r.ok) { said(r); return false }
+    changesState.delete(app.chat)
     toast(tt(`已撤销 ${relPath}`, `Reverted ${relPath}`))
     render(app, { force: true })
     refreshWorkspaceStats(app)
@@ -642,10 +682,13 @@ export async function render(app, { force = false } = {}) {
     const active = tabStore.activeTab(chat)
     const shown = active ? active.kind : 'home'
     const viewingArt = active && active.kind === 'artifact' ? active.data.viewing : null
+    const activeId = active ? active.id : 'home'
     const ovKey = overviewCacheKey(app, chat)
     const isFloatingOverview = !sidePanelOpen && !!ovFloat && isWideViewport() && overviewCardVisible
     const isSideHome = sidePanelOpen && (shown === 'home' || shown === 'newtab')
-    const inflightKey = (isFloatingOverview || isSideHome) ? `${sidePanelOpen ? 'panel' : 'float'}:${ovKey}` : ''
+    const inflightKey = isFloatingOverview
+        ? `float:${ovKey}`
+        : (isSideHome ? `panel:${activeId}:${ovKey}` : '')
 
     if (!force && inflightKey && overviewInflightKey === inflightKey) {
         overviewTrailingRefresh = true
@@ -717,6 +760,10 @@ export async function render(app, { force = false } = {}) {
                     ovFloat.innerHTML = html
                     ovFloat.dataset.chatKey = ovKey
                     wireOverviewHost(app, ovFloat)
+                } catch (err) {
+                    if (seq === renderSeq && app.chat === chat && !sidePanelOpen && !getCachedOverview(ovKey)) {
+                        ovFloat.innerHTML = `<div class="ov-card">${buildOverviewCardHead()}<div class="ov-body">${problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'overview-refresh' })}</div></div>`
+                    }
                 } finally {
                     if (overviewInflightSeq === seq) {
                         overviewInflightKey = ''
@@ -813,27 +860,149 @@ export async function render(app, { force = false } = {}) {
         }
     }
 
-    const activeId = active ? active.id : 'home'
     const viewKey = `${chat}/${activeId}`
-    if (force || pane.dataset.view !== viewKey) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
+    const sameView = pane.dataset.view === viewKey
     pane.dataset.view = viewKey
-    const fn = VIEWS[shown] || VIEWS.home
-    try {
-        const html = await fn(app, { force, tab: active })
-        const curActive = tabStore.activeTab(chat)
-        if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
-        pane.innerHTML = `<div class="pg-view">${html}</div>`
+
+    // Synchronous / pure-local views render immediately with zero loading flash.
+    if (shown === 'browser') {
+        pane.innerHTML = `<div class="pg-view">${buildBrowserHtml(app, active)}</div>`
         wireView(app, pane, shown, active)
         syncNativeBrowser(app)
-    } finally {
-        if (overviewInflightSeq === seq) {
-            overviewInflightKey = ''
-            overviewInflightSeq = 0
-            const runTrailing = overviewTrailingRefresh
-            overviewTrailingRefresh = false
-            if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && (activeKind(chat) === 'home' || activeKind(chat) === 'newtab')) {
-                render(app, { force: false })
+        return
+    }
+    if (shown === 'timeline') {
+        if (!sameView || force || !pane.querySelector('.tl-host')) {
+            pane.innerHTML = `<div class="pg-view"><div class="tl-host"></div></div>`
+        }
+        wireView(app, pane, shown, active)
+        syncNativeBrowser(app)
+        return
+    }
+    if (shown === 'file') {
+        if (force && active && active.data && active.data.path) {
+            active.data.error = null
+            if (!active.data.viewing) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
+            syncNativeBrowser(app)
+            await loadFileTab(app, chat, active)
+            return
+        }
+        pane.innerHTML = `<div class="pg-view">${buildFileHtml(active)}</div>`
+        wireView(app, pane, shown, active)
+        syncNativeBrowser(app)
+        return
+    }
+    if (shown === 'artifact') {
+        if (force && active && active.data && active.data.name) {
+            active.data.error = null
+            if (!active.data.viewing) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
+            syncNativeBrowser(app)
+            await loadArtifactTab(app, chat, active)
+            return
+        }
+        pane.innerHTML = `<div class="pg-view">${buildArtifactHtml(active)}</div>`
+        wireView(app, pane, shown, active)
+        syncNativeBrowser(app)
+        return
+    }
+
+    const isHomeView = shown === 'home' || shown === 'newtab' || shown === 'overview' || shown === 'context'
+    if (isHomeView) {
+        const isDraft = !!(app.isDraft && app.isDraft(chat))
+        const cached = isDraft ? {} : getCachedOverview(ovKey)
+        const existingBody = sameView ? pane.querySelector('.sp-home-body') : null
+        if (!existingBody) {
+            const bodyHtml = cached ? buildSideHomeBodyHtml(app, cached) : loading()
+            pane.innerHTML = `<div class="pg-view">${buildSideHomeShellHtml(bodyHtml)}</div>`
+            wireView(app, pane, shown, active)
+        } else if (cached) {
+            existingBody.innerHTML = buildSideHomeBodyHtml(app, cached)
+        }
+        syncNativeBrowser(app)
+        if (isDraft) {
+            if (overviewInflightSeq === seq) {
+                overviewInflightKey = ''
+                overviewInflightSeq = 0
+                overviewTrailingRefresh = false
             }
+            return
+        }
+        try {
+            const snap = await fetchOverviewSnap(app, { force })
+            const curActive = tabStore.activeTab(chat)
+            if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
+            const bodyEl = pane.querySelector('.sp-home-body')
+            if (bodyEl) {
+                bodyEl.innerHTML = buildSideHomeBodyHtml(app, snap)
+            } else {
+                pane.innerHTML = `<div class="pg-view">${buildSideHomeHtml(app, snap)}</div>`
+                wireView(app, pane, shown, active)
+            }
+            syncNativeBrowser(app)
+        } catch (err) {
+            const curActive = tabStore.activeTab(chat)
+            if (seq === renderSeq && app.chat === chat && sidePanelOpen && (curActive ? curActive.id : 'home') === activeId) {
+                const bodyEl = pane.querySelector('.sp-home-body')
+                const errHtml = problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'tool-retry' })
+                if (bodyEl) bodyEl.innerHTML = errHtml
+                else pane.innerHTML = `<div class="pg-view">${errHtml}</div>`
+            }
+        } finally {
+            if (overviewInflightSeq === seq) {
+                overviewInflightKey = ''
+                overviewInflightSeq = 0
+                const runTrailing = overviewTrailingRefresh
+                overviewTrailingRefresh = false
+                if (runTrailing && seq === renderSeq && app.chat === chat && sidePanelOpen && (activeKind(chat) === 'home' || activeKind(chat) === 'newtab')) {
+                    render(app, { force: false })
+                }
+            }
+        }
+        return
+    }
+
+    let hadImmediate = false
+    if (shown === 'files') {
+        const st = getFileState(chat)
+        if (st.loaded && !force) {
+            const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
+            pane.innerHTML = `<div class="pg-view">${buildFilesHtml(st)}</div>`
+            wireView(app, pane, shown, active)
+            if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
+            syncNativeBrowser(app)
+            hadImmediate = true
+        }
+    } else if (shown === 'changes') {
+        const cached = changesState.get(chat)
+        if (cached && !force) {
+            const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
+            pane.innerHTML = `<div class="pg-view">${buildChangesHtml(cached)}</div>`
+            wireView(app, pane, shown, active)
+            if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
+            syncNativeBrowser(app)
+            hadImmediate = true
+        }
+    }
+    if (!hadImmediate && (force || !sameView || !pane.innerHTML)) {
+        pane.innerHTML = `<div class="pg-view">${loading()}</div>`
+        syncNativeBrowser(app)
+    }
+
+    const fn = VIEWS[shown] || VIEWS.home
+    try {
+        const html = await fn(app, { force, tab: active, hadImmediate })
+        const curActive = tabStore.activeTab(chat)
+        if (seq !== renderSeq || app.chat !== chat || !sidePanelOpen || (curActive ? curActive.id : 'home') !== activeId) return
+        if (html == null) return
+        const prevScroll = (pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0
+        pane.innerHTML = `<div class="pg-view">${html}</div>`
+        wireView(app, pane, shown, active)
+        if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
+        syncNativeBrowser(app)
+    } catch (err) {
+        const curActive = tabStore.activeTab(chat)
+        if (seq === renderSeq && app.chat === chat && sidePanelOpen && (curActive ? curActive.id : 'home') === activeId && !hadImmediate) {
+            pane.innerHTML = `<div class="pg-view">${problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'tool-retry' })}</div>`
         }
     }
 }
@@ -879,7 +1048,7 @@ async function renderTerminal(app, container) {
     const chat = app.chat
     let s = terms.get(chat)
     if (!s) {
-        s = { id: null, cwd: '', shell: '', mode: 'shell', term: null, fit: null, ro: null, es: null, wrap: null, host: null, alive: false, closing: false }
+        s = { id: null, cwd: '', shell: '', mode: 'shell', term: null, fit: null, ro: null, es: null, lastSeq: 0, wrap: null, host: null, alive: false, closing: false }
         terms.set(chat, s)
     }
     if (!s.wrap) {
@@ -934,9 +1103,12 @@ async function renderTerminal(app, container) {
     updateTermMode(app, s)
     if (s.mode === 'shell' && !s.id && !s.starting) {
         await startTermSession(app, chat, s)
-    } else if (s.term) {
-        s.term.options.theme = termTheme()
-        requestAnimationFrame(() => { try { s.fit && s.fit.fit(); s.term.focus() } catch { /* ignore */ } })
+    } else {
+        if (s.mode === 'shell' && s.id && s.alive) ensureTermStream(s)
+        if (s.term) {
+            s.term.options.theme = termTheme()
+            requestAnimationFrame(() => { try { s.fit && s.fit.fit(); s.term.focus() } catch { /* ignore */ } })
+        }
     }
 }
 
@@ -946,15 +1118,53 @@ async function updateTermMode(app, s) {
     s.host.hidden = s.mode !== 'shell'
     logEl.hidden = s.mode !== 'log'
     if (s.mode === 'log') {
+        pauseTermStream(s)
         const run = runs(app).slice(-1)[0]
         if (!run) { logEl.innerHTML = empty(tt('暂无任务输出', 'No agent task output yet'), ''); return }
         const row = await get('/api/sessions/show', { id: run, lines: 120 })
         if (!row) { logEl.innerHTML = broke('/api/sessions/show'); return }
         const lines = row.agents ? row.agents.flatMap((a) => a.lines || []) : []
         logEl.innerHTML = `<div class="vt">${esc(run)}</div>` + (lines.length ? `<div class="term">${esc(lines.join('\n'))}</div>` : empty(tt('无输出', 'No output')))
-    } else if (s.term) {
-        requestAnimationFrame(() => { try { s.fit && s.fit.fit(); s.term.focus() } catch { /* ignore */ } })
+    } else {
+        if (terminalOpen && s.id && s.alive) ensureTermStream(s)
+        if (s.term) {
+            requestAnimationFrame(() => { try { s.fit && s.fit.fit(); s.term.focus() } catch { /* ignore */ } })
+        }
     }
+}
+
+function ensureTermStream(s) {
+    if (!terminalOpen || !s || !s.id || !s.alive || s.closing || s.es || s.mode !== 'shell') return
+    const tok = sessionKey()
+    const after = s.lastSeq ? `&after=${encodeURIComponent(s.lastSeq)}` : ''
+    const streamUrl = `/api/app/terminal?action=stream&id=${encodeURIComponent(s.id)}${after}` + (tok ? `&token=${encodeURIComponent(tok)}` : '')
+    const es = new EventSource(streamUrl)
+    s.es = es
+    const metaEl = s.wrap ? s.wrap.querySelector('[data-meta]') : null
+    es.onmessage = (ev) => {
+        if (s.es !== es) return
+        try {
+            const msg = JSON.parse(ev.data)
+            const seq = Number(msg.seq) || 0
+            if (seq && seq <= (s.lastSeq || 0)) return
+            if (seq) s.lastSeq = seq
+            const text = b64ToText(msg.data || '')
+            if (s.term) s.term.write(text)
+            else if (s.host) {
+                const pre = s.host.querySelector('pre')
+                if (pre) { pre.textContent += text; pre.scrollTop = pre.scrollHeight }
+            }
+        } catch { /* ignore */ }
+    }
+    es.addEventListener('exit', (ev) => {
+        if (s.es !== es) return
+        s.alive = false
+        pauseTermStream(s)
+        let code = 0
+        try { code = JSON.parse(ev.data).exit_code } catch { /* ignore */ }
+        if (s.term) s.term.writeln(`\r\n\x1b[2m[exited: ${code}]\x1b[0m`)
+        if (metaEl) metaEl.textContent = `${s.shell} · ${tt('已退出', 'exited')}`
+    })
 }
 
 async function startTermSession(app, chat, s) {
@@ -1066,29 +1276,7 @@ async function startTermSession(app, chat, s) {
             }
         })
     }
-    const tok = sessionKey()
-    const streamUrl = `/api/app/terminal?action=stream&id=${encodeURIComponent(s.id)}` + (tok ? `&token=${encodeURIComponent(tok)}` : '')
-    const es = new EventSource(streamUrl)
-    s.es = es
-    es.onmessage = (ev) => {
-        try {
-            const msg = JSON.parse(ev.data)
-            const text = b64ToText(msg.data || '')
-            if (s.term) s.term.write(text)
-            else {
-                const pre = s.host.querySelector('pre')
-                if (pre) { pre.textContent += text; pre.scrollTop = pre.scrollHeight }
-            }
-        } catch { /* ignore */ }
-    }
-    es.addEventListener('exit', (ev) => {
-        s.alive = false
-        es.close()
-        let code = 0
-        try { code = JSON.parse(ev.data).exit_code } catch { /* ignore */ }
-        if (s.term) s.term.writeln(`\r\n\x1b[2m[exited: ${code}]\x1b[0m`)
-        metaEl.textContent = `${s.shell} · ${tt('已退出', 'exited')}`
-    })
+    if (terminalOpen && app.chat === chat) ensureTermStream(s)
 }
 
 function highlightCode(text, lang) {
@@ -1291,146 +1479,184 @@ function wireOverviewHost(app, host) {
             const k = more.dataset.ovMore
             if (expandedLists.has(k)) expandedLists.delete(k)
             else expandedLists.add(k)
-            render(app, { force: true })
+            render(app, { force: false })
         }
     }
+}
+
+function buildSideHomeShellHtml(bodyHtml) {
+    return `<div class="pane-scroll sp-home"><div class="sp-home-in">`
+        + `<div class="sp-search-row"><form class="sp-search-box">${icon('search', 14)}`
+        + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索工作区文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
+        + `</form>${ic('moreVert', tt('侧边栏操作', 'Side panel actions'), { act: 'overview-menu' })}`
+        + `<div class="sp-search-pop" hidden></div></div>`
+        + `<div class="sp-home-body">${bodyHtml}</div>`
+        + `</div></div>`
+}
+
+function buildSideHomeBodyHtml(app, snap) {
+    const { toolsHtml, prHtml, tasksHtml, goalsHtml, artHtml } = buildOverviewSections(app, snap || {}, { mode: 'full' })
+    return `${toolsHtml}${artHtml}${prHtml}${tasksHtml}${goalsHtml}`
+}
+
+function buildSideHomeHtml(app, snap) {
+    return buildSideHomeShellHtml(buildSideHomeBodyHtml(app, snap))
+}
+
+function buildArtifactHtml(tab) {
+    const viewing = tab && tab.data ? tab.data.viewing : null
+    if (!viewing) {
+        if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
+        return loading()
+    }
+    return `<div class="pane-scroll"><div class="art-view md">${markdown(viewing.text || '')}</div></div>`
+}
+
+function buildBrowserHtml(app, tab) {
+    const st = (tab && tab.data) || { mode: 'preview', url: '', history: [], index: -1, nonce: 0 }
+    const run = runs(app).slice(-1)[0]
+    const hasUrl = !!st.url
+    const native = hasNativeBrowser()
+    const canBack = native ? hasUrl : st.index > 0
+    const canFwd = native ? hasUrl : (st.index >= 0 && st.index < st.history.length - 1)
+    const bar = `<div class="br-bar">
+        ${ic('arrowLeft', tt('后退', 'Back'), { act: 'br-back', attrs: canBack ? '' : 'disabled' })}
+        ${ic('arrowRight', tt('前进', 'Forward'), { act: 'br-fwd', attrs: canFwd ? '' : 'disabled' })}
+        ${ic('retry', tt('刷新', 'Reload'), { act: 'br-reload', attrs: hasUrl ? '' : 'disabled' })}
+        <form class="br-form"><input class="field br-url" value="${esc(st.url)}" spellcheck="false" aria-label="URL" placeholder="${tt('输入网址按回车打开…', 'Enter a URL and press Enter…')}"></form>
+        <button type="button" class="br-agent-tog${st.mode === 'agent' ? ' on' : ''}" data-act="br-agent" data-tip="${esc(tt('切换 Agent 浏览器视图', 'Toggle Agent browser view'))}">${tt('Agent 视图', 'Agent')}</button>
+        ${ic('external', tt('在外部浏览器打开', 'Open in external browser'), { act: 'br-ext', attrs: hasUrl ? '' : 'disabled' })}
+    </div>`
+    if (st.mode === 'agent') {
+        if (!run) return bar + `<div class="br-blank">${icon('browser', 24)}<b>${tt('暂无 Agent 浏览器画面', 'No agent browser view')}</b></div>`
+        return bar + `<div class="frame"><img class="shot" alt="${esc(tt('浏览器画面', 'Browser view'))}" src="/api/app/screen?run=${encodeURIComponent(run)}&t=${Date.now()}"></div>`
+    }
+    if (!hasUrl) {
+        return bar + `<div class="br-blank">${icon('browser', 24)}<p>${tt('在上方地址栏输入网址', 'Enter a URL in the address bar above')}</p></div>`
+    }
+    const safeUrl = normalizeBrowserUrl(st.url)
+    if (native) {
+        // Mounted by Tauri native child WebView (Window::add_child) strictly aligned to this stage.
+        return bar + `<div class="br-stage is-native" data-native-browser="1"></div>`
+    }
+    if (isLocalUrl(safeUrl)) {
+        return bar + `<div class="br-stage is-local"><iframe class="br-frame" src="${esc(safeUrl)}" data-nonce="${st.nonce}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe></div>`
+    }
+    return bar + `<div class="br-blank">${icon('browser', 24)}<b>${esc(safeUrl)}</b><div class="br-blank-acts"><button type="button" class="b" data-act="br-ext">${icon('external', 13)}${tt('在新标签页打开', 'Open in new tab')}</button><button type="button" class="b quiet" data-act="br-agent">${tt('Agent 视图', 'Agent view')}</button></div></div>`
+}
+
+function buildFileHtml(tab) {
+    const f = tab && tab.data ? tab.data.viewing : null
+    if (!f) {
+        if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
+        return loading()
+    }
+    const header = `<div class="ft-bar">
+        <button type="button" class="b quiet" data-fv="tree">${icon('files', 13)}${tt('文件树', 'Files')}</button>
+        <span class="ft-crumb" title="${esc(f.path)}">${esc(f.path)}</span>
+        <span class="grow"></span>
+        <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
+        ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
+        ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
+    </div>`
+    if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size))
+    const highlighted = highlightCode(f.text || '', f.language)
+    const codeLines = splitHighlightedLines(highlighted)
+    const lineCount = Math.max(1, f.lines || codeLines.length || 1)
+    const targetLine = tab && tab.data ? tab.data.targetLine : null
+    const hl = targetLine && targetLine <= lineCount ? targetLine : null
+    const nums = Array.from({ length: lineCount }, (_, i) => {
+        const n = i + 1
+        return `<span class="fv-ln${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${n}</span>`
+    }).join('')
+    const bodyLines = Array.from({ length: lineCount }, (_, i) => {
+        const n = i + 1
+        const content = codeLines[i] !== undefined ? codeLines[i] : ''
+        return `<span class="fv-line${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${content || ' '}</span>`
+    }).join('')
+    return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${hl ? ` · L${hl}` : ''}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
+        + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
+}
+
+function buildFilesHtml(st) {
+    if (!st.folder) {
+        return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
+    }
+    return `<div class="ft-bar">
+        <span class="ft-title" title="${esc(st.root)}">${icon(st.ssh ? 'server' : 'folder', 14)}<b>${esc(st.folder)}</b></span>
+        <span class="grow"></span>
+        ${ic('retry', tt('刷新', 'Refresh'), { attrs: 'data-ft-act="refresh"' })}
+        ${st.ssh ? '' : ic('external', tt('打开所在文件夹', 'Open in file manager'), { attrs: `data-ft-act="open" data-full="${esc(st.root)}"` })}
+        ${st.ssh ? '' : `<button type="button" class="b quiet" data-ft-act="code" data-full="${esc(st.root)}">VS Code</button>`}
+    </div><div class="pane-scroll flush"><div class="ft-tree">${renderTreeRows(st, '', 0)}</div></div>`
+}
+
+function buildChangesHtml(got) {
+    if (!got || !got.folder) {
+        return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
+    }
+    const wt = got.worktree || {}
+    const wtBanner = wt.is_worktree ? `<div class="wt-banner">
+        <div class="wt-info">${icon('branch', 14)}<b>${esc(wt.branch || '')}</b><span>→ ${esc(wt.base_branch || 'main')}</span><em>+${wt.ahead ?? wt.commits_ahead ?? 0} ${tt('提交', 'commits')}${wt.dirty ? ` · ${wt.dirty} ${tt('未提交', 'dirty')}` : ''}</em></div>
+        <div class="wt-btns">
+            <button type="button" class="b" data-wt-act="merge">${tt('合并到', 'Merge to')} ${esc(wt.base_branch || 'main')}</button>
+            <button type="button" class="b quiet danger" data-wt-act="discard">${tt('丢弃', 'Discard')}</button>
+        </div>
+    </div>` : ''
+    const files = Array.isArray(got.files) ? got.files : []
+    const header = `<div class="ft-bar">
+        <span class="ft-title">${icon('branch', 14)}<b>${esc(got.branch || got.folder)}</b><small>${files.length}</small></span>
+        <span class="grow"></span>
+        ${ic('retry', tt('刷新', 'Refresh'), { attrs: 'data-ch-act="refresh"' })}
+    </div>`
+    if (!files.length) return header + wtBanner + `<div class="pane-scroll">${empty(tt('工作区干净，暂无改动', 'No uncommitted changes'))}</div>`
+    const cards = files.map((f) => `<details class="df-card" open>
+        <summary class="df-head">
+            <span class="ft-st st-${esc(f.status[0] || 'M')}">${esc(f.status)}</span>
+            <span class="df-path" title="${esc(f.path)}">${esc(f.path)}</span>
+            <span class="df-stat">${f.added ? `<b class="c-done">+${f.added}</b>` : ''}${f.removed ? `<b class="c-failed">-${f.removed}</b>` : ''}</span>
+            <button type="button" class="b quiet" data-ch-open="${esc(f.path)}">${tt('查看', 'Open')}</button>
+            <button type="button" class="b quiet" data-ch-revert="${esc(f.path)}">${tt('撤销', 'Revert')}</button>
+        </summary>
+        <div class="pg-diff">${diffHtml(f.diff || '')}</div>
+    </details>`).join('')
+    return header + wtBanner + `<div class="pane-scroll"><div class="df-list">${cards}</div></div>`
 }
 
 const VIEWS = {
     async home(app, { force = false } = {}) {
         const snap = await fetchOverviewSnap(app, { force })
-        const { toolsHtml, prHtml, tasksHtml, goalsHtml, artHtml } = buildOverviewSections(app, snap, { mode: 'full' })
-        return `<div class="pane-scroll sp-home"><div class="sp-home-in">`
-            + `<div class="sp-search-row"><form class="sp-search-box">${icon('search', 14)}`
-            + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索工作区文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
-            + `</form>${ic('moreVert', tt('侧边栏操作', 'Side panel actions'), { act: 'overview-menu' })}`
-            + `<div class="sp-search-pop" hidden></div></div>`
-            + `${toolsHtml}${artHtml}${prHtml}${tasksHtml}${goalsHtml}`
-            + `</div></div>`
+        return buildSideHomeHtml(app, snap)
     },
     async newtab(app, opts) { return VIEWS.home(app, opts) },
     async overview(app) { return VIEWS.home(app) },
     async context(app) { return VIEWS.home(app) },
     async timeline() { return '<div class="tl-host"></div>' },
-    async artifact(app, { tab } = {}) {
-        const viewing = tab && tab.data ? tab.data.viewing : null
-        if (!viewing) return loading()
-        return `<div class="pane-scroll"><div class="art-view md">${markdown(viewing.text || '')}</div></div>`
-    },
+    async artifact(app, { tab } = {}) { return buildArtifactHtml(tab) },
+    async browser(app, { tab } = {}) { return buildBrowserHtml(app, tab) },
+    async file(app, { tab } = {}) { return buildFileHtml(tab) },
 
-    async browser(app, { tab } = {}) {
-        const st = (tab && tab.data) || { mode: 'preview', url: '', history: [], index: -1, nonce: 0 }
-        const run = runs(app).slice(-1)[0]
-        const hasUrl = !!st.url
-        const native = hasNativeBrowser()
-        const canBack = native ? hasUrl : st.index > 0
-        const canFwd = native ? hasUrl : (st.index >= 0 && st.index < st.history.length - 1)
-        const bar = `<div class="br-bar">
-            ${ic('arrowLeft', tt('后退', 'Back'), { act: 'br-back', attrs: canBack ? '' : 'disabled' })}
-            ${ic('arrowRight', tt('前进', 'Forward'), { act: 'br-fwd', attrs: canFwd ? '' : 'disabled' })}
-            ${ic('retry', tt('刷新', 'Reload'), { act: 'br-reload', attrs: hasUrl ? '' : 'disabled' })}
-            <form class="br-form"><input class="field br-url" value="${esc(st.url)}" spellcheck="false" aria-label="URL" placeholder="${tt('输入网址按回车打开…', 'Enter a URL and press Enter…')}"></form>
-            <button type="button" class="br-agent-tog${st.mode === 'agent' ? ' on' : ''}" data-act="br-agent" data-tip="${esc(tt('切换 Agent 浏览器视图', 'Toggle Agent browser view'))}">${tt('Agent 视图', 'Agent')}</button>
-            ${ic('external', tt('在外部浏览器打开', 'Open in external browser'), { act: 'br-ext', attrs: hasUrl ? '' : 'disabled' })}
-        </div>`
-        if (st.mode === 'agent') {
-            if (!run) return bar + `<div class="br-blank">${icon('browser', 24)}<b>${tt('暂无 Agent 浏览器画面', 'No agent browser view')}</b></div>`
-            return bar + `<div class="frame"><img class="shot" alt="${esc(tt('浏览器画面', 'Browser view'))}" src="/api/app/screen?run=${encodeURIComponent(run)}&t=${Date.now()}"></div>`
-        }
-        if (!hasUrl) {
-            return bar + `<div class="br-blank">${icon('browser', 24)}<p>${tt('在上方地址栏输入网址', 'Enter a URL in the address bar above')}</p></div>`
-        }
-        const safeUrl = normalizeBrowserUrl(st.url)
-        if (native) {
-            // Mounted by Tauri native child WebView (Window::add_child) strictly aligned to this stage.
-            return bar + `<div class="br-stage is-native" data-native-browser="1"></div>`
-        }
-        if (isLocalUrl(safeUrl)) {
-            return bar + `<div class="br-stage is-local"><iframe class="br-frame" src="${esc(safeUrl)}" data-nonce="${st.nonce}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe></div>`
-        }
-        return bar + `<div class="br-blank">${icon('browser', 24)}<b>${esc(safeUrl)}</b><div class="br-blank-acts"><button type="button" class="b" data-act="br-ext">${icon('external', 13)}${tt('在新标签页打开', 'Open in new tab')}</button><button type="button" class="b quiet" data-act="br-agent">${tt('Agent 视图', 'Agent view')}</button></div></div>`
-    },
-
-    async file(app, { tab } = {}) {
-        const f = tab && tab.data ? tab.data.viewing : null
-        if (!f) return loading()
-        const header = `<div class="ft-bar">
-            <button type="button" class="b quiet" data-fv="tree">${icon('files', 13)}${tt('文件树', 'Files')}</button>
-            <span class="ft-crumb" title="${esc(f.path)}">${esc(f.path)}</span>
-            <span class="grow"></span>
-            <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
-            ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
-            ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
-        </div>`
-        if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size))
-        const highlighted = highlightCode(f.text || '', f.language)
-        const codeLines = splitHighlightedLines(highlighted)
-        const lineCount = Math.max(1, f.lines || codeLines.length || 1)
-        const targetLine = tab && tab.data ? tab.data.targetLine : null
-        const hl = targetLine && targetLine <= lineCount ? targetLine : null
-        const nums = Array.from({ length: lineCount }, (_, i) => {
-            const n = i + 1
-            return `<span class="fv-ln${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${n}</span>`
-        }).join('')
-        const bodyLines = Array.from({ length: lineCount }, (_, i) => {
-            const n = i + 1
-            const content = codeLines[i] !== undefined ? codeLines[i] : ''
-            return `<span class="fv-line${n === hl ? ' fv-line-hl' : ''}" data-line="${n}">${content || ' '}</span>`
-        }).join('')
-        return header + `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${hl ? ` · L${hl}` : ''}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
-            + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
-    },
-
-    async files(app) {
+    async files(app, { hadImmediate = false } = {}) {
         const st = getFileState(app.chat)
         const got = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: '' })
-        if (!got) return broke('/api/app/place_tree')
+        if (!got) return hadImmediate ? null : broke('/api/app/place_tree')
+        st.loaded = true
         if (!got.folder) {
-            return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
+            st.root = ''; st.folder = ''; st.ssh = false; st.expanded.clear(); st.children.clear()
+            return buildFilesHtml(st)
         }
         if (st.root !== got.root) { st.root = got.root; st.folder = got.folder; st.expanded.clear(); st.children.clear() }
+        st.folder = got.folder
         st.ssh = !!got.ssh
         st.children.set('', got.entries || [])
-        return `<div class="ft-bar">
-            <span class="ft-title" title="${esc(got.root)}">${icon(got.ssh ? 'server' : 'folder', 14)}<b>${esc(got.folder)}</b></span>
-            <span class="grow"></span>
-            ${ic('retry', tt('刷新', 'Refresh'), { attrs: 'data-ft-act="refresh"' })}
-            ${got.ssh ? '' : ic('external', tt('打开所在文件夹', 'Open in file manager'), { attrs: `data-ft-act="open" data-full="${esc(got.root)}"` })}
-            ${got.ssh ? '' : `<button type="button" class="b quiet" data-ft-act="code" data-full="${esc(got.root)}">VS Code</button>`}
-        </div><div class="pane-scroll flush"><div class="ft-tree">${renderTreeRows(st, '', 0)}</div></div>`
+        return buildFilesHtml(st)
     },
 
-    async changes(app) {
+    async changes(app, { hadImmediate = false } = {}) {
         const got = await get('/api/app/place_changes', { identity: app.identity.id, ...chatScope(app) })
-        if (!got) return broke('/api/app/place_changes')
-        if (!got.folder) {
-            return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
-        }
-        const wt = got.worktree || {}
-        const wtBanner = wt.is_worktree ? `<div class="wt-banner">
-            <div class="wt-info">${icon('branch', 14)}<b>${esc(wt.branch || '')}</b><span>→ ${esc(wt.base_branch || 'main')}</span><em>+${wt.ahead ?? wt.commits_ahead ?? 0} ${tt('提交', 'commits')}${wt.dirty ? ` · ${wt.dirty} ${tt('未提交', 'dirty')}` : ''}</em></div>
-            <div class="wt-btns">
-                <button type="button" class="b" data-wt-act="merge">${tt('合并到', 'Merge to')} ${esc(wt.base_branch || 'main')}</button>
-                <button type="button" class="b quiet danger" data-wt-act="discard">${tt('丢弃', 'Discard')}</button>
-            </div>
-        </div>` : ''
-        const header = `<div class="ft-bar">
-            <span class="ft-title">${icon('branch', 14)}<b>${esc(got.branch || got.folder)}</b><small>${got.files.length}</small></span>
-            <span class="grow"></span>
-            ${ic('retry', tt('刷新', 'Refresh'), { attrs: 'data-ch-act="refresh"' })}
-        </div>`
-        if (!got.files.length) return header + wtBanner + `<div class="pane-scroll">${empty(tt('工作区干净，暂无改动', 'No uncommitted changes'))}</div>`
-        const cards = got.files.map((f) => `<details class="df-card" open>
-            <summary class="df-head">
-                <span class="ft-st st-${esc(f.status[0] || 'M')}">${esc(f.status)}</span>
-                <span class="df-path" title="${esc(f.path)}">${esc(f.path)}</span>
-                <span class="df-stat">${f.added ? `<b class="c-done">+${f.added}</b>` : ''}${f.removed ? `<b class="c-failed">-${f.removed}</b>` : ''}</span>
-                <button type="button" class="b quiet" data-ch-open="${esc(f.path)}">${tt('查看', 'Open')}</button>
-                <button type="button" class="b quiet" data-ch-revert="${esc(f.path)}">${tt('撤销', 'Revert')}</button>
-            </summary>
-            <div class="pg-diff">${diffHtml(f.diff || '')}</div>
-        </details>`).join('')
-        return header + wtBanner + `<div class="pane-scroll"><div class="df-list">${cards}</div></div>`
+        if (!got) return hadImmediate ? null : broke('/api/app/place_changes')
+        changesState.set(app.chat, got)
+        return buildChangesHtml(got)
     },
 }
 
@@ -1593,7 +1819,7 @@ function wireView(app, pane, shown, activeTab = null) {
         pane.onclick = async (e) => {
             const fa = e.target.closest('[data-ft-act]')
             if (fa) {
-                if (fa.dataset.ftAct === 'refresh') { st.children.clear(); render(app, { force: true }) }
+                if (fa.dataset.ftAct === 'refresh') { st.loaded = false; st.children.clear(); render(app, { force: true }) }
                 else if (fa.dataset.ftAct === 'open') { const r = await post('/api/app/open_path', { path: fa.dataset.full }); if (!r.ok) said(r) }
                 else if (fa.dataset.ftAct === 'code') { const r = await post('/api/app/open_path', { path: fa.dataset.full, editor: 'code' }); if (!r.ok) said(r) }
                 return
@@ -1602,12 +1828,17 @@ function wireView(app, pane, shown, activeTab = null) {
             if (!row) return
             const rel = row.dataset.ftPath
             if (row.dataset.ftDir === '1') {
-                if (st.expanded.has(rel)) { st.expanded.delete(rel); render(app, { force: true }); return }
+                const redrawTree = () => {
+                    const tree = pane.querySelector('.ft-tree')
+                    if (tree) tree.innerHTML = renderTreeRows(st, '', 0)
+                    else render(app, { force: false })
+                }
+                if (st.expanded.has(rel)) { st.expanded.delete(rel); redrawTree(); return }
                 const sub = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: rel })
                 if (!sub) return said(failed.get('/api/app/place_tree'))
                 st.children.set(rel, sub.entries || [])
                 st.expanded.add(rel)
-                render(app, { force: true })
+                redrawTree()
             } else {
                 openFile(app, rel)
             }
@@ -1616,7 +1847,7 @@ function wireView(app, pane, shown, activeTab = null) {
     if (shown === 'changes') {
         pane.onclick = async (e) => {
             const ref = e.target.closest('[data-ch-act="refresh"]')
-            if (ref) { render(app, { force: true }); return }
+            if (ref) { changesState.delete(app.chat); render(app, { force: true }); return }
             const op = e.target.closest('[data-ch-open]')
             if (op) { e.preventDefault(); openFile(app, op.dataset.chOpen); return }
             const rev = e.target.closest('[data-ch-revert]')
@@ -1635,6 +1866,7 @@ function wireView(app, pane, shown, activeTab = null) {
                 const r = await post('/api/agent/worktree', { action: act, identity: app.identity.id, chat: app.chat })
                 if (!r.ok) return said(r)
                 toast(act === 'merge' ? tt('已合并到主分支', 'Merged into base branch') : tt('已丢弃 Worktree', 'Worktree discarded'))
+                changesState.delete(app.chat)
                 await app.refreshList()
                 render(app, { force: true })
                 refreshWorkspaceStats(app)
