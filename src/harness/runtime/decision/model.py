@@ -172,6 +172,24 @@ def chat_part(part):
 
 
 BUILT_IN = ("openrouter", "openai_chat")
+
+
+def uses_native_tools_config(main: dict | None, runtime: dict | None = None) -> bool:
+    """SSOT decision for whether a model/runtime config uses native OpenAI `tools=[...]`
+    instead of XML `<python>`/`<done>` text blocks."""
+    if isinstance(runtime, dict) and runtime.get("mode", "program") == "direct":
+        return False
+    if not isinstance(main, dict):
+        return False
+    provider = str(main.get("backend", "openrouter") or "openrouter")
+    if provider not in BUILT_IN:
+        return False
+    mode = str(main.get("tool_calling") or "auto").strip().lower()
+    if mode == "text":
+        return False
+    if mode == "native":
+        return True
+    return bool(main.get("model"))
 # Prompt caching. Most providers cache the prefix of a request by themselves; those here
 # cache up to a mark (OpenRouter: Anthropic's models and Alibaba's Qwen). The request
 # marks the system prompt and the last part of its last message, so that what a call read
@@ -253,11 +271,11 @@ class ChatModel:
         """Whether this model should receive OpenAI-format `tools=[...]` instead of XML tags."""
         if self.packaged:
             return False
-        if self.tool_calling == "native":
-            return True
-        if self.tool_calling == "text":
-            return False
-        return self.provider in ("openrouter", "openai_chat") and bool(self.model)
+        return uses_native_tools_config({
+            "backend": self.provider,
+            "model": self.model,
+            "tool_calling": self.tool_calling,
+        })
 
     def payload(self, system: str, messages: list[dict], *, tools: list[dict] | None = None) -> dict:
         """The request body: `system` and the harness messages as chat messages, optional

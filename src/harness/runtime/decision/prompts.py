@@ -54,13 +54,14 @@ from harness.paths import locate
 # `strict_purpose`: runtime.purpose == "required" (programs must declare until(...) and
 # expect(...) before acting).
 FEATURES = ("step_limit", "channels", "think_while_acting", "vision_service", "look", "senses", "pauses", "machine",
-            "strict_reflex", "strict_purpose")
+            "strict_reflex", "strict_purpose", "native_tools")
 
 
-def features_for(runtime: dict, channels: bool = False, *, embodiment=None) -> set[str]:
+def features_for(runtime: dict, channels: bool = False, *, embodiment=None, main: dict | None = None) -> set[str]:
     """The prompt features of a runtime configuration (its observation contract), and
     `channels` when the embodiment declares channels."""
     from harness.embodiments import KINDS
+    from harness.runtime.decision.model import uses_native_tools_config
 
     kind = KINDS[embodiment] if embodiment is not None else None
     features = set(kind.prompt_features if kind else ())
@@ -78,6 +79,8 @@ def features_for(runtime: dict, channels: bool = False, *, embodiment=None) -> s
         features.add("strict_reflex")
     if runtime.get("purpose", "required") == "required":
         features.add("strict_purpose")
+    if uses_native_tools_config(main, runtime):
+        features.add("native_tools")
     return features | ({"channels"} if channels else set())
 
 

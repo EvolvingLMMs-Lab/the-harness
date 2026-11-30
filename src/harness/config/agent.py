@@ -631,7 +631,7 @@ def resolve_agent(agent=None, *, model=None, deploy=None, strict: bool = False, 
     texts = []
     for source in sources:
         source = Path(source)
-        features = features_for(runtime, channels, embodiment=embodiment)
+        features = features_for(runtime, channels, embodiment=embodiment, main=main)
         texts.append(assemble_prompt(source, runtime["skills"], features=features,
                                      installed=runtime.get("installed_skills", ()),
                                      agent_skills=runtime.get("agent_skills"), embodiment=embodiment) if source.is_dir()

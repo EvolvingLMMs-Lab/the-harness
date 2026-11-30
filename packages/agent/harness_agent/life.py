@@ -2089,7 +2089,7 @@ class Life:
         if self._chat_mode(chat) == "plan":
             if native_agent:
                 lines.append('Mode: Plan. Read-only: inspect if needed, then publish the full design/implementation plan '
-                             "to this chat's Artifact panel by calling the host MCP tool "
+                             "to this chat's Artifact panel by calling the host tool "
                              'life__write_artifact(name="implementation_plan.md", title="short title", '
                              'summary="1-2 sentence summary", content="# ...", request_approval=True) '
                              '(do not write only to a private/local agent artifact directory), '
@@ -2104,7 +2104,7 @@ class Life:
         else:
             if native_agent:
                 lines.append('For a full design/implementation plan or spec before coding, publish it to this chat\'s '
-                             'Artifact panel with the host MCP tool life__write_artifact(name="implementation_plan.md", '
+                             'Artifact panel with the host tool life__write_artifact(name="implementation_plan.md", '
                              'title="...", summary="...", content="# ...", request_approval=True) instead of a '
                              'private/local agent artifact folder so the owner can review and approve it directly in the app '
                              '(do not create artifacts for short Q&A).')
@@ -3406,7 +3406,7 @@ WAKE_NATIVE = """You were woken autonomously by an observation or due item.
 Let your SOUL.md govern how you respond — every option below is an equal first-class choice:
 - Speak to your owner (plain text) if your character and judgment say it is worth saying.
 - Perform read-only inspection or bounded work allowed by the place's proactive policy.
-- Leave a follow-up intention with the host MCP tool life__intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
+- Leave a follow-up intention with the host tool life__intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
   or refine a recurring reaction rule with life__tree_evolve(...).
 - End silently by calling end_turn_silent(reason="...") whenever silence fits your SOUL.md or nothing is needed.
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
@@ -3416,7 +3416,7 @@ life.calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|r
 repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
 store it with life.remember(...) and do not do that kind of thing on your own."""
 
-CALENDAR_NATIVE = """Your calendar is an ordinary calendar you and your owner both use. Add entries with the host MCP tool
+CALENDAR_NATIVE = """Your calendar is an ordinary calendar you and your owner both use. Add entries with the host tool
 life__calendar(title="...", at="ISO time or HH:MM", until=None, kind="goal|task|reminder|plan",
 repeat=None, mine=True); you are woken when an entry comes due. When your owner says not to do some kind of thing,
 store it with life__remember(...) and do not do that kind of thing on your own."""
@@ -3431,7 +3431,7 @@ or all/any/not of these. ANSWER is one of {"wake":True}, {"stop":True|{"place_ki
 {"remind":"text"}, {"skill":"name"}, {"nothing":True}. Preferences belong in life.remember(...), not the tree."""
 
 OWNER_REACTION_NATIVE = """When your owner tells you how to react to something and it is an objective condition needed even when
-you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree with the host MCP tool
+you are passive (an event, an outcome, a fact such as battery below 20%), add or evolve it in your tree with the host tool
 life__tree_evolve(op="add|edit|move|enable|disable|remove", name="short name", about="condition -> answer",
 when=CONDITION, do=ANSWER, under="learned_reactive|learned_proactive|None").
 CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]},

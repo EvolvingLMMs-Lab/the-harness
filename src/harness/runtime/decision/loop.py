@@ -99,6 +99,8 @@ CHECK_RAN = "Your check, run when the wait ended:\n{output}"
 # how it is answered.
 DECIDE_ASKED = ("Unit {unit} asks you, and waits for your answer: {question}{shown}\n"
                 "Answer it with <answer>your answer</answer>.")
+DECIDE_ASKED_NATIVE = ("Unit {unit} asks you, and waits for your answer: {question}{shown}\n"
+                       'Answer it by calling answer_program(answer="...").')
 NO_QUESTION = "No program of yours waits for an answer: nothing was answered."
 ANSWERED = "Unit {unit} has your answer."
 WAIT_ENDS = {"unit": "a unit you started ended", "message": "a message reached you", "event": "an event reached you",

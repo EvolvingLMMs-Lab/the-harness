@@ -3299,7 +3299,8 @@ class TaskRun:
             self._asked.append(record)
             self.trace.emit("decide", unit=record.get("unit"), question=record.get("question"))
             shown = record.get("show") or ""
-            self._put("note", NOW, decisions.DECIDE_ASKED.format(
+            tpl = decisions.DECIDE_ASKED_NATIVE if self.uses_native_tools else decisions.DECIDE_ASKED
+            self._put("note", NOW, tpl.format(
                 unit=record.get("unit") or "?", question=record.get("question") or "",
                 shown=f"\n{shown}" if shown else ""))
 
