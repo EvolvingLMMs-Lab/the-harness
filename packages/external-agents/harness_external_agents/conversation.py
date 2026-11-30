@@ -40,6 +40,18 @@ MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
 RESTRICTED_MODES = ("read-only", "readonly", "ask", "plan")
 
 
+def _parse_pos_int(value: Any) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    return None
+
+
+def _parse_nonneg_int(value: Any) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return int(value)
+    return None
+
+
 def _format_permission_description(tool: dict) -> str:
     title = str(tool.get("title") or "").strip()
     kind = str(tool.get("kind") or "").strip()
@@ -307,11 +319,8 @@ class AcpConversationRun:
         self._resumed_remote = False
         self._context_sent: str = ""
         self._history_seeded = False
-        self._window: int | None = (
-            int(self._backend_session["window"])
-            if isinstance((self._backend_session or {}).get("window"), (int, float))
-            else None
-        )
+        self._window: int | None = _parse_pos_int((self._backend_session or {}).get("window"))
+        self._context_used: int | None = _parse_nonneg_int((self._backend_session or {}).get("context_used"))
         self._cost: float = float((self._backend_session or {}).get("cost") or 0.0)
         self._in_turn = False
         self._cancelling = False
@@ -376,6 +385,7 @@ class AcpConversationRun:
                 "id": self._session_id,
                 "cwd": str(self.cwd),
                 "window": self._window,
+                **({"context_used": self._context_used} if self._context_used is not None else {}),
                 "cost": float(self._cost or 0.0),
             }
         if self._backend_session is not None:
@@ -387,9 +397,39 @@ class AcpConversationRun:
 
     # -- SharedAcpPeer callbacks ---------------------------------------------------------
 
+    def _apply_usage_update(self, update: dict, *, emit: bool = True) -> None:
+        with self._lock:
+            changed = False
+            size = _parse_pos_int(update.get("size"))
+            if size is not None and size != self._window:
+                self._window = size
+                changed = True
+            used = _parse_nonneg_int(update.get("used"))
+            if used is not None and used != self._context_used:
+                self._context_used = used
+                changed = True
+            amount = update.get("cost") or {}
+            if (
+                amount.get("currency") == "USD"
+                and isinstance(amount.get("amount"), (int, float))
+                and not isinstance(amount.get("amount"), bool)
+            ):
+                self._cost = float(amount["amount"])
+            ctx_used, ctx_win = self._context_used, self._window
+        if emit and changed and (ctx_used is not None or ctx_win is not None):
+            self.trace.emit(
+                "context_update",
+                context_tokens=ctx_used,
+                context_window=ctx_win,
+                source="reported" if ctx_used is not None else "unknown",
+            )
+
     def on_acp_update(self, update: dict) -> None:
         if self._replaying:
             self._replay_buffer.append(update)
+            return
+        if update.get("sessionUpdate") == "usage_update":
+            self._apply_usage_update(update, emit=True)
             return
         self._updates.put(update)
 
@@ -514,10 +554,16 @@ class AcpConversationRun:
                 shared.unregister(saved_sid, close_remote=False)
                 self._session_id = None
             finally:
+                if resumed:
+                    for replayed in list(self._replay_buffer):
+                        if isinstance(replayed, dict) and replayed.get("sessionUpdate") == "usage_update":
+                            self._apply_usage_update(replayed, emit=False)
                 self._replaying = False
                 self._replay_buffer.clear()
 
         if not resumed:
+            with self._lock:
+                self._context_used = None
             ans = peer.request(
                 "session/new",
                 {"cwd": str(self.cwd), "mcpServers": mcp_servers},
@@ -538,8 +584,17 @@ class AcpConversationRun:
             mode=self.mode,
             asking_modes=asking_modes,
         )
-        if self._window is None and window is not None:
-            self._window = window
+        with self._lock:
+            if self._window is None and window is not None:
+                self._window = window
+            ctx_used, ctx_win = self._context_used, self._window
+        if ctx_used is not None or ctx_win is not None:
+            self.trace.emit(
+                "context_update",
+                context_tokens=ctx_used,
+                context_window=ctx_win,
+                source="reported" if ctx_used is not None else "unknown",
+            )
 
         self._resumed_remote = resumed
         self._save()
@@ -827,11 +882,7 @@ class AcpConversationRun:
                             had_text_before_tool = True
                         self._emit_tool_update(update)
                     elif ukind == "usage_update":
-                        if isinstance(update.get("size"), (int, float)) and update["size"] > 0:
-                            self._window = int(update["size"])
-                        amount = update.get("cost") or {}
-                        if amount.get("currency") == "USD" and isinstance(amount.get("amount"), (int, float)):
-                            self._cost = float(amount["amount"])
+                        self._apply_usage_update(update, emit=True)
 
                 if lost_error is not None:
                     raise OSError(f"{self.agent} ended: {lost_error}")
@@ -864,12 +915,18 @@ class AcpConversationRun:
                     int(raw_usage.get(k) or 0) for k in ("inputTokens", "cachedReadTokens", "cachedWriteTokens")
                 )
                 output_tokens = int(raw_usage.get("outputTokens") or 0)
-                spent = max(0.0, float(self._cost or 0.0) - cost_before)
+                with self._lock:
+                    ctx_used = self._context_used
+                    ctx_win = self._window
+                    cost_now = float(self._cost or 0.0)
+                spent = max(0.0, cost_now - cost_before)
                 usage = {
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    "multi_step": True,
+                    **({"context_tokens": ctx_used} if ctx_used is not None else {}),
                     **({"cost_usd": spent} if spent > 0 else {}),
-                    **({"context_window": self._window} if self._window else {}),
+                    **({"context_window": ctx_win} if ctx_win else {}),
                 }
                 self.trace.emit("model_reply", text=reply_text, reasoning=reasoning_text, usage=usage)
 
@@ -912,13 +969,15 @@ class AcpConversationRun:
         if self._session_id:
             shared.unregister(self._session_id, close_remote=True)
             self._session_id = None
+        with self._lock:
+            self._context_used = None
         peer = shared.ensure_peer()
         mcp_servers = [self._tool_server.mcp_server_spec()] if self._tool_server else []
         ans = peer.request("session/new", {"cwd": str(self.cwd), "mcpServers": mcp_servers}).result(60)
         self._session_id = str(ans["sessionId"])
         shared.register(self._session_id, self)
         asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
-        configure_session(
+        _, window = configure_session(
             peer,
             self._session_id,
             ans,
@@ -928,6 +987,16 @@ class AcpConversationRun:
             model_options=self.model_options,
             mode=self.mode,
             asking_modes=asking_modes,
+        )
+        with self._lock:
+            if self._window is None and window is not None:
+                self._window = window
+            ctx_used, ctx_win = self._context_used, self._window
+        self.trace.emit(
+            "context_update",
+            context_tokens=ctx_used,
+            context_window=ctx_win,
+            source="reported" if ctx_used is not None else "unknown",
         )
         self._resumed_remote = False
         self._history_seeded = False

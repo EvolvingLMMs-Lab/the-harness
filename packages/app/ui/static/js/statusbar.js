@@ -35,23 +35,52 @@ export function closeContextInspector() {
     }
 }
 
-export function draw(app) {
-    const bar = $('.pg-status'), meta = $('.pg-status-meta')
-    if (!bar || !meta) return
-    let ctx = app.context[app.chat] || null
-    let used = ctx && (ctx.input_tokens || ctx.total_used || ctx.estimated_tokens) ? Number(ctx.input_tokens || ctx.total_used || ctx.estimated_tokens) : 0
-    let win = ctx && ctx.window ? Number(ctx.window) : 0
-    if (!used) {
-        const recs = app.records[app.chat] || []
+export function resolveContextUsage(ctx, recs = []) {
+    const hasCtx = !!(ctx && typeof ctx === 'object')
+    let win = hasCtx && ctx.window ? Number(ctx.window) : 0
+    let used = null
+    if (hasCtx) {
+        if (ctx.context_tokens != null) {
+            used = Number(ctx.context_tokens)
+        } else if (ctx.external || ctx.source === 'unknown') {
+            used = null
+        } else if (ctx.input_tokens != null || ctx.total_used != null || ctx.estimated_tokens != null) {
+            const raw = Number(ctx.input_tokens ?? ctx.total_used ?? ctx.estimated_tokens)
+            used = (win > 0 && raw > win) ? null : raw
+        }
+    }
+    if (used == null && (!hasCtx || (!ctx.external && ctx.source !== 'unknown'))) {
         for (let i = recs.length - 1; i >= 0; i--) {
-            if (recs[i].event === 'model_reply' && recs[i].usage && recs[i].usage.input_tokens) {
-                used = Number(recs[i].usage.input_tokens)
-                win = Number(recs[i].usage.window || recs[i].usage.context_window || 0)
+            const rec = recs[i]
+            const u = rec && rec.event === 'model_reply' && rec.usage
+            if (!u) continue
+            const rWin = Number(u.window || u.context_window || 0)
+            if (!win && rWin) win = rWin
+            if (u.context_tokens != null) {
+                used = Number(u.context_tokens)
                 break
+            }
+            if (!u.multi_step && u.input_tokens != null) {
+                const raw = Number(u.input_tokens)
+                if (!(win > 0 && raw > win)) {
+                    used = raw
+                    break
+                }
             }
         }
     }
-    const full = used && win ? Math.min(100, Math.round((used / win) * 100)) : null
+    if (used != null && (!Number.isFinite(used) || used < 0)) used = null
+    if (!Number.isFinite(win) || win < 0) win = 0
+    return { used, win }
+}
+
+export function draw(app) {
+    const bar = $('.pg-status'), meta = $('.pg-status-meta')
+    if (!bar || !meta) return
+    const ctx = app.context[app.chat] || null
+    const { used, win } = resolveContextUsage(ctx, app.records[app.chat] || [])
+    const showUsed = used != null && (used > 0 || (ctx && ctx.source === 'reported'))
+    const full = showUsed && win ? Math.min(100, Math.round((used / win) * 100)) : null
     const row = app.row()
     const ws = (app.workspaceStats && app.workspaceStats[app.chat]) || {}
     const branch = row.branch || ws.branch || ''
@@ -70,13 +99,16 @@ export function draw(app) {
         }
     }
     const rightParts = []
-    const ctxTip = used
+    const ctxTip = showUsed
         ? tt(`上下文 ${used.toLocaleString()}${win ? ' / ' + win.toLocaleString() : ''} · 点击查看上下文分析`,
             `Context ${used.toLocaleString()}${win ? ' / ' + win.toLocaleString() : ''} · Click for context breakdown`)
-        : tt('查看上下文占用分析', 'View context breakdown')
+        : win
+            ? tt(`上下文 — / ${win.toLocaleString()} · 点击查看上下文分析`,
+                `Context — / ${win.toLocaleString()} · Click for context breakdown`)
+            : tt('查看上下文占用分析', 'View context breakdown')
     const ctxLbl = full !== null
         ? tt(`上下文 ${full}%`, `Context ${full}%`)
-        : used
+        : showUsed
             ? tt(`上下文 ${fmtTokens(used)}`, `Context ${fmtTokens(used)}`)
             : tt('上下文', 'Context')
     const ctxTone = full === null ? '' : full >= 95 ? ' danger' : full >= 80 ? ' warn' : ''
@@ -89,35 +121,59 @@ export function draw(app) {
     if (meta._html !== html) { meta._html = html; meta.innerHTML = html }
 }
 
-function renderInspectorHtml(data) {
+export function renderInspectorHtml(data) {
     const bd = (data && data.breakdown) || {}
     const det = (data && data.details) || {}
+    const isExternal = !!(data && data.external)
     const win = Number(data && data.window) || 0
-    const used = Number((data && (data.input_tokens ?? data.total_used ?? data.estimated_tokens)) || 0)
-    const buf = Number(bd.autocompact_buffer || 0)
-    const denom = win || Math.max(1, used + buf)
-    const usedPct = win ? Math.min(100, Math.round((used / win) * 100)) : null
+    const rawUsed = data && (
+        data.context_tokens != null
+            ? data.context_tokens
+            : (isExternal || data.source === 'unknown')
+                ? null
+                : (data.input_tokens ?? data.total_used ?? data.estimated_tokens)
+    )
+    const used = rawUsed != null && Number.isFinite(Number(rawUsed)) && Number(rawUsed) >= 0 ? Number(rawUsed) : null
+    const buf = isExternal ? 0 : Number(bd.autocompact_buffer || 0)
+    const denom = win || Math.max(1, (used || 0) + buf)
+    const usedPct = (used != null && win) ? Math.min(100, Math.round((used / win) * 100)) : null
     const pctStr = (v) => (v == null ? '—' : `${((Number(v) / denom) * 100).toFixed(1)}%`)
 
-    const rows = [
-        { key: 'messages', color: '#2563eb', label: tt('消息', 'Messages'), val: Number(bd.messages || 0), seg: true },
-        { key: 'system_tools', color: '#ea580c', label: tt('系统工具', 'System tools'), val: Number(bd.system_tools || 0), seg: true },
-        { key: 'mcp_tools', color: '#059669', label: tt('MCP 工具', 'MCP tools'), val: Number(bd.mcp_tools || 0), seg: true },
-        { key: 'system_prompt', color: '#6b7280', label: tt('系统提示词', 'System prompt'), val: Number(bd.system_prompt || 0), seg: true },
-        { key: 'skills', color: '#7c8594', label: tt('技能 (Skills)', 'Skills'), val: Number(bd.skills || 0), seg: true },
-        { key: 'memory_files', color: '#8b95a5', label: tt('记忆文件', 'Memory files'), val: Number(bd.memory_files || 0), seg: true },
-        { key: 'rules_files', color: '#9ca3af', label: tt('规则文件', 'Rules'), val: Number(bd.rules_files || 0), seg: true },
-    ].filter((r) => r.val > 0 || r.key === 'messages' || r.key === 'system_prompt')
+    let rows
+    if (isExternal) {
+        rows = []
+        if (used != null) {
+            rows.push({ key: 'used', color: '#2563eb', label: tt('已使用', 'Used'), val: used, seg: true })
+            if (win > 0 && bd.free_space != null) {
+                rows.push({ key: 'free_space', color: 'var(--ar-raise)', label: tt('可用空间', 'Free space'), val: Number(bd.free_space), seg: false })
+            }
+        } else if (win > 0) {
+            rows.push({ key: 'window', color: 'var(--ar-raise)', label: tt('窗口上限', 'Context window'), val: win, seg: false, noPct: true })
+        }
+    } else {
+        rows = [
+            { key: 'messages', color: '#2563eb', label: tt('消息', 'Messages'), val: Number(bd.messages || 0), seg: true },
+            { key: 'system_tools', color: '#ea580c', label: tt('系统工具', 'System tools'), val: Number(bd.system_tools || 0), seg: true },
+            { key: 'mcp_tools', color: '#059669', label: tt('MCP 工具', 'MCP tools'), val: Number(bd.mcp_tools || 0), seg: true },
+            { key: 'system_prompt', color: '#6b7280', label: tt('系统提示词', 'System prompt'), val: Number(bd.system_prompt || 0), seg: true },
+            { key: 'skills', color: '#7c8594', label: tt('技能 (Skills)', 'Skills'), val: Number(bd.skills || 0), seg: true },
+            { key: 'memory_files', color: '#8b95a5', label: tt('记忆文件', 'Memory files'), val: Number(bd.memory_files || 0), seg: true },
+            { key: 'rules_files', color: '#9ca3af', label: tt('规则文件', 'Rules'), val: Number(bd.rules_files || 0), seg: true },
+        ].filter((r) => r.val > 0 || r.key === 'messages' || r.key === 'system_prompt')
 
-    if (buf > 0) {
-        rows.push({ key: 'autocompact_buffer', color: '#b4bcc8', label: tt('自动压缩缓冲区', 'Autocompact buffer'), val: buf, seg: true })
-    }
-    if (win > 0 && bd.free_space != null) {
-        rows.push({ key: 'free_space', color: 'var(--ar-raise)', label: tt('可用空间', 'Free space'), val: Number(bd.free_space), seg: false })
+        if (buf > 0) {
+            rows.push({ key: 'autocompact_buffer', color: '#b4bcc8', label: tt('自动压缩缓冲区', 'Autocompact buffer'), val: buf, seg: true })
+        }
+        if (win > 0 && bd.free_space != null) {
+            rows.push({ key: 'free_space', color: 'var(--ar-raise)', label: tt('可用空间', 'Free space'), val: Number(bd.free_space), seg: false })
+        }
     }
 
+    let remPct = 100
     const barSegs = rows.filter((r) => r.seg && r.val > 0).map((r) => {
-        const w = Math.max(0.8, (r.val / denom) * 100)
+        if (remPct <= 0) return ''
+        const w = Math.min(remPct, Math.max(0.8, (r.val / denom) * 100))
+        remPct -= w
         return `<i style="width:${w.toFixed(2)}%;background:${r.color}" title="${esc(r.label)}: ${esc(fmtTokens(r.val))}"></i>`
     }).join('')
 
@@ -125,7 +181,7 @@ function renderInspectorHtml(data) {
         + `<span class="ctx-sw" style="background:${r.color}"></span>`
         + `<span class="ctx-lbl">${esc(r.label)}</span>`
         + `<span class="ctx-tok">${esc(fmtTokens(r.val))}</span>`
-        + `<span class="ctx-pct">${esc(win ? pctStr(r.val) : '—')}</span></div>`).join('')
+        + `<span class="ctx-pct">${esc(win && !r.noPct ? pctStr(r.val) : '—')}</span></div>`).join('')
 
     const detailGroup = (label, items) => {
         if (!Array.isArray(items) || !items.length) return ''
@@ -139,14 +195,16 @@ function renderInspectorHtml(data) {
         detailGroup(tt('规则文件', 'Rules'), det.rules_files),
     ].filter(Boolean).join('')
 
-    const headRight = win ? `${fmtTokens(used)} / ${fmtTokens(win)}` : tt(`约 ${fmtTokens(used)} tokens`, `~${fmtTokens(used)} tokens`)
+    const headRight = used != null
+        ? (win ? `${fmtTokens(used)} / ${fmtTokens(win)}` : tt(`约 ${fmtTokens(used)} tokens`, `~${fmtTokens(used)} tokens`))
+        : (win ? `— / ${fmtTokens(win)}` : '—')
     const headLeft = usedPct !== null ? tt(`已使用 ${usedPct}%`, `${usedPct}% used`) : tt('上下文占用', 'Context usage')
     const metaSub = data && data.model ? `<span class="ctx-model">${esc(data.model)}</span>` : ''
 
     return `<div class="ctx-pop-head"><b>${tt('上下文', 'Context')}</b>${metaSub}</div>`
         + `<div class="ctx-pop-sum"><span>${esc(headLeft)}</span><span class="ctx-pop-ratio">${esc(headRight)}</span></div>`
         + `<div class="ctx-pop-bar" role="img" aria-label="${esc(headLeft)}">${barSegs}</div>`
-        + `<div class="ctx-pop-rows">${tableRows}</div>`
+        + (tableRows ? `<div class="ctx-pop-rows">${tableRows}</div>` : '')
         + (detailsHtml ? `<div class="ctx-pop-dets">${detailsHtml}</div>` : '')
         + `<div class="ctx-pop-foot">`
         + `<span class="ctx-pop-note">${data && data.summarized ? tt('已含历史摘要', 'Includes compacted summary') : tt(`${Number((data && data.messages) || 0)} 条消息`, `${Number((data && data.messages) || 0)} messages`)}</span>`

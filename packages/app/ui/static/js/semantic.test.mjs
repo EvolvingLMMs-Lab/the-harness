@@ -112,3 +112,103 @@ test('app.css binds semantic tokens accurately for PRs, statusbar warnings, conf
     assert.ok(css.includes('.ov-dot.done, .ov-dot.completed { background: var(--ar-outcome-done); }'))
     assert.ok(css.includes('.ov-dot.cancelled { background: var(--ar-outcome-cancelled); }'))
 })
+
+test('statusbar resolveContextUsage separates ACP occupancy from cumulative multi-step tokens', () => {
+    // External ACP with reported context_tokens uses exact occupancy, ignoring multi-step billing input_tokens.
+    assert.deepEqual(
+        statusbar.resolveContextUsage(
+            { context_tokens: 142000, window: 1048576, external: true, source: 'reported' },
+            [{ event: 'model_reply', usage: { input_tokens: 13933816, context_window: 1048576, multi_step: true } }],
+        ),
+        { used: 142000, win: 1048576 },
+    )
+    // External ACP without context_tokens stays unknown instead of falling back to cumulative billing tokens.
+    assert.deepEqual(
+        statusbar.resolveContextUsage(
+            { context_tokens: null, window: 1048576, external: true, source: 'unknown' },
+            [{ event: 'model_reply', usage: { input_tokens: 13933816, context_window: 1048576, multi_step: true } }],
+        ),
+        { used: null, win: 1048576 },
+    )
+    // Legacy corrupted record (input_tokens > window without context_tokens) is rejected rather than pinning 100%.
+    assert.deepEqual(
+        statusbar.resolveContextUsage({ input_tokens: 13933816, window: 1048576 }, []),
+        { used: null, win: 1048576 },
+    )
+    // Multi-step model_reply fallback is ignored when context_tokens is absent.
+    assert.deepEqual(
+        statusbar.resolveContextUsage(null, [
+            { event: 'model_reply', usage: { input_tokens: 900000, context_window: 1048576, multi_step: true } },
+        ]),
+        { used: null, win: 1048576 },
+    )
+    // Single-step native model_reply fallback continues working.
+    assert.deepEqual(
+        statusbar.resolveContextUsage(null, [
+            { event: 'model_reply', usage: { input_tokens: 48000, context_window: 200000 } },
+        ]),
+        { used: 48000, win: 200000 },
+    )
+})
+
+test('statusbar inspector renders Option A for external ACP and preserves full breakdown for native chats', () => {
+    const extReported = statusbar.renderInspectorHtml({
+        context_tokens: 142000,
+        window: 1048576,
+        model: 'gemini-4-neon',
+        external: true,
+        source: 'reported',
+        messages: 8,
+        breakdown: { used: 142000, free_space: 906576 },
+        details: {
+            memory_files: [{ name: 'Global memory (3)', tokens: 3200 }],
+            skills: [{ name: 'audit', tokens: 500 }],
+            rules_files: [{ name: 'AGENTS.md', tokens: 3192 }],
+            mcp_tools: [],
+        },
+    })
+    assert.ok(extReported.includes('14%'), `expected 14% in external inspector, got: ${extReported}`)
+    assert.ok(!extReported.includes('100%'), 'external inspector must not pin at 100%')
+    assert.ok(!extReported.includes('System tools') && !extReported.includes('系统工具'), 'must not fabricate native system tools row')
+    assert.ok(!extReported.includes('System prompt') && !extReported.includes('系统提示词'), 'must not fabricate native system prompt row')
+    assert.ok(!extReported.includes('Autocompact') && !extReported.includes('自动压缩缓冲区'), 'must not fabricate autocompact buffer')
+    assert.ok(extReported.includes('AGENTS.md'), 'must keep expandable Harness rules details')
+    assert.ok(extReported.includes('data-ctx-compact'), 'must keep compact action button')
+
+    const extUnknown = statusbar.renderInspectorHtml({
+        context_tokens: null,
+        window: 1048576,
+        model: 'gemini-4-neon',
+        external: true,
+        source: 'unknown',
+        messages: 8,
+        breakdown: { used: null, free_space: null },
+        details: {},
+    })
+    assert.ok(extUnknown.includes('— / '), `expected unknown ratio '— / ...', got: ${extUnknown}`)
+    assert.ok(!extUnknown.includes('100%'), 'unknown external occupancy must not display 100%')
+
+    const nativeHtml = statusbar.renderInspectorHtml({
+        context_tokens: 48000,
+        window: 200000,
+        model: 'claude-sonnet',
+        external: false,
+        source: 'reported',
+        messages: 6,
+        breakdown: {
+            messages: 35000,
+            system_tools: 1800,
+            mcp_tools: 0,
+            system_prompt: 700,
+            skills: 2500,
+            memory_files: 3000,
+            rules_files: 5000,
+            autocompact_buffer: 6600,
+            free_space: 145400,
+        },
+        details: {},
+    })
+    assert.ok(nativeHtml.includes('24%'), `expected 24% in native inspector, got: ${nativeHtml}`)
+    assert.ok(nativeHtml.includes('System tools') || nativeHtml.includes('系统工具'))
+    assert.ok(nativeHtml.includes('Autocompact buffer') || nativeHtml.includes('自动压缩缓冲区'))
+})

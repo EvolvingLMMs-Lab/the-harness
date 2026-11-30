@@ -1114,9 +1114,15 @@ class Chat(Commands):
             self.app.invalidate()
             return
         if kind == "model_reply" and record.get("role") in (None, "dialogue") and getattr(conversation, "context", None) is None:
-            # A host that does not say the context in use: the last call's tokens are it.
+            # A host that does not say the context in use: prefer reported context_tokens;
+            # never substitute multi-step cumulative input_tokens for window occupancy.
             usage = record.get("usage") or {}
-            tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            if usage.get("context_tokens") is not None:
+                tokens = int(usage["context_tokens"])
+            elif not usage.get("multi_step"):
+                tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            else:
+                tokens = 0
             if tokens:
                 self.context = {"tokens": tokens, "window": usage.get("context_window")}
         out = []

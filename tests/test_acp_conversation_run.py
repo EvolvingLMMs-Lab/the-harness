@@ -194,6 +194,25 @@ for raw in sys.stdin:
             send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 12, "outputTokens": 4}}})
             continue
 
+        if "usage_multi_step" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "usage_update", "used": 85000, "size": 1048576,
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "ms-1", "kind": "execute", "title": "pytest", "status": "completed",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "usage_update", "used": 142000, "size": 1048576, "cost": {"currency": "USD", "amount": 0.12},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done multi-step"},
+            }}})
+            # Cumulative billing tokens across many internal calls far exceed the 1M window.
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {
+                "inputTokens": 1933816, "cachedReadTokens": 12000000, "outputTokens": 60496,
+            }}})
+            continue
+
         if "DO_PERMISSION" in text:
             req_id += 1
             send({
@@ -724,6 +743,96 @@ class AcpConversationRunTests(unittest.TestCase):
                     self.assertNotIn("Run Run", line)
             finally:
                 sess.close()
+
+    def test_usage_update_tracks_context_occupancy_distinct_from_cumulative_turn_tokens(self):
+        project_dir = self.root / "usage-multi-proj"
+        project_dir.mkdir()
+        run = AcpConversationRun(
+            _DummyConfig(),
+            self.root / "usage-multi",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            peer_pool=self.pool,
+        )
+        trace_events: list[dict] = []
+        run.trace.subscribe(trace_events.append)
+        done_ev = threading.Event()
+        outcome: list[tuple] = []
+        run.on_turn_done = lambda reason, res: (outcome.append((reason, res)), done_ev.set())
+        thread = self._start_run(run)
+        try:
+            run.send_message("usage_multi_step")
+            self.assertTrue(done_ev.wait(timeout=15), f"turn did not finish: {run.summary}")
+            self.assertEqual(outcome[-1], ("reply", "done multi-step"))
+
+            ctx_updates = [e for e in trace_events if e.get("event") == "context_update"]
+            self.assertGreaterEqual(len(ctx_updates), 2)
+            self.assertEqual(ctx_updates[-1]["context_tokens"], 142000)
+            self.assertEqual(ctx_updates[-1]["context_window"], 1048576)
+            self.assertEqual(ctx_updates[-1]["source"], "reported")
+
+            replies = [e for e in trace_events if e.get("event") == "model_reply"]
+            self.assertEqual(len(replies), 1)
+            usage = replies[0]["usage"]
+            # Cumulative turn billing stays intact on input_tokens, while context_tokens carries occupancy.
+            self.assertEqual(usage["input_tokens"], 13933816)
+            self.assertEqual(usage["output_tokens"], 60496)
+            self.assertEqual(usage["context_tokens"], 142000)
+            self.assertEqual(usage["context_window"], 1048576)
+            self.assertTrue(usage["multi_step"])
+
+            saved = json.loads((run.directory / "conversation.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["backend_session"]["context_used"], 142000)
+            self.assertEqual(saved["backend_session"]["window"], 1048576)
+
+            # Compaction reset clears stale occupancy and emits context_update(None).
+            run.reset_after_compact("short summary")
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if any(
+                    e.get("event") == "context_update" and e.get("context_tokens") is None
+                    for e in trace_events
+                ):
+                    break
+                time.sleep(0.05)
+            cleared = [e for e in trace_events if e.get("event") == "context_update" and e.get("context_tokens") is None]
+            self.assertTrue(cleared)
+            self.assertEqual(cleared[-1]["source"], "unknown")
+        finally:
+            run.close()
+            thread.join(timeout=5)
+
+    def test_usage_update_without_used_never_substitutes_cumulative_tokens(self):
+        project_dir = self.root / "usage-no-used-proj"
+        project_dir.mkdir()
+        run = AcpConversationRun(
+            _DummyConfig(),
+            self.root / "usage-no-used",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            peer_pool=self.pool,
+        )
+        trace_events: list[dict] = []
+        run.trace.subscribe(trace_events.append)
+        done_ev = threading.Event()
+        outcome: list[tuple] = []
+        run.on_turn_done = lambda reason, res: (outcome.append((reason, res)), done_ev.set())
+        thread = self._start_run(run)
+        try:
+            # Default stub emits usage_update with size=256000 and no `used`, plus PromptResponse inputTokens=42.
+            run.send_message("plain hello")
+            self.assertTrue(done_ev.wait(timeout=15), f"turn did not finish: {run.summary}")
+            self.assertEqual(outcome[-1][0], "reply")
+            replies = [e for e in trace_events if e.get("event") == "model_reply"]
+            self.assertEqual(len(replies), 1)
+            usage = replies[0]["usage"]
+            self.assertEqual(usage["input_tokens"], 42)
+            self.assertEqual(usage["context_window"], 256000)
+            self.assertTrue(usage["multi_step"])
+            self.assertNotIn("context_tokens", usage)
+        finally:
+            run.close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

@@ -364,6 +364,8 @@ class ChatModel:
                        # An ACP agent: whether its session went on or a new one took the whole conversation,
                        # and the tokens its model can read at most, where it says.
                        **({"session": usage["session"]} if usage.get("session") else {}),
+                       **({"context_tokens": int(usage["context_tokens"])}
+                          if usage.get("context_tokens") is not None else {}),
                        **({"context_window": int(usage["context_window"])} if usage.get("context_window") else {})},
                 response_id=body.get("id"),
                 seconds=time.perf_counter() - started,

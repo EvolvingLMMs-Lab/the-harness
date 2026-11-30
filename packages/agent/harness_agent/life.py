@@ -374,34 +374,84 @@ class Life:
             return job.result
         return {"queued": job.id, "chat": chat}
 
-    def context_summary(self, chat) -> dict:
-        """Lightweight context summary (input_tokens, window, model) without file scans."""
-        chat_name = self._chat(chat)
-        state = getattr(self.sessions.get(chat_name), "state", None)
+    def _context_state(self, chat_name: str) -> tuple[dict, dict, bool]:
+        """Load session state, normalized context occupancy, and whether the chat runs an
+        external ACP agent (whose prompt assembly is opaque to Harness)."""
+        sess = self.sessions.get(chat_name)
+        state = getattr(sess, "state", None)
         if state is None:
             try:
                 state = read(self.identity.directory / "sessions" / chat_name / "state.json", {})
             except (OSError, ValueError):
                 state = {}
-        last = state.get("context") if isinstance(state, dict) else None
-        if not isinstance(last, dict):
-            last = {}
-        return {
-            "input_tokens": last.get("input_tokens"),
-            "window": last.get("window"),
+        if not isinstance(state, dict):
+            state = {}
+        last = state.get("context") if isinstance(state.get("context"), dict) else {}
+        is_external = bool(
+            last.get("external")
+            or getattr(getattr(sess, "_task_run", None), "native_agent", False)
+            or getattr(getattr(sess, "chat", None), "backend", None) == "acp"
+        )
+        if not is_external:
+            try:
+                conv = read(self.identity.directory / "sessions" / chat_name / "run" / "conversation.json", {})
+                if isinstance(conv, dict) and isinstance(conv.get("backend_session"), dict) and conv["backend_session"].get("agent"):
+                    is_external = True
+            except (OSError, ValueError):
+                pass
+        raw_win = last.get("window")
+        window = int(raw_win) if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and raw_win > 0 else None
+        raw_ctx = last.get("context_tokens")
+        if isinstance(raw_ctx, (int, float)) and not isinstance(raw_ctx, bool) and raw_ctx >= 0:
+            context_tokens = int(raw_ctx)
+            source = str(last.get("source") or "reported")
+        elif "context_tokens" in last or last.get("source") == "unknown":
+            context_tokens = None
+            source = "unknown"
+        else:
+            raw_in = last.get("input_tokens")
+            if isinstance(raw_in, (int, float)) and not isinstance(raw_in, bool) and raw_in >= 0:
+                val = int(raw_in)
+                # Legacy multi-step ACP sessions wrote cumulative billing tokens into input_tokens
+                # (often far exceeding the model window). Reject stale values > window as invalid.
+                if window and val > window:
+                    context_tokens = None
+                    source = "unknown"
+                else:
+                    context_tokens = val
+                    source = "reported"
+            else:
+                context_tokens = None
+                source = "unknown"
+        normalized = {
+            "context_tokens": context_tokens,
+            "input_tokens": context_tokens,
+            "output_tokens": last.get("output_tokens"),
+            "window": window,
             "model": last.get("model"),
+            "time": last.get("time"),
+            "source": source,
+            "external": is_external,
+        }
+        return state, normalized, is_external
+
+    def context_summary(self, chat) -> dict:
+        """Lightweight context summary (context_tokens, window, model) without file scans."""
+        chat_name = self._chat(chat)
+        _, ctx, _ = self._context_state(chat_name)
+        return {
+            "context_tokens": ctx["context_tokens"],
+            "input_tokens": ctx["context_tokens"],
+            "window": ctx["window"],
+            "model": ctx["model"],
+            "source": ctx["source"],
+            "external": ctx["external"],
         }
 
     def context(self, chat) -> dict:
         """How full `chat`'s context is, with real per-category token breakdown and expandable details."""
         chat_name = self._chat(chat)
-        state = getattr(self.sessions.get(chat_name), "state", None)
-        if state is None:
-            try:
-                state = read(self.identity.directory / "sessions" / chat_name / "state.json", {})
-            except (OSError, ValueError):
-                state = {}
-        last = state.get("context") or {}
+        state, last, is_external = self._context_state(chat_name)
 
         def _est_tokens(text) -> int:
             if not text:
@@ -511,24 +561,60 @@ class Life:
             pass
         mcp_tokens = sum(i["tokens"] for i in mcp_items)
 
-        reported_in = last.get("input_tokens")
+        reported_ctx = last.get("context_tokens")
         window = last.get("window")
+        if is_external:
+            # External ACP agents assemble their own prompt (system prompt, built-in tools,
+            # tool outputs, files). Report real ACP `usage_update.used / size` without
+            # fabricating native Harness prompt categories.
+            total_used = reported_ctx
+            source = "reported" if reported_ctx is not None else "unknown"
+            free_tokens = max(0, int(window) - total_used) if (window and total_used is not None) else None
+            return {
+                "context_tokens": reported_ctx,
+                "input_tokens": reported_ctx,
+                "output_tokens": last.get("output_tokens"),
+                "estimated_tokens": None,
+                "total_used": total_used,
+                "window": window,
+                "model": last.get("model"),
+                "time": last.get("time"),
+                "source": source,
+                "external": True,
+                "messages": msg_count,
+                "summarized": bool(state.get("summary")),
+                "breakdown": {
+                    "used": total_used,
+                    "free_space": free_tokens,
+                },
+                "details": {
+                    "memory_files": memory_items,
+                    "skills": skill_items,
+                    "rules_files": rule_items,
+                    "mcp_tools": mcp_items,
+                },
+            }
+
         est_sum = msg_tokens + sys_prompt_tokens + sys_tools_tokens + mcp_tokens + skills_tokens + memory_tokens + rules_tokens
-        total_used = int(reported_in) if reported_in is not None else est_sum
-        if reported_in is not None and total_used > est_sum:
+        total_used = int(reported_ctx) if reported_ctx is not None else est_sum
+        source = "reported" if reported_ctx is not None else "estimated"
+        if reported_ctx is not None and total_used > est_sum:
             msg_tokens += (total_used - est_sum)
 
         buffer_tokens = min(33000, max(4000, int(window * 0.033))) if window else 0
         free_tokens = max(0, int(window) - total_used - buffer_tokens) if window else None
 
         return {
-            "input_tokens": reported_in,
+            "context_tokens": reported_ctx,
+            "input_tokens": reported_ctx,
             "output_tokens": last.get("output_tokens"),
             "estimated_tokens": est_sum,
             "total_used": total_used,
             "window": window,
             "model": last.get("model"),
             "time": last.get("time"),
+            "source": source,
+            "external": False,
             "messages": msg_count,
             "summarized": bool(state.get("summary")),
             "breakdown": {

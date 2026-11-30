@@ -408,7 +408,8 @@ class AcpModelTests(unittest.TestCase):
                                   on_text=lambda kind, text: pieces.append((kind, text)))
         self.assertEqual((reply.text, reply.reasoning), ("turn 1 of s1: " + ROLE + "SYSTEM\n\none", "thinking"))
         self.assertEqual(reply.usage, {"input_tokens": 10, "output_tokens": 2, "cost_usd": 0.5,
-                                       "finish_reason": "stop", "session": "new", "context_window": 100})
+                                       "finish_reason": "stop", "session": "new",
+                                       "context_tokens": 10, "context_window": 100})
         self.assertEqual(pieces[0], ("reasoning", "thinking"))
         self.assertTrue(chat.streams_text)
 

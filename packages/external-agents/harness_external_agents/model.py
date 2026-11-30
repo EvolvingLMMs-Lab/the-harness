@@ -261,6 +261,8 @@ class _Conversation:
         self.cost = 0.0
         # The tokens the agent's model can read at most, as its usage updates say (None: not said).
         self.window = None
+        # Current context window occupancy reported by ACP usage_update.used (None: not said).
+        self.context_used = None
         self.shapes = {}
         self.dropped = 0
         # For a request that goes on from it: where its new messages begin.
@@ -465,6 +467,9 @@ class AcpModel:
             cwd=cwd, owned=True,
         )
         conversation.window = session_state.get("window")
+        raw_ctx_used = session_state.get("context_used")
+        if isinstance(raw_ctx_used, (int, float)) and not isinstance(raw_ctx_used, bool) and raw_ctx_used >= 0:
+            conversation.context_used = int(raw_ctx_used)
         conversation.cost = float(session_state.get("cost") or 0.0)
         conversation.keys = list(stored_keys[:found])
         conversation.dropped = len(stored_keys) - found
@@ -690,8 +695,10 @@ class AcpModel:
                             break
                         raise _NativeToolError(f"{self.agent} started a tool of its own ({name}) instead of replying")
                     elif kind == "usage_update":
-                        if isinstance(update.get("size"), (int, float)) and update["size"] > 0:
+                        if isinstance(update.get("size"), (int, float)) and not isinstance(update.get("size"), bool) and update["size"] > 0:
                             conversation.window = int(update["size"])
+                        if isinstance(update.get("used"), (int, float)) and not isinstance(update.get("used"), bool) and update["used"] >= 0:
+                            conversation.context_used = int(update["used"])
                         amount = update.get("cost") or {}
                         if amount.get("currency") == "USD" and isinstance(amount.get("amount"), (int, float)):
                             conversation.cost = float(amount["amount"])
@@ -719,12 +726,14 @@ class AcpModel:
                             "system": conversation.system,
                             "native_system": bool(conversation.native_system),
                             "window": conversation.window,
+                            **({"context_used": conversation.context_used} if conversation.context_used is not None else {}),
                             "cost": float(conversation.cost or 0.0),
                         },
                         "usage": {"prompt_tokens": sum(int(usage.get(name) or 0) for name in
                                                        ("inputTokens", "cachedReadTokens", "cachedWriteTokens")),
                                   "completion_tokens": int(usage.get("outputTokens") or 0),
                                   "cost": spent if spent > 0 else None,
+                                  **({"context_tokens": conversation.context_used} if conversation.context_used is not None else {}),
                                   **({"context_window": conversation.window} if conversation.window else {}),
                                   "session": "new" if new else "continued"},
                         "choices": [{"message": {"content": reply, **({"reasoning": "".join(reasoning)} if reasoning else {})},

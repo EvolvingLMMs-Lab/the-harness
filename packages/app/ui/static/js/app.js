@@ -384,7 +384,9 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
     }
     const nowBusy = app.busy(chat)
     const curCtx = app.context[chat] || {}
-    const ctxChanged = prevCtx.input_tokens !== curCtx.input_tokens || prevCtx.window !== curCtx.window
+    const ctxChanged = prevCtx.context_tokens !== curCtx.context_tokens
+        || prevCtx.input_tokens !== curCtx.input_tokens
+        || prevCtx.window !== curCtx.window
     drawChat()
     if (!initial && (wasBusy !== nowBusy || addedRecords || ctxChanged)) {
         panel.scheduleOverviewRefresh(app)
@@ -556,14 +558,16 @@ app.showStatus = () => {
     const place = at && at.place ? (app.life.places || []).find((p) => p.id === at.place) : null
     const mode = meta.mode || ((app.values.approvals || {}).mode) || 'auto'
     const ctx = app.context[app.chat] || {}
-    const used = ctx.input_tokens || ctx.total_used || ctx.estimated_tokens || 0
-    const win = ctx.window || 0
+    const { used, win } = statusbar.resolveContextUsage(ctx, app.records[app.chat] || [])
+    const ctxText = used != null && (used > 0 || ctx.source === 'reported')
+        ? `${Number(used).toLocaleString()}${win ? ` / ${Number(win).toLocaleString()}` : ''}`
+        : (win ? `— / ${Number(win).toLocaleString()}` : '—')
     const rows = [
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
         [tt('权限模式', 'Mode'), mode],
         [tt('工作区', 'Workspace'), place ? (place.folder || place.title || place.id) : tt('无项目', 'No project')],
-        [tt('上下文', 'Context'), used ? `${Number(used).toLocaleString()}${win ? ` / ${Number(win).toLocaleString()}` : ''}` : '—'],
+        [tt('上下文', 'Context'), ctxText],
     ]
     const d = dialog(`<h5>${tt('会话状态', 'Session status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`

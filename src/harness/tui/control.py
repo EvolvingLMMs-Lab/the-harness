@@ -42,9 +42,19 @@ def context(answer: dict):
     answer: {tokens, window, messages, summarized, model}, None before any call (or from a
     host that does not say)."""
     found = answer.get("context")
-    if not isinstance(found, dict) or found.get("input_tokens") is None:
+    if not isinstance(found, dict):
         return None
-    return {"tokens": int(found.get("input_tokens") or 0) + int(found.get("output_tokens") or 0),
+    if found.get("external"):
+        raw = found.get("context_tokens")
+        if raw is None:
+            return None
+        tokens = int(raw)
+    else:
+        raw = found.get("context_tokens") if "context_tokens" in found else found.get("input_tokens")
+        if raw is None:
+            return None
+        tokens = int(raw) + int(found.get("output_tokens") or 0)
+    return {"tokens": tokens,
             "window": found.get("window"), "messages": found.get("messages"), "summarized": bool(found.get("summarized")),
             "model": found.get("model")}
 

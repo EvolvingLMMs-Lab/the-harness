@@ -329,6 +329,7 @@ def stream(server, body):
         last_live = None
         last_meta = None
         last_queue = None
+        last_ctx = None
         last_ping = time.monotonic()
         seen = -1
         try:
@@ -339,15 +340,18 @@ def stream(server, body):
                     meta = found.chats.meta(name)
                 q = found.queue(name)
                 is_busy = name in found.busy
+                ctx_sum = found.context_summary(name)
                 live_sig = (live.get("text"), live.get("reasoning"), live.get("job"), _step_sig(live.get("step"))) if live else None
                 meta_sig = (meta.get("title"), meta.get("title_source"), meta.get("mode"), meta.get("model"))
                 queue_sig = (is_busy, (q.get("running") or {}).get("id"), len(q.get("queued") or ()), bool(q.get("held")))
-                if records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or seen < 0:
+                ctx_sig = (ctx_sum.get("context_tokens"), ctx_sum.get("window"))
+                if records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or ctx_sig != last_ctx or seen < 0:
                     if records:
                         cursor = records[-1]["seq"]
                     last_live = live_sig
                     last_meta = meta_sig
                     last_queue = queue_sig
+                    last_ctx = ctx_sig
                     payload = {"chat": name, "meta": meta, "records": records, "busy": is_busy,
                                "live": live, "context": found.context(name), "queue": q}
                     handler.wfile.write(f"event: chat\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))

@@ -432,10 +432,14 @@ def _read_context_summary(life, chat_id: str) -> dict:
         state = getattr(sess, "state", None) if sess is not None else None
         last = state.get("context") if isinstance(state, dict) else None
         if isinstance(last, dict):
+            ctx_tokens = last.get("context_tokens") if "context_tokens" in last else last.get("input_tokens")
             return {
-                "input_tokens": last.get("input_tokens"),
+                "context_tokens": ctx_tokens,
+                "input_tokens": ctx_tokens,
                 "window": last.get("window"),
                 "model": last.get("model"),
+                "source": last.get("source"),
+                "external": bool(last.get("external")),
             }
     return {}
 
@@ -546,7 +550,7 @@ def overview(server, body):
         "pull_requests_pending": prs_pending,
         "git_pending": git_pending,
         "context": {
-            "used": int(ctx.get("input_tokens") or 0),
+            "used": int((ctx.get("context_tokens") if "context_tokens" in ctx else ctx.get("input_tokens")) or 0),
             "limit": int(ctx.get("window") or 0),
             "mode": meta.get("mode"),
             "model": ctx.get("model") or meta.get("model"),

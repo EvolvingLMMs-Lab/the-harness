@@ -693,6 +693,38 @@ class Session:
                         run_seq=row.get("seq"),
                     )
             return
+        if ev == "context_update":
+            prev = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+            raw_ctx = row.get("context_tokens")
+            ctx_tokens = (
+                int(raw_ctx)
+                if isinstance(raw_ctx, (int, float)) and not isinstance(raw_ctx, bool) and raw_ctx >= 0
+                else None
+            )
+            raw_win = row.get("context_window")
+            window = (
+                int(raw_win)
+                if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and raw_win > 0
+                else prev.get("window")
+            )
+            source = str(row.get("source") or ("reported" if ctx_tokens is not None else "unknown"))
+            is_external = bool(
+                getattr(self._task_run, "native_agent", False)
+                or getattr(self.chat, "backend", None) == "acp"
+                or prev.get("external")
+            )
+            self.state["context"] = {
+                "context_tokens": ctx_tokens,
+                "input_tokens": ctx_tokens,
+                "output_tokens": prev.get("output_tokens"),
+                "window": window,
+                "model": getattr(self.chat, "model", None) or prev.get("model"),
+                "source": source,
+                "external": is_external,
+                "time": time.time(),
+            }
+            self._save()
+            return
         if ev == "model_reply":
             usage = row.get("usage") or {}
             self.state.setdefault("usage", {"model_calls": 0, "cost_usd": 0.0})
@@ -705,11 +737,37 @@ class Session:
                 self._step_thought = reasoning
             elif self._thought:
                 self._step_thought = self._thought
+            prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+            multi_step = bool(usage.get("multi_step"))
+            raw_ctx = usage.get("context_tokens")
+            if isinstance(raw_ctx, (int, float)) and not isinstance(raw_ctx, bool) and raw_ctx >= 0:
+                ctx_tokens = int(raw_ctx)
+                source = "reported"
+            elif not multi_step and usage.get("input_tokens") is not None:
+                ctx_tokens = int(usage.get("input_tokens") or 0)
+                source = "reported"
+            else:
+                ctx_tokens = None
+                source = "unknown"
+            raw_win = usage.get("context_window")
+            window = (
+                int(raw_win)
+                if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and raw_win > 0
+                else prev_ctx.get("window")
+            )
+            is_external = bool(
+                multi_step
+                or getattr(self._task_run, "native_agent", False)
+                or getattr(self.chat, "backend", None) == "acp"
+            )
             self.state["context"] = {
-                "input_tokens": int(usage.get("input_tokens") or 0),
+                "context_tokens": ctx_tokens,
+                "input_tokens": ctx_tokens,
                 "output_tokens": int(usage.get("output_tokens") or 0),
-                "window": usage.get("context_window"),
+                "window": window,
                 "model": getattr(self.chat, "model", None),
+                "source": source,
+                "external": is_external,
                 "time": time.time(),
             }
             self._save()
@@ -1088,6 +1146,15 @@ class Session:
             elif kept is not None:
                 kept["messages"] = tail
                 save(self.run_dir / "conversation.json", kept)
+            prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+            if prev_ctx:
+                self.state["context"] = {
+                    **prev_ctx,
+                    "context_tokens": None,
+                    "input_tokens": None,
+                    "source": "unknown",
+                    "time": time.time(),
+                }
             self._sync_state_messages()
             self._save()
             return {"compacted": True, "messages": len(prefix), "summary": summary}
