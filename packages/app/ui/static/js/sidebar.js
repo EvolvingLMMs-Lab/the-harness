@@ -9,7 +9,7 @@ import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
 import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
-import { buildInboxModel, renderInboxHtml } from './inbox.js'
+import { buildInboxModel, markableReadChats, renderInboxHtml } from './inbox.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
 
@@ -192,10 +192,20 @@ export function actions(app) {
     on('project-menu', (n) => projectMenu(app, n.dataset.arg, n))
 }
 
+const activeChatOf = (app) => (app.view === 'chat' && !app.section ? app.chat : null)
+
+async function markAllRead(app, items) {
+    for (const c of items) { c.unread = 0; c.last_error = null }
+    draw(app)
+    await Promise.all(items.map((c) => agent.opened(app.identity.id, c.chat)))
+    await app.refreshList()
+    toast(tt('已全部标为已读', 'Marked all as read'))
+}
+
 function filterMenu(app, anchor) {
     const v = viewPrefs()
     const pick = (patch) => () => { setViewPref(patch); draw(app) }
-    const unread = (app.chats || []).filter((c) => c.unread && c.chat !== app.chat)
+    const unread = markableReadChats(app.chats, activeChatOf(app))
     menu(anchor, [
         { head: tt('分组方式', 'Group By') },
         { label: tt('按项目分组', 'Project'), checked: v.groupBy === 'project', run: pick({ groupBy: 'project' }) },
@@ -218,27 +228,19 @@ function filterMenu(app, anchor) {
         { label: tt('仅看已归档', 'Archived Only'), checked: archived, run: () => { archived = !archived; found = filtering() ? null : found; draw(app); app.refreshList() } },
         ...(hasCustomView() ? [{ label: tt('重置筛选与排序', 'Reset filters'), icon: 'retry', run: () => { archived = false; prefs.set('side.view', { ...DEFAULT_VIEW }); found = filtering() ? null : found; draw(app); app.refreshList() } }] : []),
         '-',
-        { label: unread.length ? tt(`全部标为已读 (${unread.length})`, `Mark All as Read (${unread.length})`) : tt('全部标为已读', 'Mark All as Read'), icon: 'check', disabled: !unread.length, run: async () => {
-            await Promise.all(unread.map((c) => agent.opened(app.identity.id, c.chat)))
-            await app.refreshList()
-            toast(tt('已全部标为已读', 'Marked all as read'))
-        } },
+        { label: unread.length ? tt(`全部标为已读 (${unread.length})`, `Mark All as Read (${unread.length})`) : tt('全部标为已读', 'Mark All as Read'), icon: 'check', disabled: !unread.length, run: () => markAllRead(app, unread) },
     ], { align: 'end', label: tt('筛选与排序', 'Filter & Sort') })
 }
 
 function inboxMenu(app, anchor) {
-    const unread = (app.chats || []).filter((c) => c.unread && c.chat !== app.chat && !c.archived)
+    const unread = markableReadChats(app.chats, activeChatOf(app))
     menu(anchor, [
         { head: tt('筛选', 'Filter') },
         { label: tt('全部优先事项', 'All priority'), checked: inboxFilter === 'all', run: () => { inboxFilter = 'all'; draw(app) } },
         { label: tt('仅待批准', 'Approvals only'), checked: inboxFilter === 'approval', run: () => { inboxFilter = 'approval'; draw(app) } },
         { label: tt('仅未读', 'Unread only'), checked: inboxFilter === 'unread', run: () => { inboxFilter = 'unread'; draw(app) } },
         '-',
-        { label: unread.length ? tt(`全部标为已读 (${unread.length})`, `Mark All as Read (${unread.length})`) : tt('全部标为已读', 'Mark All as Read'), icon: 'check', disabled: !unread.length, run: async () => {
-            await Promise.all(unread.map((c) => agent.opened(app.identity.id, c.chat)))
-            await app.refreshList()
-            toast(tt('已全部标为已读', 'Marked all as read'))
-        } },
+        { label: unread.length ? tt(`全部标为已读 (${unread.length})`, `Mark All as Read (${unread.length})`) : tt('全部标为已读', 'Mark All as Read'), icon: 'check', disabled: !unread.length, run: () => markAllRead(app, unread) },
         '-',
         { label: tt('返回项目列表', 'Back to projects'), icon: 'folder', run: () => closeInbox(app) },
     ], { align: 'end', label: tt('收件箱选项', 'Inbox options') })
@@ -313,12 +315,13 @@ export function draw(app) {
     const connectedPlaceIds = new Set(allPlaces.map((p) => p.id))
     const rawProjects = allPlaces.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
     const projectIds = new Set(rawProjects.map((p) => p.id))
+    const activeChat = activeChatOf(app)
     const inboxModel = buildInboxModel({
         chats: app.chats,
         approvals: app.approvals,
         places: allPlaces,
         busy,
-        currentChat: app.chat,
+        currentChat: activeChat,
         filter: inboxFilter,
         isHidden: (c) => isEmptyDraftGhost(c, app.chat) || isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy }),
     })
@@ -345,7 +348,7 @@ export function draw(app) {
         const approvalChatIds = new Set((app.approvals || []).map((a) => a.chat || 'main'))
         const matchesFilter = (c) => {
             if (v.filter === 'approval') return !!(c.waiting === 'approval' || Number(c.approval_count || 0) > 0 || approvalChatIds.has(c.chat) || c.needs_plan_approval)
-            if (v.filter === 'unread') return !!(c.unread && c.chat !== app.chat)
+            if (v.filter === 'unread') return !!((c.unread || c.last_error) && c.chat !== activeChat)
             if (v.filter === 'busy') return !!(c.busy || busy.has(c.chat))
             if (v.filter === 'pinned') return !!c.pinned
             return true

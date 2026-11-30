@@ -661,8 +661,15 @@ class Chats:
         return [rows[identifier] for identifier in ids]
 
     def opened(self, chat) -> None:
-        """The owner looked at it: no longer marked."""
-        self.update(chat, unread=0)
+        """The owner looked at it: clear unread count and acknowledged failure alert."""
+        with self._lock:
+            meta = self.meta(chat)
+            if not meta.get("unread") and not meta.get("last_error"):
+                return
+            meta["unread"] = 0
+            meta["last_error"] = None
+            save(self.folder(chat) / "meta.json", meta)
+        self.notify()
 
     def rewind(self, chat, seq: int) -> dict:
         """Truncate `chat`'s transcript and model context to strictly before record `seq`.
@@ -718,13 +725,25 @@ class Chats:
                     state["pending"] = None
                     save(state_path, state)
             last_updated = float(self.meta(chat).get("created") or 0)
+            last_preview = ""
+            needs_plan = False
             for row in kept_rows:
-                if _counts_as_activity(str(row.get("event") or ""), row, quiet=bool(row.get("quiet"))):
+                ev = str(row.get("event") or "")
+                if _counts_as_activity(ev, row, quiet=bool(row.get("quiet"))):
                     t = row.get("time")
                     if isinstance(t, (int, float)):
                         last_updated = float(t)
+                snip = _preview_text(ev, row)
+                if snip:
+                    last_preview = snip
+                if ev == "artifact" and row.get("request_approval"):
+                    needs_plan = True
+                elif ev in ("user", "approval_answer"):
+                    needs_plan = False
             self._legacy_updated.pop(chat, None)
-            self.update(chat, unread=0, updated=last_updated)
+            self._legacy_preview.pop(chat, None)
+            self.update(chat, unread=0, updated=last_updated, preview=last_preview,
+                        last_error=None, needs_plan_approval=needs_plan)
             self.notify()
             return {"chat": chat, "rewound_to": target_seq, "text": target.get("text") or "",
                     "checkpoint": checkpoint, "records": kept_rows}

@@ -394,7 +394,7 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false }
     if (fresh.length) {
         if (!document.hidden) {
             const hit = app.chats.find((c) => c.chat === chat)
-            if (hit && hit.unread) { hit.unread = 0; sidebar.draw(app) }
+            if (hit && (hit.unread || hit.last_error)) { hit.unread = 0; hit.last_error = null; sidebar.draw(app) }
             agent.opened(id, chat).finally(() => tick())
         } else {
             tick()
@@ -478,7 +478,7 @@ async function openChat(chat) {
     if (prevChat && prevChat !== chat) clearHandoff(prevChat)
     app.view = 'chat'; app.chat = chat
     const hit = app.chats.find((c) => c.chat === chat)
-    if (hit && hit.unread) hit.unread = 0
+    if (hit && (hit.unread || hit.last_error)) { hit.unread = 0; hit.last_error = null }
     root.dataset.view = 'chat'; root.classList.remove('side-open')
     settings.closeSettings(app)
     composer.show(app)
@@ -487,7 +487,7 @@ async function openChat(chat) {
     await pull({ initial: true })
     ensureChatStream()
     loop()
-    if (app.chat === chat) { agent.opened(app.identity.id, chat); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
@@ -1315,7 +1315,18 @@ async function main() {
     const slowInit = slow()
     await slowInit
     setInterval(tick, LIST_MS); setInterval(slow, SLOW_MS)
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && app.view === 'chat') app.kick() })
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && app.view === 'chat') {
+            if (!app.section && app.identity.id && !app.isDraft(app.chat)) {
+                const hit = app.chats.find((c) => c.chat === app.chat)
+                if (hit && (hit.unread || hit.last_error)) {
+                    hit.unread = 0; hit.last_error = null; sidebar.draw(app)
+                    agent.opened(app.identity.id, app.chat).finally(() => tick())
+                }
+            }
+            app.kick()
+        }
+    })
     onboarding.start(app)
     update.start(app)
 }

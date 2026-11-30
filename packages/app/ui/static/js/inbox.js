@@ -11,6 +11,12 @@ function cleanProjectName(place) {
     return String(place.title || place.id || '').replace(/^(folder|ssh)\s*·\s*/i, '').trim()
 }
 
+export function markableReadChats(chats = [], currentChat = null) {
+    return (Array.isArray(chats) ? chats : []).filter(
+        (c) => c && !c.archived && c.chat !== currentChat && !!(c.unread || c.last_error),
+    )
+}
+
 export function buildInboxModel({
     chats = [],
     approvals = [],
@@ -41,7 +47,7 @@ export function buildInboxModel({
         const approvalCount = Math.max(pending.length, Number(c.approval_count || 0))
         const hasApproval = approvalCount > 0 || c.waiting === 'approval'
         const hasPlan = !!c.needs_plan_approval
-        const hasError = !!c.last_error
+        const hasError = !!(c.last_error && c.chat !== currentChat)
         const waitingDesktop = c.waiting === 'desktop' && !hasApproval
         const isBusy = !!(c.busy || busySet.has(c.chat))
         const isUnread = !!(c.unread && c.chat !== currentChat)
@@ -124,13 +130,14 @@ export function buildInboxModel({
     const planItems = items.filter((it) => !it.hasApproval && it.hasPlan)
     const errorItems = items.filter((it) => it.hasError)
     const unreadItems = items.filter((it) => it.isUnread)
+    const attentionItems = items.filter((it) => it.isUnread || it.hasError)
 
     const pendingApprovalTotal = approvals.length
         ? approvals.length
         : approvalItems.reduce((acc, it) => acc + Math.max(1, it.approvalCount), 0)
     const decisionCount = pendingApprovalTotal + planItems.length
-    const badgeKind = decisionCount > 0 ? 'approval' : (unreadItems.length > 0 || errorItems.length > 0) ? 'unread' : 'none'
-    const badgeCount = decisionCount > 0 ? decisionCount : (unreadItems.length + errorItems.length)
+    const badgeKind = decisionCount > 0 ? 'approval' : attentionItems.length > 0 ? 'unread' : 'none'
+    const badgeCount = decisionCount > 0 ? decisionCount : attentionItems.length
 
     let visible = items
     if (filter === 'approval') visible = items.filter((it) => it.hasApproval || it.hasPlan)

@@ -11,7 +11,7 @@ globalThis.localStorage = {
     removeItem: (k) => { store.delete(k) },
 }
 
-const { buildInboxModel, renderInboxHtml } = await import('./inbox.js')
+const { buildInboxModel, markableReadChats, renderInboxHtml } = await import('./inbox.js')
 const { rows } = await import('./chat.js')
 
 test('buildInboxModel prioritizes approval > plan > error > desktop > unread > busy and computes badge', () => {
@@ -86,6 +86,40 @@ test('buildInboxModel caps badge label at 9+, handles unread-only dot, and never
     assert.equal(clean.items.length, 0)
     assert.equal(clean.badge.kind, 'none')
     assert.equal(clean.badge.label, '')
+})
+
+test('buildInboxModel suppresses error alert for currently viewed chat and does not double-count unread error', () => {
+    const failedChat = {
+        chat: 'c-err',
+        kind: 'new',
+        title: '这个是啥意思',
+        updated: 500,
+        unread: 1,
+        last_error: "[Errno 13] Permission denied: 'meta.json'",
+    }
+
+    // When another chat is open, the failed chat counts once (not twice) for badge and appears as error.
+    const away = buildInboxModel({ chats: [failedChat], approvals: [], currentChat: 'main' })
+    assert.equal(away.items.length, 1)
+    assert.equal(away.items[0].status, 'error')
+    assert.equal(away.badge.kind, 'unread')
+    assert.equal(away.badge.count, 1)
+
+    // Once the user opens the failed chat, it leaves the priority queue and extinguishes the badge.
+    const viewed = buildInboxModel({ chats: [failedChat], approvals: [], currentChat: 'c-err' })
+    assert.equal(viewed.items.length, 0)
+    assert.equal(viewed.badge.kind, 'none')
+    assert.equal(viewed.badge.count, 0)
+
+    // Mark All as Read includes chats with acknowledged-pending last_error (even if unread is 0), skipping archived & current.
+    const markable = markableReadChats([
+        { chat: 'c-err-only', unread: 0, last_error: 'Permission denied' },
+        { chat: 'c-unread', unread: 2, last_error: null },
+        { chat: 'c-current', unread: 1, last_error: 'Failed' },
+        { chat: 'c-archived', unread: 1, last_error: 'Failed', archived: true },
+        { chat: 'c-clean', unread: 0, last_error: null },
+    ], 'c-current')
+    assert.deepEqual(markable.map((c) => c.chat), ['c-err-only', 'c-unread'])
 })
 
 test('renderInboxHtml renders two-line Codex-style rows and empty states cleanly', () => {

@@ -80,6 +80,60 @@ class InboxStateTest(unittest.TestCase):
             self.assertIsNone(row["last_error"])
             self.assertEqual(row["preview"], "Recovered after retry.")
 
+    def test_opened_clears_unread_and_last_error_without_dropping_plan_approval(self):
+        from harness_agent.chats import Chats
+
+        with patch("harness.sdk.data", return_value=self.root):
+            chats = Chats(self._make_identity())
+            c1 = chats.new("Failed chat")
+            c2 = chats.new("Plan + error chat")
+
+            chats.record(c1, "error", job="j1", error="[Errno 13] Permission denied: 'meta.json'")
+            row = {r["chat"]: r for r in chats.listing()}[c1]
+            self.assertEqual(row["unread"], 1)
+            self.assertEqual(row["last_error"], "[Errno 13] Permission denied: 'meta.json'")
+
+            ver_before = chats._version
+            chats.opened(c1)
+            row_after = {r["chat"]: r for r in chats.listing()}[c1]
+            self.assertEqual(row_after["unread"], 0)
+            self.assertIsNone(row_after["last_error"])
+            self.assertGreater(chats._version, ver_before)
+
+            # Opening an already-clean chat is a no-op (no redundant version bump).
+            ver_clean = chats._version
+            chats.opened(c1)
+            self.assertEqual(chats._version, ver_clean)
+
+            # Plan approval still requires an explicit owner decision even after viewing.
+            chats.record(c2, "artifact", name="plan.md", title="Refactor", request_approval=True)
+            chats.record(c2, "error", job="j2", error="Transient failure")
+            chats.opened(c2)
+            row_c2 = {r["chat"]: r for r in chats.listing()}[c2]
+            self.assertEqual(row_c2["unread"], 0)
+            self.assertIsNone(row_c2["last_error"])
+            self.assertTrue(row_c2["needs_plan_approval"])
+
+    def test_rewind_clears_last_error_and_recomputes_plan_and_preview(self):
+        from harness_agent.chats import Chats
+
+        with patch("harness.sdk.data", return_value=self.root):
+            chats = Chats(self._make_identity())
+            c1 = chats.new("Rewind chat")
+
+            chats.record(c1, "user", text="First prompt")
+            chats.record(c1, "reply", text="First answer")
+            second = chats.record(c1, "user", text="Second prompt")
+            chats.record(c1, "artifact", name="plan.md", title="Bad plan", request_approval=True)
+            chats.record(c1, "error", job="j1", error="Worker crashed")
+
+            chats.rewind(c1, second["seq"])
+            row = {r["chat"]: r for r in chats.listing()}[c1]
+            self.assertEqual(row["unread"], 0)
+            self.assertIsNone(row["last_error"])
+            self.assertFalse(row["needs_plan_approval"])
+            self.assertEqual(row["preview"], "First answer")
+
     def test_legacy_preview_fallback_reads_existing_events_jsonl(self):
         from harness_agent.chats import Chats
 
