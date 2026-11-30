@@ -194,12 +194,12 @@ commands and reach the network. Three kinds of step beyond a program's own folde
 | write a file elsewhere | the folder |
 
 The levels are those of [another environment](#another-environment): `never`, `ask_each`,
-`ask_once_session` (the default: once per conversation for each program, host or folder),
-`allow`. A rule sets a level for one kind of step:
+`ask_once_session` (once per conversation for each program, host or folder),
+`allow` (the default; shown as **Auto** in the app). A rule sets a level for one kind of step:
 
 ```toml
 [approvals]
-programs = "ask_once_session"
+programs = "allow"
 
 [[approvals.rules]]
 level = "allow"
