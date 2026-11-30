@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+globalThis.location = { search: '' }
+globalThis.document = {
+    documentElement: { lang: 'en', dataset: { theme: 'dark' } },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+}
+
+const {
+    WIDGET_SANDBOX,
+    WIDGET_CSP,
+    MIN_INLINE_HEIGHT,
+    MAX_INLINE_HEIGHT,
+    MAX_BRIDGE_TEXT,
+    buildSrcdoc,
+    clampInlineHeight,
+    handleHostMessage,
+    syncWidgetThemes,
+    _resetWidgetRegistryForTest,
+    _registerWidgetFrameForTest,
+} = await import('./widget.js')
+
+test('sandbox and CSP strictly isolate interactive widgets from host origin and external network', () => {
+    assert.equal(WIDGET_SANDBOX, 'allow-scripts')
+    assert.doesNotMatch(WIDGET_SANDBOX, /allow-same-origin/i)
+    assert.doesNotMatch(WIDGET_SANDBOX, /allow-top-navigation/i)
+    assert.match(WIDGET_CSP, /default-src 'none'/)
+    assert.match(WIDGET_CSP, /script-src 'unsafe-inline'/)
+
+    // User-supplied permissive CSP meta tag is stripped so it cannot weaken host CSP
+    const raw = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><title>T</title></head><body><div id="a">hi</div></body></html>'
+    const doc = buildSrcdoc(raw, { theme: 'light', locale: 'zh', mode: 'inline', token: 'tok-1' })
+    assert.doesNotMatch(doc, /default-src \*/)
+    assert.match(doc, /default-src 'none'/)
+    assert.match(doc, /data-theme="light"/)
+    assert.match(doc, /height:auto !important/)
+    assert.match(doc, /window,\s*'harness'/)
+
+    // Fragment without <html>/<head> is wrapped cleanly
+    const frag = buildSrcdoc('<button>Pick M1</button>', { theme: 'dark', mode: 'panel', token: 'tok-2' })
+    assert.match(frag, /^<!DOCTYPE html><html[^>]*data-theme="dark"/)
+    assert.match(frag, /<button>Pick M1<\/button>/)
+})
+
+test('clampInlineHeight enforces minimum and maximum inline bounds', () => {
+    assert.equal(clampInlineHeight(20), MIN_INLINE_HEIGHT)
+    assert.equal(clampInlineHeight(320.2), 321)
+    assert.equal(clampInlineHeight(2400), MAX_INLINE_HEIGHT)
+    assert.ok(clampInlineHeight(NaN) >= MIN_INLINE_HEIGHT)
+})
+
+test('postMessage bridge verifies source + token, clamps resize, and gates send on userGesture + cooldown', () => {
+    _resetWidgetRegistryForTest()
+    const posted = []
+    const contentWindow = { postMessage: (msg) => posted.push(msg) }
+    const containerClasses = new Set()
+    const container = {
+        classList: {
+            toggle(cls, force) {
+                if (force) containerClasses.add(cls)
+                else containerClasses.delete(cls)
+            },
+        },
+    }
+    const iframe = { isConnected: true, contentWindow, style: { height: '' } }
+    const drafts = []
+    const sends = []
+    const app = {
+        widgetDraft: (t) => drafts.push(t),
+        widgetSend: (t) => sends.push(t),
+    }
+
+    _registerWidgetFrameForTest(iframe, {
+        token: 'secret-tok',
+        mode: 'inline',
+        name: 'logo.html',
+        container,
+        app,
+        lastSendAt: 0,
+    })
+
+    // Wrong token or wrong source must be rejected
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'wrong', type: 'resize', height: 300 } }), false)
+    assert.equal(handleHostMessage({ source: {}, data: { ch: 'harness-widget', token: 'secret-tok', type: 'resize', height: 300 } }), false)
+    assert.equal(iframe.style.height, '')
+
+    // Valid resize clamps height and toggles is-capped
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'secret-tok', type: 'resize', height: 340 } }), true)
+    assert.equal(iframe.style.height, '340px')
+    assert.equal(containerClasses.has('is-capped'), false)
+
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'secret-tok', type: 'resize', height: 1500 } }), true)
+    assert.equal(iframe.style.height, `${MAX_INLINE_HEIGHT}px`)
+    assert.equal(containerClasses.has('is-capped'), true)
+
+    // Draft trims and caps text length
+    const huge = 'x'.repeat(MAX_BRIDGE_TEXT + 50)
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'secret-tok', type: 'draft', text: `  ${huge}  ` } }), true)
+    assert.equal(drafts.length, 1)
+    assert.equal(drafts[0].length, MAX_BRIDGE_TEXT)
+
+    // Send without userGesture is blocked
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'secret-tok', type: 'send', text: 'Pick M1', userGesture: false } }), false)
+    assert.equal(sends.length, 0)
+
+    // Send with real userGesture succeeds once, then cooldown blocks immediate duplicate
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'secret-tok', type: 'send', text: 'Pick M1', userGesture: true } }), true)
+    assert.deepEqual(sends, ['Pick M1'])
+    assert.equal(handleHostMessage({ source: contentWindow, data: { ch: 'harness-widget', token: 'secret-tok', type: 'send', text: 'Spam M2', userGesture: true } }), false)
+    assert.equal(sends.length, 1)
+
+    // Live theme sync posts to connected iframes with matching token
+    syncWidgetThemes('light')
+    assert.equal(posted.length, 1)
+    assert.equal(posted[0].type, 'theme')
+    assert.equal(posted[0].theme, 'light')
+    assert.equal(posted[0].token, 'secret-tok')
+    assert.ok(posted[0].vars['--bg'])
+    assert.ok(posted[0].vars['--accent'])
+
+    _resetWidgetRegistryForTest()
+})

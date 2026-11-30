@@ -14,6 +14,7 @@ import { insertText } from './composer.js'
 import { markdown } from './markdown.js'
 import * as timeline from './timeline.js'
 import { createTabStore, browserHostLabel, fileTabLabel, normalizeTabPath } from './panel_tabs.js'
+import { mountWidgetIframe } from './widget.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
@@ -753,8 +754,9 @@ export async function render(app, { force = false } = {}) {
     const closeBtn = ic('overview', tt('收起右侧边栏', 'Collapse side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
 
     if (head) {
+        const isHtmlViewing = !!(viewingArt && (viewingArt.mime === 'text/html' || /\.html?$/i.test(String(viewingArt.name || ''))))
         const artActs = (active && active.kind === 'artifact' && viewingArt)
-            ? `${ic('copy', tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
+            ? `${ic('copy', isHtmlViewing ? tt('复制 HTML', 'Copy HTML') : tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
             : ''
         if (!chatTabs.items.length) {
             head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
@@ -1315,6 +1317,18 @@ const VIEWS = {
     async artifact(app, { tab } = {}) {
         const viewing = tab && tab.data ? tab.data.viewing : null
         if (!viewing) return loading()
+        const isHtml = viewing.mime === 'text/html' || /\.html?$/i.test(String(viewing.name || ''))
+        if (isHtml) {
+            const viewMode = (tab && tab.data && tab.data.artMode) === 'source' ? 'source' : 'preview'
+            const bar = `<div class="art-wg-bar"><div class="seg">`
+                + `<button type="button" data-art-mode="preview" class="${viewMode === 'preview' ? 'on' : ''}">${tt('预览', 'Preview')}</button>`
+                + `<button type="button" data-art-mode="source" class="${viewMode === 'source' ? 'on' : ''}">${tt('源码', 'Source')}</button>`
+                + `</div></div>`
+            if (viewMode === 'source') {
+                return `<div class="art-wg">${bar}<div class="pane-scroll"><pre class="art-wg-src"><code>${esc(viewing.text || '')}</code></pre></div></div>`
+            }
+            return `<div class="art-wg">${bar}<div class="art-wg-stage"></div></div>`
+        }
         return `<div class="pane-scroll"><div class="art-view md">${markdown(viewing.text || '')}</div></div>`
     },
 
@@ -1611,6 +1625,31 @@ function wireView(app, pane, shown, activeTab = null) {
             } else {
                 openFile(app, rel)
             }
+        }
+    }
+    if (shown === 'artifact' && activeTab && activeTab.data && activeTab.data.viewing) {
+        const viewing = activeTab.data.viewing
+        const isHtml = viewing.mime === 'text/html' || /\.html?$/i.test(String(viewing.name || ''))
+        if (isHtml) {
+            const stage = pane.querySelector('.art-wg-stage')
+            if (stage) {
+                mountWidgetIframe(stage, {
+                    html: viewing.text || '',
+                    title: viewing.title || viewing.name,
+                    name: viewing.name,
+                    mode: 'panel',
+                    app,
+                    container: stage,
+                })
+            }
+            pane.querySelectorAll('[data-art-mode]').forEach((btn) => {
+                btn.onclick = () => {
+                    const nextMode = btn.dataset.artMode === 'source' ? 'source' : 'preview'
+                    if (activeTab.data.artMode === nextMode) return
+                    activeTab.data.artMode = nextMode
+                    render(app, { force: true })
+                }
+            })
         }
     }
     if (shown === 'changes') {

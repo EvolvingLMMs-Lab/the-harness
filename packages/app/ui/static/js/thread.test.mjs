@@ -1279,3 +1279,81 @@ test('Plan B single projection: every active turn state has at most ONE spinner 
         setLanguage(prevLang)
     }
 })
+
+test('inline HTML widget renders flush with expand button and preserves live iframe across draw() ticks', () => {
+    const htmlCard = renderFeed([
+        { seq: 1, event: 'user', text: 'show logo variants', time: 100 },
+        { seq: 2, event: 'reply', text: 'Here are M1 and M2:', time: 101 },
+        { seq: 3, event: 'artifact', name: 'logo.html', title: 'Logo Variants', mime: 'text/html', display: 'inline', rev: 'abc123', request_approval: true, time: 102 },
+    ], { name: 'Harness', identity: 'default', chat: 'c-wg', titles: {}, thinking: true, busy: false })
+    const joined = htmlCard.join('')
+    assert.match(joined, /class="pe widget"/)
+    assert.match(joined, /data-widget-key="logo\.html:abc123"/)
+    assert.match(joined, /data-act="artifact-open" data-arg="logo\.html"/)
+    assert.match(joined, /data-act="artifact-approve" data-arg="logo\.html"/)
+
+    // Card-mode HTML artifact renders clickable card instead of inline widget
+    const cardOnly = renderFeed([
+        { seq: 1, event: 'artifact', name: 'dashboard.html', title: 'Full Dashboard', mime: 'text/html', display: 'card', rev: 'def456', time: 103 },
+    ], { name: 'Harness', identity: 'default', chat: 'c-wg-card', titles: {}, thinking: true, busy: false }).join('')
+    assert.match(cardOnly, /class="pe card artifact"/)
+    assert.doesNotMatch(cardOnly, /class="pe widget"/)
+
+    // Zero-flicker reconciliation (real browser canPatch path): when awaiting approval flips
+    // while widget key stays identical, the mounted iframe DOM node MUST remain the exact same instance.
+    const prevCreate = globalThis.document.createElement
+    const prevReplace = feed.replaceChild
+    globalThis.document.createElement = (tag) => {
+        if (tag === 'template') {
+            const box = new MockElement('div')
+            return {
+                set innerHTML(h) { box.innerHTML = h },
+                get content() { return { firstElementChild: box.children[0] || null } },
+            }
+        }
+        return new MockElement(tag)
+    }
+    feed.replaceChild = (nextNode, oldNode) => {
+        const idx = feed.children.indexOf(oldNode)
+        if (idx >= 0) {
+            oldNode.parentElement = null
+            nextNode.parentElement = feed
+            feed.children[idx] = nextNode
+        }
+        return oldNode
+    }
+    try {
+        const recs = [
+            { seq: 1, event: 'user', text: 'show logo', time: 100 },
+            { seq: 2, event: 'reply', text: 'Pick one:', time: 101 },
+            { seq: 3, event: 'artifact', name: 'logo.html', title: 'Logo', mime: 'text/html', display: 'inline', rev: 'rev1', request_approval: true, time: 102 },
+        ]
+        draw(makeApp({ chat: 'c-wg-live', records: recs, busy: false }))
+        const wgEl = feed.querySelector('.pe.widget')
+        assert.ok(wgEl)
+        const body = wgEl.querySelector('.wg-body')
+        const fakeIframe = new MockElement('iframe')
+        fakeIframe.setAttribute('class', 'wg-frame')
+        body.innerHTML = ''
+        body.appendChild(fakeIframe)
+        wgEl._widgetKey = 'logo.html:rev1'
+
+        // Follow-up user message clears awaiting approval button without replacing the live iframe
+        const nextRecs = [...recs, { seq: 4, event: 'user', text: 'looks good', time: 105 }]
+        draw(makeApp({ chat: 'c-wg-live', records: nextRecs, busy: true }))
+        assert.equal(feed.querySelector('iframe.wg-frame'), fakeIframe, 'mounted widget iframe must survive approval/streaming reconcile untouched')
+        assert.equal(feed.querySelector('.wg-approve'), null, 'trailing approve bar clears once user replies')
+
+        // Updating the artifact to a new rev replaces the widget cleanly
+        const updatedRecs = [
+            ...nextRecs,
+            { seq: 5, event: 'reply', text: 'Updated:', time: 106 },
+            { seq: 6, event: 'artifact', name: 'logo.html', title: 'Logo v2', mime: 'text/html', display: 'inline', rev: 'rev2', time: 107 },
+        ]
+        draw(makeApp({ chat: 'c-wg-live', records: updatedRecs, busy: false }))
+        assert.ok(feed.querySelector('[data-widget-key="logo.html:rev2"]'))
+    } finally {
+        globalThis.document.createElement = prevCreate
+        feed.replaceChild = prevReplace
+    }
+})
