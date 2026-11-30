@@ -16,7 +16,7 @@ const read = (rel) => fs.readFileSync(path.join(uiRoot, rel), 'utf8')
 if (!globalThis.location) globalThis.location = { search: '', origin: 'http://localhost' }
 if (!globalThis.navigator) Object.defineProperty(globalThis, 'navigator', { value: { language: 'en' }, configurable: true })
 
-const { providerDisplay, bySource, sourceLabel, filterCatalogModels } = await import('./models.js')
+const { providerDisplay, bySource, sourceLabel, filterCatalogModels, resolveDefaultEntry, resolveChatModel } = await import('./models.js')
 const { usd, formatDuration } = await import('./i18n.js')
 
 test('providerDisplay never duplicates identical vendor and via (e.g. Cursor · Cursor)', () => {
@@ -144,4 +144,36 @@ test('filterCatalogModels supports multi-keyword search, relevance ranking, exac
 
     const descHit = filterCatalogModels(catalog, 'flagship')
     assert.deepEqual(descHit.items.map((m) => m.id), ['anthropic/claude-opus-4.6'])
+})
+
+test('composer resolves chat model with 3-tier SSOT: chat override -> identity default -> global default', () => {
+    const modelsList = [
+        { id: 'm-dpsk', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+        { id: 'm-gem', provider: 'acp:antigravity', model: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { id: 'm-claude', provider: 'anthropic', model: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6' },
+    ]
+    const status = { llm: { id: 'm-dpsk', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', ready: true } }
+
+    // 1. Draft / new chat under identity `gemini` (default = Gemini 4 Neon) must show Gemini 4 Neon, not global DeepSeek
+    const defGem = resolveDefaultEntry(modelsList, status, 'm-gem')
+    assert.equal(defGem.id, 'm-gem')
+    assert.equal(resolveChatModel(modelsList, status, { chatModel: '', identityModel: 'm-gem' }).id, 'm-gem')
+
+    // 2. Explicit per-chat override still takes precedence over identity default
+    assert.equal(resolveChatModel(modelsList, status, { chatModel: 'm-claude', identityModel: 'm-gem' }).id, 'm-claude')
+
+    // 3. Identity following global default (empty identityModel) falls back to global status.llm
+    assert.equal(resolveDefaultEntry(modelsList, status, '').id, 'm-dpsk')
+    assert.equal(resolveChatModel(modelsList, status, { chatModel: '', identityModel: '' }).id, 'm-dpsk')
+
+    // 4. Contract: app.js preserves current.model on app.identity and redraws composer on reloadIdentities,
+    //    and composer.js passes app into defaultEntry(app) / ready(app) everywhere.
+    const appJs = read('js/app.js')
+    assert.match(appJs, /app\.identity\s*=\s*\{\s*id:\s*current\.id,\s*name:\s*current\.name \|\| current\.id,\s*model:\s*current\.model \|\| ''\s*\}/)
+    assert.match(appJs, /app\.reloadIdentities\s*=\s*async\s*\(\)\s*=>\s*\{[^}]*composer\.draw\(app\)/)
+    const composerJs = read('js/composer.js')
+    assert.match(composerJs, /models\.resolveDefaultEntry\(/)
+    assert.match(composerJs, /models\.resolveChatModel\(/)
+    assert.doesNotMatch(composerJs, /defaultEntry\(\s*\)/, 'composer.js must always pass app into defaultEntry(app)')
+    assert.doesNotMatch(composerJs, /ready\(\s*\)/, 'composer.js must always pass app into ready(app)')
 })

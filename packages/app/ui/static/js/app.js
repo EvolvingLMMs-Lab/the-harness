@@ -699,7 +699,7 @@ async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     const raw = Array.isArray(rows) ? rows : rows.identities || []
     const current = raw.find((i) => i.current) || raw[0]
-    if (current) app.identity = { id: current.id, name: current.name || current.id }
+    if (current) app.identity = { id: current.id, name: current.name || current.id, model: current.model || '' }
     app.identities = sortIdentities(raw, app.identity.id)
 }
 
@@ -739,7 +739,7 @@ async function useIdentity(id) {
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
-app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app) }
+app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); if (app.view === 'chat') composer.draw(app) }
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
     settings.follow()
