@@ -113,6 +113,7 @@ class ContextAndStateSsotTests(unittest.TestCase):
             notes = life.notes(place_chat, job_kind="wake")
             self.assertIn(str(work), notes)
             self.assertIn("proactive policy: learn", notes)
+            self.assertIn("owner-directed turns can always write", notes)
             self.assertIn("end_turn_silent", notes)
         finally:
             life.close()

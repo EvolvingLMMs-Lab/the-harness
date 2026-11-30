@@ -2189,10 +2189,14 @@ class Life:
                                 "merged, so say so when you report what was done." if copied.get("folder") else ""))
         if chat == MAIN or meta.get("kind") in ("new", "place"):
             lines.append(OWNER_REACTION_NATIVE if native_agent else OWNER_REACTION)
-            lines.append("Connected places and their proactive policy (off=muted, learn=read-only, do=full): " + json.dumps(
-                [{"id": p.id, "kind": p.kind, "title": p.row.get("title"), "online": p.online,
-                  "proactive": places_module.proactive(self.identity, p.row)}
-                 for p in self.places.values()], ensure_ascii=False))
+            lines.append(
+                "Connected places and their proactive policy "
+                "(governs autonomous/self-initiated turns only — owner-directed turns can always write; "
+                "off=muted, learn=read-only on your own, do=full autonomous access): "
+                + json.dumps(
+                    [{"id": p.id, "kind": p.kind, "title": p.row.get("title"), "online": p.online,
+                      "proactive": places_module.proactive(self.identity, p.row)}
+                     for p in self.places.values()], ensure_ascii=False))
         return "\n\n".join(lines)
 
     def _tasks_in(self, chat, place):
