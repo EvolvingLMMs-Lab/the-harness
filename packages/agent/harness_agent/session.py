@@ -79,15 +79,20 @@ _PARTIAL_TAG_PREFIXES = tuple(f"<{tag[:i]}" for tag in _BLOCK_TAGS for i in rang
 
 def stream_reply_text(raw: str) -> str | None:
     """Return the user-visible streaming reply text from raw model output, or None while it
-    is (or may still be) an action/control tag block like <python> or <done>."""
+    is (or may still be) an action/control tag block like <python> or <done>.
+    Markdown-aware: inline backtick/quoted examples never blank out visible streaming prose."""
+    from harness.sdk import looks_like_action, may_be_silent_done_prefix
+
     if not raw:
         return ""
     stripped = raw.lstrip()
     if not stripped:
         return ""
-    if _TAG_START_RE.search(stripped):
+    if looks_like_action(stripped):
         return None
     if stripped.startswith("<"):
+        if may_be_silent_done_prefix(stripped):
+            return None
         low = stripped.lower()
         if any(p.startswith(low) for p in _PARTIAL_TAG_PREFIXES):
             return None

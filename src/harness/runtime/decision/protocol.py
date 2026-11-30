@@ -47,13 +47,81 @@ _INVOKE = re.compile(rf"<\s*{_MARK}\s*invoke\s+name=\"(\w+)\"\s*>(.*?)(?:<\s*/\s
 _PARAMETER = re.compile(rf"<\s*{_MARK}\s*parameter\b[^>]*>(.*?)(?:<\s*/\s*{_MARK}\s*parameter\s*>|$)",
                         re.DOTALL)
 _CALLS = re.compile(rf"<\s*/?\s*{_MARK}\s*(?:function_)?calls\s*>")
-_TOOL_MARKUP = re.compile(r"<\s*/?\s*(?:python|verify|finish|done|action|wait|plan|step_done|search_web|navigate|read_page|tools)\b",
+_TOOL_MARKUP = re.compile(r"<\s*/?\s*(?:python|verify|finish|action|wait|plan|step_done|search_web|navigate|read_page|tools)\b",
                           re.IGNORECASE)
+_SILENT_DONE = re.compile(r"^\s*<\s*done\s*>(.*?)</\s*done\s*>\s*$", re.DOTALL | re.IGNORECASE)
+_SILENT_DONE_FENCED = re.compile(
+    r"^\s*```(?:xml|html|text)?\s*\n?\s*<\s*done\s*>(.*?)</\s*done\s*>\s*\n?```\s*$",
+    re.DOTALL | re.IGNORECASE,
+)
+_SILENT_DONE_OPEN = re.compile(r"^\s*<\s*done(?:\s*>|$)", re.IGNORECASE)
+_SILENT_DONE_PREFIXES = ("<", "<d", "<do", "<don", "<done")
+_FENCED_BLOCK_RE = re.compile(r"(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?\n[ \t]*\1[ \t]*$", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+_BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^[ \t]*>.*$")
+
+
+def _blank_match(match: re.Match) -> str:
+    """Replace non-newline characters with spaces, preserving exact indices and line structure."""
+    return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
+
+
+def _mask_markdown_non_protocol(text: str) -> str:
+    """Mask Markdown fenced code blocks, inline backtick code spans, and blockquote lines
+    so quoted examples like `` `<done>brief reason</done>` `` or `` `<python>...</python>` ``
+    are never mistaken for executable protocol blocks."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    masked = _FENCED_BLOCK_RE.sub(_blank_match, raw)
+    masked = _BLOCKQUOTE_LINE_RE.sub(_blank_match, masked)
+    masked = _INLINE_CODE_RE.sub(_blank_match, masked)
+    return masked
+
+
+def parse_silent_done(text: str) -> str | None:
+    """Return the silent completion note if the entire reply is a `<done>...</done>`
+    silent-end control block (optionally fenced), else None.
+    Never matches replies that contain visible prose outside `<done>...</done>`."""
+    raw = str(text or "")
+    if not raw.strip():
+        return None
+    m = _SILENT_DONE.match(raw) or _SILENT_DONE_FENCED.match(raw)
+    if not m:
+        return None
+    return m.group(1).strip() or "no reply needed"
+
+
+def may_be_silent_done_prefix(text: str) -> bool:
+    """True while a streamed reply could still be a full `<done>...</done>` control block,
+    so frontends never flash raw `<done>` markup before turn end."""
+    stripped = str(text or "").lstrip()
+    if not stripped:
+        return True
+    low = stripped.lower()
+    if any(p == low or p.startswith(low) for p in _SILENT_DONE_PREFIXES):
+        return True
+    if _SILENT_DONE_OPEN.match(stripped):
+        close = re.search(r"</\s*done\s*>", stripped, re.IGNORECASE)
+        if close is None:
+            return True
+        return not stripped[close.end():].strip()
+    return False
 
 
 def looks_like_action(text: str) -> bool:
-    """Action-shaped replies must be corrected, not treated as ordinary chat."""
-    return bool(_TOOL_MARKUP.search(text or "") or re.search(_MARK, text or ""))
+    """Action-shaped replies must be corrected, not treated as ordinary chat.
+    Ignores Markdown code blocks, inline backticks, and blockquotes; treats `<done>`
+    as an action only when it starts or comprises the whole reply."""
+    raw = str(text or "")
+    if not raw.strip():
+        return False
+    if parse_silent_done(raw) is not None:
+        return True
+    masked = _mask_markdown_non_protocol(raw)
+    if _SILENT_DONE_OPEN.match(masked):
+        return True
+    return bool(_TOOL_MARKUP.search(masked) or re.search(_MARK, masked))
 
 
 class ProtocolError(ValueError):
@@ -116,22 +184,32 @@ def _without_leaked_markup(text: str, kinds) -> str:
 
 def parse_reply(text: str, kinds=KINDS) -> Reply:
     text = _without_leaked_markup(text or "", kinds)
-    pattern = re.compile(r"<(%s)>(.*?)</\1>" % "|".join(kinds), re.DOTALL)
-    blocks = pattern.findall(text)
-    if len(blocks) > 1 and all(kind == "python" for kind, _ in blocks):
+    if "done" in kinds:
+        silent = parse_silent_done(text)
+        if silent is not None:
+            return Reply(thought="", kind="done", body=silent)
+    action_kinds = tuple(k for k in kinds if k != "done")
+    if not action_kinds:
+        names = ", ".join(f"<{kind}>" for kind in kinds)
+        raise ProtocolError(f"Reply must contain exactly one of {names}; found 0")
+    masked = _mask_markdown_non_protocol(text)
+    pattern = re.compile(r"<(%s)>(.*?)</\1>" % "|".join(action_kinds), re.DOTALL)
+    matches = list(pattern.finditer(masked))
+    blocks = [(m.group(1), text[m.start(2):m.end(2)], m.start()) for m in matches]
+    if len(blocks) > 1 and all(kind == "python" for kind, _, _ in blocks):
         # Several <python> blocks and nothing else (plan() in one, the program in the
         # next: A6's demo runs showed it as a format error) are one program, in order.
         bodies = []
-        for _, body in blocks:
+        for _, body, _ in blocks:
             body = body.strip("\n")
             fenced = _FENCE.match(body)
             bodies.append(fenced.group(1) if fenced else body)
-        blocks = [("python", "\n".join(body for body in bodies if body.strip()))]
+        blocks = [("python", "\n".join(body for body in bodies if body.strip()), blocks[0][2])]
     if len(blocks) != 1:
         names = ", ".join(f"<{kind}>" for kind in kinds)
         raise ProtocolError(f"Reply must contain exactly one of {names}; found {len(blocks)}")
-    kind, body = blocks[0]
-    thought = text[:text.index(f"<{kind}>")].strip()
+    kind, body, start_pos = blocks[0]
+    thought = text[:start_pos].strip()
     # Stray plan/tool tags before a valid block are not user-facing prose or extra
     # actions. The caller retains the original reply verbatim in the trace.
     if looks_like_action(thought):
