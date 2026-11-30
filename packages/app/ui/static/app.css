@@ -1715,9 +1715,10 @@ details.act[open] + .task-live { display: none; }
 .pe.widget { position: relative; margin: 6px 0 12px; }
 .pe.say + .pe.widget { margin-top: -2px; }
 .wg-stage { position: relative; border-radius: var(--r-md, 10px); overflow: hidden; }
-.wg-tools { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; gap: 4px; opacity: 0.72; transition: opacity .15s ease; }
+.wg-tools { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; gap: 4px; opacity: 0; transition: opacity .15s ease; }
 .wg-stage:hover .wg-tools, .wg-stage:focus-within .wg-tools { opacity: 1; }
-.wg-btn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 999px; background: color-mix(in srgb, var(--ar-surface) 88%, transparent); border: 1px solid var(--ar-line); color: var(--ar-muted); backdrop-filter: blur(6px); }
+@media (hover: none) { .wg-tools { opacity: 0.85; } }
+.wg-btn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 999px; background: color-mix(in srgb, var(--ar-surface) 94%, transparent); border: 1px solid var(--ar-line); color: var(--ar-muted); box-shadow: 0 2px 8px color-mix(in srgb, #000 18%, transparent); backdrop-filter: blur(6px); }
 .wg-btn:hover { color: var(--ar-fg); border-color: var(--ar-accent); background: var(--ar-raise); }
 .wg-body { width: 100%; min-height: 80px; }
 .wg-frame { display: block; width: 100%; border: 0; background: transparent; transition: height .12s ease; }
