@@ -197,6 +197,13 @@ class TaskRun:
             raise ValueError(f"runtime.purpose must be one of {decisions.PURPOSES}, got {purpose!r}")
         # Whether a program that does not say what it is for is started.
         self._purpose_required = purpose == "required"
+        rt_ctrl = config.runtime.get("realtime_control")
+        if rt_ctrl is not None and not isinstance(rt_ctrl, bool):
+            raise ValueError(f"runtime.realtime_control must be a boolean, got {rt_ctrl!r}")
+        # Whether running programs trigger continuous-control after("e1") pipelining and
+        # reply-pace coaching (true for embodied continuous control; false for interactive
+        # chat/workspace runs where background work stays opt-in and neutral).
+        self._realtime_control = self._purpose_required if rt_ctrl is None else rt_ctrl
         trials = config.runtime.get("reflex_method", "required")
         if trials not in decisions.REFLEX_METHOD:
             raise ValueError(f"runtime.reflex_method must be one of {decisions.REFLEX_METHOD}, got {trials!r}")
@@ -3636,8 +3643,10 @@ class TaskRun:
                         self._programs[cell] = _started
                         self._waits = (0, 0.0)
 
+                background = bool(args.get("background"))
+                cell_grace = 0.0 if background else self._grace
                 try:
-                    result = kernel.start(code, self._grace, timeout=self._cell_timeout(),
+                    result = kernel.start(code, cell_grace, timeout=self._cell_timeout(),
                                           name=f"program {number}", announce=announce)
                 except KernelDied as error:
                     trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
@@ -3680,8 +3689,12 @@ class TaskRun:
                     # Still running past `grace` -> Immediate Receipt! Unit stays live in background.
                     with self._condition:
                         still_running = started in self._programs.values()
-                    receipt = (decisions.RUNNING.format(number=number, unit=result["unit"]) if still_running
-                               else f"Program {number} (unit {result['unit']}) completed; see the notice below.")
+                    if still_running:
+                        receipt = (decisions.RUNNING.format(number=number, unit=result["unit"])
+                                   if self._realtime_control
+                                   else decisions.RUNNING_INTERACTIVE.format(unit=result["unit"]))
+                    else:
+                        receipt = f"Program {number} (unit {result['unit']}) completed; see the notice below."
                     _append_tool_result(call_id, name, receipt)
                     self.reason = "program_running"
                 continue
@@ -3824,7 +3837,10 @@ class TaskRun:
         with self._condition:
             if started in self._programs.values():
                 # (Else it ended meanwhile: its result is what the model is told.)
-                self._came_to(decisions.RUNNING.format(number=number, unit=result["unit"]))
+                msg = (decisions.RUNNING.format(number=number, unit=result["unit"])
+                       if self._realtime_control
+                       else decisions.RUNNING_INTERACTIVE.format(unit=result["unit"]))
+                self._came_to(msg)
                 self.reason = "program_running"
         return None
 
@@ -4043,21 +4059,24 @@ class TaskRun:
                          + state_text(state, embodiment, self._steps_shown()))
             if self._budget_told and self._steps_shown() and state.get("step") is not None:
                 lines.append(steps_text(state, self.profile.get("control_hz")))
-        if running:
+        if running and self._realtime_control:
             lines.append("Units running: " + latest(running))
         if mine:
-            # While a program of the model runs: send the next one behind it; once one waits
-            # behind it, nothing more behind that (one waits, not a chain).
-            with self._condition:
-                waiting = [(identifier, self._units[identifier].get("waits_for")) for identifier in mine
-                           if identifier in self._units and self._units[identifier].get("waits_for")]
-            acting = [identifier for identifier in mine if identifier not in dict(waiting)]
-            if waiting:
-                lines.append(decisions.WHILE_WAITING.format(units=", ".join(mine), waiting=waiting[0][0],
-                                                            on=waiting[0][1]))
+            if self._realtime_control:
+                # While a program of the model runs: send the next one behind it; once one waits
+                # behind it, nothing more behind that (one waits, not a chain).
+                with self._condition:
+                    waiting = [(identifier, self._units[identifier].get("waits_for")) for identifier in mine
+                               if identifier in self._units and self._units[identifier].get("waits_for")]
+                acting = [identifier for identifier in mine if identifier not in dict(waiting)]
+                if waiting:
+                    lines.append(decisions.WHILE_WAITING.format(units=", ".join(mine), waiting=waiting[0][0],
+                                                                on=waiting[0][1]))
+                else:
+                    lines.append(decisions.WHILE_RUNNING.format(units=", ".join(mine), unit=(acting or mine)[0]))
             else:
-                lines.append(decisions.WHILE_RUNNING.format(units=", ".join(mine), unit=(acting or mine)[0]))
-        pace = decisions.reply_pace(self._reply_pace, state, self._waits)
+                lines.append(decisions.WHILE_RUNNING_INTERACTIVE.format(units=", ".join(mine)))
+        pace = decisions.reply_pace(self._reply_pace, state, self._waits) if self._realtime_control else None
         if pace:
             lines.append(pace)
         if tree:

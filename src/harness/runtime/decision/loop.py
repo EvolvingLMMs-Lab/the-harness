@@ -148,6 +148,11 @@ CONTINUED = ("Note from the harness: this conversation was continued in a new pr
 # What a running program asks of the model is told with every call while one runs
 # (WHILE_RUNNING), whatever the call is for.
 RUNNING = "Program {number} is still running, as unit {unit}."
+# Neutral non-realtime receipt and ambient status for interactive chat/workspace runs
+# (preserves background concurrency without pushing embodied after("e1") pipelining).
+RUNNING_INTERACTIVE = "Running in background ({unit})."
+WHILE_RUNNING_INTERACTIVE = ("Background work is still running ({units}). You may wait for it with wait(), "
+                             "cancel it, do independent work, or reply to the user.")
 # Told with how things stand, at every call while a program of the model runs: when it has
 # just been started, when a wait ended, when another program ended, when an event came. One
 # text for all of them: they are the same moment, the model looking in on work that runs.

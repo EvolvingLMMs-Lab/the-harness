@@ -19,8 +19,9 @@ _PYTHON_TOOL: dict[str, Any] = {
         "description": (
             "Execute Python code in the persistent workspace/environment kernel (variables, "
             "workspace skills, reactive `when(...)` guards, and `life.*` persist across calls). "
-            "Fast calls return output immediately; long-running calls return a running unit handle "
-            "so you can continue thinking, launch concurrent work, answer `decide()` queries, or call `wait`."
+            "Ordinary commands run to completion and return their output directly; set "
+            "`background=true` for long-running tasks you want to run asynchronously while you "
+            "keep thinking, do concurrent work, or call `wait`."
         ),
         "parameters": {
             "type": "object",
@@ -28,6 +29,13 @@ _PYTHON_TOOL: dict[str, Any] = {
                 "code": {
                     "type": "string",
                     "description": "Python code to run in the persistent kernel.",
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true to launch a long-running task asynchronously and return a background "
+                        "handle immediately. Omit or false for ordinary commands."
+                    ),
                 },
             },
             "required": ["code"],
