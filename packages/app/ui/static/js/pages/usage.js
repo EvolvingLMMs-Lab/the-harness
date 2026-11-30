@@ -48,7 +48,11 @@ function bars(days) {
         }).join('') + `</div></div>`
 }
 
-function todayCard(t) {
+function todayCard(t, budgetAvailable = true) {
+    if (budgetAvailable === false || t.budget_available === false) {
+        return `<div class="kpi kpi-budget"><div class="kpi-top"><b class="dim">${tt('不可用', 'Unavailable')}</b></div>`
+            + `<span>${tt('今日额度', "Today's limit")}${t.calls ? ` · ${tt(`今日 ${t.calls} 次`, `${t.calls} today`)}` : ''}</span></div>`
+    }
     const budget = Number(t.daily_budget) || 0
     const spent = Number(t.cost_usd) || 0
     const unpriced = Number(t.unpriced_calls) || 0
@@ -139,6 +143,10 @@ export async function draw(ctx) {
     if (!u) return problem(failed.get('/api/agent/usage'), { title: tt('无法加载用量数据', 'Failed to load usage'), retry: 'settings' })
     lastUsage = u
     const calls = u.calls || {}, days = u.days || [], today = u.today || {}
+    const budgetAvailable = u.budget_available !== false && today.budget_available !== false
+    const totalCostHtml = !budgetAvailable && !(Number(u.cost_usd) > 0)
+        ? `<b class="dim">${tt('不可用', 'Unavailable')}</b>`
+        : `<b>${money(u.cost_usd)}</b>`
     const split = [
         calls.priced ? tt(`${calls.priced} 计费`, `${calls.priced} priced`) : '',
         calls.plan ? tt(`${calls.plan} 订阅`, `${calls.plan} plan`) : '',
@@ -149,10 +157,10 @@ export async function draw(ctx) {
         + `<span class="span">${u.start && u.end && u.start !== u.end ? `${esc(day(u.start))} – ${esc(day(u.end))}` : esc(day(u.start || ''))}</span>`
         + `<div class="seg" role="radiogroup" aria-label="${tt('时间范围', 'Time range')}">${ranges.map(([k, l]) => `<button type="button" role="radio" aria-checked="${stretch === k}" data-act="usage-range" data-arg="${k}">${esc(l)}</button>`).join('')}</div></div>`
         + `<div class="kpi-grid">`
-        + `<div class="kpi"><b>${money(u.cost_usd)}</b><span>${tt('总花费', 'Total cost')}${u.plan_usd > 0 ? ` · ${tt(`订阅折算 ${money(u.plan_usd)}`, `plan list ${money(u.plan_usd)}`)}` : ''}</span></div>`
+        + `<div class="kpi">${totalCostHtml}<span>${tt('总花费', 'Total cost')}${u.plan_usd > 0 ? ` · ${tt(`订阅折算 ${money(u.plan_usd)}`, `plan list ${money(u.plan_usd)}`)}` : ''}</span></div>`
         + `<div class="kpi"><b>${calls.total || 0}</b><span>${tt('模型调用', 'Model calls')}${split ? ` · ${esc(split)}` : ''}</span></div>`
         + `<div class="kpi"><b>${esc(took(u.seconds, calls.total))}</b><span>${tt('模型用时', 'Model time')}</span></div>`
-        + todayCard(today)
+        + todayCard(today, budgetAvailable)
         + `</div>`
         + (days.length ? bars(days) + renderBreakdown(u) : empty(tt('这段时间暂无模型调用', 'No model calls in this range')))
 }

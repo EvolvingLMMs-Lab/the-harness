@@ -45,9 +45,13 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
     """Formatted usage lines for one answer of the usage route."""
     zh = lang == "zh"
     today = answer.get("today") or {}
+    budget_ok = answer.get("budget_available") is not False and today.get("budget_available") is not False
     spent, budget = float(today.get("cost_usd") or 0), float(today.get("daily_budget") or 0)
     limit_lbl = "今日额度" if zh else "Today's limit"
-    if budget > 0:
+    if not budget_ok:
+        head = f"{limit_lbl}   {'不可用' if zh else 'Unavailable'}"
+        out = [head, ""]
+    elif budget > 0:
         filled = round(BAR * min(1.0, spent / budget))
         head = (f"{limit_lbl}   {_money(spent)} / {_money(budget)}  "
                 f"{'█' * filled}{'░' * (BAR - filled)}  "
@@ -58,6 +62,7 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
                + ((f" · 无计费调用 {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}"
                    if zh else f" · unpriced calls {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}")
                   if today.get("daily_calls") else ""))
+        out = [head, sub, ""]
     else:
         head = (f"{limit_lbl}   "
                 + (f"不限（今日已花 {_money(spent)}）" if zh else f"unlimited ({_money(spent)} spent today)"))
@@ -65,7 +70,7 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
                + ((f" · 无计费调用 {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}"
                    if zh else f" · unpriced calls {int(today.get('unpriced_calls') or 0)}/{int(today['daily_calls'])}")
                   if today.get("daily_calls") else ""))
-    out = [head, sub, ""]
+        out = [head, sub, ""]
     calls = answer.get("calls") or {}
     out.append(f"{label} · {answer.get('start')} – {answer.get('end')}" if answer.get("start") else label)
     if not answer.get("days"):
@@ -76,7 +81,9 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
         (f"{int(calls.get('unpriced') or 0)} 免费/本地" if zh else f"{int(calls.get('unpriced') or 0)} unpriced") if calls.get("unpriced") else "",
     ]
     split = " · ".join(part for part in parts if part)
-    out.append(f"  {_money(answer.get('cost_usd'))} · {_calls(calls.get('total'), lang)}"
+    total_cost = float(answer.get("cost_usd") or 0)
+    cost_head = _money(total_cost) if (budget_ok or total_cost > 0) else ("费用不可用" if zh else "Cost unavailable")
+    out.append(f"  {cost_head} · {_calls(calls.get('total'), lang)}"
                + (f" ({split})" if split else "")
                + f" · {_took(answer.get('seconds'), int(calls.get('total') or 0), lang)}")
     if calls.get("plan") and float(answer.get("plan_usd") or 0) > 0:
@@ -88,8 +95,10 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
         most = max(int(day.get("calls") or 0) for day in days) or 0
         out += ["", "按天" if zh else "By day"]
         for day in days:
-            bar = _bar(day.get("cost_usd"), top) if top else _bar(day.get("calls"), most)
-            out.append(f"  {day['date']}  {bar} {_money(day.get('cost_usd')):>8}  {_calls(day.get('calls'), lang)}")
+            day_cost = float(day.get("cost_usd") or 0)
+            bar = _bar(day_cost, top) if top else _bar(day.get("calls"), most)
+            day_cost_str = f"{_money(day_cost):>8}" if (budget_ok or day_cost > 0) else f"{'—':>8}"
+            out.append(f"  {day['date']}  {bar} {day_cost_str}  {_calls(day.get('calls'), lang)}")
 
     sections = [
         ("by_chat", "按对话" if zh else "By chat", "title"),
@@ -165,13 +174,17 @@ async def usage_view(client, note, stretch: str = "today") -> None:
             await views.failed("无法读取用量" if zh else "The usage could not be read", error)
             return
         listed = rows(answer, label, lang=lang, tab=tab, hide_deleted=hide_deleted, limit=limit)
+        today_data = answer.get("today") or {}
+        budget_ok = answer.get("budget_available") is not False and today_data.get("budget_available") is not False
+        browse_keys = ["t", "w", "m", "c", "o", "k", "a", "d", "e", "i", *(["r"] if budget_ok else [])]
+        raise_hint = (" · r 提额" if zh else " · r raise") if budget_ok else ""
         picked = await views.browse(
             f"{'用量' if zh else 'Usage'} · {active_identity or client.identity} · {label}",
             listed, headers=range(len(listed)),
-            keys=["t", "w", "m", "c", "o", "k", "a", "d", "e", "i", "r"],
-            hint=("t 今天 · w 7天 · m 30天 · c 对话 · o 模型 · k 任务 · d 隐藏已删 · e 展开 · i 切身份 · r 提额 · Esc 返回"
+            keys=browse_keys,
+            hint=(f"t 今天 · w 7天 · m 30天 · c 对话 · o 模型 · k 任务 · d 隐藏已删 · e 展开 · i 切身份{raise_hint} · Esc 返回"
                   if zh else
-                  "t today · w 7d · m 30d · c chats · o models · k tasks · d hide del · e expand · i identity · r raise · esc back"),
+                  f"t today · w 7d · m 30d · c chats · o models · k tasks · d hide del · e expand · i identity{raise_hint} · esc back"),
         )
         if picked is None:
             return

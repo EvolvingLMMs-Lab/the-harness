@@ -135,6 +135,11 @@ test('identitySubtitle unifies places count and today cost for every identity wi
     assert.equal(identitySubtitle(grok, { lang: 'en' }), 'grok · 1 place · $0.0025 today')
     assert.equal(identitySubtitle(empty, { lang: 'zh' }), 'default · 0 个环境 · $0.00 今天')
     assert.ok(!identitySubtitle(claude, { lang: 'zh' }).includes('f543bed'))
+
+    const acp = { id: 'gemini', name: 'gemini', places_count: 4, budget_available: false, today_cost_usd: null }
+    assert.equal(identitySubtitle(acp, { lang: 'zh' }), 'gemini · 4 个环境')
+    assert.equal(identitySubtitle(acp, { lang: 'en' }), 'gemini · 4 places')
+    assert.equal(identitySubtitle({ id: 'acp2', places_count: 1, today_cost_usd: null }, { lang: 'en' }), 'acp2 · 1 place')
 })
 
 test('filterIdentities matches resolved model_name in addition to id and name', () => {

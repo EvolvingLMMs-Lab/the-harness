@@ -137,6 +137,11 @@ export async function openBotWizard(app, {
     )
     const stepBar = (pageIdx) => steps(stepNames(), isOnboarding ? pageIdx + 1 : pageIdx)
 
+    const effectiveModel = () => {
+        if (!draft.modelId) return llm
+        return allModels.find((m) => m.id === draft.modelId) || { provider: draft.modelId }
+    }
+    const isAcpSelection = () => models.isAgent(effectiveModel()) || (!draft.modelId && String((found && found.chosenProvider) || '').startsWith('acp:'))
     const modelTriggerLabel = (id) => {
         if (!id) return tt(`跟随全局默认（${defaultModelLabel}）`, `Follow global default (${defaultModelLabel})`)
         const hit = allModels.find((m) => m.id === id)
@@ -209,7 +214,7 @@ export async function openBotWizard(app, {
                         + `</div>`
                       : '')
                   + `<label><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(draft.modelId), attrs: `data-model data-value="${esc(draft.modelId)}"` })}</label>`
-                  + `<div class="bw-grid3">`
+                  + `<div class="bw-grid3" data-budget-row${isAcpSelection() ? ' hidden' : ''}>`
                   + `<label><span>${tt('每日额度 (US$)', 'Daily limit (US$)')}</span><input class="field" data-budget type="number" min="0" max="10000" step="0.5" value="${esc(draft.budget)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
                   + `<label><span>${tt('无计费调用上限', 'Unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(draft.calls)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
                   + `<label><span>${tt('用户预留 (US$)', 'Reserved (US$)')}</span><input class="field" data-reserve type="number" min="0" max="10000" step="0.5" value="${esc(draft.reserve)}" placeholder="${tt('不预留', 'None')}"></label>`
@@ -313,6 +318,8 @@ export async function openBotWizard(app, {
                         modelBtn.dataset.value = draft.modelId
                         const l = modelBtn.querySelector('.mp-label')
                         if (l) l.textContent = modelTriggerLabel(draft.modelId)
+                        const bRow = d.querySelector('[data-budget-row]')
+                        if (bRow) bRow.hidden = isAcpSelection()
                     },
                 })
             }
@@ -512,9 +519,10 @@ export async function openBotWizard(app, {
     }
 
     async function submitWizard(res) {
-        const budget = parseNum(draft.budget, parseFloat)
-        const calls = parseNum(draft.calls, (s) => parseInt(s, 10))
-        const reserve = parseNum(draft.reserve, parseFloat)
+        const hideBudget = isAcpSelection()
+        const budget = hideBudget ? null : parseNum(draft.budget, parseFloat)
+        const calls = hideBudget ? null : parseNum(draft.calls, (s) => parseInt(s, 10))
+        const reserve = hideBudget ? null : parseNum(draft.reserve, parseFloat)
         const proactiveVal = proactiveSetting(catalog, draft.proactiveMode)
         res.innerHTML = `<span class="spin"></span>${tt('正在保存…', 'Saving…')}`
 

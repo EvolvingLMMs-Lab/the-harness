@@ -333,13 +333,20 @@ app.updatePendingFiles = (chat, clientId, files) => {
 }
 
 // Read the open chat: its record after what is held, the reply being written, its queue.
-let pulling = null
+let identityEpoch = 0
+let pulling = null // { epoch, promise }
 function pull(opts = {}) {
-    if (!pulling) pulling = read(opts).finally(() => { pulling = null })
-    return pulling
+    const epoch = identityEpoch
+    if (!pulling || pulling.epoch !== epoch) {
+        const promise = read({ ...opts, epoch }).finally(() => {
+            if (pulling && pulling.promise === promise) pulling = null
+        })
+        pulling = { epoch, promise }
+    }
+    return pulling.promise
 }
-function applyChatPayload(id, chat, got, { fromStream = false, initial = false } = {}) {
-    if (app.chat !== chat || app.identity.id !== id) return
+function applyChatPayload(id, chat, got, { fromStream = false, initial = false, epoch = identityEpoch } = {}) {
+    if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     delete app.problems[chat]
     app.loaded[chat] = true
     if (got.meta) {
@@ -410,9 +417,9 @@ function closeChatStream() {
     streamKey = ''; streamUp = false
 }
 function ensureChatStream() {
-    const id = app.identity.id, chat = app.chat
+    const id = app.identity.id, chat = app.chat, epoch = identityEpoch
     if (!id || app.view !== 'chat' || app.isDraft(chat) || typeof EventSource !== 'function') { closeChatStream(); return }
-    const want = `${id}/${chat}`
+    const want = `${epoch}:${id}/${chat}`
     if (chatStream && streamKey === want && chatStream.readyState !== EventSource.CLOSED) return
     closeChatStream()
     streamKey = want
@@ -421,22 +428,22 @@ function ensureChatStream() {
         + (tok ? `&token=${encodeURIComponent(tok)}` : '')
     const es = new EventSource(u)
     chatStream = es
-    es.onopen = () => { if (chatStream === es) streamUp = true }
+    es.onopen = () => { if (chatStream === es && epoch === identityEpoch) streamUp = true }
     es.addEventListener('chat', (ev) => {
-        if (chatStream !== es) return
+        if (chatStream !== es || epoch !== identityEpoch) return
         streamUp = true
-        try { applyChatPayload(id, chat, JSON.parse(ev.data), { fromStream: true }) } catch { /* ignore */ }
+        try { applyChatPayload(id, chat, JSON.parse(ev.data), { fromStream: true, epoch }) } catch { /* ignore */ }
     })
     es.onerror = () => { if (chatStream === es) streamUp = false }
 }
 
-async function read({ initial = false } = {}) {
+async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id || app.isDraft(chat)) return
     const after = app.last[chat] || 0
     const query = after === 0 ? { all: 1, slim: 1 } : { limit: 0, slim: 1 }
     const [got, queue] = await Promise.all([agent.chat(id, chat, after, query), app.hasQueue ? agent.queue(id, chat) : null])
-    if (app.chat !== chat || app.identity.id !== id) return
+    if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     // a host without the queue is asked once, not four times a second
     if (app.hasQueue && queue === null && (failed.get('/api/agent/queue') || {}).status === 404) app.hasQueue = false
     if (queue) app.queue[chat] = queue
@@ -444,24 +451,28 @@ async function read({ initial = false } = {}) {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
     }
-    applyChatPayload(id, chat, got, { initial })
+    applyChatPayload(id, chat, got, { initial, epoch })
 }
 const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect
     || !!(app.queue[app.chat] && app.queue[app.chat].queued.length && !app.queue[app.chat].held))
 let timer = null
 function loop() {
     clearTimeout(timer)
+    const epoch = identityEpoch
     timer = setTimeout(async () => {
+        if (epoch !== identityEpoch) return
         if (app.view === 'chat' && app.identity.id && !streamUp) await pull()
-        loop()
+        if (epoch === identityEpoch) loop()
     }, streamUp ? 4000 : (active() && !document.hidden ? LIVE_MS : IDLE_MS))
 }
 // Something was just sent, stopped or changed: read now, and keep the fast pace for a moment.
 app.kick = async () => {
+    const epoch = identityEpoch
     app.expect = Date.now() + EXPECT_MS
-    if (pulling) await pulling
+    if (pulling && pulling.epoch === epoch) await pulling.promise
+    if (epoch !== identityEpoch) return
     await pull()
-    loop()
+    if (epoch === identityEpoch) loop()
 }
 
 let userNavigated = false
@@ -484,12 +495,15 @@ async function openChat(chat) {
     root.dataset.view = 'chat'; root.classList.remove('side-open')
     settings.closeSettings(app)
     composer.show(app)
+    const myEpoch = identityEpoch
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
-    if (pulling) await pulling
+    if (pulling && pulling.epoch === myEpoch) await pulling.promise
+    if (identityEpoch !== myEpoch || app.chat !== chat) return
     await pull({ initial: true })
+    if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
@@ -499,7 +513,7 @@ app.focusComposer = () => composer.focus()
 app.openSettings = (section) => { settings.open(app, section); panel.syncNativeBrowser(app) }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
-app.modelHint = async () => { await composer.loadSources({ found: true }); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
+app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
 function openCalendar() {
@@ -697,18 +711,36 @@ async function find() {
 }
 
 // ── the identity ──
+function resetIdentitySessionState(nextIdentity = null) {
+    identityEpoch += 1
+    clearTimeout(timer)
+    closeChatStream()
+    pulling = null
+    for (const k of Object.keys(lastSseBusyAt)) delete lastSseBusyAt[k]
+    for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
+    for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
+    if (nextIdentity) app.identity = nextIdentity
+    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    navHistory.length = 0; navIndex = -1
+    return identityEpoch
+}
+
 async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     const raw = Array.isArray(rows) ? rows : rows.identities || []
     const current = raw.find((i) => i.current) || raw[0]
     if (current) {
-        app.identity = {
+        const prevId = app.identity && app.identity.id
+        const next = {
             id: current.id,
             name: current.name || current.id,
+            model: current.model || '',
             avatar_preset: current.avatar_preset,
             has_avatar: !!current.has_avatar,
             avatar_mtime: current.avatar_mtime || 0,
         }
+        if (prevId && prevId !== current.id) resetIdentitySessionState(next)
+        else app.identity = next
     }
     app.identities = sortIdentities(raw, app.identity.id)
 }
@@ -739,18 +771,20 @@ async function useIdentity(id) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     if (!r.ok) return said(r)
     if (app.view === 'chat') composer.leave(app)
-    closeChatStream()
-    for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
-    for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
-    navHistory.length = 0; navIndex = -1
+    const target = (app.identities || []).find((i) => i.id === id)
+    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '' })
     settings.follow()
-    await loadIdentity(); await refreshList(); await slow()
+    await loadIdentity()
+    if (identityEpoch !== epoch) return
+    await refreshList()
+    if (identityEpoch !== epoch) return
+    await slow()
+    if (identityEpoch !== epoch) return
     openChat('main')
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
-app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app) }
+app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app); if (app.view === 'chat') composer.draw(app) }
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
     settings.follow()
@@ -824,8 +858,13 @@ async function slow() {
         app.identities = sortIdentities(raw, app.identity.id)
     }
     const cur = app.identities.find((x) => x.id === id)
-    if (cur) {
-        if (app.usage?.today && app.usage.today.cost_usd != null) cur.today_cost_usd = Number(app.usage.today.cost_usd) || 0
+    if (cur && app.usage) {
+        if (app.usage.budget_available === false || app.usage.today?.budget_available === false) {
+            cur.budget_available = false
+            cur.today_cost_usd = null
+        } else if (app.usage.today && app.usage.today.cost_usd != null) {
+            cur.today_cost_usd = Number(app.usage.today.cost_usd) || 0
+        }
     }
     sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
@@ -839,6 +878,11 @@ app.applied = (section, key, value) => {
     app.values[section] = { ...(app.values[section] || {}), [key]: value }
     if (section === 'general' && key === 'theme') theme(value)
     if (section === 'general' && key === 'language') { setLanguage(value); redraw() }
+    if (section === 'general' && key === 'thinking') {
+        const feed = $('.pg-feed')
+        if (feed) feed._rows = ['']
+        if (app.view === 'chat') thread.draw(app)
+    }
     if (section === 'approvals' && key === 'mode' && app.view === 'chat') {
         composer.draw(app)
         panel.scheduleOverviewRefresh(app, 0)
@@ -850,8 +894,13 @@ async function setGeneral(key, value) {
     if (!r.ok) return said(r)
     app.applied('general', key, value)
 }
-// Thinking shown or hidden in every chat (a preference of this window, like the reading positions).
-app.showThinking = (shown) => { prefs.set('thinking.show', !!shown); $('.pg-feed')._rows = ['']; if (app.view === 'chat') thread.draw(app) }
+// Thinking display mode: SSOT from general.thinking ('collapsed' | 'expanded' | 'hidden').
+app.thinkingMode = () => {
+    const v = app.values && app.values.general && app.values.general.thinking
+    if (v === 'collapsed' || v === 'expanded' || v === 'hidden') return v
+    if (prefs.get('thinking.show', null) === false) return 'hidden'
+    return 'collapsed'
+}
 
 // The frame again in the page's language, on the view that was open.
 function redraw() {
@@ -984,7 +1033,7 @@ function commands() {
     const tool = (id) => ({ title: tt(`打开${panel.toolName(id)}`, `Open ${panel.toolName(id)}`), group: tt('工具', 'Tools'), icon: id, run: async () => { if (!inChat) await openChat(app.chat); panel.open(app, id) } })
     const themes = [['system', '跟随系统', 'follow the system'], ['light', '亮色', 'light'], ['dark', '暗色', 'dark']]
     const languages = [['system', '跟随系统', 'follow the system'], ['zh', '中文', '中文'], ['en', 'English', 'English']]
-    const thinking = prefs.get('thinking.show', true)
+    const thinkingModes = [['collapsed', '默认折叠', 'collapsed'], ['expanded', '展开', 'expanded'], ['hidden', '隐藏', 'hidden']]
     return [
         { title: tt('新对话', 'New chat'), group: act, icon: 'edit', keys: keys.keysOf('new-chat'), run: newChat },
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
@@ -1001,7 +1050,7 @@ function commands() {
         { title: tt('打开或收起底部终端', 'Toggle bottom terminal'), group: act, icon: 'terminal', keys: keys.keysOf('terminal'), run: async () => { if (!inChat) await openChat(app.chat); panel.toggleTerminal(app) } },
         ...panel.RAIL.filter(([id]) => id !== 'terminal').map(([id]) => tool(id)),
         { title: tt('显示或隐藏时间线', 'Show or hide the timeline'), group: act, icon: 'timeline', run: toggleTimeline },
-        { title: thinking ? tt('隐藏思考内容', 'Hide thinking') : tt('显示思考内容', 'Show thinking'), group: look, also: 'thinking reasoning 思考', run: () => app.showThinking(!thinking) },
+        ...thinkingModes.map(([id, zh, en]) => ({ title: tt(`思考过程：${zh}`, `Thinking display: ${en}`), group: look, also: 'thinking reasoning 思考', run: () => setGeneral('thinking', id) })),
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
         ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),

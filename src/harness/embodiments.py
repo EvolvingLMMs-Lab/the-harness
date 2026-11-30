@@ -79,7 +79,8 @@ _CORE_KINDS = {kind.name: kind for kind in (
          verifier="Check the claim against what the conversation itself established: the user's messages, the "
                   "files they attached and the results the connected tools returned. Answer on the first line "
                   "with exactly YES or NO, then one sentence of evidence.",
-         state_label="State", state_keys=("step",), cameras=()),
+         state_label="State", state_keys=("step",), cameras=(),
+         agent={"runtime": {"reflex_method": "optional", "purpose": "optional", "turn_grace_seconds": 30.0}}),
     # Any space entered by its address, acted in through its vocabulary (harness/space/session.py).
     Kind(name="space", what="a space entered by its address", file_keys=("name",),
          session="harness.space.session:SpaceSession", contracts=("native",),

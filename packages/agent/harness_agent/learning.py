@@ -44,6 +44,35 @@ from harness.sdk import SpendingLimit, atomic_write
 from .chats import MAIN
 from .state import read, save
 
+
+_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S | re.I)
+
+
+def _extract_json_object(text: str) -> dict:
+    """Decode the first valid JSON object from a model reply without failing on
+    trailing prose, code fences, or multiple JSON blocks (`Extra data`)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return {"propose": "nothing"}
+    decoder = json.JSONDecoder()
+    candidates = [m.group(1).strip() for m in _CODE_FENCE_RE.finditer(raw)]
+    candidates.append(raw)
+    for chunk in candidates:
+        pos = 0
+        while True:
+            idx = chunk.find("{", pos)
+            if idx < 0:
+                break
+            try:
+                obj, _ = decoder.raw_decode(chunk, idx)
+            except json.JSONDecodeError:
+                pos = idx + 1
+                continue
+            if isinstance(obj, dict):
+                return obj
+            pos = idx + 1
+    return {"propose": "nothing"}
+
 MODES = ("on", "review_first", "frozen", "off", "replay_always")
 PROMOTE_USES, PROMOTE_RATE = 5, 0.8
 ARCHIVE_DAYS = 30
@@ -346,9 +375,7 @@ class Learning:
         raw_seconds = getattr(reply, "seconds", None)
         usage = {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed}
         account.charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
-        text = reply.text.strip()
-        found = re.search(r"\{.*\}", text, re.S)
-        return json.loads(found.group(0)) if found else {"propose": "nothing"}
+        return _extract_json_object(reply.text)
 
     def review(self, chat) -> dict:
         """Look back at a chat's last turn and propose at most one new thing."""

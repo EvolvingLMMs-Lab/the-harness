@@ -677,3 +677,27 @@ export async function more(provider, source, { current = '', then, onCancel = nu
         if (then) then(kept.entry, kept.models || [])
     }
 }
+
+// Single source of truth for resolving a chat's effective default & active model entry,
+// matching backend Life resolution: chat override -> current identity default -> global default.
+export function resolveDefaultEntry(modelsList, status, identityModel = '') {
+    const list = Array.isArray(modelsList) ? modelsList : []
+    const find = (id) => (id ? list.find((m) => m.id === id) || null : null)
+    const idMod = String(identityModel || '').trim()
+    if (idMod) {
+        const hit = find(idMod) || list.find((m) => m.model === idMod) || null
+        if (hit) return hit
+    }
+    const llm = (status || {}).llm || {}
+    return find(llm.id) || (llm.model ? llm : null)
+}
+
+export function resolveChatModel(modelsList, status, { chatModel = '', identityModel = '' } = {}) {
+    const list = Array.isArray(modelsList) ? modelsList : []
+    const cMod = String(chatModel || '').trim()
+    if (cMod) {
+        const hit = list.find((m) => m.id === cMod) || null
+        if (hit) return hit
+    }
+    return resolveDefaultEntry(list, status, identityModel)
+}

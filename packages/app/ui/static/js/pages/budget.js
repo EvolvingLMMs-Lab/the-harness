@@ -17,8 +17,16 @@ export async function draw(ctx) {
     ])
     const paused = !!(life && life.paused)
     const places = ((got && got.places) || []).filter((p) => KIND[p.kind])
+    const whoRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    const budgetAvailable = life && typeof life.budget_available === 'boolean'
+        ? life.budget_available
+        : (whoRow ? whoRow.budget_available !== false : true)
+    const limitsSection = budgetAvailable
+        ? ctx.group(tt('每日额度', 'Daily limits'), ['agent.daily_budget', 'agent.reserve', 'agent.daily_calls'])
+        : `<div class="lg">${tt('每日额度', 'Daily limits')}</div>`
+            + `<div class="sr" data-budget-unavailable><div><b>${tt('每日额度', 'Daily limits')}</b></div><div class="ctl">${mark(tt('不可用', 'Unavailable'), 'none')}</div></div>`
     return ``
-        + ctx.group(tt('每日额度', 'Daily limits'), ['agent.daily_budget', 'agent.reserve', 'agent.daily_calls'])
+        + limitsSection
         + `<div class="lg">${tt('自主运行', 'Autonomous mode')}</div>`
         + `<div class="sr" data-life><div><b>${tt('暂停自主运行', 'Paused')}</b></div><div class="ctl">${toggle(paused, tt('暂停自主运行', 'Paused'))}</div></div>`
         + ctx.setting('agent.proactive')

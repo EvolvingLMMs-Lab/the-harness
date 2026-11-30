@@ -309,7 +309,7 @@ export function deriveFeedModel(records, ctx = {}) {
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`
                 + `<button type="button" class="ma" data-act="msg-regen" data-arg="${r.seq}" aria-label="${tt('重新生成', 'Regenerate')}" data-tip="${tt('重新生成', 'Regenerate')}">${icon('retry', 12)}</button>`
                 + `</span></div>`
-            push({ kind: 'html', html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
+            push({ kind: 'html', html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`, r.thinking_seconds)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
             flushArtifacts()
         } else if (ev === 'event') {
             if (r.kind === 'approval.waiting') continue
@@ -503,11 +503,23 @@ function line(kind, labelText, html, cls = '') {
     return `<div class="pe line ${cls}"><span class="k ${kind}">${esc(labelText)}</span><span class="t">${html}</span></div>`
 }
 
-// Thinking that came with a reply, closed until it is opened (and not there at all when
-// thinking is hidden in Settings).
-function thought(text, ctx, dk = '') {
-    if (!text || !ctx.thinking) return ''
-    return `<details class="thinking"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${icon('right', 12)}${esc(tt('思考过程', 'Thinking'))}</summary><div class="tx">${esc(text)}</div></details>`
+// Normalize `ctx.thinking` into SSOT general.thinking values ('collapsed' | 'expanded' | 'hidden'),
+// keeping backward compatibility for callers passing booleans.
+export function thinkingMode(val) {
+    if (val === 'collapsed' || val === 'expanded' || val === 'hidden') return val
+    if (val === false) return 'hidden'
+    return 'collapsed'
+}
+
+function thoughtSummaryLabel(sec) {
+    const d = typeof sec === 'number' && Number.isFinite(sec) ? fmtDur(sec) : ''
+    return d ? tt(`已思考 ${d}`, `Thought for ${d}`) : tt('思考过程', 'Thinking')
+}
+
+// Thinking that came with a reply, closed until it is opened (and omitted when hidden in Settings).
+function thought(text, ctx, dk = '', seconds = null) {
+    if (!text || thinkingMode(ctx.thinking) === 'hidden') return ''
+    return `<details class="thinking"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${icon('right', 12)}<span>${esc(thoughtSummaryLabel(seconds))}</span></summary><div class="tx">${esc(text)}</div></details>`
 }
 
 const badge = (end) => (end ? `<span class="oc ${esc(end)}">${outcome(end)}</span>` : `<span class="oc pending"><span class="spin"></span>${outcome('pending')}</span>`)
@@ -975,7 +987,9 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
     const given = a.args && typeof a.args === 'object' && Object.keys(a.args).length ? a.args : a.object
     const steps = Array.isArray(a.steps) ? a.steps : []
     const hasSkills = steps.some((s) => s && s.kind === 'skill')
-    const showThinking = ctx.thinking !== false
+    const mode = thinkingMode(ctx.thinking)
+    const showThinking = mode !== 'hidden'
+    const showLiveThought = mode === 'expanded'
     const grouped = groupTaskSteps(steps, { thinking: showThinking })
     const liveStep = liveInfo && liveInfo.step ? liveInfo.step : null
     const liveReasoning = !liveStep && liveInfo && liveInfo.reasoning ? String(liveInfo.reasoning) : ''
@@ -995,7 +1009,7 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
     const expandedLiveHtml = !a.end
         ? (liveStep
             ? renderLiveStep(liveStep, now, { spin: false })
-            : (liveReasoning && showThinking ? renderLiveThoughtRow(liveReasoning) : ''))
+            : (liveReasoning && showLiveThought ? renderLiveThoughtRow(liveReasoning) : ''))
         : ''
     const hasInput = given !== undefined && given !== null && given !== ''
     const stepHeading = (!a.synthetic || hasInput)
@@ -1049,7 +1063,7 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
     // Do not repeat liveStep here since the running header above already surfaces it.
     const recentGrouped = grouped.slice(-5)
     const hiddenCount = Math.max(0, grouped.length - recentGrouped.length)
-    const previewThoughtHtml = !a.end && !liveStep && liveReasoning && showThinking ? renderLiveThoughtRow(liveReasoning) : ''
+    const previewThoughtHtml = !a.end && !liveStep && liveReasoning && showLiveThought ? renderLiveThoughtRow(liveReasoning) : ''
     const liveSteps = !a.end && (grouped.length || previewThoughtHtml)
         ? `<div class="task-live">${hiddenCount ? `<div class="ts-more">${esc(tt(`前面还有 ${hiddenCount} 步`, `+${hiddenCount} earlier steps`))}</div>` : ''}${recentGrouped.map((it, i, arr) => renderItem(it, !liveStep && !previewThoughtHtml && i === arr.length - 1)).join('')}${previewThoughtHtml}</div>`
         : ''
@@ -1178,8 +1192,9 @@ export function artifactCard(r, awaiting) {
 // Intermediate commentary emitted before an active in-flight tool call in the same turn:
 // rendered calmly without `.live` so no blinking typing cursor appears while the tool runs.
 function liveCommentaryRow(live, ctx) {
-    const thinking = live.reasoning && ctx.thinking
-        ? `<details class="thinking" data-dk="live:thinking"><summary>${icon('right', 12)}<span>${esc(tt('思考过程', 'Thinking'))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>`
+    const mode = thinkingMode(ctx.thinking)
+    const thinking = live.reasoning && mode !== 'hidden'
+        ? `<details class="thinking" data-dk="live:thinking:done"><summary>${icon('right', 12)}<span>${esc(thoughtSummaryLabel(live.thinking_seconds))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>`
         : ''
     return `<div class="pe say"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }
@@ -1187,11 +1202,17 @@ function liveCommentaryRow(live, ctx) {
 // The reply being written (the contract's `live`): unified single-line status language across
 // workspace preparation, thinking, and tool execution (single active phase — never two spinners).
 export function liveRow(live, ctx, now = null) {
+    const mode = thinkingMode(ctx.thinking)
     const sinceNum = live.since != null && Number.isFinite(Number(live.since)) ? Number(live.since) : null
+    const thinkSince = live.thinking_since != null && Number.isFinite(Number(live.thinking_since)) ? Number(live.thinking_since) : sinceNum
     const waited = sinceNum != null && typeof now === 'number' && Number.isFinite(now) ? Math.max(0, now - sinceNum) : 0
+    const thinkWaited = thinkSince != null && typeof now === 'number' && Number.isFinite(now) ? Math.max(0, now - thinkSince) : 0
     const spin = `<span class="spin"></span>`
     const waitHtml = sinceNum != null
         ? `<span class="tk ts-elapsed" data-since="${esc(String(sinceNum))}" data-min-sec="1">${waited >= 1 ? esc(fmtDur(waited)) : ''}</span>`
+        : ''
+    const thinkWaitHtml = thinkSince != null
+        ? `<span class="tk ts-elapsed" data-since="${esc(String(thinkSince))}" data-min-sec="1">${thinkWaited >= 1 ? esc(fmtDur(thinkWaited)) : ''}</span>`
         : ''
     const stepObj = live.step
         ? (typeof live.step === 'string'
@@ -1203,15 +1224,17 @@ export function liveRow(live, ctx, now = null) {
         if (stepHtml) {
             return `<div class="pe think task-live" role="status">${stepHtml}</div>`
         }
-        const thinking = live.reasoning && ctx.thinking
-            ? `<details class="thinking" data-dk="live:thinking" open><summary>${icon('right', 12)}${spin}<span>${esc(tt('思考中', 'Thinking'))}</span>${waitHtml}</summary><div class="tx">${esc(live.reasoning)}</div></details>`
+        const openAttr = mode === 'expanded' ? ' open' : ''
+        const thinking = live.reasoning && mode !== 'hidden'
+            ? `<details class="thinking" data-dk="live:thinking"${openAttr}><summary>${icon('right', 12)}${spin}<span>${esc(tt('思考中', 'Thinking'))}</span>${thinkWaitHtml}</summary><div class="tx">${esc(live.reasoning)}</div></details>`
             : ''
         return thinking
             ? `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}</div>`
             : `<div class="pe think" role="status">${spin}<span class="t ts-sum">${esc(tt('思考中', 'Thinking'))}</span>${waitHtml}</div>`
     }
-    const thinking = live.reasoning && ctx.thinking
-        ? `<details class="thinking" data-dk="live:thinking"><summary>${icon('right', 12)}<span>${esc(tt('思考过程', 'Thinking'))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>`
+    const answerDk = mode === 'expanded' ? 'live:thinking:done' : 'live:thinking'
+    const thinking = live.reasoning && mode !== 'hidden'
+        ? `<details class="thinking" data-dk="${answerDk}"><summary>${icon('right', 12)}<span>${esc(thoughtSummaryLabel(live.thinking_seconds))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>`
         : ''
     return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }

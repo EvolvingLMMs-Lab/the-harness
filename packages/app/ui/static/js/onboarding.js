@@ -458,6 +458,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
         res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         const r = await post('/api/app/onboard', body)
         if (r.ok && r.data && r.data.ok) {
+            f.chosenProvider = body.provider
             res.innerHTML = `<span class="c-done">✓ ${tt(`${r.data.source || ''} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${r.data.source || 'Model'} connected · ${r.data.seconds} s · saved`)}</span>`
             btn.textContent = tt('继续', 'Continue'); btn.dataset.next = '1'
             btn.focus()

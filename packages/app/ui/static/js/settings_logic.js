@@ -58,12 +58,15 @@ function formatUsd(v) {
 
 // Unified second line for Ghost Bot switcher rows (sidebar & settings):
 // "<id> · <N> 个环境 · $<cost> 今天" / "<id> · <N> places · $<cost> today".
+// Omits today's cost segment when budget/cost tracking is unavailable (e.g. ACP agents).
 export function identitySubtitle(identity, { lang = 'en', placesCount, todayCostUsd } = {}) {
     const row = identity || {}
     const id = String(row.id || '')
     const places = placesCount != null ? Number(placesCount) || 0 : Number(row.places_count) || 0
-    const cost = todayCostUsd != null ? Number(todayCostUsd) || 0 : Number(row.today_cost_usd) || 0
     const placesText = lang === 'zh' ? `${places} 个环境` : `${places} place${places === 1 ? '' : 's'}`
+    const budgetOk = row.budget_available !== false && !(todayCostUsd == null && row.today_cost_usd === null)
+    if (!budgetOk) return [id, placesText].filter(Boolean).join(' · ')
+    const cost = todayCostUsd != null ? Number(todayCostUsd) || 0 : Number(row.today_cost_usd) || 0
     const costText = `${formatUsd(cost)} ${lang === 'zh' ? '今天' : 'today'}`
     return [id, placesText, costText].filter(Boolean).join(' · ')
 }
