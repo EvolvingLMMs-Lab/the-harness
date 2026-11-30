@@ -89,9 +89,19 @@ export function steps(names, n) {
     return `<div class="steps">${names.map((s, i) => `<span class="${i === n ? 'on' : i < n ? 'done' : ''}">${i + 1} ${esc(s)}</span>`).join('')}</div>`
 }
 
+// True when scrolling `scrollTarget` can move `anchor` on screen (the viewport/document
+// itself or an ancestor container of `anchor`). Unrelated scrollable panes — such as the
+// chat feed auto-scrolling while logs stream in — must not dismiss anchored popups/tooltips.
+export function scrollAffectsTarget(scrollTarget, anchor) {
+    if (!scrollTarget || !anchor) return false
+    if (scrollTarget === document || scrollTarget === globalThis.window) return true
+    if (scrollTarget === document.documentElement || scrollTarget === document.body) return true
+    return typeof scrollTarget.contains === 'function' && scrollTarget.contains(anchor)
+}
+
 // ── tooltips: any element with data-tip, under the pointer after a moment or under the
 // keyboard's focus at once; the shortcut (data-keys) beside the name ──
-let tipNode = null, tipFor = null, tipTimer = null
+let tipNode = null, tipFor = null, tipTimer = null, tipPending = null
 function showTip(target) {
     hideTip()
     const text = target.dataset.tip
@@ -107,6 +117,7 @@ function showTip(target) {
 }
 function hideTip() {
     clearTimeout(tipTimer)
+    tipTimer = null; tipPending = null
     if (tipNode) tipNode.remove()
     tipNode = null; tipFor = null
 }
@@ -115,6 +126,7 @@ export function tips(root) {
         const b = e.target.closest('[data-tip]')
         if (!b || b === tipFor) return
         clearTimeout(tipTimer)
+        tipPending = b
         tipTimer = setTimeout(() => showTip(b), 450)
     })
     root.addEventListener('mouseout', (e) => {
@@ -128,7 +140,10 @@ export function tips(root) {
     root.addEventListener('focusout', hideTip)
     root.addEventListener('mousedown', hideTip, true)
     root.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip() }, true)
-    addEventListener('scroll', hideTip, true)
+    addEventListener('scroll', (e) => {
+        const target = tipFor || tipPending
+        if (target && scrollAffectsTarget(e.target, target)) hideTip()
+    }, true)
 }
 
 // ── dialogs ──
@@ -380,7 +395,11 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     })
     if (field) field.addEventListener('input', applyFilter)
     const outside = (e) => { if (!node.contains(e.target) && !(anchor && anchor.contains(e.target))) closeMenu() }
-    const onScroll = (e) => { if (!node.contains(e.target)) closeMenu() }
+    const onScroll = (e) => {
+        if (e.target && e.target !== globalThis.window && node.contains(e.target)) return
+        if (scrollAffectsTarget(e.target, anchor)) closeMenu()
+    }
+    const onWheel = (e) => { if (!node.contains(e.target)) closeMenu() }
     const onDocKey = (e) => {
         if (!preserveFocus || node.contains(document.activeElement) || e.isComposing) return
         if (e.key === 'ArrowDown') { e.preventDefault(); move(1, null) }
@@ -389,10 +408,11 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     const gone = () => closeMenu()
     document.addEventListener('mousedown', outside, true)
     document.addEventListener('scroll', onScroll, true)
+    if (!anchor) document.addEventListener('wheel', onWheel, true)
     document.addEventListener('keydown', onDocKey, true)
     addEventListener('resize', gone); addEventListener('blur', gone)
     if (anchor) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true') }
-    openMenu = { node, anchor, onClose, preserveFocus, off: () => { document.removeEventListener('mousedown', outside, true); document.removeEventListener('scroll', onScroll, true); document.removeEventListener('keydown', onDocKey, true); removeEventListener('resize', gone); removeEventListener('blur', gone) } }
+    openMenu = { node, anchor, onClose, preserveFocus, off: () => { document.removeEventListener('mousedown', outside, true); document.removeEventListener('scroll', onScroll, true); if (!anchor) document.removeEventListener('wheel', onWheel, true); document.removeEventListener('keydown', onDocKey, true); removeEventListener('resize', gone); removeEventListener('blur', gone) } }
     if (field) field.focus()
     else if (!preserveFocus) (node.querySelector('.mi[aria-checked="true"]:not([disabled])') || shown()[0] || node).focus()
     return node
