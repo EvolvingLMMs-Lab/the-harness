@@ -674,8 +674,9 @@ def lines(record) -> list:
     if kind == "approval":
         state = record.get("state")
         if state == "waiting":
+            headline = _approval_headline(record)
             where = f" · in {record['in_chat']}" if record.get("in_chat") else ""
-            return [(f"● {record.get('what')} · {record.get('code')}{where}", "#ff8700")]
+            return [(f"● {headline} · {record.get('code')}{where}", "#ff8700")]
         return [(f"  {record.get('code')} {state}" + (f" · {record['reason']}" if record.get("reason") and
                                                      record.get("reason") != state else ""), "dim")]
     if kind in ("asleep", "spending_limit"):
@@ -769,14 +770,31 @@ def lines(record) -> list:
     return []
 
 
+def _approval_headline(record: dict) -> str:
+    """Single-line human-readable approval headline from SSOT structured fields."""
+    title = record.get("title")
+    if isinstance(title, dict):
+        head = str(title.get("en") or title.get("zh") or "").strip()
+    else:
+        head = str(title or "").strip()
+    target = str(record.get("target") or "").strip()
+    if head and target and target.lower() != head.lower():
+        return f"{head}: {target}"
+    return head or target or str(record.get("what") or "")
+
+
 def approval_ask(record) -> dict:
-    """What the chat asks for an approval card: what it is about to do, why that waits for
-    the owner, and the three Claude Code / Desktop-aligned answers."""
-    verb = record.get("verb")
+    """What the chat asks for an approval card: SSOT headline/target, effect label,
+    and the three Claude Code / Desktop-aligned answers."""
+    eff_label = record.get("effect_label")
+    if isinstance(eff_label, dict):
+        kind_label = str(eff_label.get("en") or eff_label.get("zh") or "").strip()
+    else:
+        raw_verb = str(record.get("verb") or "").strip()
+        kind_label = "" if raw_verb.lower() in ("other", "tool", "action", "task step") else raw_verb
     left = max(0, round((float(record.get("expires") or 0) - time.time()) / 60)) if record.get("expires") else None
-    why = (f"It waits for you because it is a step of the kind \"{verb}\"" if verb else "It waits for you") \
-        + f" · {record.get('code')}" + (f" · cancelled in {left} min if nobody answers" if left else "")
-    return {"what": str(record.get("what") or ""), "why": why,
+    parts = [p for p in (kind_label, record.get("place"), record.get("code"), f"expires in {left} min" if left else "") if p]
+    return {"what": _approval_headline(record), "why": " · ".join(str(p) for p in parts),
             "options": [("once", "Allow once"), ("session", "Allow for this session"), (None, "Deny")],
             "request_id": record.get("code")}
 

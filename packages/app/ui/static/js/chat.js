@@ -309,17 +309,17 @@ export function rows(records, ctx) {
                 push({ html: `<div class="pe say"><small><span class="k event">${L('event')}</span> · ${esc(d.name || d.from)}</small><div class="tx">${esc(d.text)}</div></div>` })
             } else {
                 const kind = r.kind === 'calendar' ? L('calendar') : L('event')
-                push({ html: line('event', kind, esc(eventText(r))) })
+                push({ html: line('event', kind, esc(eventText(r))), quietBg: { kind: 'event', label: r.kind || 'event', seq: r.seq } })
             }
         } else if (ev === 'calendar') {
             const e = r.entry || {}
             push({ html: line('event', L('calendar'), esc([e.title, e.at ? when(e.at) : ''].filter(Boolean).join(' · '))) })
         } else if (ev === 'reaction') {
             const t = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
-            push({ html: line('reaction', L('reaction'), esc(t)) })
+            push({ html: line('reaction', L('reaction'), esc(t)), quietBg: { kind: 'reaction', label: r.node || 'reaction', seq: r.seq } })
         } else if (ev === 'woken') {
             const why = (r.why || []).map((w) => (typeof w === 'string' ? w : w.why || w.kind || JSON.stringify(w))).join(', ')
-            push({ html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet') })
+            push({ html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), quietBg: { kind: 'woken', label: 'woken', seq: r.seq } })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
             push({ html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)) })
@@ -351,7 +351,7 @@ export function rows(records, ctx) {
             lastLimit = out.length
             push({ html: limitCard(r.fix) })
         } else if (ev === 'done') {
-            if (r.note) push({ html: line('quiet', tt('完成', 'done'), esc(r.note), 'quiet') })
+            if (r.note) push({ html: line('quiet', tt('完成', 'done'), esc(r.note), 'quiet'), quietBg: { kind: 'done', label: 'done', seq: r.seq } })
         } else if (ev === 'error') {
             // a turn that failed gets the card; a failure of work in the background is one line
             if (r.job) {
@@ -384,12 +384,57 @@ export function rows(records, ctx) {
     for (let i = out.length - 1; i >= 0; i--) {
         if (!out[i].artifact) { last = out[i]; break }
     }
-    return out.map((row, rowIdx) => {
+    const folded = foldQuietBackground(out)
+    return folded.map((row, rowIdx) => {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)
         if (row.failed) return failedCard(row.failed, row.hadActions)
         return activity(row.actions, ctx.busy && row === last, rowIdx, ctx)
     })
+}
+
+function foldQuietBackground(out) {
+    const res = []
+    let run = []
+    const flushRun = () => {
+        if (!run.length) return
+        if (run.length === 1) {
+            res.push(run[0])
+            run = []
+            return
+        }
+        let events = 0, wakes = 0, reactions = 0, dones = 0
+        let lastEventKind = ''
+        for (const item of run) {
+            const k = item.quietBg.kind
+            if (k === 'event') { events++; if (item.quietBg.label) lastEventKind = item.quietBg.label }
+            else if (k === 'woken') wakes++
+            else if (k === 'reaction') reactions++
+            else if (k === 'done') dones++
+        }
+        const parts = []
+        if (events) parts.push(tt(`${events} 条事件`, events === 1 ? '1 event' : `${events} events`) + (lastEventKind && events === run.length ? ` (${lastEventKind})` : ''))
+        if (wakes) parts.push(tt(`${wakes} 次唤醒`, wakes === 1 ? '1 wake' : `${wakes} wakes`))
+        else if (reactions && !events) parts.push(tt(`${reactions} 条反应`, reactions === 1 ? '1 reaction' : `${reactions} reactions`))
+        if (dones && !wakes) parts.push(tt(`${dones} 次静默完成`, dones === 1 ? '1 silent turn' : `${dones} silent turns`))
+        const label = wakes || dones ? tt('后台观察', 'Background') : tt('后台事件', 'Events')
+        const dk = `bg:${run[0].quietBg.seq ?? res.length}:${run.length}`
+        const inner = run.map((item) => item.html).join('')
+        res.push({
+            html: `<details class="pe quiet-run" data-dk="${esc(dk)}"><summary><span class="k quiet">${esc(label)}</span><span class="t">${esc(parts.join(' · ') || tt(`${run.length} 条记录`, `${run.length} items`))}</span></summary><div class="qr-list">${inner}</div></details>`,
+        })
+        run = []
+    }
+    for (const row of out) {
+        if (row && row.quietBg) {
+            run.push(row)
+        } else {
+            flushRun()
+            res.push(row)
+        }
+    }
+    flushRun()
+    return res
 }
 
 function line(kind, labelText, html, cls = '') {
@@ -959,12 +1004,40 @@ function activity(actions, live, rowIdx = 0, ctx = {}) {
     return `<details class="pe acts sumup" data-dk="${esc(sumKey)}"><summary><span class="t">${esc(lead)} · ${tt(`${actions.length} 项操作`, actions.length === 1 ? '1 action' : `${actions.length} actions`)}${statusNote}</span></summary><div class="al">${list}</div></details>`
 }
 
-// The approval request, asked as Claude Code asks for a permission.
+// The approval request, asked as Claude Code asks for a permission, consuming SSOT structured fields.
+const _OPAQUE_VERBS = new Set(['other', 'tool', 'action', 'task step', 'acp tool', 'mcp'])
+
+function _pickBi(val) {
+    if (!val) return ''
+    if (typeof val === 'object') return String(tt(val.zh || val.en || '', val.en || val.zh || '') || '').trim()
+    return String(val).trim()
+}
+
+function _approvalDetailHtml(detail, code) {
+    if (!detail || typeof detail !== 'object') return ''
+    const entries = Object.entries(detail).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    if (!entries.length) return ''
+    const rows = entries.map(([k, v]) => `<div class="ap-dk">${esc(k)}</div><pre class="ap-dv">${esc(typeof v === 'string' ? v : pretty(v))}</pre>`).join('')
+    return `<details class="ap-det" data-dk="ap:${code}"><summary>${icon('right', 12)}<span>${tt('详情', 'Details')}</span></summary><div class="ap-dl">${rows}</div></details>`
+}
+
 export function approvalCard(a, ctx) {
     const pending = !a.state || a.state === 'waiting'
     const code = esc(a.code || '')
-    const where = [a.verb, ctx.titles && a.in_chat ? ctx.titles[a.in_chat] || a.in_chat : a.place, a.why].filter(Boolean).map(esc).join(' · ')
-    const head = `<div class="ah"><b>${esc(a.what || a.verb || tt('需要批准', 'Approval required'))}</b><span class="code">${code}</span></div>` + (where ? `<p>${where}</p>` : '')
+    const titleText = _pickBi(a.title) || String(a.what || '').trim() || tt('需要批准', 'Approval required')
+    const targetText = String(a.target || '').trim()
+    const rawVerb = String(a.verb || '').trim()
+    const effText = _pickBi(a.effect_label) || (rawVerb && !_OPAQUE_VERBS.has(rawVerb.toLowerCase()) ? rawVerb : '')
+    const placeText = (ctx && ctx.titles && a.in_chat ? ctx.titles[a.in_chat] || a.in_chat : '') || a.place_name || a.place || ''
+    const where = [effText, placeText, a.why].filter(Boolean).map(esc).join(' · ')
+    const targetHtml = targetText && targetText.toLowerCase() !== titleText.toLowerCase()
+        ? `<div class="ap-target"><code>${esc(targetText)}</code></div>`
+        : ''
+    const detailHtml = _approvalDetailHtml(a.detail, code)
+    const head = `<div class="ah"><b>${esc(titleText)}</b><span class="code">${code}</span></div>`
+        + targetHtml
+        + (where ? `<p class="ap-meta">${where}</p>` : '')
+        + detailHtml
     if (!pending) {
         const done = { approved: ['done', tt('已批准', 'Approved')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('超时已取消', 'Timed out · cancelled')],
             elsewhere: ['unknown', tt('已在别处处理', 'Handled elsewhere')] }[a.state] || ['unknown', a.state]
