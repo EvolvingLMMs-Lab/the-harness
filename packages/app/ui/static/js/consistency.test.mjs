@@ -16,7 +16,7 @@ const read = (rel) => fs.readFileSync(path.join(uiRoot, rel), 'utf8')
 if (!globalThis.location) globalThis.location = { search: '', origin: 'http://localhost' }
 if (!globalThis.navigator) Object.defineProperty(globalThis, 'navigator', { value: { language: 'en' }, configurable: true })
 
-const { providerDisplay, bySource, sourceLabel } = await import('./models.js')
+const { providerDisplay, bySource, sourceLabel, filterCatalogModels } = await import('./models.js')
 const { usd, formatDuration } = await import('./i18n.js')
 
 test('providerDisplay never duplicates identical vendor and via (e.g. Cursor · Cursor)', () => {
@@ -100,4 +100,48 @@ test('shared usd() and formatDuration() handle sub-cent costs and localized dura
     assert.equal(usd(0), '$0.00')
     assert.equal(formatDuration(0, { calls: 3 }), '—')
     assert.match(formatDuration(125), /2/)
+})
+
+test('onboarding, model settings, and general settings fields use zero raw <select> or <datalist>', () => {
+    for (const rel of ['js/onboarding.js', 'js/pages/model.js', 'js/fields.js']) {
+        const src = read(rel)
+        assert.doesNotMatch(src, /<select\b/, `${rel} must use themed ui.js selectTriggerHtml/wireSelect instead of raw <select>`)
+        assert.doesNotMatch(src, /<datalist\b/, `${rel} must use searchable mountModelCombobox instead of raw <datalist>`)
+    }
+    const onboardingJs = read('js/onboarding.js')
+    assert.match(onboardingJs, /models\.mountModelCombobox\(/, 'onboarding.js must use mountModelCombobox for API model search')
+    assert.doesNotMatch(onboardingJs, /if\s*\(\s*!agent\s*\)\s*return\b/, 'onboarding.js kept() must not skip catalog model switching for API providers')
+    const modelPageJs = read('js/pages/model.js')
+    assert.match(modelPageJs, /modelDialog\(/, 'pages/model.js must delegate Add provider to unified onboarding.modelDialog()')
+})
+
+test('composer model picker retains Browse more models and catalog search for API providers', () => {
+    const composerJs = read('js/composer.js')
+    assert.match(composerJs, /models\.filterCatalogModels\(/, 'composer.js must search API provider catalogs on keyword filter')
+    assert.match(composerJs, /!models\.isAgent\(g\.provider\)/, 'composer.js must always expose Browse more models for API providers')
+})
+
+test('filterCatalogModels supports multi-keyword search, relevance ranking, exact detection, and limit', () => {
+    const catalog = [
+        { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+        { id: 'deepseek/deepseek-r1', name: 'DeepSeek R1' },
+        { id: 'anthropic/claude-sonnet-4.6', name: 'Claude Sonnet 4.6', description: 'Balanced reasoning' },
+        { id: 'anthropic/claude-opus-4.6', name: 'Claude Opus 4.6', description: 'Flagship' },
+        { id: 'openai/gpt-5-mini', name: 'GPT-5 Mini' },
+    ]
+    const all = filterCatalogModels(catalog, '', { limit: 3 })
+    assert.equal(all.items.length, 3)
+    assert.equal(all.total, 5)
+    assert.equal(all.exact, false)
+
+    const multi = filterCatalogModels(catalog, 'claude 4.6')
+    assert.deepEqual(multi.items.map((m) => m.id), ['anthropic/claude-sonnet-4.6', 'anthropic/claude-opus-4.6'])
+    assert.equal(multi.exact, false)
+
+    const exact = filterCatalogModels(catalog, 'deepseek/deepseek-r1')
+    assert.equal(exact.items[0].id, 'deepseek/deepseek-r1')
+    assert.equal(exact.exact, true)
+
+    const descHit = filterCatalogModels(catalog, 'flagship')
+    assert.deepEqual(descHit.items.map((m) => m.id), ['anthropic/claude-opus-4.6'])
 })

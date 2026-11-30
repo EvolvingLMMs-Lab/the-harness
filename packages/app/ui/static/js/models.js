@@ -9,7 +9,7 @@
 // lists its catalog), and keeps a model of a source when it is picked (action "use").
 import { esc, tt, language, modelName } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $$, dialog, closeDialog, radios, empty, problem, loading, menu, toast } from './ui.js'
+import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, toast } from './ui.js'
 import { icon } from './icons.js'
 import { modelVariantTags } from './settings_logic.js'
 
@@ -173,6 +173,8 @@ export function openModelPicker(anchor, {
 } = {}) {
     let list = (modelsList || []).filter((m) => m.enabled !== false)
     const extraCatalog = new Map()
+    const apiLoaded = new Set()
+    let currentQuery = ''
     let picking = false
 
     const pickFromCatalog = async (provider, modelId, label = '') => {
@@ -215,10 +217,14 @@ export function openModelPicker(anchor, {
             items.push({ note: tt('还没有已配置的模型', 'No configured models yet') })
             return items
         }
+        const q = currentQuery.trim()
         for (const g of groups) {
             const cat = extraCatalog.get(g.provider) || []
             const savedIds = new Set(g.models.map((m) => m.model))
-            const inlineCat = isAgent(g.provider) ? cat.filter((x) => !savedIds.has(x.id)) : []
+            const unsaved = cat.filter((x) => !savedIds.has(x.id))
+            const inlineCat = isAgent(g.provider)
+                ? unsaved
+                : (q ? filterCatalogModels(unsaved, q, { limit: 15 }).items : [])
             items.push({ head: g.source, badge: g.badge })
             for (const m of g.models) {
                 const lbl = modelLabel(m, { inGroup: true })
@@ -234,6 +240,7 @@ export function openModelPicker(anchor, {
                 const name = x.name || modelName(x.id)
                 items.push({
                     label: name,
+                    sub: name !== x.id ? x.id : '',
                     checked: false,
                     run: () => pickFromCatalog(g.provider, x.id, name),
                 })
@@ -265,6 +272,19 @@ export function openModelPicker(anchor, {
         onManage ? { label: tt('管理模型…', 'Manage models…'), icon: 'settings', run: onManage } : null,
     ].filter(Boolean)
 
+    const apiProviders = [...new Set(list.filter((m) => !isAgent(m)).map((m) => m.provider))]
+    const ensureApiCatalogs = () => {
+        for (const provider of apiProviders) {
+            if (apiLoaded.has(provider)) continue
+            apiLoaded.add(provider)
+            offered(provider).then((got) => {
+                if (!node || !node.isConnected) return
+                extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                if (currentQuery.trim()) node.updateItems(buildItems())
+            })
+        }
+    }
+
     const node = menu(anchor, buildItems(), {
         side,
         align,
@@ -272,6 +292,13 @@ export function openModelPicker(anchor, {
         label: tt('选择模型', 'Select model'),
         filter: tt('搜索模型或提供方…', 'Search models or providers…'),
         footer: footer.length ? footer : null,
+        onFilter: (q) => {
+            const wasEmpty = !currentQuery.trim()
+            currentQuery = String(q || '')
+            const isEmpty = !currentQuery.trim()
+            if (!isEmpty) ensureApiCatalogs()
+            if (!isEmpty || !wasEmpty) node.updateItems(buildItems())
+        },
     })
     if (!node) return null
 
@@ -284,6 +311,318 @@ export function openModelPicker(anchor, {
         })
     }
     return node
+}
+
+// Multi-token keyword filter & ranking for provider model catalogs (shared by comboboxes and
+// searchable model pickers). Pure function for direct unit testing.
+export function filterCatalogModels(rows, query = '', { limit = 60 } = {}) {
+    const list = Array.isArray(rows) ? rows : []
+    const raw = String(query || '').trim()
+    const q = raw.toLowerCase()
+    if (!q) return { items: list.slice(0, limit), total: list.length, exact: false }
+    const tokens = q.split(/\s+/).filter(Boolean)
+    const buckets = [[], [], [], []]
+    let exact = false
+    for (const item of list) {
+        if (!item || !item.id) continue
+        const id = String(item.id).toLowerCase()
+        const name = String(item.name || '').toLowerCase()
+        const desc = String(item.description || '').toLowerCase()
+        const primary = `${id} ${name}`
+        const hay = desc ? `${primary} ${desc}` : primary
+        if (!tokens.every((t) => hay.includes(t))) continue
+        if (id === q) exact = true
+        if (id === q || name === q) buckets[0].push(item)
+        else if (id.startsWith(q) || name.startsWith(q)) buckets[1].push(item)
+        else if (tokens.every((t) => primary.includes(t))) buckets[2].push(item)
+        else buckets[3].push(item)
+    }
+    const merged = [...buckets[0], ...buckets[1], ...buckets[2], ...buckets[3]]
+    return { items: merged.slice(0, limit), total: merged.length, exact }
+}
+
+// Fetch a provider's model catalog, optionally using transient unsaved `base_url` / `key`
+// (sent in POST JSON body, never cached or persisted).
+export async function fetchCatalog({ provider, model = '', base_url = null, key = null } = {}) {
+    const prov = String(provider || '').trim()
+    if (!prov) return { ok: false, models: [], error: tt('请先选择提供方', 'Select a provider first'), fix: '' }
+    const transientBase = String(base_url || '').trim() || null
+    const transientKey = String(key || '').trim() || null
+    if (transientBase || transientKey) {
+        const r = await post('/api/app/models/catalog', {
+            provider: prov,
+            ...(model ? { model } : {}),
+            ...(transientBase ? { base_url: transientBase } : {}),
+            ...(transientKey ? { key: transientKey } : {}),
+        })
+        if (r.ok && r.data && Array.isArray(r.data.models)) {
+            return { ok: true, models: r.data.models, current: r.data.current || null, efforts: r.data.efforts || [] }
+        }
+        return { ok: false, models: [], error: r.error || tt('无法获取模型列表', 'Failed to fetch model list'), fix: r.fix || '' }
+    }
+    const got = await offered(prov, model)
+    if (got && Array.isArray(got.models)) {
+        return { ok: true, models: got.models, current: got.current || null, efforts: got.efforts || [] }
+    }
+    const err = failed.get('/api/app/models/catalog') || {}
+    return { ok: false, models: [], error: err.error || tt('无法获取模型列表', 'Failed to fetch model list'), fix: err.fix || '' }
+}
+
+// Shared searchable model combobox: editable input + auto-fetched live dropdown mounted via
+// overlayHost(), supporting multi-keyword search, keyboard navigation, and manual custom IDs.
+export function mountModelCombobox(host, {
+    value = '',
+    placeholder = '',
+    ariaLabel = '',
+    onChange = null,
+    onSelect = null,
+    onRefresh = null,
+} = {}) {
+    host.innerHTML = `<div class="mcb" data-mcb>`
+        + `<input class="field mcb-in" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-label="${esc(ariaLabel || tt('模型', 'Model'))}" placeholder="${esc(placeholder || tt('搜索或输入模型 ID…', 'Search or enter model ID…'))}" value="${esc(value)}">`
+        + `<span class="mcb-acts">`
+        + `<span class="spin mcb-spin" hidden aria-hidden="true"></span>`
+        + (onRefresh ? `<button type="button" class="mcb-ic" data-mcb-refresh title="${esc(tt('刷新模型列表', 'Refresh models'))}" aria-label="${esc(tt('刷新模型列表', 'Refresh models'))}">${icon('retry', 13)}</button>` : '')
+        + `<button type="button" class="mcb-ic" data-mcb-toggle tabindex="-1" aria-label="${esc(tt('展开模型列表', 'Toggle model list'))}">${icon('down', 12)}</button>`
+        + `</span></div>`
+    const wrap = host.querySelector('[data-mcb]')
+    const input = host.querySelector('.mcb-in')
+    const spin = host.querySelector('.mcb-spin')
+    const refreshBtn = host.querySelector('[data-mcb-refresh]')
+    const toggleBtn = host.querySelector('[data-mcb-toggle]')
+
+    let items = []
+    let loadingState = false
+    let errorMsg = ''
+    let hintMsg = ''
+    let popup = null
+    let hiIdx = -1
+    let reqId = 0
+
+    const shownRows = () => (popup ? $$('.mi:not([disabled])', popup) : [])
+    const highlight = (idx) => {
+        const rows = shownRows()
+        if (!rows.length) { hiIdx = -1; return }
+        hiIdx = ((idx % rows.length) + rows.length) % rows.length
+        rows.forEach((b, i) => b.classList.toggle('is-hi', i === hiIdx))
+        if (typeof rows[hiIdx].scrollIntoView === 'function') rows[hiIdx].scrollIntoView({ block: 'nearest' })
+    }
+    const position = () => {
+        if (!popup || !wrap.isConnected) return
+        const r = wrap.getBoundingClientRect()
+        popup.style.minWidth = `${Math.max(Math.round(r.width), 280)}px`
+        popup.style.width = `${Math.max(Math.round(r.width), 280)}px`
+        const w = popup.offsetWidth || Math.max(r.width, 280)
+        const h = popup.offsetHeight || 220
+        const left = Math.max(6, Math.min(innerWidth - w - 6, r.left))
+        const below = r.bottom + 4 + h <= innerHeight || r.top < innerHeight / 2
+        popup.style.left = `${left}px`
+        if (below) {
+            popup.style.top = `${r.bottom + 4}px`
+            popup.style.bottom = ''
+            popup.style.maxHeight = `${Math.max(140, Math.min(320, innerHeight - r.bottom - 12))}px`
+        } else {
+            popup.style.bottom = `${innerHeight - r.top + 4}px`
+            popup.style.top = ''
+            popup.style.maxHeight = `${Math.max(140, Math.min(320, r.top - 12))}px`
+        }
+    }
+    const renderList = () => {
+        if (!popup) return
+        const q = input.value.trim()
+        const { items: matched, total, exact } = filterCatalogModels(items, q, { limit: 60 })
+        const parts = []
+        if (loadingState && !items.length) {
+            parts.push(`<div class="mn"><span class="spin"></span> ${esc(tt('正在获取模型列表…', 'Fetching models…'))}</div>`)
+        } else if (errorMsg && !items.length) {
+            parts.push(`<div class="mn mcb-err">${esc(errorMsg)}</div>`)
+        } else if (hintMsg && !items.length) {
+            parts.push(`<div class="mn">${esc(hintMsg)}</div>`)
+        } else if (!matched.length && !q) {
+            parts.push(`<div class="mn">${esc(tt('暂无可用模型，可直接输入模型 ID', 'No models listed; enter a model ID'))}</div>`)
+        }
+        const curVal = input.value.trim()
+        for (const m of matched) {
+            const label = m.name && m.name !== m.id ? m.name : modelName(m.id)
+            const checked = m.id === curVal
+            const tag = (m.efforts && m.efforts.length) ? tt('可调思考', 'reasoning') : ''
+            parts.push(`<button type="button" role="option" aria-selected="${checked ? 'true' : 'false'}" class="mi${checked ? ' on' : ''}" data-mcb-id="${esc(m.id)}">`
+                + `<span class="mk">${checked ? icon('check', 14) : ''}</span>`
+                + `<span class="ml"><b>${esc(label)}</b>${label !== m.id ? `<small>${esc(m.id)}</small>` : ''}</span>`
+                + (tag ? `<span class="mr">${esc(tag)}</span>` : '')
+                + `</button>`)
+        }
+        if (total > matched.length) {
+            parts.push(`<div class="mn">${esc(tt(`已显示前 ${matched.length} / ${total} 项，输入关键词缩小范围`, `Showing ${matched.length} of ${total}; type to filter`))}</div>`)
+        }
+        if (q && !exact) {
+            parts.push(`<button type="button" role="option" aria-selected="false" class="mi mcb-custom" data-mcb-custom="${esc(q)}">`
+                + `<span class="mk">${icon('plus', 14)}</span>`
+                + `<span class="ml"><b>${esc(tt(`使用自定义模型 "${q}"`, `Use custom model "${q}"`))}</b></span>`
+                + `</button>`)
+        }
+        popup.querySelector('.ms').innerHTML = parts.join('')
+        hiIdx = -1
+        const rows = shownRows()
+        if (rows.length) {
+            const selIdx = rows.findIndex((b) => b.classList.contains('on'))
+            highlight(selIdx >= 0 ? selIdx : 0)
+        }
+        position()
+    }
+    const onOutside = (e) => {
+        if (!popup) return
+        if (!popup.contains(e.target) && !wrap.contains(e.target)) close()
+    }
+    const onWinResize = () => position()
+    const close = () => {
+        if (!popup) return
+        popup.remove()
+        popup = null
+        hiIdx = -1
+        input.setAttribute('aria-expanded', 'false')
+        document.removeEventListener('mousedown', onOutside, true)
+        removeEventListener('resize', onWinResize)
+    }
+    const open = () => {
+        if (popup) { renderList(); return }
+        popup = el('div', 'menu mcb-menu', '<div class="ms"></div>')
+        popup.setAttribute('role', 'listbox')
+        ;(overlayHost() || document.body).append(popup)
+        input.setAttribute('aria-expanded', 'true')
+        popup.addEventListener('mousedown', (e) => e.preventDefault())
+        popup.addEventListener('click', (e) => {
+            const b = e.target.closest('.mi')
+            if (!b) return
+            chooseRow(b)
+        })
+        popup.addEventListener('mousemove', (e) => {
+            const b = e.target.closest('.mi')
+            if (!b) return
+            const idx = shownRows().indexOf(b)
+            if (idx >= 0 && idx !== hiIdx) {
+                hiIdx = idx
+                shownRows().forEach((x, i) => x.classList.toggle('is-hi', i === hiIdx))
+            }
+        })
+        document.addEventListener('mousedown', onOutside, true)
+        addEventListener('resize', onWinResize)
+        renderList()
+    }
+    const chooseRow = (b) => {
+        const id = b.dataset.mcbId || b.dataset.mcbCustom || ''
+        if (!id) return
+        input.value = id
+        const hit = items.find((m) => m.id === id) || { id, name: modelName(id) }
+        close()
+        if (onChange) onChange(id, hit)
+        if (onSelect) onSelect(hit)
+    }
+
+    input.addEventListener('focus', open)
+    input.addEventListener('click', open)
+    input.addEventListener('input', () => {
+        open()
+        renderList()
+        if (onChange) onChange(input.value.trim(), items.find((m) => m.id === input.value.trim()) || null)
+    })
+    input.addEventListener('keydown', (e) => {
+        if (e.isComposing) return
+        if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            if (!popup) open()
+            else highlight(hiIdx + 1)
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault()
+            if (!popup) open()
+            else highlight(hiIdx - 1)
+        } else if (e.key === 'Enter' && popup) {
+            const rows = shownRows()
+            if (rows.length && hiIdx >= 0 && rows[hiIdx]) {
+                e.preventDefault()
+                e.stopPropagation()
+                chooseRow(rows[hiIdx])
+            } else {
+                close()
+            }
+        } else if (e.key === 'Escape' && popup) {
+            e.preventDefault()
+            e.stopPropagation()
+            close()
+        } else if (e.key === 'Tab') {
+            close()
+        }
+    })
+    toggleBtn.addEventListener('mousedown', (e) => e.preventDefault())
+    toggleBtn.onclick = () => {
+        if (popup) close()
+        else { input.focus(); open() }
+    }
+    if (refreshBtn) {
+        refreshBtn.addEventListener('mousedown', (e) => e.preventDefault())
+        refreshBtn.onclick = () => { if (onRefresh) onRefresh() }
+    }
+
+    const syncSpin = () => {
+        spin.hidden = !loadingState
+        if (refreshBtn) refreshBtn.hidden = loadingState
+    }
+
+    return {
+        input,
+        get value() { return input.value.trim() },
+        get items() { return items },
+        setValue(v, { silent = false } = {}) {
+            const next = String(v || '')
+            input.value = next
+            if (popup) renderList()
+            if (!silent && onChange) onChange(next.trim(), items.find((m) => m.id === next.trim()) || null)
+        },
+        setState({ loading: l, error, items: nextItems, hint } = {}) {
+            if (l !== undefined) loadingState = !!l
+            if (error !== undefined) errorMsg = String(error || '')
+            if (hint !== undefined) hintMsg = String(hint || '')
+            if (nextItems !== undefined) items = Array.isArray(nextItems) ? nextItems : []
+            syncSpin()
+            if (popup) renderList()
+        },
+        async load(loader) {
+            const myId = ++reqId
+            loadingState = true
+            errorMsg = ''
+            hintMsg = ''
+            syncSpin()
+            if (popup) renderList()
+            try {
+                const res = await loader()
+                if (myId !== reqId || !host.isConnected) return null
+                loadingState = false
+                if (res && res.ok) {
+                    items = Array.isArray(res.models) ? res.models : []
+                    errorMsg = ''
+                } else {
+                    items = []
+                    errorMsg = (res && res.error) || tt('无法获取模型列表', 'Failed to fetch model list')
+                }
+                syncSpin()
+                if (popup) renderList()
+                return res
+            } catch (err) {
+                if (myId !== reqId || !host.isConnected) return null
+                loadingState = false
+                items = []
+                errorMsg = String((err && err.message) || err || tt('无法获取模型列表', 'Failed to fetch model list'))
+                syncSpin()
+                if (popup) renderList()
+                return null
+            }
+        },
+        invalidate() { reqId++ },
+        open,
+        close,
+        focus() { input.focus() },
+        destroy() { reqId++; close() },
+    }
 }
 
 // What a source offers, asked once a session for each source (an agent is started for it).

@@ -4,7 +4,7 @@
 // goes back to the value the host still has. Titles, descriptions and the names of choices
 // are the host's (names.js).
 import { esc, tt } from './i18n.js'
-import { $$, toggle, lock, flash } from './ui.js'
+import { $$, toggle, lock, flash, selectTriggerHtml, wireSelect } from './ui.js'
 import { settingTitle, settingAbout, choicesOf } from './names.js'
 import { count } from './rules.js'
 
@@ -24,7 +24,13 @@ export function settingRow({ name, spec = {}, value, title, about, only, choices
     if (type === 'bool') control = toggle(!!value, label)
     else if (offered) {
         const all = value === undefined || value === null || offered.some((c) => String(c.value) === String(value)) ? offered : [{ value, label: String(value) }, ...offered]
-        control = `<select aria-labelledby="${id}">${all.map((c) => `<option value="${esc(c.value)}"${String(c.value) === String(value) ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select>`
+        const cur = all.find((c) => String(c.value) === String(value)) || all[0]
+        const payload = JSON.stringify(all.map((c) => ({ value: String(c.value), label: String(c.label) })))
+        control = selectTriggerHtml({
+            value: cur ? String(cur.value) : String(value ?? ''),
+            label: cur ? String(cur.label) : String(value ?? ''),
+            attrs: `aria-labelledby="${id}" data-select data-choices="${esc(payload)}"`,
+        })
     } else if (type === 'int' || type === 'float') {
         control = `<input type="number" aria-labelledby="${id}" step="${type === 'int' ? 1 : 'any'}"${limit('min', range[0])}${limit('max', range[1])} value="${esc(value)}">`
     } else if (type === 'rules') control = `<span class="ro" data-count>${esc(count((value || []).length))}</span><button type="button" class="b" data-rules aria-describedby="${id}">${tt('编辑…', 'Edit…')}</button>`
@@ -55,6 +61,22 @@ export function wireSettings(pane, save, rules) {
                 const want = !t.classList.contains('on')
                 lock(t, save(name, want).then((r) => { if (done(r)) { t.classList.toggle('on', want); t.setAttribute('aria-checked', want ? 'true' : 'false') } }))
             }
+        }
+        const selBtn = row.querySelector('[data-select][data-choices]')
+        if (selBtn) {
+            let options = []
+            try { options = JSON.parse(selBtn.dataset.choices || '[]') } catch { options = [] }
+            const ctrl = wireSelect(selBtn, {
+                options,
+                value: selBtn.dataset.value || '',
+                align: 'end',
+                onChange: (val, prev) => {
+                    lock(selBtn, save(name, val).then((r) => {
+                        if (!done(r)) ctrl.setValue(prev, { silent: true })
+                    }))
+                },
+            })
+            return
         }
         const i = row.querySelector('select, input, textarea')
         if (!i) return

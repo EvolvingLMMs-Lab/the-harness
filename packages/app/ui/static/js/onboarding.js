@@ -10,7 +10,7 @@
 // leaves it for now; the composer then says that a model is still to be chosen.
 import { esc, tt, modelName } from './i18n.js'
 import { get, post } from './api.js'
-import { $$, dialog, closeDialog, refocus, press, steps } from './ui.js'
+import { $$, dialog, closeDialog, refocus, press, steps, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
 
 const NAMES = () => [tt('模型', 'Model'), tt('身份', 'Identity'), tt('偏好', 'Preferences'), tt('开始', 'Start')]
@@ -93,10 +93,23 @@ function options(f) {
     return { all, start: usable ? 0 : all.length - 1 }
 }
 
-export async function modelDialog(app, { first = false, after } = {}) {
+export async function modelDialog(app, { first = false, provider: wantProvider = '', model: wantModel = '', after } = {}) {
     const f = (await found()) || { agents: [], keys: [], local: [], elsewhere: [], providers: [] }
     const providers = f.providers || []
-    const { all: opts, start } = options(f)
+    const { all: opts, start: defaultStart } = options(f)
+    const freshIdx = opts.findIndex((o) => o.fresh)
+    let start = defaultStart
+    let prefillProvider = ''
+    let prefillModel = wantModel && wantModel !== 'default' ? wantModel : ''
+    if (wantProvider) {
+        const directIdx = opts.findIndex((o) => o.provider === wantProvider && (!prefillModel || !o.model || o.model === prefillModel))
+        if (directIdx >= 0) {
+            start = directIdx
+        } else if (providers.some((p) => p.id === wantProvider) && freshIdx >= 0) {
+            start = freshIdx
+            prefillProvider = wantProvider
+        }
+    }
     const question = tt('模型来源', 'Model source')
     const d = dialog(`${first ? steps(NAMES(), 0) : ''}<h5>${question}</h5>
 <div role="radiogroup" aria-label="${esc(question)}">${opts.map((o, i) => `<button type="button" class="opt${i === start ? ' on' : ''}" role="radio" aria-checked="${i === start}" tabindex="${i === start ? 0 : -1}"${i === start ? ' autofocus' : ''} data-i="${i}"><b>${esc(o.title)}</b>${o.note ? `<small>${esc(o.note)}</small>` : ''}</button>`).join('')}</div>
@@ -104,71 +117,299 @@ export async function modelDialog(app, { first = false, after } = {}) {
 <div class="kept" hidden></div>
 
 ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-import>${tt(`检测到本机已有 ${KIND[f.elsewhere[0]] || f.elsewhere[0]} 身份 · 导入`, `Found local ${KIND[f.elsewhere[0]] || f.elsewhere[0]} agent · Import`)}</button>` : ''}
-<div class="row"><span class="res" role="status"></span>${first ? `<button type="button" class="btn quiet" data-later>${tt('稍后再选模型', 'Choose a model later')}</button>` : `<button type="button" class="btn quiet" data-cancel>${tt('取消', 'Cancel')}</button>`}<button type="button" class="btn" data-try data-default>${tt('测试连接', 'Test connection')}</button></div>`)
+<div class="row"><span class="res" role="status"></span>${first ? `<button type="button" class="btn quiet" data-later>${tt('稍后再选模型', 'Choose a model later')}</button>` : `<button type="button" class="btn quiet" data-cancel>${tt('取消', 'Cancel')}</button>`}<button type="button" class="btn" data-try data-default>${tt('测试连接', 'Test connection')}</button></div>`, {
+        onClose: () => { cleanupExtra(); cleanupKept() },
+    })
     let chosen = start, directory = null
+    let extraState = null
+    let keptCb = null
+    let lastCatalog = { provider: '', models: [] }
     const extra = d.querySelector('.opt-extra')
     const btn = d.querySelector('[data-try]'), res = d.querySelector('.res'), later = d.querySelector('[data-later]'), cancel = d.querySelector('[data-cancel]')
     const keptBox = d.querySelector('.kept')
-    const reset = () => { delete btn.dataset.next; btn.textContent = tt('测试连接', 'Test connection'); res.innerHTML = ''; keptBox.hidden = true; keptBox.innerHTML = ''; d.classList.remove('is-kept') }
+    const cleanupExtra = () => {
+        if (extraState && extraState.debounce) clearTimeout(extraState.debounce)
+        if (extraState && extraState.combobox) extraState.combobox.destroy()
+        extraState = null
+    }
+    const cleanupKept = () => {
+        if (keptCb) { keptCb.destroy(); keptCb = null }
+    }
+    const reset = () => {
+        cleanupKept()
+        delete btn.dataset.next
+        btn.textContent = tt('测试连接', 'Test connection')
+        res.innerHTML = ''
+        keptBox.hidden = true
+        keptBox.innerHTML = ''
+        d.classList.remove('is-kept')
+    }
     // The source answered and one of its models is kept: which model, and how hard it thinks.
-    // The source is the heading; the model and the effort are choices under it, as everywhere.
+    // Both ACP agents and API providers get a live searchable model selector + themed effort menu.
     const kept = async (entry) => {
         const source = entry.source || models.sourceLabel(entry), agent = models.isAgent(entry)
-        const effortRow = (m) => ((m.efforts || []).length ? `<label><span>${tt('思考强度', 'Reasoning effort')}</span><select data-ke aria-label="${tt('思考强度', 'Reasoning effort')}">${['default', ...m.efforts].map((e) => `<option value="${e === 'default' ? '' : esc(e)}">${esc(models.effortLabel(e))}</option>`).join('')}</select></label>` : `<label><span>${tt('思考强度', 'Reasoning effort')}</span><small>—</small></label>`)
+        const switchToModel = async (targetModel, prevModel, onFail) => {
+            if (!targetModel || targetModel === prevModel) return
+            res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
+            const r = await post('/api/app/onboard', { provider: entry.provider, model: targetModel, base_url: entry.base_url || null })
+            if (r.ok && r.data && r.data.ok) {
+                res.innerHTML = `<span class="c-done">✓ ${tt(`${models.modelLabel(r.data)} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${models.modelLabel(r.data)} connected · ${r.data.seconds} s · saved`)}</span>`
+                await post('/api/app/settings', { model: { reasoning_effort: 'default' } })
+                const cached = lastCatalog.provider === r.data.provider ? lastCatalog.models : null
+                drawKept(r.data, cached)
+            } else {
+                if (onFail) onFail()
+                res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('连接失败', 'Connection failed'))}</span>${(r.data && r.data.fix) || r.fix ? `<small class="fix">${esc((r.data && r.data.fix) || r.fix)}</small>` : ''}`
+            }
+        }
         const drawKept = (m, list) => {
+            cleanupKept()
             keptBox.hidden = false
             d.classList.add('is-kept')
+            const hasEfforts = (m.efforts || []).length > 0
+            const modelCtl = agent
+                ? (list && list.length > 1
+                    ? selectTriggerHtml({
+                        value: m.model || '',
+                        label: models.modelLabel(m),
+                        attrs: `data-km aria-label="${esc(tt('模型', 'Model'))}"`,
+                    })
+                    : `<b>${esc(models.modelLabel(m))}</b>`)
+                : `<div class="mcb-host" data-km-host></div>`
+            const effortCtl = hasEfforts
+                ? selectTriggerHtml({
+                    value: 'default',
+                    label: models.effortLabel('default', m),
+                    attrs: `data-ke aria-label="${esc(tt('思考强度', 'Reasoning effort'))}"`,
+                })
+                : `<small>—</small>`
             keptBox.innerHTML = `<div class="kh"><span>${esc(source)}</span><button type="button" data-other>${tt('换一个来源', 'Another source')}</button></div>
-<label><span>${tt('模型', 'Model')}</span>${list ? `<select data-km aria-label="${tt('模型', 'Model')}">${list.map((x) => `<option value="${esc(x.id)}"${x.id === m.model ? ' selected' : ''}>${esc(x.name || x.id)}</option>`).join('')}</select>` : `<b>${esc(models.modelLabel(m))}</b>`}</label>
-${effortRow(m)}
-`
-            const km = keptBox.querySelector('[data-km]'), ke = keptBox.querySelector('[data-ke]')
+<label><span>${tt('模型', 'Model')}</span>${modelCtl}</label>
+<label><span>${tt('思考强度', 'Reasoning effort')}</span>${effortCtl}</label>`
             keptBox.querySelector('[data-other]').onclick = () => { reset(); radios[chosen].focus() }
-            if (ke) ke.onchange = () => post('/api/app/settings', { model: { reasoning_effort: ke.value || 'default' } })
-            if (km) km.onchange = async () => {
-                // another model of the same source: asked for one word too, then it is the default
-                const was = m.model
-                km.disabled = true
-                res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
-                const r = await post('/api/app/onboard', { provider: m.provider, model: km.value })
-                if (r.ok && r.data && r.data.ok) {
-                    res.innerHTML = `<span class="c-done">✓ ${tt(`${models.modelLabel(r.data)} 连接成功 · ${r.data.seconds} 秒 · 已保存`, `${models.modelLabel(r.data)} connected · ${r.data.seconds} s · saved`)}</span>`
-                    await post('/api/app/settings', { model: { reasoning_effort: 'default' } })
-                    drawKept(r.data, list)
-                } else {
-                    km.value = was; km.disabled = false
-                    res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('连接失败', 'Connection failed'))}</span>${(r.data && r.data.fix) || r.fix ? `<small class="fix">${esc((r.data && r.data.fix) || r.fix)}</small>` : ''}`
+            const keBtn = keptBox.querySelector('[data-ke]')
+            if (keBtn && hasEfforts) {
+                const effOpts = ['default', ...m.efforts].map((e) => ({ value: e, label: models.effortLabel(e, m) }))
+                wireSelect(keBtn, {
+                    options: effOpts,
+                    value: 'default',
+                    label: tt('思考强度', 'Reasoning effort'),
+                    onChange: (val) => post('/api/app/settings', { model: { reasoning_effort: val || 'default' } }),
+                })
+            }
+            if (agent) {
+                const kmBtn = keptBox.querySelector('[data-km]')
+                if (kmBtn && list && list.length > 1) {
+                    const mOpts = list.map((x) => ({
+                        value: x.id,
+                        label: x.name || modelName(x.id),
+                        sub: x.name && x.name !== x.id ? x.id : '',
+                    }))
+                    const kmCtrl = wireSelect(kmBtn, {
+                        options: mOpts,
+                        value: m.model || '',
+                        label: tt('模型', 'Model'),
+                        filter: mOpts.length > 8 ? tt('搜索模型…', 'Search models…') : '',
+                        onChange: (val, prev) => {
+                            kmCtrl.setDisabled(true)
+                            switchToModel(val, prev, () => { kmCtrl.setValue(prev, { silent: true }); kmCtrl.setDisabled(false) })
+                        },
+                    })
+                }
+            } else {
+                const host = keptBox.querySelector('[data-km-host]')
+                if (host) {
+                    const cb = models.mountModelCombobox(host, {
+                        value: m.model || '',
+                        ariaLabel: tt('模型', 'Model'),
+                        placeholder: tt('搜索并切换模型…', 'Search and switch model…'),
+                        onSelect: (picked) => {
+                            if (picked && picked.id && picked.id !== m.model) {
+                                switchToModel(picked.id, m.model, () => cb.setValue(m.model || '', { silent: true }))
+                            }
+                        },
+                        onRefresh: () => cb.load(() => models.fetchCatalog({ provider: m.provider, base_url: m.base_url || null })),
+                    })
+                    keptCb = cb
+                    if (Array.isArray(list) && list.length) {
+                        cb.setState({ items: list })
+                    } else {
+                        cb.load(async () => {
+                            const got = await models.fetchCatalog({ provider: m.provider, base_url: m.base_url || null })
+                            if (got.ok) lastCatalog = { provider: m.provider, models: got.models }
+                            return got
+                        })
+                    }
                 }
             }
         }
-        drawKept(entry, null)
-        if (!agent) return
-        // an agent declares a handful of models: the one it is set to was kept; the others are a choice away
-        const got = await models.offered(entry.provider)
-        if (d.isConnected && got && (got.models || []).length > 1 && keptBox.querySelector('b')) drawKept(entry, got.models)
+        const reuse = lastCatalog.provider === entry.provider ? lastCatalog.models : null
+        drawKept(entry, reuse)
+        if (agent) {
+            const got = await models.offered(entry.provider)
+            if (d.isConnected && got && (got.models || []).length > 1 && keptBox.querySelector('b')) {
+                lastCatalog = { provider: entry.provider, models: got.models }
+                drawKept(entry, got.models)
+            }
+        }
     }
     const showExtra = () => {
+        cleanupExtra()
         const o = opts[chosen]
-        extra.innerHTML = o.fresh ? `<div class="opt on"><select data-p aria-label="${tt('提供商', 'Provider')}">${providers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><input data-m aria-label="${tt('模型 id', 'model id')}" placeholder="${tt('模型 id', 'model id')}" value="deepseek/deepseek-v4.1-flash"><input data-u aria-label="${tt('接口地址', 'base URL of the endpoint')}" placeholder="${tt('接口地址（http…）', 'base URL of the endpoint (http…)')}" hidden><input data-k type="password" autocomplete="off" aria-label="key" placeholder="${tt('key（本机模型不用填）', 'key (none for a local model)')}"></div>`
-            : o.ask ? `<div class="opt on"><input data-m aria-label="${tt('模型 id', 'model id')}" placeholder="${tt('模型 id', 'model id')}" value=""></div>`
-                : o.more ? `<div class="opt on"><select data-a aria-label="${tt('ACP 目录里的 agent', 'An agent of the ACP Registry')}"><option value="">${tt('正在读取目录…', 'reading the registry…')}</option></select></div>` : ''
-        if (o.more) fill()
-        const pick = extra.querySelector('[data-p]')
-        if (pick) pick.onchange = () => {
-            const p = providers.find((x) => x.id === pick.value) || {}
-            extra.querySelector('[data-u]').hidden = !!p.base_url || p.id === 'openrouter'
-            extra.querySelector('[data-m]').value = p.id === 'openrouter' ? 'deepseek/deepseek-v4.1-flash' : ''
-            reset()
+        if (o.fresh) {
+            const initProv = prefillProvider && providers.some((p) => p.id === prefillProvider)
+                ? prefillProvider
+                : (providers[0] ? providers[0].id : 'openrouter')
+            prefillProvider = ''
+            const initModel = prefillModel
+            prefillModel = ''
+            const providerOptions = providers.map((p) => {
+                const meta = models.providerDisplay(p.id, p.name)
+                return { value: p.id, label: meta.kind === 'key' ? meta.vendor : meta.title }
+            })
+            extra.innerHTML = `<div class="opt-form">
+<label><span>${tt('提供方', 'Provider')}</span>${selectTriggerHtml({ value: initProv, attrs: `data-p aria-label="${esc(tt('提供方', 'Provider'))}"` })}</label>
+<label data-url-row hidden><span>${tt('接口地址', 'Base URL')}</span><input class="field" data-u aria-label="${esc(tt('接口地址', 'Base URL'))}" placeholder="https://…/v1" spellcheck="false"></label>
+<label data-key-row><span>API Key</span><input class="field" data-k type="password" autocomplete="off" aria-label="API Key"></label>
+<label><span>${tt('模型', 'Model')}</span><div class="mcb-host" data-m-host></div></label>
+</div>`
+            const pBtn = extra.querySelector('[data-p]')
+            const urlRow = extra.querySelector('[data-url-row]')
+            const keyRow = extra.querySelector('[data-key-row]')
+            const uEl = extra.querySelector('[data-u]')
+            const kEl = extra.querySelector('[data-k]')
+            const mHost = extra.querySelector('[data-m-host]')
+            let lastFetchSig = ''
+
+            const state = { provider: initProv, combobox: null, debounce: null }
+            extraState = state
+
+            const loadModels = (force = false) => {
+                const pid = state.provider
+                const spec = providers.find((x) => x.id === pid) || {}
+                const baseVal = urlRow.hidden ? '' : uEl.value.trim()
+                const keyVal = keyRow.hidden ? '' : kEl.value.trim()
+                const savedKey = (f.keys || []).some((x) => x.provider === pid)
+                if (pid === 'custom' && !/^https?:\/\/\S+/i.test(baseVal)) {
+                    state.combobox.invalidate()
+                    state.combobox.setState({ loading: false, items: [], error: '', hint: tt('填写接口地址后自动获取模型列表', 'Enter a base URL to fetch models') })
+                    lastFetchSig = ''
+                    return
+                }
+                const needsKey = pid !== 'openrouter' && pid !== 'ollama' && pid !== 'custom' && !!spec.key_env
+                if (needsKey && !keyVal && !savedKey) {
+                    state.combobox.invalidate()
+                    state.combobox.setState({ loading: false, items: [], error: '', hint: tt('填写 API Key 后自动获取模型列表', 'Enter an API key to fetch models') })
+                    lastFetchSig = ''
+                    return
+                }
+                const sig = `${pid}\n${baseVal}\n${keyVal}`
+                if (!force && sig === lastFetchSig) return
+                lastFetchSig = sig
+                state.combobox.load(async () => {
+                    const got = await models.fetchCatalog({
+                        provider: pid,
+                        base_url: baseVal || null,
+                        key: keyVal || null,
+                    })
+                    if (got.ok) lastCatalog = { provider: pid, models: got.models }
+                    return got
+                })
+            }
+
+            state.combobox = models.mountModelCombobox(mHost, {
+                value: initModel,
+                ariaLabel: tt('模型', 'Model'),
+                placeholder: tt('搜索关键词或输入模型 ID…', 'Search or enter model ID…'),
+                onRefresh: () => loadModels(true),
+            })
+
+            const fitProvider = (pid) => {
+                state.provider = pid
+                const spec = providers.find((x) => x.id === pid) || {}
+                urlRow.hidden = (!!spec.base_url && pid !== 'ollama') || pid === 'openrouter'
+                keyRow.hidden = !spec.key_env
+                const saved = (f.keys || []).find((x) => x.provider === pid)
+                kEl.placeholder = saved
+                    ? tt('已有密钥，留空沿用', 'Key saved; leave empty to keep')
+                    : (pid === 'custom' ? tt('选填', 'Optional') : (spec.key_env || ''))
+                uEl.placeholder = spec.base_url || 'https://…/v1'
+                lastFetchSig = ''
+                loadModels(true)
+            }
+
+            const pCtrl = wireSelect(pBtn, {
+                options: providerOptions,
+                value: initProv,
+                label: tt('提供方', 'Provider'),
+                filter: providerOptions.length > 8 ? tt('搜索提供方…', 'Search providers…') : '',
+                onChange: (val) => {
+                    state.combobox.setValue('', { silent: true })
+                    fitProvider(val)
+                    reset()
+                },
+            })
+            state.pCtrl = pCtrl
+
+            const scheduleLoad = () => {
+                if (state.debounce) clearTimeout(state.debounce)
+                state.debounce = setTimeout(() => loadModels(false), 400)
+            }
+            uEl.addEventListener('input', scheduleLoad)
+            uEl.addEventListener('blur', () => loadModels(false))
+            kEl.addEventListener('input', scheduleLoad)
+            kEl.addEventListener('blur', () => loadModels(false))
+            fitProvider(initProv)
+        } else if (o.ask) {
+            const initModel = prefillModel || o.model || ''
+            prefillModel = ''
+            extra.innerHTML = `<div class="opt-form"><label><span>${tt('模型', 'Model')}</span><div class="mcb-host" data-m-host></div></label></div>`
+            const mHost = extra.querySelector('[data-m-host]')
+            const load = () => cb.load(async () => {
+                const got = await models.fetchCatalog({ provider: o.provider })
+                if (got.ok) lastCatalog = { provider: o.provider, models: got.models }
+                return got
+            })
+            const cb = models.mountModelCombobox(mHost, {
+                value: initModel,
+                ariaLabel: tt('模型', 'Model'),
+                placeholder: tt('搜索关键词或输入模型 ID…', 'Search or enter model ID…'),
+                onRefresh: load,
+            })
+            extraState = { combobox: cb }
+            load()
+        } else if (o.more) {
+            extra.innerHTML = `<div class="opt-form"><label><span>${tt('代理', 'Agent')}</span>${selectTriggerHtml({ value: '', placeholder: tt('正在读取目录…', 'Reading the registry…'), disabled: true, attrs: `data-a aria-label="${esc(tt('ACP 目录里的代理', 'An agent of the ACP Registry'))}"` })}</label></div>`
+            const aBtn = extra.querySelector('[data-a]')
+            const aCtrl = wireSelect(aBtn, {
+                options: [],
+                value: '',
+                placeholder: tt('正在读取目录…', 'Reading the registry…'),
+                label: tt('ACP 目录里的代理', 'An agent of the ACP Registry'),
+                filter: tt('搜索代理…', 'Search agents…'),
+                onChange: () => reset(),
+            })
+            extraState = { aCtrl }
+            fill(aCtrl)
+        } else {
+            extra.innerHTML = ''
         }
     }
     // the rest of the ACP Registry, read once (it takes the network the first time)
-    const fill = async () => {
+    const fill = async (aCtrl) => {
         if (!directory) directory = get('/api/app/acp', { registry: 1 }).then((got) => got && (got.agents || []).filter((a) => a.state === 'available' && a.runs_here !== false && !(f.agents || []).some((x) => x.provider === a.id)))
-        const rows = await directory, pick = extra.querySelector('[data-a]')
-        if (!pick) return
-        if (!rows) { directory = null; pick.innerHTML = `<option value="">${tt('无法加载目录，请重新选择重试', 'Failed to load registry; select again to retry')}</option>`; return }
-        pick.innerHTML = `<option value="">${tt('选择代理', 'Select an agent')}</option>` + rows.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.id)}</option>`).join('')
-        pick.onchange = reset
+        const rows = await directory
+        if (!extraState || extraState.aCtrl !== aCtrl || !d.isConnected) return
+        if (!rows) {
+            directory = null
+            aCtrl.setOptions([{ value: '', label: tt('无法加载目录，请重新选择重试', 'Failed to load registry; select again to retry'), disabled: true }], '')
+            aCtrl.setDisabled(true)
+            return
+        }
+        aCtrl.setOptions(rows.map((a) => ({ value: a.id, label: a.name || a.id, sub: a.id !== a.name ? a.id : '' })), '')
+        const lbl = extra.querySelector('[data-a] .sb-label')
+        if (lbl) lbl.textContent = tt('选择代理…', 'Select an agent…')
+        aCtrl.setDisabled(false)
     }
     // one of them is chosen, as radio buttons are: a click or the arrow keys move the choice
     const radios = $$('.opt[data-i]', d)
@@ -196,13 +437,29 @@ ${effortRow(m)}
         const o = opts[chosen]
         const body = { provider: o.provider, model: o.model, ...(o.name ? { name: o.name } : {}) }
         if (o.more) {
-            const pick = d.querySelector('[data-a]')
+            const pick = extraState && extraState.aCtrl
             if (!pick || !pick.value) { res.innerHTML = `<span class="c-failed">✕ ${tt('请先从目录中选择一个代理。', 'Select an agent from the registry first.')}</span>`; return }
-            body.provider = pick.value; body.model = 'default'; body.name = pick.selectedOptions[0].textContent
+            body.provider = pick.value; body.model = 'default'; body.name = (pick.selected && pick.selected.label) || pick.value
         } else if (o.fresh) {
-            body.provider = d.querySelector('[data-p]').value; body.model = d.querySelector('[data-m]').value
-            body.key = d.querySelector('[data-k]').value; body.base_url = d.querySelector('[data-u]').value || null
-        } else if (o.ask) body.model = d.querySelector('[data-m]').value || o.model
+            body.provider = extraState.provider
+            body.model = extraState.combobox ? extraState.combobox.value : ''
+            const kEl = d.querySelector('[data-k]'), uEl = d.querySelector('[data-u]')
+            body.key = kEl && !kEl.closest('[hidden]') ? kEl.value : ''
+            body.base_url = uEl && !uEl.closest('[hidden]') ? (uEl.value.trim() || null) : null
+            if (!body.model) {
+                res.innerHTML = `<span class="c-failed">✕ ${tt('请先选择或输入模型 ID', 'Select or enter a model ID first')}</span>`
+                if (extraState.combobox) extraState.combobox.focus()
+                return
+            }
+        } else if (o.ask) {
+            body.model = (extraState && extraState.combobox ? extraState.combobox.value : '') || o.model
+            if (!body.model) {
+                res.innerHTML = `<span class="c-failed">✕ ${tt('请先选择或输入模型 ID', 'Select or enter a model ID first')}</span>`
+                if (extraState && extraState.combobox) extraState.combobox.focus()
+                return
+            }
+        }
+        if (extraState && extraState.combobox) extraState.combobox.close()
         res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
         const r = await post('/api/app/onboard', body)
         if (r.ok && r.data && r.data.ok) {
@@ -292,15 +549,20 @@ export function preferencesStep(app, d, f) {
 <label><span>${tt('每日额度（美元）', 'Daily limit (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-budget placeholder="${tt('0 = 不设上限', '0 = no limit')}"></label>
 <label><span>${tt('无价调用每日上限', 'Daily unpriced calls')}</span><input class="field" type="number" min="0" max="1000000" step="10" data-pref-calls placeholder="${tt('0 = 不设上限', '0 = no limit')}"></label>
 <label><span>${tt('用户预留额度（美元）', 'Reserved for you (US$)')}</span><input class="field" type="number" min="0" max="10000" step="0.5" data-pref-reserve placeholder="${tt('0 = 不预留', '0 = none')}"></label>
-<label><span>${tt('自主运行', 'Acting on its own')}</span><select class="field" data-pref-proactive>
-  <option value="off" selected>${tt('关闭（仅在被调用时响应）', 'Off (only when invoked)')}</option>
-  <option value="learn_only">${tt('只为学习', 'Only to learn')}</option>
-  <option value="on">${tt('打开', 'On')}</option>
-</select></label>
+<label><span>${tt('自主运行', 'Acting on its own')}</span>${selectTriggerHtml({ value: 'off', label: tt('关闭（仅在被调用时响应）', 'Off (only when invoked)'), attrs: `data-pref-proactive aria-label="${esc(tt('自主运行', 'Acting on its own'))}"` })}</label>
 <label><span>${tt('原始记录保留天数', 'Keep raw records (days)')}</span><input class="field" type="number" min="0" max="3650" step="1" data-pref-keep placeholder="${tt('0 = 一直保留', '0 = keep forever')}"></label>
 <label class="check"><input type="checkbox" data-pref-autostart${f.background === true ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-skip>${tt('跳过', 'Skip')}</button><button type="button" class="btn" data-save data-default>${tt('继续', 'Continue')}</button></div>`
     const res = d.querySelector('.res')
+    const proactiveCtrl = wireSelect(d.querySelector('[data-pref-proactive]'), {
+        options: [
+            { value: 'off', label: tt('关闭（仅在被调用时响应）', 'Off (only when invoked)') },
+            { value: 'learn_only', label: tt('只为学习', 'Only to learn') },
+            { value: 'on', label: tt('打开', 'On') },
+        ],
+        value: 'off',
+        label: tt('自主运行', 'Acting on its own'),
+    })
     d.querySelector('[data-skip]').onclick = () => ready(app, d, f)
     press(d.querySelector('[data-save]'), async () => {
         const num = (sel, parser) => {
@@ -317,7 +579,7 @@ export function preferencesStep(app, d, f) {
             res.innerHTML = `<span class="c-failed">✕ ${tt('请输入 0 或正数', 'Enter 0 or a positive number')}</span>`
             return
         }
-        const proactive = d.querySelector('[data-pref-proactive]').value
+        const proactive = proactiveCtrl.value
         const autostart = d.querySelector('[data-pref-autostart]').checked
         res.innerHTML = `<span class="spin"></span>${tt('正在保存偏好…', 'saving preferences…')}`
         const perId = [

@@ -1637,6 +1637,23 @@ class TaskHandler(Handler):
         app.credentials.load()
         self._json(onboarding.offered(app.directory, identifier, (query.get("model") or [""])[0] or None))
 
+    def post_app_models_catalog(self, body):
+        """List models offered by `provider`, optionally using transient `base_url` / `key`
+        from an unsaved setup form without persisting credentials or polluting cache."""
+        identifier = str(body.get("provider") or "").strip()
+        model = str(body.get("model") or "").strip() or None
+        from .. import onboarding
+
+        app = self.server.app
+        if identifier.startswith("acp:"):
+            return self._json(onboarding.offered(app.directory, identifier, model))
+        app.credentials.load()
+        self._json(onboarding.offered(
+            app.directory, identifier, model,
+            base_url=str(body.get("base_url") or "").strip() or None,
+            key=str(body.get("key") or "").strip() or None,
+        ))
+
     def post_app_model(self, body):
         self._json(self.server.app.set_model(body))
 

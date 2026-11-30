@@ -1250,13 +1250,17 @@ function buildModelCatalogData(app, extraCatalog, onPickDone) {
             picking = false
         }
     }
-    const buildItems = () => {
+    const buildItems = (query = '') => {
         const groups = models.bySource(listed, { activeId: active && active.id, defaultId: base && base.id })
         if (!groups.length) return [{ note: tt('还没有已配置的模型', 'No configured models yet') }]
+        const q = String(query || '').trim()
         return groups.flatMap((g) => {
             const cat = extraCatalog.get(g.provider) || []
             const savedIds = new Set(g.models.map((m) => m.model))
-            const inlineCat = models.isAgent(g.provider) ? cat.filter((x) => !savedIds.has(x.id)) : []
+            const unsaved = cat.filter((x) => !savedIds.has(x.id))
+            const inlineCat = models.isAgent(g.provider)
+                ? unsaved
+                : (q ? models.filterCatalogModels(unsaved, q, { limit: 15 }).items : [])
             const rows = g.models.map((m) => {
                 const isActive = !!(active && active.id === m.id)
                 const isBase = !!(base && base.id === m.id)
@@ -1269,13 +1273,17 @@ function buildModelCatalogData(app, extraCatalog, onPickDone) {
                     run: async () => { await choose(app, isBase ? null : m.id); if (onPickDone) onPickDone() },
                 }
             })
-            const extraRows = inlineCat.map((x) => ({
-                label: x.name || modelName(x.id),
-                checked: false,
-                run: () => pickCatalogModel(g.provider, x.id, x.name || modelName(x.id)),
-            }))
+            const extraRows = inlineCat.map((x) => {
+                const lbl = x.name || modelName(x.id)
+                return {
+                    label: lbl,
+                    sub: lbl !== x.id ? x.id : '',
+                    checked: false,
+                    run: () => pickCatalogModel(g.provider, x.id, lbl),
+                }
+            })
             const hasConcrete = g.models.some((m) => m.model && m.model !== 'default') || inlineCat.length > 0
-            const needMore = !hasConcrete && !extraCatalog.has(g.provider)
+            const needMore = !models.isAgent(g.provider) || (!hasConcrete && !extraCatalog.has(g.provider))
             return [
                 { head: g.source, badge: g.badge },
                 ...rows,
@@ -1299,24 +1307,45 @@ function buildModelCatalogData(app, extraCatalog, onPickDone) {
         { label: tt('管理模型…', 'Manage models…'), icon: 'settings', run: () => { closeModelPop(); app.openSettings('model') } },
     ]
     const agentProviders = [...new Set(listed.filter((m) => models.isAgent(m)).map((m) => m.provider))]
-    return { buildItems, footer, agentProviders }
+    const apiProviders = [...new Set(listed.filter((m) => !models.isAgent(m)).map((m) => m.provider))]
+    return { buildItems, footer, agentProviders, apiProviders }
 }
 
 function openModelCatalogMenu(app, anchor) {
     const extraCatalog = new Map()
-    const { buildItems, footer, agentProviders } = buildModelCatalogData(app, extraCatalog)
+    const apiLoaded = new Set()
+    let currentQuery = ''
+    const { buildItems, footer, agentProviders, apiProviders } = buildModelCatalogData(app, extraCatalog)
+    const ensureApiCatalogs = () => {
+        for (const provider of apiProviders) {
+            if (apiLoaded.has(provider)) continue
+            apiLoaded.add(provider)
+            models.offered(provider).then((got) => {
+                if (!node || !node.isConnected) return
+                extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                if (currentQuery.trim()) node.updateItems(buildItems(currentQuery))
+            })
+        }
+    }
     const node = menu(anchor, buildItems(), {
         side: 'top', align: 'start', cls: 'model-menu',
         label: tt('选择模型', 'Select model'),
         filter: tt('搜索模型或提供方…', 'Search models or providers…'),
         footer,
+        onFilter: (q) => {
+            const wasEmpty = !currentQuery.trim()
+            currentQuery = String(q || '')
+            const isEmpty = !currentQuery.trim()
+            if (!isEmpty) ensureApiCatalogs()
+            if (!isEmpty || !wasEmpty) node.updateItems(buildItems(currentQuery))
+        },
     })
     if (!node) return
     for (const provider of agentProviders) {
         models.offered(provider).then((got) => {
             if (!node.isConnected) return
             extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
-            node.updateItems(buildItems())
+            node.updateItems(buildItems(currentQuery))
         })
     }
 }
@@ -1392,7 +1421,8 @@ function openModelOptionsPopover(app, anchor) {
         sub.setAttribute('role', 'menu')
 
         if (subKey === 'model') {
-            const { buildItems, footer, agentProviders } = buildModelCatalogData(app, extraCatalog, () => closeModelPop(true))
+            const apiLoaded = new Set()
+            const { buildItems, footer, agentProviders, apiProviders } = buildModelCatalogData(app, extraCatalog, () => closeModelPop(true))
             const renderList = (items, q = '') => {
                 const ql = q.trim().toLowerCase()
                 let curGrp = ''
@@ -1417,7 +1447,7 @@ function openModelOptionsPopover(app, anchor) {
                     } else {
                         out.push(`<button type="button" role="menuitemradio" aria-checked="${it.checked ? 'true' : 'false'}" class="mi${it.checked ? ' on' : ''}" data-cat-i="${i}">`
                             + `<span class="mk">${it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 14) : ''}</span>`
-                            + `<span class="ml"><b>${esc(it.label)}</b></span>`
+                            + `<span class="ml"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>`
                             + `${it.right ? `<span class="mr">${esc(it.right)}</span>` : ''}</button>`)
                     }
                 }
@@ -1433,8 +1463,22 @@ function openModelOptionsPopover(app, anchor) {
                     positionSideSub(sub, triggerBtn.getBoundingClientRect(), root.getBoundingClientRect(), { anchorBottom: true })
                 }
             }
-            const refreshList = () => { currentItems = buildItems(); body.innerHTML = renderList(currentItems, input.value); reposition() }
-            input.oninput = () => { body.innerHTML = renderList(currentItems, input.value); reposition() }
+            const refreshList = () => { currentItems = buildItems(input.value); body.innerHTML = renderList(currentItems, input.value); reposition() }
+            const ensureApiCatalogs = () => {
+                for (const provider of apiProviders) {
+                    if (apiLoaded.has(provider)) continue
+                    apiLoaded.add(provider)
+                    models.offered(provider).then((got) => {
+                        if (!sub.isConnected) return
+                        extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                        if (input.value.trim()) refreshList()
+                    })
+                }
+            }
+            input.oninput = () => {
+                if (input.value.trim()) ensureApiCatalogs()
+                refreshList()
+            }
             sub.onclick = (e) => {
                 const f = e.target.closest('[data-foot-i]')
                 if (f) { const it = footer[+f.dataset.footI]; if (it && it.run) it.run(); return }

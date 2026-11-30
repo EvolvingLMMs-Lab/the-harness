@@ -3,9 +3,9 @@
 // Per-identity model overrides live in Identity › Profile & Persona.
 import { esc, tt } from '../i18n.js'
 import { post, failed } from '../api.js'
-import { $, on, dialog, closeDialog, press, confirm, said, toast, flash, row, mark, act, empty, problem } from '../ui.js'
+import { on, confirm, said, flash, row, mark, act, empty, problem, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
-import { signInOffer } from '../onboarding.js'
+import { modelDialog } from '../onboarding.js'
 import * as models from '../models.js'
 
 export const identity = false
@@ -13,7 +13,6 @@ let c = null
 let found = null, status = null, list = []
 
 const shown = (m) => models.modelLabel(m)
-const provider = (id) => ((status && status.providers) || []).find((p) => p.id === id)
 const has = (p) => list.some((x) => x.provider === p)
 
 export async function draw(ctx) {
@@ -25,11 +24,12 @@ export async function draw(ctx) {
     const usable = list.filter((m) => m.enabled !== false)
     const activeEntry = list.find((m) => m.id === llm.id) || (llm.model ? llm : null)
     const activeLabel = activeEntry ? shown(activeEntry) : tt('选择模型…', 'Select model…')
+    const curEffort = ctx.value('model.reasoning_effort') || 'default'
     const state = llm.ready === false ? mark(tt('不可用', 'unavailable'), 'prop') : llm.model ? mark(tt('可用', 'ready'), 'eff') : ''
     const main = `<div class="lg">${tt('全局默认模型', 'Default model')}</div>`
         + (usable.length ? `<div class="model-defaults" data-main>`
             + `<div class="sr" data-default-row><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b><small data-default-status></small></div><div class="ctl">${models.modelTriggerHtml({ label: activeLabel, attrs: `aria-labelledby="mm-default" data-default-model data-value="${esc(llm.id || '')}"` })}</div></div>`
-            + `<div class="sr" data-effort-row><div><b id="mm-effort">${tt('思考强度', 'Reasoning effort')}</b></div><div class="ctl"><select aria-labelledby="mm-effort" data-default-effort data-was="${esc(ctx.value('model.reasoning_effort') || 'default')}"></select></div></div>`
+            + `<div class="sr" data-effort-row><div><b id="mm-effort">${tt('思考强度', 'Reasoning effort')}</b></div><div class="ctl">${selectTriggerHtml({ value: curEffort, label: models.effortLabel(curEffort, activeEntry), attrs: `aria-labelledby="mm-effort" data-default-effort data-was="${esc(curEffort)}"` })}</div></div>`
             + `</div>`
             : empty(tt('暂无可用模型', 'No models configured'), ''))
         + ctx.setting('model.max_output_tokens') + ctx.setting('model.checker') + ctx.setting('model.vision')
@@ -108,14 +108,32 @@ export function wire(ctx, pane) {
     const box = pane.querySelector('[data-main]')
     if (!box) return
     const base = box.querySelector('[data-default-model]')
-    const effort = box.querySelector('[data-default-effort]')
+    const effortBtn = box.querySelector('[data-default-effort]')
     const statusNode = box.querySelector('[data-default-status]')
+    const effortCtrl = wireSelect(effortBtn, {
+        options: [],
+        value: effortBtn.dataset.was || 'default',
+        align: 'end',
+        label: tt('思考强度', 'Reasoning effort'),
+        onChange: async (val, prev) => {
+            effortCtrl.setDisabled(true)
+            const r = await ctx.save('model.reasoning_effort', val)
+            effortCtrl.setDisabled(false)
+            if (!r.ok) {
+                effortCtrl.setValue(prev, { silent: true })
+                return flash(effortBtn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+            }
+            effortBtn.dataset.was = val
+            flash(effortBtn.parentElement, tt('已保存', 'Saved'))
+            await ctx.app.modelHint()
+        },
+    })
     const levels = () => {
         const m = list.find((x) => x.id === (base.dataset.value || '')) || {}, hasLevels = (m.efforts || []).length > 0
-        const cur = effort.value || effort.dataset.was || 'default'
+        const cur = effortCtrl.value || effortBtn.dataset.was || 'default'
         const keep = hasLevels && m.efforts.includes(cur) ? cur : 'default'
-        effort.innerHTML = ['default', ...(m.efforts || [])].map((e) => `<option value="${esc(e)}"${e === keep ? ' selected' : ''}>${esc(models.effortLabel(e))}</option>`).join('')
-        effort.disabled = !hasLevels
+        effortCtrl.setOptions(['default', ...(m.efforts || [])].map((e) => ({ value: e, label: models.effortLabel(e, m) })), keep)
+        effortCtrl.setDisabled(!hasLevels)
     }
     base.onclick = () => {
         models.openModelPicker(base, {
@@ -128,73 +146,22 @@ export function wire(ctx, pane) {
             onSelect: async (m, allModels) => {
                 if (Array.isArray(allModels)) list = allModels
                 if (!m) return
-                await applyDefaultModel(base, effort, statusNode, m)
+                await applyDefaultModel(base, effortBtn, statusNode, m)
             },
         })
-    }
-    effort.onchange = async () => {
-        const prev = effort.dataset.was || 'default'
-        const val = effort.value
-        effort.disabled = true
-        const r = await ctx.save('model.reasoning_effort', val)
-        effort.disabled = false
-        if (!r.ok) { effort.value = prev; return flash(effort.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' }) }
-        effort.dataset.was = val
-        flash(effort.parentElement, tt('已保存', 'Saved'))
-        await ctx.app.modelHint()
     }
     levels()
 }
 
-async function add(given = {}) {
-    const providers = (status && status.providers) || []
-    const agents = ((found && found.agents) || []).filter((a) => a.installed !== false || a.standalone)
-    const d = dialog(`<h5>${tt('添加提供方', 'Add provider')}</h5>
-<label><span>${tt('提供方', 'Provider')}</span><select class="field" data-p>${agents.length ? `<optgroup label="${tt('订阅账号（CLI）', 'Subscription (CLI)')}">${agents.map((a) => `<option value="${esc(a.provider)}">${esc(models.providerDisplay(a.provider, a.name).title)}</option>`).join('')}</optgroup>` : ''}<optgroup label="${tt('API Key / 本地模型', 'API Key / Local')}">${providers.map((p) => { const meta = models.providerDisplay(p.id, p.name); return `<option value="${esc(p.id)}">${esc(meta.kind === 'key' ? meta.vendor : meta.title)}</option>` }).join('')}</optgroup></select></label>
-<label><span>${tt('模型', 'Model')}</span><input class="field" data-m list="model-ids" autocomplete="off" spellcheck="false"><datalist id="model-ids"></datalist></label>
-<label data-url-row><span>${tt('接口地址', 'Base URL')}</span><input class="field" data-u placeholder="http://…/v1" spellcheck="false"></label>
-<label data-key-row><span>API Key</span><input class="field" data-k type="password" autocomplete="off"></label>
-<p class="note" data-note></p>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn quiet" data-test>${tt('测试', 'Test')}</button><button type="button" class="btn" data-default>${tt('添加并设为默认', 'Add & set default')}</button></div>`)
-    const p = d.querySelector('[data-p]'), m = d.querySelector('[data-m]'), u = d.querySelector('[data-u]'), k = d.querySelector('[data-k]'), res = d.querySelector('.res'), note = d.querySelector('[data-note]')
-    const fit = async () => {
-        const agent = p.value.startsWith('acp:'), spec = provider(p.value) || {}
-        d.querySelector('[data-url-row]').hidden = agent || (!!spec.base_url && p.value !== 'ollama') || p.value === 'openrouter'
-        d.querySelector('[data-key-row]').hidden = agent || !spec.key_env
-        const kept = ((found && found.keys) || []).find((x) => x.provider === p.value)
-        k.placeholder = kept ? tt('已有密钥，留空沿用', 'Key saved; leave empty to keep') : (spec.key_env || '')
-        u.placeholder = spec.base_url || 'http://…/v1'
-        note.textContent = agent ? '' : spec.note || ''
-        res.innerHTML = ''
-        const asked = p.value
-        const got = agent ? null : await c.get('/api/app/models/catalog', { provider: asked })
-        if (d.isConnected && got && p.value === asked) d.querySelector('datalist').innerHTML = (got.models || []).map((x) => `<option value="${esc(x.id)}">${esc(x.name || '')}</option>`).join('')
-    }
-    if (given.provider && [...p.options].some((o) => o.value === given.provider)) p.value = given.provider
-    m.value = given.model && given.model !== 'default' ? given.model : p.value.startsWith('acp:') ? 'default' : ''
-    p.onchange = () => { m.value = p.value.startsWith('acp:') ? 'default' : ''; fit() }
-    fit()
-    const body = () => ({ provider: p.value, model: m.value.trim() || (p.value.startsWith('acp:') ? 'default' : ''), base_url: u.value.trim() || null, ...(k.value ? { key: k.value } : {}) })
-    const answer = (r, kept, again) => {
-        const ok = r.ok && r.data && r.data.ok !== false
-        if (ok) res.innerHTML = `<span class="c-done">✓ ${tt(`连接成功${r.data.seconds !== undefined ? ` · ${r.data.seconds} 秒` : ''}${kept ? ' · 已设为默认' : ''}`, `Connected${r.data.seconds !== undefined ? ` · ${r.data.seconds} s` : ''}${kept ? ' · default updated' : ''}`)}</span>`
-        else res.innerHTML = `<span class="c-failed">✕ ${esc((r.data && (r.data.detail || r.data.error)) || r.error || tt('未收到响应', 'No response'))}</span><small class="fix">${esc((r.data && r.data.fix) || r.fix || '')}</small>`
-        if (!ok) signInOffer(res, p.value, r.data && r.data.sign_in, again)
-        return ok
-    }
-    const missing = () => { if (body().model) return false; res.innerHTML = `<span class="c-failed">✕ ${tt('请先填写模型 ID', 'Enter a model ID first')}</span>`; m.focus(); return true }
-    d.querySelector('[data-no]').onclick = closeDialog
-    press(d.querySelector('[data-test]'), async () => {
-        if (missing()) return
-        res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
-        answer(await post('/api/app/model/test', body()), false, () => d.querySelector('[data-test]').click())
-    })
-    press(d.querySelector('[data-default]'), async () => {
-        if (missing()) return
-        res.innerHTML = `<span class="spin"></span>${tt('正在测试连接…', 'Testing connection…')}`
-        if (!answer(await post('/api/app/onboard', body()), true, () => d.querySelector('[data-default]').click())) return
-        await c.app.modelHint()
-        setTimeout(() => { if (d.isConnected) closeDialog(); c.reload() }, 600)
+function add(given = {}) {
+    return modelDialog(c.app, {
+        first: false,
+        provider: given.provider || '',
+        model: given.model || '',
+        after: async () => {
+            await c.app.modelHint()
+            c.reload()
+        },
     })
 }
 

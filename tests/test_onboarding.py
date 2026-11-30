@@ -334,5 +334,124 @@ class FirstRunPreferencesTests(Fresh):
         self.assertEqual(got["keep_days"], 0)
 
 
+class CatalogTransientCredentialsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        keep = {name: value for name, value in os.environ.items() if name not in providers.KEY_NAMES}
+        env = mock.patch.dict(os.environ, {**keep, "HARNESS_HOME": str(self.directory / "home")}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        onboarding._OFFERED.clear()
+        self.addCleanup(onboarding._OFFERED.clear)
+
+    def _fake_response(self, payload):
+        import io
+
+        raw = json.dumps(payload).encode("utf-8")
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        return _Resp(raw)
+
+    def test_catalog_accepts_transient_base_url_and_key_without_persisting(self):
+        seen = {}
+
+        def fake_open_url(url, headers=None, timeout=None):
+            seen["url"] = url
+            seen["headers"] = dict(headers or {})
+            return self._fake_response({"data": [{"id": "qwen/qwen3-coder", "name": "Qwen 3 Coder"}]})
+
+        with mock.patch("harness.providers.open_url", side_effect=fake_open_url):
+            rows = providers.catalog(
+                self.directory,
+                "custom",
+                base_url="https://gw.example/v1/chat/completions",
+                key="sk-temp-123",
+            )
+        self.assertEqual(seen["url"], "https://gw.example/v1/models")
+        self.assertEqual(seen["headers"].get("Authorization"), "Bearer sk-temp-123")
+        self.assertEqual([r["id"] for r in rows], ["qwen/qwen3-coder"])
+        self.assertEqual(rows[0]["base_url"], "https://gw.example/v1/chat/completions")
+        self.assertNotIn("HARNESS_LLM_API_KEY", os.environ)
+        self.assertEqual(settings.read(self.directory), {})
+
+    def test_catalog_rejects_invalid_transient_base_url_and_formats_401(self):
+        from urllib.error import HTTPError
+
+        with self.assertRaisesRegex(ValueError, "http:// or https://"):
+            providers.catalog(self.directory, "custom", base_url="ftp://bad.example/v1")
+
+        seen = {}
+
+        def fake_open_url(url, headers=None, timeout=None):
+            seen["headers"] = dict(headers or {})
+            raise HTTPError(url, 401, "Unauthorized", hdrs=None, fp=None)
+
+        with mock.patch("harness.providers.open_url", side_effect=fake_open_url):
+            with self.assertRaisesRegex(ValueError, "refused the API key"):
+                providers.catalog(self.directory, "anthropic", key="sk-ant-bad")
+        self.assertEqual(seen["headers"].get("x-api-key"), "sk-ant-bad")
+        self.assertEqual(seen["headers"].get("anthropic-version"), "2023-06-01")
+
+    def test_post_app_models_catalog_uses_transient_credentials_and_skips_cache(self):
+        from harness.host.tasks import TaskHandler, TaskHost
+
+        app = TaskHost(self.directory)
+        self.addCleanup(app.close)
+        said = []
+        handler = SimpleNamespace(server=SimpleNamespace(app=app), _json=said.append)
+
+        calls = []
+
+        def fake_catalog(directory, identifier, *, base_url=None, key=None):
+            calls.append((identifier, base_url, key))
+            return [{"id": "openai/gpt-5", "name": "GPT-5", "efforts": ["low", "high"], "base_url": base_url}]
+
+        with mock.patch("harness.providers.catalog", side_effect=fake_catalog):
+            TaskHandler.post_app_models_catalog(handler, {
+                "provider": "openai",
+                "base_url": "https://proxy.example/v1",
+                "key": "sk-transient",
+            })
+        self.assertEqual(calls, [("openai", "https://proxy.example/v1", "sk-transient")])
+        self.assertEqual([m["id"] for m in said[-1]["models"]], ["openai/gpt-5"])
+        # Transient probe must never pollute the global _OFFERED cache.
+        self.assertEqual(onboarding._OFFERED, {})
+        self.assertNotIn("OPENAI_API_KEY", os.environ)
+
+    def test_tui_ask_key_fetches_searchable_catalog_after_key(self):
+        from harness.tui import first
+
+        provider_ids = list(providers.PROVIDERS.keys())
+        or_index = provider_ids.index("openrouter")
+        select_calls = []
+
+        def fake_select(title, rows, **kwargs):
+            select_calls.append((title, rows, kwargs))
+            return or_index if len(select_calls) == 1 else 1
+
+        sample = [
+            {"id": "deepseek/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash"},
+            {"id": "anthropic/claude-sonnet-4.6", "name": "Claude Sonnet 4.6"},
+        ]
+        with mock.patch.object(first, "select", side_effect=fake_select), \
+                mock.patch.object(first, "prompt", return_value="sk-or-test"), \
+                mock.patch.object(first, "wait", side_effect=lambda _t, fn: fn(lambda _m: None)), \
+                mock.patch("harness.providers.catalog", return_value=sample) as cat:
+            choice, key = first.ask_key(self.directory)
+        cat.assert_called_once_with(self.directory, "openrouter", base_url=None, key="sk-or-test")
+        self.assertEqual(choice["provider"], "openrouter")
+        self.assertEqual(choice["model"], "anthropic/claude-sonnet-4.6")
+        self.assertEqual(key, "sk-or-test")
+        self.assertTrue(select_calls[1][2].get("search"))
+
+
 if __name__ == "__main__":
     unittest.main()
