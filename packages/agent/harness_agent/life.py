@@ -2175,35 +2175,39 @@ class Life:
         return tasks
 
     def write_artifact(self, chat, request) -> dict:
-        """Write a local Markdown plan/spec artifact inside this chat's artifacts/ folder and
-        record an artifact card in the chat timeline (zero-latency, no project repo pollution)."""
+        """Write a local Markdown doc or interactive HTML widget inside this chat's artifacts/
+        folder and record an artifact event in the chat timeline (zero-latency, no repo pollution)."""
+        import hashlib
+        from harness.core.artifacts import (
+            CHAT_ARTIFACT_MAX_BYTES,
+            default_chat_artifact_display,
+            extract_chat_artifact_title,
+            normalize_chat_artifact_name,
+        )
         from harness.sdk import atomic_write
 
         content = request.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise ValueError("write_artifact requires non-empty markdown content")
-        raw_name = str(request.get("name") or "implementation_plan.md").strip()
-        if "/" in raw_name or "\\" in raw_name or ".." in raw_name:
-            raise ValueError("artifact name must be a plain filename without path separators")
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name).strip("._") or "implementation_plan"
-        if not safe.lower().endswith(".md"):
-            safe += ".md"
+            raise ValueError("write_artifact requires non-empty content")
+        encoded = content.encode("utf-8")
+        size = len(encoded)
+        if size > CHAT_ARTIFACT_MAX_BYTES:
+            raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
+        safe, mime = normalize_chat_artifact_name(request.get("name"))
+        display = default_chat_artifact_display(mime, request.get("display"))
         target = self.chats.folder(chat) / "artifacts" / safe
         atomic_write(target, content)
-        title = str(request.get("title") or "").strip()
+        title = str(request.get("title") or "").strip()[:120]
         if not title:
-            for line in content.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("#"):
-                    title = stripped.lstrip("#").strip()[:120]
-                    break
-        title = title or safe
+            title = extract_chat_artifact_title(content, mime, safe)
         summary = str(request.get("summary") or "").strip()[:400]
         req_approval = bool(request.get("request_approval"))
-        size = len(content.encode("utf-8"))
+        rev = hashlib.sha256(encoded).hexdigest()[:12]
         self.chats.record(chat, "artifact", name=safe, title=title, summary=summary,
+                          mime=mime, display=display, rev=rev,
                           path=str(target), size=size, request_approval=req_approval)
-        return {"ok": True, "name": safe, "title": title, "path": str(target), "size": size}
+        return {"ok": True, "name": safe, "title": title, "mime": mime, "display": display,
+                "rev": rev, "path": str(target), "size": size}
 
     def persona(self, chat, request) -> dict:
         """What the owner said it should be called and be like: into IDENTITY.md and SOUL.md.
@@ -2930,7 +2934,8 @@ class Life:
                                     body = _clip(raw_text, remaining)
                                     break
                 elif kind == "artifact":
-                    if "/" not in ref and "\\" not in ref and ".." not in ref and ref.lower().endswith(".md"):
+                    from harness.core.artifacts import is_valid_chat_artifact_name
+                    if is_valid_chat_artifact_name(ref):
                         art_dir = self.chats.folder(chat) / "artifacts"
                         raw_target = art_dir / ref
                         if not raw_target.is_symlink():

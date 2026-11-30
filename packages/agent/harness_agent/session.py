@@ -149,14 +149,15 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "write_artifact": (
-        "Publish a Markdown plan or spec artifact to this chat's Artifact panel (use this instead of private/local agent artifact folders).",
+        "Publish a Markdown plan/spec (.md) or self-contained interactive HTML widget (.html) to this chat's Artifact panel (use this instead of private/local agent artifact folders).",
         {
             "type": "object",
             "properties": {
-                "content": {"type": "string", "description": "Non-empty Markdown body."},
-                "name": {"type": "string", "description": "Plain filename, e.g. implementation_plan.md."},
-                "title": {"type": "string", "description": "Short title for the artifact card."},
-                "summary": {"type": "string", "description": "1-2 sentence summary for the artifact card."},
+                "content": {"type": "string", "description": "Non-empty Markdown or self-contained HTML body (no external CDN scripts/styles; use host CSS variables --bg, --surface, --card, --fg, --muted, --border, --accent)."},
+                "name": {"type": "string", "description": "Plain filename ending in .md or .html, e.g. implementation_plan.md or preview.html."},
+                "title": {"type": "string", "description": "Short title for the artifact card or widget."},
+                "summary": {"type": "string", "description": "1-2 sentence summary for the artifact card or TUI fallback."},
+                "display": {"type": "string", "enum": ["inline", "card"], "description": "Placement for .html artifacts: 'inline' (default, embedded directly in chat) or 'card' (opens in side panel)."},
                 "request_approval": {"type": "boolean", "description": "Request owner approval on the artifact."},
             },
             "required": ["content"],
