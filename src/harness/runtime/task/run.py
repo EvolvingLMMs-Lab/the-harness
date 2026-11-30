@@ -256,6 +256,9 @@ class TaskRun:
         self._kernel_lock = threading.Lock()
         self.host_tools = None
         self.system_extra = None
+        self.turn_context = None
+        self._frozen_system_extra: str | None = None
+        self._last_turn_context: str = ""
         self.on_live = None
         self.on_turn_done = None
         self.turn_whose = "owner"
@@ -422,7 +425,19 @@ class TaskRun:
             # (The roles' calls that judged without it are stale.)
             self._thoughts.cancel_where(
                 lambda item: item.role in ("verifier", "observer", "vlm", "pointer", "reflection"), "user message")
-            self._put("message", NEXT, (sender, text, parts))
+            # A new user/wake turn resets the per-turn system freeze and appends dynamic
+            # turn context chronologically onto this turn's input (never mutating message #0).
+            self._frozen_system_extra = None
+            model_text = text
+            if callable(self.turn_context):
+                try:
+                    tctx = str(self.turn_context() or "").strip()
+                except Exception:
+                    tctx = ""
+                if tctx and (tctx != self._last_turn_context or getattr(self, "turn_whose", "owner") != "owner"):
+                    self._last_turn_context = tctx
+                    model_text = f"[Current context]\n{tctx}\n\n---\n\n{text}" if text else f"[Current context]\n{tctx}"
+            self._put("message", NEXT, (sender, model_text, parts))
 
     def pause(self) -> None:
         """Pause: every unit of the model stops at its next execution step or wait, and
@@ -3773,11 +3788,14 @@ class TaskRun:
             self._still_at_call = self._still()
         from copy import deepcopy
         history = deepcopy(messages)
-        extra_sys = ""
-        if callable(self.system_extra):
-            extra_sys = str(self.system_extra() or "")
-        elif isinstance(self.system_extra, str):
-            extra_sys = self.system_extra
+        if self._frozen_system_extra is None:
+            if callable(self.system_extra):
+                self._frozen_system_extra = str(self.system_extra() or "")
+            elif isinstance(self.system_extra, str):
+                self._frozen_system_extra = self.system_extra
+            else:
+                self._frozen_system_extra = ""
+        extra_sys = self._frozen_system_extra
         system = config.system_prompt + (("\n\n" + extra_sys) if extra_sys else "")
         thought = Thought("main", trigger, self.chat, system, request,
                           timeout=cap_timeout(None, self.seconds_left()), owner=self._who().get("who"),

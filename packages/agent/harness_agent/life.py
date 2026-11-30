@@ -1993,14 +1993,16 @@ class Life:
                          'artifact with life.write_artifact(name="implementation_plan.md", title="...", '
                          'summary="...", content="# ...", request_approval=True) so the owner can review the .md '
                          'file directly (do not create artifacts for short Q&A).')
-        bound = self.places.get(meta.get("place")) if meta.get("kind") == "new" else None
+        bound = self.places.get(meta.get("place")) if meta.get("kind") in ("new", "place") else None
         if bound is not None:
             copied = meta.get("copy") or {}
+            bound_proactive = places_module.proactive(self.identity, bound.row)
             if bound.kind == "ssh":
                 tgt = bound.row.get("target") or bound.row.get("host") or bound.id
                 rfolder = bound.row.get("folder") or "~"
                 lines.append(
-                    f"Your owner opened this chat on the remote SSH project {bound.id} ({tgt}:{rfolder}): "
+                    f"This chat is bound to the remote SSH project {bound.id} ({tgt}:{rfolder}, "
+                    f"proactive policy: {bound_proactive}): "
                     f"workspace tasks (read_file, write_file, run_command) execute directly on that remote SSH host "
                     f"inside {rfolder} with the remote user's login PATH; you do not need to prefix commands with ssh."
                 )
@@ -2019,9 +2021,9 @@ class Life:
                 except Exception:
                     pass
             else:
-                lines.append(f"Your owner opened this chat on the place {bound.id} ({bound.row.get('title') or bound.id}"
-                             + (f", the folder {bound.row['folder']}" if bound.row.get("folder") else "") + "): a task "
-                             "you give here runs there unless it names another place."
+                lines.append(f"This chat is bound to the place {bound.id} ({bound.row.get('title') or bound.id}"
+                             + (f", folder {bound.row['folder']}" if bound.row.get("folder") else "")
+                             + f", proactive policy: {bound_proactive}): workspace tools run there by default."
                              + (f" It runs in an isolated copy of that folder, {copied['folder']} (a git worktree on the "
                                 f"branch {copied['branch']}): nothing changes in the folder itself until that branch is "
                                 "merged, so say so when you report what was done." if copied.get("folder") else ""))
@@ -3254,7 +3256,7 @@ Let your SOUL.md govern how you respond — every option below is an equal first
 - Perform read-only inspection or bounded work allowed by the place's proactive policy.
 - Leave a follow-up intention with life.intend(what="...", at="HH:MM" | in_minutes=N | after_event="...")
   or refine a recurring reaction rule with life.tree_evolve(...).
-- End silently with <done>brief reason</done> whenever silence fits your SOUL.md or nothing is needed.
+- End silently by calling end_turn_silent(reason="...") (or replying with <done>brief reason</done>) whenever silence fits your SOUL.md or nothing is needed.
 {budget} Autonomous mode: {proactive}. After this turn ends, only your tree of reactions runs at zero model cost."""
 
 CALENDAR = """Your calendar is an ordinary calendar you and your owner both use. Add entries inside a <python> block with
