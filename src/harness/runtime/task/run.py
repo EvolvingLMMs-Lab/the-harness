@@ -69,9 +69,10 @@ from harness.runtime.events import EVENTS
 from harness.runtime.status import ERROR, FINISHED, IDLE, PAUSED, RUNNING, STATUSES, WAITING_FOR_CONFIRMATION
 from harness.runtime.learning.active import sandbox_of
 from harness.runtime.reactive.tree import told as tree_told
-from harness.runtime.decision.messages import clear_results, latest, recent_start
+from harness.runtime.decision.messages import clear_results, latest, recent_start, strip_prior_turn_reasoning
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
                                                parse_reply, wait_check, wait_seconds)
+from harness.runtime.decision.tools import build_native_tools
 
 import harness.runtime.learning.views as library_view
 
@@ -265,6 +266,9 @@ class TaskRun:
         self.spending_source = None
         self.approval_handler = None
         self._silent_done_note: str | None = None
+        self._turn_msg_start: int = 0
+        self._native_host_map: dict[str, tuple[str, str]] = {}
+        self._active_kinds: tuple[str, ...] = KINDS
         self.idle_hibernate_seconds = None
         self.episode = None
         self.summary = None
@@ -2247,6 +2251,13 @@ class TaskRun:
         """Add a user message to the history."""
         self.messages.append({"role": "user", "content": content})
 
+    @property
+    def uses_native_tools(self) -> bool:
+        """Whether this TaskRun dispatches Layer 1 tool invocations via standard OpenAI
+        `tools=[...]` JSON schemas instead of XML `<python>`/`<done>` text blocks."""
+        return (self.config.runtime.get("mode", "program") != "direct"
+                and bool(getattr(self.chat, "uses_native_tools", False)))
+
     def _record(self) -> None:
         """Write to the record file (RECORD_FILE) what the history has that it has not: each
         message once, and what a message the model is told was given later (a notice that
@@ -2266,10 +2277,14 @@ class TaskRun:
             parts = content_parts(messages[start - 1]["content"])
             line("user", parts[self._recorded_last[1]:])
         for message in messages[start:]:
-            line(message["role"], content_parts(message["content"]))
+            parts = content_parts(message.get("content"))
+            if not parts and message.get("tool_calls"):
+                calls = [f"{(c.get('function') or {}).get('name')}(...)" for c in message["tool_calls"]]
+                parts = [{"type": "input_text", "text": " ".join(calls)}]
+            line(message["role"], parts)
         self._recorded = len(messages)
         last = messages[-1] if messages else None
-        self._recorded_last = ((len(messages) - 1, len(content_parts(last["content"])))
+        self._recorded_last = ((len(messages) - 1, len(content_parts(last.get("content"))))
                                if last is not None and last["role"] == "user" else None)
         if lines:
             try:
@@ -2961,6 +2976,7 @@ class TaskRun:
             self._turns += 1
             self._turn_told = False
             self._silent_done_note = None
+            self._turn_msg_start = len(self.messages)
             if self._turn_began is None:
                 self._turn_began, self._waited = time.perf_counter(), 0.0
                 self._calls_before = summary["model_calls"] + self.agents_usage["model_calls"]
@@ -3053,6 +3069,7 @@ class TaskRun:
                                actions=_object(runtime["actions"]) if direct else None,
                                malformed_from=None, empties=0,
                                post_calls=None if post_calls is None else int(post_calls))
+        self._active_kinds = loop.kinds
         # What the first call of the turn is made for: the instruction, else what started
         # the turn (a message or an event it was told comes first: _think).
         self.reason = "start" if self._turns == 1 else "unit_end"
@@ -3145,6 +3162,27 @@ class TaskRun:
         """What a reply does (a key of OUTPUTS) and its parsed block (or the error that kept
         it from parsing); the reply joins the trace and the history."""
         trace, messages = self.trace, self.messages
+        tool_calls = list(getattr(reply, "tool_calls", None) or ())
+        if tool_calls:
+            loop.empties = 0
+            call_names = ", ".join((tc.get("function") or {}).get("name") or "?" for tc in tool_calls)
+            presentation = {"kind": "tool_calls", "thought": (reply.text or "").strip(), "body": call_names}
+            self._record_reply(reply, loop.call + 1, thought=loop.thought, presentation=presentation,
+                               tool_calls=tool_calls)
+            asst_msg: dict = {"role": "assistant", "content": reply.text or None, "tool_calls": tool_calls}
+            if getattr(reply, "reasoning_details", None):
+                asst_msg["reasoning_details"] = reply.reasoning_details
+            elif getattr(reply, "reasoning", ""):
+                asst_msg["reasoning_content"] = reply.reasoning
+            messages.append(asst_msg)
+            self._record()
+            if loop.malformed_from is not None:
+                dropped = len(messages) - 1 - loop.malformed_from
+                del messages[loop.malformed_from:-1]
+                self._logged -= dropped
+                trace.emit("malformed_dropped", messages=dropped)
+                loop.malformed_from = None
+            return "tool_calls", tool_calls
         if (not reply.text.strip() and reply.usage.get("finish_reason") != "length"
                 and loop.empties < decisions.EMPTY_RETRIES):
             return "empty", None
@@ -3152,18 +3190,23 @@ class TaskRun:
         # An empty reply is a format error after EMPTY_RETRIES, never an answer.
         plain = (reply.usage.get("finish_reason") != "length"
                  and bool(reply.text.strip()) and not looks_like_action(reply.text))
-        try:
-            if reply.usage.get("finish_reason") == "length":
-                raise ProtocolError("The reply was truncated; nothing ran")
-            parsed = parse_reply(reply.text, loop.kinds)
-            parsed.program = (loop.actions(parsed.body, skills=frozenset(loop.skills),
-                                           allow_skills=bool(self.config.runtime.get("fixed_skills", False)))
-                              if parsed.kind == "action" else parsed.body)
-            presentation = {"kind": parsed.kind, "thought": (parsed.thought or "").strip(), "body": parsed.body}
-            output = {"python": "program", "action": "program"}.get(parsed.kind, parsed.kind)
-        except (ProtocolError, ValueError) as failed:
-            parsed, output = failed, "message" if plain else "invalid"
-            presentation = {"kind": "message" if plain else "invalid", "body": reply.text.strip() if plain else ""}
+        if self.uses_native_tools and plain:
+            parsed = ProtocolError("plain prose reply")
+            output = "message"
+            presentation = {"kind": "message", "body": reply.text.strip()}
+        else:
+            try:
+                if reply.usage.get("finish_reason") == "length":
+                    raise ProtocolError("The reply was truncated; nothing ran")
+                parsed = parse_reply(reply.text, loop.kinds)
+                parsed.program = (loop.actions(parsed.body, skills=frozenset(loop.skills),
+                                               allow_skills=bool(self.config.runtime.get("fixed_skills", False)))
+                                  if parsed.kind == "action" else parsed.body)
+                presentation = {"kind": parsed.kind, "thought": (parsed.thought or "").strip(), "body": parsed.body}
+                output = {"python": "program", "action": "program"}.get(parsed.kind, parsed.kind)
+            except (ProtocolError, ValueError) as failed:
+                parsed, output = failed, "message" if plain else "invalid"
+                presentation = {"kind": "message" if plain else "invalid", "body": reply.text.strip() if plain else ""}
         self._record_reply(reply, loop.call + 1, thought=loop.thought, presentation=presentation)
         messages.append({"role": "assistant", "content": reply.text})
         self._record()
@@ -3469,6 +3512,258 @@ class TaskRun:
         trace.emit("finish", text="the model's calls after the policy's run were used up", source="harness")
         return "answer"
 
+    def _out_tool_calls(self, reply, tool_calls, loop):
+        """Dispatch structured OpenAI `tool_calls` while preserving 100% of Layer 2/3
+        Think-While-Act semantics:
+        - `end_turn_silent`: closes paired tool receipt & ends turn silently (0 extra LLM calls).
+        - `life__*` host tools: run directly in the host process (0ms kernel cold start).
+        - `python`: runs via `kernel.start(code, self._grace)`; fast cells return output in
+          `role: "tool"`, long-running cells return an immediate running-unit receipt so
+          the background unit continues in parallel while the model keeps thinking.
+        - `wait` / `answer_program` / `verify`: map 1:1 onto TaskRun's non-blocking primitives.
+        Every `tool_call_id` ALWAYS receives a paired `role: "tool"` message."""
+        trace, summary, messages = self.trace, self.summary, self.messages
+        silent_done_note: str | None = None
+        turn_end: str | None = None
+
+        def _append_tool_result(call_id: str, name: str, content: str) -> None:
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": name,
+                "content": content,
+            })
+            self._record()
+
+        for tc in tool_calls:
+            call_id = str(tc.get("id") or "call_0")
+            fn = tc.get("function") or {}
+            name = str(fn.get("name") or "").strip()
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+                if not isinstance(args, dict):
+                    raise ValueError("tool arguments must be a JSON object")
+            except Exception as err:
+                _append_tool_result(call_id, name or "unknown", json.dumps({"error": f"invalid JSON arguments: {err}"}))
+                self.reason = "error"
+                continue
+
+            # 1. Silent turn completion (`end_turn_silent`)
+            if name == "end_turn_silent":
+                reason = str(args.get("reason") or "").strip() or "no reply needed"
+                host_target = self._native_host_map.get("end_turn_silent")
+                if host_target is not None:
+                    ns, sub = host_target
+                    host_fn = ((self.host_tools or {}).get(ns) or {}).get(sub)
+                    if callable(host_fn):
+                        try:
+                            val = host_fn(reason=reason)
+                            trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
+                                       ok=True, result=val)
+                        except Exception as err:
+                            trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
+                                       ok=False, error=str(err))
+                _append_tool_result(call_id, name, json.dumps({"ok": True, "silent": True, "note": reason}, ensure_ascii=False))
+                silent_done_note = reason
+                continue
+
+            # 2. Host-owned tools (`life__*`, etc.) — direct host execution, 0ms kernel startup!
+            if name in self._native_host_map:
+                ns, sub = self._native_host_map[name]
+                host_fn = ((self.host_tools or {}).get(ns) or {}).get(sub)
+                if not callable(host_fn):
+                    _append_tool_result(call_id, name, json.dumps({"error": f"unknown host tool {name}"}))
+                    self.reason = "error"
+                    continue
+                try:
+                    value = host_fn(**args)
+                    trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=True, result=value)
+                    if ns == "life" and sub == "end_turn_silent" and isinstance(value, dict) and value.get("silent"):
+                        silent_done_note = str(value.get("note") or "no reply needed")
+                    serialized = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+                    _append_tool_result(call_id, name, serialized[:48000])
+                    self.reason = "program_end"
+                except Exception as err:
+                    err_text = str(err) or type(err).__name__
+                    trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=False, error=err_text)
+                    _append_tool_result(call_id, name, json.dumps({"error": err_text}, ensure_ascii=False))
+                    self.reason = "error"
+                continue
+
+            # 3. Persistent Python kernel (`python`) — non-blocking past `grace` (Think-While-Act!)
+            if name == "python":
+                code = str(args.get("code") or "")
+                if not code.strip():
+                    _append_tool_result(call_id, name, json.dumps({"error": "python tool requires non-empty 'code'"}))
+                    self.reason = "rejected"
+                    continue
+                if self._purpose_required and not loop.direct and not decisions.says_purpose(code):
+                    trace.emit("program_refused", reason="no_purpose")
+                    _append_tool_result(call_id, name, decisions.NO_PURPOSE)
+                    self.reason = "rejected"
+                    continue
+                if not self._approved(code):
+                    _append_tool_result(call_id, name, "Program was not approved by the user; nothing ran.")
+                    self.reason = "rejected"
+                    continue
+                kernel = self._ensure_kernel()
+                self._load_due_skills()
+                with self._condition:
+                    waiting = self._pause or self._closing
+                if waiting:
+                    trace.emit("program_held")
+                    self._checkpoint()
+                with self._condition:
+                    replaced = waiting and self._message_waits()
+                    if replaced or not self._current_output(loop):
+                        trace.emit("program_dropped", reason="user_message" if replaced else "inputs_changed")
+                        note = ("The user paused before this program ran, so nothing ran." if waiting
+                                else "Something reached you before this program ran, so nothing ran.")
+                        _append_tool_result(call_id, name, note)
+                        self.reason = "user"
+                        continue
+                    summary["cells"] += 1
+                    number, span = summary["cells"], uuid.uuid4().hex[:12]
+                    started = {"number": number, "code": code, "action": None, "span": span, "unit": None}
+                    trace.emit("span_start", id=span, lane="program", name=f"program {number}", parent=None)
+
+                def announce(cell, _started=started):
+                    with self._condition:
+                        if self._still_since is not None:
+                            self._still_total, self._still_since = self._still(), None
+                        self._programs[cell] = _started
+                        self._waits = (0, 0.0)
+
+                try:
+                    result = kernel.start(code, self._grace, timeout=self._cell_timeout(),
+                                          name=f"program {number}", announce=announce)
+                except KernelDied as error:
+                    trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
+                    trace.emit("kernel_died", message=str(error))
+                    _append_tool_result(call_id, name, f"KernelDied: {error}")
+                    if not time_expired(self.seconds_left()):
+                        raise
+                    turn_end = "wall_time"
+                    continue
+
+                if result["status"] != "running":
+                    self._unit_arrived(result, post_notice=False)
+                    feedback = cell_feedback(result, number)
+                    with self._condition:
+                        others = any(_models(u) for u in self._units.values())
+                    status = result["status"]
+                    if status == "ok" and not others:
+                        feedback += decisions.PROGRAM_ENDED
+                    _append_tool_result(call_id, name, feedback)
+                    # Attach any visual/guide outputs from the completed cell for the next call
+                    extra_parts: list[dict] = []
+                    for page in result.get("pages") or ():
+                        if page.get("file"):
+                            extra_parts.append({"type": "input_text", "text": decisions.GUIDE_PAGE.format(
+                                name=page["name"], page=_guide_page(page["file"]))})
+                            with self._condition:
+                                self._guides_read.setdefault(page["name"], page["file"])
+                    extra_parts.extend(report_parts(f"Program {number}", result))
+                    for item in result.get("attachments", [])[:6]:
+                        extra_parts.append({"type": "input_text", "text": f"show(): {item['caption']}"})
+                        extra_parts.append({"type": "input_image", "image_url": item["image_url"], "detail": "auto"})
+                    if result.get("looks"):
+                        extra_parts += view_parts(result["looks"]) if self._images else self._described(result["looks"])
+                    if extra_parts:
+                        self._outcome.extend(extra_parts)
+                    self.reason = {"escalated": "escalation", "error": "error"}.get(status, "program_end")
+                    if status == "episode_ended":
+                        turn_end = "episode_ended"
+                else:
+                    # Still running past `grace` -> Immediate Receipt! Unit stays live in background.
+                    with self._condition:
+                        still_running = started in self._programs.values()
+                    receipt = (decisions.RUNNING.format(number=number, unit=result["unit"]) if still_running
+                               else f"Program {number} (unit {result['unit']}) completed; see the notice below.")
+                    _append_tool_result(call_id, name, receipt)
+                    self.reason = "program_running"
+                continue
+
+            # 4. Non-blocking wait (`wait`)
+            if name == "wait":
+                raw_sec = args.get("seconds")
+                asked = float(raw_sec) if isinstance(raw_sec, (int, float)) else None
+                check = str(args.get("check") or "").strip() or None
+                limit = cap_timeout(asked if asked is not None else self._longest_wait, self.seconds_left())
+                began = time.monotonic()
+                mine = bool(self._programs)
+
+                def _reached():
+                    waking = self._notices.pending(waking=True)
+                    return "unit" if self._run_end is not None else waking[0].kind if waking else None
+
+                with self._condition:
+                    trace.emit("wait", seconds=round(limit, 3), **({"asked": asked} if asked is not None else {}))
+                    self._condition.wait_for(lambda: _reached() or self._closing or self._pause or self._interrupt,
+                                             timeout=limit)
+                    why = _reached() or ("time" if time.monotonic() - began >= limit else "pause")
+                    waited = time.monotonic() - began
+                    if mine:
+                        self._waits = (self._waits[0] + 1, self._waits[1] + waited)
+                    trace.emit("wait_end", why=why, seconds=round(waited, 3))
+                    msg = decisions.WAIT_ENDED.format(
+                        seconds=waited, why=decisions.WAIT_ENDS.get(why, "the user paused"),
+                    )
+                    self._upto = LATER
+                    self.reason = "wait_end"
+                    closing = self._closing
+                if check is not None and why != "pause" and not closing:
+                    msg += "\n" + decisions.CHECK_RAN.format(output=self._run_check(check))
+                _append_tool_result(call_id, name, msg)
+                continue
+
+            # 5. Mid-flight decision answer (`answer_program`)
+            if name == "answer_program":
+                answer_text = str(args.get("answer") or "")
+                with self._condition:
+                    asked_req = self._asked.pop(0) if self._asked else None
+                if asked_req is None:
+                    _append_tool_result(call_id, name, decisions.NO_QUESTION)
+                    self.reason = "rejected"
+                else:
+                    trace.emit("decide_answer", unit=asked_req.get("unit"), answer=answer_text)
+                    if self.kernel is not None:
+                        self.kernel.answer(asked_req["id"], {"value": answer_text})
+                    _append_tool_result(call_id, name, decisions.ANSWERED.format(unit=asked_req.get("unit") or "?"))
+                    self.reason = "answered"
+                continue
+
+            # 6. Verifier (`verify`)
+            if name == "verify":
+                claim = str(args.get("claim") or args.get("code") or "")
+                try:
+                    answer_v, view = self._verify(claim)
+                    with self._condition:
+                        self._state_now = view["state"]
+                    _append_tool_result(call_id, name, f"Verifier: {answer_v}")
+                    if self._standing:
+                        img = image_parts(view["images"], self.cameras)
+                        if img:
+                            self._outcome.extend(img)
+                    self.reason = "verify"
+                except ThoughtCancelled:
+                    _append_tool_result(call_id, name, "Verification was cancelled because a newer notice arrived.")
+                    self.reason = "event"
+                continue
+
+            # 7. Unknown tool -> return clear error so the model can self-correct without 400
+            _append_tool_result(call_id, name or "unknown", json.dumps({"error": f"unknown tool {name!r}"}))
+            self.reason = "rejected"
+
+        if silent_done_note is not None:
+            with self._condition:
+                self._silent_done_note = None
+            self.result = None
+            trace.emit("done", note=silent_done_note)
+            return "done"
+        return turn_end
+
     def _out_program(self, reply, parsed, loop):
         """Start the reply's program as a unit of the model. The turn comes back at once:
         with the program's result when it was over within the grace, else with its handle;
@@ -3532,7 +3827,7 @@ class TaskRun:
                 self.reason = "program_running"
         return None
 
-    def _unit_arrived(self, result: dict) -> None:
+    def _unit_arrived(self, result: dict, *, post_notice: bool = True) -> None:
         """A unit of the model ended: its result came as the reply to its program, or as the
         kernel's unit_end message (any thread). It is recorded now and is a notice for the
         model: told with its next call, or at once (a call in flight is set aside) when the
@@ -3580,9 +3875,10 @@ class TaskRun:
                 self._run_end = ("finished", str(result.get("finish") or ""))
             if result.get("state"):
                 self._state_now = result["state"]
-            urgent = status not in ("ok", "cancelled") and not result.get("handled")
-            self._put("unit", NOW if urgent else NEXT, result, wakes=status != "cancelled",
-                      reason="a unit ended with an event")
+            if post_notice:
+                urgent = status not in ("ok", "cancelled") and not result.get("handled")
+                self._put("unit", NOW if urgent else NEXT, result, wakes=status != "cancelled",
+                          reason="a unit ended with an event")
         self.charge_up()
 
     def _notice_parts(self, notice) -> list:
@@ -3818,6 +4114,13 @@ class TaskRun:
                 self._replaces, self._logged = self._replaces + self._logged, 0
                 self.trace.emit("results_cleared", results=cleared, idle_seconds=round(idle))
         request = messages if self._images else text_only(messages)
+        request = strip_prior_turn_reasoning(request, self._turn_msg_start)
+        native_tools = None
+        if self.uses_native_tools:
+            native_tools, self._native_host_map = build_native_tools(
+                kinds=getattr(self, "_active_kinds", KINDS),
+                host_tools=self.host_tools,
+            )
         call = summary["model_calls"]
         with self._condition:
             if self._still_since is None and not self._programs:
@@ -3836,7 +4139,8 @@ class TaskRun:
         system = config.system_prompt + (("\n\n" + extra_sys) if extra_sys else "")
         thought = Thought("main", trigger, self.chat, system, request,
                           timeout=cap_timeout(None, self.seconds_left()), owner=self._who().get("who"),
-                          revision=self._revision, call=call, invoke=self._complete, **self._spending())
+                          revision=self._revision, call=call, invoke=self._complete,
+                          tools=native_tools, **self._spending())
         self.trace.emit("model_request", call=call, thought=thought.id, **decisions._model_of(thought.chat), reason=trigger,
                         total_messages=len(messages), sent_messages=len(request),
                         new_messages=history[self._logged:], context=context_summary(request, system),
@@ -3964,6 +4268,8 @@ class TaskRun:
         if isinstance(chat, ChatModel):
             options["cancellation"] = thought.cancellation
             options["session_state"] = self._backend_session if self._backend_session is not None else {}
+            if thought.tools is not None:
+                options["tools"] = thought.tools
         else:
             try:
                 params = inspect.signature(chat.complete).parameters
@@ -3972,6 +4278,8 @@ class TaskRun:
                     options["cancellation"] = thought.cancellation
                 if "session_state" in params or has_var_kw:
                     options["session_state"] = self._backend_session if self._backend_session is not None else {}
+                if thought.tools is not None and ("tools" in params or has_var_kw):
+                    options["tools"] = thought.tools
             except (TypeError, ValueError):
                 pass
         name = decisions._model_of(chat).get("model") or str(self.config.main.get("model", "model"))

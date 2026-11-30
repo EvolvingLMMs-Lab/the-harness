@@ -292,7 +292,7 @@ COMPACTED = (
 # What a reply of the model does: the method of TaskRun for each output. A reply that is
 # text (message) and a <finish> block are the same answer.
 OUTPUTS = {"program": "_out_program", "verify": "_out_verify", "finish": "_out_answer", "done": "_out_done",
-           "wait": "_out_wait", "answer": "_out_decision",
+           "wait": "_out_wait", "answer": "_out_decision", "tool_calls": "_out_tool_calls",
            "message": "_out_answer", "invalid": "_out_invalid", "empty": "_out_empty"}
 
 
