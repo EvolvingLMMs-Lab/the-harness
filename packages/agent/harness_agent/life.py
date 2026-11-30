@@ -3278,6 +3278,21 @@ class Service:
     def __init__(self, server):
         self.server = server
         self.lives = {}
+        self._lock = threading.Lock()
+        self._name_locks: dict[str, threading.RLock] = {}
+
+    def _lock_for(self, name: str) -> threading.RLock:
+        with self._lock:
+            lock = self._name_locks.get(name)
+            if lock is None:
+                lock = threading.RLock()
+                self._name_locks[name] = lock
+            return lock
+
+    def active(self) -> list[Life]:
+        """Snapshot of currently registered Life instances (safe for concurrent iteration)."""
+        with self._lock:
+            return list(self.lives.values())
 
     def _connection(self):
         from harness.sdk import Host
@@ -3368,25 +3383,43 @@ class Service:
             if (identity.directory / "retired.json").exists():
                 continue
             try:
-                life = self.make(identity)
-                life.start()
-                self.lives[name] = life
+                self.life(name)
             except IdentityError as error:
                 print(json.dumps({"agent": name, "not_started": str(error)}), flush=True)
 
     def life(self, name) -> Life:
-        life = self.lives.get(name)
-        if life is None or not life.alive:
-            identity = Identity(name, create=False)
-            life = self.make(identity)
-            life.start()
-            self.lives[name] = life
-        return life
+        with self._lock_for(name):
+            with self._lock:
+                life = self.lives.get(name)
+            if life is None or not life.alive:
+                identity = Identity(name, create=False)
+                life = self.make(identity)
+                try:
+                    life.start()
+                except BaseException:
+                    if life.alive:
+                        try:
+                            life.close()
+                        except Exception:
+                            pass
+                    raise
+                with self._lock:
+                    self.lives[name] = life
+            return life
+
+    def close_life(self, name) -> None:
+        """Close and unregister the Life instance for `name` atomically."""
+        with self._lock_for(name):
+            with self._lock:
+                live = self.lives.pop(name, None)
+            if live is not None and live.alive:
+                live.close()
 
     def keep_alive(self) -> bool:
-        return any(life.alive for life in self.lives.values())
+        return any(life.alive for life in self.active())
 
     def close(self) -> None:
-        for life in self.lives.values():
-            if life.alive:
-                life.close()
+        with self._lock:
+            names = list(self.lives)
+        for name in names:
+            self.close_life(name)

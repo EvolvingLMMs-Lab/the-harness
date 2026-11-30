@@ -91,6 +91,9 @@ def _close_life(server, ident_id: str) -> None:
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is None:
         return
+    if hasattr(service, "close_life"):
+        service.close_life(ident_id)
+        return
     live = service.lives.pop(ident_id, None)
     if live is not None and live.alive:
         live.close()
@@ -553,7 +556,8 @@ def notifications(server, body):
     service = (getattr(server, "background", None) or {}).get("agent")
     after = int(_one(body.get("after")) or 0)
     rows = []
-    for life in (service.lives.values() if service else ()):
+    lives = (service.active() if hasattr(service, "active") else list(service.lives.values())) if service else ()
+    for life in lives:
         rows += [{**row, "name": life.identity.name} for row in life.approvals.notifications(after)]
     return {"notifications": sorted(rows, key=lambda row: row["time"])}
 
@@ -757,16 +761,14 @@ def _restore(server, body, taking):
     except (ValueError, AttributeError) as error:
         raise taking.refusal(ValueError("not a backup of harness agent backup")) from None
     service = (getattr(server, "background", None) or {}).get("agent")
-    living = service.lives.get(name) if service is not None and body.get("replace") else None
     with tempfile.TemporaryDirectory(prefix="harness-restore-") as folder:
         path = Path(folder) / (Path(str(body.get("name") or "backup")).name or "backup")
         path.write_bytes(blob)
         try:
             # Checked before anything here is touched: a wrong passphrase leaves the life it would replace.
             taking.decrypt(blob, str(body.get("passphrase") or ""))
-            if living is not None and living.alive:
-                living.close()   # the one that lives here gives way to the one restored
-                service.lives.pop(name, None)
+            if body.get("replace"):
+                _close_life(server, name)   # the one that lives here gives way to the one restored
             result = taking.restore(path, str(body.get("passphrase") or ""), replace=bool(body.get("replace")))
         except (IdentityError, ValueError) as error:
             raise taking.refusal(error) from None

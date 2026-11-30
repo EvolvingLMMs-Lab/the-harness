@@ -253,3 +253,127 @@ class LifeTests(TestCase):
             self.assertEqual(steered_users[0]["files"][0]["id"], att["id"])
         finally:
             life.close()
+
+
+class ServiceLifecycleConcurrencyTests(TestCase):
+    """Service.life() must serialize startup per identity so concurrent HTTP requests
+    never spawn duplicate Life instances or race on .turn.lock."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.folder.cleanup()
+
+    def test_concurrent_service_life_starts_single_instance_without_turn_lock_errors(self):
+        from harness_agent.life import Life, Service
+        from harness_agent import state as agent_state
+
+        agent_state.create("claude")
+        chat = Recorder(["<done>nothing to do</done>"])
+        created = []
+        created_lock = threading.Lock()
+        server = type("Srv", (), {"server_address": ("127.0.0.1", 0), "token": "t"})()
+        service = Service(server)
+
+        def make_life(identity):
+            time.sleep(0.05)  # widen the startup window so concurrent callers overlap reliably
+            life = Life(identity, model=lambda: chat, tasks=lambda row: NoTasks(), orient_on_start=True)
+            with created_lock:
+                created.append(life)
+            return life
+
+        service.make = make_life
+
+        workers = 4
+        barrier = threading.Barrier(workers)
+        results = [None] * workers
+        errors = []
+
+        def worker(idx):
+            try:
+                barrier.wait(timeout=5)
+                results[idx] = service.life("claude")
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+
+        try:
+            self.assertEqual(errors, [])
+            self.assertEqual(len(created), 1, f"expected 1 Life instance, got {len(created)}")
+            self.assertEqual(len({id(item) for item in results}), 1)
+
+            life = results[0]
+            wait_for(lambda: any(r.get("event") in ("done", "reply") for r in life.chats.read("main")))
+            rows = life.chats.read("main")
+            started = [r for r in rows if r.get("event") == "life" and r.get("state") == "started"]
+            reactions = [r for r in rows if r.get("event") == "reaction" and r.get("node") == "unhandled_world"]
+            err_rows = [r for r in rows if r.get("event") == "error"]
+            self.assertEqual(len(started), 1)
+            self.assertEqual(len(reactions), 1)
+            self.assertEqual(err_rows, [])
+        finally:
+            for item in created:
+                if item.alive:
+                    item.close()
+
+    def test_service_life_locks_per_identity_without_blocking_other_identities(self):
+        from harness_agent.life import Service
+        from harness_agent import state as agent_state
+
+        agent_state.create("alpha")
+        agent_state.create("beta")
+        server = type("Srv", (), {"server_address": ("127.0.0.1", 0), "token": "t"})()
+        service = Service(server)
+
+        alpha_entered = threading.Event()
+        release_alpha = threading.Event()
+
+        class FakeLife:
+            def __init__(self, ident):
+                self.identity = ident
+                self.alive = False
+                self.closed = False
+
+            def start(self):
+                if self.identity.id == "alpha":
+                    alpha_entered.set()
+                    release_alpha.wait(timeout=5)
+                self.alive = True
+
+            def close(self):
+                self.alive = False
+                self.closed = True
+
+        service.make = FakeLife
+
+        alpha_holder = {}
+        t_alpha = threading.Thread(target=lambda: alpha_holder.setdefault("life", service.life("alpha")))
+        t_alpha.start()
+        self.assertTrue(alpha_entered.wait(timeout=5))
+
+        # Starting beta must not block while alpha is still starting.
+        beta_life = service.life("beta")
+        self.assertTrue(beta_life.alive)
+        self.assertEqual(beta_life.identity.id, "beta")
+
+        release_alpha.set()
+        t_alpha.join(timeout=5)
+        self.assertTrue(alpha_holder["life"].alive)
+
+        service.close_life("alpha")
+        self.assertTrue(alpha_holder["life"].closed)
+        self.assertNotIn("alpha", service.lives)
+        self.assertEqual([item.identity.id for item in service.active()], ["beta"])
+        service.close()
+        self.assertTrue(beta_life.closed)
+        self.assertEqual(service.active(), [])
+
