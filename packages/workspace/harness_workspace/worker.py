@@ -13,7 +13,10 @@ import threading
 import time
 import uuid
 
-from harness.sdk import BenchWorker, EpisodeCursor, Evidence, Observation, WORKER_METHODS, ssh as harness_ssh
+from harness.sdk import (
+    BenchWorker, EpisodeCursor, Evidence, Observation, WORKER_METHODS,
+    noninteractive_environment, ssh as harness_ssh,
+)
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
                "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR")
@@ -47,9 +50,7 @@ def target_environment(source=None, overrides=None) -> dict[str, str]:
         env[k] = v
     if os.name == "nt" and not any(k.upper() == "PATHEXT" for k in env):
         env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
-    if overrides:
-        env.update(overrides)
-    return env
+    return noninteractive_environment(env, overrides=overrides)
 
 
 def _local_shell() -> str:

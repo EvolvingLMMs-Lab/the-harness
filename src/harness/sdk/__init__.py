@@ -135,6 +135,8 @@ _NAMES = {
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "start_detached": "harness.core.procs:start_detached",
     "service_environment": "harness.core.procs:service_environment",
+    "NONINTERACTIVE_SUBPROCESS_ENV": "harness.core.procs:NONINTERACTIVE_SUBPROCESS_ENV",
+    "noninteractive_environment": "harness.core.procs:noninteractive_environment",
     "data_url": "harness.core.codec:data_url",
     "image_data_url": "harness.core.codec:image_data_url",
     "decode_data_url": "harness.core.codec:decode_data_url",

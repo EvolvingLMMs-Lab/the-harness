@@ -1172,6 +1172,55 @@ test('Plan B single projection: every active turn state has at most ONE spinner 
         assert.match(actSummary().textContent, /已工作/)
         assert.equal(feed.querySelectorAll('.pe.say.live').length, 1)
 
+        // State 4b (REGRESSION): mid-turn commentary prose followed by a subsequent active tool call
+        // (e.g. "Pushing branch to origin..." then running `git push`).
+        // Preceding activity stays settled (0 spinners), commentary prose renders WITHOUT `.live`
+        // blinking cursor, and the active tool row below owns the ONLY spinner + live elapsed timer.
+        const commentaryLive = {
+            text: 'Pushing fix/inbox-error-ack to origin; once it finishes I will open the pull request.',
+            reasoning: '',
+            step: {
+                skill: 'run',
+                args: { command: 'git push -u origin fix/inbox-error-ack' },
+                label: 'Run git push -u origin fix/inbox-error-ack',
+                since: 115,
+            },
+            since: 100,
+        }
+        assert.equal(
+            deriveFeedModel(recs, { name: 'Harness', thinking: true, busy: true, live: commentaryLive }).phase,
+            'commentary_tool',
+        )
+        draw(makeApp({
+            chat: 'chat-planb-commentary-tool',
+            records: recs,
+            live: commentaryLive,
+            busy: true,
+        }))
+        assert.equal(countSpins(), 1, 'commentary + active tool must render EXACTLY 1 spinner across the entire feed')
+        assert.match(actSummary().textContent, /已工作/, 'preceding activity group before commentary stays settled')
+        assert.equal(actSummary().querySelectorAll('.spin').length, 0, 'settled activity group has 0 spinners')
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'commentary prose must not show blinking cursor while tool runs')
+        const assistantSays = feed.querySelectorAll('.pe.say').filter((el) => !el.classList.contains('me'))
+        assert.equal(assistantSays.length, 1, 'commentary prose remains visible as calm assistant block')
+        assert.match(assistantSays[0].textContent, /Pushing fix\/inbox-error-ack to origin/)
+        const activeToolRow = feed.querySelector('.pe.think.task-live')
+        assert.ok(activeToolRow, 'active tool row must render below commentary prose')
+        assert.equal(activeToolRow.querySelectorAll('.spin').length, 1, 'active tool row owns the single spinner')
+        assert.match(activeToolRow.textContent, /运行 git push -u origin fix\/inbox-error-ack/)
+        assert.equal(activeToolRow.querySelector('[data-since]')?.getAttribute('data-since'), '115')
+
+        // Once that tool finishes and model resumes streaming text, transition cleanly back to replying (0 spinners, blinking cursor)
+        draw(makeApp({
+            chat: 'chat-planb-commentary-tool',
+            records: recs,
+            live: { text: 'Pushing fix/inbox-error-ack to origin...\n\nOpened PR #245.', reasoning: '', since: 100 },
+            busy: true,
+        }))
+        assert.equal(countSpins(), 0)
+        assert.equal(feed.querySelectorAll('.pe.think.task-live').length, 0)
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 1)
+
         // State 5: waiting approval -> 0 spinners, no trailing working()
         const waitRecs = [
             ...recs,

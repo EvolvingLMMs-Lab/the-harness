@@ -409,6 +409,16 @@ class WorkingTests(Driven):
         host.live = {"job": "q1", "text": "A **bold** start", "reasoning": "", "since": time.time() - 75}
         await self.until(lambda: chat.live and chat.live["text"])
         self.assertIn("A bold start", "".join(part[1] for part in chat._writing().__pt_formatted_text__()))
+        # Interleaved mid-turn commentary + active tool step must surface the running tool label
+        host.live = {
+            "job": "q1",
+            "text": "Pushing branch to origin…",
+            "reasoning": "",
+            "step": {"skill": "run", "label": "Run git push -u origin fix/demo", "since": time.time() - 12},
+            "since": time.time() - 75,
+        }
+        await self.until(lambda: bool((chat.live or {}).get("step")))
+        self.assertRegex(self.text(chat._working()), r"Run git push -u origin fix/demo \(1\ds · esc to interrupt\)")
         host.finish("A **bold** start, and its end.")
         await self.until(lambda: chat.live is None and chat.status == "IDLE")
         self.assertEqual(sum("its end" in line for line in self.printed), 1)

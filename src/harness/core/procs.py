@@ -23,6 +23,50 @@ _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
 _LIBRARY_INJECTION = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
 
+# Non-interactive fail-fast defaults for headless agent and tool subprocesses so Git,
+# Git Credential Manager, pagers, and SSH abort immediately instead of hanging forever
+# on an invisible TTY or GUI prompt. Already-cached credentials (Credential Manager
+# tokens, `gh auth setup-git`, loaded `ssh-agent` keys) continue to work normally.
+NONINTERACTIVE_SUBPROCESS_ENV: dict[str, str] = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GCM_INTERACTIVE": "never",
+    "GIT_PAGER": "cat",
+    "PAGER": "cat",
+    "GH_PAGER": "cat",
+    "SSH_ASKPASS_REQUIRE": "never",
+}
+
+
+def noninteractive_environment(environment=None, *, force: bool = True, overrides=None) -> dict[str, str]:
+    """Return a child-process environment with non-interactive fail-fast defaults.
+
+    Starts from `os.environ` when `environment` is None (or a copy of `environment`).
+    When `force` is True (the default), `NONINTERACTIVE_SUBPROCESS_ENV` overrides ambient
+    interactive defaults such as `PAGER=less` or `GCM_INTERACTIVE=auto`; when `force` is
+    False, existing keys in `environment` are preserved. Explicit `overrides` always win.
+    """
+    result = dict(os.environ if environment is None else environment)
+    if force:
+        if os.name == "nt":
+            targets = {k.upper() for k in NONINTERACTIVE_SUBPROCESS_ENV}
+            for existing in [k for k in result if k.upper() in targets]:
+                del result[existing]
+        result.update(NONINTERACTIVE_SUBPROCESS_ENV)
+    else:
+        present = {k.upper() for k in result} if os.name == "nt" else set(result)
+        for key, value in NONINTERACTIVE_SUBPROCESS_ENV.items():
+            probe = key.upper() if os.name == "nt" else key
+            if probe not in present:
+                result[key] = value
+                present.add(probe)
+    if overrides:
+        if os.name == "nt":
+            ov_targets = {k.upper() for k in overrides}
+            for existing in [k for k in result if k.upper() in ov_targets]:
+                del result[existing]
+        result.update(overrides)
+    return result
+
 
 def service_environment(environment=None, log=None) -> dict:
     """Copy the environment for a service or installer, dropping inherited library injection.

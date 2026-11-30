@@ -403,6 +403,8 @@ class WorkspaceTests(unittest.TestCase):
             "GIT_SSH": "C:\\Git\\ssh.exe",
             "HTTPS_PROXY": "http://127.0.0.1:7890",
             "VIRTUAL_ENV": "/tmp/venv",
+            "PAGER": "less",
+            "GCM_INTERACTIVE": "auto",
             "PYTHONPATH": "/controller/src",
             "PYTHONHOME": "/controller/py",
             "HARNESS_HOME": "/home/.harness",
@@ -418,6 +420,16 @@ class WorkspaceTests(unittest.TestCase):
         for scrubbed in ("PYTHONPATH", "PYTHONHOME", "HARNESS_HOME", "OPENROUTER_API_KEY",
                          "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DB_PASSWORD", "GOOGLE_APPLICATION_CREDENTIALS"):
             self.assertNotIn(scrubbed, clean)
+        # Headless workspace commands default to non-interactive Git/GCM/pager fail-fast
+        self.assertEqual(clean.get("GIT_TERMINAL_PROMPT"), "0")
+        self.assertEqual(clean.get("GCM_INTERACTIVE"), "never")
+        self.assertEqual(clean.get("GIT_PAGER"), "cat")
+        self.assertEqual(clean.get("PAGER"), "cat")
+        self.assertEqual(clean.get("GH_PAGER"), "cat")
+        self.assertEqual(clean.get("SSH_ASKPASS_REQUIRE"), "never")
+        # Per-call explicit overrides still win
+        custom = target_environment(sample, overrides={"PAGER": "more"})
+        self.assertEqual(custom.get("PAGER"), "more")
 
     def test_workspace_opening_state_reports_shell_and_git_snapshot(self):
         import subprocess

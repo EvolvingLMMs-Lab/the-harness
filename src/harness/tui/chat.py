@@ -254,7 +254,7 @@ class Chat(Commands):
             thinking = self.live and not self.live.get("text")
             if (self.queue["running"] or {}).get("kind") == "compact":
                 words = "Compacting…"
-            elif step_label and not (self.live or {}).get("text"):
+            elif step_label:
                 words = formats.clip(step_label, 100)
             elif task_step and not (self.live or {}).get("text"):
                 words = f"{task_step}…"

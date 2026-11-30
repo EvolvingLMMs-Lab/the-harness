@@ -73,7 +73,9 @@ def command(settings):
     return [str(resolved), *argv[1:]]
 
 
-def environment(settings):
+def environment(settings, *, noninteractive: bool = True):
+    from harness.sdk import noninteractive_environment
+
     common = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
               "SYSTEMROOT", "COMSPEC", "PATHEXT", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
               "NODE_COMPILE_CACHE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -86,7 +88,10 @@ def environment(settings):
     if any(not isinstance(name, str) or name.upper().startswith("HARNESS_") or not isinstance(value, str)
            for name, value in fixed.items()):
         raise ValueError("invalid registry environment")
-    return {**{name: os.environ[name] for name in (*common, *given) if name in os.environ}, **fixed}
+    base = {name: os.environ[name] for name in (*common, *given) if name in os.environ}
+    if noninteractive:
+        return noninteractive_environment(base, overrides=fixed)
+    return {**base, **fixed}
 
 
 def _cli_settings(identifier: str) -> dict | None:
@@ -195,7 +200,7 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
         raise ValueError("use an ACP adapter to recover a native session")
     if terminal and (model or effort):
         raise ValueError("choose the model or effort in the terminal agent itself")
-    argv, env = command(settings), environment(settings)
+    argv, env = command(settings), environment(settings, noninteractive=not terminal)
     project = Project(cwd, isolation, directory.name)
     session = (TerminalSession(directory, name, project.cwd, argv, env) if terminal else
                AcpSession(directory, name, project.cwd, argv, model, effort, env, restore=restore))

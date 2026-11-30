@@ -347,14 +347,70 @@ class AcpModelConfigOptionsTests(unittest.TestCase):
             self.assertIsNone(ext_host._unwrap_windows_node_cmd(plain_cmd))
 
         # 4. Proxy and NODE_COMPILE_CACHE vars are preserved in external agent env
+        #    and headless ACP defaults enforce non-interactive Git/GCM/pager fail-fast.
         with patch.dict(
             ext_host.os.environ,
-            {"HTTPS_PROXY": "http://127.0.0.1:7890", "NODE_COMPILE_CACHE": "/tmp/cache"},
+            {
+                "HTTPS_PROXY": "http://127.0.0.1:7890",
+                "NODE_COMPILE_CACHE": "/tmp/cache",
+                "PAGER": "less",
+                "GCM_INTERACTIVE": "auto",
+            },
             clear=False,
         ):
             env = ext_host.environment({})
             self.assertEqual(env.get("HTTPS_PROXY"), "http://127.0.0.1:7890")
             self.assertEqual(env.get("NODE_COMPILE_CACHE"), "/tmp/cache")
+            self.assertEqual(env.get("GIT_TERMINAL_PROMPT"), "0")
+            self.assertEqual(env.get("GCM_INTERACTIVE"), "never")
+            self.assertEqual(env.get("GIT_PAGER"), "cat")
+            self.assertEqual(env.get("PAGER"), "cat")
+            self.assertEqual(env.get("GH_PAGER"), "cat")
+            self.assertEqual(env.get("SSH_ASKPASS_REQUIRE"), "never")
+
+            # Explicit registry_env override still wins over non-interactive defaults
+            overridden = ext_host.environment({"registry_env": {"GCM_INTERACTIVE": "always"}})
+            self.assertEqual(overridden.get("GCM_INTERACTIVE"), "always")
+
+            # Interactive PTY TerminalSession opts out of non-interactive overrides
+            pty_env = ext_host.environment({}, noninteractive=False)
+            self.assertNotIn("GIT_TERMINAL_PROMPT", pty_env)
+            self.assertNotIn("GCM_INTERACTIVE", pty_env)
+
+    def test_acp_peer_injects_noninteractive_defaults_on_spawn(self):
+        from harness.core.procs import NONINTERACTIVE_SUBPROCESS_ENV
+        from harness_external_agents.acp import Peer
+
+        captured = {}
+
+        class _DummyProc:
+            stdin = None
+            stdout = None
+
+            def poll(self):
+                return 0
+
+        def fake_popen(argv, **kwargs):
+            captured["env"] = kwargs.get("env")
+            return _DummyProc()
+
+        with patch("harness_external_agents.acp.subprocess.Popen", side_effect=fake_popen):
+            Peer(["echo", "hi"], str(self.root), lambda _m: None, lambda _p: None, environment={"PATH": "/usr/bin"})
+        for key, val in NONINTERACTIVE_SUBPROCESS_ENV.items():
+            self.assertEqual(captured["env"].get(key), val)
+        self.assertEqual(captured["env"].get("PATH"), "/usr/bin")
+
+        # Direct Peer caller explicitly setting a key keeps its explicit override
+        with patch("harness_external_agents.acp.subprocess.Popen", side_effect=fake_popen):
+            Peer(
+                ["echo", "hi"],
+                str(self.root),
+                lambda _m: None,
+                lambda _p: None,
+                environment={"PATH": "/usr/bin", "GIT_TERMINAL_PROMPT": "1"},
+            )
+        self.assertEqual(captured["env"].get("GIT_TERMINAL_PROMPT"), "1")
+        self.assertEqual(captured["env"].get("GCM_INTERACTIVE"), "never")
 
     def test_warm_acp_probe_reuses_single_process_across_model_switches_and_recovers_on_crash(self):
         spawns = []

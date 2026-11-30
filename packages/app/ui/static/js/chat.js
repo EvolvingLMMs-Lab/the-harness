@@ -389,8 +389,11 @@ export function deriveFeedModel(records, ctx = {}) {
         }
     }
     const live = ctx.live || null
-    const hasStreamingReply = Boolean(live && live.text)
-    if (!ctx.busy || hasStreamingReply) settleSynthetic()
+    const hasLiveText = Boolean(live && live.text)
+    const hasLiveStep = Boolean(live && live.step)
+    const hasStreamingReply = hasLiveText && !hasLiveStep
+    const hasCommentaryWithTool = hasLiveText && hasLiveStep
+    if (!ctx.busy || hasLiveText) settleSynthetic()
     flushArtifacts()
 
     const folded = foldQuietBackground(out)
@@ -404,6 +407,7 @@ export function deriveFeedModel(records, ctx = {}) {
     // Single active phase state machine (total partition — guarantees at most ONE active indicator in the feed).
     let phase = 'idle'
     if (hasWaitingApproval) phase = 'waiting_approval'
+    else if (hasCommentaryWithTool) phase = 'commentary_tool'
     else if (hasStreamingReply) phase = 'replying'
     else if (ctx.busy && hasOpenActivity) phase = 'activity_group'
     else if (live && (live.step || live.reasoning || ctx.busy)) phase = 'standalone_live'
@@ -423,7 +427,14 @@ export function deriveFeedModel(records, ctx = {}) {
 
     const html = recordHtml.slice()
     const now = typeof ctx.now === 'number' ? ctx.now : null
-    if (phase === 'replying') {
+    if (phase === 'commentary_tool') {
+        html.splice(
+            insertAt,
+            0,
+            liveCommentaryRow(live, ctx),
+            liveRow({ ...live, text: '', reasoning: '' }, ctx, now),
+        )
+    } else if (phase === 'replying') {
         html.splice(insertAt, 0, liveRow({ ...live, step: null }, ctx, now))
     } else if (phase === 'standalone_live') {
         html.splice(insertAt, 0, liveRow(live, ctx, now))
@@ -1162,6 +1173,15 @@ export function artifactCard(r, awaiting) {
         + (path ? `<button type="button" data-act="open-local-path" data-arg="${esc(path)}">${icon('external', 13)}${tt('打开本地文件', 'Open local .md')}</button>` : '')
         + (awaiting ? `<button type="button" class="pri" data-act="artifact-approve" data-arg="${esc(name)}">${tt('批准并执行', 'Approve & Proceed')}</button>` : '')
         + `</div></div>`
+}
+
+// Intermediate commentary emitted before an active in-flight tool call in the same turn:
+// rendered calmly without `.live` so no blinking typing cursor appears while the tool runs.
+function liveCommentaryRow(live, ctx) {
+    const thinking = live.reasoning && ctx.thinking
+        ? `<details class="thinking" data-dk="live:thinking"><summary>${icon('right', 12)}<span>${esc(tt('思考过程', 'Thinking'))}</span></summary><div class="tx">${esc(live.reasoning)}</div></details>`
+        : ''
+    return `<div class="pe say"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }
 
 // The reply being written (the contract's `live`): unified single-line status language across

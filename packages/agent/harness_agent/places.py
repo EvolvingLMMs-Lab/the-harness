@@ -327,9 +327,12 @@ def ssh_config_hosts(config_path: Path | None = None) -> list[dict]:
 
 
 def _git(folder, *words) -> subprocess.CompletedProcess:
+    from harness.sdk import noninteractive_environment
+
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     return subprocess.run(["git", "-C", str(folder), *words], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=120, stdin=subprocess.DEVNULL, **flags)
+                          errors="replace", timeout=120, stdin=subprocess.DEVNULL,
+                          env=noninteractive_environment(), **flags)
 
 
 def repository(folder) -> Path | None:
@@ -867,9 +870,11 @@ class FolderPlace(Place):
         command = self.row["check"]
         started = time.time()
         try:
+            from harness.sdk import noninteractive_environment
+
             done = subprocess.run(command, shell=True, cwd=self.folder, capture_output=True, text=True,
                                   timeout=float(self.row.get("check_timeout") or 900), encoding="utf-8",
-                                  errors="replace")
+                                  errors="replace", stdin=subprocess.DEVNULL, env=noninteractive_environment())
             end = "done" if done.returncode == 0 else "failed"
             output = (done.stdout + done.stderr)[-4000:]
             code = done.returncode
