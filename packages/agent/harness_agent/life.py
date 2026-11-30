@@ -1832,26 +1832,68 @@ class Life:
 
     # A chat's worker: one job at a time.
 
+    def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
+        """Single canonical approval mediation pipeline shared by ACP sessions, native
+        TaskRun sessions, and background tasks:
+          1. Exempt host-owned loopback MCP bridge tools (`harness-host`, `end_turn_silent`).
+          2. Classify & format via core SSOT `approval.present(...)`.
+          3. Mediate through `self.check()` (authority + place proactive + safety + chat mode).
+             - `refuse` -> return objective refusal to the model (0 approval cards).
+             - `allow`  -> allow immediately (0 approval cards).
+             - `approve` -> emit structured human-readable card via `self.approvals.ask(...)`.
+        """
+        from harness.sdk import approval as approval_ssot
+
+        if approval_ssot.is_host_bridge_tool(request):
+            return True, "host bridge tool"
+
+        place_id = (row or {}).get("id") or self.chats.meta(chat).get("place")
+        place_obj = self.places.get(place_id) if place_id else None
+        place_name = (
+            (place_obj.row.get("name") or place_obj.id)
+            if place_obj is not None
+            else ((row or {}).get("name") or place_id)
+        )
+        presented = approval_ssot.present(request, place_name=place_name)
+        verdict, reason = self.check(
+            chat,
+            presented["verb"],
+            place=place_obj,
+            effect=presented["effect"],
+        )
+        level = self.levels.get(chat, "own")
+        explicit_host_ask = bool(
+            isinstance(request, dict)
+            and (request.get("sensitive") or (request.get("app") and request.get("doing")))
+        )
+        if verdict == "allow" and explicit_host_ask and level == "owner" and self._chat_mode(chat) != "full":
+            verdict = "approve"
+
+        if verdict == "refuse":
+            return False, reason or "not allowed"
+        if verdict == "allow":
+            return True, reason or "allowed"
+
+        state, why = self.approvals.ask(
+            chat,
+            presented["what"],
+            verb=presented["verb"],
+            place=getattr(place_obj, "id", None) or place_id,
+            effect=presented["effect"],
+            authority=level,
+            title=presented["title"],
+            target=presented["target"],
+            effect_label=presented["effect_label"],
+            detail=presented.get("detail"),
+        )
+        if state == "cancelled":
+            self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
+        return state == "approved", f"approval {state}" + (f": {why}" if why else "")
+
     def _session_approval(self, chat, row):
-        """Route every workspace, environment-attach, MCP, or physical-input approval from
-        this chat's single TaskRun straight through the identity's short-code approval system."""
-        def approve(request: dict) -> tuple[bool, str]:
-            level = self.levels.get(chat, "own")
-            if level == "other":
-                return False, "other participants cannot request owner approvals"
-            kind = str(request.get("kind") or "action")
-            mode = self._chat_mode(chat)
-            if mode == "plan" and kind.lower() not in ("read",):
-                return False, "Plan mode is read-only; switch to Ask, Auto, or Full Access to make changes"
-            if mode == "full" and level == "owner" and kind.lower() not in safety.LOGIN:
-                return True, "full access"
-            what = (request.get("description") or request.get("what") or request.get("target")
-                    or json.dumps(request, ensure_ascii=False)[:200])
-            state, why = self.approvals.ask(chat, str(what), verb=kind, place=(row or {}).get("id"))
-            if state == "cancelled":
-                self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
-            return state == "approved", f"approval {state}" + (f": {why}" if why else "")
-        return approve
+        """Route every workspace, environment-attach, ACP, MCP, or physical-input approval from
+        this chat's single conversation runner through the canonical safety + approval pipeline."""
+        return lambda request: self._mediate_approval(chat, row, request)
 
     def _session(self, chat):
         session = self.sessions.get(chat)
@@ -2086,11 +2128,18 @@ class Life:
         current = places_module.proactive(self.identity, place_obj.row)
         rank = {"off": 0, "learn": 1, "do": 2}
         if rank[wanted] > rank[current]:
+            from harness.sdk import approval as approval_ssot
+
+            place_label = place_obj.row.get("name") or place_id
             state, why = self.approvals.ask(
                 chat,
                 f"Upgrade place {place_id!r} autonomy from {current!r} to {wanted!r}",
                 verb="place_policy",
                 place=place_id,
+                effect="irreversible",
+                title={"en": f"Change autonomy for {place_label}", "zh": f"提升 {place_label} 的自主权限"},
+                target=f"{current} → {wanted}",
+                effect_label=approval_ssot.EFFECT_LABELS["policy"],
             )
             if state != "approved":
                 return {"approved": False, "state": state, "reason": why, "place": place_id, "proactive": current}
@@ -2612,8 +2661,26 @@ class Life:
         if verdict == "refuse":
             return {"end": "refused", "reason": reason}
         if verdict == "approve":
-            state, why = self.approvals.ask(chat, f"{verb} {json.dumps(args, ensure_ascii=False)[:200]}"
-                                            + (f" ({obj})" if obj else ""), verb=verb, place=place.id)
+            from harness.sdk import approval as approval_ssot
+
+            place_label = (getattr(place, "row", {}) or {}).get("name") or place.id
+            args_dict = args if isinstance(args, dict) else {}
+            target_hint = str(args_dict.get("text") or args_dict.get("command") or args_dict.get("path") or obj or "").strip()
+            presented = approval_ssot.present(
+                {"verb": verb, "target": target_hint, "input": args_dict},
+                place_name=place_label,
+            )
+            state, why = self.approvals.ask(
+                chat,
+                presented["what"],
+                verb=presented["verb"],
+                place=place.id,
+                effect=presented["effect"],
+                title=presented["title"],
+                target=presented["target"],
+                effect_label=presented["effect_label"],
+                detail=presented.get("detail"),
+            )
             if state != "approved":
                 return {"end": "cancelled" if state == "cancelled" else "refused",
                         "reason": f"approval {state}: {why}"}
@@ -2823,14 +2890,30 @@ class Life:
 
     def approve_send(self, chat, request) -> tuple:
         """A command that sends (a push): the safety layer's rule for sending, then the owner."""
+        from harness.sdk import approval as approval_ssot
+
         place = self.places.get(self.chats.meta(chat).get("place"))
         verdict, reason = self.check(chat, "task", place=place, effect="send")
         if verdict == "refuse":
             return "refused", reason
         if verdict == "allow":
             return "approved", "full access"
-        return self.approvals.ask(chat, f"run {request['send']!r} for: {str(request.get('goal'))[:200]}",
-                                  verb="send", place=getattr(place, "id", None), effect="send")
+        presented = approval_ssot.present({
+            "kind": "send",
+            "command": request.get("send"),
+            "description": str(request.get("goal") or "")[:200],
+        })
+        return self.approvals.ask(
+            chat,
+            presented["what"],
+            verb="send",
+            place=getattr(place, "id", None),
+            effect="send",
+            title=presented["title"],
+            target=presented["target"],
+            effect_label=presented["effect_label"],
+            detail=presented.get("detail"),
+        )
 
     def task_rows(self, chat):
         """What a task's records tell the chat: live sub-step progress (status, model calls,
@@ -3128,18 +3211,7 @@ class Life:
             verdict, reason = self.check(chat, "task", place=self.places.get((row or {}).get("id")), effect="change")
             return reason if verdict == "refuse" else None
 
-        def approval(request):
-            kind = str(request.get("kind") or "task step")
-            if self._chat_mode(chat) == "full" and self.levels.get(chat, "own") == "owner" and kind.lower() not in safety.LOGIN:
-                return True, "full access"
-            what = request.get("description") or request.get("what") or request.get("target") \
-                or json.dumps(request, ensure_ascii=False)[:200]
-            state, why = self.approvals.ask(chat, str(what), verb=kind,
-                                            place=(row or {}).get("id"))
-            if state == "cancelled":
-                self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
-            return state == "approved", f"approval {state}" + (f": {why}" if why else "")
-        return submit_check, approval
+        return submit_check, self._session_approval(chat, row)
 
     def _deliver(self, chat, answer, *, channel=None, events=()):
         """A reply goes back where it was asked: the place's chat (a reply to the message that

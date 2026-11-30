@@ -332,9 +332,17 @@ def _life_command(args):
     rows = client.chats(args.archived, args.query)
     lines = []
     for row in rows:
-        marks = [word for word, on in (("working", row.get("busy")), ("pinned", row.get("pinned")),
+        wait_label = None
+        if row.get("waiting") == "approval":
+            cnt = int(row.get("approval_count") or 0)
+            wait_label = f"waits for approval ({cnt})" if cnt > 1 else "waits for approval"
+        elif row.get("waiting"):
+            wait_label = f"waits for {row.get('waiting')}"
+        marks = [word for word, on in ((wait_label, wait_label),
+                                       ("plan awaiting approval", row.get("needs_plan_approval")),
+                                       ("working", row.get("busy") and not wait_label),
+                                       ("pinned", row.get("pinned")),
                                        ("archived", row.get("archived")),
-                                       (f"waits for {row.get('waiting')}", row.get("waiting")),
                                        (f"{row.get('unread')} new", row.get("unread"))) if on]
         lines.append(f"  {row['chat']:<20} {str(row['title'])[:44]:<44} {' · '.join(marks)}".rstrip())
         if row.get("match") and row["match"] != row["title"]:

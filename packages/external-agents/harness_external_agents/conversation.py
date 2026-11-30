@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any
 
-from harness.sdk import Trace, atomic_write
+from harness.sdk import Trace, approval, atomic_write
 
 from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
 from .tool_bridge import HostToolServer
@@ -53,26 +53,8 @@ def _parse_nonneg_int(value: Any) -> int | None:
 
 
 def _format_permission_description(tool: dict) -> str:
-    title = str(tool.get("title") or "").strip()
-    kind = str(tool.get("kind") or "").strip()
-    raw = tool.get("rawInput")
-    locations = tool.get("locations") or []
-    parts = []
-    if title:
-        parts.append(title)
-    elif kind:
-        parts.append(kind)
-    if isinstance(locations, list) and locations:
-        loc_paths = [str(row.get("path") or "") for row in locations if isinstance(row, dict) and row.get("path")]
-        if loc_paths:
-            parts.append(", ".join(loc_paths[:3]))
-    if isinstance(raw, dict) and raw:
-        preview = json.dumps(raw, ensure_ascii=False, default=str)[:200]
-        if preview and preview not in " ".join(parts):
-            parts.append(preview)
-    elif isinstance(raw, str) and raw.strip():
-        parts.append(raw.strip()[:200])
-    return " — ".join(parts) if parts else "ACP tool permission request"
+    presented = approval.present(tool)
+    return presented["what"]
 
 
 _GENERIC_TOOL_TITLES = frozenset({
@@ -431,6 +413,11 @@ class AcpConversationRun:
         if update.get("sessionUpdate") == "usage_update":
             self._apply_usage_update(update, emit=True)
             return
+        if update.get("sessionUpdate") == "session_info_update":
+            title = str(update.get("title") or "").strip()
+            if title:
+                self.trace.emit("session_title", title=title)
+            return
         self._updates.put(update)
 
     def on_acp_permission(self, identifier, params: dict) -> None:
@@ -466,6 +453,24 @@ class AcpConversationRun:
         except Exception:
             pass
 
+    def _is_host_bridge_permission(self, tool: dict) -> bool:
+        """True when an ACP permission request targets Harness's own loopback stdio MCP
+        bridge (`harness-host`, including `end_turn_silent` and `life.*` host tools).
+        Those tools enforce their own authorization inside the host and must not pop
+        a redundant outer ACP permission card."""
+        if approval.is_host_bridge_tool(tool):
+            return True
+        server = self._tool_server
+        if server is None:
+            return False
+        title = str(tool.get("title") or "").strip()
+        if not title:
+            return False
+        for mcp_name in list(getattr(server, "_tools", {}).keys()):
+            if mcp_name and mcp_name in title:
+                return True
+        return False
+
     def _resolve_permission(self, identifier, params: dict) -> None:
         try:
             options = params.get("options") or []
@@ -480,18 +485,42 @@ class AcpConversationRun:
                 (row.get("optionId") for row in options if isinstance(row, dict) and row.get("kind") == "reject_once"),
                 None,
             )
+            tool = params.get("toolCall") or {}
+            is_bridge = self._is_host_bridge_permission(tool)
             if self.authority == "other":
-                self._reply_permission(identifier, reject_id)
+                # Only allow the pure host silence control primitive for non-owner turns.
+                title_low = str(tool.get("title") or "").lower()
+                if is_bridge and "end_turn_silent" in title_low:
+                    self._reply_permission(identifier, allow_id)
+                else:
+                    self._reply_permission(identifier, reject_id)
+                return
+            if is_bridge:
+                self._reply_permission(identifier, allow_id)
                 return
 
-            tool = params.get("toolCall") or {}
-            request = {
+            raw_input = tool.get("rawInput")
+            norm_input = _extract_canonical_input(raw_input) if isinstance(raw_input, dict) else raw_input
+            tool_summary = str(norm_input.get("toolSummary") or "").strip() if isinstance(norm_input, dict) else ""
+            raw_request = {
                 "id": str(tool.get("toolCallId") or identifier),
                 "kind": str(tool.get("kind") or "tool"),
+                "tool": str(tool.get("title") or "").strip(),
                 "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
-                "description": _format_permission_description(tool),
+                **({"tool_summary": tool_summary} if tool_summary else {}),
                 **({"locations": tool.get("locations")} if tool.get("locations") else {}),
-                **({"input": tool.get("rawInput")} if tool.get("rawInput") is not None else {}),
+                **({"input": norm_input} if norm_input is not None else {}),
+            }
+            presented = approval.present(raw_request)
+            request = {
+                **raw_request,
+                "kind": presented["verb"],
+                "effect": presented["effect"],
+                "effect_label": presented["effect_label"],
+                "title": presented["title"],
+                "target": presented["target"],
+                "description": presented["what"],
+                **({"detail": presented["detail"]} if presented.get("detail") else {}),
             }
             if callable(self.approval_handler):
                 self.trace.emit("physical_request", **request)
@@ -626,6 +655,15 @@ class AcpConversationRun:
                 kind = item.get("kind")
                 if kind == "turn":
                     self._run_turn(str(item.get("text") or ""), tuple(item.get("files") or ()))
+                elif kind == "compact":
+                    done_ev = item["done"]
+                    box = item["box"]
+                    try:
+                        box["result"] = self._handle_compact(str(item.get("instructions") or ""))
+                    except Exception as exc:
+                        box["error"] = exc
+                    finally:
+                        done_ev.set()
                 elif kind == "reset_session":
                     self._reset_session_for_compaction(str(item.get("summary") or ""))
         except Exception as exc:
@@ -1032,6 +1070,83 @@ class AcpConversationRun:
             self._cancelling = True
             self._next_prompt = None
             self._send_cancel_locked()
+
+    def _prompt_plain(self, prompt_text: str) -> str:
+        """Run one quiet internal prompt on the active ACP session (e.g. native `/compact`)
+        and return its plain-text reply without spawning any secondary model transport."""
+        shared = self._shared_peer
+        if shared is None or not self._session_id:
+            raise RuntimeError("ACP session is not connected")
+        while True:
+            try:
+                self._updates.get_nowait()
+            except Empty:
+                break
+        peer = shared.ensure_peer()
+        future = peer.request(
+            "session/prompt",
+            {"sessionId": self._session_id, "prompt": [{"type": "text", "text": prompt_text}]},
+        )
+        chunks: list[str] = []
+        lost_error: str | None = None
+        while not future.done() or not self._updates.empty():
+            try:
+                update = self._updates.get(timeout=0.05)
+            except Empty:
+                continue
+            if "_lost" in update:
+                lost_error = str(update["_lost"])
+                break
+            if update.get("sessionUpdate") == "agent_message_chunk":
+                part = update.get("content") or {}
+                if part.get("type") == "text" and part.get("text"):
+                    chunks.append(str(part["text"]))
+        if lost_error is not None:
+            raise OSError(f"{self.agent} ended: {lost_error}")
+        future.result()
+        return "".join(chunks).strip()
+
+    def _handle_compact(self, instructions: str = "") -> dict[str, Any]:
+        """Compact conversation context using the ACP agent's native `/compact` command when
+        advertised, otherwise summarize on the same live ACP session and roll to a clean
+        successor `session/new` carrying the summary — never spawning `AcpModel`."""
+        self.status = "RUNNING"
+        try:
+            advertised = {
+                str(row.get("name") or "").lstrip("/").lower()
+                for row in self.available_commands
+                if isinstance(row, dict)
+            }
+            extra = str(instructions or "").strip()[:2000]
+            if "compact" in advertised:
+                cmd = f"/compact {extra}".strip() if extra else "/compact"
+                summary = self._prompt_plain(cmd)
+                self._save()
+                return {"compacted": True, "native": True, "summary": summary}
+
+            prompt = (
+                "Summarize our conversation so far for continuation. Preserve goals, decisions, "
+                "unresolved work, references, and user constraints. Do not invent facts. "
+                "Reply with the summary only."
+            )
+            if extra:
+                prompt += f"\nFocus on: {extra}"
+            summary = self._prompt_plain(prompt)
+            self._reset_session_for_compaction(summary)
+            return {"compacted": True, "native": False, "summary": summary}
+        finally:
+            if not self._closing:
+                self.status = "IDLE"
+
+    def compact(self, instructions: str = "", *, timeout: float = 120.0) -> dict[str, Any]:
+        done = threading.Event()
+        box: dict[str, Any] = {}
+        self._inbox.put({"kind": "compact", "instructions": str(instructions or ""), "done": done, "box": box})
+        if not done.wait(timeout=timeout):
+            raise TimeoutError("timed out waiting for ACP compaction")
+        if "error" in box:
+            raise box["error"]
+        return box.get("result") or {"compacted": False, "native": False, "summary": ""}
 
     def reset_after_compact(self, summary: str) -> None:
         self._inbox.put({"kind": "reset_session", "summary": str(summary or "")})
