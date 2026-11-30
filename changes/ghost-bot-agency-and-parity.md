@@ -2,6 +2,7 @@
 core: minor
 agent: minor
 external-agents: patch
+workspace: patch
 ---
 Ghost Bot now uses Markdown-aware protocol parsing, unified static-system and append-only turn-context layering across API and ACP runners, a single live `Life` state SSOT (`life.state()` plus bound kernel `facts`/`reflexes()`), unified `end_turn_silent` / `<done>` silent turns, enriched objective world snapshots and skill attribution, and cross-frontend approval and quiet-background parity across Web, TUI, and CLI.
 <!-- zh -->

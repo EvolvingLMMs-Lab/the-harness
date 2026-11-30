@@ -222,8 +222,12 @@ def ask_agent() -> dict | None:
     return None if picked is None else listed[picked]
 
 
-def ask_key() -> tuple[dict, str] | None:
-    """A provider added by hand: (choice, key), or None when left."""
+def ask_key(directory=None) -> tuple[dict, str] | None:
+    """A provider added by hand: (choice, key), or None when left.
+    Asks Provider -> Base URL (if needed) -> API Key -> live searchable model list
+    (falling back to manual model ID input when the endpoint lists none)."""
+    from pathlib import Path
+
     listed = [provider for provider in providers.PROVIDERS.values()]
     picked = select("Which provider?", [provider.name for provider in listed], leave="Esc to go back")
     if picked is None:
@@ -231,13 +235,39 @@ def ask_key() -> tuple[dict, str] | None:
     provider = listed[picked]
     suggested = providers.DEFAULT["model"] if provider.id == providers.DEFAULT["provider"] else ""
     try:
-        model = prompt(f"  Model{f' [{suggested}]' if suggested else ''}: ").strip() or suggested
         base_url = prompt("  Base URL of the endpoint: ").strip() if provider.base_url is None and \
             provider.backend != "openrouter" else None
         key = prompt(f"  {provider.key_env}{'' if providers.requires_key(provider.id) else ' (optional)'}: ",
                      is_password=True).strip() if provider.key_env else ""
     except (KeyboardInterrupt, EOFError):
         return None
+    catalog_rows = []
+    if directory is not None:
+        try:
+            catalog_rows = wait(
+                f"fetching models from {provider.name}",
+                lambda log: providers.catalog(Path(directory), provider.id, base_url=base_url, key=key or None),
+            ) or []
+        except KeyboardInterrupt:
+            return None
+        except Exception:  # noqa: BLE001 - fall back to manual model ID entry
+            catalog_rows = []
+    model = ""
+    if catalog_rows:
+        labels = [f"{row.get('name') or row['id']}\t{row['id']}" for row in catalog_rows]
+        labels.append("Enter a model ID manually…")
+        default_idx = next((i for i, r in enumerate(catalog_rows) if r["id"] == suggested), 0)
+        chosen = select(f"Which model of {provider.name}?", labels, default=default_idx,
+                        leave="Esc to go back", search=True)
+        if chosen is None:
+            return None
+        if chosen < len(catalog_rows):
+            model = catalog_rows[chosen]["id"]
+    if not model:
+        try:
+            model = prompt(f"  Model{f' [{suggested}]' if suggested else ''}: ").strip() or suggested
+        except (KeyboardInterrupt, EOFError):
+            return None
     return {"kind": "key", "provider": provider.id, "name": provider.name, "model": model, "base_url": base_url}, key
 
 
@@ -258,7 +288,7 @@ def model_step(directory) -> dict | None:
             if choice is None:
                 continue
         elif choice == ADD_KEY:
-            given = ask_key()
+            given = ask_key(directory)
             if given is None:
                 continue
             choice, key = given

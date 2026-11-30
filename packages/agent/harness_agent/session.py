@@ -76,6 +76,197 @@ _BLOCK_TAGS = ("python", "verify", "finish", "done", "wait", "answer", "action")
 _TAG_START_RE = re.compile(r"<\s*(?:" + "|".join(_BLOCK_TAGS) + r")\b", re.IGNORECASE)
 _PARTIAL_TAG_PREFIXES = tuple(f"<{tag[:i]}" for tag in _BLOCK_TAGS for i in range(1, len(tag) + 1))
 
+# Single source of truth for MCP tool descriptions and JSON Schemas exposed by `_life_tools()`.
+_LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
+    "state": (
+        "Read the live resident Life runtime state snapshot (proactive_mode, learning_mode, places, reaction tree, intentions, skills, budget).",
+        {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    ),
+    "remember": (
+        "Store or update a persistent memory (reuse an existing key to update; never store secrets).",
+        {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Short unique memory key."},
+                "text": {"type": "string", "description": "Fact or preference text to remember."},
+                "scope": {"type": "string", "enum": ["global", "project", "chat"], "description": "Memory scope."},
+            },
+            "required": ["key", "text"],
+            "additionalProperties": False,
+        },
+    ),
+    "forget": (
+        "Delete a stored memory by key.",
+        {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Memory key to remove."},
+                "scope": {"type": "string", "enum": ["global", "project", "chat"], "description": "Optional scope."},
+            },
+            "required": ["key"],
+            "additionalProperties": False,
+        },
+    ),
+    "recall": (
+        "Search active, overflow, and archived memories visible to this chat or project.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query."},
+                "limit": {"type": "integer", "description": "Maximum matches to return (default 8)."},
+                "include_archive": {"type": "boolean", "description": "Whether to search archived memories."},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    "history": (
+        "Search earlier private conversation history (unavailable to external participants).",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query."},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    "act": (
+        "Execute a verb declared by this chat's connected place.",
+        {
+            "type": "object",
+            "properties": {
+                "verb": {"type": "string", "description": "Verb name of the connected place."},
+                "obj": {"description": "Optional target object for the verb."},
+                "args": {"type": "object", "description": "Optional keyword arguments for the verb."},
+            },
+            "required": ["verb"],
+            "additionalProperties": False,
+        },
+    ),
+    "write_artifact": (
+        "Publish a Markdown plan or spec artifact to this chat's Artifact panel (use this instead of private/local agent artifact folders).",
+        {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "Non-empty Markdown body."},
+                "name": {"type": "string", "description": "Plain filename, e.g. implementation_plan.md."},
+                "title": {"type": "string", "description": "Short title for the artifact card."},
+                "summary": {"type": "string", "description": "1-2 sentence summary for the artifact card."},
+                "request_approval": {"type": "boolean", "description": "Request owner approval on the artifact."},
+            },
+            "required": ["content"],
+            "additionalProperties": False,
+        },
+    ),
+    "intend": (
+        "Add or cancel a persistent continuation intention (op='add' requires what and at/in_minutes/after_event; op='cancel' requires id).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["add", "cancel"], "description": "Operation (default 'add')."},
+                "what": {"type": "string", "description": "What to do when the intention comes due."},
+                "at": {"type": "string", "description": "Due time as HH:MM or ISO-8601 timestamp."},
+                "in_minutes": {"type": "number", "description": "Relative delay in minutes."},
+                "after_event": {"type": "string", "description": "Event kind that triggers this intention."},
+                "kind": {"type": "string", "enum": ["act", "practice"], "description": "Intention kind (default 'act')."},
+                "id": {"type": "string", "description": "Intention ID (required when op='cancel')."},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    "calendar": (
+        "Create, update, or remove a shared calendar entry (write-only: add requires title and at; update/remove require id).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["add", "update", "remove"], "description": "Operation (default 'add')."},
+                "title": {"type": "string", "description": "Entry title."},
+                "at": {"type": "string", "description": "Start time as HH:MM or ISO-8601 timestamp."},
+                "until": {"type": "string", "description": "Optional end time as HH:MM or ISO-8601 timestamp."},
+                "kind": {"type": "string", "enum": ["goal", "task", "reminder", "plan"], "description": "Entry kind."},
+                "repeat": {"type": "string", "description": "Optional repeat rule."},
+                "mine": {"type": "boolean", "description": "Schedule as an agent-owned entry."},
+                "note": {"type": "string", "description": "Optional note text."},
+                "id": {"type": "string", "description": "Calendar entry ID (for update/remove)."},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    "persona": (
+        "Update assistant name or SOUL.md persona (write-only; owner in main chat only).",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "New display name."},
+                "soul": {"type": "string", "description": "SOUL.md text to append or replace."},
+                "mode": {"type": "string", "enum": ["append", "replace"], "description": "How to update SOUL.md (default 'append')."},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    "place_policy": (
+        "Change a connected place's proactive autonomy policy ('off'|'learn'|'do'; upgrades require owner approval).",
+        {
+            "type": "object",
+            "properties": {
+                "place": {"type": "string", "description": "Connected place ID."},
+                "proactive": {"type": "string", "enum": ["off", "learn", "do"], "description": "Target proactive policy."},
+            },
+            "required": ["place", "proactive"],
+            "additionalProperties": False,
+        },
+    ),
+    "tree_evolve": (
+        "Add, edit, move, enable, disable, or remove a node in the reaction tree.",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["add", "edit", "move", "enable", "disable", "remove"]},
+                "name": {"type": "string", "description": "Short node name."},
+                "about": {"type": "string", "description": "Short 'condition -> answer' summary."},
+                "when": {"type": "object", "description": "Condition tree object."},
+                "do": {"type": "object", "description": "Answer action object."},
+                "under": {"type": "string", "description": "Parent slot such as 'learned_reactive' or 'learned_proactive'."},
+                "before": {"type": "string", "description": "Optional sibling node name to insert before."},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    ),
+    "reaction": (
+        "Add an owner-requested objective reaction rule to the reaction tree.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Short rule name."},
+                "about": {"type": "string", "description": "Short 'condition -> answer' summary."},
+                "when": {"type": "object", "description": "Condition tree object."},
+                "do": {"type": "object", "description": "Answer action object."},
+                "under": {"type": "string", "description": "Optional parent slot."},
+                "before": {"type": "string", "description": "Optional sibling node name to insert before."},
+            },
+            "required": ["name", "when", "do"],
+            "additionalProperties": False,
+        },
+    ),
+    "read_skill": (
+        "Read the full SKILL.md instructions for a named identity skill.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Skill name."},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    ),
+}
+
 
 def stream_reply_text(raw: str) -> str | None:
     """Return the user-visible streaming reply text from raw model output, or None while it
@@ -254,6 +445,8 @@ class Session:
             pass
 
     def _on_live_chunk(self, kind: str, piece: str) -> None:
+        if not self._in_turn:
+            return
         if kind == "reasoning_clear":
             self._thought = ""
             self._thought_started = None
@@ -292,7 +485,7 @@ class Session:
     def _flush_thought_step(self) -> None:
         """Seal in-flight TaskRun thinking into a chronological `task_step(kind='thought')`
         right before tool/cell execution so thinking and tools never invert or dual-spin."""
-        if getattr(self._task_run, "native_agent", False):
+        if not self._in_turn or getattr(self._task_run, "native_agent", False):
             return
         seg = (self._thought or self._step_thought or "").strip()
         if not seg:
@@ -309,7 +502,7 @@ class Session:
             text=seg,
             **({"seconds": elapsed} if elapsed is not None else {}),
         )
-        self._live("", "")
+        self._live(None, None)
 
     def _has_skill(self, name: str) -> bool:
         run = self._task_run
@@ -408,7 +601,12 @@ class Session:
         if self.notes:
             if callable(self.notes):
                 params = inspect.signature(self.notes).parameters
-                note_text = self.notes(job_kind=self._job_kind) if "job_kind" in params else self.notes()
+                note_kwargs = {}
+                if "job_kind" in params:
+                    note_kwargs["job_kind"] = self._job_kind
+                if "native_agent" in params:
+                    note_kwargs["native_agent"] = native_agent
+                note_text = self.notes(**note_kwargs)
             else:
                 note_text = str(self.notes)
             if note_text:
@@ -517,15 +715,32 @@ class Session:
             if name == "approve_send":
                 continue
 
-            def _make_extra(func):
+            def _make_extra(tool_name, func):
                 def _call(**kwargs):
                     res = func(kwargs)
                     if isinstance(res, dict) and res.get("error"):
                         raise ValueError(str(res["error"]))
                     return res
+
+                custom_desc = getattr(func, "_mcp_description", None)
+                custom_schema = getattr(func, "_mcp_schema", None)
+                if isinstance(custom_desc, str):
+                    _call._mcp_description = custom_desc
+                if isinstance(custom_schema, dict):
+                    _call._mcp_schema = custom_schema
                 return _call
 
-            tools[name] = _make_extra(fn)
+            tools[name] = _make_extra(name, fn)
+
+        for name, fn in tools.items():
+            meta = _LIFE_TOOL_METADATA.get(name)
+            if meta is None:
+                continue
+            desc, schema = meta
+            if not getattr(fn, "_mcp_description", None):
+                fn._mcp_description = desc
+            if not getattr(fn, "_mcp_schema", None):
+                fn._mcp_schema = schema
         return tools
 
     # -- TaskRun lifecycle & trace projection --------------------------------------------
@@ -699,7 +914,8 @@ class Session:
             self._cell_tool_steps = 0
             if self.on_live_step is not None:
                 self.on_live_step(None)
-            self._live("", "")
+            if self._in_turn:
+                self._live("", "")
             self._event("model_request", role="dialogue", model=row.get("model"),
                         memory_revision=self.memory["revision"],
                         messages=_strip_image_bytes(row.get("new_messages") or []))
@@ -809,7 +1025,10 @@ class Session:
             self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
             return
         if ev in ("span_start", "span_update", "span_end", "mcp_submitted", "mcp_dispatched"):
-            if ev in ("span_start", "mcp_submitted", "mcp_dispatched"):
+            if ev == "span_start":
+                if row.get("lane") == "skill" and str(row.get("name") or "").strip() not in ("", "output", "status"):
+                    self._flush_thought_step()
+            elif ev in ("mcp_submitted", "mcp_dispatched"):
                 self._flush_thought_step()
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
@@ -896,6 +1115,9 @@ class Session:
             if silent_note is None:
                 silent_note = parse_silent_done(raw_text)
             if silent_note is not None:
+                self._thought = ""
+                self._step_thought = ""
+                self._thought_started = None
                 with self.chats.together():
                     self._event("done", note=str(silent_note)[:500])
                     self._live(None, None)
@@ -913,6 +1135,9 @@ class Session:
                 thought = ""
             else:
                 thought = self._thought or self._step_thought
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             self._reply_emitted = True
             with self.chats.together():
                 self._event("reply", text=text, **({"reasoning": thought} if thought else {}))
@@ -921,6 +1146,9 @@ class Session:
             self._save()
             return
         if ev == "done":
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             with self.chats.together():
                 self._event("done", note=str(row.get("note") or "")[:500])
                 self._live(None, None)
@@ -1030,6 +1258,9 @@ class Session:
             self._turn_event.wait()
         finally:
             self._in_turn = False
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             self._live(None, None)
 
         reason, result = self._turn_outcome or ("error", None)

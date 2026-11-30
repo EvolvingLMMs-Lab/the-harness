@@ -176,6 +176,8 @@ export const dialogOpen = () => $('.pg-layer').classList.contains('open')
 export function closeDialog() {
     const layer = $('.pg-layer')
     if (!layer.classList.contains('open')) return false
+    closeMenu()
+    $$('.mcb-menu').forEach((n) => n.remove())
     layer.classList.remove('open'); layer.innerHTML = ''
     if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
     if (returnTo && document.contains(returnTo)) returnTo.focus()
@@ -290,12 +292,13 @@ export function closeMenu(refocusAnchor = false) {
     return true
 }
 export const menuOpen = () => !!openMenu
-export function menu(anchor, items, { side = 'bottom', align = 'start', filter = '', label = '', cls = '', footer = null, onClose, point, preserveFocus = !!point && !filter } = {}) {
+export function menu(anchor, items, { side = 'bottom', align = 'start', filter = '', label = '', cls = '', footer = null, onClose, onFilter = null, minWidth = 0, point, preserveFocus = !!point && !filter } = {}) {
     if (openMenu && anchor && openMenu.anchor === anchor && !point) { closeMenu(true); return null }
     closeMenu()
     const node = el('div', 'menu' + (cls ? ' ' + cls : ''))
     node.setAttribute('role', 'menu')
     if (label) node.setAttribute('aria-label', label)
+    if (minWidth) node.style.minWidth = `${Math.round(minWidth)}px`
     let rows = items.filter(Boolean)
     const footRows = (footer || []).filter(Boolean)
     const renderRow = (it, i, inFoot = false) => {
@@ -393,7 +396,8 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
             if (next) next.focus()
         }
     })
-    if (field) field.addEventListener('input', applyFilter)
+    if (field) field.addEventListener('input', () => { applyFilter(); if (onFilter) onFilter(field.value) })
+    node.query = () => (field ? field.value : '')
     const outside = (e) => { if (!node.contains(e.target) && !(anchor && anchor.contains(e.target))) closeMenu() }
     const onScroll = (e) => {
         if (e.target && e.target !== globalThis.window && node.contains(e.target)) return
@@ -416,6 +420,89 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     if (field) field.focus()
     else if (!preserveFocus) (node.querySelector('.mi[aria-checked="true"]:not([disabled])') || shown()[0] || node).focus()
     return node
+}
+
+// Unified themed select trigger & controller built on menu() + overlayHost() so dialogs and
+// settings never fall back to OS-native <select> popups.
+export function selectTriggerHtml({ label = '', value = '', attrs = '', cls = '', placeholder = '', disabled = false } = {}) {
+    const shown = label || placeholder || ''
+    return `<button type="button" class="select-btn${cls ? ' ' + cls : ''}" aria-haspopup="menu" aria-expanded="false" data-value="${esc(value)}"${disabled ? ' disabled' : ''}${attrs ? ' ' + attrs : ''}><span class="sb-label">${esc(shown)}</span>${icon('down', 12)}</button>`
+}
+
+export function wireSelect(btn, {
+    options = [],
+    value,
+    placeholder = '',
+    filter = '',
+    align = 'start',
+    side = 'bottom',
+    label = '',
+    cls = 'select-menu',
+    onChange = null,
+} = {}) {
+    let opts = Array.isArray(options) ? options.slice() : []
+    const isChoice = (o) => o && typeof o === 'object' && o !== '-' && o.head === undefined && o.note === undefined
+    const choices = () => opts.filter(isChoice)
+    const find = (v) => choices().find((o) => String(o.value) === String(v))
+    let cur = value !== undefined ? String(value) : String((btn && btn.dataset.value) || '')
+    const sync = () => {
+        if (!btn) return
+        const hit = find(cur)
+        btn.dataset.value = cur
+        const lbl = btn.querySelector('.sb-label')
+        if (lbl) lbl.textContent = hit ? hit.label : (cur || placeholder || '')
+    }
+    const open = () => {
+        if (!btn || btn.disabled) return null
+        const items = opts.map((o) => {
+            if (o === '-' || o.head !== undefined || o.note !== undefined) return o
+            const val = String(o.value)
+            return {
+                label: o.label,
+                sub: o.sub || '',
+                right: o.right || '',
+                icon: o.icon || '',
+                disabled: !!o.disabled,
+                checked: val === cur,
+                run: () => {
+                    if (val === cur) return
+                    const prev = cur
+                    cur = val
+                    sync()
+                    if (onChange) onChange(val, prev, o)
+                },
+            }
+        })
+        return menu(btn, items, {
+            side,
+            align,
+            filter,
+            label: label || btn.getAttribute('aria-label') || '',
+            cls,
+            minWidth: Math.max(btn.offsetWidth || 0, 170),
+        })
+    }
+    if (btn) btn.onclick = open
+    sync()
+    return {
+        get value() { return cur },
+        get selected() { return find(cur) || null },
+        setValue(next, { silent = false } = {}) {
+            const val = String(next ?? '')
+            const prev = cur
+            cur = val
+            sync()
+            if (!silent && val !== prev && onChange) onChange(val, prev, find(val) || null)
+        },
+        setOptions(next, nextValue = undefined) {
+            opts = Array.isArray(next) ? next.slice() : []
+            if (nextValue !== undefined) cur = String(nextValue ?? '')
+            else if (!find(cur) && choices().length) cur = String(choices()[0].value)
+            sync()
+        },
+        setDisabled(dis) { if (btn) btn.disabled = !!dis },
+        open,
+    }
 }
 
 // ── feedback ──

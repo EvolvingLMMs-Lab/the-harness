@@ -395,24 +395,30 @@ def _cache_offered(provider: str, model: str | None, answer: dict) -> None:
         _OFFERED[(provider, cur)] = (now, answer)
 
 
-def offered(directory: Path, provider: str, model: str | None = None, log=None) -> dict:
+def offered(directory: Path, provider: str, model: str | None = None, log=None, *,
+            base_url: str | None = None, key: str | None = None) -> dict:
     """What the source `provider` offers: {"models": [{id, name, description?, efforts?,
     images?}], "current": the model it uses unless told (an agent's own setting; None for a
     provider), "efforts": the effort levels of `model` (of `current` without one)}.
 
     An agent is asked through ACP what it declares (it is made ready and started; no prompt
     is sent), its effort levels for the one model asked about, since they differ by model.
-    A provider's catalog says each model's levels. A ValueError or a Problem says why the
-    source could not be asked."""
-    key = (provider, model or "")
-    kept = _OFFERED.get(key)
-    if kept and time.time() - kept[0] < OFFERED_SECONDS:
-        return kept[1]
+    A provider's catalog says each model's levels. Transient `base_url` / `key` bypass the
+    in-memory cache so unsaved credentials never leak across requests. A ValueError or a
+    Problem says why the source could not be asked."""
+    transient_base = str(base_url or "").strip() or None
+    transient_key = str(key or "").strip() or None
+    transient = bool(transient_base or transient_key)
+    cache_key = (provider, model or "")
+    if not transient:
+        kept = _OFFERED.get(cache_key)
+        if kept and time.time() - kept[0] < OFFERED_SECONDS:
+            return kept[1]
     if providers.is_agent(provider):
         prepare_agent(provider, log or (lambda message: None))
         slot = _probe_slot(provider)
         with slot.lock:
-            kept = _OFFERED.get(key)
+            kept = _OFFERED.get(cache_key)
             if kept and time.time() - kept[0] < OFFERED_SECONDS:
                 return kept[1]
             answer = _declared(provider, model, _slot=slot)
@@ -422,12 +428,13 @@ def offered(directory: Path, provider: str, model: str | None = None, log=None) 
         from .settings import Credentials
 
         known = providers.PROVIDERS.get(provider)
-        if known is not None and known.key_env:
+        if not transient_key and known is not None and known.key_env:
             Credentials(Path(directory), [known.key_env]).load()
-        rows = providers.catalog(Path(directory), provider)
+        rows = providers.catalog(Path(directory), provider, base_url=transient_base, key=transient_key)
         row = next((item for item in rows if item["id"] == model), None)
         answer = {"models": rows, "current": None, "efforts": list((row or {}).get("efforts") or ())}
-    _cache_offered(provider, model, answer)
+    if not transient:
+        _cache_offered(provider, model, answer)
     return answer
 
 

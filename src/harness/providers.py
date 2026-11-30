@@ -228,35 +228,53 @@ def reach(settings: dict, key: str | None, timeout: float = 20.0) -> dict:
             "models": ids[:200]}
 
 
-def catalog(directory: Path, identifier: str) -> list[dict]:
+def catalog(directory: Path, identifier: str, *, base_url: str | None = None, key: str | None = None) -> list[dict]:
     """What a provider lists: [{id, name, efforts, base_url, images?}]. `efforts`: the model's
     reasoning effort levels, as a gateway's catalog names them for each model; for a
-    provider's own endpoint, the levels its API tells apart (effort_levels)."""
+    provider's own endpoint, the levels its API tells apart (effort_levels).
+
+    Optional transient `base_url` / `key` override the saved config / environment for this
+    request only (used while configuring a new API provider before saving). Neither value is
+    persisted to disk or environment."""
     from .runtime.decision.model import effort_levels
 
     provider = PROVIDERS.get(identifier)
     if provider is None:
         raise ValueError("choose a model provider")
+    given_base = str(base_url or "").strip() or None
+    if given_base and not re.match(r"^https?://", given_base):
+        raise ValueError("the base URL starts with http:// or https://")
     chosen = load(directory)
-    base = (chosen.get("base_url") if chosen["provider"] == identifier else None) or provider.base_url
+    base = given_base or (chosen.get("base_url") if chosen["provider"] == identifier else None) or provider.base_url
     if provider.backend == "openrouter":
         url = (base or "https://openrouter.ai/api/v1").rstrip("/").removesuffix("/chat/completions") + "/models"
     elif base:
         url = base.rstrip("/").removesuffix("/chat/completions") + "/models"
     else:
         raise ValueError("configure the endpoint before looking up models")
-    key = os.environ.get(provider.key_env) if provider.key_env else None
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    given_key = str(key or "").strip() or None
+    resolved_key = given_key or (os.environ.get(provider.key_env) if provider.key_env else None)
+    headers = {"Authorization": f"Bearer {resolved_key}"} if resolved_key else {}
     if identifier == "anthropic":
-        headers = {"x-api-key": key or "", "anthropic-version": "2023-06-01"}
+        headers = {"x-api-key": resolved_key or "", "anthropic-version": "2023-06-01"}
     try:
         with open_url(url, headers=headers, timeout=12) as response:
             raw = json.load(response)
+    except HTTPError as error:
+        if error.code in (401, 403):
+            raise ValueError(f"{provider.name} refused the API key (HTTP {error.code})") from error
+        raise ValueError(f"{provider.name} model catalog is unavailable: {error}") from error
     except (OSError, ValueError) as error:
         raise ValueError(f"{provider.name} model catalog is unavailable: {error}") from error
+    items = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), list) else (
+        raw.get("models") if isinstance(raw, dict) and isinstance(raw.get("models"), list) else []
+    )
     models = []
-    for item in raw.get("data", []):
-        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id") or item.get("name")
+        if not isinstance(model_id, str) or not model_id:
             continue
         reasoning = item.get("reasoning") or {} if provider.backend == "openrouter" else {}
         efforts = reasoning.get("supported_efforts", [])
@@ -266,10 +284,10 @@ def catalog(directory: Path, identifier: str) -> list[dict]:
         efforts = [level for level in efforts if level != "none" or not reasoning.get("mandatory")]
         if provider.backend != "openrouter":
             # A provider's own list of models says nothing of effort: the levels its API tells apart.
-            efforts = effort_levels(provider.backend, base, item["id"])
+            efforts = effort_levels(provider.backend, base, model_id)
         # Whether it reads images, where the provider says (OpenRouter's input modalities).
         modalities = (item.get("architecture") or {}).get("input_modalities")
-        models.append({"id": item["id"], "name": item.get("display_name") or item.get("name") or item["id"],
+        models.append({"id": model_id, "name": item.get("display_name") or item.get("name") or model_id,
                        "efforts": efforts, "base_url": base if base != provider.base_url else None,
                        **({"images": "image" in modalities} if isinstance(modalities, list) else {})})
     return models
