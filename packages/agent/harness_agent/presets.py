@@ -34,16 +34,17 @@ def is_valid_avatar_preset(value: str | None) -> bool:
     return normalize_avatar_preset(value) is not None
 
 
-# 8 cute pastel/jewel floating ghost/soul presets (rendered as crisp vector SVGs in UI).
+# 8 minimal flat cyber-soul avatar color presets (rendered as crisp vector SVGs in UI;
+# arbitrary #rrggbb hex colors are also accepted by normalize_avatar_preset).
 AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
-    {"id": "ghost-cyan", "label": {"zh": "天青", "en": "Cyan"}, "body": "#5eead4", "shade": "#14b8a6", "cheek": "#fb7185", "bg": "#0f2e2c", "bg_light": "#e6fbf7"},
-    {"id": "ghost-lavender", "label": {"zh": "丁香紫", "en": "Lavender"}, "body": "#c4b5fd", "shade": "#8b5cf6", "cheek": "#f472b6", "bg": "#21193a", "bg_light": "#f3efff"},
-    {"id": "ghost-peach", "label": {"zh": "蜜桃", "en": "Peach"}, "body": "#fdba74", "shade": "#f97316", "cheek": "#fb7185", "bg": "#331f10", "bg_light": "#fff2e6"},
-    {"id": "ghost-mint", "label": {"zh": "薄荷", "en": "Mint"}, "body": "#86efac", "shade": "#22c55e", "cheek": "#fb7185", "bg": "#102b1b", "bg_light": "#eafcf0"},
-    {"id": "ghost-sky", "label": {"zh": "晴空蓝", "en": "Sky"}, "body": "#7dd3fc", "shade": "#0ea5e9", "cheek": "#f472b6", "bg": "#0f2536", "bg_light": "#e8f6ff"},
-    {"id": "ghost-coral", "label": {"zh": "珊瑚粉", "en": "Coral"}, "body": "#fda4af", "shade": "#f43f5e", "cheek": "#fb923c", "bg": "#36131d", "bg_light": "#ffedf0"},
-    {"id": "ghost-amber", "label": {"zh": "琥珀", "en": "Amber"}, "body": "#fde047", "shade": "#eab308", "cheek": "#fb7185", "bg": "#30280b", "bg_light": "#fefbe6"},
-    {"id": "ghost-moon", "label": {"zh": "月光银", "en": "Moon"}, "body": "#e2e8f0", "shade": "#94a3b8", "cheek": "#f472b6", "bg": "#1e2430", "bg_light": "#f1f5f9"},
+    {"id": "ghost-cyan", "label": {"zh": "霓虹青", "en": "Cyan"}, "body": "#06b6d4"},
+    {"id": "ghost-lavender", "label": {"zh": "紫罗兰", "en": "Lavender"}, "body": "#8b5cf6"},
+    {"id": "ghost-peach", "label": {"zh": "琥珀橙", "en": "Orange"}, "body": "#f97316"},
+    {"id": "ghost-mint", "label": {"zh": "电波绿", "en": "Mint"}, "body": "#10b981"},
+    {"id": "ghost-sky", "label": {"zh": "天青蓝", "en": "Sky"}, "body": "#38bdf8"},
+    {"id": "ghost-coral", "label": {"zh": "珊瑚红", "en": "Coral"}, "body": "#f43f5e"},
+    {"id": "ghost-amber", "label": {"zh": "警戒黄", "en": "Amber"}, "body": "#eab308"},
+    {"id": "ghost-moon", "label": {"zh": "钛灰", "en": "Slate"}, "body": "#94a3b8"},
 )
 AVATAR_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in AVATAR_PRESETS)
 

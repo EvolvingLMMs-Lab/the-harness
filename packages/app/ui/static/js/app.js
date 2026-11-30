@@ -750,7 +750,7 @@ async function useIdentity(id) {
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
-app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app) }
+app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app) }
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
     settings.follow()

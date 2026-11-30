@@ -36,8 +36,11 @@ export async function draw(ctx) {
             ? mine
             : tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
 
-    const avPreset = (p && p.avatar_preset) || 'ghost-cyan'
-    const avIdent = { id: ctx.id, avatar_preset: avPreset, has_avatar: !!(p && p.has_avatar), avatar_mtime: (p && p.avatar_mtime) || 0 }
+    const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    const avPreset = (liveIdent && liveIdent.avatar_preset) || (p && p.avatar_preset) || 'ghost-cyan'
+    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!(p && p.has_avatar)
+    const avMtime = (liveIdent && liveIdent.avatar_mtime) || (p && p.avatar_mtime) || 0
+    const avIdent = { id: ctx.id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime }
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
         + `<div class="sr" data-avatar-row><div><b>${tt('头像', 'Avatar')}</b><small data-av-status role="status"></small></div><div class="ctl">${renderAvatarPickerHtml({ preset: avPreset, existingIdentity: avIdent })}</div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
@@ -57,12 +60,16 @@ export async function draw(ctx) {
 
 export function wire(ctx, pane) {
     const p = lastPersona || {}
+    const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    const avPreset = (liveIdent && liveIdent.avatar_preset) || p.avatar_preset || 'ghost-cyan'
+    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!p.has_avatar
+    const avMtime = (liveIdent && liveIdent.avatar_mtime) || p.avatar_mtime || 0
     const avState = {
-        avatarPreset: p.avatar_preset || 'ghost-cyan',
+        avatarPreset: avPreset,
         avatarDataUrl: '',
-        existingHasAvatar: !!p.has_avatar,
+        existingHasAvatar: avHas,
         clearCustomAvatar: false,
-        existingIdentity: { id: ctx.id, avatar_preset: p.avatar_preset, has_avatar: !!p.has_avatar, avatar_mtime: p.avatar_mtime || 0 },
+        existingIdentity: { id: ctx.id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime },
     }
     const avStatus = pane.querySelector('[data-av-status]')
     wireAvatarPicker(pane, avState, {

@@ -1,39 +1,21 @@
-// Shared cute Ghost / Soul avatar SVG generator, custom hex color tinting,
-// client-side 256x256 PNG crop/upload, and reusable Avatar Picker component.
+// Shared minimal flat Ghost / Soul avatar SVG generator (Ghost-in-the-Shell inspired
+// big-headed soul wisp with trailing tail and dual vertical sensor cutouts), custom hex
+// color tinting, client-side 256x256 PNG crop/upload, and reusable Avatar Picker component.
 import { esc, tt } from './i18n.js'
 import { sessionKey } from './api.js'
 
 export const GHOST_PRESETS = [
-    { id: 'ghost-cyan', label: { zh: '天青', en: 'Cyan' }, body: '#5eead4', shade: '#14b8a6', cheek: '#fb7185' },
-    { id: 'ghost-lavender', label: { zh: '丁香紫', en: 'Lavender' }, body: '#c4b5fd', shade: '#8b5cf6', cheek: '#f472b6' },
-    { id: 'ghost-peach', label: { zh: '蜜桃', en: 'Peach' }, body: '#fdba74', shade: '#f97316', cheek: '#fb7185' },
-    { id: 'ghost-mint', label: { zh: '薄荷', en: 'Mint' }, body: '#86efac', shade: '#22c55e', cheek: '#fb7185' },
-    { id: 'ghost-sky', label: { zh: '晴空蓝', en: 'Sky' }, body: '#7dd3fc', shade: '#0ea5e9', cheek: '#f472b6' },
-    { id: 'ghost-coral', label: { zh: '珊瑚粉', en: 'Coral' }, body: '#fda4af', shade: '#f43f5e', cheek: '#fb923c' },
-    { id: 'ghost-amber', label: { zh: '琥珀', en: 'Amber' }, body: '#fde047', shade: '#eab308', cheek: '#fb7185' },
-    { id: 'ghost-moon', label: { zh: '月光银', en: 'Moon' }, body: '#e2e8f0', shade: '#94a3b8', cheek: '#f472b6' },
+    { id: 'ghost-cyan', label: { zh: '霓虹青', en: 'Cyan' }, body: '#06b6d4' },
+    { id: 'ghost-lavender', label: { zh: '紫罗兰', en: 'Lavender' }, body: '#8b5cf6' },
+    { id: 'ghost-peach', label: { zh: '琥珀橙', en: 'Orange' }, body: '#f97316' },
+    { id: 'ghost-mint', label: { zh: '电波绿', en: 'Mint' }, body: '#10b981' },
+    { id: 'ghost-sky', label: { zh: '天青蓝', en: 'Sky' }, body: '#38bdf8' },
+    { id: 'ghost-coral', label: { zh: '珊瑚红', en: 'Coral' }, body: '#f43f5e' },
+    { id: 'ghost-amber', label: { zh: '警戒黄', en: 'Amber' }, body: '#eab308' },
+    { id: 'ghost-moon', label: { zh: '钛灰', en: 'Slate' }, body: '#94a3b8' },
 ]
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/
-
-function hexToRgb(hex) {
-    const clean = hex.replace('#', '')
-    return [
-        parseInt(clean.slice(0, 2), 16),
-        parseInt(clean.slice(2, 4), 16),
-        parseInt(clean.slice(4, 6), 16),
-    ]
-}
-
-function rgbToHex(r, g, b) {
-    const c = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
-    return `#${c(r)}${c(g)}${c(b)}`
-}
-
-function mixHex(a, b, ratio) {
-    const [r1, g1, b1] = hexToRgb(a), [r2, g2, b2] = hexToRgb(b)
-    return rgbToHex(r1 + (r2 - r1) * ratio, g1 + (g2 - g1) * ratio, b1 + (b2 - b1) * ratio)
-}
 
 export function resolveGhostColors(preset) {
     const raw = String(preset || '').trim()
@@ -41,13 +23,7 @@ export function resolveGhostColors(preset) {
     if (hit) return { ...hit, hex: hit.body }
     const hex = HEX_RE.test(raw) ? raw.toLowerCase() : (raw.startsWith('ghost-#') && HEX_RE.test(raw.slice(6)) ? raw.slice(6).toLowerCase() : null)
     if (hex) {
-        return {
-            id: hex,
-            body: hex,
-            shade: mixHex(hex, '#0f172a', 0.28),
-            cheek: '#fb7185',
-            hex,
-        }
+        return { id: hex, body: hex, hex }
     }
     return { ...GHOST_PRESETS[0], hex: GHOST_PRESETS[0].body }
 }
@@ -59,33 +35,35 @@ export function defaultPresetForId(id) {
     return GHOST_PRESETS[h % GHOST_PRESETS.length].id
 }
 
-// Cute floating little ghost/soul SVG: plump rounded head, scalloped wavy tail,
-// bright expressive eyes with tiny shine dots, rosy cheeks, and a soft floating wisp.
+// Centered perfect circle (r=26.5, equal 5.5px margins on all 4 sides) with a
+// silky calligraphic sine-wave (~) soul tail tucked flush in the bottom-right corner
+// and dual slender vertical sensor cutouts using true transparent evenodd negative space.
+const SOUL_PATH =
+    'M41.50 56.74 A26.5 26.5 0 1 1 48.69 52.58 '
+    + 'C48.61 52.70 48.24 53.13 48.20 53.26 '
+    + 'C48.16 53.40 47.65 53.66 48.46 53.41 '
+    + 'C49.26 53.16 52.04 52.05 53.05 51.76 '
+    + 'C54.07 51.46 54.10 51.62 54.55 51.66 '
+    + 'C54.99 51.70 55.38 51.84 55.72 51.99 '
+    + 'C56.06 52.14 56.31 52.33 56.58 52.58 '
+    + 'C56.84 52.82 56.85 52.61 57.31 53.48 '
+    + 'C57.76 54.34 58.95 57.04 59.28 57.75 '
+    + 'C59.10 57.65 58.78 57.62 58.22 57.11 '
+    + 'C57.66 56.60 56.46 55.18 55.94 54.71 '
+    + 'C55.41 54.24 55.47 54.28 55.08 54.30 '
+    + 'C54.69 54.32 54.56 54.24 53.58 54.82 '
+    + 'C52.61 55.40 50.25 57.18 49.20 57.79 '
+    + 'C48.15 58.41 47.96 58.41 47.28 58.51 '
+    + 'C46.60 58.61 45.93 58.68 45.14 58.40 '
+    + 'C44.36 58.12 43.19 57.10 42.58 56.83 '
+    + 'C41.97 56.55 41.68 56.75 41.50 56.74 Z '
+    + 'M23.4 23.2 A1.6 1.6 0 0 1 25.0 24.8 V37.2 A1.6 1.6 0 0 1 23.4 38.8 A1.6 1.6 0 0 1 21.8 37.2 V24.8 A1.6 1.6 0 0 1 23.4 23.2 Z '
+    + 'M40.6 23.2 A1.6 1.6 0 0 1 42.2 24.8 V37.2 A1.6 1.6 0 0 1 40.6 38.8 A1.6 1.6 0 0 1 39.0 37.2 V24.8 A1.6 1.6 0 0 1 40.6 23.2 Z'
+
 export function ghostSvg(preset, size = 26) {
     const c = resolveGhostColors(preset)
-    const uid = `gh-${String(c.id).replace(/[^a-z0-9]/gi, '')}-${Math.round(size)}`
-    const softBg = `color-mix(in srgb, ${c.body} 18%, var(--ar-raise, #18202c))`
-    return `<svg class="gh-svg" width="${size}" height="${size}" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="background:${softBg};border-radius:inherit">`
-        + `<defs><linearGradient id="${uid}" x1="10" y1="6" x2="30" y2="34" gradientUnits="userSpaceOnUse">`
-        + `<stop offset="0%" stop-color="${esc(mixHex(c.body, '#ffffff', 0.22))}"/>`
-        + `<stop offset="68%" stop-color="${esc(c.body)}"/>`
-        + `<stop offset="100%" stop-color="${esc(c.shade)}"/>`
-        + `</linearGradient></defs>`
-        // subtle floating wisp / halo sparkle
-        + `<circle cx="31.5" cy="9.5" r="1.5" fill="${esc(c.body)}" opacity="0.7"/>`
-        + `<circle cx="9.2" cy="11" r="1" fill="${esc(c.body)}" opacity="0.55"/>`
-        // plump cute ghost silhouette with gentle 3-wave bottom
-        + `<path d="M20 7.5C13.4 7.5 9.2 12.2 9.2 19.2V30.1C9.2 31.6 10.9 32.4 12.1 31.5L14.2 29.8C15.1 29.1 16.4 29.1 17.3 29.8L18.5 30.8C19.4 31.5 20.6 31.5 21.5 30.8L22.7 29.8C23.6 29.1 24.9 29.1 25.8 29.8L27.9 31.5C29.1 32.4 30.8 31.6 30.8 30.1V19.2C30.8 12.2 26.6 7.5 20 7.5Z" fill="url(#${uid})"/>`
-        // cute glossy eyes
-        + `<ellipse cx="16.2" cy="18.6" rx="1.85" ry="2.25" fill="#18202c"/>`
-        + `<ellipse cx="23.8" cy="18.6" rx="1.85" ry="2.25" fill="#18202c"/>`
-        + `<circle cx="15.55" cy="17.75" r="0.72" fill="#ffffff"/>`
-        + `<circle cx="23.15" cy="17.75" r="0.72" fill="#ffffff"/>`
-        // rosy cheeks
-        + `<ellipse cx="13.2" cy="21.4" rx="1.7" ry="1.05" fill="${esc(c.cheek)}" opacity="0.55"/>`
-        + `<ellipse cx="26.8" cy="21.4" rx="1.7" ry="1.05" fill="${esc(c.cheek)}" opacity="0.55"/>`
-        // tiny happy smile
-        + `<path d="M18.3 21.7C18.9 22.6 21.1 22.6 21.7 21.7" stroke="#18202c" stroke-width="1.35" stroke-linecap="round"/>`
+    return `<svg class="gh-svg" width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`
+        + `<path fill-rule="evenodd" d="${SOUL_PATH}" fill="${esc(c.body)}"/>`
         + `</svg>`
 }
 
