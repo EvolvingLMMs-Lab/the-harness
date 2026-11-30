@@ -2052,7 +2052,7 @@ class Life:
 
     def _live(self, chat, text, reasoning) -> None:
         """What the model has written of its reply in `chat` so far (None: nothing is being
-        written any more)."""
+        written any more). Enforces the single-active-phase invariant with `_set_live_step`."""
         with self.chats.together():
             if text is None:
                 self.live.pop(chat, None)
@@ -2063,13 +2063,17 @@ class Life:
             if row is None:
                 row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
                                          "since": self.clock()}
+            prev_reasoning = row.get("reasoning") or ""
             row["text"], row["reasoning"] = text, reasoning
-            if text:
+            if reasoning and not prev_reasoning and not text:
+                row["since"] = self.clock()
+            if text or reasoning:
                 row.pop("step", None)
             self.chats.notify()
 
     def _set_live_step(self, chat, step) -> None:
-        """Set or clear the active in-flight tool step on `self.live[chat]['step']`."""
+        """Set or clear the active in-flight tool step on `self.live[chat]['step']`.
+        Starting a tool step clears in-flight live reasoning so two phases never spin at once."""
         with self.chats.together():
             row = self.live.get(chat)
             if step is None:
@@ -2087,6 +2091,7 @@ class Life:
             step_obj = dict(step)
             step_obj.setdefault("since", self.clock())
             row["step"] = step_obj
+            row["reasoning"] = ""
             self.chats.notify()
 
     def _next(self, chat):
@@ -2748,6 +2753,7 @@ class Life:
         from harness.runtime.events import sanitize_skill_args, summarize_skill_result
 
         active_span_id = None
+        active_span_since = None
 
         def _code_summary(code: str) -> str:
             for raw in str(code or "").splitlines():
@@ -2764,42 +2770,75 @@ class Life:
                 return " ".join(str(part) for part in cmd)
             return str(cmd or "")
 
+        def _strip_verb_prefix(text: str, prefixes: tuple[str, ...]) -> str:
+            clean = " ".join(str(text or "").split()).strip()
+            low_clean = clean.lower()
+            for pref in prefixes:
+                if low_clean.startswith(pref):
+                    return clean[len(pref):].strip()
+            return clean
+
         def _step_label(skill: str, args: dict | None = None, result: dict | None = None, *, live: bool = False) -> str:
             sk = str(skill or "").strip()
             low = sk.lower()
             a = args if isinstance(args, dict) else {}
             r = result if isinstance(result, dict) else {}
+            title = " ".join(str(a.get("title") or "").split()).strip()
             if low in ("read", "read_file") or low.endswith(".read"):
                 path = str(a.get("path") or a.get("file") or r.get("path") or "").strip()
                 s_ln, e_ln = r.get("start_line") or a.get("start_line"), r.get("end_line") or a.get("end_line")
                 span = f"#L{s_ln}-{e_ln}" if s_ln and e_ln and e_ln != s_ln else (f"#L{s_ln}" if s_ln else "")
-                return f"Read {path}{span}".strip() if path else "Read"
+                if path:
+                    return f"Read {path}{span}".strip()
+                t = _strip_verb_prefix(title, ("read ",))
+                return f"Read {t[:100]}".strip() if t and t.lower() not in ("read", "read_file") else "Read file"
             if low in ("write", "write_file", "edit", "edit_file") or low.endswith((".write", ".edit")):
                 path = str(a.get("path") or a.get("file") or r.get("path") or "").strip()
                 verb = "Write" if live else ("Create" if r.get("created") is True else "Edit")
-                return f"{verb} {path}".strip() if path else verb
+                if path:
+                    return f"{verb} {path}".strip()
+                t = _strip_verb_prefix(title, ("write ", "edit ", "create ", "delete "))
+                return f"{verb} {t[:100]}".strip() if t and t.lower() not in ("write", "edit", "create", "edit_file", "write_file") else f"{verb} file"
             if low in ("run", "start", "run_command", "start_process") or low.endswith((".run", ".start")):
                 cmd = _cmd_preview(a.get("command") or a.get("cmd") or r.get("command") or "").strip()
                 cmd = " ".join(cmd.split())
-                return f"Run {cmd[:100]}".strip() if cmd else "Run"
+                if cmd:
+                    return f"Run {cmd[:100]}".strip()
+                t = _strip_verb_prefix(title, ("run ", "execute ", "$ "))
+                return f"Run {t[:100]}".strip() if t and t.lower() not in ("run", "execute", "command", "shell", "bash", "terminal") else "Run command"
             if low in ("web_search", "search") or low.endswith((".web_search", ".search")):
                 q = str(a.get("query") or a.get("q") or r.get("query") or "").strip()
-                return f"Search {q[:100]}".strip() if q else "Search"
+                if q:
+                    return f"Search {q[:100]}".strip()
+                t = _strip_verb_prefix(title, ("search ",))
+                return f"Search {t[:100]}".strip() if t and t.lower() not in ("search", "web_search") else "Search"
             if low == "mcp" or low.startswith(("mcp.", "mcp:")):
                 tool = str(a.get("tool") or a.get("name") or (sk[4:] if low.startswith(("mcp.", "mcp:")) else "")).strip()
                 server = str(a.get("server") or "").strip()
                 full = f"{server}/{tool}" if server and tool and server not in tool else (tool or server)
                 return f"MCP {full}".strip() if full else "MCP"
-            return sk or "skill"
+            return title[:100] or sk or "skill"
 
         def _clear_live():
-            nonlocal active_span_id
+            nonlocal active_span_id, active_span_since
             active_span_id = None
+            active_span_since = None
             self._set_live_step(chat, None)
 
         def seen(row):
-            nonlocal active_span_id
+            nonlocal active_span_id, active_span_since
             ev = row.get("event")
+            if ev == "thought_segment":
+                seg_text = str(row.get("text") or "").strip()
+                if seg_text:
+                    sec = row.get("seconds")
+                    self.chats.record(
+                        chat, "task_step", kind="thought",
+                        text=seg_text[:50000],
+                        **({"seconds": sec} if isinstance(sec, (int, float)) and not isinstance(sec, bool) else {}),
+                        run_seq=row.get("seq"),
+                    )
+                return
             if ev == "span_start" and row.get("lane") == "skill":
                 skill = str(row.get("name") or "").strip()
                 if not skill or skill in ("output", "status"):
@@ -2807,11 +2846,31 @@ class Life:
                 safe_args = sanitize_skill_args(skill, row.get("parameters") or {})
                 span_id = row.get("id")
                 active_span_id = span_id
+                active_span_since = self.clock()
                 self._set_live_step(chat, {
                     "skill": skill,
                     "label": _step_label(skill, safe_args, live=True)[:160],
-                    "since": self.clock(),
+                    "since": active_span_since,
                     **({"span_id": span_id} if span_id else {}),
+                    **({"args": safe_args} if safe_args else {}),
+                })
+                return
+            if ev == "span_update" and row.get("lane") == "skill":
+                skill = str(row.get("name") or "").strip()
+                if not skill or skill in ("output", "status"):
+                    return
+                span_id = row.get("id")
+                if active_span_id is not None and span_id and span_id != active_span_id:
+                    return
+                safe_args = sanitize_skill_args(skill, row.get("parameters") or {})
+                since = active_span_since if active_span_since is not None else self.clock()
+                active_span_id = span_id or active_span_id
+                active_span_since = since
+                self._set_live_step(chat, {
+                    "skill": skill,
+                    "label": _step_label(skill, safe_args, live=True)[:160],
+                    "since": since,
+                    **({"span_id": active_span_id} if active_span_id else {}),
                     **({"args": safe_args} if safe_args else {}),
                 })
                 return

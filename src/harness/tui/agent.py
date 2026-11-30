@@ -714,6 +714,13 @@ def lines(record) -> list:
         step_kind = record.get("kind") or "status"
         sec = record.get("seconds")
         dur = f" · {float(sec):.1f}s" if isinstance(sec, (int, float)) and sec >= 0 else ""
+        if step_kind == "thought":
+            text = _text(record.get("text"), 88)
+            if not text:
+                return []
+            t_dur = _fmt_step_duration(record)
+            dur_str = f" ({t_dur})" if t_dur else ""
+            return [(f"  · Thought{dur_str} — {text}", "dim")]
         if step_kind == "think":
             if record.get("history"):
                 return []
@@ -802,32 +809,42 @@ def _fmt_cmd(cmd) -> str:
 
 
 def _skill_label(record: dict) -> str:
-    raw = str(record.get("label") or "").strip()
-    if raw:
-        return raw
     skill = str(record.get("skill") or "").strip()
     args = record.get("args") if isinstance(record.get("args"), dict) else {}
     res = record.get("result") if isinstance(record.get("result"), dict) else {}
     low = skill.lower()
+    raw = str(record.get("label") or "").strip()
+    generic_bare = {"run", "read", "edit", "write", "search", "tool", "skill", "run run", "read read", "edit edit"}
+    if raw and raw.lower() not in generic_bare:
+        return raw
+    title = " ".join(str(args.get("title") or "").split()).strip()
     if low in ("read", "read_file") or low.endswith(".read"):
         path = args.get("path") or args.get("file") or res.get("path") or ""
         s_line, e_line = res.get("start_line") or args.get("start_line"), res.get("end_line") or args.get("end_line")
         span = f"#L{s_line}-{e_line}" if s_line and e_line and e_line != s_line else (f"#L{s_line}" if s_line else "")
-        return f"Read {path}{span}".strip()
+        if path:
+            return f"Read {path}{span}".strip()
+        return f"Read {title}".strip() if title and title.lower() not in generic_bare else "Read file"
     if low in ("write", "write_file", "edit", "edit_file") or low.endswith((".write", ".edit")):
         verb = "Create" if res.get("created") is True else "Edit"
         path = args.get("path") or args.get("file") or res.get("path") or ""
-        return f"{verb} {path}".strip()
+        if path:
+            return f"{verb} {path}".strip()
+        return f"{verb} {title}".strip() if title and title.lower() not in generic_bare else f"{verb} file"
     if low in ("run", "start", "run_command", "start_process", "shell", "bash") or low.endswith((".run", ".start")):
-        cmd = _fmt_cmd(args.get("command") or args.get("cmd") or res.get("command") or "")
-        return f"Run {cmd}".strip()
+        cmd = _fmt_cmd(args.get("command") or args.get("cmd") or res.get("command") or "").strip()
+        if cmd:
+            return f"Run {cmd}".strip()
+        if title and title.lower() not in generic_bare:
+            return f"Run {title}".strip()
+        return "Run command"
     if low in ("web_search", "search") or low.endswith((".web_search", ".search")):
-        q = args.get("query") or args.get("q") or res.get("query") or ""
-        return f"Search {q}".strip()
+        q = args.get("query") or args.get("q") or res.get("query") or title or ""
+        return f"Search {q}".strip() if q and str(q).lower() not in generic_bare else "Search"
     if low == "mcp" or low.startswith(("mcp.", "mcp:")):
         tool = args.get("tool") or args.get("name") or (skill[4:] if low.startswith(("mcp.", "mcp:")) else "")
         return f"MCP {tool}".strip()
-    return skill or "skill"
+    return raw or title or skill or "skill"
 
 
 def _skill_failure_hint(record: dict, label: str) -> str:
@@ -848,6 +865,11 @@ def _skill_failure_hint(record: dict, label: str) -> str:
 
 def _task_step_detail_lines(record: dict) -> list[str]:
     rest: list[str] = []
+    if record.get("kind") == "thought":
+        text = str(record.get("text") or "").strip()
+        if text:
+            rest.extend(text.splitlines())
+        return rest
     args = record.get("args") if isinstance(record.get("args"), dict) else {}
     res = record.get("result") if isinstance(record.get("result"), dict) else {}
 

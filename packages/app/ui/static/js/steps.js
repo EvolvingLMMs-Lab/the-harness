@@ -25,11 +25,26 @@ export function formatCmd(cmd) {
     return String(cmd || '')
 }
 
-export function cleanRunPreview(cmdFull, fallback = 'run', limit = 84) {
+const GENERIC_SKILL_WORDS = new Set([
+    'run', 'start', 'execute', 'command', 'run command', 'shell', 'bash', 'terminal', 'run_command', 'start_process',
+    'read', 'read file', 'read_file', 'edit', 'edit file', 'edit_file', 'write', 'write file', 'write_file',
+    'create', 'create file', 'delete', 'search', 'web_search', 'tool', 'skill',
+    '运行', '运行命令', '读取', '读取文件', '编辑', '编辑文件', '写入', '新建', '搜索', '步骤',
+])
+
+export function isGenericSkillWord(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase()
+    return !clean || GENERIC_SKILL_WORDS.has(clean)
+}
+
+export function cleanRunPreview(cmdFull, fallback = '', limit = 84) {
     let raw = String(cmdFull || '').trim()
-    // Strip redundant leading "Run " / "Start " prefix when a step falls back to its label.
-    raw = raw.replace(/^(?:Run|Start)\s+/i, '').trim()
-    if (!raw) return clipSingleLine(fallback, limit)
+    // Strip redundant leading "Run " / "Start " / "Execute " / "$ " prefix when a step falls back to its label.
+    raw = raw.replace(/^(?:Run|Start|Execute|\$)\s+/i, '').trim()
+    if (!raw || isGenericSkillWord(raw)) {
+        const fb = String(fallback || '').replace(/^(?:Run|Start|Execute|\$)\s+/i, '').trim()
+        return fb && !isGenericSkillWord(fb) ? clipSingleLine(fb, limit) : ''
+    }
     // Inline python -c "..." with a leading # comment: surface the human intent comment.
     const pyComment = raw.match(/(?:^|\s)(?:"[^"]*python[^"]*"|[^\s]*python(?:\d+(?:\.\d+)*)?(?:\.exe)?)\s+-c\s+["']?\s*(?:\\r?\\n|\r?\n)*#\s*((?:(?!\\r|\\n)[^\r\n"'])+)/i)
     if (pyComment && pyComment[1] && pyComment[1].trim().length >= 3) {
@@ -145,6 +160,22 @@ export function describeStep(step) {
     const kind = String(s.kind || 'step').trim()
     const errText = String(r.error || r.message || s.error || '').trim()
 
+    if (kind === 'thought') {
+        return {
+            category: 'thought',
+            verb: tt('思考', 'Thought'),
+            target: clipSingleLine(s.text || '', 72),
+            path: '',
+            startLine: null,
+            meta: '',
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: '',
+            badgeHtml: '',
+        }
+    }
+
     if (kind === 'cell') {
         const num = s.number != null ? `#${s.number}` : ''
         return {
@@ -183,10 +214,12 @@ export function describeStep(step) {
         const path = readPathOf(s)
         const base = baseNameOf(path)
         const range = readRangeInfo(s)
+        const fallbackTitle = String(a.title || s.label || '').replace(/^Read\s+/i, '').trim()
+        const target = base || (fallbackTitle && !isGenericSkillWord(fallbackTitle) ? clipSingleLine(fallbackTitle, 72) : '')
         return {
             category: 'read',
-            verb: tt('读取', 'Read'),
-            target: base || clipSingleLine(s.label || 'read', 72),
+            verb: target ? tt('读取', 'Read') : tt('读取文件', 'Read file'),
+            target,
             path,
             startLine: range.startLine,
             meta: range.text,
@@ -202,6 +235,8 @@ export function describeStep(step) {
         const path = String(a.path || a.file || r.path || '').trim()
         const base = baseNameOf(path)
         const verb = r.created === true ? tt('新建', 'Create') : tt('编辑', 'Edit')
+        const fallbackTitle = String(a.title || s.label || '').replace(/^(?:Write|Edit|Create|Delete)\s+/i, '').trim()
+        const target = base || (fallbackTitle && !isGenericSkillWord(fallbackTitle) ? clipSingleLine(fallbackTitle, 72) : '')
         const added = typeof r.added === 'number' ? r.added : null
         const removed = typeof r.removed === 'number' ? r.removed : null
         let meta = ''
@@ -212,8 +247,8 @@ export function describeStep(step) {
         }
         return {
             category: 'write',
-            verb,
-            target: base || clipSingleLine(s.label || verb, 72),
+            verb: target ? verb : (r.created === true ? tt('新建文件', 'Create file') : tt('编辑文件', 'Edit file')),
+            target,
             path,
             startLine: null,
             meta,
@@ -226,12 +261,12 @@ export function describeStep(step) {
     }
 
     if (cat === 'run') {
-        const cmdFull = formatCmd(a.command ?? a.cmd ?? r.command ?? s.label ?? '')
-        const preview = cleanRunPreview(cmdFull, s.label || 'run', 76)
+        const cmdFull = formatCmd(a.command ?? a.cmd ?? r.command ?? a.title ?? '')
+        const preview = cleanRunPreview(cmdFull, s.label || '', 76)
         const exitCode = typeof r.exit_code === 'number' ? r.exit_code : null
         return {
             category: 'run',
-            verb: tt('运行', 'Run'),
+            verb: preview ? tt('运行', 'Run') : tt('运行命令', 'Run command'),
             target: preview,
             path: '',
             startLine: null,
@@ -245,7 +280,8 @@ export function describeStep(step) {
     }
 
     if (cat === 'web_search') {
-        const query = String(a.query || a.q || r.query || s.label || '').trim()
+        const rawQuery = String(a.query || a.q || r.query || a.title || s.label || '').replace(/^Search\s+/i, '').trim()
+        const query = isGenericSkillWord(rawQuery) ? '' : rawQuery
         const items = Array.isArray(r.items) ? r.items : []
         const count = typeof r.count === 'number' ? r.count : (typeof r.results === 'number' ? r.results : items.length)
         const meta = s.ok !== false && (items.length > 0 || typeof r.count === 'number' || typeof r.results === 'number')
