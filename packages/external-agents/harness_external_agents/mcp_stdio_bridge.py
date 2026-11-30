@@ -36,8 +36,13 @@ def _rpc(url: str, token: str, payload: dict) -> dict:
 
 def _write(message: dict) -> None:
     line = json.dumps(message, ensure_ascii=False, allow_nan=False) + "\n"
-    sys.stdout.write(line)
-    sys.stdout.flush()
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(line.encode("utf-8"))
+        buf.flush()
+    else:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def main() -> int:
@@ -47,8 +52,15 @@ def main() -> int:
         sys.stderr.write("harness-host MCP bridge requires HARNESS_BRIDGE_URL and HARNESS_BRIDGE_TOKEN\n")
         return 2
 
-    for raw in sys.stdin:
-        line = raw.strip()
+    stream = getattr(sys.stdin, "buffer", sys.stdin)
+    for raw in stream:
+        if isinstance(raw, (bytes, bytearray)):
+            try:
+                line = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                continue
+        else:
+            line = raw.strip()
         if not line:
             continue
         try:

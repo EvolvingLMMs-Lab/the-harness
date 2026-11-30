@@ -153,6 +153,75 @@ class HostToolBridgeTests(unittest.TestCase):
         finally:
             server.close()
 
+    def test_stdio_mcp_bridge_utf8_roundtrip_under_non_utf8_stdio_locale(self):
+        """Regression: Windows default codepage must not mangle UTF-8 CJK/emoji over stdio."""
+        received: list[str] = []
+
+        def write_note(title: str, content: str) -> dict:
+            """写入中文计划…"""
+            received.append(f"{title}:{content}")
+            return {"title": title, "echo": content}
+
+        server = HostToolServer({"life": {"write_note": write_note}})
+        spec = server.mcp_server_spec()
+        spec_env = {item["name"]: item["value"] for item in spec.get("env") or []}
+        self.assertEqual(spec_env.get("PYTHONUTF8"), "1")
+        self.assertEqual(spec_env.get("PYTHONIOENCODING"), "utf-8")
+
+        # Explicitly force a non-UTF-8 text stdio encoding in the child environment to prove
+        # mcp_stdio_bridge.py reads/writes binary UTF-8 regardless of host locale.
+        host_env = {k: v for k, v in __import__("os").environ.items() if k in ("PATH", "SYSTEMROOT", "COMSPEC")}
+        child_env = {
+            **host_env,
+            "HARNESS_BRIDGE_URL": spec_env["HARNESS_BRIDGE_URL"],
+            "HARNESS_BRIDGE_TOKEN": spec_env["HARNESS_BRIDGE_TOKEN"],
+            "PYTHONUTF8": "0",
+            "PYTHONIOENCODING": "cp1252:surrogateescape",
+        }
+        proc = subprocess.Popen(
+            [spec["command"], *spec.get("args", [])],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env,
+        )
+        try:
+            def send_utf8(payload: dict) -> dict:
+                assert proc.stdin is not None and proc.stdout is not None
+                raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+                proc.stdin.write(raw)
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                assert line, f"bridge exited early: {proc.stderr.read().decode('utf-8', 'replace') if proc.stderr else ''}"
+                return json.loads(line.decode("utf-8"))
+
+            listed = send_utf8({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            tool = listed["result"]["tools"][0]
+            self.assertEqual(tool["description"], "写入中文计划…")
+
+            # '一' (UTF-8: E4 B8 80) produces lone surrogate \udc80 under non-UTF-8 surrogateescape decoding.
+            title = "第一阶段设计 — 概览"
+            content = "# 一级标题\n中文内容与表情 🚀 — 测试通过"
+            called = send_utf8({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "life__write_note", "arguments": {"title": title, "content": content}},
+            })
+            self.assertFalse(called["result"]["isError"], called["result"]["content"][0]["text"])
+            parsed = json.loads(called["result"]["content"][0]["text"])
+            self.assertEqual(parsed, {"title": title, "echo": content})
+            self.assertEqual(received, [f"{title}:{content}"])
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+            proc.wait(timeout=5)
+            server.close()
+
 
 if __name__ == "__main__":
     unittest.main()

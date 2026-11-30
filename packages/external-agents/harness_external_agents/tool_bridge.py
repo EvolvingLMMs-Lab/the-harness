@@ -278,6 +278,8 @@ class HostToolServer:
             "env": [
                 {"name": "HARNESS_BRIDGE_URL", "value": self.url},
                 {"name": "HARNESS_BRIDGE_TOKEN", "value": self.token},
+                {"name": "PYTHONUTF8", "value": "1"},
+                {"name": "PYTHONIOENCODING", "value": "utf-8"},
             ],
         }
 
