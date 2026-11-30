@@ -249,6 +249,8 @@ class Session:
             pass
 
     def _on_live_chunk(self, kind: str, piece: str) -> None:
+        if not self._in_turn:
+            return
         if kind == "reasoning_clear":
             self._thought = ""
             self._thought_started = None
@@ -287,7 +289,7 @@ class Session:
     def _flush_thought_step(self) -> None:
         """Seal in-flight TaskRun thinking into a chronological `task_step(kind='thought')`
         right before tool/cell execution so thinking and tools never invert or dual-spin."""
-        if getattr(self._task_run, "native_agent", False):
+        if not self._in_turn or getattr(self._task_run, "native_agent", False):
             return
         seg = (self._thought or self._step_thought or "").strip()
         if not seg:
@@ -304,7 +306,7 @@ class Session:
             text=seg,
             **({"seconds": elapsed} if elapsed is not None else {}),
         )
-        self._live("", "")
+        self._live(None, None)
 
     def _has_skill(self, name: str) -> bool:
         run = self._task_run
@@ -669,7 +671,8 @@ class Session:
             self._cell_tool_steps = 0
             if self.on_live_step is not None:
                 self.on_live_step(None)
-            self._live("", "")
+            if self._in_turn:
+                self._live("", "")
             self._event("model_request", role="dialogue", model=row.get("model"),
                         memory_revision=self.memory["revision"],
                         messages=_strip_image_bytes(row.get("new_messages") or []))
@@ -779,7 +782,10 @@ class Session:
             self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
             return
         if ev in ("span_start", "span_update", "span_end", "mcp_submitted", "mcp_dispatched"):
-            if ev in ("span_start", "mcp_submitted", "mcp_dispatched"):
+            if ev == "span_start":
+                if row.get("lane") == "skill" and str(row.get("name") or "").strip() not in ("", "output", "status"):
+                    self._flush_thought_step()
+            elif ev in ("mcp_submitted", "mcp_dispatched"):
                 self._flush_thought_step()
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
@@ -871,6 +877,9 @@ class Session:
                 thought = ""
             else:
                 thought = self._thought or self._step_thought
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             self._reply_emitted = True
             with self.chats.together():
                 self._event("reply", text=text, **({"reasoning": thought} if thought else {}))
@@ -879,6 +888,9 @@ class Session:
             self._save()
             return
         if ev == "done":
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             with self.chats.together():
                 self._event("done", note=str(row.get("note") or "")[:500])
                 self._live(None, None)
@@ -987,6 +999,9 @@ class Session:
             self._turn_event.wait()
         finally:
             self._in_turn = False
+            self._thought = ""
+            self._step_thought = ""
+            self._thought_started = None
             self._live(None, None)
 
         reason, result = self._turn_outcome or ("error", None)

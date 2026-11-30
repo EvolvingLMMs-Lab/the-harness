@@ -2195,6 +2195,12 @@ class Life:
                 return
             job = self.current.get(chat)
             row = self.live.get(chat)
+            # Never fabricate a ghost live entry (`text=""`, `reasoning=""`) for an idle chat.
+            if not text and not reasoning and chat not in self.busy and job is None:
+                if row is not None and not row.get("step"):
+                    self.live.pop(chat, None)
+                    self.chats.notify()
+                return
             if row is None:
                 row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
                                          "since": self.clock()}

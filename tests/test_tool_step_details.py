@@ -1038,5 +1038,63 @@ class TestLiveStepAndReload(unittest.TestCase):
         self.assertEqual(steps[2]["status"], "error")
         self.assertIn("ValueError: bad parse", steps[2]["output"])
 
+    def test_idle_teardown_span_never_flushes_stale_thought_or_creates_ghost_live(self):
+        """Regression: 300s idle hibernation emits span_start(lane='env', name='outcome').
+        It must never flush stale thought from the previous completed turn into a stray
+        task_step or recreate a ghost live={'text':'','reasoning':''} entry."""
+        self.life.model_factory = lambda *a, **k: object()
+        sess = self.life._session(self.chat)
+        self.life.chats.record(self.chat, "user", text="hello")
+
+        # 1. Simulate a normal turn completing with reasoning + reply
+        sess._in_turn = True
+        self.life.busy.add(self.chat)
+        sess._on_trace({"seq": 1, "event": "model_request", "model": "deepseek/v4", "new_messages": []})
+        self.assertIn(self.chat, self.life.live)  # TTFT thinking indicator allowed while busy
+        sess._on_live_chunk("reasoning", "Let me answer honestly.")
+        sess._step_thought = "Let me answer honestly."
+        # Non-skill span (e.g. model lane) during turn must NOT prematurely flush thought
+        sess._on_trace({"seq": 2, "event": "span_start", "id": "m1", "lane": "model", "name": "deepseek/v4"})
+        self.assertEqual(
+            [r for r in self.life.chats.read(self.chat) if r.get("event") == "task_step" and r.get("kind") == "thought"],
+            [],
+        )
+        sess._on_trace({"seq": 3, "event": "agent_message", "text": "Here is my answer."})
+        sess._in_turn = False
+        self.life.busy.discard(self.chat)
+        self.assertNotIn(self.chat, self.life.live)
+
+        # 2. Simulate TaskRun idle hibernation 300s later emitting env outcome span_start
+        sess._on_trace({"seq": 4, "event": "span_start", "id": "env1", "lane": "env", "name": "outcome"})
+        sess._on_trace({"seq": 5, "event": "span_end", "id": "env1"})
+        sess._on_trace({"seq": 6, "event": "state", "status": "FINISHED", "reason": "finished"})
+
+        # Must NOT have emitted a stray thought task_step or ghost live entry
+        self.assertNotIn(self.chat, self.life.live)
+        thought_steps = [
+            r for r in self.life.chats.read(self.chat)
+            if r.get("event") == "task_step" and r.get("kind") == "thought"
+        ]
+        self.assertEqual(thought_steps, [])
+
+        # 3. Direct guard: idle _live(chat, "", "") must never fabricate a ghost live entry
+        self.life._live(self.chat, "", "")
+        self.assertNotIn(self.chat, self.life.live)
+
+        # 4. In-turn skill span_start STILL flushes in-flight thought chronologically and leaves no empty ghost live
+        sess._in_turn = True
+        self.life.busy.add(self.chat)
+        sess._on_live_chunk("reasoning", "Inspecting file before running.")
+        sess._on_trace({"seq": 7, "event": "span_start", "id": "sk1", "lane": "skill", "name": "read", "parameters": {"path": "x.py"}})
+        thought_steps = [
+            r for r in self.life.chats.read(self.chat)
+            if r.get("event") == "task_step" and r.get("kind") == "thought"
+        ]
+        self.assertEqual(len(thought_steps), 1)
+        self.assertIn("Inspecting file", thought_steps[0]["text"])
+        self.assertEqual((self.life.live.get(self.chat) or {}).get("step", {}).get("skill"), "read")
+        sess._on_trace({"seq": 8, "event": "span_end", "id": "sk1"})
+        self.assertNotIn(self.chat, self.life.live)
+
 if __name__ == "__main__":
     unittest.main()
