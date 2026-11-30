@@ -33,7 +33,7 @@ let saving = null
 let sources = { status: null, models: [], found: null, read: false } // what the model picker lists
 
 export function frameHtml() {
-    return `<div class="pg-queue" hidden></div><div class="pg-notice" hidden></div>
+    return `<div class="pg-queue" hidden></div><div class="pg-approval-bar" hidden></div><div class="pg-notice" hidden></div>
     <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
       <div class="pg-tools">${ic('plus', tt('添加文件', 'Attach files'), { act: 'attach' })}<input type="file" multiple hidden tabindex="-1" aria-hidden="true">`
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
@@ -2327,6 +2327,25 @@ export function draw(app) {
     notice.hidden = usable
     const html = usable ? '' : `${icon('alert', 14)}<span>${esc(tt('暂无可用模型', 'No available models'))}</span><button type="button" class="b" data-act="model-choose">${esc(tt('选择模型', 'Select model'))}</button>`
     if (notice._html !== html) { notice.innerHTML = html; notice._html = html }
+    const abar = $('.pg-approval-bar')
+    if (abar) {
+        const pendingHere = (app.approvals || []).filter((x) => (x.chat || 'main') === app.chat)
+        abar.hidden = !pendingHere.length
+        if (pendingHere.length) {
+            const first = pendingHere[0]
+            const countText = pendingHere.length > 1
+                ? tt(`${pendingHere.length} 项待批准`, `${pendingHere.length} approvals waiting`)
+                : tt('待批准', 'Approval waiting')
+            const summary = [first.code, String(first.what || first.verb || '').trim()].filter(Boolean).join(' · ')
+            const aHtml = `<span class="ab-dot" aria-hidden="true"></span>`
+                + `<span class="ab-lbl">${esc(countText)}</span>`
+                + (summary ? `<span class="ab-what">${esc(summary)}</span>` : '')
+                + `<button type="button" class="b" data-act="approval-jump" data-arg="${esc(first.code || '')}">${esc(tt('查看', 'Review'))}</button>`
+            if (abar._html !== aHtml) { abar.innerHTML = aHtml; abar._html = aHtml }
+        } else if (abar._html) {
+            abar.innerHTML = ''; abar._html = ''
+        }
+    }
     drawQueue(app)
 }
 export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready() } : { name: sources.read ? tt('选择模型', 'Select model') : '', id: '', usable: !sources.read } }

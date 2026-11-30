@@ -81,12 +81,16 @@ class Approvals:
             if code not in used:
                 return code
 
-    def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None,
+    def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None, authority=None,
             title=None, target=None, effect_label=None, detail=None) -> tuple:
         """Put a structured human-readable request to the owner and wait:
         ("approved" | "rejected" | "cancelled", reason)."""
         from harness.sdk import approval as approval_ssot
 
+        if authority is None:
+            levels = getattr(self.life, "levels", None)
+            if isinstance(levels, dict):
+                authority = levels.get(chat)
         presented = approval_ssot.present({
             "what": what,
             **({"verb": verb} if verb else {}),
@@ -122,6 +126,7 @@ class Approvals:
                 "effect": eff,
                 "effect_label": structured_effect_label,
                 **({"detail": structured_detail} if structured_detail else {}),
+                **({"authority": authority} if authority else {}),
                 "created": now,
                 "expires": expires,
                 "state": "waiting",
@@ -140,6 +145,7 @@ class Approvals:
             "effect_label": structured_effect_label,
             **({"place": place} if place else {}),
             **({"detail": structured_detail} if structured_detail else {}),
+            **({"authority": authority} if authority else {}),
             "state": "waiting",
             "expires": row["expires"],
         }

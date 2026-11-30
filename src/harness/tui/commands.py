@@ -1178,9 +1178,22 @@ class Commands:
 
             async def chats():
                 listed = (await self._request(conversation.client.get, "chats"))["chats"]
+                def _chat_state(row):
+                    if row.get("waiting") == "approval":
+                        cnt = int(row.get("approval_count") or 0)
+                        return f"waiting for approval ({cnt})" if cnt > 1 else "waiting for approval"
+                    if row.get("needs_plan_approval"):
+                        return "plan awaiting approval"
+                    if row.get("waiting"):
+                        return f"waiting for {row['waiting']}"
+                    if row.get("busy"):
+                        return "working"
+                    if row.get("unread"):
+                        return f"{row['unread']} new"
+                    return "idle"
+
                 rows = [f"{row['title'][:30]:<30} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} "
-                        + ("working" if row.get("busy") else f"waiting for {row['waiting']}" if row.get("waiting")
-                           else f"{row['unread']} new" if row.get("unread") else "idle") for row in listed]
+                        + _chat_state(row) for row in listed]
                 current = next((index for index, row in enumerate(listed) if row["chat"] == conversation.chat), 0)
                 picked = await self._view(views.choose(f"Chats of {self.identity['name']}", rows, current=current,
                                                        hint="↑↓ move · Enter switch · type filter · Esc back"))

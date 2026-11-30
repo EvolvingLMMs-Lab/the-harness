@@ -30,8 +30,8 @@ picture is in pixels (twice its points on a Retina screen); the worker scales it
 Two permissions belong to the process that runs the worker (or the terminal or app that
 started it): Accessibility (the tree, the actions, posted input, placing windows) and
 Screen Recording (pictures, and other apps' window titles). Without one, the calls that
-need it raise PermissionError naming the System Settings pane; permissions() checks both
-with the standard library.
+need it raise PermissionError naming the System Settings pane, the first after macOS
+prompts the user for it; permissions() checks both with the standard library.
 
 What the probe on a Mac measures (scripts/probe_macos_desktop.py) decides which UI
 frameworks take posted events (POSTED: until then every one is sent and reported
@@ -155,9 +155,29 @@ def _library(name):
 
 
 def responsible() -> str:
-    """What the user allows in System Settings for this process: the terminal app that
-    started it, else this Python."""
-    return TERMINALS.get(os.environ.get("TERM_PROGRAM", "")) or os.path.realpath(sys.executable)
+    """What the user allows in System Settings for this process: the app macOS holds
+    responsible for it (the terminal or app that started it), else this Python."""
+    path = _responsible_path()
+    if path is None:
+        return TERMINALS.get(os.environ.get("TERM_PROGRAM", "")) or os.path.realpath(sys.executable)
+    app, bundle, _ = path.rpartition(".app/Contents/MacOS/")
+    return os.path.basename(app) if bundle else path
+
+
+def _responsible_path():
+    """The program macOS holds responsible for this process's permissions, else None."""
+    if sys.platform != "darwin":
+        return None
+    system = ctypes.CDLL(None)
+    try:
+        responsible_for = system.responsibility_get_pid_responsible_for_pid
+    except AttributeError:
+        return None
+    responsible_for.argtypes, responsible_for.restype = [ctypes.c_int], ctypes.c_int
+    path = ctypes.create_string_buffer(4096)
+    if system.proc_pidpath(responsible_for(os.getpid()), path, len(path)) <= 0:
+        return None
+    return os.fsdecode(path.value)
 
 
 def permissions() -> dict:
@@ -385,7 +405,9 @@ class MacSystem:
 
     # pictures
 
-    def screen_recording(self) -> bool:
+    def screen_recording(self, prompt=False) -> bool:
+        if prompt:
+            return bool(self.quartz.CGRequestScreenCaptureAccess())
         return bool(self.quartz.CGPreflightScreenCaptureAccess())
 
     def capture_sck(self, window_id, timeout=3.0):
@@ -570,6 +592,8 @@ class MacBackend(Backend):
         self._windows = {}
         # Permissions found granted (one not granted is asked again: the user may allow it).
         self._granted = set()
+        # Permissions macOS was asked to prompt the user for (once each).
+        self._prompted = set()
 
     @property
     def mac(self) -> MacSystem:
@@ -585,14 +609,15 @@ class MacBackend(Backend):
 
     def require(self, *needs) -> None:
         """PermissionError, saying where to allow them, unless every one of `needs` is
-        allowed for this process."""
-        missing = [need for need in needs if not self._allowed(need)]
+        allowed for this process. The first time, macOS prompts the user for a missing one."""
+        missing = [need for need in needs if not self._allowed(need, prompt=need not in self._prompted)]
+        self._prompted.update(needs)
         if missing:
             raise PermissionError(refusal(missing))
 
-    def _allowed(self, need) -> bool:
+    def _allowed(self, need, prompt=False) -> bool:
         if need not in self._granted:
-            if (self.mac.trusted() if need == "accessibility" else self.mac.screen_recording()):
+            if (self.mac.trusted(prompt) if need == "accessibility" else self.mac.screen_recording(prompt)):
                 self._granted.add(need)
         return need in self._granted
 

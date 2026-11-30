@@ -24,6 +24,7 @@ export const SHORTCUTS = [
     { id: 'nav-back', keys: ['alt+left'], where: 'app', group: 'general', zh: '返回上一个对话', en: 'Previous conversation' },
     { id: 'nav-forward', keys: ['alt+right'], where: 'app', group: 'general', zh: '前进到下一个对话', en: 'Next conversation' },
     { id: 'search-chats', keys: ['mod+shift+f'], where: 'app', group: 'general', zh: '搜索对话', en: 'Search chats' },
+    { id: 'inbox', keys: ['mod+shift+i'], where: 'app', group: 'general', zh: '收件箱（优先事项）', en: 'Inbox (Priority)' },
     { id: 'escape', keys: ['escape'], where: 'app', group: 'general', zh: '关闭弹窗或取消；无弹窗时停止生成', en: 'Close or cancel; stop generation if idle' },
     { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送（运行中时加入队列）', en: 'Send (queues while busy)' },
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },

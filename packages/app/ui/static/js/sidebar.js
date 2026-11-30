@@ -9,6 +9,7 @@ import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
 import { $, $$, ic, on, menu, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
+import { buildInboxModel, renderInboxHtml } from './inbox.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
 
@@ -19,6 +20,8 @@ let q = '' // what the search field holds
 let archived = false // the list shows the archived chats
 let found = null // the host's answer for the search or the archived chats; null while it is read
 let searching = null
+let inboxOpen = false // Codex/T3-style sidebar Priority/Inbox mode
+let inboxFilter = 'all' // 'all' | 'approval' | 'unread'
 
 const DEFAULT_VIEW = { groupBy: 'project', sortChats: 'updated', sortProjects: 'custom', filter: 'all' }
 const viewPrefs = () => ({ ...DEFAULT_VIEW, ...(prefs.get('side.view', {}) || {}) })
@@ -104,7 +107,7 @@ export function frameHtml() {
     ${ic('arrowLeft', tt('上一个对话', 'Back'), { act: 'nav-back', keys: keys.keysOf('nav-back'), cls: 'nav-back', attrs: 'disabled' })}
     ${ic('arrowRight', tt('下一个对话', 'Forward'), { act: 'nav-forward', keys: keys.keysOf('nav-forward'), cls: 'nav-fwd', attrs: 'disabled' })}
     <span class="grow"></span>
-    ${ic('bell', tt('待批准', 'Pending approvals'), { act: 'approvals-next', cls: 'bell' })}
+    ${ic('inbox', tt('收件箱', 'Inbox'), { act: 'inbox-toggle', keys: keys.keysOf('inbox'), cls: 'inbox-btn', attrs: 'aria-pressed="false"' })}
     ${ic('search', tt('搜索对话', 'Search chats'), { act: 'chats-search', keys: keys.keysOf('search-chats') })}
   </div>
   <div class="pg-nav">
@@ -169,6 +172,9 @@ export function mount(app) {
     })
 }
 export function actions(app) {
+    on('inbox-toggle', () => toggleInbox(app))
+    on('inbox-menu', (n) => inboxMenu(app, n))
+    on('inbox-filter-reset', () => { inboxFilter = 'all'; draw(app) })
     on('chats-search', () => { const f = $('.pg-find'); if (f.classList.contains('on') && !f.value && document.activeElement === f) { f.classList.remove('on'); return } search(app) })
     on('chats-archived', () => { archived = !archived; found = filtering() ? null : found; draw(app); return app.refreshList() })
     on('chats-filter', (n) => filterMenu(app, n))
@@ -204,6 +210,7 @@ function filterMenu(app, anchor) {
         { label: tt('名称排序', 'Name'), checked: v.sortProjects === 'name', run: pick({ sortProjects: 'name' }) },
         { head: tt('筛选', 'Filter') },
         { label: tt('全部对话', 'All'), checked: v.filter === 'all', run: pick({ filter: 'all' }) },
+        { label: tt('待批准', 'Needs approval'), checked: v.filter === 'approval', run: pick({ filter: 'approval' }) },
         { label: tt('仅未读', 'Unread'), checked: v.filter === 'unread', run: pick({ filter: 'unread' }) },
         { label: tt('进行中', 'Running'), checked: v.filter === 'busy', run: pick({ filter: 'busy' }) },
         { label: tt('仅置顶', 'Pinned'), checked: v.filter === 'pinned', run: pick({ filter: 'pinned' }) },
@@ -219,6 +226,24 @@ function filterMenu(app, anchor) {
     ], { align: 'end', label: tt('筛选与排序', 'Filter & Sort') })
 }
 
+function inboxMenu(app, anchor) {
+    const unread = (app.chats || []).filter((c) => c.unread && c.chat !== app.chat && !c.archived)
+    menu(anchor, [
+        { head: tt('筛选', 'Filter') },
+        { label: tt('全部优先事项', 'All priority'), checked: inboxFilter === 'all', run: () => { inboxFilter = 'all'; draw(app) } },
+        { label: tt('仅待批准', 'Approvals only'), checked: inboxFilter === 'approval', run: () => { inboxFilter = 'approval'; draw(app) } },
+        { label: tt('仅未读', 'Unread only'), checked: inboxFilter === 'unread', run: () => { inboxFilter = 'unread'; draw(app) } },
+        '-',
+        { label: unread.length ? tt(`全部标为已读 (${unread.length})`, `Mark All as Read (${unread.length})`) : tt('全部标为已读', 'Mark All as Read'), icon: 'check', disabled: !unread.length, run: async () => {
+            await Promise.all(unread.map((c) => agent.opened(app.identity.id, c.chat)))
+            await app.refreshList()
+            toast(tt('已全部标为已读', 'Marked all as read'))
+        } },
+        '-',
+        { label: tt('返回项目列表', 'Back to projects'), icon: 'folder', run: () => closeInbox(app) },
+    ], { align: 'end', label: tt('收件箱选项', 'Inbox options') })
+}
+
 function compactAge(seconds) {
     if (!seconds) return ''
     const diff = Math.max(0, Math.floor(Date.now() / 1000 - seconds))
@@ -230,7 +255,16 @@ function compactAge(seconds) {
 }
 
 function rowHtml(app, c, busy, extraCls = '') {
-    const waiting = c.waiting === 'desktop' ? tt('等待桌面', 'desktop') : c.waiting === 'approval' ? tt('待批准', 'approval') : ''
+    const pendingForChat = (app.approvals || []).filter((a) => (a.chat || 'main') === c.chat).length
+    const approvalCount = Math.max(pendingForChat, Number(c.approval_count || 0))
+    const isApproval = approvalCount > 0 || c.waiting === 'approval'
+    const waiting = isApproval
+        ? (approvalCount > 1 ? tt(`待批准 ${approvalCount}`, `approval ${approvalCount}`) : tt('待批准', 'approval'))
+        : c.needs_plan_approval
+            ? tt('待确认', 'plan')
+            : c.waiting === 'desktop'
+                ? tt('等待桌面', 'desktop')
+                : ''
     const shown = app.view === 'chat' && !app.section && c.chat === app.chat
     const name = title(c)
     const isBusy = !!(c.busy || busy.has(c.chat))
@@ -275,6 +309,19 @@ function projectMenu(app, placeId, anchor, point) {
 export function draw(app) {
     const list = $('.pg-list'); if (!list) return
     const busy = new Set(app.life.busy || [])
+    const allPlaces = app.life.places || []
+    const connectedPlaceIds = new Set(allPlaces.map((p) => p.id))
+    const rawProjects = allPlaces.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
+    const projectIds = new Set(rawProjects.map((p) => p.id))
+    const inboxModel = buildInboxModel({
+        chats: app.chats,
+        approvals: app.approvals,
+        places: allPlaces,
+        busy,
+        currentChat: app.chat,
+        filter: inboxFilter,
+        isHidden: (c) => isEmptyDraftGhost(c, app.chat) || isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy }),
+    })
     let html
     if (filtering()) {
         const hdr = `<div class="pg-sec"><span>${archived ? tt('已归档', 'Archived') : tt('搜索结果', 'Search results')}</span><button type="button" class="sec-txt" data-act="chats-archived" aria-pressed="${archived}">${archived ? tt('返回', 'Back') : tt('已归档', 'Archived')}</button></div>`
@@ -285,9 +332,19 @@ export function draw(app) {
     } else if (!app.chats.length) {
         const why = failed.get('/api/agent/chats')
         html = why ? problem(why, { title: tt('无法加载对话列表', 'Could not load conversations'), retry: 'chats-retry' }) : loading()
+    } else if (inboxOpen) {
+        html = renderInboxHtml(inboxModel, {
+            currentChat: app.chat,
+            view: app.view,
+            section: app.section,
+            filter: inboxFilter,
+            titleOf: title,
+        })
     } else {
         const v = viewPrefs()
+        const approvalChatIds = new Set((app.approvals || []).map((a) => a.chat || 'main'))
         const matchesFilter = (c) => {
+            if (v.filter === 'approval') return !!(c.waiting === 'approval' || Number(c.approval_count || 0) > 0 || approvalChatIds.has(c.chat) || c.needs_plan_approval)
             if (v.filter === 'unread') return !!(c.unread && c.chat !== app.chat)
             if (v.filter === 'busy') return !!(c.busy || busy.has(c.chat))
             if (v.filter === 'pinned') return !!c.pinned
@@ -301,11 +358,7 @@ export function draw(app) {
         const mainRows = app.chats.filter((c) => c.kind === 'main')
         const nonMain = app.chats.filter((c) => c.kind !== 'main' && !isEmptyDraftGhost(c, app.chat)).filter(matchesFilter)
         // All connected local folders and SSH remote projects are first-class items
-        const allPlaces = app.life.places || []
-        const connectedPlaceIds = new Set(allPlaces.map((p) => p.id))
-        const rawProjects = allPlaces.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
         const byProject = new Map(rawProjects.map((p) => [p.id, []]))
-        const projectIds = new Set(byProject.keys())
         const loosePinned = []
         const loose = []
         const pinnedFirst = (arr) => [...sortChatsList(arr.filter((c) => c.pinned)), ...sortChatsList(arr.filter((c) => !c.pinned))]
@@ -333,6 +386,7 @@ export function draw(app) {
         })
         const filterActive = hasCustomView()
         const filterTagMap = {
+            approval: tt('待批准', 'Needs approval'),
             unread: tt('仅未读', 'Unread'),
             busy: tt('进行中', 'Running'),
             pinned: tt('仅置顶', 'Pinned'),
@@ -416,30 +470,77 @@ export function draw(app) {
     const calBtn = $('.pg-new.cal'), custBtn = $('.pg-new.cust')
     if (calBtn) calBtn.classList.toggle('on', app.view === 'calendar' && !app.section)
     if (custBtn) custBtn.classList.toggle('on', app.view === 'customizations' && !app.section)
-    $('.pg-ic.bell').classList.toggle('ping', app.approvals.length > 0)
+    const inboxBtn = $('.pg-ic.inbox-btn')
+    if (inboxBtn) {
+        inboxBtn.classList.toggle('on', inboxOpen)
+        inboxBtn.setAttribute('aria-pressed', inboxOpen ? 'true' : 'false')
+        inboxBtn.classList.toggle('ping', inboxModel.badge.kind === 'unread')
+        inboxBtn.classList.toggle('has-approval', inboxModel.badge.kind === 'approval')
+        const cntText = inboxModel.badge.kind === 'approval' ? inboxModel.badge.label : ''
+        let cntEl = inboxBtn.querySelector('.inbox-cnt')
+        if (cntText) {
+            if (!cntEl) {
+                cntEl = document.createElement('span')
+                cntEl.className = 'inbox-cnt'
+                inboxBtn.appendChild(cntEl)
+            }
+            if (cntEl.textContent !== cntText) cntEl.textContent = cntText
+        } else if (cntEl) {
+            cntEl.remove()
+        }
+    }
     const me = app.identity
     $('.pg-me .pg-avatar').textContent = (me.name || me.id || '?').slice(0, 1).toUpperCase()
     $('.pg-me b').textContent = me.name || me.id
     $('.pg-me small').textContent = me.name && me.name !== me.id ? me.id : ''
 }
 
+export function isInboxOpen() { return inboxOpen }
+export function openInbox(app) {
+    app.showSide()
+    if (filtering()) {
+        const f = $('.pg-find')
+        if (f) { f.value = ''; f.classList.remove('on') }
+        q = ''; archived = false; found = null
+    }
+    inboxOpen = true
+    draw(app)
+}
+export function closeInbox(app) {
+    if (!inboxOpen) return false
+    inboxOpen = false
+    draw(app)
+    return true
+}
+export function toggleInbox(app) {
+    if (inboxOpen) closeInbox(app)
+    else openInbox(app)
+}
+
 // Ctrl+Shift+F: the search field, with the keyboard in it.
 export function search(app) {
+    inboxOpen = false
     app.showSide()
     const f = $('.pg-find')
     f.classList.add('on'); f.focus(); f.select()
 }
-// Esc in the search field: the whole list again.
+// Esc in the search field or Inbox mode: back to the project list.
 export function escape(app) {
     const f = $('.pg-find')
-    if (document.activeElement !== f) return false
-    clearTimeout(searching)
-    f.value = ''; q = ''; f.classList.remove('on')
-    if (!filtering()) found = null
-    draw(app); app.refreshList()
-    const current = $('.pg-chat.on') || $('.pg-chat')
-    if (current) current.focus()
-    return true
+    if (document.activeElement === f) {
+        clearTimeout(searching)
+        f.value = ''; q = ''; f.classList.remove('on')
+        if (!filtering()) found = null
+        draw(app); app.refreshList()
+        const current = $('.pg-chat.on') || $('.pg-chat')
+        if (current) current.focus()
+        return true
+    }
+    if (inboxOpen) {
+        closeInbox(app)
+        return true
+    }
+    return false
 }
 
 // ── what can be done with a chat ──

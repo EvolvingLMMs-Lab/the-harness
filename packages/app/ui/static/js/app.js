@@ -1075,6 +1075,7 @@ function commands() {
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
         { title: tt('在当前对话中查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
+        { title: tt('收件箱（优先事项）', 'Inbox (Priority)'), group: go, icon: 'inbox', keys: keys.keysOf('inbox'), also: 'inbox priority approvals 通知 待批准 收件箱 优先事项', run: () => sidebar.toggleInbox(app) },
         { title: tt('切换当前对话模型…', 'Switch conversation model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...sidebar.commands(app),
         { title: tt('日历', 'Calendar'), group: go, icon: 'calendar', run: openCalendar },
@@ -1109,7 +1110,8 @@ function actions() {
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
     on('copy-text', (n) => copy(n.dataset.arg))
     on('identity-menu', (n) => idMenu(n))
-    on('approvals-next', () => (app.approvals.length ? openChat(app.approvals[0].chat || 'main') : toast(tt('暂无待批准项', 'No pending approvals'))))
+    on('approvals-next', () => sidebar.openInbox(app))
+    on('approval-jump', (n) => thread.focusApproval((n && n.dataset && n.dataset.arg) || null))
     on('side-toggle', sideToggle)
     on('timeline', toggleTimeline)
     on('find', find)
@@ -1248,6 +1250,7 @@ function shortcuts() {
     keys.bind('nav-forward', () => app.navForward())
     keys.bind('find', find)
     keys.bind('search-chats', () => sidebar.search(app))
+    keys.bind('inbox', () => sidebar.toggleInbox(app))
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))

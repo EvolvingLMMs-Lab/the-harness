@@ -164,6 +164,7 @@ class MockElement {
         return out
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null }
+    focus() {}
 }
 
 const feed = new MockElement('div')
@@ -187,7 +188,7 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
+const { rows, renderFeed, deriveFeedModel, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
 const { setLanguage, language } = await import('./i18n.js')
 
 function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false } = {}) {
@@ -1091,7 +1092,7 @@ test('preparing, thinking, and working share one unified ring-spinner design lan
     }
 })
 
-test('chronological thought segments, single active spinner invariant, and zero redundant Run labels', () => {
+test('Plan B single projection: every active turn state has at most ONE spinner in the entire feed and zero HTML regexes in thread.js', () => {
     const prevLang = language()
     try {
         setLanguage('zh')
@@ -1102,10 +1103,20 @@ test('chronological thought segments, single active spinner invariant, and zero 
             { seq: 4, event: 'task_step', kind: 'thought', text: 'Now write PR body file cleanly.', seconds: 1.8, time: 105.3 },
             { seq: 5, event: 'task_step', kind: 'skill', skill: 'run', label: 'Run', args: { title: 'gh pr create --draft' }, result: { exit_code: 0 }, ok: true, seconds: 3.2, time: 108.5 },
         ]
-        // Even if a legacy/racy live payload carries both step and reasoning, ONLY ONE spinner may render
-        // across the entire feed (no duplicate header spinner, no concurrent 思考中 below active tool).
+        const countSpins = () => feed.querySelectorAll('.spin').length
+        const actSummary = () => feed.querySelector('details.act').children[0]
+
+        // State 1 (REGRESSION — exact screenshot bug): gap between tool steps (live === null, busy === true).
+        // Activity group header owns the ONLY spinner ("工作中"); NO trailing working() row may be appended!
+        draw(makeApp({ chat: 'chat-planb-gap', records: recs, live: null, busy: true }))
+        assert.equal(countSpins(), 1, 'between-tools gap must render EXACTLY 1 spinner across the entire feed')
+        assert.equal(feed.querySelectorAll('.pe.think').length, 0, 'must never append a second trailing working() below an open activity group')
+        assert.match(actSummary().textContent, /工作中/)
+
+        // State 2: active tool step running (even if stale reasoning is also present).
+        // Header owns the ONLY spinner and surfaces the live command; expanded list uses calm dot; preview omits duplicate command.
         draw(makeApp({
-            chat: 'chat-chrono-single-spin',
+            chat: 'chat-planb-tool',
             records: recs,
             live: {
                 step: { skill: 'run', args: { command: 'gh pr checks --watch' }, label: 'Run gh pr checks --watch', since: 110 },
@@ -1115,26 +1126,79 @@ test('chronological thought segments, single active spinner invariant, and zero 
             },
             busy: true,
         }))
+        assert.equal(countSpins(), 1, 'active tool phase must render EXACTLY 1 spinner across the entire feed')
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'must not render parallel live thinking below active tool')
+        assert.equal(feed.querySelectorAll('.pe.think').length, 0, 'must not render trailing working() below active tool')
+        assert.match(actSummary().textContent, /运行 gh pr checks --watch/)
+        assert.equal(actSummary().querySelectorAll('.spin').length, 1)
+        assert.equal(feed.querySelectorAll('.task-live .ts-live-step').length, 0, 'collapsed preview must not duplicate running command already in header')
+        assert.equal(feed.querySelectorAll('.ad .ts-live-step .ts-live-dot').length, 1, 'expanded list shows calm dot for active step')
+
+        // Chronological order & zero redundant Run labels
         const rendered = feed.children.map((c) => c.textContent).join('\n')
-        // Exact chronological order inside activity: thought 1 before bare run before thought 2 before gh pr create
         const idxT1 = rendered.indexOf('思考 2.4s')
         const idxR1 = rendered.indexOf('运行命令')
         const idxT2 = rendered.indexOf('思考 1.8s')
         const idxR2 = rendered.indexOf('gh pr create --draft')
         assert.ok(idxT1 >= 0 && idxR1 > idxT1 && idxT2 > idxR1 && idxR2 > idxT2,
             `expected chronological order thought1 -> run1 -> thought2 -> run2, got:\n${rendered}`)
-        // Never render "运行 Run" or "Run Run"
         assert.ok(!rendered.includes('运行 Run'), 'must never render redundant 运行 Run')
         assert.ok(!rendered.includes('Run Run'), 'must never render redundant Run Run')
-        // Step count counts only substantive tool steps (2 步), not thought segments
         assert.match(rendered, /2 步/)
         assert.doesNotMatch(rendered, /4 步/)
-        // Single active spinner invariant across the entire feed (no concurrent live 思考中 row)
-        assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'must not render parallel live thinking below active tool')
-        assert.equal(feed.querySelectorAll('.ts-live-step .spin').length, 2,
-            'only the single active step (details + collapsed preview) carries the spinner, never the header')
-        assert.equal(feed.querySelectorAll('details.act > summary .spin').length, 0,
-            'header omits second spinner when active live step row already spins underneath')
+
+        // State 3: mid-turn thinking after prior tools (live.reasoning active, no live.step).
+        // Header owns the ONLY spinner ("思考中"), preview shows calm snippet, ZERO detached liveRow below!
+        draw(makeApp({
+            chat: 'chat-planb-midthink',
+            records: recs,
+            live: { reasoning: 'Verifying CI check statuses before reporting.', text: '', since: 112 },
+            busy: true,
+        }))
+        assert.equal(countSpins(), 1, 'mid-turn thinking must render EXACTLY 1 spinner across the entire feed')
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'mid-turn thinking must stay inside activity group, not spawn a second live row')
+        assert.match(actSummary().textContent, /思考中/)
+        assert.match(feed.querySelector('.task-live .ts-thought-live').textContent, /Verifying CI check statuses/)
+
+        // State 4: streaming final visible reply after tools -> activity group settles (no spinner), reply streams below (0 spinners).
+        draw(makeApp({
+            chat: 'chat-planb-reply',
+            records: recs,
+            live: { text: 'PR #241 is ready for review.', reasoning: '', since: 115 },
+            busy: true,
+        }))
+        assert.equal(countSpins(), 0, 'streaming reply phase must settle activity group and have 0 spinners')
+        assert.equal(feed.querySelectorAll('.task-live').length, 0, 'settled activity group omits .task-live')
+        assert.match(actSummary().textContent, /已工作/)
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 1)
+
+        // State 5: waiting approval -> 0 spinners, no trailing working()
+        const waitRecs = [
+            ...recs,
+            { seq: 6, event: 'approval', code: 'A1', verb: 'run', what: 'git push', state: 'waiting', time: 112 },
+        ]
+        draw(makeApp({ chat: 'chat-planb-approve', records: waitRecs, live: null, busy: true }))
+        assert.equal(countSpins(), 0, 'waiting approval must have 0 spinners')
+        assert.equal(feed.querySelectorAll('.pe.think').length, 0)
+
+        // State 6: brand-new turn before any tool step (standalone preparing / thinking / working) -> EXACTLY 1 spinner each
+        const freshRecs = [{ seq: 1, event: 'user', text: 'hello', time: 200 }]
+        draw(makeApp({ chat: 'chat-planb-fresh-prep', records: freshRecs, live: { step: { label: 'Preparing workspace…', since: 200 }, text: '' }, busy: true }))
+        assert.equal(countSpins(), 1)
+        draw(makeApp({ chat: 'chat-planb-fresh-think', records: freshRecs, live: { reasoning: 'Thinking...', text: '', since: 200 }, busy: true }))
+        assert.equal(countSpins(), 1)
+        draw(makeApp({ chat: 'chat-planb-fresh-work', records: freshRecs, live: null, busy: true }))
+        assert.equal(countSpins(), 1)
+
+        // State 7: idle turn -> 0 spinners
+        draw(makeApp({ chat: 'chat-planb-idle', records: recs, live: null, busy: false }))
+        assert.equal(countSpins(), 0)
+
+        // Pure projection phase checks
+        assert.equal(deriveFeedModel(recs, { name: 'Harness', thinking: true, busy: true, live: null }).phase, 'activity_group')
+        assert.equal(deriveFeedModel(recs, { name: 'Harness', thinking: true, busy: true, live: { text: 'hi' } }).phase, 'replying')
+        assert.equal(deriveFeedModel(waitRecs, { name: 'Harness', thinking: true, busy: true, live: null }).phase, 'waiting_approval')
+        assert.equal(deriveFeedModel(freshRecs, { name: 'Harness', thinking: true, busy: true, live: null }).phase, 'standalone_working')
 
         // Standalone liveRow with both step and reasoning enforces single active phase too
         const standHtml = liveRow(
@@ -1157,6 +1221,11 @@ test('chronological thought segments, single active spinner invariant, and zero 
         assert.equal(thoughtSpans.length, 2)
         assert.equal(thoughtSpans[0].laneKey, 'model')
         assert.match(thoughtSpans[0].subtitle, /First check gh auth status/)
+
+        // Architectural contract: thread.js delegates directly to renderFeed() with ZERO HTML regex guessing
+        const threadSrc = readFileSync(new URL('./thread.js', import.meta.url), 'utf8')
+        assert.doesNotMatch(threadSrc, /class="oc pending"/, 'thread.js must not inspect HTML strings with regexes')
+        assert.doesNotMatch(threadSrc, /ts-live-step/, 'thread.js must not detect live steps via HTML regex')
     } finally {
         setLanguage(prevLang)
     }

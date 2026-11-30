@@ -1794,6 +1794,7 @@ class Life:
             verb=presented["verb"],
             place=getattr(place_obj, "id", None) or place_id,
             effect=presented["effect"],
+            authority=level,
             title=presented["title"],
             target=presented["target"],
             effect_label=presented["effect_label"],

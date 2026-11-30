@@ -457,7 +457,7 @@ class WorkingTests(Driven):
         await self.press("a draft")
         await asked("A1")
         shown = self.text(chat._asking())
-        for expected in ("git push origin main", 'a step of the kind "send"',
+        for expected in ("git push origin main", "send · A1",
                          "1. Allow once", "2. Allow for this session", "3. Deny", "tab to add a note"):
             self.assertIn(expected, shown)
         self.assertEqual(chat.buffer.text, "")           # the draft is aside while the question has the keys
