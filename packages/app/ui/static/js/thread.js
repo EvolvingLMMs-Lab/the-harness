@@ -11,7 +11,7 @@ import { esc, tt } from './i18n.js'
 import { $, ic, loading, problem } from './ui.js'
 import { icon } from './icons.js'
 import { perChat, prefs } from './prefs.js'
-import { rows, liveRow, working, fmtDur } from './chat.js'
+import { renderFeed, fmtDur } from './chat.js'
 import * as timeline from './timeline.js'
 import { label } from './keys.js'
 
@@ -222,7 +222,7 @@ function patchActivityRow(cur, next) {
             const existing = byKey.get(k)
             let node
             if (existing && existing.tagName === nextChild.tagName) {
-                if (k === 'live') {
+                if (k === 'live' || k === 'live-thought') {
                     const curT = existing.querySelector('.ts-t'), nextT = nextChild.querySelector('.ts-t')
                     if (curT && nextT && curT.textContent !== nextT.textContent) curT.textContent = nextT.textContent
                     const curD = existing.querySelector('[data-since]'), nextD = nextChild.querySelector('[data-since]')
@@ -388,15 +388,6 @@ function emptyState(app) {
     return `<div class="pg-empty start"><b>${esc(heading)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`
 }
 
-function hasUnrepliedArtifact(recs) {
-    for (let i = recs.length - 1; i >= 0; i--) {
-        const ev = recs[i].event
-        if (ev === 'artifact') return true
-        if (ev === 'user' || ev === 'reply' || ev === 'interrupted') return false
-    }
-    return false
-}
-
 // Draw the open chat from what the app holds of it (records, the live reply, whether a turn runs).
 export function draw(app) {
     const feed = $('.pg-feed'), chat = app.chat, tl = $('.tl'), chatKey = key(app)
@@ -420,19 +411,7 @@ export function draw(app) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : loading()]
     } else {
         const all = pending.length ? [...recs, ...pending] : recs
-        html = rows(all, ctx)
-        let insertAt = html.length
-        if (hasUnrepliedArtifact(all)) {
-            while (insertAt > 0 && html[insertAt - 1].startsWith('<div class="pe card artifact"')) insertAt--
-        }
-        const stepInTask = !!(live && live.step && /ts-live-step/.test(html[insertAt - 1] || ''))
-        const liveHasText = Boolean(live && live.text)
-        // Single active phase: while an in-flight tool step is actively spinning inside the activity group,
-        // never render a second spinning thinking row below it.
-        const liveInTask = stepInTask && !liveHasText
-        if (live && !liveInTask) html.splice(insertAt, 0, liveRow(stepInTask ? { ...live, step: null } : live, ctx))
-        // at work with nothing of it to show yet; an action in progress or a request waiting for the owner says so itself
-        else if (busy && !liveInTask && !/class="oc pending"|card ask waiting/.test(html[insertAt - 1] || '')) html.splice(insertAt, 0, working())
+        html = renderFeed(all, ctx)
         if (!html.length) html.push(emptyState(app))
     }
     // Preserve active text selection during streaming updates (avoid wiping user drag/selection)

@@ -194,9 +194,18 @@ export function mergeChatRecords(existing = [], incoming = []) {
     return merged
 }
 
-// The rows of a chat, as HTML, from its records in order.
-// ctx: {name, titles, thinking (show thinking), busy (a turn is running in this chat)}
-export function rows(records, ctx) {
+function hasTrailingUnrepliedArtifact(records) {
+    for (let i = records.length - 1; i >= 0; i--) {
+        const ev = records[i] && records[i].event
+        if (ev === 'artifact') return true
+        if (ev === 'user' || ev === 'reply' || ev === 'interrupted') return false
+    }
+    return false
+}
+
+// Pure single-source-of-truth projection from chat records + live state -> typed feed rows + single active phase
+// (Plan B / T3 Code model: when an activity group is open and busy, its header owns the ONLY spinner in the feed).
+export function deriveFeedModel(records, ctx = {}) {
     const out = [], approvals = new Map()
     const pendingArtifacts = new Map()
     let group = null // the run of actions being gathered
@@ -208,9 +217,8 @@ export function rows(records, ctx) {
         for (const a of group.actions) {
             if (a.synthetic && !a.end) {
                 const steps = Array.isArray(a.steps) ? a.steps : []
-                // Match t3code MessagesTimeline.logic.ts: only mark the group failed when the
-                // latest substantive step failed (mid-turn probe failures that later recovered
-                // remain marked on their individual rows without marking the whole group failed).
+                // Only mark the group failed when the latest substantive step failed (mid-turn probe
+                // failures that later recovered stay marked on their own rows).
                 const substantive = steps.filter((s) => s && (s.kind === 'skill' || s.kind === 'error' || (s.kind === 'cell' && isStepFailed(s))))
                 const latest = substantive.length ? substantive[substantive.length - 1] : steps[steps.length - 1]
                 a.end = isStepFailed(latest) ? 'failed' : 'done'
@@ -224,7 +232,7 @@ export function rows(records, ctx) {
         if (!pendingArtifacts.size) return
         for (const { rec, idx } of pendingArtifacts.values()) {
             const awaiting = !!rec.request_approval && !records.slice(idx + 1).some((x) => x.event === 'user')
-            push({ html: artifactCard(rec, awaiting), artifact: true })
+            push({ kind: 'artifact', html: artifactCard(rec, awaiting), artifact: true })
         }
         pendingArtifacts.clear()
     }
@@ -233,12 +241,12 @@ export function rows(records, ctx) {
         const ev = r.event
         if (HIDDEN.has(ev)) continue
         if (ev === 'action') {
-            if (!group) { group = { actions: [] }; out.push(group) }
+            if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
             group.actions.push({ seq: r.seq, verb: r.verb, call: call(r), args: r.verb === 'task' ? { goal: r.goal, ...(r.send ? { send: r.send } : {}) } : r.args, object: r.object, start: r.time, steps: [] })
         } else if (ev === 'task_step') {
             let open = group && [...group.actions].reverse().find((a) => a.verb === 'task' && !a.end)
             if (!open) {
-                if (!group) { group = { actions: [] }; out.push(group) }
+                if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
                 open = {
                     seq: r.seq,
                     verb: 'task',
@@ -268,7 +276,7 @@ export function rows(records, ctx) {
             if (open) Object.assign(open, done)
             else {
                 // an outcome whose action was said elsewhere (a task that ended later, a skill the tree ran)
-                if (!group) { group = { actions: [] }; out.push(group) }
+                if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
                 group.actions.push({ seq: r.seq, verb: r.verb, call: `${r.verb || 'action'}()`, start: r.time, ...done })
             }
         } else if (ev === 'action_result') {
@@ -292,66 +300,66 @@ export function rows(records, ctx) {
             const wrapAttr = r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"`
             if (r.optimistic) {
                 // Optimistic placeholder must never prematurely settle an active synthetic tool group.
-                out.push({ html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
+                out.push({ kind: 'html', optimistic: true, html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
             } else {
-                push({ html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
+                push({ kind: 'html', html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
             }
         } else if (ev === 'reply') {
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`
                 + `<button type="button" class="ma" data-act="msg-regen" data-arg="${r.seq}" aria-label="${tt('重新生成', 'Regenerate')}" data-tip="${tt('重新生成', 'Regenerate')}">${icon('retry', 12)}</button>`
                 + `</span></div>`
-            push({ html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
+            push({ kind: 'html', html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
             flushArtifacts()
         } else if (ev === 'event') {
             const d = r.data || {}
             if (d.text && (d.name || d.from)) {
-                push({ html: `<div class="pe say"><small><span class="k event">${L('event')}</span> · ${esc(d.name || d.from)}</small><div class="tx">${esc(d.text)}</div></div>` })
+                push({ kind: 'html', html: `<div class="pe say"><small><span class="k event">${L('event')}</span> · ${esc(d.name || d.from)}</small><div class="tx">${esc(d.text)}</div></div>` })
             } else {
                 const kind = r.kind === 'calendar' ? L('calendar') : L('event')
-                push({ html: line('event', kind, esc(eventText(r))) })
+                push({ kind: 'html', html: line('event', kind, esc(eventText(r))) })
             }
         } else if (ev === 'calendar') {
             const e = r.entry || {}
-            push({ html: line('event', L('calendar'), esc([e.title, e.at ? when(e.at) : ''].filter(Boolean).join(' · '))) })
+            push({ kind: 'html', html: line('event', L('calendar'), esc([e.title, e.at ? when(e.at) : ''].filter(Boolean).join(' · '))) })
         } else if (ev === 'reaction') {
             const t = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
-            push({ html: line('reaction', L('reaction'), esc(t)) })
+            push({ kind: 'html', html: line('reaction', L('reaction'), esc(t)) })
         } else if (ev === 'woken') {
             const why = (r.why || []).map((w) => (typeof w === 'string' ? w : w.why || w.kind || JSON.stringify(w))).join(', ')
-            push({ html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet') })
+            push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet') })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
-            push({ html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)) })
+            push({ kind: 'html', html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)) })
         } else if (ev === 'summary') {
-            push({ html: summaryCard(r) })
+            push({ kind: 'html', html: summaryCard(r) })
         } else if (ev === 'artifact') {
             pendingArtifacts.set(String(r.name || 'implementation_plan.md'), { rec: r, idx: ri })
         } else if (ev === 'channel' && r.owner_code) {
             // binding the owner in a channel: the words are the channel package's own (text: {en, zh})
             const how = (r.text && (typeof r.text === 'object' ? tt(r.text.zh || r.text.en, r.text.en || r.text.zh) : r.text))
                 || tt(`请使用你的账号向 ${ctx.name} 发送下方绑定码。`, `Send the code below to ${ctx.name} from your own account in a private chat.`)
-            push({ html: `<div class="pe card"><div class="ah"><b>${tt('绑定渠道账号', 'Bind your account in this channel')}</b><span class="code">${esc(r.owner_code)}</span></div><p>${esc(how)}</p>`
+            push({ kind: 'html', html: `<div class="pe card"><div class="ah"><b>${tt('绑定渠道账号', 'Bind your account in this channel')}</b><span class="code">${esc(r.owner_code)}</span></div><p>${esc(how)}</p>`
                 + (r.expires ? `<small class="exp">${tt(`有效期至 ${clock(r.expires)}。`, `Valid until ${clock(r.expires)}.`)}</small>` : '') + `</div>` })
         } else if (ev === 'channel' && r.pairing) {
             // someone the agent does not know wrote to it: the owner lets them in, or lets the code run out
             const who = r.pairing.name || r.pairing.user || tt('有人', 'Someone')
-            push({ html: `<div class="pe card"><div class="ah"><b>${tt(`${esc(who)} 请求与 ${esc(ctx.name)} 私聊`, `${esc(who)} requested to message ${esc(ctx.name)}`)}</b><span class="code">${esc(r.pairing.code || '')}</span></div>`
+            push({ kind: 'html', html: `<div class="pe card"><div class="ah"><b>${tt(`${esc(who)} 请求与 ${esc(ctx.name)} 私聊`, `${esc(who)} requested to message ${esc(ctx.name)}`)}</b><span class="code">${esc(r.pairing.code || '')}</span></div>`
                 + `<p>${''}${r.pairing.expires ? ' ' + tt(`有效期至 ${clock(r.pairing.expires)}。`, `Valid until ${clock(r.pairing.expires)}.`) : ''}</p>`
                 + `<div class="na"><button type="button" class="pri" data-act="pair" data-arg="${esc(r.account || '')}" data-code="${esc(r.pairing.code || '')}">${tt('批准', 'Approve')}</button><button type="button" data-act="customizations" data-arg="connectors">${tt('MCP 与连接器…', 'MCP & Connectors…')}</button></div></div>` })
         } else if (ev === 'review') {
-            push({ html: line('review', L('review'), esc(r.text || r.note || '')) })
+            push({ kind: 'html', html: line('review', L('review'), esc(r.text || r.note || '')) })
         } else if (ev === 'approval') {
             const known = approvals.get(r.code)
             if (known) { Object.assign(known.data, r); continue }
-            const row = { approval: true, data: { ...r } }
+            const row = { kind: 'approval', approval: true, data: { ...r } }
             approvals.set(r.code, row); push(row)
         } else if (ev === 'asleep' || ev === 'spending_limit') {
             if (lastLimit === out.length - 1 && lastLimit >= 0) continue
             lastLimit = out.length
-            push({ html: limitCard(r.fix) })
+            push({ kind: 'html', html: limitCard(r.fix) })
         } else if (ev === 'done') {
-            if (r.note) push({ html: line('quiet', tt('完成', 'done'), esc(r.note), 'quiet') })
+            if (r.note) push({ kind: 'html', html: line('quiet', tt('完成', 'done'), esc(r.note), 'quiet') })
         } else if (ev === 'error') {
             // a turn that failed gets the card; a failure of work in the background is one line
             if (r.job) {
@@ -361,35 +369,76 @@ export function rows(records, ctx) {
                     if (records[k].event === 'user') break
                     if (records[k].event === 'action' || records[k].event === 'outcome') { hadActions = true; break }
                 }
-                push({ failed: r, hadActions })
+                push({ kind: 'failed', failed: r, hadActions })
             }
-            else push({ html: line('failed', tt('出错', 'error'), esc(r.error)) })
+            else push({ kind: 'html', html: line('failed', tt('出错', 'error'), esc(r.error)) })
         } else if (ev === 'life') {
             if (r.state === 'started' || r.state === 'stopped') continue // the host starting and quitting: bookkeeping
             const s = { paused: tt('已暂停', 'paused'), resumed: tt('已继续', 'resumed'), 'own paused': tt('已暂停自主运行', 'autonomous mode paused'), 'own resumed': tt('已恢复自主运行', 'autonomous mode resumed') }[r.state] || r.state
-            push({ html: line('quiet', tt('状态', 'state'), esc(s), 'quiet') })
+            push({ kind: 'html', html: line('quiet', tt('状态', 'state'), esc(s), 'quiet') })
         } else if (ev === 'interrupted') {
             // what it had written when it was stopped stays on the screen
-            if (r.text) push({ html: `<div class="pe say cut" data-seq="${r.seq}"><small>${esc(ctx.name)} · ${tt('已停止', 'Stopped')}</small><div class="md">${markdown(r.text)}</div></div>` })
+            if (r.text) push({ kind: 'html', html: `<div class="pe say cut" data-seq="${r.seq}"><small>${esc(ctx.name)} · ${tt('已停止', 'Stopped')}</small><div class="md">${markdown(r.text)}</div></div>` })
             const idx = records.indexOf(r)
             const canResume = !!r.resumable_run && !ctx.busy && !records.slice(idx + 1).some((x) => x.event === 'user')
             const resumeBtn = canResume ? ` <button type="button" class="b" data-act="turn-continue">${icon('play', 12)}${tt('继续未完成任务', 'Continue task')}</button>` : ''
-            push({ html: line('quiet', tt('已停止', 'stopped'), esc(r.reason || tt('已停止生成，已完成的操作已保留。', 'Generation stopped; completed actions were kept.')) + resumeBtn, 'quiet') })
+            push({ kind: 'html', html: line('quiet', tt('已停止', 'stopped'), esc(r.reason || tt('已停止生成，已完成的操作已保留。', 'Generation stopped; completed actions were kept.')) + resumeBtn, 'quiet') })
             flushArtifacts()
         }
     }
-    if (!ctx.busy) settleSynthetic()
+    const live = ctx.live || null
+    const hasStreamingReply = Boolean(live && live.text)
+    if (!ctx.busy || hasStreamingReply) settleSynthetic()
     flushArtifacts()
+
     let last = null
     for (let i = out.length - 1; i >= 0; i--) {
-        if (!out[i].artifact) { last = out[i]; break }
+        if (!out[i].artifact && !out[i].optimistic) { last = out[i]; break }
     }
-    return out.map((row, rowIdx) => {
+    const hasWaitingApproval = Boolean(last && last.kind === 'approval' && (!last.data.state || last.data.state === 'waiting'))
+    const hasOpenActivity = Boolean(last && last.kind === 'activity' && last.actions.some((a) => !a.end))
+
+    // Single active phase state machine (total partition — guarantees at most ONE active indicator in the feed).
+    let phase = 'idle'
+    if (hasWaitingApproval) phase = 'waiting_approval'
+    else if (hasStreamingReply) phase = 'replying'
+    else if (ctx.busy && hasOpenActivity) phase = 'activity_group'
+    else if (live && (live.step || live.reasoning || ctx.busy)) phase = 'standalone_live'
+    else if (ctx.busy) phase = 'standalone_working'
+
+    const recordHtml = out.map((row, rowIdx) => {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)
         if (row.failed) return failedCard(row.failed, row.hadActions)
-        return activity(row.actions, ctx.busy && row === last, rowIdx, ctx)
+        return activity(row.actions, phase === 'activity_group' && row === last, rowIdx, ctx)
     })
+
+    let insertAt = recordHtml.length
+    if (hasTrailingUnrepliedArtifact(records)) {
+        while (insertAt > 0 && out[insertAt - 1] && out[insertAt - 1].artifact) insertAt--
+    }
+
+    const html = recordHtml.slice()
+    const now = typeof ctx.now === 'number' ? ctx.now : null
+    if (phase === 'replying') {
+        html.splice(insertAt, 0, liveRow({ ...live, step: null }, ctx, now))
+    } else if (phase === 'standalone_live') {
+        html.splice(insertAt, 0, liveRow(live, ctx, now))
+    } else if (phase === 'standalone_working') {
+        html.splice(insertAt, 0, working())
+    }
+
+    return { phase, recordHtml, html, insertAt }
+}
+
+// The rows of a chat's persisted records (without trailing standalone live/working indicator).
+export function rows(records, ctx) {
+    return deriveFeedModel(records, ctx).recordHtml
+}
+
+// Full rendered feed HTML (records + single mutually-exclusive active phase indicator if applicable).
+export function renderFeed(records, ctx) {
+    return deriveFeedModel(records, ctx).html
 }
 
 function line(kind, labelText, html, cls = '') {
@@ -749,7 +798,7 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '', thinking = true }
     if (k === 'think') {
         const n = s.call ? tt(`第 ${s.call} 步`, `Step ${s.call}`) : tt('思考中', 'Thinking')
         const m = s.model ? ` · ${s.model}` : ''
-        const mark = isLastLive ? '<span class="spin"></span>' : '<span class="ts-ok">·</span>'
+        const mark = isLastLive ? '<span class="ts-live-dot" aria-hidden="true">·</span>' : '<span class="ts-ok">·</span>'
         const cls = isLastLive ? 'live' : (hasSkills ? 'dim ts-quiet' : 'dim')
         return `<div class="ts-row ${cls}">${mark}<span class="ts-t">${esc(n)} · ${isLastLive ? tt('思考中…', 'thinking…') : tt('已思考', 'thought')}${esc(m)}</span></div>`
     }
@@ -821,7 +870,7 @@ function formatLiveLabel(step) {
     return isGenericSkillWord(raw) ? tt('工作中', 'Working') : raw
 }
 
-function renderLiveStep(step, now = null) {
+function renderLiveStep(step, now = null, { spin = true } = {}) {
     if (!step) return ''
     const labelText = formatLiveLabel(step)
     if (!labelText) return ''
@@ -834,7 +883,14 @@ function renderLiveStep(step, now = null) {
             : ''
         durHtml = `<span class="ts-dur" data-since="${esc(String(sinceNum))}">${esc(initial)}</span>`
     }
-    return `<div class="ts-row live ts-live-step" data-step-key="live"><span class="spin"></span><span class="ts-t">${esc(labelText)}</span>${durHtml}</div>`
+    const lead = spin ? '<span class="spin"></span>' : '<span class="ts-live-dot" aria-hidden="true">●</span>'
+    return `<div class="ts-row live ts-live-step" data-step-key="live">${lead}<span class="ts-t">${esc(labelText)}</span>${durHtml}</div>`
+}
+
+function renderLiveThoughtRow(reasoning) {
+    const snippet = clipSingleLine(reasoning, 120)
+    if (!snippet) return ''
+    return `<div class="ts-row ts-thought-live" data-step-key="live-thought"><span class="ts-live-dot" aria-hidden="true">·</span><span class="ts-t">${esc(snippet)}</span></div>`
 }
 
 function taskSummaryText(steps) {
@@ -855,12 +911,16 @@ function taskSummaryBadge(steps) {
 }
 
 // One action, opening to its structured input and output.
-function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
+// Plan B (T3 Code / Codex model): when synthetic & running, the header owns the ONLY spinner
+// and surfaces the active live action ("Running ...", "Thinking", or "Working") + count + elapsed timer.
+function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
     const given = a.args && typeof a.args === 'object' && Object.keys(a.args).length ? a.args : a.object
     const steps = Array.isArray(a.steps) ? a.steps : []
     const hasSkills = steps.some((s) => s && s.kind === 'skill')
     const showThinking = ctx.thinking !== false
     const grouped = groupTaskSteps(steps, { thinking: showThinking })
+    const liveStep = liveInfo && liveInfo.step ? liveInfo.step : null
+    const liveReasoning = !liveStep && liveInfo && liveInfo.reasoning ? String(liveInfo.reasoning) : ''
     const stepKeyOf = (item) => {
         const ref = item.mergedRead ? item.chunks[0] : item.step
         const seq = ref && ref.seq != null ? ref.seq : item.keyIdx
@@ -873,13 +933,18 @@ function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
             : stepLine(item.step, isLastLive, { hasSkills, dk: stepDk(item), thinking: showThinking }),
         stepKeyOf(item),
     )
-    const liveRowHtml = !a.end && liveStep ? renderLiveStep(liveStep, now) : ''
+    // Inside the expanded list, in-flight step/thought uses a calm dot indicator (never a second spinner).
+    const expandedLiveHtml = !a.end
+        ? (liveStep
+            ? renderLiveStep(liveStep, now, { spin: false })
+            : (liveReasoning && showThinking ? renderLiveThoughtRow(liveReasoning) : ''))
+        : ''
     const hasInput = given !== undefined && given !== null && given !== ''
     const stepHeading = (!a.synthetic || hasInput)
         ? `<div class="dk">${esc(tt(`执行步骤 (${grouped.length})`, `Steps (${grouped.length})`))}</div>`
         : ''
-    const stepLog = grouped.length || liveRowHtml
-        ? `${stepHeading}<div class="ts-list">${grouped.map((it, idx) => renderItem(it, !a.end && !liveRowHtml && idx === grouped.length - 1)).join('')}${liveRowHtml}</div>`
+    const stepLog = grouped.length || expandedLiveHtml
+        ? `${stepHeading}<div class="ts-list">${grouped.map((it, idx) => renderItem(it, !a.end && !expandedLiveHtml && idx === grouped.length - 1)).join('')}${expandedLiveHtml}</div>`
         : ''
     const body = [
         hasInput ? `<div class="dk">${esc(tt('输入', 'Input'))}</div><pre>${esc(pretty(given))}</pre>` : '',
@@ -892,13 +957,13 @@ function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
     const took = dur ? `<span class="tk">${dur}</span>` : ''
     let head
     if (a.synthetic && !a.orphan) {
-        // Single-line collapsible header: when an in-flight tool row already renders its own spinner
-        // and label right underneath, keep the group header calm ("Working · N steps · elapsed") so
-        // there is never a duplicate command line or two concurrent spinners.
         const countText = taskSummaryText(steps)
         const countHtml = countText ? `<span class="tk">${esc(countText)}</span>` : ''
         if (!a.end) {
-            const labelText = tt('工作中', 'Working')
+            const liveLabel = liveStep
+                ? clipSingleLine(formatLiveLabel(liveStep), 72)
+                : (liveReasoning ? tt('思考中', 'Thinking') : '')
+            const labelText = liveLabel || tt('工作中', 'Working')
             const startNum = a.start != null && Number.isFinite(Number(a.start)) ? Number(a.start) : null
             let liveElapsedHtml = ''
             if (startNum != null) {
@@ -907,8 +972,7 @@ function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
                     : ''
                 liveElapsedHtml = `<span class="tk ts-elapsed" data-since="${esc(String(startNum))}" data-min-sec="1">${esc(initial)}</span>`
             }
-            const headSpin = liveRowHtml ? '' : '<span class="spin"></span>'
-            head = `${headSpin}<span class="t ts-sum">${esc(labelText)}</span>${countHtml}${liveElapsedHtml}`
+            head = `<span class="spin"></span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}${liveElapsedHtml}`
         } else if (a.end === 'done') {
             const labelText = dur ? tt(`已工作 ${dur}`, `Worked for ${dur}`) : tt('已完成', 'Done')
             head = `<span class="ts-ok">✓</span><span class="t ts-sum">${esc(labelText)}</span>${countHtml}`
@@ -923,11 +987,13 @@ function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
         const stepBadge = (a.end || hasSkills) ? taskSummaryBadge(steps) : ''
         head = `<span class="k action">${L('action')}</span><span class="t">${esc(a.call)}</span>${stepBadge}${took}${badge(a.end)}`
     }
-    // While running & collapsed, show a compact live preview (CSS hides it when <details open>).
+    // While running & collapsed, show recent completed steps (and calm live thought snippet when thinking).
+    // Do not repeat liveStep here since the running header above already surfaces it.
     const recentGrouped = grouped.slice(-5)
     const hiddenCount = Math.max(0, grouped.length - recentGrouped.length)
-    const liveSteps = !a.end && (grouped.length || liveRowHtml)
-        ? `<div class="task-live">${hiddenCount ? `<div class="ts-more">${esc(tt(`前面还有 ${hiddenCount} 步`, `+${hiddenCount} earlier steps`))}</div>` : ''}${recentGrouped.map((it, i, arr) => renderItem(it, !liveRowHtml && i === arr.length - 1)).join('')}${liveRowHtml}</div>`
+    const previewThoughtHtml = !a.end && !liveStep && liveReasoning && showThinking ? renderLiveThoughtRow(liveReasoning) : ''
+    const liveSteps = !a.end && (grouped.length || previewThoughtHtml)
+        ? `<div class="task-live">${hiddenCount ? `<div class="ts-more">${esc(tt(`前面还有 ${hiddenCount} 步`, `+${hiddenCount} earlier steps`))}</div>` : ''}${recentGrouped.map((it, i, arr) => renderItem(it, !liveStep && !previewThoughtHtml && i === arr.length - 1)).join('')}${previewThoughtHtml}</div>`
         : ''
     return body ? `<details class="act"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${head}</summary><div class="ad">${body}</div></details>${liveSteps}` : `<div class="act"><div class="sum">${head}</div></div>${liveSteps}`
 }
@@ -937,15 +1003,15 @@ function action(a, dk = '', liveStep = null, now = null, ctx = {}) {
 function activity(actions, live, rowIdx = 0, ctx = {}) {
     const actKey = (a, i) => (a.seq != null ? `act:${a.seq}` : `act:${rowIdx}:${i}`)
     const now = typeof ctx.now === 'number' ? ctx.now : null
-    const liveStep = live && ctx.live && ctx.live.step ? ctx.live.step : null
+    const liveInfo = live && ctx.live ? ctx.live : null
     let lastOpenIdx = -1
-    if (liveStep) {
+    if (liveInfo) {
         for (let i = actions.length - 1; i >= 0; i--) {
             if (!actions[i].end) { lastOpenIdx = i; break }
         }
     }
-    if (actions.length === 1) return `<div class="pe acts one">${action(actions[0], actKey(actions[0], 0), lastOpenIdx === 0 ? liveStep : null, now, ctx)}</div>`
-    const list = actions.map((a, i) => action(a, actKey(a, i), i === lastOpenIdx ? liveStep : null, now, ctx)).join('')
+    if (actions.length === 1) return `<div class="pe acts one">${action(actions[0], actKey(actions[0], 0), lastOpenIdx === 0 ? liveInfo : null, now, ctx)}</div>`
+    const list = actions.map((a, i) => action(a, actKey(a, i), i === lastOpenIdx ? liveInfo : null, now, ctx)).join('')
     if (live) return `<div class="pe acts">${list}</div>`
     const counts = {}
     for (const a of actions) counts[a.end || 'pending'] = (counts[a.end || 'pending'] || 0) + 1
