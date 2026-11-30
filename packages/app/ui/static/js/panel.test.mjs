@@ -1,0 +1,404 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+// Minimal DOM / Web API harness for panel.js (Node 24+: never assign globalThis.navigator)
+function makeClassList(initial = []) {
+    const set = new Set(initial)
+    return {
+        add: (...names) => names.forEach((n) => set.add(n)),
+        remove: (...names) => names.forEach((n) => set.delete(n)),
+        toggle: (n, force) => {
+            if (force === undefined) {
+                if (set.has(n)) { set.delete(n); return false }
+                set.add(n); return true
+            }
+            if (force) set.add(n); else set.delete(n)
+            return !!force
+        },
+        contains: (n) => set.has(n),
+    }
+}
+
+function makeEl(tag = 'div', cls = '') {
+    let html = ''
+    const attrs = new Map()
+    const listeners = new Map()
+    const children = []
+    let focused = false
+    const el = {
+        tagName: tag.toUpperCase(),
+        className: cls,
+        classList: makeClassList(cls ? cls.split(/\s+/).filter(Boolean) : []),
+        dataset: {},
+        style: {},
+        hidden: false,
+        scrollTop: 0,
+        parentNode: null,
+        children,
+        htmlWrites: [],
+        get innerHTML() { return html },
+        set innerHTML(val) {
+            html = String(val ?? '')
+            el.htmlWrites.push(html)
+            el._subEls.clear()
+        },
+        _subEls: new Map(),
+        setAttribute(k, v) { attrs.set(k, String(v)) },
+        getAttribute(k) { return attrs.get(k) ?? null },
+        removeAttribute(k) { attrs.delete(k) },
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, [])
+            listeners.get(type).push(fn)
+        },
+        appendChild(child) {
+            child.parentNode = el
+            children.push(child)
+            return child
+        },
+        removeChild(child) {
+            const idx = children.indexOf(child)
+            if (idx >= 0) children.splice(idx, 1)
+            child.parentNode = null
+            return child
+        },
+        append(...nodes) {
+            for (const n of nodes) if (n && typeof n === 'object') el.appendChild(n)
+        },
+        remove() {
+            if (el.parentNode) el.parentNode.removeChild(el)
+        },
+        focus() { focused = true; document.activeElement = el },
+        get _focused() { return focused },
+        querySelector(sel) {
+            if (sel === '.pg-panel-head') return el._head || null
+            if (sel === '.pg-pane') return el._pane || null
+            if (sel === '.sp-home-body') {
+                if (!html.includes('sp-home-body')) return null
+                if (!el._subEls.has('.sp-home-body')) {
+                    const body = makeEl('div', 'sp-home-body')
+                    const m = html.match(/<div class="sp-home-body">([\s\S]*)<\/div><\/div><\/div>$/)
+                    if (m) body.innerHTML = m[1]
+                    body.htmlWrites = []
+                    const origDesc = Object.getOwnPropertyDescriptor(body, 'innerHTML')
+                    Object.defineProperty(body, 'innerHTML', {
+                        get: () => origDesc.get.call(body),
+                        set: (v) => {
+                            origDesc.set.call(body, v)
+                            html = html.replace(
+                                /<div class="sp-home-body">[\s\S]*<\/div><\/div><\/div>$/,
+                                `<div class="sp-home-body">${v}</div></div></div>`,
+                            )
+                        },
+                    })
+                    el._subEls.set('.sp-home-body', body)
+                }
+                return el._subEls.get('.sp-home-body')
+            }
+            if (sel === '.sp-search-in') {
+                if (!html.includes('sp-search-in')) return null
+                if (!el._subEls.has('.sp-search-in')) el._subEls.set('.sp-search-in', makeEl('input', 'sp-search-in'))
+                return el._subEls.get('.sp-search-in')
+            }
+            if (sel === '.br-url') {
+                if (!html.includes('br-url')) return null
+                if (!el._subEls.has('.br-url')) el._subEls.set('.br-url', makeEl('input', 'br-url'))
+                return el._subEls.get('.br-url')
+            }
+            if (sel === '[data-host]') {
+                if (!el._subEls.has('[data-host]')) el._subEls.set('[data-host]', makeEl('div', 'term-host'))
+                return el._subEls.get('[data-host]')
+            }
+            if (sel === '[data-log]') {
+                if (!el._subEls.has('[data-log]')) el._subEls.set('[data-log]', makeEl('div', 'term-log'))
+                return el._subEls.get('[data-log]')
+            }
+            if (sel === '[data-meta]') {
+                if (!el._subEls.has('[data-meta]')) el._subEls.set('[data-meta]', makeEl('span', 'term-meta'))
+                return el._subEls.get('[data-meta]')
+            }
+            if (sel === '.term-in') {
+                if (!el._subEls.has('.term-in')) el._subEls.set('.term-in', makeEl('input', 'term-in'))
+                return el._subEls.get('.term-in')
+            }
+            if (sel === 'pre') {
+                if (!el._subEls.has('pre')) el._subEls.set('pre', makeEl('pre', 'term'))
+                return el._subEls.get('pre')
+            }
+            return null
+        },
+        querySelectorAll() { return [] },
+    }
+    return el
+}
+
+const storageMap = new Map()
+const mainEl = makeEl('div', 'pg-main')
+const headEl = makeEl('div', 'pg-panel-head')
+const paneEl = makeEl('div', 'pg-pane')
+const panelEl = makeEl('section', 'pg-panel')
+panelEl._head = headEl
+panelEl._pane = paneEl
+const ovFloatEl = makeEl('div', 'pg-ov-float')
+const termDrawerEl = makeEl('div', 'pg-term-drawer')
+const bodyEl = makeEl('body')
+
+globalThis.window = {
+    innerWidth: 1400,
+    innerHeight: 900,
+    addEventListener() {},
+}
+globalThis.location = { search: '', href: 'http://127.0.0.1:8781/' }
+globalThis.history = { replaceState() {} }
+globalThis.sessionStorage = {
+    getItem: () => null,
+    setItem() {},
+}
+globalThis.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)) },
+    removeItem: (k) => { storageMap.delete(k) },
+}
+globalThis.matchMedia = () => ({ matches: true, addEventListener() {} })
+globalThis.requestAnimationFrame = (fn) => { fn(); return 1 }
+globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' })
+globalThis.document = {
+    body: bodyEl,
+    documentElement: makeEl('html'),
+    activeElement: null,
+    createElement: (tag) => makeEl(tag),
+    querySelector(sel) {
+        if (sel === '.pg-main') return mainEl
+        if (sel === '.pg-panel') return panelEl
+        if (sel === '.pg-ov-float') return ovFloatEl
+        if (sel === '.pg-term-drawer') return termDrawerEl
+        if (sel === '.pg-pane .sp-search-in') return paneEl.querySelector('.sp-search-in')
+        if (sel === '.pg-pane .br-url') return paneEl.querySelector('.br-url')
+        return null
+    },
+    querySelectorAll: () => [],
+}
+
+// Track live EventSource instances to assert HTTP/1.1 connection pool hygiene.
+const eventSources = []
+class FakeEventSource {
+    constructor(url) {
+        this.url = url
+        this.closed = false
+        this.listeners = new Map()
+        this.onmessage = null
+        eventSources.push(this)
+    }
+    addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, [])
+        this.listeners.get(type).push(fn)
+    }
+    emit(data) {
+        if (!this.closed && this.onmessage) this.onmessage({ data: JSON.stringify(data) })
+    }
+    close() {
+        this.closed = true
+    }
+}
+globalThis.EventSource = FakeEventSource
+
+let fetchHandler = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}' })
+globalThis.fetch = (url, opts) => fetchHandler(String(url), opts || {})
+
+const panel = await import('./panel.js')
+
+function makeApp(chat = 'chat-1') {
+    return {
+        identity: { id: 'gemini' },
+        chat,
+        records: { [chat]: [] },
+        isDraft: () => false,
+        updateWorkspaceStats() {},
+    }
+}
+
+function deferred() {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    return { promise, resolve }
+}
+
+test('switching to already-open tabs and opening newtab never flashes loading when cached or local', async () => {
+    const app = makeApp('chat-cache-test')
+    const overviewSnap = {
+        identity: 'gemini',
+        chat: 'chat-cache-test',
+        workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
+        tools: [
+            { id: 'changes', label: 'Review', available: true, badge: 1 },
+            { id: 'files', label: 'Files', available: true },
+            { id: 'terminal', label: 'Terminal', available: true },
+            { id: 'plugins', label: 'Plugins', available: true },
+        ],
+        artifacts: [],
+        pull_requests: [],
+        background_tasks: [],
+        goals: [],
+    }
+    let slowOverview = null
+    let slowFiles = null
+    let slowChanges = null
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/overview')) {
+            if (slowOverview) await slowOverview.promise
+            return { ok: true, status: 200, json: async () => overviewSnap }
+        }
+        if (url.startsWith('/api/app/place_tree')) {
+            if (slowFiles) await slowFiles.promise
+            return { ok: true, status: 200, json: async () => ({ folder: 'harness-policy', root: '/repo', entries: [{ name: 'README.md', path: 'README.md', dir: false }] }) }
+        }
+        if (url.startsWith('/api/app/place_changes')) {
+            if (slowChanges) await slowChanges.promise
+            return { ok: true, status: 200, json: async () => ({ folder: 'harness-policy', branch: 'main', files: [{ path: 'a.js', status: 'M', added: 1, removed: 0, diff: '+hi' }] }) }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    // Warm overview, files, and changes caches once
+    panel.open(app, 'home')
+    await new Promise((r) => setTimeout(r, 10))
+    panel.open(app, 'files')
+    await new Promise((r) => setTimeout(r, 10))
+    panel.open(app, 'changes')
+    await new Promise((r) => setTimeout(r, 10))
+    panel.open(app, 'browser')
+    await new Promise((r) => setTimeout(r, 10))
+
+    // Now make backend slow/pending — switching to any already-open tab or opening newtab must render immediately with ZERO loading spinner
+    slowOverview = deferred()
+    slowFiles = deferred()
+    slowChanges = deferred()
+
+    paneEl.htmlWrites = []
+    panel.openNewTab(app, { focusInput: true })
+    assert.equal(paneEl.htmlWrites.some((h) => h.includes('st-load')), false, 'newtab must render cached overview immediately without loading spinner')
+    assert.ok(paneEl.innerHTML.includes('sp-search-in'), 'newtab renders search launcher immediately')
+    const searchEl = paneEl.querySelector('.sp-search-in')
+    assert.equal(searchEl._focused, true, 'newtab focuses search input immediately without waiting for network')
+
+    // Complete background overview refresh: must patch .sp-home-body in-place without wiping search input
+    const writesBeforeRefresh = paneEl.htmlWrites.length
+    slowOverview.resolve()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(paneEl.htmlWrites.length, writesBeforeRefresh, 'background overview refresh updates .sp-home-body without replacing whole pane')
+
+    // Switch back to already-open files tab while /api/app/place_tree is pending
+    paneEl.htmlWrites = []
+    panel.activateTab(app, 'files')
+    assert.equal(paneEl.htmlWrites.some((h) => h.includes('st-load')), false, 'already-open files tab must not flash loading')
+    assert.ok(paneEl.innerHTML.includes('README.md'), 'already-open files tab renders cached tree immediately')
+
+    // Switch back to already-open changes tab while /api/app/place_changes is pending
+    paneEl.htmlWrites = []
+    panel.activateTab(app, 'changes')
+    assert.equal(paneEl.htmlWrites.some((h) => h.includes('st-load')), false, 'already-open changes tab must not flash loading')
+    assert.ok(paneEl.innerHTML.includes('a.js'), 'already-open changes tab renders cached diff immediately')
+
+    // Switch back to already-open browser tab (find its br_* id from head HTML)
+    const brMatch = headEl.innerHTML.match(/data-tab-id="(br_\d+)"/)
+    assert.ok(brMatch, 'browser tab exists in header')
+    paneEl.htmlWrites = []
+    panel.activateTab(app, brMatch[1])
+    assert.equal(paneEl.htmlWrites.some((h) => h.includes('st-load')), false, 'already-open browser tab must never show loading')
+    assert.ok(paneEl.innerHTML.includes('br-bar'), 'browser tab renders synchronously')
+
+    // Clicking the already-active tab again is a no-op
+    paneEl.htmlWrites = []
+    panel.activateTab(app, brMatch[1])
+    assert.equal(paneEl.htmlWrites.length, 0, 're-clicking the active tab must not rebuild DOM')
+
+    slowFiles.resolve()
+    slowChanges.resolve()
+})
+
+test('failed file and artifact loads show retryable error instead of permanent loading spinner', async () => {
+    const app = makeApp('chat-fail-test')
+    let fileShouldFail = true
+    let artShouldFail = true
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/place_file')) {
+            if (fileShouldFail) return { ok: false, status: 500, statusText: 'Server Error', json: async () => ({ error: 'disk read failed' }) }
+            return { ok: true, status: 200, json: async () => ({ path: 'broken.js', lines: 1, size: 10, text: 'const x = 1', language: 'javascript' }) }
+        }
+        if (url.startsWith('/api/app/artifact')) {
+            if (artShouldFail) return { ok: false, status: 404, statusText: 'Not Found', json: async () => ({ error: 'artifact missing' }) }
+            return { ok: true, status: 200, json: async () => ({ name: 'plan.md', text: '# Plan' }) }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    await panel.openFile(app, 'broken.js')
+    assert.equal(paneEl.innerHTML.includes('st-load'), false, 'failed file tab must not stay stuck on loading')
+    assert.ok(paneEl.innerHTML.includes('st-problem'), 'failed file tab shows error state')
+    assert.ok(paneEl.innerHTML.includes('data-act="tool-retry"'), 'failed file tab offers retry action')
+
+    // Switch to another tab and back: still shows retryable error, never stuck loading
+    panel.openBrowserTab(app)
+    panel.activateTab(app, 'file:broken.js')
+    assert.equal(paneEl.innerHTML.includes('st-load'), false)
+    assert.ok(paneEl.innerHTML.includes('st-problem'))
+
+    // Retry succeeds and renders file content
+    fileShouldFail = false
+    await panel.render(app, { force: true })
+    assert.ok(paneEl.innerHTML.includes('broken.js'))
+    assert.equal(paneEl.innerHTML.includes('st-problem'), false)
+
+    // Same contract for artifacts
+    await panel.openArtifact(app, 'plan.md')
+    assert.equal(paneEl.innerHTML.includes('st-load'), false, 'failed artifact tab must not stay stuck on loading')
+    assert.ok(paneEl.innerHTML.includes('st-problem'))
+    artShouldFail = false
+    await panel.render(app, { force: true })
+    assert.ok(paneEl.innerHTML.includes('art-view'))
+})
+
+test('terminal drawer keeps at most one active EventSource and resumes from lastSeq', async () => {
+    eventSources.length = 0
+    let seqId = 0
+    fetchHandler = async (url, opts) => {
+        if (url === '/api/app/terminal' && opts.method === 'POST') {
+            const body = JSON.parse(opts.body || '{}')
+            if (body.action === 'open') {
+                const id = `term-${++seqId}`
+                return { ok: true, status: 200, text: async () => JSON.stringify({ id, cwd: '/repo', shell: 'pwsh', pty: 'pipe' }) }
+            }
+            return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    const app = makeApp('term-chat-1')
+    panel.openTerminal(app)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(eventSources.filter((es) => !es.closed).length, 1, 'one EventSource open for active chat terminal')
+    const es1 = eventSources[0]
+    es1.emit({ seq: 3, data: Buffer.from('hello\n').toString('base64') })
+
+    // Switching to another chat closes the first chat's EventSource so HTTP/1.1 connection pool cannot exhaust
+    app.chat = 'term-chat-2'
+    await panel.syncTerminal(app)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(es1.closed, true, 'previous chat terminal EventSource is closed on chat switch')
+    assert.equal(eventSources.filter((es) => !es.closed).length, 1, 'at most one terminal EventSource open across chats')
+
+    // Closing the drawer pauses all terminal EventSources
+    panel.closeTerminal(app)
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(eventSources.filter((es) => !es.closed).length, 0, 'all terminal EventSources closed when drawer hides')
+
+    // Re-opening chat-1 resumes its terminal stream with after=3
+    app.chat = 'term-chat-1'
+    panel.openTerminal(app)
+    await new Promise((r) => setTimeout(r, 15))
+    const openStreams = eventSources.filter((es) => !es.closed)
+    assert.equal(openStreams.length, 1)
+    assert.match(openStreams[0].url, /id=term-1/, 'reuses existing terminal session')
+    assert.match(openStreams[0].url, /after=3/, 'resumes stream after last received sequence number')
+
+    panel.closeTerminal(app)
+})

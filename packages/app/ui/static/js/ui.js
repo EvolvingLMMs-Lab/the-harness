@@ -308,7 +308,9 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
         const role = it.checked === undefined ? 'menuitem' : 'menuitemradio'
         const grp = it.group ? ` data-grp="${esc(it.group.toLowerCase())}"` : ''
         return `<button type="button" role="${role}"${it.checked === undefined ? '' : ` aria-checked="${it.checked ? 'true' : 'false'}"`} tabindex="-1" data-i="${i}"${inFoot ? ' data-foot="1"' : ''}${grp} class="mi${it.checked ? ' on' : ''}${it.danger ? ' danger' : ''}"${it.disabled ? ' disabled' : ''}>`
-            + `<span class="mk">${it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 14) : ''}</span><span class="ml"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>`
+            + `<span class="mk">${it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 14) : ''}</span>`
+            + (it.avatarHtml ? `<span class="ma">${it.avatarHtml}</span>` : '')
+            + `<span class="ml"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>`
             + (it.right ? `<span class="mr">${esc(it.right)}</span>` : '') + (it.keys ? `<kbd>${esc(it.keys)}</kbd>` : '') + `</button>`
     }
     const renderBody = () => {

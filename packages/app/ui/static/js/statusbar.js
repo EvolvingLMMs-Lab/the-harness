@@ -85,8 +85,9 @@ export function draw(app) {
     const ws = (app.workspaceStats && app.workspaceStats[app.chat]) || {}
     const branch = row.branch || ws.branch || ''
     const day = app.usage.today || {}
+    const budgetOk = app.usage?.budget_available !== false && day.budget_available !== false
     const spent = Number(day.cost_usd) || 0
-    const showSpend = spent > 0
+    const showSpend = budgetOk && spent > 0
 
     const leftParts = []
     if (branch) {

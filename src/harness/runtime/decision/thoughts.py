@@ -17,12 +17,14 @@ class ThoughtCancelled(Exception):
 
 class Thought:
     def __init__(self, role, trigger, chat, system, messages, *, timeout,
-                 revision=0, origin=None, owner=None, call=None, invoke=None, account=None, source=None):
+                 revision=0, origin=None, owner=None, call=None, invoke=None, account=None, source=None,
+                 tools=None):
         self.id = uuid.uuid4().hex
         self.role, self.trigger = role, trigger
         self.origin, self.owner, self.revision, self.call = origin, owner, revision, call
         self.chat, self.system, self.messages = chat, system, deepcopy(messages)
         self.invoke = invoke
+        self.tools = deepcopy(tools) if tools is not None else None
         # The spending account the call is charged to (spending.py), checked before it starts.
         self.account, self.source = account, source
         # None (or non-finite) timeout means no wall-clock deadline (unlimited interactive turn).
@@ -81,12 +83,16 @@ class Thought:
         if self.invoke is not None:
             return self.invoke(self)
         options = {"cancellation": self.cancellation} if isinstance(self.chat, ChatModel) else {}
+        if self.tools is not None and isinstance(self.chat, ChatModel):
+            options["tools"] = self.tools
         reply = self.chat.complete(self.system, self.messages, **options)
         if isinstance(reply, ChatReply):
             return reply
         return ChatReply(reply.text, usage=getattr(reply, "usage", None) or {},
                          response_id=getattr(reply, "response_id", None), seconds=getattr(reply, "seconds", 0.0),
-                         reasoning=getattr(reply, "reasoning", ""))
+                         reasoning=getattr(reply, "reasoning", ""),
+                         reasoning_details=getattr(reply, "reasoning_details", None),
+                         tool_calls=list(getattr(reply, "tool_calls", None) or ()))
 
 
 class ThoughtQueue:

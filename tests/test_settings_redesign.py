@@ -237,20 +237,20 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             data_dir = Path(tmp) / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
             agents_root = Path(tmp) / "agents"
-            saved = model_list.models(data_dir, {
+            api_saved = model_list.models(data_dir, {
                 "action": "save",
-                "provider": "acp:claude-code",
+                "provider": "anthropic",
                 "model": "claude-opus-4-6",
                 "name": "Claude Opus 4.6",
             })
-            claude_entry = next(r for r in saved if r["model"] == "claude-opus-4-6")
+            api_entry = next(r for r in api_saved if r["provider"] == "anthropic")
             default_saved = model_list.models(data_dir, {
                 "action": "save",
                 "provider": "acp:claude-code",
                 "model": "default",
                 "name": "its own default",
             })
-            acp_default_entry = next(r for r in default_saved if r["model"] == "default")
+            acp_default_entry = next(r for r in default_saved if r["provider"] == "acp:claude-code")
             orphan_hash = "f543bed437cadee0df864cd46273732d5d3689ab0123456789abcdef01234567"
 
             with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": str(data_dir)}):
@@ -266,29 +266,108 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                     + json.dumps({"cost_usd": 0.025, "priced": True}) + "\n",
                     encoding="utf-8",
                 )
-                ident.set_setting("model", claude_entry["id"])
+                ident.set_setting("model", api_entry["id"])
 
                 row = ident.to_dict()
                 self.assertEqual(row["places_count"], 2)
+                self.assertTrue(row["budget_available"])
+                self.assertEqual(row["model_provider"], "anthropic")
                 self.assertAlmostEqual(row["today_cost_usd"], 0.15, places=6)
-                self.assertEqual(row["model"], claude_entry["id"])
+                self.assertEqual(row["model"], api_entry["id"])
                 self.assertEqual(row["model_name"], "Claude Opus 4.6")
 
-                # Unresolved ACP default resolves to adapter name rather than "its own default"
+                # Unresolved ACP default resolves to adapter name and marks budget unavailable
                 ident.set_setting("model", acp_default_entry["id"])
-                self.assertEqual(ident.to_dict()["model_name"], "claude-code")
+                acp_row = ident.to_dict()
+                self.assertEqual(acp_row["model_name"], "claude-code")
+                self.assertEqual(acp_row["model_provider"], "acp:claude-code")
+                self.assertFalse(acp_row["budget_available"])
+                self.assertIsNone(acp_row["today_cost_usd"])
 
                 # Orphan 64-char SHA-256 entry ID must never leak as model_name
                 ident.set_setting("model", orphan_hash)
                 self.assertEqual(ident.to_dict()["model_name"], "")
 
-                # Untouched identity stays read-only: no limits.json created, zero places/cost
+                # Untouched identity inheriting global API default stays read-only with $0.00
                 idle = state.Identity("grok", root=agents_root)
                 idle_row = idle.to_dict()
                 self.assertEqual(idle_row["places_count"], 0)
+                self.assertTrue(idle_row["budget_available"])
                 self.assertEqual(idle_row["today_cost_usd"], 0.0)
                 self.assertEqual(idle_row["model_name"], "")
                 self.assertFalse((idle.directory / "usage" / "limits.json").exists())
+
+                # When global default switches to ACP, inheriting identities also become budget_available=False
+                (data_dir / "config.toml").write_text(
+                    '[model]\nprovider = "acp:claude-code"\nmodel = "default"\n',
+                    encoding="utf-8",
+                )
+                inherited_acp = idle.to_dict()
+                self.assertFalse(inherited_acp["budget_available"])
+                self.assertEqual(inherited_acp["model_provider"], "acp:claude-code")
+                self.assertIsNone(inherited_acp["today_cost_usd"])
+
+    def test_acp_usage_endpoint_and_tui_cli_views_hide_or_mark_unavailable(self):
+        from unittest import mock
+        from harness import model_list
+        from harness.problems import Problem
+        from harness.tui import agent as tui_agent
+        from harness_agent import frontends, host as agent_host
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            agents_root = Path(tmp) / "agents"
+            saved = model_list.models(data_dir, {
+                "action": "save",
+                "provider": "acp:antigravity",
+                "model": "default",
+                "name": "Antigravity CLI",
+            })
+            acp_entry = saved[0]
+            with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": str(data_dir)}):
+                ident = state.Identity("gemini", root=agents_root)
+                ident.set_setting("model", acp_entry["id"])
+                with mock.patch.object(agent_host, "_identity", return_value=ident):
+                    resp = agent_host.usage(None, {"identity": "gemini", "range": "today"})
+                    self.assertFalse(resp["budget_available"])
+                    self.assertFalse(resp["today"]["budget_available"])
+                    with self.assertRaises(Problem) as raised:
+                        agent_host.usage(None, {"identity": "gemini", "raise_today": 10})
+                    self.assertEqual(raised.exception.code, "budget_unavailable")
+
+        # TUI /usage rows show "不可用" / "Unavailable" and never "$0.00"
+        acp_usage = {
+            "budget_available": False,
+            "start": "2026-11-30",
+            "end": "2026-11-30",
+            "cost_usd": 0.0,
+            "plan_usd": 0.0,
+            "seconds": 12.0,
+            "calls": {"total": 3, "priced": 0, "plan": 3, "unpriced": 0},
+            "days": [{"date": "2026-11-30", "cost_usd": 0.0, "calls": 3}],
+            "by_chat": [],
+            "by_model": [],
+            "by_task": [],
+            "today": {"date": "2026-11-30", "cost_usd": 0.0, "daily_budget": 0.0, "budget_available": False},
+        }
+        zh_lines = "\n".join(tui_usage.rows(acp_usage, "今天", lang="zh"))
+        en_lines = "\n".join(tui_usage.rows(acp_usage, "Today", lang="en"))
+        self.assertIn("今日额度   不可用", zh_lines)
+        self.assertIn("费用不可用", zh_lines)
+        self.assertNotIn("$0.00", zh_lines)
+        self.assertIn("Today's limit   Unavailable", en_lines)
+        self.assertIn("Cost unavailable", en_lines)
+        self.assertNotIn("$0.00", en_lines)
+
+        # TUI chat status spend() omits spend for ACP
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None, "budget": None}), "")
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0, "budget": 0.0}), "")
+
+        # CLI calendar_lines omits budget header for ACP
+        cal_text = "\n".join(frontends.calendar_lines({"entries": [], "paused_own": False}, usage=acp_usage, name="gemini"))
+        self.assertNotIn("no daily limit", cal_text)
+        self.assertNotIn("$0.00", cal_text)
 
     def test_tui_identity_summary_and_model_label_never_leak_hash(self):
         orphan_hash = "f543bed437cadee0df864cd46273732d5d3689ab0123456789abcdef01234567"
@@ -310,6 +389,10 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
         self.assertEqual(tui_settings.identity_summary(named, "zh"), "4 个环境 · $0.00 今天")
         self.assertEqual(tui_settings.identity_summary(named, "en"), "4 places · $0.00 today")
         self.assertEqual(tui_settings.identity_model_label(named, "en"), "Claude Opus 4.6")
+
+        acp = {**named, "budget_available": False, "today_cost_usd": None}
+        self.assertEqual(tui_settings.identity_summary(acp, "zh"), "4 个环境")
+        self.assertEqual(tui_settings.identity_summary(acp, "en"), "4 places")
 
 
 if __name__ == "__main__":

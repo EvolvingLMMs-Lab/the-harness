@@ -34,6 +34,8 @@ def live(answer: dict):
         step = None
     return {"job": found.get("job"), "text": str(found.get("text") or ""),
             "reasoning": str(found.get("reasoning") or ""), "since": found.get("since"),
+            "thinking_since": found.get("thinking_since"),
+            "thinking_seconds": found.get("thinking_seconds"),
             "step": step}
 
 

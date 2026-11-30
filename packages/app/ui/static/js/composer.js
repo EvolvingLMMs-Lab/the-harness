@@ -1131,11 +1131,20 @@ export async function loadSources({ found = false } = {}) {
 }
 const chatRow = (app) => app.row()
 const entry = (id) => sources.models.find((m) => m.id === id)
-const defaultEntry = () => { const llm = (sources.status || {}).llm || {}; return entry(llm.id) || (llm.model ? llm : null) }
+const identityModelId = (app) => (app && app.identity && app.identity.model) || ''
+const defaultEntry = (app) => models.resolveDefaultEntry(sources.models, sources.status, identityModelId(app))
 // A model by its own name; its source is said beside it, never in its place (models.js).
 const shownName = (m) => models.modelLabel(m)
-const ready = () => { const llm = (sources.status || {}).llm; return !llm || llm.ready !== false }
-const current = (app) => entry(chatRow(app).model) || defaultEntry()
+const ready = (app) => {
+    const idMod = identityModelId(app)
+    if (idMod && (entry(idMod) || sources.models.find((m) => m.model === idMod))) return true
+    const llm = (sources.status || {}).llm
+    return !llm || llm.ready !== false
+}
+const current = (app) => models.resolveChatModel(sources.models, sources.status, {
+    chatModel: chatRow(app).model || '',
+    identityModel: identityModelId(app),
+})
 
 const effectiveOptVal = (row, opt) => {
     const saved = row && row.model_options && row.model_options[opt.id]
@@ -1226,7 +1235,7 @@ export async function pickModel(app, anchor) {
 }
 
 function buildModelCatalogData(app, extraCatalog, onPickDone) {
-    const base = defaultEntry(), active = current(app)
+    const base = defaultEntry(app), active = current(app)
     const listed = sources.models.filter((m) => m.enabled !== false)
     const setUp = () => { closeModelPop(); closeMenu(); onboarding.modelDialog(app, { after: () => app.refresh() }) }
     let picking = false
@@ -1607,7 +1616,7 @@ async function choose(app, id, effort, modelOptions) {
         if (!go) return
     }
     // effort and model_options belong to the chosen model: switching models starts from the new model's defaults
-    const next = entry(id) || defaultEntry() || {}
+    const next = entry(id) || defaultEntry(app) || {}
     const level = effort !== undefined ? effort : same ? row.effort : null
     const rawOpts = modelOptions !== undefined ? modelOptions : same ? (row.model_options || null) : null
     const cleanOpts = {}
@@ -2332,7 +2341,7 @@ export function draw(app) {
     sendButton.dataset.tip = busy ? tt('排队发送', 'Queue message') : tt('发送', 'Send')
     sendButton.setAttribute('aria-label', sendButton.dataset.tip)
     // until the models were read once, nothing is said about them (a host that does not answer is not "no model")
-    const model = $('.pick.model'), m = current(app), usable = !sources.read || (ready() && !!m)
+    const model = $('.pick.model'), m = current(app), usable = !sources.read || (ready(app) && !!m)
     if (!sources.read) {
         model._html = ''
         model.textContent = tt('模型', 'Model')
@@ -2392,4 +2401,4 @@ export function draw(app) {
     }
     drawQueue(app)
 }
-export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready() } : { name: sources.read ? tt('选择模型', 'Select model') : '', id: '', usable: !sources.read } }
+export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready(app) } : { name: sources.read ? tt('选择模型', 'Select model') : '', id: '', usable: !sources.read } }

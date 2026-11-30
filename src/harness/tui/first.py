@@ -374,31 +374,33 @@ def preferences_step(directory, *, identity=None) -> None:
     settings file in the live data directory), updates per-identity overrides so they do not
     silently shadow what was just configured."""
     from pathlib import Path
-    from .. import settings
+    from .. import model_list, settings
     from ..paths import data as active_data
 
     if "agent" not in settings.SCHEMA:
         return
     changes = {}
-    try:
-        raw_budget = prompt("  Daily spending limit in US$ [Enter = no limit]: ").strip()
-        if raw_budget:
-            budget = float(raw_budget)
-            if budget >= 0:
-                changes["daily_budget"] = budget
-                if budget > 0:
-                    raw_reserve = prompt("  Reserved for you in US$ [Enter = none]: ").strip()
-                    if raw_reserve:
-                        reserve = float(raw_reserve)
-                        if reserve >= 0:
-                            changes["reserve"] = reserve
-        raw_calls = prompt("  Daily unpriced calls limit [Enter = no limit]: ").strip()
-        if raw_calls:
-            calls = int(raw_calls)
-            if calls >= 0:
-                changes["daily_calls"] = calls
-    except (ValueError, KeyboardInterrupt, EOFError):
-        return
+    budget_ok = not providers.is_agent(model_list.provider_of(directory))
+    if budget_ok:
+        try:
+            raw_budget = prompt("  Daily spending limit in US$ [Enter = no limit]: ").strip()
+            if raw_budget:
+                budget = float(raw_budget)
+                if budget >= 0:
+                    changes["daily_budget"] = budget
+                    if budget > 0:
+                        raw_reserve = prompt("  Reserved for you in US$ [Enter = none]: ").strip()
+                        if raw_reserve:
+                            reserve = float(raw_reserve)
+                            if reserve >= 0:
+                                changes["reserve"] = reserve
+            raw_calls = prompt("  Daily unpriced calls limit [Enter = no limit]: ").strip()
+            if raw_calls:
+                calls = int(raw_calls)
+                if calls >= 0:
+                    changes["daily_calls"] = calls
+        except (ValueError, KeyboardInterrupt, EOFError):
+            return
     picked = select("Acting on its own?",
                     ["Off\tonly when called", "Only to learn\tbackground learning only", "On\tscheduled & proactive tasks"],
                     default=0, leave="Esc for Off")

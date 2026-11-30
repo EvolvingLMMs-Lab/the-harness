@@ -11,7 +11,8 @@ approvals.rules; runtime/safety/approval.py holds the levels and the asking):
 
 Two are sensitive steps (approval.SENSITIVE), which always wait for the user and are refused
 where nobody can answer: opening a file that holds credentials, and deleting outside its
-folder.
+folder, by itself or with a command it runs (one that names such a file, or a delete command
+given a path outside its folder).
 
 In the kernel an audit hook sees each such step before it happens and asks the conversation
 (install); there Programs decides: never refuses, allow lets it through, ask_each asks
@@ -31,25 +32,33 @@ from pathlib import Path
 import sys
 import threading
 
+from harness.paths import data
 from harness.runtime.safety.approval import LEVELS
 
 ACTIONS = ("command", "network", "write")
 DEFAULT_LEVEL = "allow"
 # Folders and files that hold credentials, by name.
 _CREDENTIAL_FOLDERS = frozenset((".ssh", ".aws", ".gnupg", ".kube", ".azure"))
-_CREDENTIAL_FILES = frozenset((".env", ".netrc", ".git-credentials", ".harness_env", ".pypirc", "id_rsa", "id_ed25519",
-                               "id_ecdsa", ".credentials.json"))
+_CREDENTIAL_FILES = frozenset((".env", ".netrc", ".git-credentials", ".harness_env", ".pypirc", ".npmrc", "id_rsa",
+                               "id_ed25519", "id_ecdsa", ".credentials.json"))
+# Files that hold credentials by the folder they are in: (folder, file), tools' sign-ins.
+_CREDENTIAL_PLACES = frozenset(((".codex", "auth.json"), ("gh", "hosts.yml"), (".docker", "config.json")))
 _PROCESS_EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.startfile",
                    "pty.spawn")
 _DELETES = ("os.remove", "os.rmdir", "shutil.rmtree")
+# Commands that delete the paths they are given.
+_DELETERS = frozenset(("rm", "rmdir", "unlink", "shred", "del", "erase", "rd", "remove-item"))
 
 
 def credentials(path: str) -> bool:
-    """Whether `path` is a file that holds credentials, by the names such files have."""
+    """Whether `path` is a file that holds credentials, by the names such files have, or
+    the harness's own config.toml (its [keys])."""
     parts = Path(path).parts
     name = parts[-1].lower() if parts else ""
     return (name in _CREDENTIAL_FILES or name.startswith(".env.")
-            or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts[:-1]))
+            or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts[:-1])
+            or len(parts) > 1 and (parts[-2].lower(), name) in _CREDENTIAL_PLACES
+            or name == "config.toml" and os.path.realpath(path) == os.path.realpath(data() / "config.toml"))
 
 
 def level_of(policy: dict, action: str, key: str) -> str:
@@ -191,6 +200,23 @@ def install(allowed: set, writable: list, ask, sending=()) -> None:
         return None if any(resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep)
                            for root in roots) else resolved
 
+    def touches(line, cwd) -> str | None:
+        """The sensitive step a command line is: "credentials" when it names a file of
+        credentials, "deleting" when a delete command in it is given a path outside the
+        folder; else None."""
+        deleting = False
+        for word in line.replace("=", " ").split():
+            word = os.path.expanduser(word.strip("\"'"))
+            if credentials(word):
+                return "credentials"
+            if word in (";", "&&", "||", "|", "&"):
+                deleting = False
+            elif os.path.basename(word).lower().removesuffix(".exe") in _DELETERS:
+                deleting = True
+            elif deleting and not word.startswith("-") and outside(os.path.join(cwd, word)):
+                return "deleting"
+        return None
+
     def command(event, args):
         if event == "os.system":
             line = os.fsdecode(args[0])
@@ -206,7 +232,8 @@ def install(allowed: set, writable: list, ask, sending=()) -> None:
         if any(fnmatchcase(words, pattern) for pattern in sending):
             decide("command", name.removesuffix(".exe"), line[:300], "sending")
             return
-        decide("command", name.removesuffix(".exe"), line[:300])
+        cwd = os.fsdecode(args[2]) if event == "subprocess.Popen" and args[2] else os.getcwd()
+        decide("command", name.removesuffix(".exe"), line[:300], touches(line, cwd))
 
     def hook(event, args):
         if event == "socket.getaddrinfo":

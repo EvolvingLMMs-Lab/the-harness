@@ -5,11 +5,13 @@ import { post, failed } from '../api.js'
 import { on, flash, lock, row, ic, empty, problem } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
+import { renderAvatarPickerHtml, wireAvatarPicker } from '../avatars.js'
 
 export const identity = true
 let c = null
 let modelsList = []
 let globalLlm = {}
+let lastPersona = null
 
 export async function draw(ctx) {
     c = ctx
@@ -19,6 +21,7 @@ export async function draw(ctx) {
         ctx.get('/api/app/models'),
         ctx.get('/api/app'),
     ])
+    lastPersona = p || {}
     const copy = (text) => (text ? ic('copy', tt('复制', 'Copy'), { act: 'copy-text', attrs: `data-arg="${esc(text)}"` }) : '')
     const fact = (label, value, more = '') => row({ title: esc(label), actions: `<span class="fv">${esc(value || '—')}</span>${more}` })
 
@@ -33,7 +36,13 @@ export async function draw(ctx) {
             ? mine
             : tt(`跟随全局默认（${defaultLabel}）`, `Follow global default (${defaultLabel})`)
 
+    const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    const avPreset = (liveIdent && liveIdent.avatar_preset) || (p && p.avatar_preset) || 'ghost-cyan'
+    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!(p && p.has_avatar)
+    const avMtime = (liveIdent && liveIdent.avatar_mtime) || (p && p.avatar_mtime) || 0
+    const avIdent = { id: ctx.id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime }
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
+        + `<div class="sr" data-avatar-row><div><b>${tt('头像', 'Avatar')}</b><small data-av-status role="status"></small></div><div class="ctl">${renderAvatarPickerHtml({ preset: avPreset, existingIdentity: avIdent })}</div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
         + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ label: triggerLabel, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
@@ -50,6 +59,44 @@ export async function draw(ctx) {
 }
 
 export function wire(ctx, pane) {
+    const p = lastPersona || {}
+    const liveIdent = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    const avPreset = (liveIdent && liveIdent.avatar_preset) || p.avatar_preset || 'ghost-cyan'
+    const avHas = liveIdent && typeof liveIdent.has_avatar === 'boolean' ? liveIdent.has_avatar : !!p.has_avatar
+    const avMtime = (liveIdent && liveIdent.avatar_mtime) || p.avatar_mtime || 0
+    const avState = {
+        avatarPreset: avPreset,
+        avatarDataUrl: '',
+        existingHasAvatar: avHas,
+        clearCustomAvatar: false,
+        existingIdentity: { id: ctx.id, avatar_preset: avPreset, has_avatar: avHas, avatar_mtime: avMtime },
+    }
+    const avStatus = pane.querySelector('[data-av-status]')
+    wireAvatarPicker(pane, avState, {
+        onChange: async (st, err) => {
+            if (err) {
+                if (avStatus) avStatus.innerHTML = `<span class="c-failed">${esc(err.message || String(err))}</span>`
+                return
+            }
+            if (avStatus) avStatus.textContent = tt('保存中…', 'Saving…')
+            const body = {
+                identity: ctx.id,
+                ...(st.avatarDataUrl ? { avatar_png_b64: st.avatarDataUrl } : { avatar_preset: st.avatarPreset, clear: !!st.clearCustomAvatar }),
+            }
+            const r = await post('/api/app/avatar', body)
+            if (!r.ok) {
+                if (avStatus) avStatus.innerHTML = `<span class="c-failed">${esc(r.error || tt('保存失败', 'Failed to save'))}</span>`
+                return
+            }
+            st.existingHasAvatar = !!(r.data && r.data.has_avatar)
+            st.existingIdentity = { id: ctx.id, ...(r.data || {}) }
+            st.avatarDataUrl = ''
+            st.clearCustomAvatar = false
+            if (avStatus) avStatus.innerHTML = `<span class="c-done">${tt('已保存', 'Saved')}</span>`
+            setTimeout(() => { if (avStatus) avStatus.textContent = '' }, 2000)
+            if (ctx.app && ctx.app.reloadIdentities) ctx.app.reloadIdentities()
+        },
+    })
     const name = pane.querySelector('[data-rename] input')
     if (name) {
         name.dataset.was = name.value

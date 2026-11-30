@@ -323,6 +323,67 @@ class ContextAndStateSsotTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_api_native_tools_and_acp_share_prompt_and_core_pack_ssot(self):
+        from harness.paths import ROOT
+        from harness.runtime.decision.prompts import assemble_prompt, features_for
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        # 1. Core prompt pack adapts cleanly to native_tools vs legacy text mode
+        core_dir = ROOT / "prompts" / "core"
+        native_feats = features_for({}, embodiment="none", main={"backend": "openrouter", "model": "deepseek/deepseek-v4.1-flash"})
+        text_feats = features_for({}, embodiment="none", main={"backend": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "tool_calling": "text"})
+        self.assertIn("native_tools", native_feats)
+        self.assertNotIn("native_tools", text_feats)
+
+        native_prompt = assemble_prompt(core_dir, [], features=native_feats, embodiment="none")
+        text_prompt = assemble_prompt(core_dir, [], features=text_feats, embodiment="none")
+        self.assertNotIn("<python>", native_prompt)
+        self.assertNotIn("never an XML tag or a native tool call", native_prompt)
+        self.assertIn("python(code=...)", native_prompt)
+        self.assertIn("answer_program(answer=...)", native_prompt)
+        self.assertIn("<python>", text_prompt)
+
+        # 2. Resident Session with native tools uses WAKE_NATIVE + zero <python>/<done> XML tags
+        class _NativeProbeChat(_ScriptedTurnChat):
+            uses_native_tools = True
+
+            def complete(self, system, messages, **options):
+                self.calls.append({
+                    "system": system,
+                    "messages": json.loads(json.dumps(messages, default=str)),
+                    "tools": options.get("tools"),
+                })
+                return SimpleNamespace(
+                    text="All set.",
+                    reasoning="",
+                    reasoning_details=[],
+                    tool_calls=[],
+                    usage={"input_tokens": 20, "output_tokens": 5, "cost_usd": 0.0, "finish_reason": "stop"},
+                    response_id=None,
+                    seconds=0.01,
+                )
+
+        chat = _NativeProbeChat([])
+        life = Life(Identity("default"), model=lambda *a, **k: chat, orient_on_start=False)
+        life.start()
+        try:
+            session = life._session("main")
+            session.chat = chat
+            ans = session.wake("Wake check.", events=())
+            self.assertEqual(ans, "All set.")
+            self.assertEqual(len(chat.calls), 1)
+            sys_text = chat.calls[0]["system"]
+            msg_dump = json.dumps(chat.calls[0]["messages"], ensure_ascii=False)
+            self.assertNotIn("<python>", sys_text)
+            self.assertNotIn("<done>", sys_text)
+            self.assertNotIn("<python>", msg_dump)
+            self.assertNotIn("<done>", msg_dump)
+            self.assertIn("life__intend", msg_dump)
+            self.assertIn("end_turn_silent", sys_text)
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()

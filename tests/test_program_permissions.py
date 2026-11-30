@@ -7,6 +7,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import helpers  # noqa: F401
 from harness.runtime.safety import permissions
@@ -83,6 +84,13 @@ class Decisions(unittest.TestCase):
         self.assertTrue(permissions.credentials(os.path.join("project", ".env.local")))
         self.assertFalse(permissions.credentials(os.path.join("site-packages", "certifi", "cacert.pem")))
 
+    def test_the_harness_keys_and_tools_sign_ins_are_credentials(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"HARNESS_DATA": folder}):
+            self.assertTrue(permissions.credentials(os.path.join(folder, "config.toml")))   # its [keys]
+            self.assertFalse(permissions.credentials(os.path.join(folder, "project", "config.toml")))
+        for path in ((".codex", "auth.json"), (".config", "gh", "hosts.yml"), (".docker", "config.json"), (".npmrc",)):
+            self.assertTrue(permissions.credentials(os.path.join("home", *path)), path)
+
 
 class OnTheMachine(unittest.TestCase):
     """A real kernel: the step is asked about before it happens."""
@@ -127,6 +135,29 @@ class OnTheMachine(unittest.TestCase):
                 "credentials refused: True", "delete refused: True"])
             self.assertEqual(decisions, [("command", False), ("network", False), ("write", False), ("read", False),
                                          ("write", False)])
+            self.assertEqual(sorted(os.listdir(elsewhere)), [".env", "notes.txt"])
+
+    @unittest.skipIf(os.name == "nt", "rm and cat")
+    def test_a_command_that_deletes_elsewhere_or_reads_credentials_is_a_sensitive_step(self):
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) as elsewhere:
+            Path(elsewhere, "notes.txt").write_text("readable", encoding="utf-8")
+            Path(elsewhere, ".env").write_text("KEY=secret", encoding="utf-8")
+            body = "\n".join([
+                "import os, subprocess, tempfile",
+                f"there = {elsewhere!r}",
+                "def attempt(name, words):",
+                "    try:",
+                "        print(name, subprocess.run(words, capture_output=True, text=True).stdout.strip() or 'ran')",
+                "    except PermissionError as error:",
+                "        print(name, 'refused:', 'nobody can be asked' in str(error))",
+                "mine = os.path.join(tempfile.gettempdir(), 'harness-test-own.txt')",
+                "open(mine, 'w').write('x')",
+                "attempt('own', ['rm', mine])",
+                "attempt('delete', ['rm', os.path.join(there, 'notes.txt')])",
+                "attempt('credentials', ['cat', os.path.join(there, '.env')])"])
+            # Every other command is allowed: only the sensitive ones are refused.
+            printed, decisions = self.run_program(body, {"programs": "allow"})
+            self.assertEqual(printed.splitlines(), ["own ran", "delete refused: True", "credentials refused: True"])
             self.assertEqual(sorted(os.listdir(elsewhere)), [".env", "notes.txt"])
 
     def test_what_the_settings_allow_happens(self):

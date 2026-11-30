@@ -18,7 +18,7 @@ import re
 import threading
 import time
 
-from .chats import MAIN
+from .chats import MAIN, outcome_fields
 from .state import read, save
 
 NOTIFY = ("approval", "limit", "failed", "login")
@@ -207,15 +207,19 @@ class Approvals:
             waited.set()
 
     def _to_channel(self, text) -> None:
-        """To the owner's private chat in each channel with a bound owner."""
+        """To the owner's private chat in each channel with a bound owner; a message whose
+        sending was not done is recorded in the main conversation with its outcome."""
         for place in list(self.life.places.values()):
             owner = (getattr(place, "row", {}) or {}).get("owner")
             send = ((self.life.channel_kinds.get(place.id) or {}).get("messages") or {}).get("send")
             if owner and send and hasattr(place, "act") and getattr(place, "online", False):
                 try:
-                    place.act(send, {"text": text}, f"private:{owner}")
-                except Exception:
-                    pass
+                    outcome = place.act(send, {"text": text}, f"private:{owner}")
+                except Exception as error:
+                    outcome = {"end": "failed", "reason": {"code": "harness.error",
+                                                           "text": f"{type(error).__name__}: {error}"}}
+                if outcome.get("end") != "done":
+                    self.life.chats.record(MAIN, "outcome", verb=send, channel=place.id, **outcome_fields(outcome))
 
     # System notifications: four kinds only.
 

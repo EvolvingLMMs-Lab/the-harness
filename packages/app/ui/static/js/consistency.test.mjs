@@ -16,7 +16,7 @@ const read = (rel) => fs.readFileSync(path.join(uiRoot, rel), 'utf8')
 if (!globalThis.location) globalThis.location = { search: '', origin: 'http://localhost' }
 if (!globalThis.navigator) Object.defineProperty(globalThis, 'navigator', { value: { language: 'en' }, configurable: true })
 
-const { providerDisplay, bySource, sourceLabel, filterCatalogModels } = await import('./models.js')
+const { providerDisplay, bySource, sourceLabel, filterCatalogModels, resolveDefaultEntry, resolveChatModel } = await import('./models.js')
 const { usd, formatDuration } = await import('./i18n.js')
 
 test('providerDisplay never duplicates identical vendor and via (e.g. Cursor · Cursor)', () => {
@@ -56,7 +56,7 @@ test('bySource hides redundant unresolved default entries when provider has name
 
 test('all GUI model pickers use unified openModelPicker/modelTriggerHtml with zero raw <select> pickers', () => {
     const modelFiles = [
-        'js/app.js',
+        'js/bot_wizard.js',
         'js/pages/model.js',
         'js/pages/profile.js',
         'js/pages/learned.js',
@@ -144,4 +144,47 @@ test('filterCatalogModels supports multi-keyword search, relevance ranking, exac
 
     const descHit = filterCatalogModels(catalog, 'flagship')
     assert.deepEqual(descHit.items.map((m) => m.id), ['anthropic/claude-opus-4.6'])
+})
+
+test('composer resolves chat model with 3-tier SSOT: chat override -> identity default -> global default', () => {
+    const modelsList = [
+        { id: 'm-dpsk', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+        { id: 'm-gem', provider: 'acp:antigravity', model: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { id: 'm-claude', provider: 'anthropic', model: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6' },
+    ]
+    const status = { llm: { id: 'm-dpsk', provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', ready: true } }
+
+    // 1. Draft / new chat under identity `gemini` (default = Gemini 4 Neon) must show Gemini 4 Neon, not global DeepSeek
+    const defGem = resolveDefaultEntry(modelsList, status, 'm-gem')
+    assert.equal(defGem.id, 'm-gem')
+    assert.equal(resolveChatModel(modelsList, status, { chatModel: '', identityModel: 'm-gem' }).id, 'm-gem')
+
+    // 2. Explicit per-chat override still takes precedence over identity default
+    assert.equal(resolveChatModel(modelsList, status, { chatModel: 'm-claude', identityModel: 'm-gem' }).id, 'm-claude')
+
+    // 3. Identity following global default (empty identityModel) falls back to global status.llm
+    assert.equal(resolveDefaultEntry(modelsList, status, '').id, 'm-dpsk')
+    assert.equal(resolveChatModel(modelsList, status, { chatModel: '', identityModel: '' }).id, 'm-dpsk')
+
+    // 4. Contract: app.js preserves current.model on app.identity and redraws composer on reloadIdentities,
+    //    and composer.js passes app into defaultEntry(app) / ready(app) everywhere.
+    const appJs = read('js/app.js')
+    assert.match(appJs, /model:\s*current\.model \|\| ''/)
+    assert.match(appJs, /app\.reloadIdentities\s*=\s*async\s*\(\)\s*=>\s*\{[^}]*composer\.draw\(app\)/)
+    const composerJs = read('js/composer.js')
+    assert.match(composerJs, /models\.resolveDefaultEntry\(/)
+    assert.match(composerJs, /models\.resolveChatModel\(/)
+    assert.doesNotMatch(composerJs, /defaultEntry\(\s*\)/, 'composer.js must always pass app into defaultEntry(app)')
+    assert.doesNotMatch(composerJs, /ready\(\s*\)/, 'composer.js must always pass app into ready(app)')
+})
+
+test('useIdentity invalidates in-flight pulls/streams with an epoch and updates app.identity before clearing app.last', () => {
+    const appJs = read('js/app.js')
+    assert.match(appJs, /let identityEpoch = 0/, 'app.js must track a monotonic identityEpoch')
+    assert.match(appJs, /function resetIdentitySessionState\(/, 'app.js must centralize identity switch reset')
+    assert.match(appJs, /if \(epoch !== identityEpoch \|\| app\.chat !== chat \|\| app\.identity\.id !== id\) return/, 'applyChatPayload and read must reject stale-epoch responses')
+    assert.match(appJs, /const want = `\$\{epoch\}:\$\{id\}\/\$\{chat\}`/, 'SSE streamKey must include identityEpoch')
+    assert.match(appJs, /const epoch = resetIdentitySessionState\(\{ id, name:/, 'useIdentity must update app.identity and bump identityEpoch before awaiting loadIdentity')
+    assert.match(appJs, /if \(prevId && prevId !== current\.id\) resetIdentitySessionState\(next\)/, 'loadIdentity must also reset cursors on out-of-band identity change')
+    assert.match(appJs, /if \(!pulling \|\| pulling\.epoch !== epoch\)/, 'pull() must not reuse an in-flight pull from a previous identity epoch')
 })

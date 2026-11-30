@@ -20,17 +20,20 @@ import time
 from harness_computer.physical import ONCE_SECONDS
 
 KINDS = ("credentials", "payment", "sending", "deleting", "irreversible")
-# What pressing a button or menu item does, by the words its name starts with.
-PRESSES = (("irreversible", r"(permanently|factory reset|erase all|format)\b"),
-           ("payment", r"(pay|buy|purchase|place (your )?order|check ?out|complete (purchase|order)|subscribe)\b"),
-           ("sending", r"(send|submit|post|publish)\b"),
-           ("deleting", r"(delete|move to (the )?trash|empty (the )?trash)\b"))
+# What pressing a button or menu item does, by the words its name starts with (English, or
+# Chinese, whose words have no spaces between them to end at).
+PRESSES = (("irreversible", r"(permanently|factory reset|erase all|format)\b|(确认|立即)?(永久删除|彻底删除|恢复出厂|抹掉|格式化)"),
+           ("payment", r"(pay|buy|purchase|place (your )?order|check ?out|complete (purchase|order)|subscribe)\b"
+                       r"|(确认|立即|去)?(支付|付款|购买|下单|结算|提交订单|订阅|转账)"),
+           ("sending", r"(send|submit|post|publish)\b|(确认|立即)?(发送|提交|发布|发表)"),
+           ("deleting", r"(delete|move to (the )?trash|empty (the )?trash)\b|(确认)?(删除|移到废纸篓|清空废纸篓|移至回收站|清空回收站)"))
 PRESSABLE = ("button", "menuitem", "link", "checkbox")
 # Apps whose keys send or delete: mail clients (ctrl/command + enter sends) and file
 # managers (delete moves the selection to the trash, shift + delete deletes it).
 MAIL = ("thunderbird", "outlook", "mail", "evolution", "geary", "kmail", "mailspring")
 FILES = ("nautilus", "files", "explorer", "finder", "dolphin", "thunar", "nemo", "pcmanfm", "caja")
-CARD = re.compile(r"\b(card ?number|credit card|debit card|cvc|cvv|security code|expiration|expiry)\b", re.I)
+CARD = re.compile(r"\b(card ?number|credit card|debit card|cvc|cvv|security code|expiration|expiry)\b"
+                  r"|卡号|信用卡|借记卡|银行卡|安全码|有效期", re.I)
 
 
 def kind_of(command: dict, element: dict | None, app: str | None) -> tuple[str, str] | None:
