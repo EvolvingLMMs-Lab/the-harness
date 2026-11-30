@@ -48,15 +48,23 @@ def _read(path: Path) -> dict:
 
 
 def declared(kind: str, worker: str | None = None) -> dict:
-    """The declaration of the space `kind` becomes, from the enabled packages ({} without):
+    """The declaration of the space `kind` becomes, from checkout and enabled packages ({} without):
     the one that names the worker (`worker`, the name its describe gives) when several
     workers drive one kind, else the one that names only the kind."""
+    packages = []
     try:
-        from harness.packages import enabled
+        from harness import paths
 
-        packages = enabled()
-    except Exception:  # no package store here: nothing is declared
-        return {}
+        packages = list(paths.packages())
+    except Exception:
+        packages = []
+    if not packages:
+        try:
+            from harness.packages import enabled
+
+            packages = list(enabled())
+        except Exception:  # no package store here: nothing is declared
+            return {}
     found = []
     for package in packages:
         for name in package.provides.get("spaces", ()):

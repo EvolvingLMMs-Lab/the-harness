@@ -131,6 +131,7 @@ class ContextAndStateSsotTests(unittest.TestCase):
             session = life._session("main")
             ans = session.wake(["test"], [{"kind": "folder.changed", "data": {}}])
             self.assertIsNone(ans)
+            self.assertEqual(len(chat.calls), 1, "end_turn_silent must exit in 1 LLM call without a second roundtrip")
             records = life.chats.read("main")
             self.assertEqual([r for r in records if r.get("event") == "reply"], [])
             done_rows = [r for r in records if r.get("event") == "done"]
@@ -230,6 +231,95 @@ class ContextAndStateSsotTests(unittest.TestCase):
             self.assertNotIn("[Reference context]", second_text)
             self.assertIn("Hi there", second_text)
             self.assertEqual(done_events[-1], ("reply", "Hello owner."))
+        finally:
+            life.close()
+
+    def test_declared_workspace_sending_works_in_fresh_data_dir(self):
+        from harness.runtime.task.run import _sending
+        from harness.space.declarations import declared
+
+        decl = declared("workspace")
+        self.assertIn("sending", decl)
+        cmds = _sending("workspace")
+        self.assertTrue(any("git push" in c for c in cmds), f"missing git push in {cmds!r}")
+
+    def test_workspace_session_routes_sending_and_writes_through_host_approval_mediator(self):
+        import sys
+        ws_root = str(Path(__file__).resolve().parents[1] / "packages" / "workspace")
+        if ws_root not in sys.path:
+            sys.path.insert(0, ws_root)
+        from harness_workspace.session import WorkspaceSession
+
+        class _FakeEnv:
+            def __init__(self):
+                self.calls = []
+
+            def call(self, method, **kwargs):
+                self.calls.append((method, kwargs))
+                return {"executed": True, "state": {"step": 2}, "result": {"status": "exited", "exit_code": 0}}
+
+        sess = object.__new__(WorkspaceSession)
+        sess.state = {"step": 1}
+        sess.episode_id = "ep-1"
+        sess.env = _FakeEnv()
+        sess.sending = ["git push*"]
+        sess.granted = set()
+        sess._host_approval = True
+
+        seen = []
+        # 1. Declined git push -> refused, NEVER reaches env.call("tick", ...)
+        sess._approve_action = lambda req: (seen.append(req), (False, "owner declined push"))[1]
+        res = sess._tick({"type": "run", "command": ["git", "push", "origin", "main"], "cwd": "."}, action_id="a1")
+        self.assertIs(res["executed"], False)
+        self.assertEqual(res["result"]["error"], "approval_required")
+        self.assertIn("owner declined push", res["result"]["message"])
+        self.assertEqual(sess.env.calls, [])
+        self.assertEqual(seen[-1]["input"]["command"], "git push origin main")
+
+        # 2. Refused write in learn mode -> refused, NEVER reaches env.call("tick", ...)
+        sess._approve_action = lambda req: (seen.append(req), (False, "place is in learn mode"))[1]
+        res_w = sess._tick({"type": "write", "path": "calc.py", "text": "x=1"}, action_id="a2")
+        self.assertIs(res_w["executed"], False)
+        self.assertEqual(res_w["result"]["error"], "approval_required")
+        self.assertEqual(sess.env.calls, [])
+
+        # 3. Approved git push -> reaches env.call("tick", ...)
+        sess._approve_action = lambda req: (seen.append(req), (True, "approved"))[1]
+        res_ok = sess._tick({"type": "run", "command": ["git", "push", "origin", "main"], "cwd": "."}, action_id="a3")
+        self.assertIs(res_ok["executed"], True)
+        self.assertEqual(len(sess.env.calls), 1)
+
+    def test_record_wake_trace_classifies_introspective_silent_done_for_policy_compiler(self):
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        work = Path(self._tmp.name) / "demo"
+        work.mkdir()
+        life = Life(Identity("default"), model=lambda: None)
+        life.start()
+        try:
+            row = life.project(str(work))
+            pid = row["id"]
+            cid = f"place-{pid}"
+            if cid not in life.chats.ids():
+                cid = life.chats.new("demo", place=pid)["id"]
+            job = SimpleNamespace(data={"node": "unhandled_world"})
+            ev = {"kind": "folder.changed", "scope": "world", "place": pid, "addressed": False}
+
+            # 3 silent wakes, including one that calls life.remember() + life.end_turn_silent()
+            for i in range(3):
+                t0 = life.clock()
+                if i == 2:
+                    life.chats.record(cid, "action", verb="python", args={"code": "life.remember('k','v')"})
+                    life.chats.record(cid, "action", verb="remember", args={"key": "k"})
+                life.chats.record(cid, "done", note="benign temp churn")
+                life._record_wake_trace(cid, job, [ev], None, t0)
+
+            traces = life.compiler.trace.read()
+            self.assertEqual(len(traces), 3)
+            self.assertTrue(all(t["decision"] == "silent_done" for t in traces), f"traces={traces!r}")
+            distilled = life.compiler.distill()
+            self.assertTrue(distilled["compiled"], f"expected compiled silent node, got {distilled!r}")
         finally:
             life.close()
 

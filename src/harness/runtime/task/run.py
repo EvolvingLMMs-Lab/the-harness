@@ -264,6 +264,7 @@ class TaskRun:
         self.turn_whose = "owner"
         self.spending_source = None
         self.approval_handler = None
+        self._silent_done_note: str | None = None
         self.idle_hibernate_seconds = None
         self.episode = None
         self.summary = None
@@ -1092,6 +1093,23 @@ class TaskRun:
         name = str(request.get("name") or "")
         args = list(request.get("args") or ())
         kwargs = dict(request.get("kwargs") or {})
+        if namespace == "_harness" and name == "approve":
+            req = dict(args[0]) if args and isinstance(args[0], dict) else dict(kwargs)
+            with self._condition:
+                kernel_now, rev = self.kernel, self._revision
+            try:
+                accepted, reason = self._await_host_decision(
+                    req,
+                    lambda: (self.kernel is kernel_now and self._revision == rev
+                             and not self._closing and not self._interrupt),
+                )
+                reply = {"value": {"accepted": bool(accepted), "reason": str(reason or "")}}
+            except Exception as error:
+                reply = {"value": {"accepted": False, "reason": str(error) or type(error).__name__}}
+            kernel = self.kernel
+            if kernel is not None and identifier is not None:
+                kernel.answer(identifier, reply)
+            return
         tools = (self.host_tools or {}).get(namespace) or {}
         fn = tools.get(name) if isinstance(tools, dict) else None
         if not callable(fn):
@@ -1100,6 +1118,10 @@ class TaskRun:
         else:
             try:
                 value = fn(*args, **kwargs)
+                if (namespace == "life" and name == "end_turn_silent"
+                        and isinstance(value, dict) and value.get("silent")):
+                    with self._condition:
+                        self._silent_done_note = str(value.get("note") or "no reply needed")
                 reply = {"value": value}
                 self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=True,
                                 result=value)
@@ -2769,6 +2791,9 @@ class TaskRun:
                     **({"sending": _sending(self.config.embodiment)} if _sending(self.config.embodiment) else {}),
                     # Sending commands the owner approved for this conversation (exact lines).
                     **({"granted": list(runtime["granted"])} if runtime.get("granted") else {}),
+                    # Route sensitive workspace actions (sending, writes) through the host's
+                    # canonical safety & approval mediator when one is attached.
+                    **({"host_approval": True} if callable(self.approval_handler) else {}),
                 }
                 self._kernel_factory = lambda: Kernel(
                     runtime.get("bootstrap", DEFAULT_BOOTSTRAP), kernel_opts,
@@ -2935,6 +2960,7 @@ class TaskRun:
         with self._condition:
             self._turns += 1
             self._turn_told = False
+            self._silent_done_note = None
             if self._turn_began is None:
                 self._turn_began, self._waited = time.perf_counter(), 0.0
                 self._calls_before = summary["model_calls"] + self.agents_usage["model_calls"]
@@ -3043,6 +3069,13 @@ class TaskRun:
             if ended := self._ended_by_unit(loop):
                 return ended
             self._deliver(loop)
+            with self._condition:
+                silent_note = self._silent_done_note
+                self._silent_done_note = None
+            if silent_note is not None:
+                self.result = None
+                self.trace.emit("done", note=silent_note)
+                return "done"
             if ended := self._ended_by_unit(loop):
                 return ended
             self._compact_if_due(loop)

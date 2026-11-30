@@ -52,17 +52,50 @@ class WorkspaceSession(EpisodeCore):
         return any(fnmatchcase(line, pattern) for pattern in self.sending) and line not in self.granted
 
     def _tick(self, command, cameras=None, action_id=None):
-        if command.get("type") in ("run", "start") and self._sends(command.get("command")):
-            msg = (f"{_line(command.get('command'))!r} sends to other people (pushing, publishing): it runs "
+        cmd_type = command.get("type")
+        if cmd_type in ("run", "start") and self._sends(command.get("command")):
+            cmd_line = _line(command.get("command"))
+            msg = (f"{cmd_line!r} sends to other people (pushing, publishing): it runs "
                    "only with the owner's approval, for this exact command. Stop before it and say which "
                    "command waits for approval.")
-            return {
-                "executed": False,
-                **({"action_id": action_id} if action_id is not None else {}),
-                "state": dict(self.state),
-                "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "sending", "reason": msg}]},
-                "result": {"status": "refused", "exit_code": None, "error": "approval_required", "message": msg},
-            }
+            if getattr(self, "_host_approval", False) and callable(getattr(self, "_approve_action", None)):
+                accepted, reason = self._approve_action({
+                    "kind": "execute",
+                    "title": "Run shell command",
+                    "input": {"command": cmd_line, "cwd": command.get("cwd") or "."},
+                })
+                if not accepted:
+                    refusal = reason or msg
+                    return {
+                        "executed": False,
+                        **({"action_id": action_id} if action_id is not None else {}),
+                        "state": dict(self.state),
+                        "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "sending", "reason": refusal}]},
+                        "result": {"status": "refused", "exit_code": None, "error": "approval_required", "message": refusal},
+                    }
+            else:
+                return {
+                    "executed": False,
+                    **({"action_id": action_id} if action_id is not None else {}),
+                    "state": dict(self.state),
+                    "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "sending", "reason": msg}]},
+                    "result": {"status": "refused", "exit_code": None, "error": "approval_required", "message": msg},
+                }
+        elif cmd_type == "write" and getattr(self, "_host_approval", False) and callable(getattr(self, "_approve_action", None)):
+            accepted, reason = self._approve_action({
+                "kind": "edit",
+                "title": f"Write {command.get('path') or 'file'}",
+                "input": {"path": command.get("path") or ""},
+            })
+            if not accepted:
+                refusal = reason or f"write to {command.get('path')!r} was refused"
+                return {
+                    "executed": False,
+                    **({"action_id": action_id} if action_id is not None else {}),
+                    "state": dict(self.state),
+                    "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "safety", "reason": refusal}]},
+                    "result": {"status": "refused", "exit_code": None, "error": "approval_required", "message": refusal},
+                }
         receipt = self.env.call("tick", episode_id=self.episode_id, step=self.state["step"],
                                 command=command, action_id=action_id)
         self.state = receipt["state"]

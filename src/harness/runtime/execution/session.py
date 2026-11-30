@@ -370,8 +370,25 @@ class EpisodeCore:
                 return self.reactive.listing()
 
             self.namespace["reflexes"] = _host_reflexes
+        self._host_approval = bool(options.get("host_approval"))
         self._embodiment_ready(options)
         self.reactive.wake_observer = self._ticker.judge
+
+    def _approve_action(self, request: dict) -> tuple[bool, str]:
+        """Ask the host's canonical safety & approval mediator (TaskRun._host_tool_request
+        -> approval_handler -> Life._mediate_approval) before a sensitive workspace action."""
+        if not getattr(self, "_host_approval", False):
+            return True, ""
+        answer = control.ask_host(
+            "host_tool",
+            namespace="_harness",
+            name="approve",
+            args=[dict(request)],
+            kwargs={},
+        )
+        if isinstance(answer, dict):
+            return bool(answer.get("accepted")), str(answer.get("reason") or "")
+        return bool(answer), ""
 
     # The state: the tree of reflexes is judged when it changes (runtime/reactive/tree.py).
 

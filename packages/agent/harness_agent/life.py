@@ -2719,9 +2719,14 @@ class Life:
                         used_skills.add(sname)
             skills_used = sorted(used_skills)
             verbs_used = sorted(verbs_set)
+            # Introspective/meta-only verbs (checking state, recalling/remembering a quiet note,
+            # calling end_turn_silent) without any visible reply or external action/skill mean
+            # the autonomous decision on the world event was silence (`silent_done`).
+            _internal_verbs = frozenset({"python", "state", "recall", "remember", "end_turn_silent", "intend"})
+            external_verbs = [v for v in verbs_used if v not in _internal_verbs]
             if answer:
                 decision = "replied"
-            elif skills_used or verbs_used:
+            elif skills_used or external_verbs:
                 decision = "acted"
             else:
                 decision = "silent_done"
