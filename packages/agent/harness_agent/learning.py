@@ -96,7 +96,8 @@ multi-axis object combining independent axes worth keeping:
             "code":"Python defining main(event=None, **args) or a function named like the skill",
             "test":"Python using stdlib only that calls the function and raises when it does not work"},
   "tree_evolve": {"op":"add|edit|move|enable|disable|remove","name":"short","about":"condition -> answer",
-                  "when":CONDITION,"do":ANSWER,"under":"learned_reactive|learned_proactive"},
+                  "kind":"leaf|selector|sequence|parallel","policy":"collect|all|any","decorator":null,
+                  "when":CONDITION,"do":ANSWER,"under":"context_assembly|learned_reactive|learned_proactive|<composite>"},
   "practice": {"what":"what you did badly and want to practise","minutes":20}
 }
 Omit any axis that has nothing genuinely reusable (or return {"propose":"nothing","why":"..."}).
@@ -233,6 +234,7 @@ class Learning:
     def turn_ended(self, chat) -> None:
         if self.mode() in ("on", "review_first", "replay_always"):
             now = self.life.clock()
+            self.life._last_activity_at = now
             with self._lock:
                 self.reviews[chat] = now
                 self.state["pending_reviews"] = dict(self.reviews)
@@ -248,34 +250,51 @@ class Learning:
                 return 0
         return 0
 
-    def consolidate_ready(self, now) -> bool:
-        """State-driven consolidation readiness: true when unconsolidated experience pressure has
-        accumulated (turns or new memory growth) AND the agent/owner is idle past cooldown. Zero
-        activity never triggers consolidation (0 idle burn)."""
-        if self._dreaming or self.life.busy or self.life.facts.get("owner_active"):
-            return False
+    def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict:
+        """Pure objective Blackboard measurements for the Behavior Tree (zero hidden thresholds).
+        All quiet-review and consolidation thresholds live explicitly on the tree nodes themselves."""
         last_consolidated = float(self.state.get("last_consolidated") or 0.0)
-        if now - last_consolidated < CONSOLIDATE_COOLDOWN:
-            return False
         last_activity = float(self.state.get("last_activity") or 0.0)
-        if last_activity and now - last_activity < CONSOLIDATE_IDLE:
-            return False
-        turns = int(self.state.get("unconsolidated_turns") or 0)
-        if turns >= CONSOLIDATE_MIN_TURNS:
-            return True
-        if turns >= 1 and (now - last_consolidated) >= CONSOLIDATE_MAX_INTERVAL:
-            return True
+        idle_s = max(0.0, now - last_activity) if last_activity > 0 else max(0.0, now - float(getattr(self.life, "_started_at", now)))
+        since_cons = max(0.0, now - last_consolidated) if last_consolidated > 0 else 1e9
+        uncons_mem = 0
         if hasattr(self.identity, "_all_entries"):
             try:
                 mem_rev = self._memory_revision()
                 last_rev = self.state.get("last_consolidated_memory_rev")
                 if last_rev is None or mem_rev != int(last_rev):
-                    active_mem = self.identity._all_entries(archived=False)
-                    if len(active_mem) >= MEMORY_CONSOLIDATE_MIN_COUNT:
-                        return True
+                    uncons_mem = len(self.identity._all_entries(archived=False))
             except Exception:
-                pass
-        return False
+                uncons_mem = 0
+        out = {
+            "dreaming": bool(self._dreaming),
+            "idle_seconds": round(idle_s, 2),
+            "since_consolidated": round(since_cons, 2),
+            "unconsolidated_turns": int(self.state.get("unconsolidated_turns") or 0),
+            "unconsolidated_memories": uncons_mem,
+            "pending_reviews_count": len(self.reviews),
+        }
+        if chat is not None:
+            ended = self.reviews.get(chat)
+            if ended is not None:
+                last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
+                out["pending_review"] = True
+                out["chat_busy"] = chat in self.life.busy
+                out["chat_quiet_seconds"] = round(max(0.0, now - max(ended, last)), 2)
+            else:
+                out["pending_review"] = False
+                out["chat_busy"] = chat in self.life.busy
+                out["chat_quiet_seconds"] = 0.0
+        return out
+
+    def consolidate_ready(self, now) -> bool:
+        """Evaluate consolidation readiness directly from the Behavior Tree's explicit `dreaming` node."""
+        node = self.life.tree.node("dreaming")
+        if node is None or not node.get("enabled", True):
+            return False
+        from .reactions import holds
+        view = self.life._view(now=now)
+        return holds(node["when"], {**view, "event": None})
 
     def _uses_acp_backend(self) -> bool:
         """True when background learning would fall back to an ACP subscription backend
@@ -296,10 +315,8 @@ class Learning:
         return False
 
     def due_events(self, now) -> list[tuple[str, dict]]:
-        """Due learning lifecycle events (chat.quiet, learning.consolidate_ready) to route through T_0.
-        Runs across ALL backends (API and ACP): API/review_model runs lightweight background review,
-        while ACP reuses the chat's resident session for a silent bounded reflection wake (zero
-        hidden batch processes)."""
+        """Evaluate due learning actions directly against the Behavior Tree's explicit Blackboard
+        conditions (`quiet_review` and `dreaming`) — zero hidden timer thresholds in Python."""
         events: list[tuple[str, dict]] = []
         if self.mode() not in ("on", "review_first", "replay_always"):
             with self._lock:
@@ -308,11 +325,13 @@ class Learning:
                     self.state["pending_reviews"] = {}
                     self._save()
             return events
-        for chat, ended in list(self.reviews.items()):
-            last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
-            if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
-                continue
-            events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
+        from .reactions import holds
+        qnode = self.life.tree.node("quiet_review")
+        if qnode is not None and qnode.get("enabled", True):
+            for chat in list(self.reviews):
+                view = self.life._view(chat=chat, now=now)
+                if holds(qnode["when"], {**view, "event": None}):
+                    events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
         if self.consolidate_ready(now):
             events.append((MAIN, {
                 "kind": "learning.consolidate_ready",

@@ -36,16 +36,25 @@ class LearningTests(TestCase):
         return life
 
     def test_after_a_fix_review_learns_a_skill_that_passed_its_own_test(self):
-        from harness_agent import learning
-
         chat = Recorder(["Fixed: reran only the failing test, then fixed parser.py"])
         review = Recorder([{"propose": "skill", "name": "rerun_failed", "description": "on a CI failure, rerun only "
                             "the failing tests first", "body": "Collect the failing tests from the report.",
                             "code": CODE, "test": TEST}])
         life = self.life(chat, review)
+        # Edit the explicit Behavior Tree `quiet_review` node threshold (zero hidden Python timers)
+        life.tree.edit("quiet_review", when={"all": [
+            {"fact": "pace_ok", "is": True},
+            {"any": [
+                {"event": "chat.quiet"},
+                {"all": [
+                    {"fact": "pending_review", "is": True},
+                    {"fact": "chat_busy", "is": False},
+                    {"fact": "chat_quiet_seconds", "gte": 0},
+                ]},
+            ]},
+        ]})
         life.say("main", "CI failed on test_parser; fix it", wait=True)
-        with mock.patch.object(learning, "REVIEW_QUIET", 0):
-            learned = wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "learned"], 30)
+        learned = wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "learned"], 30)
         self.assertEqual((learned[0]["name"], learned[0]["evidence"]), ("rerun_failed", "own test passed"))
         row = next(r for r in life.learning.skills() if r["name"] == "rerun_failed")
         self.assertEqual(row["evidence"], "own_test")

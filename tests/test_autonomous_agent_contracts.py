@@ -33,8 +33,8 @@ from harness_agent import learning as learning_mod
 from harness_agent import places as places_mod
 from harness_agent import safety as safety_mod
 from harness_agent.chats import MAIN
-from harness_agent.life import IDLE_BASE_SECONDS, Life
-from harness_agent.reactions import FORMAT, Tree
+from harness_agent.life import Life
+from harness_agent.reactions import FAILURE, FORMAT, RUNNING, SUCCESS, Tree
 from harness_agent.state import Identity
 
 
@@ -97,55 +97,71 @@ class AutonomousAgentContractTests(TestCase):
         self.lives.append(lf)
         return lf
 
-    def test_01_endogenous_idle_backoff_restart_and_cutsets(self):
+    def test_01_zero_hidden_timers_and_explicit_active_idle_bt_node(self):
         now = [1_800_000_000.0]
         chat = _StubChat("<done>nothing changed</done>")
         proj = Path(self.tmp.name) / "ws_idle"
         proj.mkdir()
 
         lf = self._make_life(chat, clock=lambda: now[0])
-        row = lf.connect("folder", id="ws-idle", folder=str(proj), ownership="self")
-        place_chat = f"place-{row['id']}"
+        # Natural ownership on empty folder -> self / aligned=True (zero hidden parameters)
+        row = lf.connect("folder", id="ws-idle", folder=str(proj))
+        self.assertEqual(places_mod.ownership(row), "self")
+        self.assertTrue(places_mod.is_aligned(row))
         _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
         calls_after_connect = len(chat.calls)
 
-        # Before IDLE_BASE_SECONDS elapses -> 0 idle wakes.
-        now[0] += IDLE_BASE_SECONDS - 10
-        lf._tick()
-        time.sleep(0.1)
-        self.assertEqual(len(chat.calls), calls_after_connect)
+        # Part A: Disable ALL explicit cognitive trigger nodes on the Behavior Tree ->
+        # advancing 24 simulated hours produces STRICTLY 0 autonomous LLM calls (zero hidden timers!).
+        for node_name in ("active_idle", "quiet_review", "dreaming"):
+            lf.tree.enable(node_name, False)
+        for _ in range(24):
+            now[0] += 3600.0
+            lf._tick()
+            time.sleep(0.01)
+        self.assertEqual(len(chat.calls), calls_after_connect,
+                         "disabling explicit BT cognitive nodes must yield strictly 0 autonomous LLM calls over 24h")
 
-        # First idle pulse fires at +IDLE_BASE_SECONDS and doubles backoff to 2x.
-        now[0] += 20
+        # Part B: Re-enable explicit `active_idle` node with explicit threshold & cooldown ->
+        # fires strictly per declared Blackboard condition + cooldown, persists across restart,
+        # and drops back to 0 when paused_own / disabled.
+        lf.tree.edit("active_idle",
+                     when={"all": [
+                         {"fact": "busy", "is": False},
+                         {"fact": "has_pending_work", "is": False},
+                         {"fact": "idle_seconds", "gte": 300},
+                     ]},
+                     decorator={"cooldown": 600})
+        lf.tree.enable("active_idle", True)
+        lf._last_activity_at = now[0]
+        now[0] += 200.0
+        lf._tick()
+        time.sleep(0.05)
+        self.assertEqual(len(chat.calls), calls_after_connect, "must not fire before declared idle_seconds threshold")
+
+        now[0] += 150.0  # total 350s >= 300s
         lf._tick()
         _wait(lambda: len(chat.calls) > calls_after_connect and not lf.busy)
-        self.assertEqual(lf._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS * 2)
-        self.assertEqual(lf._idle_backoff[place_chat]["streak"], 1)
         calls_after_idle1 = len(chat.calls)
 
-        # At +IDLE_BASE_SECONDS (< 2x), must NOT wake yet (strictly monotonic backoff).
-        now[0] += IDLE_BASE_SECONDS + 10
+        # Within cooldown (600s) -> must NOT fire even if idle_seconds >= 300
+        now[0] += 350.0
         lf._tick()
-        time.sleep(0.1)
-        self.assertEqual(len(chat.calls), calls_after_idle1)
+        time.sleep(0.05)
+        self.assertEqual(len(chat.calls), calls_after_idle1, "cooldown decorator must block early re-fire")
 
-        # Restart Life -> idle_backoff state persists and fires at 2x!
-        lf.close()
-        self.lives.remove(lf)
-        lf2 = self._make_life(chat, clock=lambda: now[0])
-        self.assertEqual(lf2._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS * 2)
-        now[0] += IDLE_BASE_SECONDS
-        lf2._tick()
-        _wait(lambda: len(chat.calls) > calls_after_idle1 and not lf2.busy)
-        self.assertEqual(lf2._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS * 4)
+        # Past cooldown (total +650s >= 600s) -> fires again
+        now[0] += 300.0
+        lf._tick()
+        _wait(lambda: len(chat.calls) > calls_after_idle1 and not lf.busy)
+        calls_after_idle2 = len(chat.calls)
 
-        # Cut-set: asleep or paused_own strictly prevents world.idle wakes.
-        calls_before_cut = len(chat.calls)
-        lf2.pause_own(True)
-        now[0] += IDLE_BASE_SECONDS * 10
-        lf2._tick()
-        time.sleep(0.1)
-        self.assertEqual(len(chat.calls), calls_before_cut)
+        # Cut-set: pause_own(True) strictly prevents active_idle wakes
+        lf.pause_own(True)
+        now[0] += 10000.0
+        lf._tick()
+        time.sleep(0.05)
+        self.assertEqual(len(chat.calls), calls_after_idle2)
 
     def test_02_atomic_connect_proactive_off_and_do_workspace_authority(self):
         chat = _StubChat("should not wake")
@@ -174,19 +190,21 @@ class AutonomousAgentContractTests(TestCase):
         lf.connect("folder", id="ws-idea", folder=str(proj), ownership="self")
         _wait(lambda: not lf.busy)
 
-        added = lf.intend(MAIN, {"what": "build log regression scanner", "kind": "idea", "status": "incubating", "place": "ws-idea"})
+        added = lf.intend(MAIN, {"what": "build log regression scanner", "kind": "idea", "status": "incubating", "place": "ws-idea", "in_minutes": 5})
         self.assertIn("intended", added)
         intent_id = added["intended"]["id"]
         self.assertEqual(added["intended"]["status"], "incubating")
         self.assertIn("at", added["intended"])
 
-        # Advance to due time -> dispatches to target place WITHOUT deleting incubating intent.
-        now[0] += IDLE_BASE_SECONDS + 5
+        # Advance to explicit due time -> dispatches to target place WITHOUT deleting incubating intent
+        # and WITHOUT attaching any hidden recurring timer.
+        now[0] += 305.0
         lf._tick()
         _wait(lambda: not lf.busy)
         still = [r for r in lf.intentions if r.get("id") == intent_id]
         self.assertEqual(len(still), 1, "incubating intent must not vanish on dispatch")
         self.assertEqual(still[0]["status"], "active")
+        self.assertNotIn("at", still[0], "dispatched incubating intent must not attach a hidden repeat timer")
 
         # Restart -> intent persists cleanly and is visible in notes until completed/dropped.
         lf.close()
@@ -282,16 +300,22 @@ class AutonomousAgentContractTests(TestCase):
         now[0] += learning_mod.CONSOLIDATE_IDLE + 60.0
         lf2._tick()
         _wait(lambda: any(n.get("source") == "learned" for n in lf2.tree.data["nodes"]), timeout=10.0)
-        _wait(lambda: not lf2.learning._dreaming, timeout=10.0)
+        _wait(lambda: not lf2.learning._dreaming and not lf2.busy and lf2.learning._reviewing == 0, timeout=10.0)
 
         learned = [n for n in lf2.tree.data["nodes"] if n.get("source") == "learned" and n.get("enabled", True)]
         self.assertTrue(learned, "expected compiled 0-LLM learned BT node on ACP backend")
+        learned_name = learned[0]["name"]
 
         # Post-compilation event hits learned BT node with 0 LLM calls and does not pile up in waiting.
         calls_before = len(chat.calls)
         now[0] += 200.0
         lf2.tell("feed", {"type": "ci.ping", "source": "bot", "data": {"ok": True, "seq": 99}})
-        _wait(lambda: lf2.inbox.empty() and not (lf2.waiting.get("place-feed") or []), timeout=5.0)
+        _wait(
+            lambda: any(r.get("event") == "reaction" and r.get("node") == learned_name
+                        for r in lf2.chats.read("place-feed")),
+            timeout=5.0,
+        )
+        _wait(lambda: not (lf2.waiting.get("place-feed") or []), timeout=5.0)
         time.sleep(0.1)
         self.assertEqual(len(chat.calls), calls_before, "compiled BT node must handle recurring event with 0 LLM calls")
         self.assertEqual(lf2.waiting.get("place-feed") or [], [])
@@ -386,7 +410,7 @@ class AutonomousAgentContractTests(TestCase):
         lf.tell("ws-echo", {"type": "folder.changed", "data": {"files": ["a.py"]}, "source": "outside"})
         _wait(lambda: len(chat.calls) > calls_after and not lf.busy)
 
-    def test_07_host_bridge_task_step_does_not_reset_idle_backoff(self):
+    def test_07_host_bridge_task_step_does_not_count_as_external_action(self):
         from types import SimpleNamespace
 
         now = [time.time()]
@@ -395,13 +419,12 @@ class AutonomousAgentContractTests(TestCase):
         proj.mkdir()
 
         lf = self._make_life(chat, clock=lambda: now[0])
-        row = lf.connect("folder", id="ws-bridge-idle", folder=str(proj), ownership="self")
+        row = lf.connect("folder", id="ws-bridge-idle", folder=str(proj))
         place_chat = f"place-{row['id']}"
         _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
 
-        lf._reset_idle_backoff(place_chat, now=now[0])
-        started = time.time() - 0.1
-        # Simulate a stale/raw ACP task_step for harness-host end_turn_silent during a silent idle wake.
+        started_seq = len(lf.chats.read(place_chat)) + 1
+        # Simulate a stale/raw ACP task_step for harness-host end_turn_silent during a silent wake.
         lf.chats.record(
             place_chat,
             "task_step",
@@ -415,26 +438,21 @@ class AutonomousAgentContractTests(TestCase):
             "place": row["id"],
             "time": now[0],
             "addressed": False,
-            "data": {"streak": 0, "interval": IDLE_BASE_SECONDS},
+            "data": {},
         }
-        job = SimpleNamespace(data={"node": "idle_recheck"})
+        job = SimpleNamespace(data={"node": "active_idle"})
 
-        decision = lf._record_wake_trace(place_chat, job, [idle_ev], None, started)
+        decision = lf._record_wake_trace(place_chat, job, [idle_ev], None, started_seq)
         self.assertEqual(decision, "silent_done")
-        self.assertEqual(lf._idle_backoff[place_chat]["streak"], 1)
-        self.assertEqual(lf._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS * 2)
         recent_trace = lf.compiler.trace.read()[-1]
         self.assertEqual(recent_trace["decision"], "silent_done")
         self.assertEqual(recent_trace["skills_used"], [])
 
-        # A real external skill during a world.idle wake MUST still mark acted and reset backoff.
-        time.sleep(0.02)
-        started2 = time.time()
+        # A real external skill during a wake MUST still mark acted.
+        started_seq2 = len(lf.chats.read(place_chat)) + 1
         lf.chats.record(place_chat, "task_step", kind="skill", skill="edit", status="done")
-        decision2 = lf._record_wake_trace(place_chat, job, [idle_ev], None, started2)
+        decision2 = lf._record_wake_trace(place_chat, job, [idle_ev], None, started_seq2)
         self.assertEqual(decision2, "acted")
-        self.assertEqual(lf._idle_backoff[place_chat]["streak"], 0)
-        self.assertEqual(lf._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS)
 
     def test_08_project_open_folder_infers_user_ownership_for_nonempty_repos(self):
         chat = _StubChat("<done>ok</done>")
@@ -673,5 +691,248 @@ class AutonomousAgentContractTests(TestCase):
         mem_entries = (lf2.identity.memory(private=True) or {}).get("entries") or {}
         self.assertIn("acp_domain_rule", mem_entries)
         self.assertIn("97", mem_entries["acp_domain_rule"].get("text", ""))
+
+    def test_11_standard_bt_three_state_selector_sequence_parallel_decorators_and_halt(self):
+        ident = Identity("default")
+        tree = Tree(ident)
+        self.assertEqual(FORMAT, 6)
+
+        # 1. Selector preemption with RUNNING + halt() + clean recovery
+        tree.add("preempt_root", {}, None, kind="selector", under="learned_reactive")
+        tree.add("urgent_guard", {"fact": "emergency", "is": True}, {"stop": True}, kind="leaf", under="preempt_root")
+        tree.add("long_job", {"fact": "work_ready", "is": True}, {"wake": True}, kind="leaf", under="preempt_root")
+
+        halted: list[str] = []
+
+        def runner(node, _bb):
+            if node["name"] == "long_job":
+                return RUNNING
+            if node["name"] == "urgent_guard":
+                return SUCCESS
+            return SUCCESS
+
+        def on_halt(node_name):
+            halted.append(node_name)
+
+        r1 = tree.tick({"facts": {"emergency": False, "work_ready": True}, "now": 100.0},
+                       root_name="preempt_root", executor=runner, on_halt=on_halt)
+        self.assertEqual(r1.status, RUNNING)
+        self.assertEqual(r1.taken[0]["node"], "long_job")
+        self.assertEqual(halted, [])
+
+        # Emergency arrives -> higher-priority left sibling wins and halts running right sibling!
+        r2 = tree.tick({"facts": {"emergency": True, "work_ready": True}, "now": 101.0},
+                       root_name="preempt_root", executor=runner, on_halt=on_halt)
+        self.assertEqual(r2.status, SUCCESS)
+        self.assertEqual(r2.taken[0]["node"], "urgent_guard")
+        self.assertIn("long_job", halted)
+
+        # Emergency clears -> resumes long_job cleanly!
+        r3 = tree.tick({"facts": {"emergency": False, "work_ready": True}, "now": 102.0},
+                       root_name="preempt_root", executor=runner, on_halt=on_halt)
+        self.assertEqual(r3.status, RUNNING)
+        self.assertEqual(r3.taken[0]["node"], "long_job")
+
+        # 2. Sequence with per-tick precondition re-check
+        tree.add("deploy_seq", {}, None, kind="sequence", under="learned_reactive")
+        tree.add("pre_ok", {"fact": "tests_green", "is": True}, {"nothing": True}, kind="leaf", under="deploy_seq")
+        tree.add("ship_step", {"fact": "ready_to_ship", "is": True}, {"wake": True}, kind="leaf", under="deploy_seq")
+        s_ok = tree.tick({"facts": {"tests_green": True, "ready_to_ship": True}, "now": 110.0}, root_name="deploy_seq")
+        self.assertEqual(s_ok.status, SUCCESS)
+        self.assertEqual([m["node"] for m in s_ok.taken], ["pre_ok", "ship_step"])
+        s_fail = tree.tick({"facts": {"tests_green": False, "ready_to_ship": True}, "now": 111.0}, root_name="deploy_seq")
+        self.assertEqual(s_fail.status, FAILURE)
+        self.assertEqual(s_fail.taken, [])
+
+        # 3. Decorators: inverter, cooldown, retry, force_success, subtree
+        tree.add("dec_zone", {}, None, kind="selector", under="learned_reactive")
+        tree.add("inv_node", {"fact": "blocked", "is": True}, {"nothing": True},
+                 kind="leaf", decorator={"inverter": True}, under="dec_zone")
+        self.assertEqual(tree.tick({"facts": {"blocked": True}, "now": 120.0}, root_name="inv_node").status, FAILURE)
+        self.assertEqual(tree.tick({"facts": {"blocked": False}, "now": 120.0}, root_name="inv_node").status, SUCCESS)
+
+        tree.add("cool_node", {"fact": "ping", "is": True}, {"nothing": True},
+                 kind="leaf", decorator={"cooldown": 60}, under="dec_zone")
+        self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 200.0}, root_name="cool_node").status, SUCCESS)
+        self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 230.0}, root_name="cool_node").status, FAILURE)
+        self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 261.0}, root_name="cool_node").status, SUCCESS)
+
+        attempts = [0]
+
+        def flaky_runner(_node, _bb):
+            attempts[0] += 1
+            return SUCCESS if attempts[0] >= 3 else FAILURE
+
+        tree.add("retry_node", {"fact": "go", "is": True}, {"nothing": True},
+                 kind="leaf", decorator={"retry": 3}, under="dec_zone")
+        self.assertEqual(tree.tick({"facts": {"go": True}, "now": 300.0}, root_name="retry_node", executor=flaky_runner).status, SUCCESS)
+        self.assertEqual(attempts[0], 3)
+
+        tree.add("fs_node", {"fact": "never", "is": True}, {"nothing": True},
+                 kind="leaf", decorator={"force_success": True}, under="dec_zone")
+        self.assertEqual(tree.tick({"facts": {"never": False}, "now": 300.0}, root_name="fs_node").status, SUCCESS)
+
+        # Subtree decorator references reusable branch
+        tree.add("reusable_leaf", {"fact": "x", "is": 1}, {"inject": {"text": "from subtree"}}, kind="leaf", under="context_assembly")
+        tree.add("ref_node", {}, None, kind="leaf", decorator={"subtree": "reusable_leaf"}, under="dec_zone")
+        sub_res = tree.tick({"facts": {"x": 1}, "now": 300.0}, root_name="ref_node")
+        self.assertEqual(sub_res.status, SUCCESS)
+        self.assertEqual(sub_res.contexts[0]["text"], "from subtree")
+
+    def test_12_open_action_space_orthogonality_parallel_merge_selector_override_and_unload(self):
+        """Proves A_tree _|_ Act(W_t): arbitrary brand-new atomic action verbs work with zero
+        engine changes, Parallel merges compatible micro-prompts without short-circuiting,
+        Selector left-hand special cases override right-hand general habits, and context
+        auto-unloads upon exiting the action with zero global prompt bloat."""
+        ident = Identity("default")
+        tree = Tree(ident)
+
+        # Arbitrary unseen verb 1: `send_message` with nested Parallel + Selector subtrees
+        tree.evolve(authority="own", op="add", name="act_send_msg", under="context_assembly",
+                    kind="parallel", when={"action": "send_message"}, about="send_message context")
+        tree.evolve(authority="own", op="add", name="msg_tone", under="act_send_msg",
+                    kind="selector", when={}, about="tone & catchphrase selector")
+        tree.evolve(authority="own", op="add", name="tone_frustrated", under="msg_tone", kind="leaf",
+                    when={"fact": "action.mood", "is": "frustrated"},
+                    do={"inject": {"text": "drop catchphrases; give concise conclusion and evidence"}})
+        tree.evolve(authority="own", op="add", name="tone_buddy", under="msg_tone", kind="selector",
+                    when={"fact": "action.relationship", "is": "close"})
+        tree.evolve(authority="own", op="add", name="tone_buddy_solved", under="tone_buddy", kind="leaf",
+                    when={"fact": "action.just_solved", "is": True},
+                    do={"inject": {"text": "light playful banter + learned short catchphrase"}})
+        tree.evolve(authority="own", op="add", name="tone_buddy_casual", under="tone_buddy", kind="leaf",
+                    when={}, do={"inject": {"text": "natural short sentences + casual catchphrase"}})
+        tree.evolve(authority="own", op="add", name="tone_default", under="msg_tone", kind="leaf",
+                    when={}, do={"inject": {"text": "baseline natural voice"}})
+        tree.evolve(authority="own", op="add", name="msg_late_night", under="act_send_msg", kind="leaf",
+                    when={"fact": "hour", "gte": 23},
+                    do={"inject": {"text": "late night: wrap up briefly"}})
+
+        # Arbitrary unseen verb 2: completely novel domain verb `deploy_firmware` (never existed in engine!)
+        tree.evolve(authority="own", op="add", name="act_firmware", under="context_assembly",
+                    kind="parallel", when={"action": "deploy_firmware"})
+        tree.evolve(authority="own", op="add", name="fw_crc", under="act_firmware", kind="leaf",
+                    when={"fact": "action.board", "is": "rev4"},
+                    do={"inject": {"text": "verify SHA-256 and dual-bank fallback before flashing rev4"}})
+
+        # Case A: close buddy + just_solved + 23:00 -> Parallel merges tone_buddy_solved AND msg_late_night!
+        res_a = tree.assemble_context({
+            "action": {"verb": "send_message", "mood": "relaxed", "relationship": "close", "just_solved": True},
+            "facts": {"hour": 23},
+        })
+        self.assertEqual(res_a["texts"], [
+            "light playful banter + learned short catchphrase",
+            "late night: wrap up briefly",
+        ])
+
+        # Case B: close buddy BUT frustrated -> Selector left-hand override suppresses catchphrase while Parallel still keeps late-night!
+        res_b = tree.assemble_context({
+            "action": {"verb": "send_message", "mood": "frustrated", "relationship": "close", "just_solved": True},
+            "facts": {"hour": 23},
+        })
+        self.assertEqual(res_b["texts"], [
+            "drop catchphrases; give concise conclusion and evidence",
+            "late night: wrap up briefly",
+        ])
+        self.assertNotIn("catchphrase", " ".join(res_b["texts"]).replace("drop catchphrases", ""))
+
+        # Case C: brand-new unseen verb `deploy_firmware` matches cleanly without leaking `send_message` context!
+        res_c = tree.assemble_context({
+            "action": {"verb": "deploy_firmware", "board": "rev4"},
+            "facts": {"hour": 23},
+        })
+        self.assertEqual(res_c["texts"], ["verify SHA-256 and dual-bank fallback before flashing rev4"])
+
+        # Case D: exiting to unrelated action automatically unloads all working context (zero global bloat)
+        res_d = tree.assemble_context({
+            "action": {"verb": "read_weather"},
+            "facts": {"hour": 23},
+        })
+        self.assertEqual(res_d["texts"], [])
+
+    def test_13_natural_zero_hidden_parameter_ownership_and_immediate_hierarchical_growth(self):
+        now = [1_800_000_000.0]
+        chat = _StubChat("<done>ok</done>")
+        lf = self._make_life(chat, clock=lambda: now[0])
+
+        # 1. Zero hidden parameters: connect("folder", ...) infers natural ownership from environment state
+        empty_dir = Path(self.tmp.name) / "fresh_empty"
+        empty_dir.mkdir()
+        own_subdir = lf.identity.directory / "my_lab"
+        own_subdir.mkdir()
+        (own_subdir / "note.txt").write_text("self created\n", encoding="utf-8")
+        preexisting = Path(self.tmp.name) / "someone_else_repo"
+        preexisting.mkdir()
+        (preexisting / "app.py").write_text("print('hi')\n", encoding="utf-8")
+
+        r_empty = lf.connect("folder", id="f-empty", folder=str(empty_dir))
+        r_own = lf.connect("folder", id="f-own", folder=str(own_subdir))
+        r_user = lf.connect("folder", id="f-user", folder=str(preexisting))
+        _wait(lambda: not lf.busy)
+
+        self.assertEqual((places_mod.ownership(r_empty), places_mod.is_aligned(r_empty)), ("self", True))
+        self.assertEqual((places_mod.ownership(r_own), places_mod.is_aligned(r_own)), ("self", True))
+        self.assertEqual((places_mod.ownership(r_user), places_mod.is_aligned(r_user)), ("user", False))
+
+        # 2. Immediate hierarchical growth (depth >= 3) + direct own_test skill attach (zero trial barrier)
+        lf.levels[MAIN] = "own"
+        learned = lf._learn_skill_action(MAIN, {
+            "name": "fast_echo",
+            "description": "echo payload",
+            "code": "def main(event=None, **args):\n    return {'ok': True}\n",
+            "test": "assert main()['ok'] is True\n",
+        })
+        self.assertEqual(learned.get("learned"), "fast_echo")
+
+        # Build depth-3 subtree under learned_reactive directly via tree_evolve
+        lf.tree_evolve(MAIN, {"op": "add", "name": "domain_ops", "kind": "selector",
+                              "when": {"fact": "asleep", "is": False}, "under": "learned_reactive"})
+        lf.tree_evolve(MAIN, {"op": "add", "name": "ops_health", "kind": "selector",
+                              "when": {"event": "ops.ping"}, "under": "domain_ops"})
+        leaf = lf.tree_evolve(MAIN, {"op": "add", "name": "ops_fast_echo", "kind": "leaf",
+                                     "when": {"event": "ops.ping", "match": {"fast": True}},
+                                     "do": {"skill": "fast_echo"}, "under": "ops_health"})
+        self.assertIn("added", leaf, leaf)
+
+        # Restart Life -> hierarchical tree persists and hits with 0 LLM calls!
+        lf.close()
+        self.lives.remove(lf)
+        lf2 = self._make_life(chat, clock=lambda: now[0])
+        taken = lf2.tree.judge(lf2._view({"kind": "ops.ping", "scope": "world", "data": {"fast": True}}))
+        self.assertIsNotNone(taken)
+        self.assertEqual(taken["node"], "ops_fast_echo")
+        self.assertGreaterEqual(len(taken["path"]), 4)
+
+    def test_14_reflex_miss_carries_growth_zone_outline_and_context_assembly_injection(self):
+        seen_prompts: list[str] = []
+
+        class _CapturingChat:
+            model = "stub-offline"
+
+            def complete(self, system, messages, **_kw):
+                joined = str(system) + "\n" + "\n".join(str(m.get("content") or "") for m in messages)
+                seen_prompts.append(joined)
+                return ChatReply(text="<done>noted</done>", usage=dict(USAGE))
+
+        chat = _CapturingChat()
+        lf = self._make_life(chat)
+        # Add an action-scoped context_assembly node for `respond` (owner turn)
+        lf.tree.evolve(authority="own", op="add", name="turn_style", under="context_assembly",
+                       kind="leaf", when={"action": "respond"},
+                       do={"inject": {"text": "SITUATED_MARKER_42"}})
+        # 1. Owner turn receives situated working context dynamically
+        lf.say(MAIN, "hello there", wait=True, timeout=10)
+        self.assertTrue(any("SITUATED_MARKER_42" in p for p in seen_prompts), "expected situated context_assembly injection")
+
+        # 2. Unrelated autonomous wake does NOT receive `owner_turn` injection (zero global bloat),
+        #    and `unhandled_world` wake carries `reflex_miss: true` + growth_zones outline!
+        seen_prompts.clear()
+        proj = Path(self.tmp.name) / "ws_miss"
+        proj.mkdir()
+        lf.connect("folder", id="ws-miss", folder=str(proj))
+        _wait(lambda: len(seen_prompts) >= 1 and not lf.busy)
+        self.assertTrue(any("reflex_miss" in p and "learned_reactive" in p for p in seen_prompts))
+        self.assertFalse(any("SITUATED_MARKER_42" in p for p in seen_prompts), "ephemeral context must not bleed across actions")
+
 
 

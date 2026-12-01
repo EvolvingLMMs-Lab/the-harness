@@ -638,13 +638,14 @@ function matchesFilter(node, q) {
 }
 
 const BUILTIN_LABELS = {
+    context_assembly: ['情境装配 (Parallel)', 'Context assembly (Parallel)'],
     desktop_yield: ['用户操作桌面时立即让出', 'Yield desktop when owner active'],
     approval_waiting: ['待审批时提醒', 'Remind on pending approval'],
     channel_login_expired: ['渠道登录失效时提醒', 'Remind on expired channel login'],
     sleep_notice: ['自主额度用尽时通知', 'Notify on entering asleep'],
     owner_message: ['收到用户消息立即响应', 'Answer owner message'],
     owner_calendar_due: ['用户日程到期时唤醒', 'Wake on owner calendar entry'],
-    learned_reactive: ['已学习的被动反射', 'Learned reactive reflexes'],
+    learned_reactive: ['被动反射生长区', 'Learned reactive reflexes'],
     named: ['被点名或提及时唤醒', 'Wake when addressed'],
     action_failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
     awake_own: ['自主额度可用', 'Awake with own budget'],
@@ -653,16 +654,19 @@ const BUILTIN_LABELS = {
     dreaming: ['空闲整合与策略蒸馏', 'Idle consolidation & distillation'],
     quiet_review: ['回合静默后反思复盘', 'Quiet turn review'],
     proactive_act: ['自主运行开启', 'Autonomous acting enabled'],
-    learned_proactive: ['已学习的自主反射', 'Learned proactive reflexes'],
+    learned_proactive: ['自主反射生长区', 'Learned proactive reflexes'],
     proactive_wakes: ['自主节流允许', 'Within hourly pace'],
     agent_calendar_due: ['自主日程到期时唤醒', 'Wake on Ghost Bot calendar entry'],
     intention_due: ['预留意图到期时唤醒', 'Wake on due intention'],
-    unhandled_world: ['未吸收的世界变化回退唤醒', 'Unhandled world observation -> System 2'],
+    unhandled_world: ['未命中世界变化上报模型', 'Unhandled world observation -> Language Model'],
+    active_idle: ['空闲自主启动', 'Idle self-directed turn'],
     practice_due: ['仅学习模式练习到期', 'Practice due (learn_only)'],
-    // Legacy format-1 aliases kept for older trees
+    // Legacy format-1..5 aliases kept for older trees
     failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
     approval: ['需要批准时提醒', 'Remind on pending approval'],
+    idle_recheck: ['空闲自主启动', 'Idle self-directed turn'],
 }
+const KIND_GLYPH = { selector: '?', sequence: '→', parallel: '⇉' }
 function nodeLabel(n) {
     if (n.source === 'builtin' && BUILTIN_LABELS[n.name]) {
         return tt(BUILTIN_LABELS[n.name][0], BUILTIN_LABELS[n.name][1])
@@ -674,14 +678,16 @@ function renderTreeNodesHtml(nodes, depth, q) {
     const visible = (nodes || []).filter((n) => matchesFilter(n, q))
     return visible.map((n, idx) => {
         const hasChildren = !!(n.children && n.children.length > 0)
-        const isFolder = hasChildren || !n.do || !!n.slot
+        const kind = n.kind || (hasChildren || !n.do || n.slot ? 'selector' : 'leaf')
+        const isFolder = kind !== 'leaf' || hasChildren || !n.do || !!n.slot
         const isOpen = isFolder && (treeExpanded.has(n.name) || (!!q && hasChildren))
         const pad = 8 + depth * 16
         const selected = !addingNode && selectedNode === n.name
+        const glyph = KIND_GLYPH[kind] || ''
         const rowHtml = `<div class="bt-row${selected ? ' on' : ''}${n.enabled === false ? ' dim' : ''}${n.lit ? ' lit' : ''}" draggable="true" data-bt-node="${esc(n.name)}" data-bt-folder="${isFolder ? '1' : '0'}" style="padding-left:${pad}px">
             <button type="button" class="bt-tw" data-bt-toggle="${esc(n.name)}" aria-label="${isOpen ? tt('折叠', 'Collapse') : tt('展开', 'Expand')}">${isFolder ? icon(isOpen ? 'down' : 'right', 11) : ''}</button>
             <button type="button" class="bt-pick" data-bt-sel="${esc(n.name)}">
-                <span class="bt-ord">${idx + 1}</span>
+                <span class="bt-ord">${glyph || (idx + 1)}</span>
                 ${icon(isFolder ? 'folder' : 'file', 14)}
                 <span class="bt-name">${esc(nodeLabel(n))}</span>
                 ${isFolder && !hasChildren ? '<em class="bt-off">0</em>' : ''}
@@ -709,6 +715,10 @@ function answerParts(doObj) {
     if ('stop' in doObj) return { kind: 'stop', arg: '' }
     if ('remind' in doObj) return { kind: 'remind', arg: String(doObj.remind || '') }
     if ('skill' in doObj) return { kind: 'skill', arg: String(doObj.skill || '') }
+    if ('inject' in doObj) {
+        const inj = doObj.inject
+        return { kind: 'inject', arg: typeof inj === 'string' ? inj : String((inj && inj.text) || JSON.stringify(inj || {})) }
+    }
     if ('nothing' in doObj) return { kind: 'nothing', arg: '' }
     return { kind: 'none', arg: '' }
 }
@@ -719,6 +729,7 @@ function buildAnswer(kind, arg) {
     if (kind === 'remind') return { remind: arg || 'Reminder' }
     if (kind === 'stop_remind') return { stop: true, remind: arg || 'Stopped' }
     if (kind === 'skill') return { skill: arg || '' }
+    if (kind === 'inject') return { inject: { text: arg || '' } }
     if (kind === 'nothing') return { nothing: true }
     return null
 }
@@ -729,20 +740,28 @@ function inspectorHtml(node, situations) {
             <div class="cu-ins-head"><h3>${tt('新建行为树节点', 'New behavior tree node')}</h3><button type="button" class="b quiet" data-bt-cancel>${tt('取消', 'Cancel')}</button></div>
             <label><span>${tt('名称 (ID)', 'Name (ID)')}</span><input class="field" name="name" required placeholder="low-battery-stop" spellcheck="false"></label>
             <label><span>${tt('说明', 'Label')}</span><input class="field" name="about" placeholder="${tt('电量低时停止任务', 'Stop work on low battery')}"></label>
-            <label><span>${tt('所属目录', 'Parent folder')}</span><select class="field" name="under"><option value="">${tt('根目录', 'Root')}</option>${situations.map((s) => `<option value="${esc(s.name)}"${s.name === selectedNode ? ' selected' : ''}>${esc(s.about || s.name)}</option>`).join('')}</select></label>
+            <label><span>${tt('节点类型', 'Node kind')}</span><select class="field" name="kind">
+                <option value="leaf">${tt('叶节点 (Leaf)', 'Leaf')}</option>
+                <option value="selector">${tt('选择组合 (Selector ?)', 'Selector (?)')}</option>
+                <option value="sequence">${tt('顺序组合 (Sequence →)', 'Sequence (→)')}</option>
+                <option value="parallel">${tt('并行组合 (Parallel ⇉)', 'Parallel (⇉)')}</option>
+            </select></label>
+            <label><span>${tt('所属目录', 'Parent folder')}</span><select class="field" name="under"><option value="">${tt('根目录', 'Root')}</option>${situations.map((s) => `<option value="${esc(s.name)}"${s.name === selectedNode ? ' selected' : ''}>${esc(nodeLabel(s))}</option>`).join('')}</select></label>
             <label><span>${tt('条件模板', 'Preset')}</span><select class="field" data-bt-preset>
-                <option value="event">${tt('事件触发 (规则文件)', 'Event trigger (rule)')}</option>
-                <option value="outcome">${tt('动作结果 (规则文件)', 'Action outcome (rule)')}</option>
-                <option value="fact">${tt('持续状态 (目录分组)', 'Situation / fact (folder)')}</option>
+                <option value="event">${tt('事件触发 (Event)', 'Event trigger')}</option>
+                <option value="action">${tt('原子行为情境 (Action)', 'Atomic action context')}</option>
+                <option value="outcome">${tt('动作结果 (Outcome)', 'Action outcome')}</option>
+                <option value="fact">${tt('黑板事实 (Blackboard fact)', 'Blackboard fact')}</option>
             </select></label>
             <label><span>${tt('条件 (When)', 'Condition (When)')}</span><textarea class="field mono" name="when" rows="3" spellcheck="false">{"event": "*", "match": {"addressed": true}}</textarea></label>
             <label><span>${tt('动作 (Do)', 'Action (Do)')}</span><select class="field" name="do_kind">
                 <option value="wake">${tt('唤醒 Agent', 'Wake agent')}</option>
+                <option value="inject">${tt('注入工作上下文', 'Inject working context')}</option>
                 <option value="remind">${tt('提醒用户', 'Remind owner')}</option>
                 <option value="skill">${tt('运行技能', 'Run skill')}</option>
                 <option value="stop">${tt('停止当前任务', 'Stop task')}</option>
                 <option value="nothing">${tt('忽略', 'Do nothing')}</option>
-                <option value="none">${tt('仅作为子规则目录', 'Folder only (no action)')}</option>
+                <option value="none">${tt('仅作为组合容器', 'Composite only (no action)')}</option>
             </select></label>
             <label data-arg-row hidden><span>${tt('参数', 'Argument')}</span><input class="field" name="do_arg" placeholder=""></label>
             <div class="cu-form-foot"><button type="submit" class="b">${tt('创建节点', 'Create node')}</button></div>
@@ -752,11 +771,11 @@ function inspectorHtml(node, situations) {
     const e = evidence(node.source === 'builtin' ? 'builtin' : node.source === 'owner' ? 'owner' : node.evidence)
     const ans = answerParts(node.do)
     const builtin = node.source === 'builtin'
-    const actLabels = { wake: tt('唤醒 Ghost Bot', 'Wake Ghost Bot'), remind: tt('提醒用户', 'Remind owner'), skill: tt('运行技能', 'Run skill'), stop: tt('停止当前任务', 'Stop task'), stop_remind: tt('停止并提醒', 'Stop & remind'), nothing: tt('忽略', 'Do nothing'), none: tt('仅作为目录', 'Folder only') }
-    const hasChildren = !!(node.children && node.children.length > 0)
-    const kindLabel = node.slot
-        ? tt('扩展挂点', 'Extension slot')
-        : (!node.do || hasChildren ? tt('目录分组', 'Folder') : tt('规则', 'Rule'))
+    const editable = !builtin || !!node.editable
+    const nodeKind = node.kind || (!node.do || (node.children && node.children.length > 0) ? 'selector' : 'leaf')
+    const actLabels = { wake: tt('唤醒 Ghost Bot', 'Wake Ghost Bot'), inject: tt('注入工作上下文', 'Inject context'), remind: tt('提醒用户', 'Remind owner'), skill: tt('运行技能', 'Run skill'), stop: tt('停止当前任务', 'Stop task'), stop_remind: tt('停止并提醒', 'Stop & remind'), nothing: tt('忽略', 'Do nothing'), none: tt('组合节点', 'Composite') }
+    const kindLabels = { leaf: tt('叶节点', 'Leaf'), selector: 'Selector (?)', sequence: 'Sequence (→)', parallel: 'Parallel (⇉)' }
+    const kindLabel = node.slot ? `${kindLabels[nodeKind] || nodeKind} · ${tt('生长区', 'Growth zone')}` : (kindLabels[nodeKind] || nodeKind)
     const doneCnt = Number(node.done ?? 0), failCnt = Number(node.failed ?? 0)
     const statsText = (doneCnt || failCnt)
         ? tt(`触发 ${node.uses ?? 0} · 成功 ${doneCnt} · 失败 ${failCnt}`, `${node.uses ?? 0} triggers · ${doneCnt} done · ${failCnt} failed`)
@@ -766,7 +785,7 @@ function inspectorHtml(node, situations) {
         : ''
     return `<form class="bt-form" data-bt-edit="${esc(node.name)}">
         <div class="cu-ins-head">
-            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel}${builtin ? ' · ' + tt('内置规则', 'Built-in') : ''}${originMeta ? ' · ' + esc(originMeta) : ''}</p></div>
+            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel}${builtin ? ' · ' + tt('内置', 'Built-in') : ''}${originMeta ? ' · ' + esc(originMeta) : ''}</p></div>
             <div class="cu-ins-acts">
                 ${mark(e.text, e.cls)}
                 <span class="fv">${statsText}</span>
@@ -774,21 +793,22 @@ function inspectorHtml(node, situations) {
                 ${builtin ? '' : `<button type="button" class="b quiet danger" data-bt-del="${esc(node.name)}">${tt('删除', 'Delete')}</button>`}
             </div>
         </div>
-        ${builtin
+        ${!editable
             ? `<label><span>${tt('触发条件 (When)', 'Condition (When)')}</span><div class="bt-readonly">${esc(JSON.stringify(node.when, null, 2))}</div></label>
                <label><span>${tt('执行动作 (Do)', 'Action (Do)')}</span><div class="bt-readonly">${esc(actLabels[ans.kind] || ans.kind)}${ans.arg ? ` · ${esc(ans.arg)}` : ''}</div></label>`
             : `<label><span>${tt('说明', 'Label')}</span><input class="field" name="about" value="${esc(nodeLabel(node))}"></label>
                <label><span>${tt('触发条件 (When)', 'Condition (When)')}</span><textarea class="field mono" name="when" rows="4" spellcheck="false">${esc(JSON.stringify(node.when, null, 2))}</textarea></label>
                <label><span>${tt('执行动作 (Do)', 'Action (Do)')}</span><select class="field" name="do_kind">
                 <option value="wake"${ans.kind === 'wake' ? ' selected' : ''}>${tt('唤醒 Agent', 'Wake agent')}</option>
+                <option value="inject"${ans.kind === 'inject' ? ' selected' : ''}>${tt('注入工作上下文', 'Inject working context')}</option>
                 <option value="remind"${ans.kind === 'remind' ? ' selected' : ''}>${tt('提醒用户', 'Remind owner')}</option>
                 <option value="skill"${ans.kind === 'skill' ? ' selected' : ''}>${tt('运行技能', 'Run skill')}</option>
                 <option value="stop"${ans.kind === 'stop' ? ' selected' : ''}>${tt('停止当前任务', 'Stop task')}</option>
                 <option value="stop_remind"${ans.kind === 'stop_remind' ? ' selected' : ''}>${tt('停止并提醒', 'Stop & remind')}</option>
                 <option value="nothing"${ans.kind === 'nothing' ? ' selected' : ''}>${tt('忽略', 'Do nothing')}</option>
-                <option value="none"${ans.kind === 'none' ? ' selected' : ''}>${tt('仅作为目录', 'Folder only')}</option>
+                <option value="none"${ans.kind === 'none' ? ' selected' : ''}>${tt('组合容器', 'Composite only')}</option>
                </select></label>
-               <label data-arg-row${['remind', 'stop_remind', 'skill'].includes(ans.kind) ? '' : ' hidden'}><span>${tt('参数', 'Argument')}</span><input class="field" name="do_arg" value="${esc(ans.arg)}"></label>
+               <label data-arg-row${['remind', 'stop_remind', 'skill', 'inject'].includes(ans.kind) ? '' : ' hidden'}><span>${tt('参数', 'Argument')}</span><input class="field" name="do_arg" value="${esc(ans.arg)}"></label>
                <div class="cu-form-foot"><button type="submit" class="b">${tt('保存修改', 'Save changes')}</button></div>`}
     </form>`
 }
@@ -827,16 +847,18 @@ async function renderTree(app, body) {
         const cur = selectedNode ? findNode(treeNodes, selectedNode) : null
         detail.innerHTML = inspectorHtml(cur, situations)
         const doSel = detail.querySelector('select[name="do_kind"]'), argRow = detail.querySelector('[data-arg-row]')
-        if (doSel && argRow) doSel.onchange = () => { argRow.hidden = !['remind', 'stop_remind', 'skill'].includes(doSel.value) }
+        if (doSel && argRow) doSel.onchange = () => { argRow.hidden = !['remind', 'stop_remind', 'skill', 'inject'].includes(doSel.value) }
         const preset = detail.querySelector('[data-bt-preset]'), whenTa = detail.querySelector('textarea[name="when"]')
         if (preset && whenTa) preset.onchange = () => {
             const map = {
                 event: '{"event": "*", "match": {"addressed": true}}',
+                action: '{"action": "send_message"}',
                 outcome: '{"outcome": ["failed", "unknown"]}',
                 fact: '{"fact": "battery", "below": 20}',
             }
             whenTa.value = map[preset.value] || map.event
             if (preset.value === 'fact' && doSel) doSel.value = 'none'
+            if (preset.value === 'action' && doSel) { doSel.value = 'inject'; if (argRow) argRow.hidden = false }
         }
         const createForm = detail.querySelector('[data-bt-create]')
         if (createForm) createForm.onsubmit = async (e) => {
@@ -845,10 +867,12 @@ async function renderTree(app, body) {
             let whenObj
             try { whenObj = JSON.parse(String(fd.get('when') || '{}')) } catch { return toast(tt('条件 JSON 格式有误', 'Invalid JSON condition'), { error: true }) }
             const under = String(fd.get('under') || '') || null
+            const kind = String(fd.get('kind') || 'leaf')
+            const doVal = kind === 'leaf' ? buildAnswer(String(fd.get('do_kind') || 'wake'), String(fd.get('do_arg') || '').trim()) : null
             const r = await post('/api/agent/tree', {
                 identity: app.identity.id, action: 'add', all: true,
                 name: String(fd.get('name') || '').trim(), about: String(fd.get('about') || '').trim(),
-                under, when: whenObj, do: buildAnswer(String(fd.get('do_kind') || 'wake'), String(fd.get('do_arg') || '').trim()),
+                kind, under, when: whenObj, do: doVal,
             })
             if (!r.ok) return said(r)
             addingNode = false; selectedNode = String(fd.get('name') || '').trim()
@@ -863,7 +887,7 @@ async function renderTree(app, body) {
             const node = findNode(treeNodes, name)
             const fd = new FormData(editForm)
             const payload = { identity: app.identity.id, action: 'edit', all: true, name, about: String(fd.get('about') || '').trim() }
-            if (node && node.source !== 'builtin') {
+            if (node && (node.source !== 'builtin' || node.editable)) {
                 try { payload.when = JSON.parse(String(fd.get('when') || '{}')) } catch { return toast(tt('条件 JSON 格式有误', 'Invalid JSON condition'), { error: true }) }
                 payload.do = buildAnswer(String(fd.get('do_kind') || 'none'), String(fd.get('do_arg') || '').trim())
             }

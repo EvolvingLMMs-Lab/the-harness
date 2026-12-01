@@ -682,10 +682,16 @@ def tree(server, body):
         parts = [part for part in str(_one(body.get("path"))).split("/") if part]
         name, body = parts[-1], {**body, "path": "/".join(parts[:-1])}
     if action == "add":
-        found.tree.add(name, body.get("when"), body.get("do"), under=body.get("under"), before=body.get("before"),
-                       about=body.get("about") or "", source="owner")
+        found.tree.add(
+            name, body.get("when"), body.get("do"), under=body.get("under"), before=body.get("before"),
+            about=body.get("about") or "", kind=body.get("kind"), policy=body.get("policy"),
+            decorator=body.get("decorator"), source="owner",
+        )
     elif action == "edit":
-        found.tree.edit(name, about=body.get("about"), when=body.get("when"), do=body.get("do"))
+        found.tree.edit(
+            name, about=body.get("about"), when=body.get("when"), do=body.get("do"),
+            kind=body.get("kind"), policy=body.get("policy"), decorator=body.get("decorator"),
+        )
     elif action == "move":
         found.tree.move(name, under=body.get("under"), before=body.get("before"))
     elif action in ("enable", "disable"):

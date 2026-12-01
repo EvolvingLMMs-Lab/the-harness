@@ -355,11 +355,8 @@ class PolicyCompiler:
                 if count < SKILL_MIN_MATCHES:
                     continue
                 srow = skills_by_name[sname]
-                pkind = self.life.places[place_id].kind if place_id and place_id in self.life.places else None
                 ev_level = srow.get("evidence", "proposed")
-                if pkind == "folder" and EVIDENCE_RANK.get(ev_level, 0) < EVIDENCE_RANK["own_test"]:
-                    continue
-                if pkind != "folder" and ev_level != "effective":
+                if EVIDENCE_RANK.get(ev_level, 0) < EVIDENCE_RANK["own_test"]:
                     continue
                 name = _slug(f"auto_{sname}_{place_id or 'world'}")
                 if self.life.tree.node(name) is not None:
