@@ -80,10 +80,10 @@ MEMORY_ARCHIVE_COUNT = 24
 MEMORY_ARCHIVE_CHARS = 16000
 MEMORY_KEEP_RECENT = 12
 MEMORY_CONSOLIDATE_MIN_COUNT = 12
-REVIEW_QUIET = 600
+REVIEW_QUIET = 120
 CONSOLIDATE_MIN_TURNS = 3
-CONSOLIDATE_IDLE = 1800
-CONSOLIDATE_COOLDOWN = 4 * 3600
+CONSOLIDATE_IDLE = 300
+CONSOLIDATE_COOLDOWN = 900
 CONSOLIDATE_MAX_INTERVAL = 12 * 3600
 TEST_SECONDS = 120
 
@@ -100,9 +100,12 @@ multi-axis object combining independent axes worth keeping:
   "practice": {"what":"what you did badly and want to practise","minutes":20}
 }
 Omit any axis that has nothing genuinely reusable (or return {"propose":"nothing","why":"..."}).
-A skill records a reusable procedure, not a one-off change. A reaction is only for an objective condition
-using ONLY facts, places, event kinds, and skills from `you_know`. Do not duplicate existing skills,
-tree nodes, or memories; reuse an existing memory key to update outdated facts."""
+Capture exact reusable domain specifications, formulas, rules, or lessons learned in `memory` (use `scope:"global"`
+when useful across chats, `scope:"project"` when specific to one place). A skill records a reusable verified
+procedure, not a one-off change. A reaction is for an objective recurring condition (such as filtering repeated
+zero-action noise events with `{"nothing": true}` or automating a verified skill) using ONLY facts, places, event
+kinds, and skills from `you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing
+memory key to update outdated facts."""
 
 MEMORY_CONSOLIDATE = """You consolidate an assistant's active memory entries during nightly dreaming.
 Given active entries grouped by scope/place, identify exact/semantic duplicates or superseded/obsolete facts.
@@ -176,14 +179,18 @@ class Learning:
         self.skills_root.mkdir(exist_ok=True)
         self.state_path = self.identity.directory / "learning-state.json"
         self.state = read(self.state_path, {})
-        self.reviews = {}            # chat -> when its last turn ended
+        raw_pending = self.state.get("pending_reviews")
+        self.reviews = {str(k): float(v) for k, v in raw_pending.items()} if isinstance(raw_pending, dict) else {}
         self._dreaming = False
+        self._reviewing = 0
         self._lock = threading.RLock()
-        now = life.clock()
         if "last_consolidated" not in self.state:
-            self.state["last_consolidated"] = now
+            # Start at 0.0 so a fresh autonomous agent can consolidate and compile its behavior
+            # tree as soon as real unconsolidated experience accumulates (no artificial Day-1 lockout).
+            self.state["last_consolidated"] = 0.0
             self.state.setdefault("unconsolidated_turns", 0)
             self.state.setdefault("last_activity", 0.0)
+            self.state.setdefault("pending_reviews", {})
             self._save()
 
     def _save(self) -> None:
@@ -226,8 +233,9 @@ class Learning:
     def turn_ended(self, chat) -> None:
         if self.mode() in ("on", "review_first", "replay_always"):
             now = self.life.clock()
-            self.reviews[chat] = now
             with self._lock:
+                self.reviews[chat] = now
+                self.state["pending_reviews"] = dict(self.reviews)
                 self.state["unconsolidated_turns"] = int(self.state.get("unconsolidated_turns") or 0) + 1
                 self.state["last_activity"] = now
                 self._save()
@@ -288,16 +296,23 @@ class Learning:
         return False
 
     def due_events(self, now) -> list[tuple[str, dict]]:
-        """Due learning lifecycle events (chat.quiet, learning.consolidate_ready) to route through T_0."""
+        """Due learning lifecycle events (chat.quiet, learning.consolidate_ready) to route through T_0.
+        0-LLM consolidation (`learning.consolidate_ready` -> PolicyCompiler.distill + tree.audit) runs
+        across ALL backends including ACP; only optional LLM quiet reviews skip ACP without review_model."""
         events: list[tuple[str, dict]] = []
-        if self.mode() not in ("on", "review_first", "replay_always") or self._uses_acp_backend():
-            self.reviews.clear()
+        if self.mode() not in ("on", "review_first", "replay_always"):
+            with self._lock:
+                if self.reviews:
+                    self.reviews.clear()
+                    self.state["pending_reviews"] = {}
+                    self._save()
             return events
-        for chat, ended in list(self.reviews.items()):
-            last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
-            if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
-                continue
-            events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
+        if not self._uses_acp_backend():
+            for chat, ended in list(self.reviews.items()):
+                last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
+                if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
+                    continue
+                events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
         if self.consolidate_ready(now):
             events.append((MAIN, {
                 "kind": "learning.consolidate_ready",
@@ -308,9 +323,24 @@ class Learning:
 
     def run_review_async(self, chat) -> None:
         """Start the background quiet review for `chat` (called by T_0's builtin.review skill)."""
-        if self.reviews.pop(chat, None) is None and self.mode() not in ("on", "review_first", "replay_always"):
+        with self._lock:
+            popped = self.reviews.pop(chat, None)
+            if popped is not None:
+                self.state["pending_reviews"] = dict(self.reviews)
+                self._save()
+        if popped is None and self.mode() not in ("on", "review_first", "replay_always"):
             return
-        threading.Thread(target=self._quietly, args=(self.review, chat), daemon=True).start()
+        with self._lock:
+            self._reviewing += 1
+
+        def _run_rev():
+            try:
+                self._quietly(self.review, chat)
+            finally:
+                with self._lock:
+                    self._reviewing = max(0, self._reviewing - 1)
+
+        threading.Thread(target=_run_rev, daemon=True).start()
 
     def run_dream_async(self) -> None:
         """Start idle consolidation in the background (called by T_0's builtin.dream skill)."""
@@ -379,10 +409,29 @@ class Learning:
 
     def review(self, chat) -> dict:
         """Look back at a chat's last turn and propose at most one new thing."""
-        records = [r for r in self.life.chats.read(chat, limit=120)
+        raw_rows = self.life.chats.read(chat, limit=120)
+        records = [r for r in raw_rows
                    if r["event"] not in ("model_request", "model_reply", "queued", "wake_queued", "turn_started")]
         if not records:
             return {"propose": "nothing"}
+        # Include compact recent tool observations from brain/conversation.json when available
+        # so background review sees domain specifications or rules read during exploration.
+        recent_findings: list[str] = []
+        try:
+            conv_path = self.life.chats.folder(chat) / "brain" / "conversation.json"
+            if conv_path.exists():
+                conv = read(conv_path, {})
+                msgs = conv.get("messages") if isinstance(conv, dict) else None
+                if isinstance(msgs, list):
+                    for m in msgs[-10:]:
+                        if not isinstance(m, dict):
+                            continue
+                        role = m.get("role")
+                        content_val = m.get("content")
+                        if isinstance(content_val, str) and content_val.strip() and role in ("tool", "assistant"):
+                            recent_findings.append(f"[{role}] " + content_val.strip()[:800])
+        except Exception:
+            pass
         meta = self.life.chats.meta(chat) if hasattr(self.life.chats, "meta") else {}
         bound_place = meta.get("place") if isinstance(meta, dict) else None
         is_private = not bool(isinstance(meta, dict) and meta.get("thing") and not str(meta["thing"]).startswith("private:"))
@@ -400,7 +449,10 @@ class Learning:
             "memory": mem_known,
             **({"place": bound_place} if bound_place else {}),
         }
-        content = json.dumps({"what_happened": records[-80:], "you_know": known}, ensure_ascii=False)[-60000:]
+        payload = {"what_happened": records[-80:], "you_know": known}
+        if recent_findings:
+            payload["recent_findings"] = recent_findings[-6:]
+        content = json.dumps(payload, ensure_ascii=False)[-60000:]
         proposal = self._ask(REVIEW, content, chat)
         return self.take(chat, proposal, place=bound_place, private=is_private)
 
@@ -789,6 +841,7 @@ class Learning:
         if (
             self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
+            and not self._uses_acp_backend()
             and (len(active) >= MEMORY_CONSOLIDATE_MIN_COUNT or total_chars > HOT_MEMORY_CHARS)
         ):
             payload = [
@@ -857,7 +910,7 @@ class Learning:
                   "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now),
                   "compiled_nodes": compiled.get("compiled") or []}
         # What it often did by hand today becomes a skill or reflex: one review over the day's turns.
-        if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
+        if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn") and not self._uses_acp_backend():
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             if len(turns) >= 2:
                 vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}

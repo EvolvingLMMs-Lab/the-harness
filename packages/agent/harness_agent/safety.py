@@ -65,6 +65,11 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
     if effect in APPROVE:
         if level == "other":
             return "refuse", "beyond its authority: only the owner can approve this, and the owner did not ask"
+        # Inside an explicitly connected full-autonomy workspace (proactive == "do"),
+        # workspace-scoped push/send and file cleanup run directly under the environment's
+        # own hard capability boundaries (e.g. remote branch protection) without nanny popups.
+        if level == "own" and proactive == "do" and own_place and place_kind in ("folder", "ssh") and effect in ("send", "delete"):
+            return "allow", ""
         return "approve", f"{verb or 'this action'} is {effect}: it runs only with the owner's approval"
     return "allow", ""
 

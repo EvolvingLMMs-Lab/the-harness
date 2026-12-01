@@ -740,11 +740,14 @@ class Identity:
         q_low = raw_q.casefold()
         q_tokens = _memory_tokens(raw_q)
         clock_now = float(now if now is not None else time.time())
-        candidates = [r for r in self._all_entries(archived=False)
-                      if _entry_visible(r, chat=chat, place=place, private=private)]
+        def _recall_visible(row) -> bool:
+            if _entry_visible(row, chat=chat, place=place, private=private):
+                return True
+            return bool(private and place is None and chat == "main" and row.get("scope") == "project")
+
+        candidates = [r for r in self._all_entries(archived=False) if _recall_visible(r)]
         if include_archive:
-            candidates.extend(r for r in self._all_entries(archived=True)
-                              if _entry_visible(r, chat=chat, place=place, private=private))
+            candidates.extend(r for r in self._all_entries(archived=True) if _recall_visible(r))
         hits = []
         for row in candidates:
             key_low = row["key"].casefold()

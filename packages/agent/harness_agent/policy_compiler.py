@@ -66,6 +66,12 @@ class DecisionTrace:
     def append(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             rows = self.read()
+            raw_data = record.get("data")
+            safe_data = (
+                {str(k): v for k, v in list(raw_data.items())[:20]
+                 if isinstance(v, (str, int, float, bool)) and len(str(v)) <= 160}
+                if isinstance(raw_data, dict) else {}
+            )
             row = {
                 "time": float(record.get("time") or time.time()),
                 "chat": str(record.get("chat") or "main"),
@@ -79,6 +85,7 @@ class DecisionTrace:
                 "skills_used": list(record.get("skills_used") or ()),
                 "verbs_used": list(record.get("verbs_used") or ()),
                 "feedback": record.get("feedback"),
+                **({"data": safe_data} if safe_data else {}),
             }
             rows.append(row)
             self._write_all(rows)
@@ -104,7 +111,7 @@ def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
         "scope": row.get("scope") or "world",
         "place": row.get("place"),
         "addressed": bool(row.get("addressed", False)),
-        "data": {},
+        "data": dict(row["data"]) if isinstance(row.get("data"), dict) else {},
     }
     facts = {
         "asleep": False,
@@ -243,8 +250,9 @@ class PolicyCompiler:
         gate = replay_check(when, do, traces)
         if not gate["ok"]:
             return {"ok": False, "reason": gate["reason"], "replay": gate}
-        if require_matches > 0 and gate["matched"] < require_matches:
-            return {"ok": False, "reason": f"insufficient replay matches ({gate['matched']} < {require_matches})",
+        eff_min = max(require_matches, 1) if (isinstance(do, dict) and "nothing" in do and traces) else require_matches
+        if eff_min > 0 and gate["matched"] < eff_min:
+            return {"ok": False, "reason": f"insufficient replay matches ({gate['matched']} < {eff_min})",
                     "replay": gate}
         skills_map = {r["name"]: r for r in self.life.learning.skills()}
         places_map = {pid: {"kind": p.kind} for pid, p in self.life.places.items()}

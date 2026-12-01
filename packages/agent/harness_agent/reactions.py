@@ -42,7 +42,7 @@ from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
 from .state import read
 
-FORMAT = 4
+FORMAT = 5
 ANSWERS = ("skill", "wake", "stop", "remind", "nothing")
 NOTIFY_KINDS = ("approval", "limit", "failed", "login")
 SOURCES = ("builtin", "owner", "learned")
@@ -68,6 +68,7 @@ PROTECTED_EVENTS = frozenset({
     "learning.consolidate_ready",
     "chat.quiet",
     "sleep.deferred_ready",
+    "world.idle",
 })
 PROMOTE_USES, PROMOTE_RATE = 5, 0.8
 DEMOTE_USES, DEMOTE_RATE = 3, 0.25
@@ -258,6 +259,14 @@ BUILTIN = (
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
     {
+        "name": "idle_recheck",
+        "under": "proactive_wakes",
+        "core": True,
+        "about": "endogenous idle re-evaluation (exponentially backed off) -> wake System 2",
+        "when": {"event": "world.idle"},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+    {
         "name": "practice_due",
         "under": "awake_own",
         "core": True,
@@ -321,8 +330,15 @@ def check_condition(condition, depth=0) -> dict:
         kinds = condition["event"]
         if not (isinstance(kinds, str) or (isinstance(kinds, list) and kinds and all(isinstance(k, str) for k in kinds))):
             raise ValueError("event is a kind, a list of kinds, or *")
-        if not isinstance(condition.get("match", {}), dict):
+        match = condition.get("match", {})
+        if not isinstance(match, dict):
             raise ValueError("match is {field: value}")
+        for k, v in match.items():
+            if isinstance(v, dict):
+                raise ValueError(
+                    f"match[{k!r}] must be a scalar or list of scalars, not a nested object; "
+                    "match looks up keys directly inside event.data (e.g. {'ok': true}, not {'data': {'ok': true}})"
+                )
         return dict(condition)
     if "outcome" in keys:
         if not keys <= {"outcome", "verb", "place"}:
@@ -716,6 +732,8 @@ class Tree:
                 raise ValueError("learned nodes cannot attach above owner_message")
         if _matches_protected_event(when):
             raise ValueError("a learned node cannot intercept protected core events")
+        if not do and not is_situation(when):
+            raise ValueError("a learned event rule requires an explicit answer (e.g. {'nothing': True}, {'wake': True}, or {'skill': ...})")
         if _contains_unconstrained_wildcard(when):
             raise ValueError("a learned node cannot use unconstrained wildcard event '*'")
         if "learned_reactive" in anc and _shadows_named(when):
