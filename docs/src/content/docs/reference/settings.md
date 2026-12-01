@@ -58,11 +58,12 @@ The packages you installed and the projects you trusted are kept under `[package
 
 | Settings | Take effect |
 |---|---|
-| `model`, `approvals`, `limits`, `personal`, and `computer` keys that shape a conversation (`mode`, `monitor`, `max_side`, `step_limit`, the browser and virtual machine keys) | when the next conversation starts; a conversation that runs keeps the values it started with |
-| `computer.workspaces`, `computer.chromes`, `computer.displays` | at once: the pool of workspaces follows them |
+| `model`, `approvals`, `limits`, `personal`, `search`, and `computer` keys that shape a conversation (`mode`, `monitor`, `max_side`, `step_limit`, the browser and virtual machine keys) | when the next conversation starts; a conversation that runs keeps the values it started with |
+| `computer.workspaces`, `computer.chromes`, `computer.displays`, `workspace.workers` | at once: the pool of workspaces follows them |
 | `physical`, `privacy` | at once: the workers read them each time they change |
 | `general` | on the app's page at once; `open_browser` the next time the app starts |
 | `data.keep_days` | the next time the app starts |
+| `app.update` | at once |
 
 See [Permissions](/docs/configure/permissions/) for how the physical-input and window-details
 levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settings page.
@@ -75,6 +76,7 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 | `general.theme` | `system`, `light`, `dark` (default `system`) | light or dark page; `system` follows the computer |
 | `general.open_browser` | `true`, `false` (default `true`) | open the app's page in the browser when the app starts |
 | `general.notifications` | `true`, `false` (default `true`) | a notification when the agent asks something or finishes, while the page is in the background |
+| `general.thinking` | `collapsed`, `expanded`, `hidden` (default `collapsed`) | how the model's thinking shows in a chat: folded into one line (click it or press Ctrl+O to read it), open while it streams, or not at all |
 
 ## terminal
 
@@ -111,9 +113,11 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 
 | Key | Values (default) | What it does |
 |---|---|---|
+| `approvals.mode` | `plan`, `ask`, `auto`, `full` (default `auto`) | the permission mode a new conversation starts in: `plan` reads and plans only; `ask` asks before every edit and command; `auto` runs workspace actions and asks for high-risk steps; `full` runs everything without asking, except the hard guards on credentials and authority |
 | `approvals.ask` | `sensitive`, `programs` (default `sensitive`) | Sensitive operations, those the environment performing them recognizes ([Permissions](/docs/configure/permissions/#approvals) lists which check), require one approval per request. `programs` also requires approval before each program. **Ask before acting** overrides the setting for one conversation. A saved `limits.ask_before_acting = true` is read as `programs` |
 | `approvals.programs` | `never`, `ask_each`, `ask_once_session`, `allow` (default `allow`) | what a program of the agent may do on this computer beyond its own folder (run a command, reach the network, write a file elsewhere), where no rule says otherwise: never, ask each time, ask once per conversation and kind (a command's program, a host, a folder), allow. Reading is not asked about; a file of credentials and deleting always are. When you skip confirmations (`physical.level allow`) it does not ask; `never` still refuses |
 | `approvals.rules` | a list of at most 200 rules (default none) | each rule `{level, action, match}` sets a level for one kind of step: `action` is `command`, `network` or `write`, `match` a glob on the command's program, the host or the folder; it wins over `approvals.programs` |
+| `approvals.timeout_minutes` | 0 to 10080 (default 0) | minutes an approval request waits for an answer before it is cancelled; 0: it waits as long as it takes |
 
 ## instructions
 
@@ -122,16 +126,16 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 | `instructions.load` | `all`, `user`, `off` (default `all`) | the [instruction files](/docs/configure/instructions/) a new conversation reads: yours (`~/.harness/AGENTS.md`) and the project's (`AGENTS.md` from its root down to the folder), yours only, or none |
 | `instructions.files` | names, comma-separated (default `AGENTS.override.md, AGENTS.md, CLAUDE.md`) | the names tried in each directory, in order; the first with text is read, then that directory's `CLAUDE.local.md` |
 | `instructions.root_markers` | names, comma-separated (default `.git`) | what marks a project's root (the nearest folder above holding one); empty: only the conversation's folder is read |
-| `instructions.max_bytes` | 0 to 1048576 (default 32768) | bytes read at a conversation's start, for yours and for the project's; what is over it is cut and the model is told how to read the rest; 0: neither is read |
+| `instructions.max_bytes` | 0 to 4194304 (default 65536) | bytes read at a conversation's start, for yours and for the project's; what is over it is cut and the model is told how to read the rest; 0: neither is read |
 | `instructions.exclude` | path patterns, comma-separated (default none) | files never read, e.g. `*/vendor/*/AGENTS.md` |
 
 ## limits
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `limits.max_steps` | 1 to 1000 (default 60) | model calls one task may take |
-| `limits.max_minutes` | 1 to 1440 (default 360) | minutes a conversation may run |
-| `limits.agent_depth` | 0 to 4 (default 1) | once sub-agents are on (`session.agents`), how deep agents may start them; their steps and minutes come out of the conversation's: 0 none; 1 the conversation's agent may and its sub-agents may not; 2 theirs may too; and so on |
+| `limits.max_steps` | 0 to 10000 (default 0) | model calls one task may take; 0: no limit |
+| `limits.max_minutes` | 0 to 10080 (default 0) | minutes a conversation may run; 0: no limit |
+| `limits.agent_depth` | 0 to 16 (default 2) | once sub-agents are on (`session.agents`), how deep agents may start them; their steps and minutes come out of the conversation's: 0 none; 1 the conversation's agent may and its sub-agents may not; 2 theirs may too; and so on |
 
 ## learning
 
@@ -150,8 +154,8 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 | `computer.monitor` | 1 to 16 (default 1) | desktop mode: the monitor the agent starts on, 1 being the primary; it follows the active window to the others |
 | `computer.max_side` | 640 to 3840 (default 1920) | screenshots are scaled to at most this many pixels on the long side; smaller is cheaper and faster, larger shows small text better |
 | `computer.step_limit` | 10 to 5000 (default 300) | mouse and keyboard steps a conversation may take |
-| `computer.workspaces` | 1 to 16 (default 4) | conversations that may work at once, each in a workspace of its own (a background browser, the desktop); a conversation beyond it waits for one to end |
-| `computer.chromes` | 1 to 16 (default 1) | headless Chromes the background browsers share, each conversation in a context of its own (no shared logins or cookies) |
+| `computer.workspaces` | 0 to 64 (default 0) | workspaces (a background browser, the desktop) that may run at once, each conversation in one of its own; a conversation beyond it waits for one to end; 0: no limit |
+| `computer.chromes` | 0 to 32 (default 0) | headless Chromes the background browsers share, each conversation in a context of its own (no shared logins or cookies); 0: as many as needed |
 | `computer.browser_windows` | `off`, `tiled` (default `off`) | `off`: background browsers are headless; `tiled`: each conversation's or agent's browser is a window, tiled on a screen, to watch or record them |
 | `computer.browser_display` | text, at most 40 characters (default empty) | `tiled`: the X display the windows open on, such as `:99`; empty is this computer's own screen |
 | `computer.browser_area` | `x,y,width,height` (default `0,0,1920,1080`) | `tiled`: the part of the screen the windows are tiled in; width and height above 0 |
@@ -231,6 +235,24 @@ the-harness config unset approvals.ask     # back to its default
 the-harness config edit                    # the file, in your editor
 the-harness config path
 ```
+
+## search
+
+| Key | Values (default) | What it does |
+|---|---|---|
+| `search.provider` | `auto`, `exa`, `tavily`, `brave`, `off` (default `auto`) | the web search behind `search()`: `auto` uses `TAVILY_API_KEY`, `BRAVE_API_KEY` or `EXA_API_KEY` when one is set, else Exa's public endpoint; `off` leaves `search()` out |
+
+## workspace
+
+| Key | Values (default) | What it does |
+|---|---|---|
+| `workspace.workers` | 0 to 64 (default 0) | project or SSH workspaces that may run at once; 0: no limit |
+
+## app
+
+| Key | Values (default) | What it does |
+|---|---|---|
+| `app.update` | `default`, `start`, `manual`, `none` (default `default`) | the desktop app's own updates: `default` checks at start and every hour and downloads in the background, `start` checks only when it starts, `manual` only when you click Check for updates (Settings → About), `none` never; nothing installs until you click Restart to update. A pip install is updated with `the-harness update` |
 
 ## data
 

@@ -52,11 +52,12 @@ app = "code"
 
 | 设置 | 生效时间 |
 |---|---|
-| `model`、`approvals`、`limits`、`personal`，以及决定一次对话的 `computer` 键（`mode`、`monitor`、`max_side`、`step_limit`、浏览器和虚拟机相关的键） | 下一次对话开始时；正在运行的对话保持它开始时的值 |
-| `computer.workspaces`、`computer.chromes`、`computer.displays` | 立即：工作区池随之调整 |
+| `model`、`approvals`、`limits`、`personal`、`search`，以及决定一次对话的 `computer` 键（`mode`、`monitor`、`max_side`、`step_limit`、浏览器和虚拟机相关的键） | 下一次对话开始时；正在运行的对话保持它开始时的值 |
+| `computer.workspaces`、`computer.chromes`、`computer.displays`、`workspace.workers` | 立即：工作区池随之调整 |
 | `physical`、`privacy` | 立即：每次修改后 worker 都会重新读取 |
 | `general` | 在 app 的页面上立即生效；`open_browser` 在下次 app 启动时生效 |
 | `data.keep_days` | 下次 app 启动时 |
+| `app.update` | 立即 |
 
 物理输入和窗口详情的级别及其规则如何工作，见[权限和隐私](/docs/zh-cn/configure/permissions/)；设置页见[CLI 工作区](/docs/zh-cn/use/cli/)。
 
@@ -68,6 +69,7 @@ app = "code"
 | `general.theme` | `system`、`light`、`dark`（默认 `system`） | 浅色或深色页面；`system` 跟随电脑 |
 | `general.open_browser` | `true`、`false`（默认 `true`） | app 启动时在浏览器中打开 app 的页面 |
 | `general.notifications` | `true`、`false`（默认 `true`） | 页面在后台时，agent 提问或完成后发出通知 |
+| `general.thinking` | `collapsed`、`expanded`、`hidden`（默认 `collapsed`） | 对话中模型的思考过程怎么显示：折叠成一行（点击或按 Ctrl+O 查看）、思考时实时展开，或不显示 |
 
 ## terminal
 
@@ -104,9 +106,11 @@ app = "code"
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
+| `approvals.mode` | `plan`、`ask`、`auto`、`full`（默认 `auto`） | 新对话开始时的权限模式：`plan` 只读、只做计划；`ask` 每次编辑和运行命令前都询问；`auto` 自动执行工作区操作，高风险的才询问；`full` 全部直接执行，只保留凭据和权限方面的硬性底线 |
 | `approvals.ask` | `sensitive`、`programs`（默认 `sensitive`） | 敏感操作（由执行它的环境识别，[权限](/docs/zh-cn/configure/permissions/#审批)列出哪些环境会检查）逐次批准。`programs` 也要求每个程序先得到批准。应用输入框旁的 **Ask before acting** 可覆盖单次对话的设置。旧的 `limits.ask_before_acting = true` 会作为 `programs` 读取 |
 | `approvals.programs` | `never`、`ask_each`、`ask_once_session`、`allow`（默认 `allow`） | 没有规则另行规定时，agent 的程序在这台电脑上、在自己文件夹之外可以做什么（运行命令、访问网络、在别处写文件）：从不、每次询问、每个对话对每一类（命令的程序、主机、文件夹）问一次、允许。读文件不询问；凭据文件和删除永远询问。跳过确认时（`physical.level allow`）不询问；`never` 仍然拒绝 |
 | `approvals.rules` | 最多 200 条规则的列表（默认无） | 每条规则 `{level, action, match}` 为一类步骤设级别：`action` 是 `command`、`network` 或 `write`，`match` 是对命令的程序、主机或文件夹的通配；优先于 `approvals.programs` |
+| `approvals.timeout_minutes` | 0 到 10080（默认 0） | 批准请求无人回答多少分钟后取消；0 表示一直等 |
 
 ## instructions
 
@@ -115,16 +119,16 @@ app = "code"
 | `instructions.load` | `all`、`user`、`off`（默认 `all`） | 新对话读取哪些[说明文件](/docs/zh-cn/configure/instructions/)：你自己的（`~/.harness/AGENTS.md`）和项目的（从项目根到文件夹的 `AGENTS.md`）、只读你自己的，或都不读 |
 | `instructions.files` | 文件名，用逗号分隔（默认 `AGENTS.override.md, AGENTS.md, CLAUDE.md`） | 每个目录依次尝试的文件名；读第一个有内容的，再读该目录的 `CLAUDE.local.md` |
 | `instructions.root_markers` | 名称，用逗号分隔（默认 `.git`） | 用来识别项目根的标记（往上最近的含有它的文件夹）；留空则只读对话所在的文件夹 |
-| `instructions.max_bytes` | 0 到 1048576（默认 32768） | 对话开始时读取的字节数，你自己的和项目的各算各的；超出部分截掉，并告诉模型如何读剩下的；0：都不读 |
+| `instructions.max_bytes` | 0 到 4194304（默认 65536） | 对话开始时读取的字节数，你自己的和项目的各算各的；超出部分截掉，并告诉模型如何读剩下的；0：都不读 |
 | `instructions.exclude` | 路径模式，用逗号分隔（默认无） | 永远不读的文件，例如 `*/vendor/*/AGENTS.md` |
 
 ## limits
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
-| `limits.max_steps` | 1 到 1000（默认 60） | 一个任务可用的模型调用次数 |
-| `limits.max_minutes` | 1 到 1440（默认 360） | 一次对话可运行的分钟数 |
-| `limits.agent_depth` | 0 到 4（默认 1） | agent 启动子 agent 的最大深度，子 agent 的步数和时间计入对话：0 不允许；1 对话的 agent 可以启动，它的子 agent 不可以；2 子 agent 也可以；依此类推 |
+| `limits.max_steps` | 0 到 10000（默认 0） | 一个任务可用的模型调用次数；0 表示不限 |
+| `limits.max_minutes` | 0 到 10080（默认 0） | 一次对话可运行的分钟数；0 表示不限 |
+| `limits.agent_depth` | 0 到 16（默认 2） | agent 启动子 agent 的最大深度，子 agent 的步数和时间计入对话：0 不允许；1 对话的 agent 可以启动，它的子 agent 不可以；2 子 agent 也可以；依此类推 |
 
 ## learning
 
@@ -143,8 +147,8 @@ app = "code"
 | `computer.monitor` | 1 到 16（默认 1） | 桌面模式：agent 开始时所在的显示器，1 是主显示器；之后它跟随活动窗口移到其他显示器 |
 | `computer.max_side` | 640 到 3840（默认 1920） | 截图缩放到长边最多这么多像素；越小越便宜越快，越大越能看清小字 |
 | `computer.step_limit` | 10 到 5000（默认 300） | 一次对话可执行的鼠标和键盘步数 |
-| `computer.workspaces` | 1 到 16（默认 4） | 可同时工作的对话数，每个对话在自己的工作区中（一个后台浏览器、桌面）；超出的对话等待其他对话结束 |
-| `computer.chromes` | 1 到 16（默认 1） | 后台浏览器共享的无头 Chrome 数量，每个对话在自己的上下文中（不共享登录状态或 cookie） |
+| `computer.workspaces` | 0 到 64（默认 0） | 可同时运行的工作区数（一个后台浏览器、桌面），每个对话在自己的工作区中；超出的对话等待其他对话结束；0 表示不限 |
+| `computer.chromes` | 0 到 32（默认 0） | 后台浏览器共享的无头 Chrome 数量，每个对话在自己的上下文中（不共享登录状态或 cookie）；0 表示按需增加 |
 | `computer.browser_windows` | `off`、`tiled`（默认 `off`） | `off`：后台浏览器是无头的；`tiled`：每个对话或 agent 的浏览器是一个窗口，平铺在屏幕上，便于观看或录制 |
 | `computer.browser_display` | 文本，最多 40 个字符（默认为空） | `tiled`：窗口打开所在的 X display，例如 `:99`；为空表示这台电脑自己的屏幕 |
 | `computer.browser_area` | `x,y,width,height`（默认 `0,0,1920,1080`） | `tiled`：窗口平铺所在的屏幕区域；宽和高大于 0 |
@@ -217,6 +221,24 @@ the-harness config unset approvals.ask     # back to its default
 the-harness config edit                    # the file, in your editor
 the-harness config path
 ```
+
+## search
+
+| 键 | 取值（默认值） | 作用 |
+|---|---|---|
+| `search.provider` | `auto`、`exa`、`tavily`、`brave`、`off`（默认 `auto`） | `search()` 用的网页搜索：`auto` 在设置了 `TAVILY_API_KEY`、`BRAVE_API_KEY` 或 `EXA_API_KEY` 时用它，否则用 Exa 的公开端点；`off` 不提供 `search()` |
+
+## workspace
+
+| 键 | 取值（默认值） | 作用 |
+|---|---|---|
+| `workspace.workers` | 0 到 64（默认 0） | 可同时运行的项目或 SSH 工作区数；0 表示不限 |
+
+## app
+
+| 键 | 取值（默认值） | 作用 |
+|---|---|---|
+| `app.update` | `default`、`start`、`manual`、`none`（默认 `default`） | 桌面应用自己的更新：`default` 启动时和每小时检查并在后台下载，`start` 只在启动时检查，`manual` 只在你点“检查更新”（设置 → 关于）时检查，`none` 从不检查；点“重启以更新”之前什么都不会安装。pip 安装的用 `the-harness update` 更新 |
 
 ## data
 
