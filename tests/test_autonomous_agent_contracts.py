@@ -386,4 +386,23 @@ class AutonomousAgentContractTests(TestCase):
         lf.tell("ws-echo", {"type": "folder.changed", "data": {"files": ["a.py"]}, "source": "outside"})
         _wait(lambda: len(chat.calls) > calls_after and not lf.busy)
 
+    def test_08_project_open_folder_infers_user_ownership_for_nonempty_repos(self):
+        chat = _StubChat("<done>ok</done>")
+        lf = self._make_life(chat)
+        existing = Path(self.tmp.name) / "user_existing_repo"
+        existing.mkdir()
+        (existing / "README.md").write_text("# Existing user repo\n", encoding="utf-8")
+        empty = Path(self.tmp.name) / "brand_new_empty"
+        empty.mkdir()
+
+        row_existing = lf.project(str(existing))
+        row_empty = lf.project(str(empty))
+        _wait(lambda: not lf.busy)
+
+        self.assertEqual(places_mod.ownership(row_existing), "user")
+        self.assertFalse(places_mod.is_aligned(row_existing))
+        self.assertEqual(places_mod.ownership(row_empty), "self")
+        self.assertTrue(places_mod.is_aligned(row_empty))
+
+
 
