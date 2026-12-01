@@ -126,6 +126,7 @@ class TreeTests(TestCase):
         self.assertTrue(life.learning.consolidate_ready(later))
         clock.now = later
         life.learning.dream()
+        wait_for(lambda: not life.learning._dreaming)
         self.assertFalse(life.learning.consolidate_ready(later + 24 * 3600))
         # Adding one more new memory re-arms memory-pressure consolidation after cooldown.
         self.identity.remember("fact-new", "fresh insight", source="owner", expected=self.identity.memory()["revision"])
