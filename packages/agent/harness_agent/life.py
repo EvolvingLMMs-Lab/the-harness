@@ -1110,7 +1110,7 @@ class Life:
         )
         return {"chat": chat, "commands": rows}
 
-    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None):
+    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
         from . import commands as slash_commands
@@ -1138,6 +1138,7 @@ class Life:
                                         "data": {"text": text, "channel": channel}}))
         cid = str(client_id).strip() if client_id else None
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
+                  **({"reply_to": list(reply_to)} if reply_to else {}),
                   **({"expanded_text": expanded.prompt, "command": expanded.name} if expanded is not None else {}),
                   **({"files": attached} if attached else {}),
                   **({"client_id": cid} if cid else {}))
@@ -1723,8 +1724,11 @@ class Life:
             # The owner's private chat in a channel joins the main conversation.
             if self._answer_code(data.get("text") or "", place):
                 return
-            self.say(MAIN, data.get("text") or "", channel=self.places[place].row.get("channel"))
+            # The reply goes to this message: kept on its own job (a second message before the
+            # first was answered took the first's reply when this was one per chat).
             self.reply_to[MAIN] = (place, data.get("message"))
+            self.say(MAIN, data.get("text") or "", channel=self.places[place].row.get("channel"),
+                     reply_to=(place, data.get("message")))
             return
         scope = self._event_scope(place, kind, entry)
         event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
@@ -5120,7 +5124,7 @@ class Life:
                                       **({"client_id": job.data["client_id"]} if job.data.get("client_id") else {}))
                 if answer and not str(job.data.get("text") or "").strip():
                     self._maybe_auto_title(chat, answer)
-                self._deliver(chat, answer, channel=job.data.get("channel"))
+                self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
                 return {"answer": answer, "chat": chat, "_settled_source": "dialogue"}
             if is_review_only:
                 vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
@@ -5999,14 +6003,14 @@ class Life:
 
         return submit_check, self._session_approval(chat, row)
 
-    def _deliver(self, chat, answer, *, channel=None, events=()):
+    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None):
         """A reply goes back where it was asked: the place's chat (a reply to the message that
         woke it), or the owner's channel chat."""
         if not answer:
             return
         meta = self.chats.meta(chat)
-        if chat == MAIN and channel and chat in self.reply_to:
-            place, message = self.reply_to.pop(chat)
+        if chat == MAIN and channel and (reply_to or chat in self.reply_to):
+            place, message = reply_to if reply_to else self.reply_to.pop(chat)
             found = self.places.get(place)
             verb = ((self.channel_kinds.get(place) or {}).get("messages") or {}).get("reply")
             if found is not None and hasattr(found, "act") and verb:
