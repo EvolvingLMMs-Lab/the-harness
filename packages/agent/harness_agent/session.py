@@ -1355,20 +1355,29 @@ class Session:
                     run.run()
                 except Exception as error:
                     failed.append(error)
-                    self._record_error(error)
+                    if self._task_run is run:   # an earlier run's late error is not the current one's
+                        self._record_error(error)
                 finally:
-                    # Cleared before a waiting turn is checked; a turn sets _in_turn before it
-                    # checks this flag, so one of the two always sees the other.
-                    self._driver_alive = False
-                    self._ready_event.set()
-                    if self._in_turn and not self._turn_event.is_set():
-                        self._turn_outcome = ("error", None)
-                        self._turn_event.set()
+                    # Only the current run's driver speaks for the session: one that ended late
+                    # (after a timed-out start was replaced) must not stop its replacement.
+                    # The flag is cleared before a waiting turn is checked; a turn sets _in_turn
+                    # before it checks the flag, so one of the two always sees the other.
+                    current = self._task_run is run
+                    if current:
+                        self._driver_alive = False
+                    if current or self._task_run is None:
+                        self._ready_event.set()
+                        # A turn still waiting ends; when the run was closed (no run now) too,
+                        # but never a replacement's turn.
+                        if self._in_turn and not self._turn_event.is_set():
+                            self._turn_outcome = ("error", None)
+                            self._turn_event.set()
                     try:
                         release_env()
                     except Exception:
                         pass
-                    self._close_browser_bridge()
+                    if current or self._task_run is None:
+                        self._close_browser_bridge()
 
             thread = threading.Thread(target=_driver, name=f"brain-{self.id}", daemon=True)
             self._task_thread = thread

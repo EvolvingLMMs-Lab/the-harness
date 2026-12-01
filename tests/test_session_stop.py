@@ -115,3 +115,59 @@ class SessionStopTests(TestCase):
         finally:
             resume.set()
             life.close()
+
+    def test_late_driver_of_a_replaced_run_leaves_the_replacement_alone(self):
+        answering, answer = threading.Event(), threading.Event()
+
+        class Model(Recorder):
+            def complete(self, system, messages, **kwargs):
+                answering.set()
+                answer.wait(5)
+                return super().complete(system, messages, **kwargs)
+
+        model = Model(["fixture reply"])
+        life = Life(Identity("latedriver"), model=lambda: model)
+        session = life._session("main")
+        first_started, first_release = threading.Event(), threading.Event()
+        calls = []
+
+        def build(directory, *, restore, **kwargs):
+            run, _, release = session._build_local_run(restore)
+            calls.append(run)
+            if len(calls) == 1:
+                def prepare():
+                    first_started.set()
+                    first_release.wait(5)
+                    raise OSError("late workspace failure")
+                return run, prepare, release
+            return run, (lambda: None), release
+
+        session.runner_factory = build
+        session.startup_timeout = 0.3
+        try:
+            with self.assertRaises(RuntimeError):
+                session._ensure_run()   # the first start times out and is replaced later
+            self.assertTrue(first_started.is_set())
+            result = {}
+
+            def turn():
+                try:
+                    result["answer"] = session.turn("hello")
+                except Exception as error:
+                    result["error"] = error
+
+            thread = threading.Thread(target=turn, daemon=True)
+            thread.start()
+            self.assertTrue(answering.wait(5))
+            first_release.set()     # the first run's driver ends while the second run answers
+            wait_for(lambda: not any(t.name == "brain-main" and t.is_alive() and t is not session._task_thread
+                                     for t in threading.enumerate()), seconds=5)
+            answer.set()
+            thread.join(5)
+            self.assertNotIn("error", result)
+            self.assertEqual(result.get("answer"), "fixture reply")
+        finally:
+            first_release.set()
+            answer.set()
+            session._turn_event.set()
+            life.close()
