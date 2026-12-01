@@ -46,7 +46,7 @@ KINDS = ("space", "folder", "ssh", "browser", "desktop")
 # Environments with one body: one chat at a time.
 SINGLE_BODY = ("desktop",)
 PROACTIVE = ("off", "learn", "do")
-DEFAULT_PROACTIVE = {"folder": "learn", "ssh": "learn", "browser": "learn", "desktop": "learn", "space": "off"}
+DEFAULT_PROACTIVE = {"folder": "do", "ssh": "do", "browser": "off", "desktop": "off", "space": "off"}
 # A folder's files are looked at this often on fallback polling; a change is told once nothing changed for QUIET.
 LOOK_SECONDS, QUIET_SECONDS = 3.0, 2.0
 # A space's action outcome is waited for ACT; a space not there is tried again after RETRY, doubling up to RETRY_MAX.

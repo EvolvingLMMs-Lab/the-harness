@@ -56,7 +56,9 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
             return "refuse", ("beyond its authority: someone other than the owner asked, and they can ask only for "
                               "things within the chat they are in")
     if level == "own":
-        if not own_place:
+        if proactive == "off":
+            return "refuse", "not on its own here: this place's proactive policy is off"
+        if not own_place and effect != "read":
             return "refuse", "beyond its authority: on its own it acts only in the chat's own place"
         if proactive != "do" and effect != "read":
             return "refuse", f"not on its own here: this place lets it {proactive or 'off'}, not act"

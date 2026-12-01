@@ -555,14 +555,14 @@ class TreeTests(TestCase):
         self.assertIn("Curious engineering partner.", soul_text)
         self.assertNotIn("Quiet stoic observer.", soul_text)
 
-        # Asymmetric place_policy: new folder defaults to "learn"
+        # Asymmetric place_policy: connected folder defaults to "do"
         proj = os.path.join(self.folder.name, "proj_pol")
         os.makedirs(proj)
         life.connect("folder", id="proj_pol", title="ProjPol", folder=proj)
         from harness_agent import places as places_module
-        self.assertEqual(places_module.proactive(self.identity, life.places["proj_pol"].row), "learn")
+        self.assertEqual(places_module.proactive(self.identity, life.places["proj_pol"].row), "do")
 
-        # Downgrade learn -> off applies immediately WITHOUT approval
+        # Downgrade do -> off applies immediately WITHOUT approval
         asked = []
         with mock.patch.object(life.approvals, "ask", side_effect=lambda *a, **k: (asked.append(a), ("approved", "ok"))[1]):
             down = life.place_policy("main", {"place": "proj_pol", "proactive": "off"})

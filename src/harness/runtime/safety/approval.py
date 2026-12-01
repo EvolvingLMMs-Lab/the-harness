@@ -22,6 +22,7 @@ say() them, the pages get them in GET /api/info and translate by key."""
 
 import hmac
 import json
+import os
 import re
 import secrets
 
@@ -327,6 +328,17 @@ def classify_effect(request: dict) -> str:
 
     inp = _extract_input(request)
     cmd = _extract_command(request, inp)
+    target_path = _extract_path(request, inp)
+    if target_path:
+        from harness.runtime.safety.permissions import credentials as _is_credential_path
+        if _is_credential_path(os.path.expanduser(target_path)):
+            return "credentials"
+    if cmd:
+        from harness.runtime.safety.permissions import credentials as _is_credential_path
+        for tok in cmd.replace("=", " ").split():
+            cleaned = os.path.expanduser(tok.strip("\"'"))
+            if cleaned and _is_credential_path(cleaned):
+                return "credentials"
     probe_text = cmd or _strip_noise(str(request.get("description") or request.get("target") or request.get("what") or ""))
 
     if kind in ("execute", "command", "shell", "bash", "terminal", "run", "run_command", "other", "tool", "action", "task step", ""):

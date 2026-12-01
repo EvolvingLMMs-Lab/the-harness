@@ -215,6 +215,56 @@ class LifeSafetyMediationTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_three_tier_policy_connected_do_unconnected_learn_sensitive_off(self):
+        from harness_agent import places as places_module
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        work = Path(self._tmp.name) / "connected-repo"
+        work.mkdir()
+        # Use a separate directory outside tmp/connected-repo to test unconnected path behavior.
+        unconnected = Path.home() / "harness-unconnected-probe" / "notes.md"
+        cred_path = Path.home() / ".ssh" / "id_ed25519"
+
+        life = Life(Identity("default"), model=lambda: None)
+        life.start()
+        try:
+            # 1. Connected folder defaults to "do"; sensitive spaces default to "off".
+            self.assertEqual(places_module.DEFAULT_PROACTIVE["folder"], "do")
+            self.assertEqual(places_module.DEFAULT_PROACTIVE["ssh"], "do")
+            self.assertEqual(places_module.DEFAULT_PROACTIVE["space"], "off")
+            self.assertEqual(places_module.DEFAULT_PROACTIVE["desktop"], "off")
+            self.assertEqual(places_module.DEFAULT_PROACTIVE["browser"], "off")
+
+            row = life.connect("folder", folder=str(work), name="connected-repo")
+            place_id = row["id"]
+            self.assertEqual(places_module.proactive(life.identity, life.places[place_id].row), "do")
+
+            chat = f"place-{place_id}"
+            if chat not in life.chats.ids():
+                chat = life.chats.new("connected-repo", place=place_id)["id"]
+            life.levels[chat] = "own"
+            approve = life._session_approval(chat, row)
+
+            # Tier 1: Connected workspace -> autonomous read & edit allowed.
+            ok_read, _ = approve({"kind": "read", "input": {"path": str(work / "README.md")}})
+            ok_edit, _ = approve({"kind": "edit", "input": {"path": str(work / "README.md")}})
+            self.assertTrue(ok_read)
+            self.assertTrue(ok_edit)
+
+            # Tier 2: Unconnected non-sensitive directory -> read allowed (learn), edit refused.
+            ok_out_read, _ = approve({"kind": "read", "input": {"path": str(unconnected)}})
+            ok_out_edit, why_out_edit = approve({"kind": "edit", "input": {"path": str(unconnected)}})
+            self.assertTrue(ok_out_read)
+            self.assertFalse(ok_out_edit)
+            self.assertIn("learn", why_out_edit.lower())
+
+            # Tier 3: Sensitive credential path -> refused even for read.
+            ok_cred, _ = approve({"kind": "read", "input": {"path": str(cred_path)}})
+            self.assertFalse(ok_cred)
+        finally:
+            life.close()
+
     def test_owner_turn_structured_approval_card_and_tui_parity(self):
         from harness_agent.life import Life
         from harness_agent.state import Identity

@@ -26,7 +26,11 @@ class RulesTests(TestCase):
         self.assertEqual(check(level="other", effect="change", verb="task")[0], "refuse")
         self.assertEqual(check(level="other", effect="change", place_kind="folder")[0], "refuse")
         self.assertEqual(check(level="other", effect="send", place_kind="space")[0], "refuse")
-        # Its own work: one level less; only where the place lets it act on its own.
+        # Its own work: three-tier policy (connected=do, unconnected/cross-place=learn, sensitive/off=no access).
+        self.assertEqual(check(level="own", effect="read", place_kind="desktop", proactive="off")[0], "refuse")
+        self.assertEqual(check(level="own", effect="change", place_kind="desktop", proactive="off")[0], "refuse")
+        self.assertEqual(check(level="own", effect="read", place_kind="folder", proactive="do", own_place=False)[0], "allow")
+        self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do", own_place=False)[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="desktop", proactive="learn")[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do")[0], "allow")
         self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="do")[0], "approve")

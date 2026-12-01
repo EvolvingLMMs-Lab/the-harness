@@ -1874,6 +1874,36 @@ class Life:
 
     # A chat's worker: one job at a time.
 
+    def _is_unconnected_path(self, chat, place_obj, request: dict) -> bool:
+        """True when `request` names an explicit local path outside all connected writable
+        places (`proactive == 'do'`), the chat's worktree copy, the identity directory,
+        and the system temp directory. Unconnected non-sensitive paths default to `learn`
+        (read-only) during autonomous (`own`) turns."""
+        import os as _os
+        import tempfile as _tempfile
+        from harness.runtime.safety import approval as _approval_mod
+
+        inp = _approval_mod._extract_input(request) if isinstance(request, dict) else {}
+        raw_path = _approval_mod._extract_path(request, inp) if isinstance(request, dict) else ""
+        if not raw_path:
+            return False
+        expanded = _os.path.expanduser(raw_path)
+        if not _os.path.isabs(expanded):
+            return False
+        resolved = _os.path.normcase(_os.path.realpath(expanded))
+        roots: list[str] = [str(self.identity.directory), _tempfile.gettempdir()]
+        meta = self.chats.meta(chat)
+        copied_folder = (meta.get("copy") or {}).get("folder")
+        if copied_folder:
+            roots.append(str(copied_folder))
+        if place_obj is not None and place_obj.row.get("folder") and places_module.proactive(self.identity, place_obj.row) == "do":
+            roots.append(str(place_obj.row["folder"]))
+        for p in self.places.values():
+            if p.kind == "folder" and p.row.get("folder") and places_module.proactive(self.identity, p.row) == "do":
+                roots.append(str(p.row["folder"]))
+        norm_roots = [_os.path.normcase(_os.path.realpath(r)).rstrip(_os.sep) for r in roots if r]
+        return not any(resolved == root or resolved.startswith(root + _os.sep) for root in norm_roots)
+
     def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
         """Single canonical approval mediation pipeline shared by ACP sessions, native
         TaskRun sessions, and background tasks:
@@ -1897,13 +1927,19 @@ class Life:
             else ((row or {}).get("name") or place_id)
         )
         presented = approval_ssot.present(request, place_name=place_name)
+        level = self.levels.get(chat, "own")
+        if (
+            level == "own"
+            and presented["effect"] not in ("read", "credentials", "login")
+            and self._is_unconnected_path(chat, place_obj, request)
+        ):
+            return False, "not on its own here: unconnected directory defaults to learn (read-only)"
         verdict, reason = self.check(
             chat,
             presented["verb"],
             place=place_obj,
             effect=presented["effect"],
         )
-        level = self.levels.get(chat, "own")
         explicit_host_ask = bool(
             isinstance(request, dict)
             and (request.get("sensitive") or (request.get("app") and request.get("doing")))
