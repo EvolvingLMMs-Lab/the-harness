@@ -67,7 +67,7 @@ class BotCreatorSsotTests(unittest.TestCase):
         self.assertEqual(presets.normalize_avatar_preset("ghost-lavender"), "ghost-lavender")
         self.assertIsNone(presets.normalize_avatar_preset("not-a-color"))
 
-        # Bilingual synthesis covers proactivity, style, 3-way characteristics, and <=5 traits
+        # Bilingual synthesis emits pure personality/disposition traits ONLY (zero procedural scripts or tool names)
         soul_zh = presets.synthesize_soul(
             {
                 "proactive_mode": "active",
@@ -79,14 +79,18 @@ class BotCreatorSsotTests(unittest.TestCase):
             lang="zh",
         )
         self.assertIn("Nova", soul_zh)
-        self.assertIn("主动打招呼", soul_zh)
+        self.assertIn("主动、外向、好奇", soul_zh)
         self.assertIn("不要一味迎合", soul_zh)
+        for forbidden in ("初次见面", "编号问卷", "USER.md", "end_turn_silent", "接入项目目录"):
+            self.assertNotIn(forbidden, soul_zh)
         # 6th trait (`sarcastic`) is capped out at MAX_TRAIT_TAGS=5
         self.assertNotIn("俏皮反讽", soul_zh)
 
         soul_quiet_en = presets.synthesize_soul({"proactive_mode": "quiet", "base_style": "candid"}, name="Flint", lang="en")
-        self.assertIn("end_turn_silent", soul_quiet_en)
+        self.assertIn("Reserved, quiet, and measured", soul_quiet_en)
         self.assertIn("direct and straightforward", soul_quiet_en)
+        for forbidden in ("end_turn_silent", "USER.md", "questionnaire", "icebreaker"):
+            self.assertNotIn(forbidden, soul_quiet_en)
 
     def test_avatar_presets_custom_hex_png_upload_clone_and_card_v3(self):
         from harness_agent import cards, host, presets, state
@@ -258,7 +262,9 @@ class BotCreatorSsotTests(unittest.TestCase):
         self.assertEqual(ident1.settings()["proactive"], "on")
         self.assertEqual(ident1.avatar_preset, "#aa55ff")
         self.assertIn("Preferred name: Alex", (ident1.directory / "USER.md").read_text(encoding="utf-8"))
-        self.assertIn("greet them proactively", (ident1.directory / "SOUL.md").read_text(encoding="utf-8"))
+        soul1 = (ident1.directory / "SOUL.md").read_text(encoding="utf-8")
+        self.assertIn("Proactive, outgoing, and curious", soul1)
+        self.assertNotIn("greet them proactively", soul1)
         self.assertEqual(presets.read_owner_profile()["owner_name"], "Alex")
 
         rc2 = cli.main(["new", "cli-img", "--name", "ImgBot", "--proactive", "off", "--avatar", str(png_path)])

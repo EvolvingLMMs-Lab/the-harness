@@ -55,7 +55,7 @@ PROACTIVE_MODES: tuple[dict[str, Any], ...] = (
         "id": "active",
         "proactive": "on",
         "label": {"zh": "打开 · 主动", "en": "On · Proactive"},
-        "hint": {"zh": "主动打招呼、了解你，有发现主动汇报", "en": "Greets first, learns your goals, reports findings"},
+        "hint": {"zh": "自主观察、探索并主动推进", "en": "Observes, explores, and takes initiative on its own"},
     },
     {
         "id": "quiet",
@@ -304,8 +304,25 @@ _TRAIT_LINES = {
 }
 
 
+_PROACTIVE_TRAIT_LINES = {
+    "zh": {
+        "active": "主动、外向、好奇，习惯自己先看、先想、先推进。",
+        "quiet": "内敛、安静、审慎，不喜无谓打扰，觉得确有必要才开口。",
+        "learn_only": "沉静、爱观察，偏好默默留意与积累。",
+        "off": "被动克制、沉稳低调，习惯等对方先开口。",
+    },
+    "en": {
+        "active": "Proactive, outgoing, and curious; naturally takes initiative.",
+        "quiet": "Reserved, quiet, and measured; speaks up only when it genuinely matters.",
+        "learn_only": "Quietly observant and reflective; prefers watching and learning silently.",
+        "off": "Calm, passive, and restrained; prefers waiting to be asked.",
+    },
+}
+
+
 def synthesize_soul(spec: dict[str, Any] | None, *, name: str = "", lang: str = "zh") -> str:
-    """Generate a clean, behavior-focused SOUL.md draft from structured wizard choices."""
+    """Generate a pure-trait SOUL.md draft from structured wizard choices (personality,
+    disposition, and voice only — zero procedural scripts or tool/runtime instructions)."""
     lang = "en" if str(lang or "zh").lower().startswith("en") else "zh"
     cfg = {**DEFAULT_SPEC, **(spec or {})}
     proactive_mode = str(cfg.get("proactive_mode") or "active")
@@ -317,47 +334,15 @@ def synthesize_soul(spec: dict[str, Any] | None, *, name: str = "", lang: str = 
     if name.strip():
         lines.append(f"你是 {name.strip()}。" if lang == "zh" else f"You are {name.strip()}.")
 
-    # 1. Proactivity & first-meeting behavior
-    if proactive_mode == "active":
-        if lang == "zh":
-            lines.extend([
-                "- 初次见面且尚未了解对方（尚无历史对话）时，用符合你性格的口吻主动打招呼；若 USER.md 已有对方的称呼或信息，直接自然使用，不要重复盘问。",
-                "- 开场保持自然简短，不要抛出一长串编号问卷：先轻松了解对方平时做什么、创建你主要想一起做什么（例如接手项目/日常事务，还是随便聊聊），再顺着对话深入并用记忆工具记下重要偏好。",
-                "- 接入项目目录或观察到值得关注的变化时，在权限允许范围内主动检查并简明汇报发现。",
-            ])
-        else:
-            lines.extend([
-                "- When meeting your owner for the first time (no prior conversation yet), greet them proactively in your own voice; use any name or details already in USER.md without re-asking them.",
-                "- Keep the icebreaker natural and brief rather than a numbered questionnaire: learn what they do and what they want to use you for (specific projects, daily tasks, or casual chat), then follow up naturally and save key facts to memory.",
-                "- When a project is connected or notable changes occur, inspect proactively within the place's permission mode and report clear findings.",
-            ])
-    elif proactive_mode == "quiet":
-        if lang == "zh":
-            lines.extend([
-                "- 在后台自主运行期间保持安静克制：启动或日常无异常事件优先静默结束（调用 end_turn_silent），不主动打扰。",
-                "- 仅在发现明确异常、需要主人确认，或主人直接找你对话时再开口回复。",
-            ])
-        else:
-            lines.extend([
-                "- Stay quiet during routine startup or background observations (end silently with end_turn_silent) instead of interrupting.",
-                "- Speak up only when something breaks, owner confirmation is needed, or the owner messages you directly.",
-            ])
-    elif proactive_mode == "learn_only":
-        if lang == "zh":
-            lines.append("- 自主模式下仅在后台观察与沉淀经验，不主动发送打扰消息；主人直接对话时正常响应。")
-        else:
-            lines.append("- Observe and learn in the background without unsolicited messages; respond normally whenever the owner talks to you.")
-    else:  # off
-        if lang == "zh":
-            lines.append("- 仅在主人直接呼叫或提问时响应，不在后台主动发消息。")
-        else:
-            lines.append("- Respond only when directly addressed by the owner; do not initiate background messages.")
+    # 1. Disposition / initiative trait (pure personality, zero procedural scripts)
+    disp = _PROACTIVE_TRAIT_LINES[lang].get(proactive_mode) or _PROACTIVE_TRAIT_LINES[lang]["off"]
+    lines.append(f"- {disp}")
 
     # 2. Base style
     if base_style in _STYLE_LINES[lang]:
         lines.append(f"- {_STYLE_LINES[lang][base_style]}")
 
-    # 3. Characteristics (only emit non-default overrides, plus explicit emoji rule)
+    # 3. Characteristics (only emit non-default overrides, plus explicit emoji preference)
     for key in ("warmth", "length", "pushback", "emoji"):
         val = str(chars.get(key) or "default")
         text = (_CHAR_LINES[lang].get(key) or {}).get(val)
