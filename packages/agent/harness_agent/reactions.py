@@ -1,6 +1,6 @@
 """An identity's tree of reactions: the minimal initial behaviour tree (T_0) judged all the time.
 
-One behaviour tree per identity, saved in its folder (reactions.json, format 4) and judged by
+One behaviour tree per identity, saved in its folder (reactions.json, format 5) and judged by
 its life whenever the world changes or a time comes, from its root, at zero model cost (the
 core's Reflexes, runtime/reactive/tree.py, judges it: a selector at every place, the earlier
 first; a node whose condition holds is gone into, its narrower nodes first, then what it does
@@ -26,7 +26,7 @@ A node has three parts:
                 a situation container node with nodes under it may have do=None (gate / slot).
     position    the node it hangs under (`under`) and its place among the nodes there.
 
-Twenty-one minimal built-in core nodes (T_0: 6 gate/slot containers + 15 leaves, zero hardcoded
+Twenty-two minimal built-in core nodes (T_0: 6 gate/slot containers + 16 leaves, zero hardcoded
 wall-clock crons) ship with every identity and can be disabled by the owner, never deleted.
 Budget replenishment lives in the accounting/fact layer, experience consolidation is driven by
 unconsolidated pressure while idle, and digests belong on the calendar or on demand. Agent
@@ -73,10 +73,10 @@ PROTECTED_EVENTS = frozenset({
 PROMOTE_USES, PROMOTE_RATE = 5, 0.8
 DEMOTE_USES, DEMOTE_RATE = 3, 0.25
 
-# The formally verified 21-node Zero-Cron Minimal Initial Behavior Tree (T_0):
+# The formally verified 22-node Zero-Cron Minimal Initial Behavior Tree (T_0):
 #   Tier 1 (1-4):  Immediate protection & critical alerts (0 LLM cost; active even when asleep)
 #   Tier 2 (5-9):  Owner & passive reactive layer (owner always reachable on reserve)
-#   Tier 3 (10-21): Own-budget energy cut-set (awake_own) -> deferred, learning, proactive, learn_only
+#   Tier 3 (10-22): Own-budget energy cut-set (awake_own) -> deferred, learning, proactive, learn_only
 # Zero hardcoded wall-clock crons: budget replenishment is an accounting/fact-layer invariant,
 # consolidation triggers on experience pressure while idle, and explicit time commitments live
 # as dynamic data in Calendar and Intentions.

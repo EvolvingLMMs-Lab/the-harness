@@ -1,6 +1,6 @@
 # Ghost Bot (Persistent Agent)
 
-The optional `agent` package owns **Ghost Bots** (persistent identities): an autonomous agent that lasts across restarts, with a name, a `SOUL.md` persona, private/project memory, conversations, a 21-node zero-cron Behavior Tree (`T_0`), and a learning library + `PolicyCompiler` of its own. The Harness core independently performs natural-language tasks, benchmark episodes and learning; it never imports this package.
+The optional `agent` package owns **Ghost Bots** (persistent identities): an autonomous agent that lasts across restarts, with a name, a `SOUL.md` persona, private/project memory, conversations, a 22-node zero-cron Behavior Tree (`T_0`), and a learning library + `PolicyCompiler` of its own. The Harness core independently performs natural-language tasks, benchmark episodes and learning; it never imports this package.
 
 `the-harness ghost` and `the-harness agent` (as well as `harness ghost` and `harness agent`, `/ghost` and `/agent`, `Ghost` and `Agent` in Python SDK, `/api/ghost/*` and `/api/agent/*`, and `ghost.*` and `agent.*` settings) are **100% equivalent**:
 
