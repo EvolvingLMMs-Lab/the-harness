@@ -1,0 +1,43 @@
+# A space this package serves: `python -m harness.space.serve github --config FILE` runs it
+# (signed in through the gh command line), and a conversation enters it with
+# `--workspace space --space ADDRESS`.
+line = "GitHub notifications: review requests, mentions, assignments and CI, read and answered through gh"
+entry = "harness_github.space:main"
+
+# It is a chat channel of an agent identity: the agent's frontends ask for these fields when
+# an account is connected (the agent package's channels.py reads this table).
+[channel]
+name = { en = "GitHub", zh = "GitHub" }
+about = { en = "Your GitHub notifications through the gh command line (signed in with gh auth login)", zh = "通过 gh 命令行接入你的 GitHub 通知（用 gh auth login 登录）" }
+serve = ["--config", "{config}", "--wake", "{wake}", "--scope", "{scope}"]
+
+[[channel.fields]]
+id = "wake"
+kind = "choice"
+label = { en = "Wake the agent for", zh = "哪些通知唤醒 agent" }
+help = { en = "Every notification is recorded; only these wake the model", zh = "每条通知都会记录，只有这些会唤醒模型" }
+default = "involved"
+choices = [
+    { value = "involved", en = "What asks you: review requests, mentions, assignments, activity on what you opened, CI and security alerts", zh = "需要你处理的：请你 review、@ 你、指派给你、你发起的 PR 或 issue 有新动态、CI 和安全告警" },
+    { value = "all", en = "Every notification", zh = "每条通知" },
+    { value = "off", en = "None: record only", zh = "都不唤醒，只记录" },
+]
+
+[[channel.fields]]
+id = "scope"
+kind = "choice"
+label = { en = "Notifications", zh = "哪些通知" }
+default = "participating"
+choices = [
+    { value = "participating", en = "Only threads you take part in or are named in", zh = "只要你参与或被点名的" },
+    { value = "all", en = "All, including repositories you watch", zh = "全部，包括你关注的仓库" },
+]
+
+[channel.login]
+text = { en = "It reads your notifications through gh: run `gh auth login` once if it is not signed in.", zh = "它通过 gh 读取你的通知：如果 gh 还没登录，先运行一次 `gh auth login`。" }
+verb = "github.login"
+online = "github.online"
+
+[channel.messages]
+event = "github.notification"
+reply = "github.comment"
