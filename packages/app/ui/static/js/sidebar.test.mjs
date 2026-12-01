@@ -126,3 +126,62 @@ test('applyPlacesOrder reorders folder/ssh projects while preserving non-project
     const partial = sidebar.applyPlacesOrder(places, ['p2'])
     assert.deepEqual(partial.map((p) => p.id), ['p2', 'qq', 'p1', 'p3', 'browser'])
 })
+
+test('toggleSearch opens and closes cleanly even when focus moves to the search button, and clears query', () => {
+    const makeClasses = () => {
+        const set = new Set()
+        return {
+            add: (c) => set.add(c),
+            remove: (c) => set.delete(c),
+            contains: (c) => set.has(c),
+            toggle: (c, force) => { if (force === undefined) { if (set.has(c)) set.delete(c); else set.add(c) } else if (force) set.add(c); else set.delete(c) },
+        }
+    }
+    const findEl = { value: '', classList: makeClasses(), focused: false, selected: false, focus() { this.focused = true }, select() { this.selected = true } }
+    const btnEl = { classList: makeClasses(), attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v) } }
+    const prevDoc = globalThis.document
+    let refreshed = 0
+    globalThis.document = {
+        activeElement: btnEl,
+        querySelector(sel) {
+            if (sel === '.pg-find') return findEl
+            if (sel === '.pg-ic.search-btn') return btnEl
+            return null
+        },
+        querySelectorAll: () => [],
+    }
+    const fakeApp = {
+        showSide() {},
+        refreshList() { refreshed += 1 },
+        chats: [],
+        life: { places: [], busy: [] },
+        identity: { id: 'default', name: 'Harness' },
+    }
+    try {
+        // First click opens search, focuses input, and highlights button
+        assert.equal(sidebar.toggleSearch(fakeApp), true)
+        assert.equal(findEl.classList.contains('on'), true)
+        assert.equal(findEl.focused, true)
+        assert.equal(btnEl.classList.contains('on'), true)
+        assert.equal(btnEl.attrs['aria-pressed'], 'true')
+
+        // Simulate user typing a query, then clicking search button (focus is now on btnEl, NOT findEl)
+        findEl.value = 'git'
+        globalThis.document.activeElement = btnEl
+        assert.equal(sidebar.toggleSearch(fakeApp), false)
+        assert.equal(findEl.classList.contains('on'), false)
+        assert.equal(findEl.value, '')
+        assert.equal(btnEl.classList.contains('on'), false)
+        assert.equal(btnEl.attrs['aria-pressed'], 'false')
+        assert.equal(refreshed, 1)
+
+        // Opening again and pressing Escape while unfocused also closes cleanly
+        assert.equal(sidebar.toggleSearch(fakeApp), true)
+        globalThis.document.activeElement = null
+        assert.equal(sidebar.escape(fakeApp), true)
+        assert.equal(findEl.classList.contains('on'), false)
+        assert.equal(btnEl.attrs['aria-pressed'], 'false')
+    } finally {
+        globalThis.document = prevDoc
+    }
+})

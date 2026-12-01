@@ -169,7 +169,7 @@ export function frameHtml() {
     ${ic('arrowRight', tt('下一个对话', 'Forward'), { act: 'nav-forward', keys: keys.keysOf('nav-forward'), cls: 'nav-fwd', attrs: 'disabled' })}
     <span class="grow"></span>
     ${ic('inbox', tt('收件箱', 'Inbox'), { act: 'inbox-toggle', keys: keys.keysOf('inbox'), cls: 'inbox-btn', attrs: 'aria-pressed="false"' })}
-    ${ic('search', tt('搜索对话', 'Search chats'), { act: 'chats-search', keys: keys.keysOf('search-chats') })}
+    ${ic('search', tt('搜索对话', 'Search chats'), { act: 'chats-search', keys: keys.keysOf('search-chats'), cls: 'search-btn', attrs: 'aria-pressed="false"' })}
   </div>
   <div class="pg-nav">
     <button type="button" class="pg-new primary-nav" data-act="chat-new" data-tip="${tt('新对话', 'New Conversation')}" data-keys="${keys.keysOf('new-chat')}">${icon('plus', 15)}<span>${tt('新对话', 'New Conversation')}</span></button>
@@ -248,7 +248,7 @@ export function actions(app) {
     on('inbox-toggle', () => toggleInbox(app))
     on('inbox-menu', (n) => inboxMenu(app, n))
     on('inbox-filter-reset', () => { inboxFilter = 'all'; draw(app) })
-    on('chats-search', () => { const f = $('.pg-find'); if (f.classList.contains('on') && !f.value && document.activeElement === f) { f.classList.remove('on'); return } search(app) })
+    on('chats-search', () => toggleSearch(app))
     on('chats-archived', () => { archived = !archived; found = filtering() ? null : found; draw(app); return app.refreshList() })
     on('chats-filter', (n) => filterMenu(app, n))
     on('chats-filter-reset', () => { archived = false; prefs.set('side.view', { ...DEFAULT_VIEW }); found = filtering() ? null : found; draw(app); return app.refreshList() })
@@ -818,6 +818,7 @@ export function draw(app) {
             cntEl.remove()
         }
     }
+    syncSearchButton()
     const me = app.identity
     const avEl = $('.pg-me .pg-avatar')
     if (avEl) {
@@ -831,11 +832,12 @@ export function draw(app) {
 export function isInboxOpen() { return inboxOpen }
 export function openInbox(app) {
     app.showSide()
+    const f = $('.pg-find')
+    if (f) { f.value = ''; f.classList.remove('on') }
     if (filtering()) {
-        const f = $('.pg-find')
-        if (f) { f.value = ''; f.classList.remove('on') }
         q = ''; archived = false; found = null
     }
+    syncSearchButton()
     inboxOpen = true
     draw(app)
 }
@@ -850,24 +852,63 @@ export function toggleInbox(app) {
     else openInbox(app)
 }
 
-// Ctrl+Shift+F: the search field, with the keyboard in it.
+function syncSearchButton() {
+    const btn = $('.pg-ic.search-btn')
+    if (!btn) return
+    const f = $('.pg-find')
+    const open = !!(f && f.classList.contains('on'))
+    btn.classList.toggle('on', open)
+    btn.setAttribute('aria-pressed', open ? 'true' : 'false')
+}
+
+// Ctrl+Shift+F: open and focus the search field.
 export function search(app) {
     inboxOpen = false
-    app.showSide()
+    if (app.showSide) app.showSide()
     const f = $('.pg-find')
-    f.classList.add('on'); f.focus(); f.select()
+    if (!f) return
+    f.classList.add('on')
+    syncSearchButton()
+    if (typeof f.focus === 'function') f.focus()
+    if (typeof f.select === 'function') f.select()
 }
+
+export function closeSearch(app, { focusChat = false } = {}) {
+    const f = $('.pg-find')
+    if (!f || !f.classList.contains('on')) return false
+    clearTimeout(searching)
+    const hadQuery = !!q || !!f.value
+    f.value = ''
+    q = ''
+    f.classList.remove('on')
+    if (!filtering()) found = null
+    syncSearchButton()
+    if (hadQuery) {
+        draw(app)
+        if (app.refreshList) app.refreshList()
+    }
+    if (focusChat) {
+        const current = $('.pg-chat.on') || $('.pg-chat')
+        if (current && typeof current.focus === 'function') current.focus()
+    }
+    return true
+}
+
+export function toggleSearch(app) {
+    const f = $('.pg-find')
+    if (f && f.classList.contains('on')) {
+        closeSearch(app)
+        return false
+    }
+    search(app)
+    return true
+}
+
 // Esc in the search field or Inbox mode: back to the project list.
 export function escape(app) {
     const f = $('.pg-find')
-    if (document.activeElement === f) {
-        clearTimeout(searching)
-        f.value = ''; q = ''; f.classList.remove('on')
-        if (!filtering()) found = null
-        draw(app); app.refreshList()
-        const current = $('.pg-chat.on') || $('.pg-chat')
-        if (current) current.focus()
-        return true
+    if (f && (document.activeElement === f || f.classList.contains('on'))) {
+        return closeSearch(app, { focusChat: document.activeElement === f })
     }
     if (inboxOpen) {
         closeInbox(app)

@@ -100,8 +100,8 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 .pg-ic { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-sm, 6px); color: var(--ar-muted); position: relative; font: 400 14px var(--ar-mono); flex: none; }
 button.pg-ic:hover:not(:disabled), button.pg-ic[aria-expanded="true"] { color: var(--ar-fg); background: var(--ar-raise); }
 button.pg-ic:disabled { opacity: .34; cursor: default; }
-.pg-ic.inbox-btn.on { color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 16%, transparent); }
-.pg-ic.inbox-btn.on:hover { background: color-mix(in srgb, var(--ar-accent) 24%, transparent); }
+.pg-ic.inbox-btn.on, .pg-ic.search-btn.on { color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 16%, transparent); }
+.pg-ic.inbox-btn.on:hover, .pg-ic.search-btn.on:hover { background: color-mix(in srgb, var(--ar-accent) 24%, transparent); }
 .pg-ic.inbox-btn.ping { color: var(--ar-accent); }
 .pg-ic.inbox-btn.ping::after { content: ''; position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ar-accent); }
 .pg-ic.inbox-btn.has-approval { color: var(--ar-outcome-refused); }
