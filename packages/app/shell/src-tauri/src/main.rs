@@ -956,14 +956,16 @@ fn upgrade_installed() {
     }
 }
 
-/// --autostart on | off | default: only explicit `on` or `off` changes the login item.
-/// `default` is a no-op so installing or opening the app never registers a login item
-/// behind the user's back.
+/// --autostart default: on, the first time only (as Ollama's installer does); after that the
+/// login item stays as the user left it. Explicit `on` / `off` also record the marker so a
+/// later startup never overrides the user's choice.
 fn autostart(choice: &str) -> i32 {
+    let marker = data_dir().join("host").join("shell-autostart-default");
     let words: &[&str] = match choice {
         "on" => &["install"],
         "off" => &["uninstall"],
-        "default" => return 0,
+        "default" if marker.exists() => return 0,
+        "default" => &["install"],
         _ => {
             eprintln!("--autostart on, off or default");
             return 2;
@@ -972,6 +974,10 @@ fn autostart(choice: &str) -> i32 {
     match login(words) {
         Ok(text) => {
             print!("{text}");
+            if let Some(parent) = marker.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&marker, b"");
             0
         }
         Err(error) => {
@@ -1282,7 +1288,7 @@ fn tray(app: &AppHandle, state: State) -> tauri::Result<()> {
                 let state = menu_state.clone();
                 let item = menu_items.login.clone();
                 thread::spawn(move || {
-                    let _ = login(&[if wanted { "install" } else { "uninstall" }]);
+                    let _ = autostart(if wanted { "on" } else { "off" });
                     refresh_login(&state, &item);
                 });
             }
@@ -1923,6 +1929,10 @@ fn main() {
                     open(&handle_, None);
                 }
             } else {
+                // Apply the one-time default login item on first launch (MSI/DMG/AppImage have no hook).
+                thread::spawn(|| {
+                    let _ = autostart("default");
+                });
                 handle(&handle_, &args);
             }
             tray(&handle_, setup_state.clone())?;

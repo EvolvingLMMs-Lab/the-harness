@@ -466,7 +466,7 @@ def background_step() -> None:
         return
     picked = select("Keep it running in the background, and start it when you sign in?",
                     ["Yes\tstarts when you sign in", "No\truns only while the-harness is open"],
-                    default=1, leave="Esc for No")
+                    default=0, leave="Esc for No")
     if picked == 0:
         try:
             login.install()

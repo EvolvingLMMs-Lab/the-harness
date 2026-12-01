@@ -397,8 +397,21 @@ def autostart(value=None) -> bool:
     if not isinstance(value, bool):
         raise ValueError("true or false")
     (install if value else uninstall)()
+    _mark_autostart_chosen()
     _cache[:] = [time.monotonic(), value]  # what was just done, until the system is asked again
     return value
+
+
+def _mark_autostart_chosen() -> None:
+    """Record that autostart was explicitly chosen so first-launch default never overrides it."""
+    try:
+        from ..paths import data
+
+        marker = data() / "host" / "shell-autostart-default"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(b"")
+    except OSError:
+        pass
 
 
 def run(data_folder: str | None = None, home_folder: str | None = None) -> int:

@@ -106,7 +106,7 @@ export async function openBotWizard(app, {
         budget: initial.budget ?? '',
         calls: initial.calls ?? '',
         reserve: initial.reserve ?? '',
-        autostart: initial.autostart ?? !!(found && found.background === true),
+        autostart: initial.autostart ?? (isOnboarding ? true : !!(found && found.background === true)),
         cloneSource: initial.cloneSource || (existingIdentities[0] ? existingIdentities[0].id : ''),
         clonePersona: initial.clonePersona ?? true,
         cloneSkills: initial.cloneSkills ?? true,

@@ -223,7 +223,8 @@ may be an identity's own in the same way.
 | `agent.stale_hours` | 0 to 720 (default `6`) | on waking, events older than this reach the model as one summary |
 | `agent.keep_days` | 0 to 3650 (default `0`: for good) | days the raw record of its conversations is kept (0: for good); what it learned and its summaries stay, and an item whose record is gone shows it as expired |
 | `agent.model` | an entry of the model list (default: empty) | the identity's model; empty: the default model. One chat may use another for itself |
-| `agent.autostart` | `true`, `false` (default `false`) | start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
+| `agent.autostart` | `true`, `false` (default `true`) | start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
+| `agent.auto_resume` | `true`, `false` (default `true`) | automatically resume work interrupted by an app restart or reboot when the host starts |
 
 Read and change any setting from the command line by its name, `section.key`:
 
