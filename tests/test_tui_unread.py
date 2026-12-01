@@ -54,3 +54,26 @@ class ThroughTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestartTests(unittest.TestCase):
+    def test_after_a_restart_a_newer_record_still_keeps_it_unread(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        import harness  # noqa: F401  (a checkout's packages on the import path)
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
+            from harness_agent.chats import Chats
+            from harness_agent.state import Identity
+
+            chats = Chats(Identity("default"))
+            chats.ensure("c", kind="new", title="c")
+            chats.record("c", "reply", text="shown")
+            shown = chats._seq["c"]
+            chats.record("c", "error", text="not shown yet")
+            restarted = Chats(Identity("default"))
+            restarted.opened("c", through=shown)
+            self.assertTrue(restarted.meta("c").get("unread"))

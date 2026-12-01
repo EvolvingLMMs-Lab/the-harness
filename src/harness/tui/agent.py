@@ -255,11 +255,11 @@ class AgentChat:
         if self._sync_meta(initial.get("meta")):
             yield self._meta_record()
         rows = initial["records"]
-        try:
-            self.client.post("opened", {"chat": self.chat})
+        after = rows[-1]["seq"] if rows else 0
+        try:   # read through what is shown: what comes after it stays new
+            self.client.post("opened", {"chat": self.chat, "through": after})
         except Exception:
             pass
-        after = rows[-1]["seq"] if rows else 0
         for row in rows:
             if row.get("event") == "approval":
                 self._approval(row)

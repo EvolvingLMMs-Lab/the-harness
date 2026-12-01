@@ -451,6 +451,12 @@ class Chats:
         return self._lock
 
     def _next(self, chat) -> int:
+        self._last(chat)
+        self._seq[chat] += 1
+        return self._seq[chat]
+
+    def _last(self, chat) -> int:
+        """The number of the chat's last record (read from its file once)."""
         if chat not in self._seq:
             path = self.folder(chat) / "events.jsonl"
             last = 0
@@ -462,7 +468,6 @@ class Chats:
                         last += 1
             # Numbers go on after records that were dropped for their age.
             self._seq[chat] = max(last, int(self.meta(chat).get("seq") or 0))
-        self._seq[chat] += 1
         return self._seq[chat]
 
     def _activity_time(self, chat, meta: dict) -> float:
@@ -682,7 +687,7 @@ class Chats:
             meta = self.meta(chat)
             if not meta.get("unread") and not meta.get("last_error"):
                 return
-            if through is not None and self._seq.get(chat, 0) > int(through):
+            if through is not None and self._last(chat) > int(through):   # also after a restart
                 return
             meta["unread"] = 0
             meta["last_error"] = None
