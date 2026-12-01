@@ -180,6 +180,28 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await asyncio.wait_for(tasks[0], 2)
 
+    async def test_a_session_that_kept_nothing_shows_its_record_instead_of_nothing(self):
+        row = {'id': 'abc', 'run': 'r1', 'title': 'Fix the parser', 'status': 'ERROR', 'kind': 'harness',
+               'created': 0, 'directory': '/nowhere'}
+        host = SimpleNamespace(sessions=lambda **kw: [SimpleNamespace(row=row)], url='local',
+                               resume_session=Mock(side_effect=ValueError('session abc kept no conversation to continue')))
+        found = chat(host=host)
+        found._host = lambda *args, **kwargs: host
+        shown = []
+        found.show = shown.append
+        found._leave = lambda: None
+        found._refresh_next_model = lambda: None
+        tasks = []
+        found.app.create_background_task = lambda coroutine: tasks.append(asyncio.create_task(coroutine))
+        records = [{'event': 'user', 'text': 'Fix the parser'}, {'event': 'error', 'text': 'could not start'}]
+        follow = Mock()
+        follow.return_value.next.return_value = iter(records)
+        with patch('harness.core.episodes.Follow', follow):
+            found.do_resume('parser')
+            await tasks[0]
+        self.assertEqual(shown, records)
+        self.assertTrue(any('ended before it kept anything' in note for note in found.notes))
+
     async def test_host_exception_is_reported_by_command_boundary(self):
         found = chat(host=SimpleNamespace(info=Mock(side_effect=OSError('host gone')), url='local'))
         tasks = []
