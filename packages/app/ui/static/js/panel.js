@@ -6,7 +6,7 @@
 //   - Bottom Terminal Drawer (center bottom, default 240px, row-resize): interactive xterm.js PTY shell + Agent Log.
 import { esc, tt } from './i18n.js'
 import { get, post, failed, sessionKey } from './api.js'
-import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu } from './ui.js'
+import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding } from './ui.js'
 import { icon } from './icons.js'
 import { keysOf } from './keys.js'
 import { prefs } from './prefs.js'
@@ -80,22 +80,13 @@ const nativeLoadedUrls = new Map() // tabId -> last loaded URL
 let nativeActiveTabId = ''
 let nativeLastBounds = ''
 let nativeStageRo = null
+let nativeStageEl = null
 let nativeDomMo = null
 let nativeSyncRaf = 0
 
-function hasBlockingOverlay(app) {
+export function hasBlockingOverlay(app, stageRect = null) {
     if (app && (app.view !== 'chat' || app.section)) return true
-    if (typeof document === 'undefined') return false
-    const nodes = document.querySelectorAll(
-        '.pg-layer.open, .pg-settings.open, .ctx-pop, .pg-menu, .menu, .cmd-pop, .cp-back, dialog[open], .dlg-back, .pg-modal.open'
-    )
-    for (const el of nodes) {
-        if (el.hidden) continue
-        const st = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
-        if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) continue
-        return true
-    }
-    return false
+    return hasOverlayOccluding(stageRect)
 }
 
 function ensureNativeBrowserWatchers(app) {
@@ -176,10 +167,11 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
     const active = tabStore.activeTab(app.chat)
     const st = active && active.kind === 'browser' ? active.data : null
     const stage = typeof document !== 'undefined' ? document.querySelector('.br-stage.is-native') : null
-    const wantVisible = !!(sidePanelOpen && active && st && st.mode === 'preview' && st.url && stage && !hasBlockingOverlay(app))
+    const stageRect = stage && typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null
+    const wantVisible = !!(sidePanelOpen && active && st && st.mode === 'preview' && st.url && stage && !hasBlockingOverlay(app, stageRect))
 
-    if (nativeStageRo) { try { nativeStageRo.disconnect() } catch { /* ignore */ } nativeStageRo = null }
     if (!wantVisible) {
+        if (nativeStageRo) { try { nativeStageRo.disconnect() } catch { /* ignore */ } nativeStageRo = null; nativeStageEl = null }
         if (nativeLastBounds !== 'hidden') {
             nativeLastBounds = 'hidden'
             nativeActiveTabId = ''
@@ -187,14 +179,16 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
         }
         return
     }
-    if (typeof ResizeObserver === 'function') {
+    if (typeof ResizeObserver === 'function' && (!nativeStageRo || nativeStageEl !== stage)) {
+        if (nativeStageRo) { try { nativeStageRo.disconnect() } catch { /* ignore */ } }
+        nativeStageEl = stage
         nativeStageRo = new ResizeObserver(() => syncNativeBrowser(app))
         nativeStageRo.observe(stage)
         if (document.documentElement) nativeStageRo.observe(document.documentElement)
         const mainEl = document.querySelector('.pg-main')
         if (mainEl) nativeStageRo.observe(mainEl)
     }
-    const r = stage.getBoundingClientRect()
+    const r = stageRect || stage.getBoundingClientRect()
     const x = Math.max(0, Math.round(r.left))
     const y = Math.max(0, Math.round(r.top))
     const width = Math.round(r.width)

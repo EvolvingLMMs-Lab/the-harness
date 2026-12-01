@@ -36,6 +36,45 @@ export function overlayHost() {
     return document.body
 }
 
+// Shared overlay catalog (single source of truth for focus guards & native WebView occlusion):
+//   - MODAL_OVERLAY_SELECTOR: full-viewport scrims / modals / sheets that always occlude or dim the canvas
+//   - FLOATING_OVERLAY_SELECTOR: anchored popovers / menus / drawers that only occlude the region they intersect
+export const MODAL_OVERLAY_SELECTOR = '.pg-layer.open, .pg-settings.open, .pal-layer, dialog[open]'
+export const FLOATING_OVERLAY_SELECTOR = '.menu, .ctx-pop, .pc-pop, .app.side-open .pg-side'
+export const INTERACTIVE_OVERLAY_SELECTOR = `${MODAL_OVERLAY_SELECTOR}, ${FLOATING_OVERLAY_SELECTOR}`
+
+function isOverlayVisible(el) {
+    if (!el || el.hidden) return false
+    const st = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
+    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false
+    return true
+}
+
+export function rectsIntersect(a, b) {
+    if (!a || !b) return false
+    if (!(a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0)) return false
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+export function hasOpenOverlay(selector = INTERACTIVE_OVERLAY_SELECTOR) {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false
+    for (const el of document.querySelectorAll(selector)) {
+        if (isOverlayVisible(el)) return true
+    }
+    return false
+}
+
+export function hasOverlayOccluding(targetRect) {
+    if (hasOpenOverlay(MODAL_OVERLAY_SELECTOR)) return true
+    if (!targetRect || typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false
+    for (const el of document.querySelectorAll(FLOATING_OVERLAY_SELECTOR)) {
+        if (!isOverlayVisible(el)) continue
+        if (typeof el.getBoundingClientRect !== 'function') return true
+        if (rectsIntersect(el.getBoundingClientRect(), targetRect)) return true
+    }
+    return false
+}
+
 // ── states ──
 export const loading = (text) => `<div class="st st-load" role="status"><span class="spin"></span>${esc(text || tt('正在加载…', 'Loading…'))}</div>`
 export const empty = (title, text = '', more = '') => `<div class="st st-empty"><b>${esc(title)}</b>${text ? `<span>${esc(text)}</span>` : ''}${more}</div>`
@@ -111,8 +150,15 @@ function showTip(target) {
     tipNode.setAttribute('role', 'tooltip')
     ;(overlayHost() || document.body).append(tipNode)
     const r = target.getBoundingClientRect(), w = tipNode.offsetWidth, h = tipNode.offsetHeight
-    const below = r.bottom + 6 + h <= innerHeight
-    tipNode.style.left = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2)) + 'px'
+    const left = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2))
+    let below = r.bottom + 6 + h <= innerHeight
+    const nativeStage = typeof document.querySelector === 'function' ? document.querySelector('.br-stage.is-native') : null
+    if (nativeStage && typeof nativeStage.getBoundingClientRect === 'function') {
+        const sr = nativeStage.getBoundingClientRect()
+        const belowRect = { left, right: left + w, top: r.bottom + 6, bottom: r.bottom + 6 + h, width: w, height: h }
+        if (below && rectsIntersect(belowRect, sr) && r.top - h - 6 >= 4) below = false
+    }
+    tipNode.style.left = left + 'px'
     tipNode.style.top = (below ? r.bottom + 6 : Math.max(4, r.top - h - 6)) + 'px'
 }
 function hideTip() {
