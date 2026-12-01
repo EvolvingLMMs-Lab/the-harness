@@ -503,8 +503,11 @@ class Learning:
                     name=str(proposal.get("name") or ""),
                     when=proposal.get("when"),
                     do=proposal.get("do"),
-                    under=proposal.get("under") or "learned_reactive",
+                    under=proposal.get("under"),
                     about=str(proposal.get("about") or ""),
+                    kind=proposal.get("kind"),
+                    policy=proposal.get("policy"),
+                    decorator=proposal.get("decorator"),
                     origin_chat=chat,
                 )
                 if not admitted["ok"]:
@@ -526,6 +529,9 @@ class Learning:
                     under=proposal.get("under"),
                     before=proposal.get("before"),
                     about=str(proposal.get("about") or "") if proposal.get("about") is not None else None,
+                    kind=proposal.get("kind"),
+                    policy=proposal.get("policy"),
+                    decorator=proposal.get("decorator"),
                     skills=skills_map,
                     places=places_map,
                     origin={"chat": chat, "time": self.life.clock()},
@@ -559,8 +565,9 @@ class Learning:
                                    **({"place": eff_place} if eff_place else {}))
             return {"learned": proposal["key"], "scope": eff_scope, **({"place": eff_place} if eff_place else {})}
         if kind == "practice" and proposal.get("what") and self.life.proactive_allows("learn"):
+            mins = proposal.get("minutes")
             self.life.intend(chat, {"what": f"practise: {proposal['what']}", "kind": "practice",
-                                    "in_minutes": 60})
+                                    "in_minutes": float(mins) if mins is not None else 60.0})
             return {"practice": proposal["what"]}
         return {"propose": "nothing"}
 

@@ -183,11 +183,11 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "norm": (
-        "Set, lift, list, or align per-place collaboration norms (Norm_t(e)): op='set' (mode='no_autonomous_write'|'propose_only'|'allow_autonomous'|'custom'), op='lift' (remove a place restriction), op='align' (mark a user-owned place as aligned after conversation), op='list'.",
+        "Set, lift, or list per-place scoped collaboration norms (Norm_t(e)): op='set' (mode='no_autonomous_write'|'propose_only'|'allow_autonomous'|'custom'), op='lift' (remove a place restriction), op='list'.",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["set", "lift", "align", "list"], "description": "Operation."},
+                "op": {"type": "string", "enum": ["set", "lift", "list"], "description": "Operation."},
                 "place": {"type": "string", "description": "Target connected place ID or title."},
                 "rule": {"type": "string", "description": "Concise human-readable boundary rule."},
                 "mode": {"type": "string", "enum": ["no_autonomous_write", "propose_only", "allow_autonomous", "custom"], "description": "Enforcement mode."},
@@ -648,7 +648,7 @@ class Session:
         if "intend" in self.extras:
             tool_lines.append('- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)')
         if "norm" in self.extras and self.authority != "other":
-            tool_lines.append('- life.norm(op="set|lift|align|list", place=None, rule="", mode="no_autonomous_write", id=None)')
+            tool_lines.append('- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", id=None)')
         if "calendar" in self.extras:
             tool_lines.append('- life.calendar(op="add", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None)')
         if "persona" in self.extras and self.id == "main" and self.authority == "owner":

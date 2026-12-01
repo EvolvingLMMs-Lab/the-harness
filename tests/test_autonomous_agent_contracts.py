@@ -104,10 +104,9 @@ class AutonomousAgentContractTests(TestCase):
         proj.mkdir()
 
         lf = self._make_life(chat, clock=lambda: now[0])
-        # Natural ownership on empty folder -> self / aligned=True (zero hidden parameters)
         row = lf.connect("folder", id="ws-idle", folder=str(proj))
-        self.assertEqual(places_mod.ownership(row), "self")
-        self.assertTrue(places_mod.is_aligned(row))
+        self.assertNotIn("ownership", row)
+        self.assertNotIn("aligned", row)
         _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
         calls_after_connect = len(chat.calls)
 
@@ -187,7 +186,7 @@ class AutonomousAgentContractTests(TestCase):
         proj = Path(self.tmp.name) / "ws_idea"
         proj.mkdir()
         lf = self._make_life(chat, clock=lambda: now[0])
-        lf.connect("folder", id="ws-idea", folder=str(proj), ownership="self")
+        lf.connect("folder", id="ws-idea", folder=str(proj))
         _wait(lambda: not lf.busy)
 
         added = lf.intend(MAIN, {"what": "build log regression scanner", "kind": "idea", "status": "incubating", "place": "ws-idea", "in_minutes": 5})
@@ -217,33 +216,28 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(done.get("complete"), intent_id)
         self.assertFalse(any(r.get("id") == intent_id for r in lf2.intentions))
 
-    def test_04_first_contact_ownership_and_bidirectional_scoped_norms(self):
+    def test_04_zero_hardcoded_ownership_lock_and_bidirectional_scoped_norms(self):
         chat = _StubChat("<done>ok</done>")
         w1 = Path(self.tmp.name) / "w1"
         w2 = Path(self.tmp.name) / "w2"
-        w_user = Path(self.tmp.name) / "w_user"
-        for d in (w1, w2, w_user):
+        w_existing = Path(self.tmp.name) / "w_existing"
+        for d in (w1, w2, w_existing):
             d.mkdir()
+        (w_existing / "README.md").write_text("# Existing repo\n", encoding="utf-8")
         lf = self._make_life(chat)
-        lf.connect("folder", id="w1", folder=str(w1), ownership="self", title="W1")
-        lf.connect("folder", id="w2", folder=str(w2), ownership="self", title="W2")
-        lf.connect("folder", id="w-user", folder=str(w_user), ownership="user", title="UserRepo")
+        lf.connect("folder", id="w1", folder=str(w1), title="W1")
+        lf.connect("folder", id="w2", folder=str(w2), title="W2")
+        lf.connect("folder", id="w-existing", folder=str(w_existing), title="ExistingRepo")
         _wait(lambda: not lf.busy)
 
-        # 1. First-contact collaborator-owned workspace: read allowed, autonomous write refused until aligned.
-        lf.levels["place-w-user"] = "own"
-        self.assertEqual(lf.check("place-w-user", "read", place=lf.places["w-user"], effect="read")[0], "allow")
-        verdict, reason = lf.check("place-w-user", "write", place=lf.places["w-user"], effect="change")
-        self.assertEqual(verdict, "refuse")
-        self.assertIn("first contact", reason)
+        # 1. Zero hardcoded ownership/first-contact write lock: capability boundary Cap(e)
+        #    is governed strictly by explicit `proactive` policy, NOT inferred directory state!
+        lf.levels["place-w-existing"] = "own"
+        self.assertEqual(lf.check("place-w-existing", "read", place=lf.places["w-existing"], effect="read")[0], "allow")
+        self.assertEqual(lf.check("place-w-existing", "write", place=lf.places["w-existing"], effect="change")[0], "allow")
 
-        # Align UserRepo -> persists across restart and allows autonomous writes.
+        # 2. Explicit scoped norm on W1 blocks W1 writes without affecting W2, persists across restart, and lifts cleanly.
         lf.levels[MAIN] = "owner"
-        res_align = lf.norm(MAIN, {"op": "align", "place": "UserRepo"})
-        self.assertTrue(res_align.get("aligned"))
-        self.assertEqual(lf.check("place-w-user", "write", place=lf.places["w-user"], effect="change")[0], "allow")
-
-        # 2. Scoped norm on W1 blocks W1 writes without affecting W2, persists across restart, and lifts cleanly.
         res_set = lf.norm(MAIN, {"op": "set", "place": "W1", "mode": "no_autonomous_write", "rule": "do not edit W1 autonomously"})
         self.assertTrue(res_set.get("ok"))
 
@@ -252,11 +246,11 @@ class AutonomousAgentContractTests(TestCase):
         lf2 = self._make_life(chat)
         lf2.levels["place-w1"] = "own"
         lf2.levels["place-w2"] = "own"
-        lf2.levels["place-w-user"] = "own"
+        lf2.levels["place-w-existing"] = "own"
         self.assertEqual(lf2.check("place-w1", "write", place=lf2.places["w1"], effect="change")[0], "refuse")
         self.assertEqual(lf2.check("place-w1", "read", place=lf2.places["w1"], effect="read")[0], "allow")
         self.assertEqual(lf2.check("place-w2", "write", place=lf2.places["w2"], effect="change")[0], "allow")
-        self.assertEqual(lf2.check("place-w-user", "write", place=lf2.places["w-user"], effect="change")[0], "allow")
+        self.assertEqual(lf2.check("place-w-existing", "write", place=lf2.places["w-existing"], effect="change")[0], "allow")
 
         # Lift norm on W1 -> bidirectional restoration.
         lf2.levels[MAIN] = "owner"
@@ -397,7 +391,7 @@ class AutonomousAgentContractTests(TestCase):
         proj.mkdir()
         target = proj / "a.py"
         target.write_text("x = 1\n", encoding="utf-8")
-        lf.connect("folder", id="ws-echo", folder=str(proj), ownership="self")
+        lf.connect("folder", id="ws-echo", folder=str(proj))
         _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
         calls_after = len(chat.calls)
         mt = target.stat(follow_symlinks=False).st_mtime_ns
@@ -454,7 +448,7 @@ class AutonomousAgentContractTests(TestCase):
         decision2 = lf._record_wake_trace(place_chat, job, [idle_ev], None, started_seq2)
         self.assertEqual(decision2, "acted")
 
-    def test_08_project_open_folder_infers_user_ownership_for_nonempty_repos(self):
+    def test_08_project_open_folder_sets_no_hardcoded_ownership_priors(self):
         chat = _StubChat("<done>ok</done>")
         lf = self._make_life(chat)
         existing = Path(self.tmp.name) / "user_existing_repo"
@@ -467,10 +461,12 @@ class AutonomousAgentContractTests(TestCase):
         row_empty = lf.project(str(empty))
         _wait(lambda: not lf.busy)
 
-        self.assertEqual(places_mod.ownership(row_existing), "user")
-        self.assertFalse(places_mod.is_aligned(row_existing))
-        self.assertEqual(places_mod.ownership(row_empty), "self")
-        self.assertTrue(places_mod.is_aligned(row_empty))
+        self.assertNotIn("ownership", row_existing)
+        self.assertNotIn("aligned", row_existing)
+        self.assertNotIn("ownership", row_empty)
+        self.assertNotIn("aligned", row_empty)
+        self.assertEqual(places_mod.proactive(lf.identity, row_existing), "do")
+        self.assertEqual(places_mod.proactive(lf.identity, row_empty), "do")
 
     def test_09_self_directed_skill_mastery_and_zero_llm_bt_skill_takeover(self):
         now = [time.time()]
@@ -537,7 +533,7 @@ class AutonomousAgentContractTests(TestCase):
 
         chat = _ScriptedMasteryChat()
         lf = self._make_life(chat, clock=lambda: now[0])
-        row = lf.connect("folder", id="ws-skill", folder=str(proj), ownership="self")
+        row = lf.connect("folder", id="ws-skill", folder=str(proj))
         place_chat = f"place-{row['id']}"
         _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
 
@@ -850,31 +846,52 @@ class AutonomousAgentContractTests(TestCase):
         })
         self.assertEqual(res_d["texts"], [])
 
-    def test_13_natural_zero_hidden_parameter_ownership_and_immediate_hierarchical_growth(self):
+    def test_13_immediate_hierarchical_growth_learning_take_format6_and_act_context(self):
         now = [1_800_000_000.0]
         chat = _StubChat("<done>ok</done>")
         lf = self._make_life(chat, clock=lambda: now[0])
 
-        # 1. Zero hidden parameters: connect("folder", ...) infers natural ownership from environment state
-        empty_dir = Path(self.tmp.name) / "fresh_empty"
-        empty_dir.mkdir()
-        own_subdir = lf.identity.directory / "my_lab"
-        own_subdir.mkdir()
-        (own_subdir / "note.txt").write_text("self created\n", encoding="utf-8")
-        preexisting = Path(self.tmp.name) / "someone_else_repo"
-        preexisting.mkdir()
-        (preexisting / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        # 1. Background learning.take() admits Format 6 composites + context_assembly inject leaves
+        #    without blocking on historical event replay_check!
+        res_comp = lf.learning.take(MAIN, {
+            "propose": "tree_evolve", "op": "add", "name": "act_send_ctx",
+            "kind": "parallel", "under": "context_assembly",
+            "when": {"action": "post_update"}, "about": "post_update context",
+        })
+        self.assertEqual(res_comp.get("learned"), "act_send_ctx", res_comp)
+        res_leaf = lf.learning.take(MAIN, {
+            "propose": "tree_evolve", "op": "add", "name": "post_style",
+            "kind": "leaf", "under": "act_send_ctx",
+            "when": {"always": True}, "do": {"inject": {"text": "keep release notes crisp"}},
+            "about": "concise release notes",
+        })
+        self.assertEqual(res_leaf.get("learned"), "post_style", res_leaf)
 
-        r_empty = lf.connect("folder", id="f-empty", folder=str(empty_dir))
-        r_own = lf.connect("folder", id="f-own", folder=str(own_subdir))
-        r_user = lf.connect("folder", id="f-user", folder=str(preexisting))
-        _wait(lambda: not lf.busy)
+        # 2. Life.act() evaluates context_assembly AND learned action guardrails for arbitrary open verbs!
+        class _OpenSpace:
+            id = "chan"
+            kind = "space"
+            online = True
+            row = {"id": "chan", "kind": "space", "title": "Chan", "proactive": "do"}
+            def close(self): pass
+            def vocabulary(self): return {"verbs": {"post_update": {"effect": "change"}, "drop_db": {"effect": "change"}}}
+            def act(self, verb, args, obj): return {"end": "done", "verb": verb, "args": args}
 
-        self.assertEqual((places_mod.ownership(r_empty), places_mod.is_aligned(r_empty)), ("self", True))
-        self.assertEqual((places_mod.ownership(r_own), places_mod.is_aligned(r_own)), ("self", True))
-        self.assertEqual((places_mod.ownership(r_user), places_mod.is_aligned(r_user)), ("user", False))
+        lf.places["chan"] = _OpenSpace()
+        lf.chats.ensure("place-chan", kind="place", place="chan", title="Chan")
+        lf.levels["place-chan"] = "own"
+        out_ok = lf.act("place-chan", "post_update", None, {"text": "v1"})
+        self.assertEqual(out_ok.get("end"), "done")
+        self.assertEqual(out_ok.get("situated_context"), ["keep release notes crisp"])
 
-        # 2. Immediate hierarchical growth (depth >= 3) + direct own_test skill attach (zero trial barrier)
+        # Learned action-scoped `stop` guardrail blocks risky verb cleanly
+        lf.tree.evolve(authority="own", op="add", name="block_drop_db", under="learned_reactive",
+                       kind="leaf", when={"action": "drop_db"}, do={"stop": True, "remind": "never drop db"})
+        out_stop = lf.act("place-chan", "drop_db", None, {})
+        self.assertEqual(out_stop.get("end"), "refused")
+        self.assertEqual((out_stop.get("reason") or {}).get("code"), "behavior_tree_stop")
+
+        # 3. Immediate hierarchical growth (depth >= 3) + direct own_test skill attach (zero trial barrier)
         lf.levels[MAIN] = "own"
         learned = lf._learn_skill_action(MAIN, {
             "name": "fast_echo",
@@ -884,7 +901,6 @@ class AutonomousAgentContractTests(TestCase):
         })
         self.assertEqual(learned.get("learned"), "fast_echo")
 
-        # Build depth-3 subtree under learned_reactive directly via tree_evolve
         lf.tree_evolve(MAIN, {"op": "add", "name": "domain_ops", "kind": "selector",
                               "when": {"fact": "asleep", "is": False}, "under": "learned_reactive"})
         lf.tree_evolve(MAIN, {"op": "add", "name": "ops_health", "kind": "selector",

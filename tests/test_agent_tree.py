@@ -496,13 +496,14 @@ class TreeTests(TestCase):
                         when={"event": "*", "place": "proj"}, do={"nothing": True})
 
     def test_world_fallback_cooldown_prevents_wake_storm_while_zero_llm_reflexes_fire(self):
-        from harness_agent.life import WORLD_FALLBACK_COOLDOWN
-
         self.identity.set_setting("daily_budget", 0.0)
         self.identity.set_setting("proactive", "on")
         clock = Clock(1_700_000_000.0)
         chat = Recorder(["<done>noted</done>", "<done>noted again</done>"])
         life = self.life(chat, clock)
+        # Cooldown lives explicitly on the `unhandled_world` Behavior Tree node's decorator!
+        cooldown_s = float((life.tree.node("unhandled_world").get("decorator") or {}).get("cooldown") or 0)
+        self.assertGreater(cooldown_s, 0)
         woken = []
         life.wake = lambda c, why, **kw: woken.append((c, why, kw.get("node")))
         proj = os.path.join(self.folder.name, "proj")
@@ -514,11 +515,11 @@ class TreeTests(TestCase):
         ev2 = {"seq": 2, "time": clock.now + 5, "kind": "folder.changed", "scope": "world", "place": "proj",
                "data": {"files": ["b.py"]}, "addressed": False, "own": False}
         life._route("place-proj", ev1)
-        life._route("place-proj", ev2)  # within WORLD_FALLBACK_COOLDOWN -> coalesced!
+        life._route("place-proj", ev2)  # within explicit BT cooldown decorator -> coalesced!
         world_wakes = [w for w in woken if w[2] == "unhandled_world" and "file(s) changed" in w[1]]
         self.assertEqual(len(world_wakes), 1)
         # After cooldown elapses, next event wakes again
-        clock.now += WORLD_FALLBACK_COOLDOWN + 1
+        clock.now += cooldown_s + 1
         ev3 = {"seq": 3, "time": clock.now, "kind": "folder.changed", "scope": "world", "place": "proj",
                "data": {"files": ["c.py"]}, "addressed": False, "own": False}
         life._route("place-proj", ev3)

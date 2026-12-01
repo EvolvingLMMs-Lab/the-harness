@@ -234,26 +234,40 @@ class PolicyCompiler:
         self,
         *,
         name: str,
-        when: dict[str, Any],
-        do: dict[str, Any],
-        under: str,
+        when: dict[str, Any] | None,
+        do: dict[str, Any] | None,
+        under: str | None,
         about: str,
+        kind: str | None = None,
+        policy: str | None = None,
+        decorator: dict[str, Any] | None = None,
         origin_chat: str = "main",
         require_matches: int = 0,
     ) -> dict[str, Any]:
-        """Validate a candidate through the 0-LLM Replay Precision Gate and admit via
-        `Tree.evolve(authority='own')`, respecting learning.mode (off/frozen/review_first/on)."""
+        """Validate and admit a candidate via `Tree.evolve(authority='own')`, respecting
+        learning.mode (off/frozen/review_first/on). Structural composites (`selector`/`sequence`/
+        `parallel`), `context_assembly` nodes, `inject` leaves, and open `action` nodes bypass
+        historical event `replay_check` cleanly."""
         mode = self.life.learning.mode()
         if mode in ("frozen", "off"):
             return {"ok": False, "reason": f"learning mode is {mode}"}
-        traces = self.trace.read()
-        gate = replay_check(when, do, traces)
-        if not gate["ok"]:
-            return {"ok": False, "reason": gate["reason"], "replay": gate}
-        eff_min = max(require_matches, 1) if (isinstance(do, dict) and "nothing" in do and traces) else require_matches
-        if eff_min > 0 and gate["matched"] < eff_min:
-            return {"ok": False, "reason": f"insufficient replay matches ({gate['matched']} < {eff_min})",
-                    "replay": gate}
+        is_structural_or_context = (
+            kind in ("selector", "sequence", "parallel")
+            or under == "context_assembly"
+            or (isinstance(do, dict) and "inject" in do)
+            or (isinstance(when, dict) and "action" in when)
+            or do is None
+        )
+        gate: dict[str, Any] = {"ok": True, "matched": 0, "agreed": 0, "precision": 1.0, "reason": "structural/context node"}
+        if not is_structural_or_context:
+            traces = self.trace.read()
+            gate = replay_check(when or {}, do or {}, traces)
+            if not gate["ok"]:
+                return {"ok": False, "reason": gate["reason"], "replay": gate}
+            eff_min = max(require_matches, 1) if (isinstance(do, dict) and "nothing" in do and traces) else require_matches
+            if eff_min > 0 and gate["matched"] < eff_min:
+                return {"ok": False, "reason": f"insufficient replay matches ({gate['matched']} < {eff_min})",
+                        "replay": gate}
         skills_map = {r["name"]: r for r in self.life.learning.skills()}
         places_map = {pid: {"kind": p.kind} for pid, p in self.life.places.items()}
         try:
@@ -265,6 +279,9 @@ class PolicyCompiler:
                 do=do,
                 under=under,
                 about=about,
+                kind=kind,
+                policy=policy,
+                decorator=decorator,
                 skills=skills_map,
                 places=places_map,
                 origin={"chat": origin_chat, "time": self.life.clock(), "compiler": "policy_compiler", "replay": gate},

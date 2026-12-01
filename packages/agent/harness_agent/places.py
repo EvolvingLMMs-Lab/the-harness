@@ -290,14 +290,6 @@ def add(identity, kind, *, id=None, title=None, **fields) -> dict:
     initial_proactive = fields.pop("proactive", None)
     if initial_proactive is not None and initial_proactive not in PROACTIVE:
         raise ValueError(f"proactive policy is one of {', '.join(PROACTIVE)}")
-    raw_ownership = fields.get("ownership")
-    if raw_ownership is not None:
-        raw_ownership = str(raw_ownership).strip().lower()
-        if raw_ownership not in ("self", "user", "shared"):
-            raise ValueError("ownership is one of self, user, shared")
-        fields["ownership"] = raw_ownership
-        if "aligned" not in fields:
-            fields["aligned"] = (raw_ownership == "self")
     row = {"id": place, "kind": kind, "title": title or default_title, **fields}
     if initial_proactive is not None and hasattr(identity, "settings_section") and hasattr(identity, "set_section"):
         spaces = identity.settings_section("spaces")
@@ -306,35 +298,6 @@ def add(identity, kind, *, id=None, title=None, **fields) -> dict:
     rows.append(row)
     store(identity, rows)
     return row
-
-
-def ownership(place: dict | None) -> str:
-    """Place ownership mode: 'self' (agent-owned), 'user' (user-owned), or 'shared'."""
-    val = str((place or {}).get("ownership") or "self").strip().lower()
-    return val if val in ("self", "user", "shared") else "self"
-
-
-def is_aligned(place: dict | None) -> bool:
-    """Whether first-contact alignment is established for this place."""
-    if not isinstance(place, dict):
-        return True
-    if "aligned" in place:
-        return bool(place["aligned"])
-    return ownership(place) == "self"
-
-
-def set_aligned(identity, place_id: str, aligned: bool = True) -> dict | None:
-    """Persist first-contact alignment state for `place_id` in places.json."""
-    rows = load(identity)
-    updated = None
-    for row in rows:
-        if row.get("id") == place_id:
-            row["aligned"] = bool(aligned)
-            updated = row
-            break
-    if updated is not None:
-        store(identity, rows)
-    return updated
 
 
 def remove(identity, place) -> None:

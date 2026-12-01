@@ -329,6 +329,8 @@ BUILTIN = (
         "under": "proactive_wakes",
         "kind": "leaf",
         "core": True,
+        "editable": True,
+        "decorator": {"cooldown": 120},
         "about": "reflex miss on world observation -> escalate to Language Model & grow tree",
         "when": {"event": "*", "match": {"scope": "world"}},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
@@ -920,12 +922,21 @@ class Tree:
 
     def _cooldown_scope(self, view: dict) -> str:
         ev = view.get("event")
-        if isinstance(ev, dict) and ev.get("place"):
-            return str(ev["place"])
+        if isinstance(ev, dict):
+            return f"{ev.get('place') or ''}:{ev.get('kind') or ''}"
         act = view.get("action")
-        if isinstance(act, dict) and act.get("place"):
-            return str(act["place"])
+        if isinstance(act, dict):
+            return f"{act.get('place') or ''}:{act.get('name') or act.get('verb') or ''}"
         return str((view.get("facts") or {}).get("chat") or "global")
+
+    def clear_cooldown(self, node_name: str, scope_key: str | None = None) -> None:
+        """Clear runtime cooldown state for `node_name` (optionally scoped to one key)."""
+        with self._lock:
+            if scope_key is None:
+                for k in [k for k in self._cooldowns if k[0] == node_name]:
+                    self._cooldowns.pop(k, None)
+            else:
+                self._cooldowns.pop((node_name, scope_key), None)
 
     def _eval_node(
         self,
