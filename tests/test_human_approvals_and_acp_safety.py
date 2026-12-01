@@ -392,6 +392,9 @@ globalThis.location = {{ origin: 'http://127.0.0.1', search: '' }};
 globalThis.window = {{ location: globalThis.location }};
 globalThis.document = {{ documentElement: {{ lang: 'zh-CN' }} }};
 globalThis.localStorage = {{ getItem: () => 'zh' }};
+// i18n.js takes the page's language from navigator.language when it loads; Node 21+ has a
+// navigator of its own that follows the machine's locale.
+Object.defineProperty(globalThis, 'navigator', {{ value: {{ language: 'zh-CN' }}, configurable: true }});
 const mod = await import({json.dumps(chat_js)});
 
 const cardHtml = mod.approvalCard({{
