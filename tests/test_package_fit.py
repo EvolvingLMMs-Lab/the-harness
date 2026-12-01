@@ -108,7 +108,11 @@ class HostModuleTests(unittest.TestCase):
         (root / "fit_old_host.py").write_text("from harness.sdk import a_name_it_no_longer_has\n", encoding="utf-8")
         sys.path.insert(0, str(root))
         self.addCleanup(sys.path.remove, str(root))
-        for name in ("fit_good_host", "fit_old_host"):
+        # hosts() puts each package's folder on the import path: leave it as it was.
+        path = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), path))
+        self.root = root
+        for name in ("fit_good_host", "fit_old_host", "fit_installed_host"):
             self.addCleanup(sys.modules.pop, name, None)
         extensions._CACHE.clear()
         self.addCleanup(extensions._CACHE.clear)
@@ -125,6 +129,20 @@ class HostModuleTests(unittest.TestCase):
         self.assertIn("old 0.4.2 was skipped", problem)
         self.assertIn("ImportError", problem)
         self.assertTrue(problem.endswith(": the-harness install --update"))
+
+    def test_an_installed_package_host_module_imports_from_its_own_folder(self):
+        # A host a client started knows the packages from HARNESS_PACKAGE_ROOTS only: their
+        # folders are not on its import path yet (installed, not a checkout's packages/).
+        folder = self.root / "installed"
+        folder.mkdir()
+        (folder / "fit_installed_host.py").write_text("class Marker:\n    pass\n", encoding="utf-8")
+        found = [package("installed", host="fit_installed_host")]
+        found[0].path = folder
+        self.assertNotIn(str(folder), sys.path)
+        with mock.patch("harness.paths.packages", return_value=found):
+            loaded = extensions.hosts()
+        self.assertEqual([item.name for item, _ in loaded], ["installed"])
+        self.assertNotIn("installed", extensions.host_problems())
 
     def test_doctor_finds_a_host_module_that_does_not_import_in_a_new_process(self):
         found = [package("old", "0.4.2", host="fit_old_host")]

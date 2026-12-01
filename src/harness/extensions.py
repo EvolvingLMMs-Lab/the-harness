@@ -67,6 +67,7 @@ Standard library only.
 """
 
 import importlib
+import sys
 
 _CACHE = {}
 _PROBLEMS = {}
@@ -90,6 +91,11 @@ def hosts() -> list:
             if unfit:  # made for another harness: not imported at all
                 report(package, unfit)
                 continue
+            # A host started by a client knows its packages from HARNESS_PACKAGE_ROOTS
+            # (paths.packages) but not their folders on the import path: only a checkout's
+            # packages are put there at import (paths.py) and activate() runs in the client.
+            if str(package.path) not in sys.path:
+                sys.path.append(str(package.path))
             try:
                 loaded.append((package, importlib.import_module(package.provides["host"][0])))
             except Exception as error:  # a package made for another harness: it alone is left out
