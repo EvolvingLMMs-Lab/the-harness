@@ -297,8 +297,9 @@ class Learning:
 
     def due_events(self, now) -> list[tuple[str, dict]]:
         """Due learning lifecycle events (chat.quiet, learning.consolidate_ready) to route through T_0.
-        0-LLM consolidation (`learning.consolidate_ready` -> PolicyCompiler.distill + tree.audit) runs
-        across ALL backends including ACP; only optional LLM quiet reviews skip ACP without review_model."""
+        Runs across ALL backends (API and ACP): API/review_model runs lightweight background review,
+        while ACP reuses the chat's resident session for a silent bounded reflection wake (zero
+        hidden batch processes)."""
         events: list[tuple[str, dict]] = []
         if self.mode() not in ("on", "review_first", "replay_always"):
             with self._lock:
@@ -307,12 +308,11 @@ class Learning:
                     self.state["pending_reviews"] = {}
                     self._save()
             return events
-        if not self._uses_acp_backend():
-            for chat, ended in list(self.reviews.items()):
-                last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
-                if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
-                    continue
-                events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
+        for chat, ended in list(self.reviews.items()):
+            last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
+            if chat in self.life.busy or now - max(ended, last) < REVIEW_QUIET:
+                continue
+            events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
         if self.consolidate_ready(now):
             events.append((MAIN, {
                 "kind": "learning.consolidate_ready",
@@ -322,13 +322,19 @@ class Learning:
         return events
 
     def run_review_async(self, chat) -> None:
-        """Start the background quiet review for `chat` (called by T_0's builtin.review skill)."""
+        """Start the background quiet review for `chat` (called by T_0's builtin.review skill).
+        Uses lightweight HTTP review when available, or a silent reflection wake on the resident
+        chat session for ACP backends without spawning hidden AcpModel batch processes."""
         with self._lock:
             popped = self.reviews.pop(chat, None)
             if popped is not None:
                 self.state["pending_reviews"] = dict(self.reviews)
                 self._save()
         if popped is None and self.mode() not in ("on", "review_first", "replay_always"):
+            return
+        if self._uses_acp_backend():
+            if hasattr(self.life, "submit_quiet_review"):
+                self.life.submit_quiet_review(chat)
             return
         with self._lock:
             self._reviewing += 1
@@ -648,8 +654,8 @@ class Learning:
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
         if not rows:
             return ""
-        reader = "life__read_skill(name=...)" if native_agent else "life.read_skill(name)"
-        return f"Your skills (read one with {reader}):\n" + "\n".join(
+        reader = "life__read_skill(name=...) / life__run_skill(name=..., args=...)" if native_agent else "life.read_skill(name) / life.run_skill(name, args)"
+        return f"Your skills (inspect or execute with {reader}):\n" + "\n".join(
             f"- {row['name']}: {row.get('description') or ''} [{row['evidence']}]" for row in rows[:60])
 
     def undo(self, name) -> dict:
@@ -905,8 +911,11 @@ class Learning:
             return {"frozen": True, "merged": [], "archived": [], "promoted": [],
                     "tree_audit": {"promoted": [], "demoted": []}, "memory": {"merged": [], "archived": []}}
         now = self.life.clock()
+        merged = self.merge()
+        archived = self.archive(now)
+        promoted = self.promote()
         compiled = self.life.compiler.distill() if hasattr(self.life, "compiler") else {"compiled": [], "rejected": []}
-        result = {"merged": self.merge(), "archived": self.archive(now), "promoted": self.promote(),
+        result = {"merged": merged, "archived": archived, "promoted": promoted,
                   "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now),
                   "compiled_nodes": compiled.get("compiled") or []}
         # What it often did by hand today becomes a skill or reflex: one review over the day's turns.

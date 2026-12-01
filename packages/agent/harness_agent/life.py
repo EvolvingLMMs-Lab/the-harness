@@ -233,6 +233,8 @@ class Life:
         self.hooks["tick:learning"] = self.learning.tick
         self.hooks["notes:learning"] = self.learning.notes
         self.hooks["action:read_skill"] = lambda chat, request: {"skill": self.learning.read_skill(request.get("name"))}
+        self.hooks["action:learn_skill"] = self._learn_skill_action
+        self.hooks["action:run_skill"] = self._run_skill_action
         self.hooks["skill"] = self.run_skill
 
     # Starting and stopping.
@@ -2836,8 +2838,9 @@ class Life:
                 self._persist()
                 job.result = self._run(chat, job)
                 if not (job.result or {}).get("asleep") and job.kind != "compact":
-                    self._logged(chat, job, started, job.result)
-                    if not (job.result or {}).get("idle_quiet"):
+                    if not (job.result or {}).get("review_only"):
+                        self._logged(chat, job, started, job.result)
+                    if not (job.result or {}).get("idle_quiet") and not (job.result or {}).get("review_only"):
                         self.learning.turn_ended(chat)
             except Exception as error:
                 # If the host is shutting down (e.g. app update/restart), a broken local socket
@@ -2922,7 +2925,7 @@ class Life:
                 outcome = {"end": "refused", "reason": f"place {place.id!r} is read-only ('learn'): {ro_reason}"}
             else:
                 outcome = None
-        elif kind not in ("folder", None) and row["evidence"] != "effective":
+        elif kind not in ("folder", None) and row["evidence"] != "effective" and not (taken or {}).get("manual"):
             outcome = {"end": "refused", "reason": f"the tree calls a skill here only once it is effective "
                                                    f"({name} is {row['evidence']}); the model may call it by hand"}
         else:
@@ -3011,6 +3014,62 @@ class Life:
                 self._answer(chat, fail_taken, fail_ev)
         return outcome
 
+    def _learn_skill_action(self, chat, request) -> dict:
+        """Agent-facing host tool `life__learn_skill` / `life.learn_skill`: author and admit a
+        self-tested skill (`SKILL.md`, `program.py`, `test.py`) into the identity's library."""
+        authority = self.levels.get(chat, "own")
+        if authority == "other":
+            return {"error": "other participants cannot create or modify identity skills"}
+        mode = self.learning.mode()
+        if mode in ("off", "frozen"):
+            return {"error": f"learning mode is {mode}; cannot learn new skills"}
+        if not isinstance(request, dict):
+            return {"error": "learn_skill requires a skill object with name, description, body, code, and test"}
+        return self.learning.learn_skill(chat, request)
+
+    def _run_skill_action(self, chat, request) -> dict:
+        """Agent-facing host tool `life__run_skill` / `life.run_skill`: execute a verified learned
+        skill in the chat's bound place, recording real uses toward promotion and BT compilation."""
+        authority = self.levels.get(chat, "own")
+        if authority == "other":
+            return {"error": "other participants cannot execute identity skills directly"}
+        if not isinstance(request, dict) or not str(request.get("name") or "").strip():
+            return {"error": "run_skill requires the skill name"}
+        from .learning import _slug
+        name = _slug(request.get("name"))
+        if name.startswith("builtin"):
+            return {"error": "builtin lifecycle skills are invoked by the behavior tree only"}
+        meta = self.chats.meta(chat)
+        place = self.places.get(meta.get("place"))
+        program_path = self.learning.skills_root / name / "program.py"
+        if program_path.exists() and place is not None:
+            ro_ok, _ = _is_read_only_skill(program_path)
+            if not ro_ok:
+                verdict, reason = self.check(chat, f"skill.{name}", place=place, effect="change")
+                if verdict == "refuse":
+                    return {"end": "refused", "reason": reason or "not allowed in this place"}
+        args = request.get("args") if isinstance(request.get("args"), dict) else {}
+        event = request.get("event") if isinstance(request.get("event"), dict) else {}
+        return self.run_skill(chat, name, args, event, {"manual": True})
+
+    def submit_quiet_review(self, chat: str) -> None:
+        """Schedule a silent, bounded reflection wake on an existing chat session (used for ACP
+        backends without a separate HTTP `learning.review_model`, avoiding hidden batch spawns)."""
+        if self.closing.is_set() or self.paused or self.asleep_since:
+            return
+        if chat in self.busy:
+            return
+        if self.learning.mode() not in ("on", "review_first", "replay_always"):
+            return
+        with self._ready:
+            # Avoid duplicate queued review jobs for the same chat.
+            if any(j.data.get("review_only") for j in self.queues.get(chat, ())):
+                return
+        with self.learning._lock:
+            self.learning._reviewing += 1
+        job = Job("wake", chat, why=["quiet learning review"], whose="own", node="quiet_review", review_only=True)
+        self._submit(job, persist=False)
+
     def _calendar_due(self, now) -> None:
         for row in self.calendar.peek_due(now):
             ev = {"kind": "calendar.due", "scope": "internal", "by": row["by"],
@@ -3089,6 +3148,8 @@ class Life:
         session.whose = job.data.get("whose", "owner") if job.kind == "wake" else "owner"
         if job.kind == "owner":
             self.levels[chat] = "owner"
+        elif job.data.get("review_only"):
+            self.levels[chat] = "own"
         else:
             # The lowest of the sources that triggered it: someone else's words, else its own.
             sources = []
@@ -3107,11 +3168,13 @@ class Life:
                 return {**session.compact(job.data.get("instructions") or ""), "chat": chat}
             except Interrupted as stopped:
                 return {"interrupted": str(stopped), "compacted": False, "chat": chat}
-        self.chats.record(chat, "turn_started", job=job.id, whose=session.whose)
+        turn_row = self.chats.record(chat, "turn_started", job=job.id, whose=session.whose)
+        start_seq = int(turn_row.get("seq") or 0) if isinstance(turn_row, dict) else 0
         bound_place_id = self.chats.meta(chat).get("place")
         bound_place_obj = self.places.get(bound_place_id) if bound_place_id else None
         is_folder_turn = bool(bound_place_obj is not None and bound_place_obj.kind == "folder" and hasattr(bound_place_obj, "_snapshot"))
         before_snap = bound_place_obj._snapshot() if is_folder_turn else None
+        is_review_only = bool(job.data.get("review_only"))
         try:
             if job.kind == "owner":
                 answer = session.turn(job.data["text"], channel=job.data.get("channel"),
@@ -3123,14 +3186,36 @@ class Life:
                     self._maybe_auto_title(chat, answer)
                 self._deliver(chat, answer, channel=job.data.get("channel"))
                 return {"answer": answer, "chat": chat}
+            if is_review_only:
+                vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
+                review_ev = {
+                    "kind": "chat.quiet",
+                    "scope": "internal",
+                    "place": bound_place_id,
+                    "time": self.clock(),
+                    "data": {
+                        "purpose": "quiet_learning_review",
+                        "learning_mode": self.learning.mode(),
+                        "instructions": (
+                            "Silent background learning review of your recent work in this chat. "
+                            "Do not send a user-facing reply — persist genuinely reusable facts "
+                            "(life__remember / life.remember), verified executable procedures "
+                            "(life__learn_skill / life.learn_skill with code + stdlib test), "
+                            "objective recurring reactions (life__tree_evolve / life.tree_evolve), "
+                            "or practice intentions (life__intend kind='practice'), then end silently."
+                        ),
+                        "observed_events": vocab.get("observed_events") or [],
+                    },
+                }
+                session.wake(["quiet learning review"], [review_ev], silent_only=True)
+                return {"answer": None, "chat": chat, "review_only": True}
             events = self.waiting.pop(chat, [])
             self._persist()
             recent, summary = self._split(events)
-            wake_started = self.clock()
             answer = session.wake(job.data.get("why") or [], recent, summary=summary)
             if answer:
                 self._deliver(chat, answer, events=events)
-            decision = self._record_wake_trace(chat, job, events, answer, wake_started)
+            decision = self._record_wake_trace(chat, job, events, answer, start_seq)
             idle_quiet = bool(
                 job.data.get("node") == "idle_recheck"
                 and decision == "silent_done"
@@ -3146,16 +3231,19 @@ class Life:
             extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
             self.chats.record(chat, "interrupted", reason=str(stopped), job=job.id,
                               **({"text": written} if written else {}), **extra)
-            return {"interrupted": str(stopped), "chat": chat}
+            return {"interrupted": str(stopped), "chat": chat, **({"review_only": True} if is_review_only else {})}
         except SpendingLimit as error:
             self.chats.record(chat, "asleep", reason=str(error), job=job.id, code="spending_limit",
                               fix="the-harness usage --raise-today DOLLARS raises today's limit (Settings > Usage); "
                                   "it is new at 0:00")
-            if job.kind == "wake":
+            if job.kind == "wake" and not is_review_only:
                 # What woke it waits for the model, after the reset.
                 self.waiting.setdefault(chat, [])
-            return {"asleep": str(error), "chat": chat}
+            return {"asleep": str(error), "chat": chat, **({"review_only": True} if is_review_only else {})}
         finally:
+            if is_review_only:
+                with self.learning._lock:
+                    self.learning._reviewing = max(0, self.learning._reviewing - 1)
             if is_folder_turn and before_snap is not None:
                 after_snap = bound_place_obj._snapshot()
                 wrote = {rel: mt for rel, mt in after_snap.items() if before_snap.get(rel) != mt}
@@ -3163,7 +3251,7 @@ class Life:
                 if wrote or deleted:
                     self._place_own_writes[bound_place_id] = (wrote, deleted, time.monotonic())
 
-    def _record_wake_trace(self, chat, job, events, answer, started: float) -> str:
+    def _record_wake_trace(self, chat, job, events, answer, start_seq: int) -> str:
         """Record a 0-LLM decision trace entry for System 2 -> System 1 PolicyCompiler."""
         decision = "silent_done"
         try:
@@ -3171,7 +3259,7 @@ class Life:
             place_id = meta.get("place")
             place_obj = self.places.get(place_id) if place_id else None
             primary = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
-            rows = [r for r in self.chats.read(chat) if r.get("time", 0) >= started]
+            rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
             learned_names = {s["name"] for s in self.learning.skills() if not s.get("archived") and s.get("name")}
             from harness.sdk import approval as approval_ssot
 
@@ -3191,9 +3279,10 @@ class Life:
                     elif verb in learned_names:
                         used_skills.add(verb)
                 elif ev_kind_row == "outcome" and isinstance(r.get("verb"), str) and r["verb"].startswith("skill "):
-                    sname = r["verb"][6:].strip()
-                    if sname:
-                        used_skills.add(sname)
+                    if r.get("end") == "done":
+                        sname = r["verb"][6:].strip()
+                        if sname:
+                            used_skills.add(sname)
             skills_used = sorted(used_skills)
             verbs_used = sorted(verbs_set)
             # Introspective/meta-only verbs (checking state, recalling/remembering a quiet note,

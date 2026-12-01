@@ -454,4 +454,192 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(places_mod.ownership(row_empty), "self")
         self.assertTrue(places_mod.is_aligned(row_empty))
 
+    def test_09_self_directed_skill_mastery_and_zero_llm_bt_skill_takeover(self):
+        now = [time.time()]
+        proj = Path(self.tmp.name) / "ws_skill"
+        (proj / "raw").mkdir(parents=True)
+
+        skill_code = (
+            "from pathlib import Path\n"
+            "def main(event=None, **args):\n"
+            "    data = (event or {}).get('data') if isinstance(event, dict) else {}\n"
+            "    fname = args.get('file') or (data or {}).get('file')\n"
+            "    if not fname:\n"
+            "        raise ValueError('missing file')\n"
+            "    src = Path(fname)\n"
+            "    out = Path('out') / src.name\n"
+            "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    out.write_text(src.read_text(encoding='utf-8').strip().upper() + '\\n', encoding='utf-8')\n"
+            "    return {'ok': True, 'out': str(out)}\n"
+        )
+        skill_test = (
+            "from pathlib import Path\n"
+            "Path('sample.txt').write_text('hello\\n', encoding='utf-8')\n"
+            "res = main({'data': {'file': 'sample.txt'}})\n"
+            "assert res['ok'] is True\n"
+            "assert Path('out/sample.txt').read_text(encoding='utf-8').strip() == 'HELLO'\n"
+        )
+
+        class _ScriptedMasteryChat:
+            model = "stub-offline"
+
+            def __init__(self):
+                self.calls: list[tuple] = []
+                self._lock = threading.Lock()
+                self._step = 0
+
+            def complete(self, system, messages, **_kw):
+                with self._lock:
+                    self.calls.append((system, messages))
+                    idx = self._step
+                    self._step += 1
+                last_user = str(messages[-1].get("content") or "") if messages else ""
+                # Ignore initial place.connected cleanly
+                if "place.connected" in last_user:
+                    return ChatReply(text="<done>connected</done>", usage=dict(USAGE))
+                if "drop1.txt" in last_user and "The program ended" not in last_user:
+                    code_block = (
+                        "<python>\n"
+                        f"r1 = life.learn_skill(name='normalize_drop', description='uppercase dropped file', "
+                        f"body='Normalizes raw drop into out/', code={skill_code!r}, test={skill_test!r})\n"
+                        "r2 = life.run_skill(name='normalize_drop', event={'data': {'file': 'raw/drop1.txt'}})\n"
+                        "print('LEARN:', r1.get('learned'), 'RUN:', r2.get('end'))\n"
+                        "</python>"
+                    )
+                    return ChatReply(text=code_block, usage=dict(USAGE))
+                if "drop2.txt" in last_user and "The program ended" not in last_user:
+                    code_block = (
+                        "<python>\n"
+                        "r = life.run_skill(name='normalize_drop', event={'data': {'file': 'raw/drop2.txt'}})\n"
+                        "print('RUN2:', r.get('end'))\n"
+                        "</python>"
+                    )
+                    return ChatReply(text=code_block, usage=dict(USAGE))
+                return ChatReply(text="<done>handled</done>", usage=dict(USAGE))
+
+        chat = _ScriptedMasteryChat()
+        lf = self._make_life(chat, clock=lambda: now[0])
+        row = lf.connect("folder", id="ws-skill", folder=str(proj), ownership="self")
+        place_chat = f"place-{row['id']}"
+        _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
+
+        # Verify host tool SSOT schema exposure (shared by API native tools and ACP MCP bridge)
+        sess = lf._session(place_chat)
+        tools = sess._life_tools()
+        self.assertIn("learn_skill", tools)
+        self.assertIn("run_skill", tools)
+        self.assertTrue(getattr(tools["learn_skill"], "_mcp_schema", None))
+        self.assertTrue(getattr(tools["run_skill"], "_mcp_schema", None))
+
+        # Security boundaries: authority='other' cannot learn or run skills; bad test rejected
+        lf.levels[place_chat] = "other"
+        self.assertIn("error", lf._learn_skill_action(place_chat, {"name": "x", "code": "def main(): pass", "test": "main()"}))
+        self.assertIn("error", lf._run_skill_action(place_chat, {"name": "x"}))
+        lf.levels[place_chat] = "own"
+        bad = lf._learn_skill_action(place_chat, {"name": "bad_sk", "description": "bad", "code": "def main(): return 1", "test": "assert main() == 2"})
+        self.assertTrue(bad.get("failed"))
+
+        # Event 1: agent authors skill via life.learn_skill & executes via life.run_skill
+        (proj / "raw" / "drop1.txt").write_text("alpha\n", encoding="utf-8")
+        now[0] += 200.0
+        lf.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop1.txt"}})
+        _wait(lambda: (proj / "out" / "drop1.txt").exists() and not lf.busy, timeout=15.0)
+        self.assertEqual((proj / "out" / "drop1.txt").read_text(encoding="utf-8").strip(), "ALPHA")
+
+        # Event 2: agent executes learned skill again via life.run_skill
+        (proj / "raw" / "drop2.txt").write_text("beta\n", encoding="utf-8")
+        now[0] += 200.0
+        lf.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop2.txt"}})
+        _wait(lambda: (proj / "out" / "drop2.txt").exists() and not lf.busy, timeout=15.0)
+        self.assertEqual((proj / "out" / "drop2.txt").read_text(encoding="utf-8").strip(), "BETA")
+
+        # Idle consolidation organically compiles {"skill": "normalize_drop"} into Behavior Tree
+        now[0] += learning_mod.CONSOLIDATE_IDLE + 60.0
+        lf._tick()
+        _wait(
+            lambda: any(
+                n.get("source") == "learned" and isinstance(n.get("do"), dict) and n["do"].get("skill") == "normalize_drop"
+                for n in lf.tree.data["nodes"]
+            ),
+            timeout=15.0,
+        )
+        _wait(lambda: not lf.learning._dreaming, timeout=10.0)
+
+        # Restart Life -> Event 3 executes compiled BT skill node with 0 LLM calls!
+        lf.close()
+        self.lives.remove(lf)
+        lf2 = self._make_life(chat, clock=lambda: now[0])
+        calls_before = len(chat.calls)
+        (proj / "raw" / "drop3.txt").write_text("gamma\n", encoding="utf-8")
+        now[0] += 200.0
+        lf2.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop3.txt"}})
+        _wait(lambda: (proj / "out" / "drop3.txt").exists(), timeout=15.0)
+        time.sleep(0.15)
+        self.assertEqual((proj / "out" / "drop3.txt").read_text(encoding="utf-8").strip(), "GAMMA")
+        self.assertEqual(len(chat.calls), calls_before, "post-restart compiled BT skill node must execute with 0 LLM calls")
+
+    def test_10_acp_quiet_review_runs_silently_without_loop_and_persists_across_restart(self):
+        now = [time.time()]
+
+        class _AcpReviewStubChat:
+            model = "acp:stub-codex"
+            backend = "acp"
+
+            def __init__(self):
+                self.calls: list[tuple] = []
+                self.review_turns = 0
+                self._lock = threading.Lock()
+
+            def complete(self, system, messages, **_kw):
+                with self._lock:
+                    self.calls.append((system, messages))
+                last_user = str(messages[-1].get("content") or "") if messages else ""
+                if "quiet_learning_review" in last_user:
+                    self.review_turns += 1
+                    return ChatReply(
+                        text=(
+                            "<python>\n"
+                            "life.remember('acp_domain_rule', 'checksum is sum(ord) % 97', scope='global')\n"
+                            "</python>"
+                        ),
+                        usage=dict(USAGE),
+                    )
+                if "tool_result" in last_user or "acp_domain_rule" in last_user or len(messages) > 2:
+                    # Deliberately emit plain prose (without <done>) to verify silent_only suppresses visible reply bubbles!
+                    return ChatReply(text="Saved acp_domain_rule quietly.", usage=dict(USAGE))
+                return ChatReply(text="Got it, noted the domain rule.", usage=dict(USAGE))
+
+        chat = _AcpReviewStubChat()
+        lf = self._make_life(chat, clock=lambda: now[0], model_config=lambda *_a, **_k: {"backend": "acp"})
+        self.assertTrue(lf.learning._uses_acp_backend())
+
+        # 1. Complete a real owner turn in MAIN (schedules chat.quiet review)
+        res = lf.say(MAIN, "Remember: KRP records use checksum = sum(ord) % 97.", wait=True, timeout=15)
+        self.assertIn("Got it", str((res or {}).get("answer") or ""))
+        self.assertIn(MAIN, lf.learning.reviews)
+        replies_before_review = [r for r in lf.chats.read(MAIN) if r.get("event") == "reply"]
+
+        # 2. Advance clock past REVIEW_QUIET -> ACP quiet review fires on existing resident session
+        now[0] += learning_mod.REVIEW_QUIET + 30.0
+        lf._tick()
+        _wait(lambda: chat.review_turns >= 1 and not lf.busy and lf.learning._reviewing == 0, timeout=15.0)
+
+        # Must emit 0 additional visible reply bubbles and must NOT re-queue an infinite review loop
+        replies_after_review = [r for r in lf.chats.read(MAIN) if r.get("event") == "reply"]
+        self.assertEqual(len(replies_after_review), len(replies_before_review), "ACP quiet review must emit 0 visible replies")
+        self.assertNotIn(MAIN, lf.learning.reviews, "ACP quiet review must not re-schedule itself infinitely")
+        reviews_so_far = chat.review_turns
+        now[0] += learning_mod.REVIEW_QUIET * 4
+        lf._tick()
+        time.sleep(0.15)
+        self.assertEqual(chat.review_turns, reviews_so_far, "no second quiet review without new substantive turns")
+
+        # 3. Persists across restart!
+        lf.close()
+        self.lives.remove(lf)
+        lf2 = self._make_life(chat, clock=lambda: now[0], model_config=lambda *_a, **_k: {"backend": "acp"})
+        mem_entries = (lf2.identity.memory(private=True) or {}).get("entries") or {}
+        self.assertIn("acp_domain_rule", mem_entries)
+        self.assertIn("97", mem_entries["acp_domain_rule"].get("text", ""))
+
 
