@@ -299,6 +299,24 @@ class SshDiffAndPtyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("+line 1", rendered)
         self.assertIn("+line 120", rendered)
 
+        # VS Code-aligned git status badges: ?? -> U, UU -> !, R -> R
+        host_badges = FakeHost(place_changes={
+            "folder": "repo",
+            "branch": "main",
+            "files": [
+                {"path": "new.txt", "status": "??", "added": 2, "removed": 0, "diff": "+a\n+b"},
+                {"path": "conf.py", "status": "UU", "added": 1, "removed": 1, "diff": "-x\n+y"},
+                {"path": "moved.py", "status": "RM", "added": 0, "removed": 0, "diff": ""},
+            ],
+        })
+        chat_badges = make_agent_chat(host_badges)
+        chat_badges.do_diff("")
+        badge_out = "\n".join(str(item) for item in chat_badges.printed)
+        self.assertIn("  U new.txt +2 -0", badge_out)
+        self.assertIn("  ! conf.py +1 -1", badge_out)
+        self.assertIn("  R moved.py +0 -0", badge_out)
+        self.assertNotIn("??", badge_out)
+
     def test_pty_import_safe_and_raises_problem_without_posix_termios(self):
         reloaded = importlib.reload(tui_pty)
         with mock.patch.object(reloaded, "termios", None), mock.patch.object(reloaded, "tty", None):

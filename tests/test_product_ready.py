@@ -381,6 +381,15 @@ class WorkspaceFilesAndWorktreeTests(TestCase):
         found = app_host.place_search(self.server, {"identity": "default", "chat": "chat-1", "q": "util"})
         self.assertEqual([m["path"] for m in found["matches"]], ["sub/util.js"])
 
+        # Directory git status propagation: purely untracked dir -> '??', modified dir -> 'M'
+        (self.project / "untracked_dir").mkdir(exist_ok=True)
+        (self.project / "untracked_dir" / "draft.md").write_text("hi\n", encoding="utf-8")
+        tree_after = app_host.place_tree(self.server, {"identity": "default", "chat": "chat-1", "path": ""})
+        by_name = {e["name"]: e for e in tree_after["entries"]}
+        self.assertEqual(by_name["untracked_dir"].get("status"), "??")
+        (self.project / "untracked_dir" / "draft.md").unlink()
+        (self.project / "untracked_dir").rmdir()
+
         # Structured git changes + revert tracked & untracked
         changes = app_host.place_changes(self.server, {"identity": "default", "chat": "chat-1"})
         paths = {f["path"]: f for f in changes["files"]}

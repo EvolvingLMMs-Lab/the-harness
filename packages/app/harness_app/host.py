@@ -286,6 +286,25 @@ def _git_run(folder: Path, *args: str) -> subprocess.CompletedProcess:
                           encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL, **flags)
 
 
+_GIT_CONFLICT_CODES = frozenset({"UU", "AA", "DD", "AU", "UA", "DU", "UD", "U"})
+
+
+def _dir_git_status(status: dict[str, str], prefix: str) -> str:
+    """Propagate highest-priority git status from descendants to a directory (VS Code Explorer parity)."""
+    codes = [v for k, v in status.items() if k.startswith(prefix)]
+    if not codes:
+        return ""
+    if any(c in _GIT_CONFLICT_CODES for c in codes):
+        return "UU"
+    if any("M" in c or "D" in c or c.startswith("T") for c in codes):
+        return "M"
+    if any(c.startswith(("A", "R", "C")) for c in codes):
+        return "A"
+    if any(c == "??" for c in codes):
+        return "??"
+    return codes[0]
+
+
 def _git_status_map(folder: Path) -> dict[str, str]:
     try:
         res = _git_run(folder, "status", "--porcelain", "-uall")
@@ -425,9 +444,7 @@ def place_tree(server, body):
         is_dir = item.is_dir()
         st = status.get(item_rel, "")
         if is_dir and not st:
-            prefix = item_rel + "/"
-            if any(k.startswith(prefix) for k in status):
-                st = "M"
+            st = _dir_git_status(status, item_rel + "/")
         try:
             stat = item.stat()
             size = None if is_dir else stat.st_size

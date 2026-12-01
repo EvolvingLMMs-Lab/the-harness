@@ -1438,10 +1438,11 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .ft-row:hover { background: var(--ar-raise); }
 .ft-tw { width: 14px; display: inline-grid; place-items: center; flex: none; color: var(--ar-dim); }
 .ft-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ft-st { font: 600 10.5px var(--ar-mono); font-style: normal; padding: 0 4px; color: var(--ar-accent); flex: none; }
-.ft-st.st-A, .ft-st.st-\? { color: var(--ar-outcome-done); }
-.ft-st.st-D, .ft-st.st-U { color: var(--ar-outcome-failed); }
-.ft-st.st-M { color: var(--ar-outcome-refused); }
+.ft-st { display: inline-block; min-width: 16px; text-align: center; font: 600 11px var(--ar-mono); font-style: normal; padding: 0 2px; color: var(--ar-accent); flex: none; }
+.ft-st.st-added, .ft-st.st-untracked, .ft-st.st-renamed, .ft-st.st-copied { color: var(--ar-outcome-done); }
+.ft-st.st-deleted, .ft-st.st-conflict { color: var(--ar-outcome-failed); }
+.ft-st.st-modified, .ft-st.st-type { color: var(--ar-outcome-refused); }
+.ft-st.st-ignored { color: var(--ar-dim); }
 .ft-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 16px; }
 .fv-meta { padding: 4px 12px; font: 400 11px var(--ar-mono); color: var(--ar-dim); border-bottom: 1px solid var(--ar-line); flex: none; }
 .fv-code { flex: 1; min-height: 0; display: flex; overflow: auto; font: 400 12px/1.55 var(--ar-mono); background: var(--ar-bg); }

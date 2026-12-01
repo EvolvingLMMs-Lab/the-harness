@@ -1300,13 +1300,36 @@ function splitHighlightedLines(html) {
     })
 }
 
+const GIT_CONFLICT_CODES = new Set(['UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD', 'U'])
+
+export function gitStatusBadge(raw) {
+    const code = String(raw || '').trim()
+    if (!code) return null
+    if (GIT_CONFLICT_CODES.has(code)) return { letter: '!', kind: 'conflict', label: tt('冲突', 'Conflict') }
+    if (code === '??') return { letter: 'U', kind: 'untracked', label: tt('未跟踪', 'Untracked') }
+    if (code === '!!') return { letter: 'I', kind: 'ignored', label: tt('已忽略', 'Ignored') }
+    if (code.includes('D')) return { letter: 'D', kind: 'deleted', label: tt('已删除', 'Deleted') }
+    if (code.startsWith('R')) return { letter: 'R', kind: 'renamed', label: tt('已重命名', 'Renamed') }
+    if (code.startsWith('C')) return { letter: 'C', kind: 'copied', label: tt('已复制', 'Copied') }
+    if (code.startsWith('A')) return { letter: 'A', kind: 'added', label: tt('已新增', 'Added') }
+    if (code.startsWith('T')) return { letter: 'T', kind: 'type', label: tt('类型已变更', 'Type changed') }
+    if (code.includes('M')) return { letter: 'M', kind: 'modified', label: tt('已修改', 'Modified') }
+    return { letter: code[0].toUpperCase(), kind: 'modified', label: code }
+}
+
+function renderGitStatusBadge(raw, tag = 'span') {
+    const b = gitStatusBadge(raw)
+    if (!b) return ''
+    return `<${tag} class="ft-st st-${b.kind}" title="${esc(b.label)}" aria-label="${esc(b.label)}">${esc(b.letter)}</${tag}>`
+}
+
 function renderTreeRows(st, relPath, depth) {
     const entries = st.children.get(relPath) || []
     if (!entries.length && depth === 0) return empty(tt('文件夹为空', 'Empty folder'))
     return entries.map((f) => {
         const isOpen = f.dir && st.expanded.has(f.path)
         const pad = 8 + depth * 14
-        const stBadge = f.status ? `<em class="ft-st st-${esc(f.status[0] || 'M')}">${esc(f.status)}</em>` : ''
+        const stBadge = renderGitStatusBadge(f.status, 'em')
         const row = `<button type="button" class="ft-row${f.dir ? ' dir' : ''}" style="padding-left:${pad}px" data-ft-path="${esc(f.path)}" data-ft-dir="${f.dir ? '1' : '0'}">`
             + (f.dir ? `<span class="ft-tw">${icon(isOpen ? 'down' : 'right', 11)}</span>` : '<span class="ft-tw"></span>')
             + `${icon(f.dir ? 'folder' : 'file', 14)}<span class="ft-name">${esc(f.name)}</span>${stBadge}</button>`
@@ -1620,7 +1643,7 @@ function buildChangesHtml(got) {
     if (!files.length) return header + wtBanner + `<div class="pane-scroll">${empty(tt('工作区干净，暂无改动', 'No uncommitted changes'))}</div>`
     const cards = files.map((f) => `<details class="df-card" open>
         <summary class="df-head">
-            <span class="ft-st st-${esc(f.status[0] || 'M')}">${esc(f.status)}</span>
+            ${renderGitStatusBadge(f.status, 'span')}
             <span class="df-path" title="${esc(f.path)}">${esc(f.path)}</span>
             <span class="df-stat">${f.added ? `<b class="c-done">+${f.added}</b>` : ''}${f.removed ? `<b class="c-failed">-${f.removed}</b>` : ''}</span>
             <button type="button" class="b quiet" data-ch-open="${esc(f.path)}">${tt('查看', 'Open')}</button>

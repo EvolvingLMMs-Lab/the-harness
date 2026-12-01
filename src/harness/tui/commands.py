@@ -396,9 +396,37 @@ class Commands:
                     return
                 out = [Text(f"Changes in {label}" + (f" ({got['branch']})" if got.get("branch") else "")
                             + f" · {len(files)} file{'s' if len(files) != 1 else ''}", style="bold")]
+                def _vscode_git_badge(raw: str) -> tuple[str, str]:
+                    code = str(raw or "").strip()
+                    if not code:
+                        return ("M", "yellow")
+                    if code in {"UU", "AA", "DD", "AU", "UA", "DU", "UD", "U"}:
+                        return ("!", "bold red")
+                    if code == "??":
+                        return ("U", "green")
+                    if code == "!!":
+                        return ("I", "dim")
+                    if "D" in code:
+                        return ("D", "red")
+                    if code.startswith("R"):
+                        return ("R", "green")
+                    if code.startswith("C"):
+                        return ("C", "green")
+                    if code.startswith("A"):
+                        return ("A", "green")
+                    if code.startswith("T"):
+                        return ("T", "yellow")
+                    if "M" in code:
+                        return ("M", "yellow")
+                    return (code[0].upper(), "cyan")
+
                 for row in files:
+                    badge, badge_style = _vscode_git_badge(row.get("status", "M"))
                     stat = f" +{row.get('added', 0)} -{row.get('removed', 0)}"
-                    out.append(Text(f"  {row.get('status', 'M')} {row.get('path', '')}{stat}", style="cyan"))
+                    hdr = Text("  ")
+                    hdr.append(badge, style=badge_style)
+                    hdr.append(f" {row.get('path', '')}{stat}", style="cyan")
+                    out.append(hdr)
                     for line in str(row.get("diff") or "").splitlines():
                         if line.startswith("+") and not line.startswith("+++"):
                             out.append(Text(line, style="green"))

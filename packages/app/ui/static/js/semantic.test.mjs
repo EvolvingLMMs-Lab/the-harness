@@ -8,10 +8,44 @@ globalThis.location = globalThis.location || { href: 'http://localhost/', search
 globalThis.history = globalThis.history || { replaceState() {} }
 globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setItem() {}, removeItem() {} }
 
-const { prStateClass } = await import('./panel.js')
+const { prStateClass, gitStatusBadge } = await import('./panel.js')
 const { icon } = await import('./icons.js')
 const { fold } = await import('./timeline.js')
 const statusbar = await import('./statusbar.js')
+
+test('gitStatusBadge maps git porcelain codes to VS Code standard single-letter badges', () => {
+    const cases = [
+        ['??', 'U', 'untracked'],
+        ['!!', 'I', 'ignored'],
+        ['M', 'M', 'modified'],
+        ['MM', 'M', 'modified'],
+        ['A', 'A', 'added'],
+        ['AM', 'A', 'added'],
+        ['D', 'D', 'deleted'],
+        ['MD', 'D', 'deleted'],
+        ['R', 'R', 'renamed'],
+        ['RM', 'R', 'renamed'],
+        ['C', 'C', 'copied'],
+        ['T', 'T', 'type'],
+        ['UU', '!', 'conflict'],
+        ['AA', '!', 'conflict'],
+        ['DD', '!', 'conflict'],
+        ['AU', '!', 'conflict'],
+        ['UA', '!', 'conflict'],
+        ['DU', '!', 'conflict'],
+        ['UD', '!', 'conflict'],
+        ['U', '!', 'conflict'],
+    ]
+    for (const [raw, letter, kind] of cases) {
+        const badge = gitStatusBadge(raw)
+        assert.ok(badge, `expected badge for ${raw}`)
+        assert.equal(badge.letter, letter, `badge letter for ${raw}`)
+        assert.equal(badge.kind, kind, `badge kind for ${raw}`)
+        assert.ok(badge.label.length > 0, `tooltip label for ${raw}`)
+    }
+    assert.equal(gitStatusBadge(''), null)
+    assert.equal(gitStatusBadge(null), null)
+})
 
 test('prStateClass maps GitHub PR states and draft flags accurately', () => {
     assert.equal(prStateClass({ number: 211, state: 'OPEN', draft: false }), 'is-open')
@@ -128,8 +162,11 @@ test('app.css binds semantic tokens accurately for PRs, statusbar warnings, conf
     assert.ok(css.includes('.sb.warn { color: var(--ar-outcome-refused); }'))
     assert.ok(css.includes('.sb.danger { color: var(--ar-outcome-failed); }'))
 
-    // Git merge conflict badge U uses failed red
-    assert.ok(css.includes('.ft-st.st-D, .ft-st.st-U { color: var(--ar-outcome-failed); }'))
+    // VS Code-aligned git status badges bind semantic tokens accurately
+    assert.ok(css.includes('.ft-st.st-added, .ft-st.st-untracked, .ft-st.st-renamed, .ft-st.st-copied { color: var(--ar-outcome-done); }'))
+    assert.ok(css.includes('.ft-st.st-deleted, .ft-st.st-conflict { color: var(--ar-outcome-failed); }'))
+    assert.ok(css.includes('.ft-st.st-modified, .ft-st.st-type { color: var(--ar-outcome-refused); }'))
+    assert.ok(css.includes('.ft-st.st-ignored { color: var(--ar-dim); }'))
 
     // Action summary non-done outcomes
     assert.ok(css.includes('.pe.acts.sumup > summary .sum-st.is-unknown { color: var(--ar-outcome-unknown);'))

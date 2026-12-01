@@ -795,8 +795,18 @@ def _handle(req):
             st = status.get(item_rel, "")
             if is_dir and not st:
                 prefix = item_rel + "/"
-                if any(k.startswith(prefix) for k in status):
-                    st = "M"
+                child_codes = [v for k, v in status.items() if k.startswith(prefix)]
+                if child_codes:
+                    if any(c in {"UU", "AA", "DD", "AU", "UA", "DU", "UD", "U"} for c in child_codes):
+                        st = "UU"
+                    elif any("M" in c or "D" in c or c.startswith("T") for c in child_codes):
+                        st = "M"
+                    elif any(c.startswith(("A", "R", "C")) for c in child_codes):
+                        st = "A"
+                    elif any(c == "??" for c in child_codes):
+                        st = "??"
+                    else:
+                        st = child_codes[0]
             try:
                 stat = item.stat()
                 size = None if is_dir else stat.st_size
