@@ -1,8 +1,8 @@
 [package]
 name = "local-models"
-version = "0.3.7"
+version = "0.3.8"
 summary = "Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL"
-harness = ">=0.67,<2"
+harness = ">=0.88.0,<2"
 
 [provides]
 host = "harness_local_models.host"
