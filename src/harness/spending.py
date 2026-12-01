@@ -30,6 +30,7 @@ from datetime import date as Date, timedelta
 import ipaddress
 import json
 from pathlib import Path
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -39,6 +40,11 @@ from .core.procs import file_lock
 DAILY_BUDGET, DAILY_CALLS = 0.0, 0
 # The stretches a frontend asks for by name, in days up to and including today.
 RANGES = {"today": 1, "week": 7, "month": 30}
+
+# path -> ((size, mtime_ns, inode), the rows parsed): Account.calls reads a day's file again
+# only when it changed.
+_CALLS: dict = {}
+_CALLS_LOCK = threading.Lock()
 
 
 class SpendingLimit(RuntimeError):
@@ -159,15 +165,28 @@ class Account:
 
     def calls(self, day: str | None = None) -> list:
         path = self.directory / f"{day or today()}.jsonl"
-        if not path.is_file():
+        try:
+            stat = path.stat()
+        except OSError:
             return []
+        # A resident agent asks for today's spending several times a second (its pace and
+        # budget checks); the file is parsed again only when it changed.
+        key = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+        with _CALLS_LOCK:
+            kept = _CALLS.get(path)
+        if kept is not None and kept[0] == key:
+            return [dict(row) for row in kept[1]]
         rows = []
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 rows.append(json.loads(line))
             except ValueError:
                 continue  # a line cut off by a crash
-        return rows
+        with _CALLS_LOCK:
+            if path not in _CALLS and len(_CALLS) >= 32:
+                _CALLS.pop(next(iter(_CALLS)))
+            _CALLS[path] = (key, rows)
+        return [dict(row) for row in rows]
 
     def day(self, day: str | None = None) -> dict:
         """One day's spending: {date, cost_usd, calls, priced_calls, unpriced_calls,

@@ -280,6 +280,12 @@ class Learning:
                 self._save()
 
     def _memory_revision(self) -> int:
+        # Asked on idle ticks: the revision file alone, not every memory entry.
+        if hasattr(self.identity, "memory_revision"):
+            try:
+                return self.identity.memory_revision()
+            except Exception:
+                return 0
         if hasattr(self.identity, "memory"):
             try:
                 return int((self.identity.memory() or {}).get("revision") or 0)

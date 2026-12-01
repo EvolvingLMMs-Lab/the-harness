@@ -641,6 +641,10 @@ class Identity:
             self._bump_and_index()
             return self.memory()
 
+    def memory_revision(self) -> int:
+        """The memory's revision alone (memory() reads every entry to give it too)."""
+        return int(read(self.directory / "memory" / ".state.json", {"revision": 0}).get("revision") or 0)
+
     def memory(self, chat=None, *, place=None, private=True, include_archive=False):
         """Visible memory entries. For a chat/place: private (global) + that place's project
         entries (when private) + that chat's entries. Without chat/place: all entries."""
