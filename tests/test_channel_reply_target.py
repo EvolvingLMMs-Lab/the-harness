@@ -44,6 +44,21 @@ class ReplyTargetTests(unittest.TestCase):
         for job, answer in zip(self.jobs, ("first answer", "second answer")):
             self.life._deliver(MAIN, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
         self.assertEqual(self.replies, [("first answer", "msg:1"), ("second answer", "msg:2")])
+        self.assertNotIn(MAIN, self.life.reply_to, "no shared target is left behind for later actions")
+
+    def test_an_action_in_a_turn_goes_to_its_own_messages_place(self):
+        from types import SimpleNamespace
+
+        from harness_agent.chats import MAIN
+
+        other = SimpleNamespace(id="qq2", kind="space", presence=None, row={"id": "qq2", "kind": "space"}, online=True)
+        self.life.places["qq2"] = other
+        self.life.reply_to[MAIN] = ("qq2", "msg:old")          # left by an earlier version
+        self.life.current[MAIN] = SimpleNamespace(data={"reply_to": ["qq", "msg:1"]})
+        seen = []
+        self.life.check = lambda chat, verb, place=None, **rest: (seen.append(place), ("refuse", "test"))[1]
+        self.life.act(MAIN, "qq.reply", "msg:1", {"text": "x"})
+        self.assertIs(seen[0], self.life.places["qq"])
 
 
 if __name__ == "__main__":

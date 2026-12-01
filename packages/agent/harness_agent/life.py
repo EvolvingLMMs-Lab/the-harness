@@ -1726,7 +1726,6 @@ class Life:
                 return
             # The reply goes to this message: kept on its own job (a second message before the
             # first was answered took the first's reply when this was one per chat).
-            self.reply_to[MAIN] = (place, data.get("message"))
             self.say(MAIN, data.get("text") or "", channel=self.places[place].row.get("channel"),
                      reply_to=(place, data.get("message")))
             return
@@ -5397,8 +5396,9 @@ class Life:
         the place gives it (SpacePlace.act: end, result, reason {code, text, data}, ...); one
         this life refuses has the same shape."""
         meta = self.chats.meta(chat)
-        place = self.places.get(meta.get("place")) or (self.places.get(self.reply_to.get(chat, (None,))[0])
-                                                       if chat == MAIN else None)
+        running = self.current.get(chat)
+        target = (running.data.get("reply_to") if running is not None else None) or self.reply_to.get(chat, (None,))
+        place = self.places.get(meta.get("place")) or (self.places.get(target[0]) if chat == MAIN else None)
 
         def refused(code, text, end="refused"):
             return {"end": end, "reason": {"code": code, "text": text}}
