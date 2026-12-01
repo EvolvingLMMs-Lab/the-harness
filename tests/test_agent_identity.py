@@ -142,6 +142,27 @@ class IdentityTests(TestCase):
         self.assertIsNone(state.current(self.root))
         self.assertFalse((self.root / ".keys" / "work.json").exists())
 
+    def test_delete_delegates_to_running_local_host_when_attached(self):
+        from unittest import mock
+
+        state.create("livebot", root=self.root)
+        fake_host = mock.MagicMock()
+        with mock.patch.object(state.Identity, "live", return_value={"attached": True, "holder": {"pid": 4242}}), \
+             mock.patch("harness.sdk.Host.connect", return_value=fake_host), \
+             mock.patch.object(state, "agents_root", return_value=self.root):
+            state.delete("livebot")
+        fake_host.post.assert_called_once_with("/api/agent/identities", {"action": "delete", "id": "livebot"})
+
+    def test_delete_refuses_when_attached_without_running_host(self):
+        from unittest import mock
+
+        state.create("lockedbot", root=self.root)
+        with mock.patch.object(state.Identity, "live", return_value={"attached": True, "holder": {"pid": 4242}}), \
+             mock.patch("harness.sdk.Host.connect", return_value=None):
+            with self.assertRaisesRegex(IdentityError, "alive in process 4242"):
+                state.delete("lockedbot", root=self.root)
+        self.assertTrue((self.root / "lockedbot").is_dir())
+
     def test_clone_takes_persona_and_skills_not_memory(self):
         source = state.create("one", root=self.root)
         (source.directory / "SOUL.md").write_text("# Soul\n\nDry humour.\n", encoding="utf-8")

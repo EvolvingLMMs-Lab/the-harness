@@ -1331,10 +1331,26 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
 
 
 def delete(name, *, root=None) -> None:
-    """Remove identity `name` and its private key; refused while it is alive in another
-    host. The caller lists what goes and asks first."""
+    """Remove identity `name` and its private key; delegates to a running local session host
+    of the same data directory to close its live `Life` first, or refuses while it is alive
+    in another host/process. The caller lists what goes and asks first."""
     identity = Identity(name, root=root, create=False)
-    identity.live()
+    claim = identity.live()
+    if claim.get("attached"):
+        if root is None:
+            from harness.sdk import Host
+
+            try:
+                host = Host.connect(start=False)
+            except Exception:
+                host = None
+            if host is not None:
+                host.post("/api/agent/identities", {"action": "delete", "id": name})
+                return
+        holder = claim.get("holder") or {}
+        raise IdentityError(
+            f"identity {identity.id} is alive in process {holder.get('pid')}; "
+            "stop it before deleting")
     release(identity)
     shutil.rmtree(identity.directory)
     (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
