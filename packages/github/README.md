@@ -20,7 +20,7 @@ the-harness channels                            # online once gh answered
 | --- | --- |
 | Notifications | polled at the interval GitHub asks for (60 s); only threads that change after the first connection, never replayed (`since` in the config) |
 | Which | `scope = participating` (default): threads you take part in or are named in; `all` adds watched repositories |
-| Wakes the model | `wake = involved` (default): review requests, mentions, assignments, activity on what you opened, CI activity, security alerts; `all`; `off` records only |
+| Wakes the model | `wake = involved` (default): review requests, mentions, assignments, activity on what you opened, failed CI runs, security alerts; `all`; `off` records only |
 | Read | `github.read(notification)`: the issue or pull request with its latest comment |
 | Mark read | `github.mark_read(notification)` |
 | Comment | `github.comment(notification, text)`: posts as you; effect `send`, so the agent's approvals ask first |
