@@ -251,6 +251,33 @@ def store(identity, rows) -> None:
     save(identity.directory / "places.json", rows)
 
 
+PROJECT_KINDS = ("folder", "ssh")
+
+
+def reorder(identity, order) -> list:
+    """Reorder project places (`folder`/`ssh`) in places.json while keeping non-project places
+    at their slots and preserving any unlisted projects in their relative order."""
+    if not isinstance(order, (list, tuple)):
+        raise ValueError("order must be a list of place ids")
+    rows = load(identity)
+    wanted: list[str] = []
+    seen: set[str] = set()
+    for item in order:
+        pid = str(item or "").strip()
+        if pid and pid not in seen:
+            seen.add(pid)
+            wanted.append(pid)
+    project_rows = [r for r in rows if r.get("kind") in PROJECT_KINDS]
+    by_id = {r["id"]: r for r in project_rows}
+    ordered_projects = [by_id[pid] for pid in wanted if pid in by_id]
+    included = {r["id"] for r in ordered_projects}
+    ordered_projects.extend(r for r in project_rows if r["id"] not in included)
+    it = iter(ordered_projects)
+    merged = [next(it) if r.get("kind") in PROJECT_KINDS else r for r in rows]
+    store(identity, merged)
+    return merged
+
+
 def add(identity, kind, *, id=None, title=None, **fields) -> dict:
     """Connect a place (harness agent connect, Settings › Computer and Connectors)."""
     if kind not in KINDS:

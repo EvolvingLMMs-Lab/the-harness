@@ -661,6 +661,8 @@ def places(server, body):
         found.connect(body["kind"], **fields)
     elif body.get("action") == "disconnect":
         found.disconnect(body["place"])
+    elif body.get("action") == "reorder":
+        found.reorder_places(body.get("order"))
     return {"places": [place.describe() for place in found.places.values()]}
 
 

@@ -744,6 +744,20 @@ class Life:
         return self.connect("ssh", id=places_module.ssh_project_id(rows, raw_host, remote_path),
                             title=label, host=raw_host, user=raw_user, port=norm_port, folder=remote_path)
 
+    def reorder_places(self, order) -> list[dict]:
+        """Persist and apply a custom order for project places (`folder`/`ssh`)."""
+        rows = places_module.reorder(self.identity, order)
+        ordered = {}
+        for row in rows:
+            pid = row.get("id")
+            if pid in self.places:
+                ordered[pid] = self.places[pid]
+        for pid, place in self.places.items():
+            if pid not in ordered:
+                ordered[pid] = place
+        self.places = ordered
+        return rows
+
     def disconnect(self, place) -> None:
         found = self.places.pop(place, None)
         if found is not None:
