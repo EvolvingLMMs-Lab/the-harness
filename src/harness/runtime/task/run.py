@@ -4137,8 +4137,11 @@ class TaskRun:
         request = strip_prior_turn_reasoning(request, self._turn_msg_start)
         native_tools = None
         if self.uses_native_tools:
+            active_kinds = getattr(self, "_active_kinds", KINDS)
+            if not getattr(self, "allow_native_python", True):
+                active_kinds = tuple(k for k in active_kinds if k not in ("python", "wait", "answer"))
             native_tools, self._native_host_map = build_native_tools(
-                kinds=getattr(self, "_active_kinds", KINDS),
+                kinds=active_kinds,
                 host_tools=self.host_tools,
             )
         call = summary["model_calls"]
@@ -4156,7 +4159,10 @@ class TaskRun:
             else:
                 self._frozen_system_extra = ""
         extra_sys = self._frozen_system_extra
-        system = config.system_prompt + (("\n\n" + extra_sys) if extra_sys else "")
+        if extra_sys and config.system_prompt:
+            system = extra_sys + "\n\n" + config.system_prompt
+        else:
+            system = extra_sys or config.system_prompt
         thought = Thought("main", trigger, self.chat, system, request,
                           timeout=cap_timeout(None, self.seconds_left()), owner=self._who().get("who"),
                           revision=self._revision, call=call, invoke=self._complete,

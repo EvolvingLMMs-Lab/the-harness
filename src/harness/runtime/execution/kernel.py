@@ -658,7 +658,18 @@ def restore_api(namespace: dict, api: dict) -> list[str]:
 
 
 def _serve(bootstrap: str, options: dict, *, forward_workspace_requests: bool = False) -> None:
+    # Move the host protocol pipes off descriptors 0 and 1 so model programs and
+    # child processes cannot steal protocol input, corrupt output, or deadlock on
+    # Windows (inheriting a synchronous stdin pipe with an active ReadFile blocks
+    # child CRT initialization indefinitely).
+    commands = os.fdopen(os.dup(0), "r", encoding="utf-8")
     channel = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(devnull, 0)
+    finally:
+        os.close(devnull)
+    sys.stdin = io.TextIOWrapper(io.FileIO(0, "r", closefd=False), encoding="utf-8", errors="replace")
     # Stray writes to descriptor 1 from programs or libraries go to the log instead.
     os.dup2(2, 1)
     # What a unit prints is its own output; anything else goes to the log.
@@ -898,7 +909,7 @@ def _serve(bootstrap: str, options: dict, *, forward_workspace_requests: bool = 
     requests = queue.Queue()
 
     def read_requests():
-        for line in sys.stdin:
+        for line in commands:
             request = json.loads(line)
             if managed and request["op"] == "workspace_result":
                 with proposal_lock:
