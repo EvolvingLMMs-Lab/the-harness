@@ -149,6 +149,67 @@ class AcpPermissionMediationTests(unittest.TestCase):
             finally:
                 run._tool_server.close()
 
+    def test_acp_emit_tool_update_suppresses_host_bridge_mcp_tools(self):
+        """ACP tool_call/tool_call_update for Harness's own loopback MCP bridge
+        (e.g. end_turn_silent, life__*) must not emit duplicate execution_event /
+        span records; host_tool handles them (and skips end_turn_silent)."""
+        from types import SimpleNamespace
+
+        from harness_external_agents.conversation import AcpConversationRun
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = AcpConversationRun(
+                config=SimpleNamespace(main={"agent": "gemini"}),
+                directory=Path(tmp) / "run",
+                cwd=Path(tmp),
+                argv=["fake-acp"],
+                authority="own",
+            )
+            emitted: list[dict] = []
+            run.trace.subscribe(emitted.append)
+
+            # 1. Host bridge end_turn_silent: tool_call followed by titleless tool_call_update(completed).
+            run._emit_tool_update({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-silent",
+                "kind": "other",
+                "title": "Run mcp_harness-host_e28fc88c_end_turn_silent",
+                "status": "in_progress",
+            })
+            run._emit_tool_update({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-silent",
+                "status": "completed",
+            })
+            # 2. Host bridge life__remember completed in a single tool_call update.
+            run._emit_tool_update({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-life",
+                "kind": "other",
+                "title": "Run mcp_harness-host_e28fc88c_life__remember",
+                "status": "completed",
+            })
+            # 3. Real external tool MUST still emit span + execution_event.
+            run._emit_tool_update({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-read",
+                "kind": "read",
+                "title": "Read README.md",
+                "status": "in_progress",
+            })
+            run._emit_tool_update({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-read",
+                "status": "completed",
+            })
+
+            exec_events = [e for e in emitted if e.get("event") == "execution_event"]
+            span_starts = [e for e in emitted if e.get("event") == "span_start"]
+            self.assertEqual(len(exec_events), 1)
+            self.assertEqual(exec_events[0]["execution"]["skill"], "read")
+            self.assertEqual(len(span_starts), 1)
+            self.assertEqual(span_starts[0]["name"], "read")
+
 
 class LifeSafetyMediationTests(unittest.TestCase):
     def setUp(self):

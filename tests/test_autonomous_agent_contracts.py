@@ -386,4 +386,54 @@ class AutonomousAgentContractTests(TestCase):
         lf.tell("ws-echo", {"type": "folder.changed", "data": {"files": ["a.py"]}, "source": "outside"})
         _wait(lambda: len(chat.calls) > calls_after and not lf.busy)
 
+    def test_07_host_bridge_task_step_does_not_reset_idle_backoff(self):
+        from types import SimpleNamespace
+
+        now = [time.time()]
+        chat = _StubChat("<done>quiet</done>")
+        proj = Path(self.tmp.name) / "ws_bridge_idle"
+        proj.mkdir()
+
+        lf = self._make_life(chat, clock=lambda: now[0])
+        row = lf.connect("folder", id="ws-bridge-idle", folder=str(proj), ownership="self")
+        place_chat = f"place-{row['id']}"
+        _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
+
+        lf._reset_idle_backoff(place_chat, now=now[0])
+        started = time.time() - 0.1
+        # Simulate a stale/raw ACP task_step for harness-host end_turn_silent during a silent idle wake.
+        lf.chats.record(
+            place_chat,
+            "task_step",
+            kind="skill",
+            skill="Run mcp_harness-host_e28fc88c_end_turn_silent",
+            status="done",
+        )
+        idle_ev = {
+            "kind": "world.idle",
+            "scope": "internal",
+            "place": row["id"],
+            "time": now[0],
+            "addressed": False,
+            "data": {"streak": 0, "interval": IDLE_BASE_SECONDS},
+        }
+        job = SimpleNamespace(data={"node": "idle_recheck"})
+
+        decision = lf._record_wake_trace(place_chat, job, [idle_ev], None, started)
+        self.assertEqual(decision, "silent_done")
+        self.assertEqual(lf._idle_backoff[place_chat]["streak"], 1)
+        self.assertEqual(lf._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS * 2)
+        recent_trace = lf.compiler.trace.read()[-1]
+        self.assertEqual(recent_trace["decision"], "silent_done")
+        self.assertEqual(recent_trace["skills_used"], [])
+
+        # A real external skill during a world.idle wake MUST still mark acted and reset backoff.
+        time.sleep(0.02)
+        started2 = time.time()
+        lf.chats.record(place_chat, "task_step", kind="skill", skill="edit", status="done")
+        decision2 = lf._record_wake_trace(place_chat, job, [idle_ev], None, started2)
+        self.assertEqual(decision2, "acted")
+        self.assertEqual(lf._idle_backoff[place_chat]["streak"], 0)
+        self.assertEqual(lf._idle_backoff[place_chat]["interval"], IDLE_BASE_SECONDS)
+
 

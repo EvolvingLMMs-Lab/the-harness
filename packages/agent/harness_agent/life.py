@@ -3158,12 +3158,16 @@ class Life:
             primary = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
             rows = [r for r in self.chats.read(chat) if r.get("time", 0) >= started]
             learned_names = {s["name"] for s in self.learning.skills() if not s.get("archived") and s.get("name")}
+            from harness.sdk import approval as approval_ssot
+
             used_skills: set[str] = set()
             verbs_set: set[str] = set()
             for r in rows:
                 ev_kind_row = r.get("event")
                 if ev_kind_row == "task_step" and r.get("kind") == "skill" and r.get("skill"):
-                    used_skills.add(str(r["skill"]))
+                    skill_name = str(r["skill"])
+                    if not approval_ssot.is_host_bridge_tool(skill_name):
+                        used_skills.add(skill_name)
                 elif ev_kind_row == "action" and r.get("verb"):
                     verb = str(r["verb"])
                     verbs_set.add(verb)

@@ -310,6 +310,7 @@ class AcpConversationRun:
         self._cancelling = False
         self._silent_note: str | None = None
         self._active_tools: dict[str, dict[str, Any]] = {}
+        self._suppressed_tools: set[str] = set()
         self._pending_permissions: set[Any] = set()
         self._host_tools: dict[str, Any] = {}
         self._tool_server: HostToolServer | None = None
@@ -794,6 +795,18 @@ class AcpConversationRun:
         call_id = str(update.get("toolCallId") or "")
         if not call_id:
             return
+        status_now = str(update.get("status") or "").lower()
+        # Host-bridge MCP tools (harness-host: end_turn_silent, life__*) are already
+        # handled by `_on_host_tool_call` (which emits clean `host_tool` events and
+        # omits `end_turn_silent`). Suppress their raw ACP `tool_call` telemetry so
+        # silent turns are not misclassified as external skill actions and host tools
+        # are not duplicated as raw skill steps.
+        if call_id in self._suppressed_tools or approval.is_host_bridge_tool(update):
+            if status_now in ("completed", "failed"):
+                self._suppressed_tools.discard(call_id)
+            else:
+                self._suppressed_tools.add(call_id)
+            return
         if kind == "tool_call":
             skill = _normalize_tool_skill(update)
             args = _tool_args_from_update(update, skill=skill)
@@ -869,6 +882,7 @@ class AcpConversationRun:
         for entry in list(self._active_tools.values()):
             self.trace.emit("span_end", id=entry["span_id"], status=status)
         self._active_tools.clear()
+        self._suppressed_tools.clear()
 
     def _run_turn(self, text: str, files: tuple[str, ...]) -> None:
         while True:
