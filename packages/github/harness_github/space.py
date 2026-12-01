@@ -10,7 +10,7 @@ whether it should wake the model, by the account's `wake` policy:
 
   involved   what asks the owner: a review request, a mention (or a team's), an assignment,
              activity on a thread the owner opened (a review or comment on their pull request),
-             CI activity, a security alert. The default.
+             a CI run that failed (`failed`), a security alert. The default.
   all        every notification.
   off        none: recorded only.
 
@@ -364,10 +364,15 @@ class GitHubSpace:
         self.order.append(thing["id"])
         while len(self.threads) > self.order.maxlen:
             self.threads.pop(next(iter(self.threads)))
-        addressed = self.wake == "all" or (self.wake == "involved" and thing["reason"] in INVOLVED)
+        # CI tells of runs that pass too ("... succeeded for main branch"): only a failed one asks
+        # the owner. Its title says which; `failed` is there for the tree's conditions as well.
+        thing["failed"] = bool(re.search(r"\b(failed|failure|cancelled|timed out)\b", thing["title"], re.I))
+        involved = thing["reason"] in INVOLVED and (thing["reason"] != "ci_activity" or thing["failed"])
+        addressed = self.wake == "all" or (self.wake == "involved" and involved)
         text = f"{thing['kind']} in {repo} ({thing['reason']}): {thing['title']}"
         self.space.emit("github.notification",
-                        {**{k: thing[k] for k in ("chat", "repo", "kind", "reason", "title", "url")}, "text": text,
+                        {**{k: thing[k] for k in ("chat", "repo", "kind", "reason", "title", "url", "failed")},
+                         "text": text,
                          "message": thing["id"], "group_name": repo, "addressed": addressed, "named": False,
                          "owner": False},
                         things=[thing["id"]], source="outside")

@@ -134,9 +134,14 @@ class Arriving(unittest.TestCase):
         async def go():
             async with World() as w:
                 w.gh.notify(8, reason="subscribed", kind="Issue", updated="2026-12-01T10:00:00Z")
-                w.gh.notify(9, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:01:00Z")
-                first, second = await w.arrived(1), await w.arrived(2)
-                self.assertEqual([first["data"]["addressed"], second["data"]["addressed"]], [False, True])
+                w.gh.notify(9, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:01:00Z",
+                            title="CI workflow run failed for main branch")
+                w.gh.notify(10, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:02:00Z",
+                            title="CI workflow run succeeded for main branch")
+                first, second, third = await w.arrived(1), await w.arrived(2), await w.arrived(3)
+                self.assertEqual([first["data"]["addressed"], second["data"]["addressed"], third["data"]["addressed"]],
+                                 [False, True, False], "a failed run asks the owner; a passing one does not")
+                self.assertEqual([second["data"]["failed"], third["data"]["failed"]], [True, False])
             for wake, addressed in (("all", True), ("off", False)):
                 async with World(wake=wake) as w:
                     w.gh.notify(8, reason="subscribed", kind="Issue", updated="2026-12-01T10:00:00Z")
