@@ -15,7 +15,9 @@ whether it should wake the model, by the account's `wake` policy:
   off        none: recorded only.
 
 Notifications are written by other people (a title, a comment): every one arrives in its
-repository's chat (`repo:<owner>/<name>`), never in the owner's private chat.
+repository's chat (`repo:<owner>-<name>`), never in the owner's private chat. The agent's answers
+stay in that chat for the owner: nothing is posted to GitHub unless it calls github.comment,
+which asks the owner first.
 
 Acting on them:
 
@@ -36,9 +38,11 @@ import argparse
 import asyncio
 from collections import deque
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from typing import Any
@@ -47,6 +51,7 @@ from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.util import now
 
 POLL_SECONDS = 60.0
+PAGE, PAGES = 50, 10                    # notifications per page, pages per poll at most
 RETRY_MAX = 300.0
 CALL_SECONDS = 30.0
 TEXT_CHARS = 4000
@@ -161,6 +166,15 @@ class Settings:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
+
+
+def chat_of(repo: str) -> str:
+    """The repository's chat: the life names a place's chat after it (place-<id>-<chat>), and
+    such names take letters, digits, _ and - only, 64 at most."""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", repo).strip("-") or "repo"
+    if len(slug) > 32:
+        slug = f"{slug[:24]}-{hashlib.sha1(repo.encode()).hexdigest()[:7]}"
+    return f"repo:{slug}"
 
 
 def html_url(api_url: str | None, repo_url: str) -> str:
@@ -308,11 +322,17 @@ class GitHubSpace:
             self.settings.since = self.clock().strftime("%Y-%m-%dT%H:%M:%SZ")
             self.settings.save()
             return [], self.poll
-        query = f"notifications?since={self.settings.since}&per_page=50" + \
-            ("&participating=true" if self.scope == "participating" else "")
-        headers, rows = self.gh([query])
+        rows, headers = [], {}
+        for page in range(1, PAGES + 1):
+            query = f"notifications?since={self.settings.since}&per_page={PAGE}&page={page}" + \
+                ("&participating=true" if self.scope == "participating" else "")
+            answer_headers, found = self.gh([query])
+            headers = headers or answer_headers
+            rows += list(found or ())
+            if len(found or ()) < PAGE:
+                break
         changed = []
-        for row in sorted(rows or (), key=lambda r: r.get("updated_at") or ""):
+        for row in sorted(rows, key=lambda r: r.get("updated_at") or ""):
             thread, updated = str(row.get("id")), str(row.get("updated_at") or "")
             if self.seen.get(thread) == updated:
                 continue
@@ -333,12 +353,13 @@ class GitHubSpace:
     def _record(self, row: dict[str, Any]) -> None:
         subject, repository = row.get("subject") or {}, row.get("repository") or {}
         repo = str(repository.get("full_name") or "")
-        thing = {"id": f"gh:{row.get('id')}:{row.get('updated_at')}", "type": "github.notification",
+        stamp = re.sub(r"[^0-9A-Za-z]", "", str(row.get("updated_at") or ""))
+        thing = {"id": f"msg:gh-{row.get('id')}-{stamp}", "type": "github.notification",
                  "thread": str(row.get("id")), "repo": repo, "kind": str(subject.get("type") or ""),
                  "reason": str(row.get("reason") or ""), "title": str(subject.get("title") or "")[:300],
                  "url": html_url(subject.get("url"), str(repository.get("html_url") or "")),
                  "api": subject.get("url"), "comment_api": subject.get("latest_comment_url"),
-                 "updated": row.get("updated_at"), "chat": f"repo:{repo}", "time": now()}
+                 "updated": row.get("updated_at"), "chat": chat_of(repo), "time": now()}
         self.threads[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.threads) > self.order.maxlen:
@@ -358,7 +379,9 @@ class GitHubSpace:
                 changed, next_wait = await asyncio.to_thread(self._take)
             except GhError as error:
                 self.login = None
-                hint = " (run `gh auth login`)" if error.code == "gh.failed" else ""
+                text = str(error).lower()
+                offline = any(word in text for word in ("error connecting", "could not resolve", "timeout", "network"))
+                hint = " (run `gh auth login`)" if error.code == "gh.failed" and not offline else ""
                 self._set_online(False, f"{error}{hint}")
                 wait = min(max(wait, self.poll) * 2, RETRY_MAX)
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:

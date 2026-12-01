@@ -38,6 +38,7 @@ text = { en = "It reads your notifications through gh: run `gh auth login` once 
 verb = "github.login"
 online = "github.online"
 
+# No `reply`: the agent's answer to a notification stays in the repository's chat for the
+# owner; posting to GitHub is github.comment, which asks the owner first.
 [channel.messages]
 event = "github.notification"
-reply = "github.comment"

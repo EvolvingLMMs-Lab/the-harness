@@ -37,9 +37,13 @@ class FakeGh:
         if first == "user":
             return {}, {"login": "octo"}
         if first.startswith("notifications?"):
-            since = first.split("since=")[1].split("&")[0]
-            assert ("participating=true" in first) is True
-            return {"x-poll-interval": self.poll}, [r for r in self.rows if r["updated_at"] >= since]
+            import urllib.parse
+
+            query = dict(urllib.parse.parse_qsl(first.split("?", 1)[1]))
+            since, page = query["since"], int(query.get("page", 1))
+            assert query.get("participating") == "true"
+            found = sorted((r for r in self.rows if r["updated_at"] >= since), key=lambda r: r["updated_at"], reverse=True)
+            return {"x-poll-interval": self.poll}, found[(page - 1) * github.PAGE:page * github.PAGE]
         if first == "-X" and args[1] == "PATCH":
             self.read.append(args[2])
             return {}, None
@@ -54,7 +58,7 @@ class FakeGh:
 
 
 class World:
-    def __init__(self, wake="involved"):
+    def __init__(self, wake="involved"):  # noqa: D107
         self.wake = wake
 
     async def __aenter__(self):
@@ -116,7 +120,8 @@ class Arriving(unittest.TestCase):
                 data = event["data"]
                 self.assertEqual((data["repo"], data["kind"], data["reason"], data["title"]),
                                  ("acme/app", "PullRequest", "review_requested", "Fix the parser"))
-                self.assertEqual((data["chat"], data["url"]), ("repo:acme/app", "https://github.com/acme/app/pull/7"))
+                self.assertEqual((data["chat"], data["url"]), ("repo:acme-app", "https://github.com/acme/app/pull/7"))
+                self.assertTrue(data["message"].startswith("msg:"), "a turn started by others may act on it")
                 self.assertEqual(event["source"], "outside")
                 await asyncio.sleep(0.2)
                 self.assertEqual(len(w.notifications()), 1, "the same update is told once")
@@ -178,7 +183,7 @@ class Acting(unittest.TestCase):
                 check = (await w.arrived())["data"]["message"]
                 out = await w.agent.act("github.comment", check, {"text": "?"})
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "github.not_commentable"))
-                out = await w.agent.act("github.read", "gh:404:x")
+                out = await w.agent.act("github.read", "msg:gh-404-x")
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "github.unknown_thread"))
                 w.gh.notify(7, updated="2026-12-01T10:05:00Z")
                 pull = (await w.arrived(2))["data"]["message"]
@@ -190,6 +195,29 @@ class Acting(unittest.TestCase):
                 out = await w.agent.act("github.comment", pull, {"text": "x"})
                 self.assertEqual((out.end, out.reason.code), (End.FAILED, "gh.failed"))
         run(go())
+
+
+class Bursts(unittest.TestCase):
+    def test_a_burst_beyond_one_page_arrives_whole(self):
+        async def go():
+            async with World(wake="off") as w:
+                for i in range(github.PAGE * 2 + 5):
+                    w.gh.notify(100 + i, reason="subscribed", updated=f"2026-12-01T10:{i // 60:02d}:{i % 60:02d}Z")
+                await w.until(lambda: len(w.notifications()) == github.PAGE * 2 + 5)
+                self.assertEqual(len({e["data"]["message"] for e in w.notifications()}), github.PAGE * 2 + 5)
+        run(go())
+
+
+class Names(unittest.TestCase):
+    def test_a_repository_chat_is_a_valid_name_even_when_long(self):
+        import re
+
+        for repo in ("acme/app", "some-org/my.repo_name", "a-very-long-organization-name/an-even-longer-repository-name.js"):
+            chat = github.chat_of(repo)
+            name = f"place-github-{chat.replace(':', '-')}"
+            self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", repo)
+        self.assertNotEqual(github.chat_of("a/" + "x" * 40), github.chat_of("b/" + "x" * 40))
+        self.assertIsNotNone(re)
 
 
 class Pages(unittest.TestCase):
