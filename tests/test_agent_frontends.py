@@ -306,6 +306,17 @@ class ChannelTests(Base):
             self.assertEqual(status, 2)
             self.assertIn("no installed package provides a channel called 'pigeon'", err)
 
+    def test_channels_kinds_works_with_multiple_identities_without_host(self):
+        from harness_agent import state
+        from harness_agent.frontends import channels_main
+
+        state.create("second")
+        with mock.patch("harness.sdk.served_spaces", lambda: {}), \
+             mock.patch("harness.sdk.Host.connect", side_effect=AssertionError("should not connect host")):
+            status, out, err = run(channels_main, "kinds")
+        self.assertEqual(status, 0, err)
+        self.assertIn("the-harness install", out)
+
 
 class DeclarationTests(TestCase):
     """What a channel's package declares is all the agent knows of it (channels.checked)."""

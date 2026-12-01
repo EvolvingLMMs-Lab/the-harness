@@ -563,11 +563,14 @@ def channels_main(arguments=None):
 
     def run():
         values = _field_values(rest)
-        client = _client(args)
         if args.command == "kinds":
-            found = client.channel_kinds()
+            from . import channels as channels_module
+
+            found_kinds, problems = channels_module.kinds()
+            found = {"kinds": list(found_kinds.values()), "problems": problems, "from": channels_module.FROM}
             _print(args, found, kind_lines(found))
             return 0
+        client = _client(args)
         if args.command == "add":
             return _channel_add(args, client, values)
         if args.command == "set":
