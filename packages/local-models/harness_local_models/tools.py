@@ -16,17 +16,28 @@ def gpus() -> list[dict] | None:
     if shutil.which("nvidia-smi") is None:
         return None
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.used,memory.total",
-                              "--format=csv,noheader,nounits"], capture_output=True, encoding="utf-8",
-                             errors="replace", timeout=20).stdout
+        proc = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.used,memory.total",
+                               "--format=csv,noheader,nounits"], check=False, capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return None
+    if proc.returncode != 0:
+        return None
+    text = proc.stdout.strip()
+    if not text:
+        return []
     rows = []
-    for line in out.strip().splitlines():
-        index, name, used, total = [part.strip() for part in line.split(",")]
-        rows.append({"index": int(index), "name": name, "used_gb": round(float(used) / 1024, 1),
-                     "total_gb": round(float(total) / 1024, 1)})
-    return rows
+    for line in text.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 4:
+            continue
+        index, name, used, total = parts[0], ", ".join(parts[1:-2]), parts[-2], parts[-1]
+        try:
+            rows.append({"index": int(index), "name": name, "used_gb": round(float(used) / 1024, 1),
+                         "total_gb": round(float(total) / 1024, 1)})
+        except ValueError:
+            continue
+    return rows if rows else None
 
 
 def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
