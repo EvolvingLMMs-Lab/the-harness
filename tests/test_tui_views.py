@@ -384,7 +384,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(only, [])
 
     def test_a_setting_sits_on_the_page_the_app_has_it_on(self):
-        for name, page in (("agent.autostart", "general"), ("agent.proactive", "budget"),
+        for name, page in (("agent.autostart", "general"), ("agent.auto_resume", "general"), ("agent.proactive", "budget"),
                            ("agent.stale_hours", "budget"), ("limits.max_steps", "safety"),
                            ("physical.level", "safety"), ("privacy.level", "safety"), ("agent.model", "profile"),
                            ("model.reasoning_effort", "model"), ("learning.mode", "learned"),

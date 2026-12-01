@@ -77,6 +77,8 @@ OWNER_IDLE_SECONDS = 300.0
 # How many intentions and scoped norms it keeps.
 INTENTIONS = 50
 NORMS_MAX = 100
+# Crash-loop cap: stop auto-resuming a chat after this many consecutive restart-resume cycles without completing.
+MAX_AUTO_RESUME_ATTEMPTS = 2
 
 _WRITE_MODULES = frozenset({"subprocess", "shutil", "urllib", "http", "socket", "ftplib", "smtplib", "ctypes"})
 _WRITE_ATTRS = frozenset({
@@ -184,6 +186,10 @@ class Life:
         # already started before an unexpected crash/reboot already recorded their user message
         # and are marked interrupted during start() instead of being duplicated.
         self._interrupted_on_boot = []
+        self._shutdown_interrupted = [
+            row for row in (saved.get("interrupted_on_shutdown") or ())
+            if isinstance(row, dict) and row.get("chat")
+        ]
         self._queued = {}
         for row in saved.get("queue") or []:
             if row.get("started"):
@@ -238,11 +244,13 @@ class Life:
             self._open_place(row)
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
-        self._recover_interrupted()
+        resume_jobs = self._recover_interrupted()
         # What was queued and not done before a restart, in its order.
         for row in list(self._queued.values()):
             self._submit(Job(row["kind"], row["chat"], **{k: v for k, v in row.items() if k not in ("kind", "chat")}),
                          persist=False)
+        for job in resume_jobs:
+            self._submit(job, persist=True)
         for chat in list(self.waiting):
             if self.waiting[chat] and not self.paused:
                 self.inbox.put(("route_waiting", chat))
@@ -285,17 +293,53 @@ class Life:
                 break
         return False
 
-    def _recover_interrupted(self) -> None:
-        """Clean up turns and task runs left dangling by a hard crash or machine reboot so
-        reopened chats never show stuck in-progress tasks or duplicate interrupted prompts,
-        while preserving resumable task checkpoints for one-click/typed continuation."""
+    def _auto_resume_enabled(self) -> bool:
+        try:
+            from harness.paths import data
+            from harness.sdk import Settings
+
+            val = (Settings(data()).get().get("agent") or {}).get("auto_resume")
+        except (OSError, ValueError):
+            return True
+        return True if val is None else bool(val)
+
+    def _recover_interrupted(self) -> list[Job]:
+        """Clean up turns and task runs left dangling by a hard crash, host quit, or machine
+        reboot so reopened chats never show stuck in-progress tasks or duplicate user prompts,
+        and return auto-resume wake jobs when `agent.auto_resume` is enabled."""
         interrupted_chats = {}
+        candidates = {}
+        dirty = False
+        chat_ids = set(self.chats.ids())
+        for row in self._shutdown_interrupted:
+            chat = row.get("chat")
+            if chat and chat in chat_ids:
+                candidates[chat] = {
+                    "whose": str(row.get("whose") or "owner"),
+                    "reason": "the host quit",
+                    "auto_resume_attempt": int(row.get("auto_resume_attempt") or 0),
+                    **({"text": row["text"]} if row.get("text") else {}),
+                    **({"resumable_run": row["resumable_run"]} if row.get("resumable_run") else {}),
+                    **({"goal": row["goal"]} if row.get("goal") else {}),
+                    **({"steps_done": row["steps_done"]} if row.get("steps_done") else {}),
+                }
+        if self._shutdown_interrupted:
+            self._shutdown_interrupted.clear()
+            dirty = True
         for row in self._interrupted_on_boot:
             chat = row.get("chat")
-            if chat and chat in self.chats.ids():
+            if chat and chat in chat_ids:
                 interrupted_chats.setdefault(chat, {})
+                if row.get("kind") != "compact":
+                    whose = str(row.get("whose") or "owner") if row.get("kind") == "wake" else "owner"
+                    entry = candidates.setdefault(chat, {"whose": whose, "reason": "interrupted by unexpected shutdown", "auto_resume_attempt": 0})
+                    entry["auto_resume_attempt"] = max(entry["auto_resume_attempt"], int(row.get("auto_resume_attempt") or 0))
+                    if row.get("kind") == "owner" and row.get("text") and not entry.get("text"):
+                        entry["text"] = str(row["text"])[:400]
         if self._interrupted_on_boot:
             self._interrupted_on_boot.clear()
+            dirty = True
+        if dirty:
             self._persist()
         for chat in self.chats.ids():
             state_path = self.chats.folder(chat) / "state.json"
@@ -330,8 +374,51 @@ class Life:
                         self.chats.record(chat, "outcome", verb="task", run=run_id, end="cancelled",
                                           reason="interrupted by unexpected shutdown")
                     interrupted_chats[chat] = {"resumable_run": run_id, **({"goal": goal} if goal else {})}
+                    entry = candidates.setdefault(chat, {"whose": "owner", "reason": "interrupted by unexpected shutdown", "auto_resume_attempt": 0})
+                    entry["resumable_run"] = run_id
+                    if goal:
+                        entry["goal"] = goal
+                    if steps_done:
+                        entry["steps_done"] = steps_done
         for chat, extra in interrupted_chats.items():
             self.chats.record(chat, "interrupted", reason="interrupted by unexpected shutdown", **extra)
+
+        if not candidates or self.paused or not self._auto_resume_enabled():
+            return []
+        queued_owner_chats = {row.get("chat") for row in self._queued.values() if row.get("kind") == "owner"}
+        resume_jobs = []
+        for chat, info in candidates.items():
+            if chat in self.holding or chat in queued_owner_chats:
+                continue
+            if info.get("whose") == "own" and self.paused_own:
+                continue
+            attempt = int(info.get("auto_resume_attempt") or 0)
+            if attempt >= MAX_AUTO_RESUME_ATTEMPTS:
+                continue
+            resume_event = {
+                "kind": "resumed_after_restart",
+                "scope": "life",
+                "time": self.clock(),
+                "reason": info.get("reason") or "the host quit",
+                **({"goal": info["goal"]} if info.get("goal") else {}),
+                **({"resumable_run": info["resumable_run"]} if info.get("resumable_run") else {}),
+                **({"steps_done": info["steps_done"]} if info.get("steps_done") else {}),
+                **({"interrupted_request": info["text"]} if info.get("text") else {}),
+                "instruction": (
+                    "The app or session host restarted while you were in the middle of this work. "
+                    "Review the restored conversation history and continue seamlessly from where you left off "
+                    "without repeating already-completed work."
+                ),
+            }
+            resume_jobs.append(Job(
+                "wake",
+                chat,
+                why=["resumed_after_restart"],
+                whose=info.get("whose") or "owner",
+                auto_resume_attempt=attempt + 1,
+                resume_events=[resume_event],
+            ))
+        return resume_jobs
 
     def _prune(self) -> None:
         """Drop the raw records older than agent.keep_days (0: kept for good). What it learned
@@ -785,6 +872,18 @@ class Life:
         # Gracefully interrupt active sessions first so Tasks.observe() unwinds via stop event
         # instead of colliding with host shutdown and logging a false network error card.
         busy_snapshot = list(self.busy)
+        shutdown_jobs = {}
+        with self._lock:
+            for chat in busy_snapshot:
+                job = self.current.get(chat)
+                if job is None or job.kind == "compact" or job.stopped:
+                    continue
+                whose = job.data.get("whose", "owner") if job.kind == "wake" else "owner"
+                attempt = int(job.data.get("auto_resume_attempt") or 0)
+                row = {"chat": chat, "kind": job.kind, "whose": whose, "auto_resume_attempt": attempt}
+                if job.kind == "owner" and job.data.get("text"):
+                    row["text"] = str(job.data["text"])[:400]
+                shutdown_jobs[chat] = (job, row)
         for chat in busy_snapshot:
             session = self.sessions.get(chat)
             if session is not None:
@@ -804,6 +903,21 @@ class Life:
                 session.close()
             except Exception:
                 pass
+        shutdown_interrupted = []
+        for chat, (job, row) in shutdown_jobs.items():
+            # If the turn actually finished cleanly before interrupt landed, do not re-run it on next boot.
+            if job.done.is_set() and isinstance(job.result, dict) and "interrupted" not in job.result and "error" not in job.result:
+                continue
+            state = read(self.chats.folder(chat) / "state.json", {})
+            it = state.get("interrupted_task") if isinstance(state, dict) else None
+            if isinstance(it, dict) and it.get("run"):
+                row["resumable_run"] = it["run"]
+                if it.get("goal"):
+                    row["goal"] = it["goal"]
+                if it.get("steps_done"):
+                    row["steps_done"] = it["steps_done"]
+            shutdown_interrupted.append(row)
+        self._shutdown_interrupted = shutdown_interrupted
         for chat in list(self.busy):
             state = read(self.chats.folder(chat) / "state.json", {})
             it = state.get("interrupted_task") if isinstance(state, dict) else None
@@ -837,7 +951,8 @@ class Life:
                                    "day": self.day, "paused_own": self.paused_own,
                                    "asleep_since": self.asleep_since,
                                    "oriented": self._oriented,
-                                   "last_activity_at": self._last_activity_at})
+                                   "last_activity_at": self._last_activity_at,
+                                   **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {})})
 
     def status(self) -> dict:
         budget_ok = self.identity.budget_available()
@@ -2653,12 +2768,19 @@ class Life:
     def notes(self, chat, *, job_kind="owner", native_agent=False) -> str:
         """Assemble turn-level working context strictly by ticking the Behavior Tree's
         `context_assembly` subtree (Plane ②). Zero imperative context-slicing policy lives here."""
-        entry_verb = "wake" if job_kind == "wake" else "respond"
+        current_job = self.current.get(chat)
+        is_restart_resume = bool(
+            job_kind == "wake"
+            and current_job is not None
+            and "resumed_after_restart" in (current_job.data.get("why") or ())
+        )
+        effective_kind = "owner" if is_restart_resume else job_kind
+        entry_verb = "wake" if effective_kind == "wake" else "respond"
         assembled = self.assemble_context(
             chat,
-            {"name": entry_verb, "verb": entry_verb, "job_kind": job_kind},
+            {"name": entry_verb, "verb": entry_verb, "job_kind": effective_kind},
             native_agent=native_agent,
-            job_kind=job_kind,
+            job_kind=effective_kind,
         )
         lines: list[str] = list(assembled.get("provider_blocks") or ())
         if assembled.get("rendered"):
@@ -3412,7 +3534,7 @@ class Life:
                 }
                 session.wake(["quiet learning review"], [review_ev], silent_only=True)
                 return {"answer": None, "chat": chat, "review_only": True}
-            events = self.waiting.pop(chat, [])
+            events = list(job.data.get("resume_events") or ()) + self.waiting.pop(chat, [])
             self._last_activity_at = self.clock()
             self._persist()
             recent, summary = self._split(events)

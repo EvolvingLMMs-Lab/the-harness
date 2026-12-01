@@ -845,6 +845,7 @@ _SECTION_PAGE = {
 
 _KEY_PAGE = {
     "agent.autostart": "general",
+    "agent.auto_resume": "general",
     "agent.model": "profile",
     "agent.daily_budget": "budget",
     "agent.reserve": "budget",

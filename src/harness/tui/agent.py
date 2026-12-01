@@ -779,7 +779,8 @@ def lines(record, *, thinking: str = "collapsed") -> list:
                                                                          if isinstance(record.get("answer"), str) else ""),
                  "dim")]
     if kind == "woken":
-        return [(f"— woken: {', '.join(map(str, record.get('why') or [])) or 'something to think about'}", "dim")]
+        reasons = ["resumed after restart" if str(w) == "resumed_after_restart" else str(w) for w in (record.get("why") or [])]
+        return [(f"— woken: {', '.join(reasons) or 'something to think about'}", "dim")]
     if kind == "learned":
         what = record.get("kind")
         if what == "memory":

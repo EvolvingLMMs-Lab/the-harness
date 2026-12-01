@@ -332,7 +332,11 @@ export function deriveFeedModel(records, ctx = {}) {
             const t = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
             push({ kind: 'html', html: line('reaction', L('reaction'), esc(t)), quietBg: { kind: 'reaction', label: r.node || 'reaction', seq: r.seq } })
         } else if (ev === 'woken') {
-            const why = (r.why || []).map((w) => (typeof w === 'string' ? w : w.why || w.kind || JSON.stringify(w))).join(', ')
+            const labelWhy = (w) => {
+                const raw = typeof w === 'string' ? w : (w.why || w.kind || JSON.stringify(w))
+                return raw === 'resumed_after_restart' ? tt('重启后自动恢复工作', 'resumed after restart') : raw
+            }
+            const why = (r.why || []).map(labelWhy).join(', ')
             push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), quietBg: { kind: 'woken', label: 'woken', seq: r.seq } })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
@@ -386,7 +390,7 @@ export function deriveFeedModel(records, ctx = {}) {
             // what it had written when it was stopped stays on the screen
             if (r.text) push({ kind: 'html', html: `<div class="pe say cut" data-seq="${r.seq}"><small>${esc(ctx.name)} · ${tt('已停止', 'Stopped')}</small><div class="md">${markdown(r.text)}</div></div>` })
             const idx = records.indexOf(r)
-            const canResume = !!r.resumable_run && !ctx.busy && !records.slice(idx + 1).some((x) => x.event === 'user')
+            const canResume = !!r.resumable_run && !ctx.busy && !records.slice(idx + 1).some((x) => x.event === 'user' || x.event === 'woken' || x.event === 'reply')
             const resumeBtn = canResume ? ` <button type="button" class="b" data-act="turn-continue">${icon('play', 12)}${tt('继续未完成任务', 'Continue task')}</button>` : ''
             push({ kind: 'html', html: line('quiet', tt('已停止', 'stopped'), esc(r.reason || tt('已停止生成，已完成的操作已保留。', 'Generation stopped; completed actions were kept.')) + resumeBtn, 'quiet') })
             flushArtifacts()

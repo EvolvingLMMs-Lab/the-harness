@@ -85,9 +85,16 @@ title = { en = "Model", zh = "模型" }
 about_zh = "这个身份的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
 
 [agent.autostart]
-default = false
+default = true
 kind = "bool"
 system = "harness.host.login:autostart"
 about = "global: start the session host at login, so the identities carry on after a restart; the value is whether the login item exists (Windows: a scheduled task, macOS: a LaunchAgent, Linux: a systemd user service), read from the system, and changing it installs or removes the item (the-harness host install / uninstall)"
 title = { en = "Keep working after a restart", zh = "开机后继续工作" }
 about_zh = "登录时启动后台服务，身份在重启后接着生活；以系统里的登录项是否存在为准，改它就是装上或移除登录项。"
+
+[agent.auto_resume]
+default = true
+kind = "bool"
+about = "global: automatically resume work interrupted by an app restart or reboot when the host starts"
+title = { en = "Resume interrupted work on startup", zh = "启动时自动恢复未完成工作" }
+about_zh = "应用重启或开机启动后，自动从断点续跑上次被中断的工作。"
