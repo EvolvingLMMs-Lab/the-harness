@@ -444,7 +444,8 @@ async function loadFileTab(app, chat, tab) {
     const loadSeq = (tab.data.loadSeq || 0) + 1
     tab.data.loadSeq = loadSeq
     tab.data.error = null
-    const data = await get('/api/app/place_file', { identity: app.identity.id, ...chatScope(app, chat), path: tab.data.path })
+    const query = { identity: app.identity.id, ...chatScope(app, chat), path: tab.data.path }
+    const data = await get('/api/app/place_file', query)
     if (tab.data.loadSeq !== loadSeq) return
     if (!data) {
         const why = failed.get('/api/app/place_file') || { error: tt('无法加载文件。', 'Failed to load file.') }
@@ -454,6 +455,7 @@ async function loadFileTab(app, chat, tab) {
         return
     }
     tab.data.viewing = data
+    tab.data.fileQuery = query
     tab.data.error = null
     if (app.chat === chat && tabStore.activeTab(chat) === tab) render(app, { force: false })
 }
@@ -1559,15 +1561,25 @@ function buildFileHtml(tab) {
         if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
         return loading()
     }
+    const open = !f.ssh && f.full_path
+        ? `<button type="button" class="b quiet" data-fv="open" data-full="${esc(f.full_path)}">${tt('用默认应用打开', 'Open locally')}</button>`
+        : ''
     const header = `<div class="ft-bar">
         <button type="button" class="b quiet" data-fv="tree">${icon('files', 13)}${tt('文件树', 'Files')}</button>
         <span class="ft-crumb" title="${esc(f.path)}">${esc(f.path)}</span>
         <span class="grow"></span>
         <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
         ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
+        ${open}
         ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
     </div>`
-    if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size))
+    if (!f.ssh && f.mime === 'application/pdf' && tab.data.fileQuery && globalThis.navigator?.pdfViewerEnabled !== false) {
+        const query = new URLSearchParams({ ...tab.data.fileQuery, raw: '1' })
+        const token = sessionKey()
+        if (token) query.set('token', token)
+        return header + `<iframe class="fv-pdf" src="/api/app/place_file?${esc(query.toString())}" title="${esc(f.name || f.path)}" referrerpolicy="no-referrer"></iframe>`
+    }
+    if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size), open)
     const highlighted = highlightCode(f.text || '', f.language)
     const codeLines = splitHighlightedLines(highlighted)
     const lineCount = Math.max(1, f.lines || codeLines.length || 1)
@@ -1816,8 +1828,8 @@ function wireView(app, pane, shown, activeTab = null) {
             if (act === 'tree') open(app, 'files')
             else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
             else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))
-            else if (act === 'code' && fv.dataset.full) {
-                const r = await post('/api/app/open_path', { path: fv.dataset.full, editor: 'code' })
+            else if ((act === 'code' || act === 'open') && fv.dataset.full) {
+                const r = await post('/api/app/open_path', { path: fv.dataset.full, ...(act === 'code' ? { editor: 'code' } : {}) })
                 if (!r.ok) said(r)
             }
         }

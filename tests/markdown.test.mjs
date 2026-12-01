@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { renderMarkdown, markdown } from '../packages/app/ui/static/js/markdown.js'
 
+test('PDF references use local actions without enabling file or unsafe hrefs', () => {
+    const html = renderMarkdown('`report.pdf` [local](file:///tmp/report%20v2.pdf) [win](C:/docs/report.pdf)'
+        + ' [win URI](file:///C:/docs/report.pdf)'
+        + ' [absolute](/tmp/report.pdf) [network](file://server/report.pdf) [unc](//server/report.pdf)'
+        + ' [unsafe](javascript:report.pdf) [external](https://example.com/report.pdf)'
+        + ' [encoded UNC](/%2fserver/report.pdf) [encoded NUL](file:///tmp/bad%00.pdf)')
+    assert.match(html, /data-act="open-file" data-arg="report\.pdf"/)
+    for (const path of ['file:///tmp/report%20v2.pdf', 'C:/docs/report.pdf', 'file:///C:/docs/report.pdf', '/tmp/report.pdf']) {
+        assert.ok(html.includes(`data-act="open-local-path" data-arg="${path}"`))
+    }
+    assert.equal((html.match(/data-act="open-local-path"/g) || []).length, 4)
+    assert.doesNotMatch(html, /href="(?:file:|javascript:|\/)/i)
+    assert.match(html, /href="https:\/\/example\.com\/report\.pdf"/)
+})
+
 test('renders inline and display LaTeX with subscripts, row breaks, and operators', () => {
     assert.equal(markdown, renderMarkdown)
     const inlineHtml = renderMarkdown('Weight is $w_{i,j}$ and \\(a \\ge b\\).')

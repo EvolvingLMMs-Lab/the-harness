@@ -7,7 +7,7 @@ Serves files saved under an identity's `sessions/<chat>/files/` directory by att
 Security guarantees:
 - Strict ID allowlist (`^[A-Za-z0-9_-]{4,64}$`); rejects traversal/encoded slashes with 403.
 - Rejects symlinks and any path escaping `sessions/<chat>/files/` with 403.
-- Accurate Content-Type with `X-Content-Type-Options: nosniff` and sandboxed CSP.
+- Accurate Content-Type with `X-Content-Type-Options: nosniff` and a restrictive CSP.
 """
 from __future__ import annotations
 
@@ -20,10 +20,27 @@ from urllib.parse import quote, unquote
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _CHAT_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_MIME_RE = re.compile(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+")
 
 # Active/executable MIME types that must never execute inline.
 _FORCE_TEXT_TYPES = {"text/html", "application/xhtml+xml", "application/javascript", "text/javascript"}
 _FORCE_ATTACHMENT_TYPES = {"image/svg+xml"}
+PDF_MIME = "application/pdf"
+_PDF_CSP = "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+_SANDBOX_CSP = "default-src 'none'; sandbox"
+
+
+def file_response(data: bytes, mime: str, filename: str, *, download=False):
+    """Serve inert file bytes from the app origin, allowing the native PDF viewer to embed PDFs."""
+    headers = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", _PDF_CSP if mime == PDF_MIME and not download else _SANDBOX_CSP),
+        ("Referrer-Policy", "no-referrer"),
+    ]
+    if download:
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:80] or "attachment"
+        headers.append(("Content-Disposition", f'attachment; filename="{safe_name}"'))
+    return data, mime, headers
 
 
 def attachment_url(attachment_id: str, *, identity: str | None = None, chat: str | None = None) -> str:
@@ -66,11 +83,13 @@ def _valid_id(raw: str) -> bool:
 
 
 def _guess_mime(row: dict, filename: str) -> str:
+    guessed, _ = mimetypes.guess_type(str(row.get("name") or filename))
+    if guessed == PDF_MIME or guessed in _FORCE_TEXT_TYPES or guessed in _FORCE_ATTACHMENT_TYPES:
+        return guessed
     for key in ("mime", "type"):
         val = str(row.get(key) or "").split(";")[0].strip().lower()
-        if val and val != "application/octet-stream" and "/" in val:
+        if val != "application/octet-stream" and _MIME_RE.fullmatch(val):
             return val
-    guessed, _ = mimetypes.guess_type(str(row.get("name") or filename))
     return (guessed or "application/octet-stream").lower()
 
 
@@ -177,20 +196,7 @@ def serve_attachment(server, body):
         return _send_json_error(HTTPStatus.NOT_FOUND, "attachment file missing")
 
     mime = _guess_mime(row, filename)
-    headers = [
-        ("X-Content-Type-Options", "nosniff"),
-        ("Cache-Control", "private, max-age=3600"),
-        ("Content-Security-Policy", "default-src 'none'; sandbox"),
-    ]
-    if mime in _FORCE_TEXT_TYPES or mime in _FORCE_ATTACHMENT_TYPES:
-        if mime in _FORCE_TEXT_TYPES:
-            mime = "text/plain; charset=utf-8"
-        safe_name = re.sub(r'[^A-Za-z0-9._-]', "_", str(row.get("name") or target.name))[:80] or "attachment"
-        headers.append(("Content-Disposition", f'attachment; filename="{safe_name}"'))
-
-    data = target.read_bytes()
-
-    def _serve(handler):
-        handler._send(HTTPStatus.OK, data, mime, headers)
-
-    return _serve
+    download = mime in _FORCE_TEXT_TYPES or mime in _FORCE_ATTACHMENT_TYPES
+    if mime in _FORCE_TEXT_TYPES:
+        mime = "text/plain; charset=utf-8"
+    return file_response(target.read_bytes(), mime, str(row.get("name") or target.name), download=download)

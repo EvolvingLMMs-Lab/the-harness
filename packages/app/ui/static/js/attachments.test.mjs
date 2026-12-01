@@ -18,6 +18,7 @@ const {
     attachmentExt,
     attachmentKind,
     clampLightboxZoom,
+    openAttachmentPreview,
     renderAttachments,
 } = await import('./attachments.js')
 const { overlayHost } = await import('./ui.js')
@@ -101,6 +102,45 @@ test('app.css enforces identical 180x52 dimensions across all .att-card attachme
     const css = readFileSync(new URL('../app.css', import.meta.url), 'utf-8')
     assert.match(css, /\.att-card\s*\{[^}]*width:\s*180px[^}]*height:\s*52px/)
     assert.match(css, /\.att-media\s*\{[^}]*width:\s*38px[^}]*height:\s*38px/)
+})
+
+test('draft and sent PDFs share the lightbox preview and download URL without framing untrusted HTML', async () => {
+    const nodes = new Map()
+    const classList = { contains: () => false, toggle() {} }
+    const dialog = {
+        classList,
+        setAttribute() {},
+        addEventListener() {},
+        showModal() { this.open = true },
+        querySelector(key) {
+            if (key === '.lb-img') return null
+            if (!nodes.has(key)) nodes.set(key, { classList, querySelector: () => null, setAttribute(name, value) { this[name] = value } })
+            return nodes.get(key)
+        },
+    }
+    globalThis.document.createElement = () => dialog
+    globalThis.document.body.appendChild = () => { dialog.isConnected = true }
+    const payload = '%PDF-1.4\n'
+    const draft = { name: 'draft.pdf', file: new Blob([payload], { type: 'application/octet-stream' }) }
+    openAttachmentPreview([draft])
+    const download = nodes.get('.lb-dl')
+    const view = nodes.get('.lb-view')
+    assert.match(download.href, /^blob:/)
+    assert.equal(download.download, draft.name)
+    assert.ok(view.innerHTML.includes(`<iframe class="lb-pdf" src="${download.href}"`))
+    const bytes = await fetch(download.href)
+    assert.equal(bytes.headers.get('Content-Type'), 'application/pdf')
+    assert.equal(await bytes.text(), payload)
+
+    const url = '/api/app/attachments/file0001?token=test'
+    openAttachmentPreview([{ name: 'sent.pdf', mime: 'application/pdf', url }])
+    assert.equal(download.href, url)
+    assert.equal(download.download, 'sent.pdf')
+    assert.ok(view.innerHTML.includes(`<iframe class="lb-pdf" src="${url}"`))
+
+    openAttachmentPreview([{ name: 'unsafe.pdf', url: '/arbitrary.html' }])
+    assert.equal(download.hidden, true)
+    assert.doesNotMatch(view.innerHTML, /<iframe/)
 })
 
 test('immersive image lightbox clamps zoom bounds, keeps nav arrows clear of image, and mounts overlays in Top Layer dialog', () => {

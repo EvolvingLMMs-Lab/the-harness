@@ -21,6 +21,7 @@ import threading
 import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
+from urllib.parse import urlencode
 
 import helpers  # noqa: F401
 
@@ -95,6 +96,81 @@ class AppUiPolishTests(TestCase):
 
     # ── (a) Attachments edge cases, Session._with_files, and single-bundle offline KaTeX ──
 
+    def assert_pdf_headers(self, headers):
+        self.assertEqual(headers["Content-Type"], "application/pdf")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertNotIn("attachment", headers.get("Content-Disposition", ""))
+        csp = headers["Content-Security-Policy"]
+        self.assertNotIn("sandbox", csp)
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+
+    def test_place_file_pdf_raw_and_active_content(self):
+        project = self.root / "project"
+        project.mkdir()
+        pdf = b"%PDF-1.4\nwithout NULs\n"
+        for name, content in {"report.PDF": pdf, "report.dat": pdf, "empty.pdf": b"", "page.html": b"<script>alert(1)</script>",
+                              "script.js": b"alert(1)", "image.svg": b"<svg/>"}.items():
+            (project / name).write_bytes(content)
+        secret = self.root / "secret.pdf"
+        secret.write_bytes(pdf)
+        life = SimpleNamespace(places={"project": SimpleNamespace(row={"kind": "folder", "folder": str(project)})})
+        srv, port = _start_server(self.root / "runs", {"default": life})
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        def request(path, **query):
+            return _http_get(port, "/api/app/place_file?" + urlencode({"place": "project", "path": path, **query}), token="")
+
+        for name in ("report.PDF", "report.dat", "empty.pdf"):
+            with self.subTest(name=name):
+                status, _, body = request(name, token="test-token")
+                self.assertEqual(status, 200)
+                info = json.loads(body)
+                self.assertIs(info["binary"], True)
+                self.assertEqual(info["mime"], "application/pdf")
+                self.assertEqual(info["text"], "")
+                status, headers, body = request(name, raw="1", token="test-token")
+                self.assertEqual(status, 200)
+                self.assertEqual(body, (project / name).read_bytes())
+                self.assert_pdf_headers(headers)
+
+        for name, mime in (("page.html", {"text/html"}), ("script.js", {"application/javascript", "text/javascript"}),
+                           ("image.svg", {"image/svg+xml"})):
+            with self.subTest(name=name):
+                status, headers, body = request(name, raw="true", token="test-token")
+                self.assertEqual(status, 200)
+                self.assertEqual(body, (project / name).read_bytes())
+                self.assertIn(headers["Content-Type"], mime)
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+                self.assertIn("sandbox", headers["Content-Security-Policy"])
+                self.assertTrue(headers["Content-Disposition"].startswith("attachment;"))
+
+        self.assertEqual(request("report.PDF", raw="1")[0], 401)
+        self.assertEqual(request("../secret.pdf", raw="1", token="test-token")[0], 400)
+        self.assertEqual(request("..\\secret.pdf", raw="true", token="test-token")[0], 400)
+        if os.name != "nt":
+            (project / "link.pdf").symlink_to(secret)
+            self.assertEqual(request("link.pdf", raw="1", token="test-token")[0], 400)
+
+    def test_open_path_accepts_local_file_uri(self):
+        document = self.root / "论文 #1.pdf"
+        document.touch()
+        uri = document.as_uri()
+        with mock.patch.object(app_host.subprocess, "Popen") as popen, \
+                mock.patch.object(app_host.os, "startfile", create=True) as startfile:
+            for path in (uri, uri.replace("file:///", "file://localhost/")):
+                result = app_host.open_path(None, {"path": path})
+                self.assertEqual(result["opened_with"], "system")
+                if os.name == "nt":
+                    startfile.assert_called_with(str(document.resolve()))
+                else:
+                    self.assertEqual(popen.call_args.args[0][-1], str(document.resolve()))
+            for path in ("file://other-host/share/report.pdf", "file://localhost//other-host/share/report.pdf",
+                         "file:relative.pdf", "file:///tmp/bad%00.pdf"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    app_host.open_path(None, {"path": path})
+
     def test_attachment_serving_security_edge_cases_and_static_katex(self):
         chats = Chats(self.identity)
         chat_id = chats.new()
@@ -105,6 +181,7 @@ class AppUiPolishTests(TestCase):
         png_row = chats.attach(chat_id, "diagram.png", png_bytes, "image/png")
         dots_row = chats.attach(chat_id, "report..v2.pdf", pdf_bytes, "application/pdf")
         svg_row = chats.attach(chat_id, "vector.svg", svg_bytes, "image/svg+xml")
+        mislabeled_svg = chats.attach(chat_id, "mislabeled.svg", svg_bytes, "application/pdf")
 
         self.assertEqual(png_row["mime"], "image/png")
         self.assertEqual(png_row["size"], len(png_bytes))
@@ -144,16 +221,17 @@ class AppUiPolishTests(TestCase):
             st_dots, hdrs_dots, body_dots = _http_get(port, dots_row["url"])
             self.assertEqual(st_dots, 200)
             self.assertEqual(body_dots, pdf_bytes)
-            self.assertEqual({k.lower(): v for k, v in hdrs_dots.items()}.get("content-type"), "application/pdf")
+            self.assert_pdf_headers(hdrs_dots)
 
             # 3. SVG attachment MUST force Content-Disposition: attachment + sandboxed CSP + nosniff
-            st_svg, hdrs_svg, body_svg = _http_get(port, svg_row["url"])
-            self.assertEqual(st_svg, 200)
-            self.assertEqual(body_svg, svg_bytes)
-            h_svg = {k.lower(): v for k, v in hdrs_svg.items()}
-            self.assertIn("attachment", h_svg.get("content-disposition", ""))
-            self.assertIn("sandbox", h_svg.get("content-security-policy", ""))
-            self.assertEqual(h_svg.get("x-content-type-options"), "nosniff")
+            for row in (svg_row, mislabeled_svg):
+                st_svg, headers, body_svg = _http_get(port, row["url"])
+                self.assertEqual(st_svg, 200)
+                self.assertEqual(body_svg, svg_bytes)
+                self.assertEqual(headers["Content-Type"], "image/svg+xml")
+                self.assertIn("attachment", headers["Content-Disposition"])
+                self.assertIn("sandbox", headers["Content-Security-Policy"])
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
 
             # 4. Path traversal, separators, and symlinks blocked with 403 + nosniff
             for bad_url in (

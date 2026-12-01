@@ -147,7 +147,7 @@ globalThis.window = {
     innerHeight: 900,
     addEventListener() {},
 }
-globalThis.location = { search: '', href: 'http://127.0.0.1:8781/' }
+globalThis.location = { search: '?token=test-token', href: 'http://127.0.0.1:8781/?token=test-token' }
 globalThis.history = { replaceState() {} }
 globalThis.sessionStorage = {
     getItem: () => null,
@@ -313,6 +313,39 @@ test('switching to already-open tabs and opening newtab never flashes loading wh
 
     slowFiles.resolve()
     slowChanges.resolve()
+})
+
+test('workspace PDF previews are scoped to the local project and can open in the default app', async () => {
+    const app = makeApp('__draft_pdf__')
+    app.chatScope = () => ({ place: 'my-project' })
+    const path = 'docs/report & notes.pdf'
+    const fullPath = `/project/${path}`
+    let ssh = false
+    let mime = 'application/pdf'
+    let opened = null
+    fetchHandler = async (url, opts) => {
+        if (url.startsWith('/api/app/place_file')) {
+            return { ok: true, json: async () => ({ path, full_path: fullPath, mime, ssh, binary: true, size: 100 }) }
+        }
+        if (url === '/api/app/open_path') opened = { method: opts.method, body: JSON.parse(opts.body) }
+        return { ok: true, json: async () => ({}), text: async () => '{}' }
+    }
+    await panel.openFile(app, path)
+    const src = paneEl.innerHTML.match(/<iframe class="fv-pdf" src="([^"]+)"/)[1]
+    const url = new URL(src.replaceAll('&amp;', '&'), location.href)
+    assert.equal(url.pathname, '/api/app/place_file')
+    assert.deepEqual(Object.fromEntries(url.searchParams), { identity: 'gemini', place: 'my-project', path, raw: '1', token: 'test-token' })
+    assert.match(paneEl.innerHTML, /data-fv="open"/)
+    await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'open', full: fullPath } }) } })
+    assert.deepEqual(opened, { method: 'POST', body: { path: fullPath } })
+
+    mime = 'application/octet-stream'
+    await panel.openFile(app, path)
+    assert.match(paneEl.innerHTML, /st-empty.*data-fv="open"/s)
+    ssh = true
+    mime = 'application/pdf'
+    await panel.openFile(app, path)
+    assert.doesNotMatch(paneEl.innerHTML, /fv-pdf|data-fv="open"/)
 })
 
 test('failed file and artifact loads show retryable error instead of permanent loading spinner', async () => {

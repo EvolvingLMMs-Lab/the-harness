@@ -419,10 +419,11 @@ function ensureLightbox() {
     return dlg
 }
 
-function itemObjectUrl(cur) {
-    if (cur.url) return cur.url
-    if (cur.file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        const u = URL.createObjectURL(cur.file)
+function itemObjectUrl(cur, pdf) {
+    if (cur.url && (!pdf || /^\/api\/app\/attachments(?:\/[A-Za-z0-9_-]+)?(?:\?|$)/.test(cur.url))) return cur.url
+    const blob = pdf && cur.file instanceof Blob ? cur.file.slice(0, cur.file.size, 'application/pdf') : cur.file
+    if (blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const u = URL.createObjectURL(blob)
         lbTempUrls.push(u)
         return u
     }
@@ -502,7 +503,7 @@ async function paintLightbox() {
     const cur = lbItems[lbIndex] || lbItems[0]
     const kind = attachmentKind(cur)
     const ext = attachmentExt(cur)
-    const dlUrl = itemObjectUrl(cur)
+    const dlUrl = itemObjectUrl(cur, kind === 'pdf')
     const isImage = kind === 'image' && !!dlUrl
 
     dlg.querySelector('.lb-title').textContent = cur.name || ''
@@ -557,11 +558,11 @@ async function paintLightbox() {
     }
 
     if (kind === 'pdf') {
-        if (!dlUrl) {
-            view.innerHTML = renderBinaryFallback(cur, '')
+        if (!dlUrl || globalThis.navigator?.pdfViewerEnabled === false) {
+            view.innerHTML = renderBinaryFallback(cur, dlUrl)
             return
         }
-        view.innerHTML = `<iframe class="lb-pdf" src="${esc(dlUrl)}" title="${esc(cur.name || 'PDF')}"></iframe>`
+        view.innerHTML = `<iframe class="lb-pdf" src="${esc(dlUrl)}" title="${esc(cur.name || 'PDF')}" referrerpolicy="no-referrer"></iframe>`
         return
     }
 

@@ -1444,6 +1444,7 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .ft-st.st-M { color: var(--ar-outcome-refused); }
 .ft-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 16px; }
 .fv-meta { padding: 4px 12px; font: 400 11px var(--ar-mono); color: var(--ar-dim); border-bottom: 1px solid var(--ar-line); flex: none; }
+.fv-pdf { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
 .fv-code { flex: 1; min-height: 0; display: flex; overflow: auto; font: 400 12px/1.55 var(--ar-mono); background: var(--ar-bg); }
 .fv-nums { margin: 0; padding: 8px 8px 8px 10px; text-align: right; color: var(--ar-dim); user-select: none; border-right: 1px solid var(--ar-line); flex: none; }
 .fv-body { margin: 0; padding: 8px 0; flex: 1; min-width: 0; white-space: pre; }

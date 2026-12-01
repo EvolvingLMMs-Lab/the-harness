@@ -18,14 +18,17 @@ The page reads and writes only the host's API; the agent's life runs in the host
 or not a page is open."""
 from pathlib import Path
 import json
+import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import sys
+from urllib.parse import unquote, urlparse
 
 from .shell import focus  # noqa: F401  (extensions.focus)
 from . import terminal as _terminal
-from .attachments import serve_attachment as attachments
+from .attachments import PDF_MIME, file_response, serve_attachment as attachments
 from .overview import overview
 from .update import update
 
@@ -442,17 +445,23 @@ def place_tree(server, body):
 
 
 def place_file(server, body):
-    """GET {identity, chat?, place?, path}: read a text file inside a project/worktree or SSH project."""
+    """GET {identity, chat?, place?, path, raw?}: inspect a project file, or get its bytes locally."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
     rel = str(_one(body, "path") or "").strip().replace("\\", "/").strip("/")
     if not rel:
         raise ValueError("path is required")
+    raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
     ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
     if ssh_row is not None:
+        if raw_requested:
+            raise ValueError("raw files are only available in local projects")
         got = _ssh_call(ssh_row, "read", {"root": ssh_row.get("folder", "~"), "path": rel, "mode": "viewer"}, timeout=15.0)
-        return {**got, "full_path": f"ssh://{ssh_row.get('target')}:{got.get('full_path') or rel}", "ssh": True}
+        mime = _file_mime(rel, str(got.get("name") or rel), str(got.get("text") or "").startswith("%PDF-"))
+        if mime == PDF_MIME:
+            got = {**got, "binary": True, "text": "", "lines": 0, "truncated": False, "language": ""}
+        return {**got, "mime": mime, "full_path": f"ssh://{ssh_row.get('target')}:{got.get('full_path') or rel}", "ssh": True}
     root = _place_folder(server, identity, chat, place_id=place_id)
     if root is None:
         raise ValueError("this chat has no project folder")
@@ -460,14 +469,24 @@ def place_file(server, body):
     if not target.is_file():
         raise ValueError(f"no file {rel!r}")
     size = target.stat().st_size
-    raw = target.read_bytes()[:_FILE_LIMIT]
-    if b"\x00" in raw[:4096]:
+    with target.open("rb") as stream:
+        raw = stream.read() if raw_requested else stream.read(_FILE_LIMIT)
+    mime = _file_mime(rel, target.name, raw.startswith(b"%PDF-"))
+    if raw_requested:
+        return file_response(raw, mime, target.name, download=mime != PDF_MIME)
+    if mime == PDF_MIME or b"\x00" in raw[:4096]:
         return {"path": rel, "name": target.name, "full_path": str(target), "binary": True,
-                "size": size, "text": "", "lines": 0, "truncated": False, "language": ""}
+                "mime": mime, "size": size, "text": "", "lines": 0, "truncated": False, "language": ""}
     text = raw.decode("utf-8", errors="replace")
     return {"path": rel, "name": target.name, "full_path": str(target), "binary": False,
-            "size": size, "text": text, "lines": text.count("\n") + (1 if text else 0),
+            "mime": mime, "size": size, "text": text, "lines": text.count("\n") + (1 if text else 0),
             "truncated": size > _FILE_LIMIT, "language": _LANG_BY_EXT.get(target.suffix.lower(), "")}
+
+
+def _file_mime(path: str, name: str, pdf_signature: bool) -> str:
+    if pdf_signature or path.lower().endswith(".pdf") or name.lower().endswith(".pdf"):
+        return PDF_MIME
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
 def place_search(server, body):
@@ -663,7 +682,16 @@ def open_path(server, body):
     raw = str(_one(body, "path") or "").strip()
     if not raw:
         raise ValueError("path is required")
-    target = Path(raw).expanduser().resolve()
+    path = raw
+    if raw.lower().startswith("file:"):
+        uri = urlparse(raw)
+        path = unquote(uri.path)
+        if (uri.netloc.lower() not in ("", "localhost") or not path.startswith("/")
+                or path.replace("\\", "/").startswith("//") or "\x00" in path):
+            raise ValueError("file URI must name an absolute local path")
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path):
+            path = path[1:]
+    target = Path(path).expanduser().resolve()
     if not target.exists():
         raise ValueError(f"not found: {raw}")
     editor = str(_one(body, "editor") or "").strip().lower()

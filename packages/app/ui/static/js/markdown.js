@@ -37,8 +37,22 @@ const labelCode = () => {
     } catch { return 'code' }
 }
 
-const FILE_PATH = /^([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,10}|[A-Za-z0-9_.-]+\.(?:py|js|mjs|ts|tsx|jsx|rs|go|c|h|cpp|java|json|toml|ya?ml|md|css|html|sh|ps1|sql))(?::(\d+))?$/
+const FILE_PATH = /^([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+\.[a-z0-9]{1,10}|[a-z0-9_.-]+\.(?:py|js|mjs|ts|tsx|jsx|rs|go|c|h|cpp|java|json|toml|ya?ml|md|css|html|sh|ps1|sql|pdf))(?::(\d+))?$/i
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i
+
+function localPdfPath(value, link = false) {
+    const uri = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:[?#].*)?$/i.exec(value)
+    let path = uri ? uri[1] : value
+    if (link || uri) {
+        try { path = decodeURIComponent(path) } catch { return null }
+    }
+    path = path.replaceAll('\\', '/')
+    if (uri) path = path.replace(/^\/(?=[a-z]:\/)/i, '')
+    if (!/^(?:\/(?!\/)|[a-z]:\/)[^:\x00-\x1f\x7f]*\.pdf$/i.test(path)) return null
+    return uri ? value : path
+}
+
+const localPathButton = (path, label) => `<button type="button" class="md-file" data-act="open-local-path" data-arg="${esc(path)}">${label}</button>`
 
 const PURIFY_CONFIG = {
     USE_PROFILES: { html: true, mathMl: true, svg: true, svgFilters: true },
@@ -245,6 +259,8 @@ function renderCodeBlock(body, lang) {
 function renderCodespan(codeText) {
     const text = String(codeText ?? ''), trimmed = text.trim(), fm = trimmed.match(FILE_PATH)
     if (fm) return `<button type="button" class="md-file" data-act="open-file" data-arg="${esc(fm[1])}"><code>${esc(trimmed)}</code></button>`
+    const local = localPdfPath(trimmed)
+    if (local) return localPathButton(local, `<code>${esc(trimmed)}</code>`)
     return `<code>${esc(text)}</code>`
 }
 
@@ -265,7 +281,10 @@ const markedInstance = new Marked({
             return `<div class="tbl"><table><thead>${header}</thead><tbody>${rows}</tbody></table></div>`
         },
         link(token) {
-            const href = String((token && token.href) || ''), text = this.parser.parseInline(token.tokens || [])
+            const href = String((token && token.href) || '')
+            const local = localPdfPath(href, true)
+            if (local) return localPathButton(local, esc(unescBasic(token.text || href)))
+            const text = this.parser.parseInline(token.tokens || [])
             if (!SAFE_HREF.test(href)) return text
             return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`
         },
