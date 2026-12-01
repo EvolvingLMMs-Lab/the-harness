@@ -97,3 +97,46 @@ class RewindAfterPruningTests(RewindTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RewindSummaryTests(unittest.TestCase):
+    def test_the_exchange_a_compaction_kept_and_attachments_stay(self):
+        from harness_agent.chats import rewound_summary
+
+        rows = [{"event": "user", "text": "old one"}, {"event": "reply", "text": "old answer"},
+                {"event": "user", "text": "kept question"}, {"event": "reply", "text": "kept answer"},
+                {"event": "compacted", "summary": "They talked about the old one."},
+                {"event": "user", "text": "", "files": [{"name": "plan.pdf"}]},
+                {"event": "reply", "text": "y" * 3000}]
+        summary = rewound_summary(rows)
+        self.assertIn("They talked about the old one.", summary)
+        self.assertIn("kept question", summary)
+        self.assertIn("kept answer", summary)
+        self.assertNotIn("old answer", summary)
+        self.assertIn("(attached: plan.pdf)", summary)
+        self.assertIn("y" * 3000, summary)
+
+
+class RewindTwiceTests(RewindTests):
+    def test_a_second_rewind_after_pruning_does_not_keep_the_first_rewinds_summary(self):
+        from harness_agent.state import read
+
+        chats = self.life.chats
+        chats.update("c", pruned_before=1.0)
+        third = chats.record("c", "user", text="Third: about Paris.", msg_index=4)["seq"]
+        chats.record("c", "reply", text="Paris noted.")
+        self.life.chat_change("c", "rewind", seq=third)
+        self.life.chat_change("c", "rewind", seq=self.second)
+        summary = read(self.state, {})["summary"]
+        self.assertIn("Mochi", summary)
+        self.assertNotIn("4471", summary)
+        self.assertNotIn("Paris", summary)
+
+    def test_a_run_that_cannot_be_removed_takes_nothing_back(self):
+        run = self.life.chats.folder("c") / "run"
+        run.mkdir()
+        with mock.patch("shutil.rmtree"):
+            with self.assertRaises(Exception):
+                self.life.chat_change("c", "rewind", seq=self.second)
+        texts = [row.get("text") for row in self.life.chats.read("c", limit=0)]
+        self.assertIn("My secret code is 4471.", texts, "the transcript is untouched: it can be tried again")

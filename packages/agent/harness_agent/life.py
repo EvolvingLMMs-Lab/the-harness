@@ -1412,16 +1412,16 @@ class Life:
             old_session = self.sessions.pop(chat, None)
             if old_session is not None:
                 old_session.close()
-            result = self.chats.rewind(chat, int(seq))
-            # Clear saved TaskRun checkpoint so the rewound chat starts cleanly from the rewound state.
+            # The run's checkpoint first: if it cannot go, nothing was taken back yet and the
+            # rewind can be tried again (the model would otherwise bring the old run back).
             run_dir = self.chats.folder(chat) / "run"
             if run_dir.exists():
                 import shutil
                 shutil.rmtree(run_dir, ignore_errors=True)
                 if run_dir.exists():
-                    # Its checkpoint would bring back what was rewound at the next turn.
                     raise Problem("the chat's saved run could not be removed", f"remove {run_dir} and try again",
                                   code="rewind_incomplete")
+            result = self.chats.rewind(chat, int(seq))
             restored = False
             if restore_files and result.get("checkpoint"):
                 folder = self._chat_folder(chat)
