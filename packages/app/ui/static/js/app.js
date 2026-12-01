@@ -404,7 +404,8 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         || prevCtx.window !== curCtx.window
     drawChat()
     if (!initial && (wasBusy !== nowBusy || addedRecords || ctxChanged)) {
-        panel.scheduleOverviewRefresh(app)
+        const turnFinished = wasBusy && !nowBusy
+        panel.scheduleOverviewRefresh(app, turnFinished ? 300 : 600, { force: turnFinished })
     }
     if (fresh.length) {
         if (!document.hidden) {
@@ -1281,6 +1282,14 @@ async function main() {
     const slowInit = slow()
     await slowInit
     setInterval(tick, LIST_MS); setInterval(slow, SLOW_MS)
+    let lastFocusOverviewRefreshAt = 0
+    const refreshOverviewOnFocus = () => {
+        if (document.hidden || app.view !== 'chat' || app.section || !app.identity.id || app.isDraft(app.chat)) return
+        const now = Date.now()
+        if (now - lastFocusOverviewRefreshAt < 3000) return
+        lastFocusOverviewRefreshAt = now
+        panel.scheduleOverviewRefresh(app, 250, { force: true })
+    }
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && app.view === 'chat') {
             if (!app.section && app.identity.id && !app.isDraft(app.chat)) {
@@ -1291,8 +1300,10 @@ async function main() {
                 }
             }
             app.kick()
+            refreshOverviewOnFocus()
         }
     })
+    window.addEventListener('focus', refreshOverviewOnFocus)
     onboarding.start(app)
     update.start(app)
 }

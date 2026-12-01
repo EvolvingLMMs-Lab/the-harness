@@ -236,11 +236,15 @@ export function syncOpen(app) {
     syncTerminal(app)
 }
 
-async function refreshWorkspaceStats(app) {
+async function refreshWorkspaceStats(app, { force = false } = {}) {
     const chat = app.chat
     if (app.isDraft && app.isDraft(chat)) return {}
-    const snap = await get('/api/app/overview', { identity: app.identity.id, chat })
-    if (snap && snap.workspace && app.updateWorkspaceStats) app.updateWorkspaceStats(chat, snap.workspace)
+    const params = force ? { identity: app.identity.id, chat, refresh: '1' } : { identity: app.identity.id, chat }
+    const snap = await get('/api/app/overview', params)
+    if (snap) {
+        saveCachedOverview(overviewCacheKey(app, chat), snap)
+        if (snap.workspace && app.updateWorkspaceStats) app.updateWorkspaceStats(chat, snap.workspace)
+    }
     return snap
 }
 
@@ -580,22 +584,26 @@ function saveCachedOverview(key, snap) {
 
 let renderSeq = 0
 let overviewRefreshTimer = null
+let overviewRefreshForce = false
 let overviewInflightKey = ''
 let overviewInflightSeq = 0
 let overviewTrailingRefresh = false
 let lastOverviewChatKey = ''
 const PENDING_BACKOFF_MS = [500, 1000, 1500, 2000]
 const pendingRetryCount = new Map() // `${identity}:${chat}` -> retries used
-export function scheduleOverviewRefresh(app, delayMs = 600) {
+export function scheduleOverviewRefresh(app, delayMs = 600, { force = false } = {}) {
+    if (force) overviewRefreshForce = true
     if (overviewRefreshTimer) clearTimeout(overviewRefreshTimer)
     overviewRefreshTimer = setTimeout(() => {
         overviewRefreshTimer = null
+        const useForce = overviewRefreshForce
+        overviewRefreshForce = false
         const activeView = activeKind(app.chat)
         if (sidePanelOpen && activeView !== 'home' && activeView !== 'newtab') {
-            refreshWorkspaceStats(app)
+            refreshWorkspaceStats(app, { force: useForce })
             return
         }
-        render(app, { force: false })
+        render(app, { force: useForce })
     }, delayMs)
 }
 export function openUrl(app, rawUrl, { chat = app.chat, newTab = false } = {}) {
@@ -1325,7 +1333,8 @@ async function fetchOverviewSnap(app, { force = false } = {}) {
     if (app.isDraft && app.isDraft(chat)) return {}
     const cacheKey = overviewCacheKey(app, chat)
     if (force) pendingRetryCount.delete(cacheKey)
-    const snap = await get('/api/app/overview', { identity: id, chat })
+    const params = force ? { identity: id, chat, refresh: '1' } : { identity: id, chat }
+    const snap = await get('/api/app/overview', params)
     if (!snap) return {}
     saveCachedOverview(cacheKey, snap)
     const ws = snap.workspace || {}
@@ -1334,7 +1343,7 @@ async function fetchOverviewSnap(app, { force = false } = {}) {
         const tries = pendingRetryCount.get(cacheKey) || 0
         if (tries < PENDING_BACKOFF_MS.length) {
             pendingRetryCount.set(cacheKey, tries + 1)
-            scheduleOverviewRefresh(app, PENDING_BACKOFF_MS[tries])
+            scheduleOverviewRefresh(app, PENDING_BACKOFF_MS[tries], { force: false })
         }
     } else {
         pendingRetryCount.delete(cacheKey)

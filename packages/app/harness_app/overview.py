@@ -39,6 +39,14 @@ def _one(body, key, default=None):
     return val[0] if isinstance(val, list) else val
 
 
+def _truthy(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _git_quick(folder: Path, *args: str, timeout: float = 2.5) -> subprocess.CompletedProcess | None:
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
@@ -116,7 +124,7 @@ def _git_info(folder: Path | None) -> dict:
     return {"is_git": True, "branch": branch, "dirty_count": dirty, "diff_added": added, "diff_removed": removed}
 
 
-def _cached_git_info(folder: Path | None) -> tuple[dict, bool]:
+def _cached_git_info(folder: Path | None, *, force: bool = False) -> tuple[dict, bool]:
     """Cached local git status with stale-while-revalidate; cold miss runs synchronously."""
     if folder is None:
         return dict(_EMPTY_GIT), False
@@ -127,7 +135,7 @@ def _cached_git_info(folder: Path | None) -> tuple[dict, bool]:
     now = time.monotonic()
     with _GIT_LOCK:
         cached = _GIT_CACHE.get(key)
-        if cached and (now - cached[0]) < _GIT_LOCAL_TTL:
+        if cached and not force and (now - cached[0]) < _GIT_LOCAL_TTL:
             return dict(cached[1]), False
         if cached is not None:
             if key not in _GIT_INFLIGHT:
@@ -143,7 +151,7 @@ def _cached_git_info(folder: Path | None) -> tuple[dict, bool]:
                         _GIT_INFLIGHT.discard(key)
 
                 threading.Thread(target=_refresh, name="overview-git-refresh", daemon=True).start()
-            return dict(cached[1]), False
+            return dict(cached[1]), True
     data = _git_info(folder)
     with _GIT_LOCK:
         _GIT_CACHE[key] = (time.monotonic(), dict(data))
@@ -187,7 +195,9 @@ def _fetch_prs_sync(folder: Path) -> list[dict]:
         return []
 
 
-def _cached_prs_with_state(folder: Path | None, *, is_git: bool, fetcher=None) -> tuple[list[dict], bool]:
+def _cached_prs_with_state(
+    folder: Path | None, *, is_git: bool, fetcher=None, force: bool = False
+) -> tuple[list[dict], bool]:
     """Non-blocking cached PR lookup returning `(rows, pending)`."""
     if not is_git or folder is None:
         return [], False
@@ -195,7 +205,7 @@ def _cached_prs_with_state(folder: Path | None, *, is_git: bool, fetcher=None) -
     now = time.monotonic()
     with _PR_LOCK:
         cached = _PR_CACHE.get(key)
-        if cached and (now - cached[0]) < _PR_CACHE_TTL:
+        if cached and not force and (now - cached[0]) < _PR_CACHE_TTL:
             return list(cached[1]), False
         if key not in _PR_INFLIGHT:
             _PR_INFLIGHT.add(key)
@@ -210,7 +220,7 @@ def _cached_prs_with_state(folder: Path | None, *, is_git: bool, fetcher=None) -
                     _PR_INFLIGHT.discard(key)
 
             threading.Thread(target=_refresh, name="overview-pr-refresh", daemon=True).start()
-        return (list(cached[1]) if cached else []), (cached is None)
+        return (list(cached[1]) if cached else []), True
 
 
 def _cached_prs(folder: Path | None, *, is_git: bool, fetcher=None) -> list[dict]:
@@ -345,7 +355,7 @@ def _browser_is_active(life, chat_id: str, meta: dict) -> bool:
     return False
 
 
-def _cached_ssh_prs_with_state(ssh_row: dict, *, is_git: bool) -> tuple[list[dict], bool]:
+def _cached_ssh_prs_with_state(ssh_row: dict, *, is_git: bool, force: bool = False) -> tuple[list[dict], bool]:
     """Non-blocking cached PR lookup on a remote SSH repository."""
     if not is_git or not ssh_row:
         return [], False
@@ -355,7 +365,7 @@ def _cached_ssh_prs_with_state(ssh_row: dict, *, is_git: bool) -> tuple[list[dic
     now = time.monotonic()
     with _PR_LOCK:
         cached = _PR_CACHE.get(key)
-        if cached and (now - cached[0]) < _PR_CACHE_TTL:
+        if cached and not force and (now - cached[0]) < _PR_CACHE_TTL:
             return list(cached[1]), False
         if key not in _PR_INFLIGHT:
             _PR_INFLIGHT.add(key)
@@ -371,7 +381,7 @@ def _cached_ssh_prs_with_state(ssh_row: dict, *, is_git: bool) -> tuple[list[dic
                     _PR_INFLIGHT.discard(key)
 
             threading.Thread(target=_refresh, name="overview-ssh-pr-refresh", daemon=True).start()
-        return (list(cached[1]) if cached else []), (cached is None)
+        return (list(cached[1]) if cached else []), True
 
 
 def _ssh_git_info(ssh_row: dict) -> tuple[dict, str]:
@@ -390,15 +400,15 @@ def _ssh_git_info(ssh_row: dict) -> tuple[dict, str]:
         return dict(_EMPTY_GIT), str(err)
 
 
-def _cached_ssh_git_info(ssh_row: dict) -> tuple[dict, bool]:
-    """Non-blocking cached SSH git status: cold miss returns empty with git_pending=True."""
+def _cached_ssh_git_info(ssh_row: dict, *, force: bool = False) -> tuple[dict, bool]:
+    """Non-blocking cached SSH git status: cold miss or stale refresh returns `git_pending=True`."""
     if not ssh_row:
         return dict(_EMPTY_GIT), False
     key = f"ssh://{ssh_row.get('target')}:{ssh_row.get('port') or ''}:{ssh_row.get('folder') or '~'}"
     now = time.monotonic()
     with _GIT_LOCK:
         cached = _GIT_CACHE.get(key)
-        if cached and (now - cached[0]) < _GIT_SSH_TTL:
+        if cached and not force and (now - cached[0]) < _GIT_SSH_TTL:
             return dict(cached[1]), False
         if key not in _GIT_INFLIGHT:
             _GIT_INFLIGHT.add(key)
@@ -414,7 +424,7 @@ def _cached_ssh_git_info(ssh_row: dict) -> tuple[dict, bool]:
 
             threading.Thread(target=_refresh, name="overview-ssh-git-refresh", daemon=True).start()
         if cached is not None:
-            return dict(cached[1]), False
+            return dict(cached[1]), True
         return dict(_EMPTY_GIT), True
 
 
@@ -450,6 +460,7 @@ def overview(server, body):
 
     identity_arg = _one(body, "identity")
     chat_id = str(_one(body, "chat") or "main").strip() or "main"
+    force_refresh = _truthy(_one(body, "refresh")) or _truthy(_one(body, "force"))
     row = app_host._identity_row(server, identity_arg)
     identity_id = row["id"]
     life = app_host._life(server, identity_id)
@@ -466,11 +477,11 @@ def overview(server, body):
     git_pending = False
     if ssh_row is not None:
         if _ssh_git_info is _ORIGINAL_SSH_GIT_INFO:
-            git, git_pending = _cached_ssh_git_info(ssh_row)
+            git, git_pending = _cached_ssh_git_info(ssh_row, force=force_refresh)
         else:
             git, _ssh_error = _ssh_git_info(ssh_row)
     elif _git_info is _ORIGINAL_GIT_INFO:
-        git, git_pending = _cached_git_info(folder)
+        git, git_pending = _cached_git_info(folder, force=force_refresh)
     else:
         git = _git_info(folder)
     place = (getattr(life, "places", None) or {}).get(meta.get("place")) if life is not None and meta.get("place") else None
@@ -515,14 +526,14 @@ def overview(server, body):
 
     ctx = _read_context_summary(life, chat_id)
 
-    # Preserve `_cached_prs` patch point for tests while exposing cold-cache pending state
+    # Preserve `_cached_prs` patch point for tests while exposing cold-cache/stale-refresh pending state
     if ssh_row is not None:
         if _cached_prs is _ORIGINAL_CACHED_PRS:
-            prs, prs_pending = _cached_ssh_prs_with_state(ssh_row, is_git=git["is_git"])
+            prs, prs_pending = _cached_ssh_prs_with_state(ssh_row, is_git=git["is_git"], force=force_refresh)
         else:
             prs, prs_pending = _cached_prs(None, is_git=git["is_git"]), False
     elif _cached_prs is _ORIGINAL_CACHED_PRS:
-        prs, prs_pending = _cached_prs_with_state(folder, is_git=git["is_git"])
+        prs, prs_pending = _cached_prs_with_state(folder, is_git=git["is_git"], force=force_refresh)
     else:
         prs, prs_pending = _cached_prs(folder, is_git=git["is_git"]), False
 

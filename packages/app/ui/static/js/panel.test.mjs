@@ -402,3 +402,70 @@ test('terminal drawer keeps at most one active EventSource and resumes from last
 
     panel.closeTerminal(app)
 })
+
+test('force overview refresh sends refresh=1 and retries pending PRs without refresh=1', async () => {
+    const app = makeApp('chat-pr-refresh')
+    const overviewUrls = []
+    let prRefreshed = false
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/overview')) {
+            overviewUrls.push(url)
+            const isForce = url.includes('refresh=1')
+            if (isForce) {
+                prRefreshed = true
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        identity: 'gemini',
+                        chat: 'chat-pr-refresh',
+                        workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
+                        tools: [],
+                        artifacts: [],
+                        pull_requests: [{ number: 293, title: 'old pr', state: 'OPEN' }],
+                        pull_requests_pending: true,
+                        background_tasks: [],
+                        goals: [],
+                    }),
+                }
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    identity: 'gemini',
+                    chat: 'chat-pr-refresh',
+                    workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
+                    tools: [],
+                    artifacts: [],
+                    pull_requests: prRefreshed
+                        ? [{ number: 294, title: 'fresh pr', state: 'OPEN' }, { number: 293, title: 'old pr', state: 'OPEN' }]
+                        : [{ number: 293, title: 'old pr', state: 'OPEN' }],
+                    pull_requests_pending: false,
+                    background_tasks: [],
+                    goals: [],
+                }),
+            }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    panel.open(app, 'home')
+    await new Promise((r) => setTimeout(r, 15))
+    assert.ok(paneEl.innerHTML.includes('#293'))
+    assert.ok(!paneEl.innerHTML.includes('#294'))
+
+    // scheduleOverviewRefresh with force: true must not be downgraded by a subsequent non-force schedule
+    overviewUrls.length = 0
+    panel.scheduleOverviewRefresh(app, 10, { force: true })
+    panel.scheduleOverviewRefresh(app, 10, { force: false })
+    await new Promise((r) => setTimeout(r, 35))
+    assert.equal(overviewUrls.length, 1)
+    assert.match(overviewUrls[0], /refresh=1/, 'force refresh passes refresh=1 to backend')
+
+    // Pending backoff retry runs after 500ms without refresh=1 and renders #294
+    await new Promise((r) => setTimeout(r, 560))
+    assert.equal(overviewUrls.length, 2)
+    assert.doesNotMatch(overviewUrls[1], /refresh=1/, 'pending follow-up poll must not re-send refresh=1')
+    assert.ok(paneEl.innerHTML.includes('#294'), 'overview updates DOM with newly fetched PR')
+})

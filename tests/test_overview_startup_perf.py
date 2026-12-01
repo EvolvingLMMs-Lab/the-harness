@@ -149,12 +149,12 @@ class GitCacheTests(unittest.TestCase):
                 self.assertEqual(data2["dirty_count"], 1)
                 self.assertEqual(call_count[0], 1)
 
-                # 3. Expire cache entry -> returns stale immediately & refreshes in background
+                # 3. Expire cache entry -> returns stale immediately with pending=True & refreshes in background
                 key = f"local:{folder.resolve()}"
                 with overview_mod._GIT_LOCK:
                     overview_mod._GIT_CACHE[key] = (time.monotonic() - overview_mod._GIT_LOCAL_TTL - 1.0, data1)
                 data3, pending3 = overview_mod._cached_git_info(folder)
-                self.assertFalse(pending3)
+                self.assertTrue(pending3)
                 self.assertEqual(data3["dirty_count"], 1)
                 self.assertTrue(refreshed.wait(3.0))
                 # Wait briefly for lock update after fake_git_info returns
@@ -217,7 +217,7 @@ class GitCacheTests(unittest.TestCase):
 
         with mock.patch.object(overview_mod, "_ssh_git_info", side_effect=fake_ssh):
             data1, pending1 = overview_mod._cached_ssh_git_info(ssh_row)
-            self.assertFalse(pending1)
+            self.assertTrue(pending1)
             self.assertEqual(data1["branch"], "old")
             self.assertTrue(refreshed.wait(3.0))
             deadline = time.monotonic() + 2.0
@@ -296,6 +296,122 @@ class OverviewOptimizationTests(unittest.TestCase):
         self.assertFalse(snap["git_pending"])
         self.assertEqual(snap["workspace"]["branch"], "patched-br")
         self.assertEqual(snap["workspace"]["dirty_count"], 7)
+
+    def test_pr_cache_stale_and_force_refresh_set_pending_and_bypass_ttl(self):
+        with overview_mod._PR_LOCK:
+            overview_mod._PR_CACHE.clear()
+            overview_mod._PR_INFLIGHT.clear()
+        self.addCleanup(lambda: (overview_mod._PR_CACHE.clear(), overview_mod._PR_INFLIGHT.clear()))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            responses = [
+                [{"number": 293, "title": "old", "state": "OPEN"}],
+                [{"number": 294, "title": "new", "state": "OPEN"}, {"number": 293, "title": "old", "state": "OPEN"}],
+                [{"number": 295, "title": "newer", "state": "OPEN"}],
+            ]
+            calls = [0]
+
+            def fake_fetch(_folder):
+                idx = min(calls[0], len(responses) - 1)
+                calls[0] += 1
+                return list(responses[idx])
+
+            # 1. Cold miss triggers async fetch and sets pending=True
+            rows1, pending1 = overview_mod._cached_prs_with_state(folder, is_git=True, fetcher=fake_fetch)
+            self.assertEqual(rows1, [])
+            self.assertTrue(pending1)
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                rows2, pending2 = overview_mod._cached_prs_with_state(folder, is_git=True, fetcher=fake_fetch)
+                if not pending2 and rows2:
+                    break
+                time.sleep(0.02)
+            self.assertFalse(pending2)
+            self.assertEqual([r["number"] for r in rows2], [293])
+
+            # 2. Force refresh within TTL bypasses 60s cache, returns stale with pending=True, and updates cache
+            rows3, pending3 = overview_mod._cached_prs_with_state(folder, is_git=True, fetcher=fake_fetch, force=True)
+            self.assertTrue(pending3)
+            self.assertEqual([r["number"] for r in rows3], [293])
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                rows4, pending4 = overview_mod._cached_prs_with_state(folder, is_git=True, fetcher=fake_fetch)
+                if not pending4 and [r["number"] for r in rows4] == [294, 293]:
+                    break
+                time.sleep(0.02)
+            self.assertFalse(pending4)
+            self.assertEqual([r["number"] for r in rows4], [294, 293])
+
+            # 3. Expired cache (stale-while-revalidate) returns stale with pending=True so UI re-fetches fresh rows
+            key = str(folder.resolve())
+            with overview_mod._PR_LOCK:
+                overview_mod._PR_CACHE[key] = (time.monotonic() - overview_mod._PR_CACHE_TTL - 1.0, rows4)
+            rows5, pending5 = overview_mod._cached_prs_with_state(folder, is_git=True, fetcher=fake_fetch)
+            self.assertTrue(pending5)
+            self.assertEqual([r["number"] for r in rows5], [294, 293])
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                rows6, pending6 = overview_mod._cached_prs_with_state(folder, is_git=True, fetcher=fake_fetch)
+                if not pending6 and [r["number"] for r in rows6] == [295]:
+                    break
+                time.sleep(0.02)
+            self.assertFalse(pending6)
+            self.assertEqual([r["number"] for r in rows6], [295])
+
+    def test_overview_refresh_query_param_forces_pr_and_git_refresh(self):
+        with overview_mod._PR_LOCK:
+            overview_mod._PR_CACHE.clear()
+            overview_mod._PR_INFLIGHT.clear()
+        self.addCleanup(lambda: (overview_mod._PR_CACHE.clear(), overview_mod._PR_INFLIGHT.clear()))
+
+        ident = Identity("default")
+        life = Life(ident, model=lambda *a, **k: None, tasks=lambda row=None: None)
+        chat = life.chats.new("Refresh param test")
+        server = SimpleNamespace(
+            background={"agent": SimpleNamespace(life=lambda ident_id=None: life)},
+            conversations=SimpleNamespace(sessions=lambda: []),
+        )
+        folder = ident.directory
+        pr_key = str(folder.resolve())
+        git_key = f"local:{folder.resolve()}"
+        with overview_mod._GIT_LOCK:
+            overview_mod._GIT_CACHE[git_key] = (
+                time.monotonic(),
+                {"is_git": True, "branch": "main", "dirty_count": 1, "diff_added": 1, "diff_removed": 0},
+            )
+        with overview_mod._PR_LOCK:
+            overview_mod._PR_CACHE[pr_key] = (
+                time.monotonic(),
+                [{"number": 293, "title": "old", "state": "OPEN"}],
+            )
+
+        with mock.patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(folder)}), \
+                mock.patch.object(app_host, "_place_folder", return_value=folder), \
+                mock.patch.object(overview_mod, "_fetch_prs_sync", return_value=[{"number": 294, "title": "new", "state": "OPEN"}]) as pr_mock:
+            # Normal call hits warm cache
+            snap1 = overview_mod.overview(server, {"identity": "default", "chat": chat})
+            self.assertFalse(snap1["pull_requests_pending"])
+            self.assertEqual([p["number"] for p in snap1["pull_requests"]], [293])
+            pr_mock.assert_not_called()
+
+            # Explicit refresh=1 bypasses TTL and marks pull_requests_pending=True
+            snap2 = overview_mod.overview(server, {"identity": "default", "chat": chat, "refresh": "1"})
+            self.assertTrue(snap2["pull_requests_pending"])
+
+            # Follow-up normal poll receives updated PR list with pending=False
+            deadline = time.monotonic() + 2.0
+            snap3 = snap2
+            while time.monotonic() < deadline:
+                snap3 = overview_mod.overview(server, {"identity": "default", "chat": chat})
+                if not snap3["pull_requests_pending"] and [p["number"] for p in snap3["pull_requests"]] == [294]:
+                    break
+                time.sleep(0.02)
+            self.assertFalse(snap3["pull_requests_pending"])
+            self.assertEqual([p["number"] for p in snap3["pull_requests"]], [294])
 
 
 class LoginWarmAndAppFoundTests(unittest.TestCase):
