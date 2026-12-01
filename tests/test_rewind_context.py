@@ -27,6 +27,7 @@ class RewindTests(unittest.TestCase):
         chats.record("c", "reply", text="Noted: Mochi.")
         self.second = chats.record("c", "user", text="My secret code is 4471.", msg_index=2)["seq"]
         chats.record("c", "reply", text="I will remember 4471.")
+        chats.record("c", "compacted", summary="Earlier: the owner's code is 4471 and the cat is Mochi.", messages=4)
         from harness_agent.state import save
 
         self.state = chats.folder("c") / "state.json"
@@ -58,6 +59,40 @@ class RewindTests(unittest.TestCase):
         self.life.chat_change("c", "rewind", seq=self.second)
         self.assertNotIn("4471", self.summary())
         self.assertIn("Mochi", self.summary())
+
+
+class RewindAfterPruningTests(RewindTests):
+    def test_a_summary_from_before_every_kept_record_stays_when_the_records_were_pruned(self):
+        from harness_agent.chats import rewound_summary
+        from harness_agent.state import save
+
+        chats = self.life.chats
+        chats.ensure("p", kind="new", title="p")
+        first = chats.record("p", "user", text="Now about the trip.", msg_index=0)["seq"]
+        chats.record("p", "reply", text="Sure.")
+        later = chats.record("p", "user", text="Book it for May.", msg_index=2)["seq"]
+        chats.update("p", pruned_before=1.0)
+        save(chats.folder("p") / "state.json", {"schema": 1, "messages": [], "pending": None,
+                                                 "summary": "The owner lives in Pittsburgh."})
+        self.life.chat_change("p", "rewind", seq=later)
+        from harness_agent.state import read
+
+        summary = read(chats.folder("p") / "state.json", {})["summary"]
+        self.assertIn("Pittsburgh", summary)
+        self.assertIn("Now about the trip.", summary)
+        self.assertNotIn("May", summary)
+        self.assertGreater(later, first)
+        self.assertLessEqual(len(rewound_summary([{"event": "user", "text": "x" * 1492}] * 8)), 12000)
+
+    def test_a_record_that_is_not_there_closes_nothing(self):
+        from types import SimpleNamespace
+
+        closed = []
+        self.life.sessions["c"] = SimpleNamespace(close=lambda: closed.append(True))
+        with self.assertRaises(Exception):
+            self.life.chat_change("c", "rewind", seq=9999)
+        self.assertEqual(closed, [])
+        self.assertIn("c", self.life.sessions)
 
 
 if __name__ == "__main__":

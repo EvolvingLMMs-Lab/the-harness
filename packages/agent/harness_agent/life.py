@@ -1403,6 +1403,9 @@ class Life:
         elif action == "rewind":
             if seq is None:
                 raise Problem("seq is required to rewind", "choose a message to rewind to", code="no_record")
+            if not any(int(row.get("seq") or 0) == int(seq) for row in self.chats.read(chat, after=int(seq) - 1, limit=0)):
+                raise Problem(f"no record #{int(seq)} in this chat", "pick an earlier message to rewind to",
+                              code="no_record")
             self.stop(chat, hold=True)
             # The session first: closing it may save its state, which the rewind then trims
             # (the other way round, its old messages and summary came back).
@@ -1415,6 +1418,10 @@ class Life:
             if run_dir.exists():
                 import shutil
                 shutil.rmtree(run_dir, ignore_errors=True)
+                if run_dir.exists():
+                    # Its checkpoint would bring back what was rewound at the next turn.
+                    raise Problem("the chat's saved run could not be removed", f"remove {run_dir} and try again",
+                                  code="rewind_incomplete")
             restored = False
             if restore_files and result.get("checkpoint"):
                 folder = self._chat_folder(chat)

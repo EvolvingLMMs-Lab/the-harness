@@ -163,7 +163,12 @@ class DefaultsAndApprovalsTests(TestCase):
         self.assertEqual(len(chats.read(chat)), 2)
         import json as _json
         state = _json.loads((folder / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(state["messages"]), 2)
+        # The run the mirror followed is gone after a rewind: the kept conversation is carried
+        # by the summary instead, and what was rewound is in neither.
+        self.assertEqual(state["messages"], [])
+        self.assertIn("[user] m1", state["summary"])
+        self.assertIn("[assistant] r1", state["summary"])
+        self.assertNotIn("m2", state["summary"])
 
         restored = agent_places.restore_folder(repo, rw["checkpoint"])
         self.assertTrue(restored)
