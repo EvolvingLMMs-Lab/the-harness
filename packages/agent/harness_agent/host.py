@@ -607,7 +607,7 @@ api_limits = {"attach": 28 * 1024 * 1024, "take": 64 * 1024 * 1024}
 
 
 def opened(server, body):
-    _life(server, body).chats.opened(body.get("chat") or "main")
+    _life(server, body).chats.opened(body.get("chat") or "main", body.get("through"))
     return {"ok": True}
 
 

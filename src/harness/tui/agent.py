@@ -157,7 +157,7 @@ class AgentChat:
 
     def _apply_frame(self, payload: dict, cursor: list):
         """Apply one atomic /api/agent/stream `event: chat` payload."""
-        saw_turn_end = False
+        saw_turn_end = asked = False
         for row in payload.get("records") or ():
             seq = int(row.get("seq") or 0)
             if seq and seq <= cursor[0]:
@@ -167,13 +167,14 @@ class AgentChat:
             ev = row.get("event")
             if ev == "approval":
                 self._approval(row)
+                asked = True   # on screen and waiting for the owner: seen
             elif ev == "turn_started":
                 self.status = "RUNNING"
             elif ev in ("reply", "done", "error", "asleep", "spending_limit", "deferred", "interrupted"):
                 saw_turn_end = True
             yield {**row, "agent_chat": self.chat}
-        if saw_turn_end:
-            self._opened()
+        if saw_turn_end or asked:
+            self._opened(cursor[0])
         if self._sync_meta(payload.get("meta")):
             yield self._meta_record()
         now = control.live(payload)
@@ -322,7 +323,7 @@ class AgentChat:
                 yield from self._look(seen, first)
                 first = False
             answer = self.client.get("chat", chat=self.chat, after=after, slim=1)
-            saw_turn_end = False
+            saw_turn_end = asked = False
             for row in answer["records"]:
                 seq = int(row.get("seq") or 0)
                 if seq and seq <= after:
@@ -331,22 +332,23 @@ class AgentChat:
                     after = seq
                 if row.get("event") == "approval":
                     self._approval(row)
+                    asked = True   # on screen and waiting for the owner: seen
                 if row.get("event") == "turn_started":
                     self.status = "RUNNING"
                 elif row.get("event") in ("reply", "done", "error", "asleep", "spending_limit", "deferred", "interrupted"):
                     saw_turn_end = True
                 yield {**row, "agent_chat": self.chat}
-            if saw_turn_end:
-                self._opened()
+            if saw_turn_end or asked:
+                self._opened(after)
             yield from self._control(answer, saw_turn_end=saw_turn_end)
             self.wake.wait(FAST if self.status == "RUNNING" or self.live or self.queue["queued"] else POLL)
             self.wake.clear()
 
-    def _opened(self) -> None:
-        """What was said while the chat is on screen is read: the list does not count it as
-        new (it said "4 new" of a chat just read in full)."""
+    def _opened(self, through) -> None:
+        """What was said while the chat is on screen is read, through record `through`: the
+        list does not count it as new (it said "4 new" of a chat just read in full)."""
         try:
-            self.client.post("opened", {"chat": self.chat})
+            self.client.post("opened", {"chat": self.chat, "through": through})
         except Exception:  # noqa: BLE001 - the count is a convenience; the chat goes on
             pass
 

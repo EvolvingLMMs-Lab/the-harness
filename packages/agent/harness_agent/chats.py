@@ -674,11 +674,15 @@ class Chats:
             raise Problem(f"no attachment {missing[0]} in this chat", "attach the file again", code="no_attachment")
         return [rows[identifier] for identifier in ids]
 
-    def opened(self, chat) -> None:
-        """The owner looked at it: clear unread count and acknowledged failure alert."""
+    def opened(self, chat, through=None) -> None:
+        """The owner looked at it: clear unread count and acknowledged failure alert. With
+        `through`, the last record shown: one written after it is not seen yet, and the chat
+        stays unread until it is."""
         with self._lock:
             meta = self.meta(chat)
             if not meta.get("unread") and not meta.get("last_error"):
+                return
+            if through is not None and self._seq.get(chat, 0) > int(through):
                 return
             meta["unread"] = 0
             meta["last_error"] = None
