@@ -151,3 +151,38 @@ class TaskRunStopTests(TestCase):
             chat.release[1].set()
             if closing is not None:
                 closing.join()
+
+    def test_an_acp_agent_reply_is_returned(self):
+        class AcpRun:
+            """An ACP conversation runner: it ends a turn with reason "reply"."""
+            native_agent = True
+            status = "IDLE"
+            messages: list = []
+            summary: dict = {}
+
+            def __init__(self):
+                self.closed = threading.Event()
+                self.trace = mock.Mock()
+
+            def run(self):
+                ready.set()     # the runner is IDLE (a TaskRun says so through its trace)
+                self.closed.wait(8)
+
+            def send_message(self, text, **kwargs):
+                self.on_turn_done("reply", "acp reply")
+
+            def cancel(self, **kwargs):
+                pass
+
+            def close(self):
+                self.closed.set()
+
+        def build(directory, *, restore, **kwargs):
+            return AcpRun(), (lambda: None), (lambda: None)
+
+        s = self.session(ScriptedStreamChat([]), runner_factory=build)
+        ready = s._ready_event
+        try:
+            self.assertEqual(s.turn("hello"), "acp reply")
+        finally:
+            s.close()

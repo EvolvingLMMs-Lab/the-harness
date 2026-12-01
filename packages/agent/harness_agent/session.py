@@ -1949,9 +1949,10 @@ class Session:
             raise RuntimeError(msg)
         if self._is_silent_by_default_wake():
             return "\n\n".join(self._wake_sent_texts) if self._wake_sent_texts else None
-        if reason != "answer" or self._silent_tool_note is not None:
-            # Only an answer has text: a turn that ended otherwise (done, closed, out of
-            # budget or time) gives none, not what an earlier turn said.
+        if reason not in ("answer", "reply") or self._silent_tool_note is not None:
+            # Only an answer (a native run's) or a reply (an ACP agent's) has text: a turn that
+            # ended otherwise (done, closed, out of budget or time) gives none, not what an
+            # earlier turn said.
             return None
         if self._inline_title_active and isinstance(result, str):
             _, clean_body = extract_inline_title(result)
