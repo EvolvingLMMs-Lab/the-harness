@@ -14,6 +14,7 @@ import { prefs } from './prefs.js'
 import { keysOf } from './keys.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
+import { sashHtml } from './sash.js'
 import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
 
@@ -175,6 +176,7 @@ async function renderSkills(app, body) {
             </div>
             <div class="cu-list" data-sk-list></div>
         </div>
+        ${sashHtml('custom')}
         <div class="cu-right" data-sk-detail></div>
     </div>`
 
@@ -280,6 +282,7 @@ async function renderRules(app, body) {
                 }).join('')}
             </div>
         </div>
+        ${sashHtml('custom')}
         <div class="cu-right">
             ${cur ? `<div class="cu-ins-head">
                 <div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path)}</p></div>
@@ -370,6 +373,7 @@ async function renderMemory(app, body) {
             </div>
             <div class="cu-list" data-mem-list></div>
         </div>
+        ${sashHtml('custom')}
         <div class="cu-right" data-mem-detail></div>
     </div>`
 
@@ -830,6 +834,7 @@ async function renderTree(app, body) {
             </div>
             <div class="bt-explorer" data-bt-root></div>
         </div>
+        ${sashHtml('custom')}
         <div class="cu-right" data-bt-detail></div>
     </div>`
 

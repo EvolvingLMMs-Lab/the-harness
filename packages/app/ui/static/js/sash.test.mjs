@@ -171,4 +171,45 @@ test('CSS & JS layout primitives enforce single source of truth across views', (
     assert.equal(appJs.includes("sashHtml('settings')"), false)
     assert.ok(appJs.includes("sashHtml('side')"))
     assert.equal(settingsJs.includes('back.style.transform'), false)
+
+    // Customizations split views (Skills, Rules, Memory, Behavior Tree) share the 'custom' sash & --w-custom variable.
+    const customJs = readFileSync(new URL('./customizations.js', import.meta.url), 'utf8')
+    assert.match(css, /\.cu-left\s*\{[^}]*width:\s*var\(--w-custom,\s*280px\)/)
+    const splitCount = (customJs.match(/class="cu-split"/g) || []).length
+    const sashCount = (customJs.match(/sashHtml\('custom'\)/g) || []).length
+    assert.equal(splitCount, 4)
+    assert.equal(sashCount, 4, 'every .cu-split tab must render the shared custom sash')
+})
+
+test('customizations split sash resizes --w-custom, persists layout.custom, and resets on double-click', () => {
+    store.clear()
+    cssVars.clear()
+    assert.ok(PARTS.custom)
+    assert.match(sashHtml('custom'), /data-sash="custom"/)
+
+    const customLeft = makeNode({ width: 280, visible: true, selectorMatches: ['.cu-left'], parentWidth: 1000 })
+    const customSash = makeSash('custom', customLeft)
+    customSash.closest = (sel) => (sel === '.sash' ? customSash : null)
+
+    domQuery = (sel) => {
+        if (sel === PARTS.custom.of) return [customLeft]
+        if (sel === '.sash[data-sash="custom"]') return [customSash]
+        return []
+    }
+
+    assert.equal(activeNode('custom', customSash), customLeft)
+    assert.equal(limit('custom', customSash), 560)
+
+    emitDoc('pointerdown', { target: customSash, button: 0, clientX: 280, pointerId: 2, preventDefault() {} })
+    emitDoc('pointermove', { clientX: 400 })
+    emitDoc('pointerup', {})
+
+    assert.equal(cssVars.get('--w-custom'), '400px')
+    assert.equal(prefs.get('layout.custom', null), 400)
+    assert.equal(customSash.getAttribute('aria-valuenow'), '400')
+
+    emitDoc('dblclick', { target: customSash })
+    assert.equal(cssVars.has('--w-custom'), false)
+    assert.equal(prefs.get('layout.custom', 'missing'), 'missing')
+    assert.equal(customSash.getAttribute('aria-valuenow'), String(PARTS.custom.base))
 })

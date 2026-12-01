@@ -1564,9 +1564,9 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .cu-tabs button:hover { color: var(--ar-fg); background: color-mix(in srgb, var(--ar-raise) 65%, transparent); }
 .cu-tabs button.on { color: var(--ar-fg); background: var(--ar-raise); font-weight: 500; }
 .cu-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.cu-split { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(220px, 28%, 300px) minmax(0, 1fr); }
-.cu-left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--ar-line); background: color-mix(in srgb, var(--ar-surface) 55%, var(--ar-bg)); }
-.cu-right { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; }
+.cu-split { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.cu-left { width: var(--w-custom, 280px); flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--ar-line); background: color-mix(in srgb, var(--ar-surface) 55%, var(--ar-bg)); }
+.cu-right { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; }
 .cu-bar { display: flex; align-items: center; gap: 6px; height: 44px; padding: 0 10px; border-bottom: 1px solid var(--ar-line); flex: none; }
 .cu-bar .field { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); background: var(--ar-bg); color: var(--ar-fg); font-size: 12.5px; }
 .cu-scope-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--ar-line); flex: none; }
@@ -1849,8 +1849,8 @@ details.act[open] + .task-live { display: none; }
 	.pc-year { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.pc-month .chip small { display: none; }
 	.pc-found .hit { grid-template-columns: 10px 1fr; } .pc-found .hit .who { display: none; }
-	.cu-split { grid-template-columns: 1fr; }
-	.cu-left { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--ar-line); }
+	.cu-split { flex-direction: column; }
+	.cu-left { width: auto; max-height: 220px; border-right: 0; border-bottom: 1px solid var(--ar-line); }
 	.task-live { margin-left: 18px; }
 }
 
