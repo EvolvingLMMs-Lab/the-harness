@@ -142,7 +142,11 @@ class ConversationTests(TestCase):
         program = ("<python>\nuntil(None)\nimport time\nfor tick in range(20):\n    print('tick', tick, flush=True)\n"
                    "    time.sleep(0.25)\n</python>")
         chat = Counting([program, "never asked"])
-        with tempfile.TemporaryDirectory() as root, \
+        from harness import embodiments
+        # The program gives the model its turn back at once: without an environment a
+        # conversation would hold the turn 30 s for it, past its end.
+        grace = embodiments._CORE_KINDS["none"].agent["runtime"]
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(grace, {"turn_grace_seconds": 0}), \
                 mock.patch.dict(os.environ, {settings.KEY: "test-no-network", "HARNESS_HOME": str(Path(root) / "home")}):
             account = Account(Path(root) / "home" / "agents" / "work" / "usage")
             account.set_limits(2.0, 1)  # one call without a price today
