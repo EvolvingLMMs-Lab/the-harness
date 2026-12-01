@@ -10,6 +10,7 @@ app: minor
 - **Fixed `New Identity` two-column layout & unified formatters**: Fixed CSS specificity where `.dlg label` broke `.dlg-grid2` alignment, and unified `usd()` / `formatDuration()` in `i18n.js`.
 - **TUI parity (`src/harness/tui/settings.py`)**: Upgraded TUI `_pick_model` to filter redundant unresolved defaults and support inline `"Browse more models…"` via `/api/app/models/catalog`, and localized the identity deletion summary `_goes_with` for Chinese and English.
 
+<!-- zh -->
 ### 统一全局模型选择器、身份切换器与弹窗一致性（GUI & TUI）
 
 - **全端统一可搜索模型选择器（`models.openModelPicker` / `models.modelTriggerHtml`）**：将“新建身份”“设置 › 模型与提供方”“设置 › 资料与人设”“设置 › 学习与记忆（反思模型）”全部统一为与对话输入栏一致的可搜索分组菜单，支持实时搜索、异步展开 ACP 提供方完整模型目录、“浏览更多模型…”（新建身份弹窗内自动保留已填表单草稿）以及“添加提供方…”。

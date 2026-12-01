@@ -291,6 +291,7 @@ _NAMES = {
     # Agents: the trace a sub-agent of another harness writes; any trace, read.
     "Trace": "harness.core.trace:Trace",
     "read_records": "harness.core.episodes:read_records",
+    "resolve_acp_model_choice": "harness.model_list:resolve_acp_model_choice",
 }
 
 __all__ = sorted((*_NAMES, "validate_position", "Ghost", "Agent"))

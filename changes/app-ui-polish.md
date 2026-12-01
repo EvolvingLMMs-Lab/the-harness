@@ -12,7 +12,7 @@ Upgrade app chat layout, automatic conversation titles, attachment rendering, of
 - Bundle offline KaTeX + Marked + DOMPurify with Pandoc-style `$` math boundaries in `markdown.js`.
 - Consolidate the right-hand tools into a collapsible ~280px Overview panel backed by `/api/app/overview` (showing only populated real sections).
 
-### 中文
+<!-- zh -->
 
 - 升级桌面端对话排版（`--chat-max-width: 760px` 居中阅读列与简洁助手排版）。
 - 新增只读附件接口与图片缩略图 / `<dialog>` 大图灯箱预览。

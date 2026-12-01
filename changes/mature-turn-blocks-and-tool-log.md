@@ -10,7 +10,7 @@ Align chat activity, chronological thinking segments, and ACP tool logs with mat
 - Normalize vendor/ACP tool inputs (`CommandLine`, `TargetFile`, `AbsolutePath`, `locations`, `title`) and outputs (`exitCode`, `stdout`/`stderr`) across `sanitize_skill_args`, `summarize_skill_result`, and `AcpConversationRun`, and emit `span_update` when late `tool_call_update` payloads enrich running tools — eliminating blank `"运行 Run"` / `"Run Run"` steps.
 - Segment thinking chronologically (`thought_segment` → `task_step(kind="thought")`) before tool calls in both `AcpConversationRun` and `TaskRun`, and enforce a single-active-phase state machine across `Session`, `Life`, GUI (`chat.js`/`thread.js`), and TUI (`tui/agent.py`) so thinking and tool execution never dual-spin or invert order.
 
----
+<!-- zh -->
 
 对齐成熟编码 Agent 产品的对话活动日志、按时间顺序穿插的思考块以及 ACP 工具参数展示（覆盖桌面端 GUI、终端 TUI 与执行轨迹面板）。
 

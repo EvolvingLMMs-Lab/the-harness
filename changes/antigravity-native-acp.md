@@ -10,7 +10,7 @@ Native `acp:antigravity` CLI resolution, per-user install path discovery, and fr
 - Discover `agy` in its standard per-user install folder (`%LOCALAPPDATA%\agy\bin` on Windows, `~/.local/bin` / `~/.agy/bin` on macOS & Linux) even if installed while the desktop app is already running, and display the platform-specific one-line install command when missing.
 - Refresh Windows terminal `PATH` from the Windows Registry (`HKLM` + `HKCU`) when opening or restarting a built-in terminal so newly installed CLIs work immediately on terminal restart.
 
-### 中文
+<!-- zh -->
 
 - 原生识别内置 ACP CLI（如 `Google · Antigravity CLI` 的 `agy acp`），`external-agents` 直接解析 `acp:antigravity`，不再依赖公开 ACP Registry 或错配的 `acp:custom/` 别名。
 - 自动扫描用户级安装目录（Windows `%LOCALAPPDATA%\agy\bin`、macOS/Linux `~/.local/bin` 等），即使在应用运行期间新装 `agy` 无需重启也能立刻检测到，并在未安装时直接给出对应平台的一键安装命令。

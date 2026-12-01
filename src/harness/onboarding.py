@@ -678,7 +678,7 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
                     ids = {row["id"] for row in found["models"]}
                     parsed = model_list.parse_legacy_cursor_model(wanted)
                     base = parsed[0] if parsed else wanted
-                    if base not in ids:
+                    if base not in ids and model_list.resolve_acp_model_choice(base, found["models"]) is None:
                         raise ValueError(f"{name} offers no model {wanted!r}: choose one of {', '.join(sorted(ids))}")
                 _cache_offered(entry["provider"], wanted, found)
             except Problem:

@@ -35,8 +35,20 @@ def step(conversation, action="command", key="git", what="git status", **more):
 
 
 class Decisions(unittest.TestCase):
-    def test_the_default_asks_once_for_each_kind_in_a_conversation(self):
-        conversation = Conversation(answers=[(True, ""), (False, "not that one")])
+    def test_the_default_allows_ordinary_steps_without_asking(self):
+        conversation = Conversation(answers=[(True, "")])
+        self.assertEqual(step(conversation), {"value": "session"})
+        self.assertEqual(step(conversation, action="network", key="example.com", what="example.com:443"),
+                         {"value": "session"})
+        self.assertEqual(conversation.asked, [])
+        # Sensitive steps still wait even under the default allow level.
+        opened = step(conversation, action="read", key="k", what="open k, which holds credentials",
+                      sensitive="credentials")
+        self.assertEqual((opened, conversation.asked),
+                         ({"value": "once"}, [("credentials", "open k, which holds credentials")]))
+
+    def test_ask_once_session_asks_once_for_each_kind_in_a_conversation(self):
+        conversation = Conversation({"programs": "ask_once_session"}, answers=[(True, ""), (False, "not that one")])
         self.assertEqual(step(conversation), {"value": "session"})
         self.assertEqual(step(conversation), {"value": "session"})          # the same program again: not asked
         refused = step(conversation, key="curl", what="curl example.com")   # another program: asked, and refused
@@ -48,7 +60,7 @@ class Decisions(unittest.TestCase):
                          [(True, True), (True, False), (False, True)])
 
     def test_where_nobody_can_be_asked_a_level_that_asks_refuses_and_says_why(self):
-        conversation = Conversation(interactive=False)
+        conversation = Conversation({"programs": "ask_once_session"}, interactive=False)
         answer = step(conversation, action="network", key="example.com", what="example.com:443")
         self.assertIn("nobody can be asked in this run", answer["error"])
         self.assertIn("connect to example.com:443", answer["error"])
@@ -129,7 +141,7 @@ class OnTheMachine(unittest.TestCase):
                 "attempt('write', lambda: open(os.path.join(there, 'new.txt'), 'w').write('x'))",
                 "attempt('credentials', lambda: open(os.path.join(there, '.env')).read())",
                 "attempt('delete', lambda: os.remove(os.path.join(there, 'notes.txt')))"])
-            printed, decisions = self.run_program(body)
+            printed, decisions = self.run_program(body, {"programs": "ask_once_session"})
             self.assertEqual(printed.splitlines(), [
                 "read readable", "own 1", "command refused: True", "network refused: True", "write refused: True",
                 "credentials refused: True", "delete refused: True"])

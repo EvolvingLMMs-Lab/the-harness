@@ -158,7 +158,7 @@ globalThis.innerHeight = win.innerHeight
 globalThis.addEventListener = win.addEventListener.bind(win)
 globalThis.removeEventListener = win.removeEventListener.bind(win)
 
-const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips } = await import('./ui.js')
+const { menu, closeMenu, menuOpen, scrollAffectsTarget, tips, rectsIntersect, hasOpenOverlay, hasOverlayOccluding, MODAL_OVERLAY_SELECTOR, FLOATING_OVERLAY_SELECTOR } = await import('./ui.js')
 
 function buildShellFixture() {
     doc.body.children = []
@@ -286,4 +286,86 @@ test('tooltips ignore unrelated scroll containers and hide when anchor ancestor 
     // Ancestor container scrolling hides the tooltip.
     win.dispatch('scroll', { target: chatList }, true)
     assert.equal(doc.body.children.filter((c) => c.className === 'tip').length, 0)
+})
+
+test('hasOverlayOccluding ignores non-overlapping floating menus but blocks on overlapping menus and modals', () => {
+    const stageRect = { left: 760, right: 1260, top: 80, bottom: 780, width: 500, height: 700 }
+    const origQsa = doc.querySelectorAll
+    try {
+        // 1. Left-sidebar GHOST BOT menu (.menu) far from the right browser stage must NOT occlude.
+        const leftMenu = new FakeElement('div')
+        leftMenu.className = 'menu'
+        leftMenu.getBoundingClientRect = () => ({ left: 10, right: 240, top: 520, bottom: 760, width: 230, height: 240 })
+        doc.querySelectorAll = (sel) => (sel === FLOATING_OVERLAY_SELECTOR ? [leftMenu] : [])
+        assert.equal(hasOverlayOccluding(stageRect), false)
+
+        // 2. Floating popover overlapping the right browser stage MUST occlude.
+        const overlapPop = new FakeElement('div')
+        overlapPop.className = 'ctx-pop'
+        overlapPop.getBoundingClientRect = () => ({ left: 620, right: 860, top: 400, bottom: 720, width: 240, height: 320 })
+        doc.querySelectorAll = (sel) => (sel === FLOATING_OVERLAY_SELECTOR ? [overlapPop] : [])
+        assert.equal(hasOverlayOccluding(stageRect), true)
+
+        // 3. Hidden overlapping popover must NOT occlude.
+        overlapPop.hidden = true
+        assert.equal(hasOverlayOccluding(stageRect), false)
+
+        // 4. Command palette (.pal-layer) and modal dialogs ALWAYS occlude regardless of geometry.
+        const palette = new FakeElement('div')
+        palette.className = 'pal-layer'
+        doc.querySelectorAll = (sel) => (sel === MODAL_OVERLAY_SELECTOR ? [palette] : [])
+        assert.equal(hasOverlayOccluding(stageRect), true)
+        assert.equal(hasOpenOverlay(), false) // selector default is INTERACTIVE_OVERLAY_SELECTOR
+        doc.querySelectorAll = () => [palette]
+        assert.equal(hasOpenOverlay(), true)
+
+        // 5. Edge-touching rectangles do not intersect.
+        assert.equal(rectsIntersect(
+            { left: 0, right: 760, top: 80, bottom: 200, width: 760, height: 120 },
+            stageRect,
+        ), false)
+    } finally {
+        doc.querySelectorAll = origQsa
+    }
+})
+
+test('tooltips flip above anchor when placing below would be occluded by native browser stage', () => {
+    const origQs = doc.querySelector
+    const root = new FakeElement('div')
+    const btn = new FakeElement('button')
+    btn.dataset.tip = 'Reload'
+    btn._focusVisible = true
+    btn.getBoundingClientRect = () => ({ left: 820, right: 852, top: 44, bottom: 72, width: 32, height: 28 })
+    root.append(btn)
+    doc.body.append(root)
+
+    const nativeStage = new FakeElement('div')
+    nativeStage.className = 'br-stage is-native'
+    nativeStage.getBoundingClientRect = () => ({ left: 760, right: 1260, top: 76, bottom: 780, width: 500, height: 704 })
+    doc.querySelector = (sel) => (sel === '.br-stage.is-native' ? nativeStage : null)
+
+    try {
+        tips(root)
+        // FakeElement defaults offsetHeight = 120; override via createElement for a compact 24px tooltip.
+        const origCreate = doc.createElement
+        doc.createElement = (tag) => {
+            const node = origCreate(tag)
+            node.offsetWidth = 80
+            node.offsetHeight = 24
+            return node
+        }
+        try {
+            root.dispatch('focusin', { target: btn })
+            const tip = doc.body.children.find((c) => c.className === 'tip')
+            assert.ok(tip, 'tooltip should render')
+            const topPx = parseFloat(tip.style.top)
+            assert.ok(topPx < 44, `expected tooltip to flip above anchor (top=44), got ${topPx}`)
+        } finally {
+            doc.createElement = origCreate
+            root.dispatch('focusout', { target: btn })
+        }
+    } finally {
+        doc.querySelector = origQs
+        root.remove()
+    }
 })

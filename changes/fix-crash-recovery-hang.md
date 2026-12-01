@@ -9,7 +9,7 @@ Fix permanent chat hang and unstoppable turns after an unexpected reboot or host
 - Pass `stop=cancellation.event` from `Session._observe()` into `Tasks.observe()` → `RemoteConversation.records(after=..., stop=...)` so clicking Stop always breaks out of an active task stream immediately.
 - Recover orphaned `pending.run` tasks cleanly both on `Life.start()` (`_recover_interrupted`) and in `Session.turn()`, marking dangling tasks as cancelled instead of deadlocking or emitting `? unknown`, and avoid re-submitting already-started `life-state.json` jobs as duplicate user messages after a hard shutdown.
 
-### 中文
+<!-- zh -->
 
 - 修复电脑重启或异常中断后会话永久卡死、无法停止且无法发消息的问题：
   - 宿主 `/api/stream` 检测到孤儿任务（已不在当前运行会话中且未写完 `summary.json`）时立即结束流，不再无限发送 keep-alive 挂死监听线程。

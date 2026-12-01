@@ -155,11 +155,11 @@ agent 的程序以你的身份在你的电脑上运行：它们能读你的文�
 | 访问网络 | 主机（`docs.python.org`）；对话自己的环境所用的服务不询问 |
 | 在别处写文件 | 文件夹 |
 
-级别和[取用另一个环境](#取用另一个环境)的一样：`never`、`ask_each`、`ask_once_session`（默认：每个对话里对每个程序、主机或文件夹问一次）、`allow`。规则为某一类步骤单独设级别：
+级别和[取用另一个环境](#取用另一个环境)的一样：`never`、`ask_each`、`ask_once_session`（每个对话里对每个程序、主机或文件夹问一次）、`allow`（默认，应用中显示为「自动」）。规则为某一类步骤单独设级别：
 
 ```toml
 [approvals]
-programs = "ask_once_session"
+programs = "allow"
 
 [[approvals.rules]]
 level = "allow"

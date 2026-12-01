@@ -8,7 +8,7 @@
 //   - an approval that starts waiting takes the keyboard when nothing is being typed, as a
 //     permission prompt does: 1 and 2 choose, Esc declines.
 import { esc, tt } from './i18n.js'
-import { $, ic, loading, problem } from './ui.js'
+import { $, ic, loading, problem, hasOpenOverlay } from './ui.js'
 import { icon } from './icons.js'
 import { perChat, prefs } from './prefs.js'
 import { renderFeed, fmtDur } from './chat.js'
@@ -562,7 +562,7 @@ function approvalFocus(feed) {
         waiting.add(code)
         const active = document.activeElement
         const idle = !active || active === document.body || active === feed || (active.matches('.pg-compose textarea') && !active.value)
-        if (idle && !document.querySelector('.pg-layer.open, .menu, .pal-layer')) card.querySelector('.ao').focus({ preventScroll: !follow })
+        if (idle && !hasOpenOverlay()) card.querySelector('.ao').focus({ preventScroll: !follow })
     }
 }
 // Jump directly to a waiting approval card in the open thread and focus its first option.

@@ -551,12 +551,37 @@ class AcpConversationRun:
 
     # -- lifecycle & session setup -------------------------------------------------------
 
+    def _session_meta(self) -> dict[str, Any]:
+        """Vendor-scoped ACP `_meta` options for session creation/resumption.
+
+        For Claude Code ACP agents, pre-allow Harness's own loopback `harness-host` MCP
+        bridge tools so Claude's internal auto-mode permission classifier does not
+        spuriously reject host tools (e.g. `life__place_policy`, `life__remember`) before
+        they reach Harness's own authorization and owner-approval layer. Non-owner
+        (`other`) turns only pre-allow the pure silence control primitive `end_turn_silent`.
+        Non-Claude ACP agents receive no vendor `_meta`.
+        """
+        if self._tool_server is None or "claude" not in str(self.agent or "").lower():
+            return {}
+        if self.authority == "other":
+            allowed = (
+                ["mcp__harness-host__end_turn_silent"]
+                if "end_turn_silent" in getattr(self._tool_server, "_tools", {})
+                else []
+            )
+        else:
+            allowed = ["mcp__harness-host__*"]
+        if not allowed:
+            return {}
+        return {"claudeCode": {"options": {"allowedTools": allowed}}}
+
     def _open_session(self) -> tuple[bool, Any]:
         self._tool_server = HostToolServer(self._merged_tools(), on_call=self._on_host_tool_call)
         shared = self._peer_pool.get(self.agent, self.argv, self.environment, self.auth_method)
         self._shared_peer = shared
         peer = shared.ensure_peer()
         mcp_servers = [self._tool_server.mcp_server_spec()]
+        session_meta = self._session_meta()
 
         resumed = False
         session_answer: dict = {}
@@ -578,7 +603,12 @@ class AcpConversationRun:
             try:
                 ans = peer.request(
                     method,
-                    {"sessionId": saved_sid, "cwd": str(self.cwd), "mcpServers": mcp_servers},
+                    {
+                        "sessionId": saved_sid,
+                        "cwd": str(self.cwd),
+                        "mcpServers": mcp_servers,
+                        **({"_meta": session_meta} if session_meta else {}),
+                    },
                 ).result(45)
                 self._session_id = saved_sid
                 session_answer = ans if isinstance(ans, dict) else {}
@@ -599,7 +629,11 @@ class AcpConversationRun:
                 self._context_used = None
             ans = peer.request(
                 "session/new",
-                {"cwd": str(self.cwd), "mcpServers": mcp_servers},
+                {
+                    "cwd": str(self.cwd),
+                    "mcpServers": mcp_servers,
+                    **({"_meta": session_meta} if session_meta else {}),
+                },
             ).result(60)
             self._session_id = str(ans["sessionId"])
             session_answer = ans if isinstance(ans, dict) else {}
@@ -1040,7 +1074,15 @@ class AcpConversationRun:
             self._context_used = None
         peer = shared.ensure_peer()
         mcp_servers = [self._tool_server.mcp_server_spec()] if self._tool_server else []
-        ans = peer.request("session/new", {"cwd": str(self.cwd), "mcpServers": mcp_servers}).result(60)
+        session_meta = self._session_meta()
+        ans = peer.request(
+            "session/new",
+            {
+                "cwd": str(self.cwd),
+                "mcpServers": mcp_servers,
+                **({"_meta": session_meta} if session_meta else {}),
+            },
+        ).result(60)
         self._session_id = str(ans["sessionId"])
         shared.register(self._session_id, self)
         asking_modes = RESTRICTED_MODES if self.authority == "other" else ()

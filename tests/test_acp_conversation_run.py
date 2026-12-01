@@ -1075,6 +1075,54 @@ class AcpConversationRunTests(unittest.TestCase):
             finally:
                 sess.close()
 
+    def test_session_meta_preallows_harness_host_mcp_tools_by_authority(self):
+        """Claude Code's auto-mode classifier must not block Harness's loopback
+        `harness-host` MCP tools (e.g. `life__place_policy`) before they reach Harness's
+        own authorization layer; `other` authority only pre-allows `end_turn_silent`."""
+        project_dir = self.root / "proj-meta"
+        project_dir.mkdir()
+
+        # Owner authority pre-allows all harness-host MCP tools.
+        run_owner = AcpConversationRun(
+            _DummyConfig(agent="acp:claude-acp"),
+            self.root / "run-meta-owner",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            authority="owner",
+            peer_pool=self.pool,
+        )
+        run_owner.host_tools = {"life": {"place_policy": lambda place, proactive: {"ok": True}}}
+        t1 = self._start_run(run_owner)
+        try:
+            events = self._events()
+            new_req = next(e for e in events if e.get("method") == "session/new")
+            allowed = new_req["params"]["_meta"]["claudeCode"]["options"]["allowedTools"]
+            self.assertEqual(allowed, ["mcp__harness-host__*"])
+        finally:
+            run_owner.close()
+            t1.join(timeout=5)
+
+        # Non-owner (`other`) authority only pre-allows `end_turn_silent`.
+        self.log_path.unlink(missing_ok=True)
+        run_other = AcpConversationRun(
+            _DummyConfig(agent="acp:claude-acp"),
+            self.root / "run-meta-other",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            authority="other",
+            peer_pool=self.pool,
+        )
+        run_other.host_tools = {"life": {"place_policy": lambda place, proactive: {"ok": True}}}
+        t2 = self._start_run(run_other)
+        try:
+            events = self._events()
+            new_req = next(e for e in events if e.get("method") == "session/new")
+            allowed = new_req["params"]["_meta"]["claudeCode"]["options"]["allowedTools"]
+            self.assertEqual(allowed, ["mcp__harness-host__end_turn_silent"])
+        finally:
+            run_other.close()
+            t2.join(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

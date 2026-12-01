@@ -188,3 +188,14 @@ test('useIdentity invalidates in-flight pulls/streams with an epoch and updates 
     assert.match(appJs, /if \(prevId && prevId !== current\.id\) resetIdentitySessionState\(next\)/, 'loadIdentity must also reset cursors on out-of-band identity change')
     assert.match(appJs, /if \(!pulling \|\| pulling\.epoch !== epoch\)/, 'pull() must not reuse an in-flight pull from a previous identity epoch')
 })
+
+test('native browser occlusion and approval focus share ui.js overlay catalog and avoid recreating ResizeObserver', () => {
+    const panelJs = read('js/panel.js')
+    assert.match(panelJs, /hasOverlayOccluding\(stageRect\)/, 'panel.js must delegate occlusion check with stageRect to ui.js hasOverlayOccluding')
+    assert.doesNotMatch(panelJs, /\.pg-menu|\.cmd-pop|\.cp-back|\.dlg-back|\.pg-modal/, 'panel.js must not retain dead legacy overlay selectors')
+    assert.match(panelJs, /nativeStageEl !== stage/, 'panel.js must reuse nativeStageRo unless stage element changes')
+
+    const threadJs = read('js/thread.js')
+    assert.match(threadJs, /!hasOpenOverlay\(\)/, 'thread.js must use shared ui.js hasOpenOverlay() for approval focus guard')
+    assert.doesNotMatch(threadJs, /querySelector\(['"]\.pg-layer\.open/, 'thread.js must not duplicate overlay selector list')
+})
