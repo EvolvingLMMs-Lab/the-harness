@@ -443,8 +443,17 @@ function mountProjectDrag(list, app) {
             dropLine: null,
             dropTargetId: null,
             dropPos: null,
+            lastClientX: e.clientX,
             lastClientY: e.clientY,
             rafScroll: 0,
+        }
+
+        const positionGhost = () => {
+            if (!state.ghost) return
+            const x = Math.max(8, Math.min(state.lastClientX + 14, window.innerWidth - 220))
+            const y = Math.max(8, Math.min(state.lastClientY + 14, window.innerHeight - 36))
+            state.ghost.style.left = `${Math.round(x)}px`
+            state.ghost.style.top = `${Math.round(y)}px`
         }
 
         const updateDropTarget = (clientY) => {
@@ -513,11 +522,9 @@ function mountProjectDrag(list, app) {
             const labelEl = tog && tog.querySelector('span')
             const isSsh = !!(app.life && (app.life.places || []).find((p) => p.id === draggedId && p.kind === 'ssh'))
             ghost.innerHTML = `${icon(isSsh ? 'server' : 'folder', 13)}<span>${esc(labelEl ? labelEl.textContent : draggedId)}</span>`
-            ghost.style.left = `${Math.round(state.left)}px`
-            ghost.style.width = `${Math.round(state.width)}px`
-            ghost.style.top = `${Math.round(state.lastClientY - state.offsetY)}px`
             document.body.appendChild(ghost)
             state.ghost = ghost
+            positionGhost()
 
             const dropLine = document.createElement('div')
             dropLine.className = 'pg-proj-drop-line'
@@ -565,15 +572,14 @@ function mountProjectDrag(list, app) {
 
         const onMove = (ev) => {
             if (ev.pointerId !== state.pointerId) return
+            state.lastClientX = ev.clientX
             state.lastClientY = ev.clientY
             if (!state.active) {
                 if (Math.hypot(ev.clientX - state.startX, ev.clientY - state.startY) < DRAG_THRESHOLD) return
                 startDrag()
             }
             ev.preventDefault()
-            if (state.ghost) {
-                state.ghost.style.top = `${Math.round(ev.clientY - state.offsetY)}px`
-            }
+            positionGhost()
             updateDropTarget(ev.clientY)
             if (!state.rafScroll) {
                 const lr = list.getBoundingClientRect()
