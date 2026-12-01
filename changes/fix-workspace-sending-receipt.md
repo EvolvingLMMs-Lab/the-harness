@@ -10,7 +10,7 @@ Fix `KeyError: 'executed'` when workspace sending-approval refuses a command, na
 - Narrow `gh release*` in `packages/workspace/spaces/workspace.toml` to mutating subcommands (`create`, `edit`, `delete`, `upload`) so read-only `gh release list` / `gh release view` are not falsely refused.
 - Forward `granted: ["*"]` for owner turns running in `full` (Full Access) permission mode so commands like `gh pr create` succeed without approval refusal when Full Access is explicitly enabled.
 
-### 中文
+<!-- zh -->
 
 - 修复工作区拦截 `[sending]` 对外命令时因缺少 `"executed"` / `"shield"` 字段触发 `tick.py` `KeyError: 'executed'` 崩溃的问题。
 - 将 `workspace.toml` 的 `gh release*` 规则收窄为 `create / edit / delete / upload`，不再误拦只读的 `gh release list` / `gh release view`。

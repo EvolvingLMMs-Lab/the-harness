@@ -7,6 +7,7 @@ core: patch
 - **Shared optional-timeout primitives (`harness.core.wait`)**: Added `cap_timeout()` and `time_expired()` consumed across `TaskRun`, `Thought`, `delegation`, `active` learning progress, and `fixtures.Budget`.
 - **Fail-loud `ThoughtQueue._tick()`**: Unexpected errors inside the decision dispatcher now propagate to all active/pending thoughts and wake their waiters immediately instead of hanging conversations silently.
 
+<!-- zh -->
 ### 统一“无上限 = None”预算契约并消除模型思考死锁
 
 - **全链路统一以 `None` 表示无上限**：`TaskRun.seconds_left()` 在不限时改为返回 `None`（与 `delegation.left()` 中的 `calls`、`cost` 三维一致），彻底移除 `float("inf")` 哨兵，修复 `limits.max_minutes = 0` 下写入 trace 抛出 `ValueError: Out of range float values are not JSON compliant: inf` 导致 `decision-tick` 线程崩溃、对话永久卡在“思考中”的回归问题。
