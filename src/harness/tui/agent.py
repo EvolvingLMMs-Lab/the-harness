@@ -257,7 +257,8 @@ class AgentChat:
         rows = initial["records"]
         after = rows[-1]["seq"] if rows else 0
         try:   # read through what is shown: what comes after it stays new
-            self.client.post("opened", {"chat": self.chat, "through": after})
+            # Nothing shown (all of it pruned for its age): plainly opened, as before.
+            self.client.post("opened", {"chat": self.chat, **({"through": after} if rows else {})})
         except Exception:
             pass
         for row in rows:
