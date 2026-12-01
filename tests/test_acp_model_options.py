@@ -454,5 +454,114 @@ class AcpModelConfigOptionsTests(unittest.TestCase):
             onboarding._OFFERED.clear()
 
 
+class AcpModelAliasResolutionTests(unittest.TestCase):
+    """Regression tests for ACP adapters (e.g. claude-acp) whose session/new returns
+    a concrete versioned model ID ('claude-fable-5-2[1m]') while session/resume exposes
+    the family alias ('fable') with the same display name ('Fable 5.2')."""
+
+    CLAUDE_RESUME_OPTIONS = [
+        {"value": "default", "name": "Default (recommended)", "description": "Opus 5.5"},
+        {"value": "opus", "name": "Opus 5.5"},
+        {"value": "fable", "name": "Fable 5.2"},
+        {"value": "sonnet", "name": "Sonnet 5.5"},
+        {"value": "haiku", "name": "Haiku 5.5"},
+        {"value": "claude-fable-5-1", "name": "Fable 5.1"},
+        {"value": "claude-haiku-4-5-20251001", "name": "Haiku 4.5"},
+        {"value": "claude-sonnet-5", "name": "Sonnet 5"},
+        {"value": "claude-fable-5", "name": "Fable 5"},
+    ]
+
+    def test_resolve_acp_model_choice_alias_and_boundaries(self):
+        from harness.model_list import resolve_acp_model_choice
+
+        # Exact match
+        self.assertEqual(resolve_acp_model_choice("claude-fable-5-1", self.CLAUDE_RESUME_OPTIONS), "claude-fable-5-1")
+        # Concrete versioned ID with [1m] resolves to family alias via display name
+        self.assertEqual(resolve_acp_model_choice("claude-fable-5-2[1m]", self.CLAUDE_RESUME_OPTIONS), "fable")
+        self.assertEqual(resolve_acp_model_choice("claude-opus-5-5[1m]", self.CLAUDE_RESUME_OPTIONS), "opus")
+        self.assertEqual(resolve_acp_model_choice("claude-sonnet-5-5", self.CLAUDE_RESUME_OPTIONS), "sonnet")
+        # Context suffix stripped exact value match
+        self.assertEqual(resolve_acp_model_choice("claude-sonnet-5[1m]", self.CLAUDE_RESUME_OPTIONS), "claude-sonnet-5")
+        # Date-suffixed concrete ID matches display name
+        self.assertEqual(resolve_acp_model_choice("claude-haiku-4-5", self.CLAUDE_RESUME_OPTIONS), "claude-haiku-4-5-20251001")
+        # Must NOT match wrong version or unknown model
+        self.assertIsNone(resolve_acp_model_choice("claude-fable-5-3[1m]", self.CLAUDE_RESUME_OPTIONS))
+        self.assertIsNone(resolve_acp_model_choice("huge", self.CLAUDE_RESUME_OPTIONS))
+        # Must NOT match ambiguous duplicate display names
+        ambiguous = [
+            {"value": "fable-a", "name": "Fable 5.2"},
+            {"value": "fable-b", "name": "Fable 5.2"},
+        ]
+        self.assertIsNone(resolve_acp_model_choice("claude-fable-5-2[1m]", ambiguous))
+
+    def test_configure_session_resolves_resume_alias_and_rejects_unknown(self):
+        from concurrent.futures import Future
+        from harness_external_agents.acp_runtime import configure_session
+
+        class FakePeer:
+            def __init__(self):
+                self.calls = []
+
+            def request(self, method, params):
+                self.calls.append((method, params))
+                fut = Future()
+                fut.set_result({"configOptions": []})
+                return fut
+
+        # 1. Resumed session already on 'fable' -> matches 'claude-fable-5-2[1m]', 0 RPC calls
+        peer = FakePeer()
+        session = {
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "fable",
+                "options": self.CLAUDE_RESUME_OPTIONS,
+            }]
+        }
+        configure_session(peer, "s1", session, agent="acp:claude-acp", model="claude-fable-5-2[1m]")
+        self.assertEqual(peer.calls, [])
+
+        # 2. Session on 'opus' -> switches to 'fable' via session/set_config_option
+        peer2 = FakePeer()
+        session2 = {
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "opus",
+                "options": self.CLAUDE_RESUME_OPTIONS,
+            }]
+        }
+        configure_session(peer2, "s2", session2, agent="acp:claude-acp", model="claude-fable-5-2[1m]")
+        self.assertEqual(
+            peer2.calls,
+            [("session/set_config_option", {"sessionId": "s2", "configId": "model", "value": "fable"})],
+        )
+
+        # 3. Unoffered version still fails loudly
+        peer3 = FakePeer()
+        with self.assertRaisesRegex(ValueError, "acp:claude-acp offers no model 'claude-fable-5-3\\[1m\\]'"):
+            configure_session(peer3, "s3", session, agent="acp:claude-acp", model="claude-fable-5-3[1m]")
+
+    def test_onboarding_tryout_accepts_resolved_alias(self):
+        from unittest.mock import patch
+        from harness import onboarding
+
+        declared_models = [
+            {"id": row["value"], "name": row["name"]}
+            for row in self.CLAUDE_RESUME_OPTIONS
+        ]
+        found = {"models": declared_models, "current": "fable", "efforts": ["high"]}
+        with patch.object(onboarding, "prepare_agent", lambda *_a, **_kw: None), \
+             patch.object(onboarding, "_acp_adapter_factory", lambda _p: object()), \
+             patch.object(onboarding, "_declared", lambda _p, _m: found), \
+             patch.object(onboarding, "_cache_offered", lambda *_a, **_kw: None):
+            out = onboarding.tryout(Path("."), {"provider": "acp:claude-acp", "model": "claude-fable-5-2[1m]"})
+            self.assertEqual(out["reply"], "ok")
+            with self.assertRaises(onboarding.Problem):
+                onboarding.tryout(Path("."), {"provider": "acp:claude-acp", "model": "claude-fable-5-3[1m]"})
+
+
 if __name__ == "__main__":
     unittest.main()

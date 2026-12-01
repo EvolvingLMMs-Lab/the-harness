@@ -16,20 +16,27 @@ import tempfile
 import threading
 import weakref
 
+from harness.sdk import resolve_acp_model_choice
+
 from .acp import Peer
 
 _BRACKET_MODEL_RE = re.compile(r"([^\[\]]+)\[([^\[\]]*=[^\[\]]*)\]")
 _CONTEXT_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([km])")
 
 
-def flat_option_values(option: dict | None) -> list[str]:
-    """Flatten ACP configOption choices (handling both flat options and option groups)."""
+def flat_option_rows(option: dict | None) -> list[dict]:
+    """Flatten ACP configOption choice dicts (handling both flat options and option groups)."""
     rows = [
         choice
         for item in (option or {}).get("options") or ()
         for choice in (item.get("options", [item]) if isinstance(item, dict) else ())
     ]
-    return [row.get("value") for row in rows if isinstance(row, dict) and isinstance(row.get("value"), str)]
+    return [row for row in rows if isinstance(row, dict) and isinstance(row.get("value"), str)]
+
+
+def flat_option_values(option: dict | None) -> list[str]:
+    """Flatten ACP configOption choices (handling both flat options and option groups)."""
+    return [row["value"] for row in flat_option_rows(option)]
 
 
 def resume_method(capabilities: dict | None) -> str | None:
@@ -118,7 +125,9 @@ def configure_session(
     }
 
     # Seamless fallback for legacy bracket-encoded Cursor variant IDs saved before
-    # parameterizedModelPicker was negotiated (e.g. "grok-4.7[context=256k,reasoning_effort=high,fast=true]").
+    # parameterizedModelPicker was negotiated (e.g. "grok-4.7[context=256k,reasoning_effort=high,fast=true]")
+    # and for ACP adapters whose session/resume exposes a family alias with matching display name
+    # (e.g. "claude-fable-5-2[1m]" <-> {"value": "fable", "name": "Fable 5.2"}).
     if effective_model and effective_model != "default":
         model_opt = next((row for row in options if isinstance(row, dict) and row.get("category") == "model"), None)
         offered_models = flat_option_values(model_opt)
@@ -134,6 +143,10 @@ def configure_session(
                         effective_effort = effective_effort or v
                     elif k and v and k not in effective_options:
                         effective_options[k] = v
+            else:
+                resolved = resolve_acp_model_choice(effective_model, flat_option_rows(model_opt))
+                if resolved is not None:
+                    effective_model = resolved
 
     if effective_model and effective_model != "default":
         choose("model", effective_model, "model")

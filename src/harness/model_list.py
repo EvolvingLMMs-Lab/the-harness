@@ -17,6 +17,81 @@ from .core.procs import file_lock
 from harness.runtime.decision.model import valid_effort
 
 _LEGACY_PARAM_MODEL = re.compile(r"^([^\[\]]+)\[([^\[\]]*=[^\[\]]*)\]$")
+_CONTEXT_BRACKET_SUFFIX = re.compile(r"\[\d+(?:\.\d+)?[km]\]$", re.IGNORECASE)
+_CONTEXT_LABEL_SUFFIX = re.compile(
+    r"\s*(?:\(\s*\d+(?:\.\d+)?\s*[km](?:\s+context)?\s*\)|\[\d+(?:\.\d+)?[km]\]|\b\d+(?:\.\d+)?[km]\s+context\b)\s*$",
+    re.IGNORECASE,
+)
+_GATEWAY_PREFIX = re.compile(r"^(?:[^/]+/)+")
+_DATE_TOKEN = re.compile(r"^20\d{6}$")
+
+
+def _canonical_model_tokens(text: str) -> tuple[str, ...]:
+    """Canonical lowercase alphanumeric tokens for matching an ACP model ID against an
+    option's value or display name across session/new vs session/resume aliases (e.g.
+    ``claude-fable-5-2[1m]`` <-> ``{"value": "fable", "name": "Fable 5.2"}``)."""
+    cleaned = _GATEWAY_PREFIX.sub("", str(text or "").strip())
+    while True:
+        updated = _CONTEXT_LABEL_SUFFIX.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", cleaned.lower()) if tok]
+    if len(tokens) > 1 and tokens[0] == "claude":
+        tokens = tokens[1:]
+    if len(tokens) > 1 and _DATE_TOKEN.fullmatch(tokens[-1]):
+        tokens = tokens[:-1]
+    return tuple(tokens)
+
+
+def resolve_acp_model_choice(wanted: str, choices: list[dict] | None) -> str | None:
+    """Resolve a requested ACP model ID against the currently offered model rows.
+
+    Handles exact matches, context-window bracket suffix variations (e.g. ``[1m]``), and
+    unique alias/display-name matches when an ACP adapter exposes a concrete versioned ID
+    on ``session/new`` (e.g. ``claude-fable-5-2[1m]``) but a family alias with the same
+    display name on ``session/resume`` (e.g. ``{"value": "fable", "name": "Fable 5.2"}``).
+    Returns the offered option value/id when unambiguous, or None if no unique match exists.
+    """
+    target = str(wanted or "").strip()
+    if not target or not choices:
+        return None
+    rows: list[tuple[str, str]] = []
+    for row in choices:
+        if not isinstance(row, dict):
+            continue
+        val = row.get("value") if isinstance(row.get("value"), str) else row.get("id")
+        if not isinstance(val, str) or not val:
+            continue
+        rows.append((val, str(row.get("name") or "")))
+    if not rows:
+        return None
+
+    for val, _ in rows:
+        if val == target:
+            return val
+
+    target_bare = _CONTEXT_BRACKET_SUFFIX.sub("", target).strip()
+    if target_bare:
+        bare_matches = [val for val, _ in rows if _CONTEXT_BRACKET_SUFFIX.sub("", val).strip() == target_bare]
+        if len(bare_matches) == 1:
+            return bare_matches[0]
+
+    target_tokens = _canonical_model_tokens(target)
+    if target_tokens:
+        token_matches = [
+            val
+            for val, name in rows
+            if val != "default"
+            and (
+                _canonical_model_tokens(val) == target_tokens
+                or (name and _canonical_model_tokens(name) == target_tokens)
+            )
+        ]
+        if len(token_matches) == 1:
+            return token_matches[0]
+
+    return None
 
 
 def parse_legacy_cursor_model(model: str) -> tuple[str, str | None, dict[str, str]] | None:
