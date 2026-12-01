@@ -172,6 +172,8 @@ class AgentChat:
             elif ev in ("reply", "done", "error", "asleep", "spending_limit", "deferred", "interrupted"):
                 saw_turn_end = True
             yield {**row, "agent_chat": self.chat}
+        if saw_turn_end:
+            self._opened()
         if self._sync_meta(payload.get("meta")):
             yield self._meta_record()
         now = control.live(payload)
@@ -334,9 +336,19 @@ class AgentChat:
                 elif row.get("event") in ("reply", "done", "error", "asleep", "spending_limit", "deferred", "interrupted"):
                     saw_turn_end = True
                 yield {**row, "agent_chat": self.chat}
+            if saw_turn_end:
+                self._opened()
             yield from self._control(answer, saw_turn_end=saw_turn_end)
             self.wake.wait(FAST if self.status == "RUNNING" or self.live or self.queue["queued"] else POLL)
             self.wake.clear()
+
+    def _opened(self) -> None:
+        """What was said while the chat is on screen is read: the list does not count it as
+        new (it said "4 new" of a chat just read in full)."""
+        try:
+            self.client.post("opened", {"chat": self.chat})
+        except Exception:  # noqa: BLE001 - the count is a convenience; the chat goes on
+            pass
 
     def _control(self, answer, *, saw_turn_end: bool = False):
         """What the host's conversation control says now, as records when it changed: the
