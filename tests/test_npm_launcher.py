@@ -1,6 +1,7 @@
 """The npm launcher preserves a child's exit status, including POSIX signals."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -32,10 +33,15 @@ class LauncherExitTests(unittest.TestCase):
             root = Path(directory)
             ready = root / "ready"
             interpreter = root / "python"
-            interpreter.write_text(
-                f"#!{sys.executable}\nimport os, signal, sys, time\n"
+            program = root / "interpreter.py"
+            program.write_text(
+                "import os, signal, sys, time\n"
                 "if '-c' in sys.argv:\n    print('3.12')\n    sys.exit(0)\n"
                 + body + "\n", encoding="utf-8")
+            # sh runs this Python: a #! line cannot hold a path with spaces (an app bundle's
+            # runtime), and exec keeps the process the launcher signals.
+            interpreter.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(program))} \"$@\"\n",
+                                   encoding="utf-8")
             interpreter.chmod(0o755)
             env = {key: os.environ[key] for key in ("PATH", "LANG", "TMPDIR") if key in os.environ}
             env.update(HARNESS_PYTHON=str(interpreter), AUDIT_READY=str(ready))
