@@ -283,6 +283,36 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "learn_skill": (
+        "Author and admit a reusable executable skill into your library (`SKILL.md`, `program.py`, `test.py`). "
+        "The host runs `test` in a fresh stdlib interpreter before admitting; failing tests are rejected.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Short snake_case skill name."},
+                "description": {"type": "string", "description": "One-line summary of when to use the skill."},
+                "body": {"type": "string", "description": "Concise SKILL.md usage documentation."},
+                "code": {"type": "string", "description": "Python module defining main(event=None, **args) (stdlib only)."},
+                "test": {"type": "string", "description": "Python stdlib self-test calling main(...) and raising on failure."},
+            },
+            "required": ["name", "description", "code", "test"],
+            "additionalProperties": False,
+        },
+    ),
+    "run_skill": (
+        "Execute a verified learned skill in this chat's bound place, recording real usage and success rate "
+        "toward skill promotion (`effective`) and automatic Behavior Tree compilation.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Learned skill name to execute."},
+                "args": {"type": "object", "description": "Optional keyword arguments passed to the skill entrypoint."},
+                "event": {"type": "object", "description": "Optional triggering event payload passed to main(event, **args)."},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    ),
 }
 
 
@@ -432,6 +462,8 @@ class Session:
         return not (self.place or {}).get("others") and self.authority != "other"
 
     def _live(self, text, reasoning) -> None:
+        if getattr(self, "_silent_only", False) and (text is not None or reasoning is not None):
+            return
         if self.on_live is not None:
             self.on_live(text, reasoning)
 
@@ -559,7 +591,8 @@ class Session:
                 "- Reply in plain text to communicate directly and end the turn.",
                 "- Call the provided `life__*` host tools directly for live state, memory, scoped per-place",
                 "  collaboration norms (`life__norm`), persistent intentions/ideas (`life__intend`), calendar,",
-                "  persona, place policy, artifacts, skills, and reaction tree evolution.",
+                "  persona, place policy, artifacts, executable skills (`life__learn_skill`, `life__run_skill`,",
+                "  `life__read_skill`), and reaction tree evolution (`life__tree_evolve`).",
             ]
             if not in_shared:
                 lines.extend([
@@ -622,6 +655,10 @@ class Session:
             tool_lines.append('- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)')
         if "read_skill" in self.extras and self._has_identity_skills():
             tool_lines.append('- life.read_skill(name) -> {"skill": text}')
+        if "learn_skill" in self.extras and self.authority != "other":
+            tool_lines.append('- life.learn_skill(name, description, body="", code="", test="") -> self-test & admit a reusable skill')
+        if "run_skill" in self.extras and self.authority != "other":
+            tool_lines.append('- life.run_skill(name, args=None, event=None) -> run a learned skill and record usage toward promotion')
         if self.place is not None and bool(self.place.get("verbs")):
             tool_lines.append("- life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space")
         return "\n".join([
@@ -1193,6 +1230,8 @@ class Session:
             silent_note = getattr(self, "_silent_tool_note", None)
             if silent_note is None:
                 silent_note = parse_silent_done(raw_text)
+            if silent_note is None and getattr(self, "_silent_only", False):
+                silent_note = raw_text or "quiet review done"
             if silent_note is not None:
                 self._thought = ""
                 self._step_thought = ""
@@ -1445,18 +1484,24 @@ class Session:
             file_paths, file_notes = self._prepare_attachments(files)
             return self._execute_turn(base + file_notes, file_paths=file_paths)
 
-    def wake(self, why, events, *, summary=None):
+    def wake(self, why, events, *, summary=None, silent_only: bool = False):
         """Autonomous wake turn for this chat: single brain evaluates events and either acts,
-        replies, or silently ends with <done>."""
+        replies, or silently ends with <done>. When `silent_only=True` (e.g. ACP quiet learning
+        review), streaming live bubbles and visible `reply` events are suppressed."""
         self._job_kind = "wake"
-        with file_lock(self.directory / ".turn.lock", blocking=False):
-            self._open()
-            told = {"woken_because": why, "events": events}
-            if summary:
-                told["older_events_summary"] = summary
-            self._event("woken", why=why, events=len(events), **({"summarized": True} if summary else {}))
-            prompt = "What happened:\n" + json.dumps(told, ensure_ascii=False)
-            return self._execute_turn(prompt)
+        self._silent_only = bool(silent_only)
+        try:
+            with file_lock(self.directory / ".turn.lock", blocking=False):
+                self._open()
+                told = {"woken_because": why, "events": events}
+                if summary:
+                    told["older_events_summary"] = summary
+                self._event("woken", why=why, events=len(events), **({"summarized": True} if summary else {}))
+                prompt = "What happened:\n" + json.dumps(told, ensure_ascii=False)
+                result = self._execute_turn(prompt)
+                return None if silent_only else result
+        finally:
+            self._silent_only = False
 
     def steer(self, text: str, *, files=(), client_id=None) -> bool:
         """Deliver a live mid-turn user message straight into the running TaskRun's Notices
