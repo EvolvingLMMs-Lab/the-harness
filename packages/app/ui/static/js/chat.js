@@ -304,6 +304,10 @@ export function deriveFeedModel(records, ctx = {}) {
             } else {
                 push({ kind: 'html', html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
             }
+        } else if (ev === 'commentary') {
+            if (r.text) {
+                push({ kind: 'html', html: `<div class="pe say commentary" data-seq="${r.seq}"><small>${esc(ctx.name)}</small><div class="md">${markdown(r.text)}</div></div>` })
+            }
         } else if (ev === 'reply') {
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`

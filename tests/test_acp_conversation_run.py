@@ -138,6 +138,39 @@ for raw in sys.stdin:
         text = "\n".join(b.get("text", "") for b in params.get("prompt") or [] if b.get("type") == "text")
         sess = sessions.get(sid) or {}
 
+        if "DO_COMMENTARY_ONLY_WITH_TOOL" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Running the check now."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-c2", "kind": "execute",
+                "title": "Run pytest", "rawInput": {"CommandLine": "pytest"}, "status": "completed",
+                "rawOutput": {"exitCode": 0, "stdout": "ok"},
+            }}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 10}}})
+            continue
+
+        if "DO_COMMENTARY_BEFORE_TOOL" in text:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Sure, I will read notes/16 first."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-c1", "kind": "read",
+                "title": "Read notes/16.md", "rawInput": {"path": "notes/16.md"}, "status": "in_progress",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "tc-c1", "kind": "read",
+                "status": "completed", "rawOutput": "section 7 content",
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Synthesizing section 7..."},
+            }}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Finished reading notes/16."},
+            }}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 40, "outputTokens": 20}}})
+            continue
+
         if "DO_CHRONOLOGICAL_FLOW" in text:
             # Segment 1: think -> bare tool_call -> enriched tool_call_update -> string output
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
@@ -1122,6 +1155,106 @@ class AcpConversationRunTests(unittest.TestCase):
         finally:
             run_other.close()
             t2.join(timeout=5)
+
+    def test_chronological_commentary_flushes_before_tools_and_clears_live_text(self):
+        from harness.tui import agent as tui_agent
+        from harness_agent.chats import Chats
+        from harness_agent.life import Life
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        env_home = str(self.root / "home-commentary")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("default", create=True)
+            chats = Chats(identity)
+            project_dir = self.root / "commentary-project"
+            project_dir.mkdir()
+            life = Life(identity)
+            life.chats = chats
+            life.clock = time.time
+
+            live_snapshots: list[dict] = []
+            orig_live = life._live
+            orig_step = life._set_live_step
+
+            def spy_live(chat, text, reasoning):
+                orig_live(chat, text, reasoning)
+                snap = life.live.get(chat)
+                live_snapshots.append(dict(snap) if snap else {})
+
+            def spy_step(chat, step):
+                orig_step(chat, step)
+                snap = life.live.get(chat)
+                live_snapshots.append(dict(snap) if snap else {})
+
+            life._live = spy_live
+            life._set_live_step = spy_step
+
+            def runner_factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+                r = AcpConversationRun(
+                    _DummyConfig(),
+                    run_dir,
+                    [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+                    cwd=project_dir,
+                    restore=restore,
+                    authority=authority,
+                    peer_pool=self.pool,
+                )
+                return r, (lambda: None), (lambda: None)
+
+            class _DummyModel:
+                model = "acp:claude-acp"
+                images = True
+
+            sess = Session(
+                identity,
+                _DummyModel(),
+                session="main",
+                chats=chats,
+                runner_factory=runner_factory,
+            )
+            sess.on_live = lambda text, reasoning: life._live("main", text, reasoning)
+            sess.on_live_step = lambda step: life._set_live_step("main", step)
+            sess.on_trace_step = life.task_rows("main")
+            try:
+                reply = sess.turn("DO_COMMENTARY_BEFORE_TOOL")
+                self.assertIn("Sure, I will read notes/16 first.", reply)
+                self.assertIn("Finished reading notes/16.", reply)
+
+                recs = chats.read("main", after=0, limit=100)
+                visible = [r for r in recs if r.get("event") in ("commentary", "task_step", "reply")]
+                self.assertEqual(
+                    [r.get("event") for r in visible],
+                    ["commentary", "task_step", "task_step", "reply"],
+                )
+                self.assertEqual(visible[0]["text"], "Sure, I will read notes/16 first.")
+                self.assertEqual(visible[1]["kind"], "skill")
+                self.assertEqual(visible[2]["kind"], "thought")
+                # Final reply must contain only the post-tool answer (no duplicate commentary).
+                self.assertEqual(visible[3]["text"], "Finished reading notes/16.")
+
+                # Once the tool starts, live.text must be cleared so active tool and post-tool
+                # reasoning never carry stale pre-tool commentary text.
+                for snap in live_snapshots:
+                    if snap.get("step"):
+                        self.assertEqual(snap.get("text") or "", "", f"stale live.text during tool step: {snap!r}")
+                    if str(snap.get("reasoning") or "").strip():
+                        self.assertEqual(snap.get("text") or "", "", f"stale live.text during post-tool reasoning: {snap!r}")
+
+                # TUI renders commentary as Markdown answer without ending the turn.
+                tui_lines = tui_agent.lines(visible[0])
+                self.assertEqual(tui_lines, [("answer", "Sure, I will read notes/16 first.")])
+
+                # Commentary-only turn (no trailing text after tool) emits no blank reply bubble.
+                before_seq = recs[-1]["seq"]
+                sess.turn("DO_COMMENTARY_ONLY_WITH_TOOL")
+                recs2 = chats.read("main", after=before_seq, limit=100)
+                self.assertEqual(
+                    [r.get("event") for r in recs2 if r.get("event") in ("commentary", "task_step", "reply")],
+                    ["commentary", "task_step"],
+                )
+            finally:
+                sess.close()
 
 
 if __name__ == "__main__":

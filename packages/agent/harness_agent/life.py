@@ -3054,7 +3054,7 @@ class Life:
             who, title = "owner", job.data.get("text")
         else:
             who, title = "own", "; ".join(job.data.get("why") or [])
-        if not outcomes and not [r for r in rows if r["event"] in ("reply", "done")]:
+        if not outcomes and not [r for r in rows if r["event"] in ("reply", "commentary", "done")]:
             return
         self.calendar.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
                           place=self.chats.meta(chat).get("place"),

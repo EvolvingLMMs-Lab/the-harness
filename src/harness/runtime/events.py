@@ -215,6 +215,7 @@ EVENTS = {
     "span_update": {"source": "harness", "shown": False},
     "span_end": {"source": "harness", "shown": False},
     "thought_segment": {"source": "agent", "shown": False},
+    "commentary": {"source": "agent", "shown": True},
     "model_text": {"source": "agent", "shown": False},
     "mcp_submitted": {"source": "agent", "shown": False},
     "mcp_dispatched": {"source": "agent", "shown": False},

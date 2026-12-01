@@ -1542,3 +1542,83 @@ test('general.thinking modes (collapsed, expanded, hidden) govern streaming, aut
         setLanguage(prevLang)
     }
 })
+
+test('chronological commentary settles above tools so post-tool thinking keeps activity group live with spinner', () => {
+    const prevLang = language()
+    setLanguage('zh')
+    try {
+        const countSpins = () => feed.querySelectorAll('.spin').length
+        const recsDuringTools = [
+            { seq: 1, event: 'user', text: '推进这个项目', time: 100 },
+            { seq: 2, event: 'commentary', text: '可以。我先把 notes/16 读完，然后直接开工。', time: 101 },
+            { seq: 3, event: 'task_step', kind: 'skill', skill: 'read', label: 'Read paper_fixed.txt', ok: true, time: 105 },
+        ]
+
+        // 1. After tool completes and model enters long thinking (live.text cleared, live.step null, live.reasoning active):
+        //    Commentary stays settled ABOVE the open activity group; activity group shows spinner + 思考中 (NOT settled ✓ 已工作).
+        assert.equal(
+            deriveFeedModel(recsDuringTools, {
+                name: 'fable',
+                thinking: 'collapsed',
+                busy: true,
+                live: { text: '', reasoning: 'Analyzing Appendix A...', since: 106 },
+            }).phase,
+            'activity_group',
+        )
+        draw(makeApp({
+            chat: 'chat-chrono-commentary',
+            records: recsDuringTools,
+            live: { text: '', reasoning: 'Analyzing Appendix A...', since: 106 },
+            busy: true,
+            now: 120,
+        }))
+        assert.equal(countSpins(), 1, 'must render exactly 1 spinner during post-tool thinking')
+        assert.equal(feed.querySelectorAll('.pe.say.live').length, 0, 'commentary must not show blinking streaming cursor')
+        const commentaryEl = feed.querySelector('.pe.say.commentary')
+        assert.ok(commentaryEl, 'commentary renders as settled assistant block')
+        const actSummary = () => feed.querySelector('details.act').children[0]
+        assert.ok(actSummary(), 'activity group renders below commentary')
+        assert.match(actSummary().textContent, /思考中/)
+        assert.doesNotMatch(actSummary().textContent, /已工作/)
+        const textOrder = feed.children.map((c) => c.textContent).join('\n')
+        assert.ok(
+            textOrder.indexOf('可以。我先把 notes/16 读完') < textOrder.indexOf('思考中'),
+            `commentary must appear above live activity group, got:\n${textOrder}`,
+        )
+
+        // 2. While waiting for first token after tool completes (live is null, busy is true):
+        //    Activity group stays live with spinner + 工作中 (never prematurely ✓ 已工作).
+        draw(makeApp({
+            chat: 'chat-chrono-commentary',
+            records: recsDuringTools,
+            live: null,
+            busy: true,
+            now: 125,
+        }))
+        assert.equal(countSpins(), 1)
+        assert.match(actSummary().textContent, /工作中/)
+        assert.doesNotMatch(actSummary().textContent, /已工作/)
+
+        // 3. Once final reply arrives, activity group settles to ✓ 已工作 between commentary and reply.
+        const recsDone = [
+            ...recsDuringTools,
+            { seq: 4, event: 'reply', text: '读完了，下面是下一步方案。', time: 130 },
+        ]
+        draw(makeApp({
+            chat: 'chat-chrono-commentary',
+            records: recsDone,
+            live: null,
+            busy: false,
+            now: 131,
+        }))
+        assert.equal(countSpins(), 0)
+        assert.match(actSummary().textContent, /已工作/)
+        const finalOrder = feed.children.map((c) => c.textContent).join('\n')
+        const idxC = finalOrder.indexOf('可以。我先把 notes/16 读完')
+        const idxA = finalOrder.indexOf('已工作')
+        const idxR = finalOrder.indexOf('读完了，下面是下一步方案。')
+        assert.ok(idxC >= 0 && idxA > idxC && idxR > idxA, `expected commentary -> settled tools -> reply, got:\n${finalOrder}`)
+    } finally {
+        setLanguage(prevLang)
+    }
+})

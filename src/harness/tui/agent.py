@@ -727,7 +727,7 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         badges = _file_badges(record.get("files"))
         attached = (("  " if text else "") + badges) if badges else ""
         return [(f"› {text}{attached}{channel}", "bold")]
-    if kind == "reply":
+    if kind in ("reply", "commentary"):
         out = []
         reasoning = str(record.get("reasoning") or "").strip()
         if reasoning and mode == "expanded":
@@ -1134,8 +1134,8 @@ def details(records, *, live: dict | None = None) -> list:
                     rest.extend(["", *body_lines])
             else:
                 rest = body_lines
-        elif kind == "reply":
-            head = "reply"
+        elif kind in ("reply", "commentary"):
+            head = "commentary" if kind == "commentary" else "reply"
             reasoning = str(record.get("reasoning") or "").strip()
             body_lines = str(record.get("text") or "").splitlines()
             if reasoning:

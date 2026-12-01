@@ -473,6 +473,11 @@ class Session:
             body = self._raw if getattr(self._task_run, "native_agent", False) else ""
             self._live(body, "")
             return
+        if kind == "text_clear":
+            self._raw = ""
+            self._live_suppressed = False
+            self._live("", self._thought)
+            return
         if kind == "reasoning":
             if piece and self._thought_started is None:
                 self._thought_started = time.monotonic()
@@ -994,6 +999,20 @@ class Session:
                         memory_revision=self.memory["revision"],
                         messages=_strip_image_bytes(row.get("new_messages") or []))
             return
+        if ev == "commentary":
+            seg_text = str(row.get("text") or "").strip()
+            self._raw = ""
+            self._live_suppressed = False
+            if self._inline_title_active and seg_text:
+                extracted, clean_body = extract_inline_title(seg_text)
+                if extracted:
+                    self._apply_inline_title(extracted)
+                seg_text = clean_body.strip() or seg_text
+            with self.chats.together():
+                if seg_text:
+                    self._event("commentary", text=seg_text, run_seq=row.get("seq"))
+                self._live("", self._thought)
+            return
         if ev == "thought_segment":
             self._thought = ""
             self._step_thought = ""
@@ -1211,6 +1230,17 @@ class Session:
                 text = clean_body.strip() or raw_text
             else:
                 text = raw_text
+            if not text and row.get("commentary_recorded"):
+                self._thought = ""
+                self._step_thought = ""
+                self._thought_started = None
+                self._thought_ended = None
+                self._reply_emitted = True
+                with self.chats.together():
+                    self._live(None, None)
+                self._sync_state_messages()
+                self._save()
+                return
             if row.get("thoughts_recorded") or (self._thought_segments_emitted and not self._thought.strip()):
                 thought = ""
             else:

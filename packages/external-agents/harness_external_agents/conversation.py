@@ -906,6 +906,7 @@ class AcpConversationRun:
             self._turn_future = turn_future
 
             reply_chunks: list[str] = []
+            current_reply_chunks: list[str] = []
             live_buffered: list[str] = []
             live_streaming_unlocked = False
             current_thought: list[str] = []
@@ -913,6 +914,7 @@ class AcpConversationRun:
             thought_started: float | None = None
             saw_tools = False
             emitted_thought_segments = 0
+            emitted_commentary_segments = 0
             had_text_before_tool = False
             lost_error: str | None = None
 
@@ -944,6 +946,20 @@ class AcpConversationRun:
                     if callable(self.on_live):
                         self.on_live("reasoning_clear", "")
 
+            def _flush_commentary_segment() -> None:
+                nonlocal emitted_commentary_segments, live_streaming_unlocked
+                if not current_reply_chunks and not live_buffered:
+                    return
+                seg_text = "".join(current_reply_chunks).strip()
+                current_reply_chunks.clear()
+                live_buffered.clear()
+                live_streaming_unlocked = False
+                if seg_text and self._silent_note is None and parse_silent_done(seg_text) is None:
+                    self.trace.emit("commentary", text=seg_text)
+                    emitted_commentary_segments += 1
+                if callable(self.on_live):
+                    self.on_live("text_clear", "")
+
             try:
                 while not turn_future.done() or not self._updates.empty():
                     try:
@@ -964,9 +980,11 @@ class AcpConversationRun:
                                 if had_text_before_tool:
                                     if reply_chunks and not reply_chunks[-1].endswith("\n") and not piece.startswith("\n"):
                                         reply_chunks.append("\n\n")
-                                        _emit_live_text("\n\n")
+                                        if not emitted_commentary_segments:
+                                            _emit_live_text("\n\n")
                                     had_text_before_tool = False
                                 reply_chunks.append(piece)
+                                current_reply_chunks.append(piece)
                                 _emit_live_text(piece)
                             else:
                                 if thought_started is None:
@@ -977,6 +995,7 @@ class AcpConversationRun:
                                     self.on_live("reasoning", piece)
                     elif ukind in ("tool_call", "tool_call_update"):
                         _flush_thought_segment()
+                        _flush_commentary_segment()
                         saw_tools = True
                         if reply_chunks:
                             had_text_before_tool = True
@@ -1045,7 +1064,13 @@ class AcpConversationRun:
 
                 self.messages.append({"role": "assistant", "content": reply_text})
                 self._save()
-                self.trace.emit("agent_message", text=reply_text, thoughts_recorded=bool(emitted_thought_segments))
+                final_text = "".join(current_reply_chunks).strip() if emitted_commentary_segments else reply_text
+                self.trace.emit(
+                    "agent_message",
+                    text=final_text,
+                    thoughts_recorded=bool(emitted_thought_segments),
+                    **({"commentary_recorded": True} if emitted_commentary_segments else {}),
+                )
                 self._in_turn = False
                 self.status = "IDLE"
                 if callable(self.on_turn_done):
