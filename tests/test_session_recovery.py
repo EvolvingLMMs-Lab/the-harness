@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
+import helpers  # noqa: F401
 from harness.core.episodes import Follow, read_records
 from harness.core.trace import Trace
 from harness.host import client, http, sessions

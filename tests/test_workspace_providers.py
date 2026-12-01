@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import helpers  # noqa: F401
 import harness
 from harness.host.workspaces import Workspaces, WorkspaceProvider
 from harness.runtime.execution import skills

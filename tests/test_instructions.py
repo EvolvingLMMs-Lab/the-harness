@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness import instructions
 
 

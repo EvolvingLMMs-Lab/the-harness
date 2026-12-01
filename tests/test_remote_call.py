@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import URLError
 
+import helpers  # noqa: F401
 from harness.host import client
 
 from harness.core.remote import RemoteEnvironment

@@ -3,6 +3,7 @@ intra-turn reasoning_details/reasoning_content passback, and OpenRouter cache_co
 import json
 import unittest
 
+import helpers  # noqa: F401
 from harness.runtime.decision.model import ChatModel, _read_sse
 
 

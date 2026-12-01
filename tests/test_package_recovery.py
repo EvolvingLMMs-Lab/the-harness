@@ -6,6 +6,7 @@ import stat
 from unittest import mock
 
 from test_packages import Temporary, make_package, ROOT
+import helpers  # noqa: F401
 from harness.packages import manifest, state
 from harness.packages.manager import PackageBusy, Packages
 from harness.packages.registry import Registry, RegistryError, publish

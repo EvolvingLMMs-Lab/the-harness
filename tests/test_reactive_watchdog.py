@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 
+import helpers  # noqa: F401
 from harness.runtime.reactive import rules
 
 

@@ -21,6 +21,7 @@ import time
 from types import SimpleNamespace
 import unittest
 
+import helpers  # noqa: F401
 from harness.sdk import TaskConfig
 from harness.embodiments import KINDS
 from harness.runtime.decision import loop as decisions

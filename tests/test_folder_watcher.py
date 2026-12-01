@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness_agent import places
 
 

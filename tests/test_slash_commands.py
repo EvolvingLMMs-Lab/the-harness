@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import helpers  # noqa: F401
 from harness_agent import commands as slash_commands
 from harness_agent.life import Life
 from harness_agent.state import Identity

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "src")]
 
 from test_packages import Temporary  # noqa: E402
+import helpers  # noqa: F401
 from harness.packages import archive, sources  # noqa: E402
 from harness.packages.libraries import destination  # noqa: E402
 from harness.runtime.learning.learner import Learner, candidate, libraries  # noqa: E402

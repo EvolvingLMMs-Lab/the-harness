@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import helpers  # noqa: F401
 from harness import cli
 
 

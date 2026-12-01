@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
+import helpers  # noqa: F401
 from harness.sdk import Problem
 from harness_agent import places as places_module
 from harness_agent.life import Life

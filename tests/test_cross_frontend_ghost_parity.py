@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import unittest
 
+import helpers  # noqa: F401
 from harness.runtime.safety import approval as approval_ssot
 from harness.tui import agent as tui_agent
 from harness_agent.cli import format_cli_approval

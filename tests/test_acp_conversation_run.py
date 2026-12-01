@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "packages" / "external-agents"))
 sys.path.insert(0, str(ROOT / "packages" / "agent"))
 
+import helpers  # noqa: F401
 from harness_external_agents.acp_runtime import SharedPeerPool  # noqa: E402
 from harness_external_agents.conversation import AcpConversationRun  # noqa: E402
 

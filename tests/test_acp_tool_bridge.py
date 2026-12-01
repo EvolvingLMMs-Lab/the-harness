@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "packages" / "external-agents"))
 
+import helpers  # noqa: F401
 from harness_external_agents.tool_bridge import HostToolServer  # noqa: E402
 
 

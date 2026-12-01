@@ -15,6 +15,7 @@ import time
 import unittest
 from types import SimpleNamespace
 
+import helpers  # noqa: F401
 from harness import settings as core_settings
 from harness.core.trace import Trace
 from harness.host.workers import LIMITS as WORKER_LIMITS, WorkerPool

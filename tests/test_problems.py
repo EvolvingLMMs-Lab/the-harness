@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness import extensions, problems
 from harness.host import DATA_FORMAT, check_data, mark_data, stamp_file
 from harness.host.client import RemoteError

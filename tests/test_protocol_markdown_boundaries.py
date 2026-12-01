@@ -2,6 +2,7 @@
 and SSOT whole-message `<done>` silent-end semantics."""
 import unittest
 
+import helpers  # noqa: F401
 from harness.runtime.decision import protocol
 
 

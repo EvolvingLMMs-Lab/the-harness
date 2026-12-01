@@ -7,6 +7,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
+import helpers  # noqa: F401
 from harness import config, core, model_list, providers, settings
 from harness.sdk import atomic_read_bytes, atomic_read_text, atomic_write
 from harness_agent import cli as agent_cli

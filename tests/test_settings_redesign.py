@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+import helpers  # noqa: F401
 from harness import settings as core_settings, spending
 from harness.runtime.decision.model import ChatReply
 from harness.runtime.decision.thoughts import Thought

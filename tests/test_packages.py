@@ -20,6 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
+import helpers  # noqa: F401
 from harness import __version__  # noqa: E402
 from harness.packages import archive, manifest, sources, versions  # noqa: E402
 from harness.packages.manager import MissingPackage, Packages, activate  # noqa: E402

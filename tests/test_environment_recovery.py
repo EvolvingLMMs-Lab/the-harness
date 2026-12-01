@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import helpers  # noqa: F401
 from harness.packages import environments
 from harness import tui
 

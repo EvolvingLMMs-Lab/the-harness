@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness.runtime.execution import entries
 from harness.runtime.execution import session as sessions
 from harness.runtime.execution import skills

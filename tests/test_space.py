@@ -12,6 +12,7 @@ import uuid
 
 from agent_space import End
 
+import helpers  # noqa: F401
 from harness.core.contracts import Observation
 from harness.core.codec import EpisodeCursor
 from harness.core.worker import WORKER_METHODS, BenchWorker, create_server

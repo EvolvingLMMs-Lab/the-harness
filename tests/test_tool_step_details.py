@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness.tui import agent as tui_agent
 from harness.tui import control as tui_control
 from harness.tui.chat import Chat as TuiChat

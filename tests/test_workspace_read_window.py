@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import helpers  # noqa: F401
 from harness.core import ssh as core_ssh
 from harness.runtime.events import sanitize_skill_args, summarize_skill_result
 from harness.tui.agent import _skill_label

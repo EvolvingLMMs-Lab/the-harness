@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness import cli as harness_cli
 from harness import settings as harness_settings
 from harness import terminal

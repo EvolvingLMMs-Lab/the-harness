@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import helpers  # noqa: F401
 from harness.tui import control as tui_control
 from harness_agent.chats import Chats
 from harness_agent.life import Life

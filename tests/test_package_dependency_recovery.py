@@ -2,6 +2,7 @@
 from unittest import mock
 
 from test_packages import Temporary, make_package
+import helpers  # noqa: F401
 from harness import __version__
 from harness.packages import state
 from harness.packages.registry import Registry

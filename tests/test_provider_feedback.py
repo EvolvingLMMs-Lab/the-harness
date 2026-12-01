@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
+import helpers  # noqa: F401
 from harness.runtime.decision.model import ChatModel, _provider_errors
 
 

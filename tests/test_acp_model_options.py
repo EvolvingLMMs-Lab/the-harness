@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import helpers  # noqa: F401
 from harness import model_list, onboarding, providers
 from harness.config import dumps
 from harness_agent.chats import Chats

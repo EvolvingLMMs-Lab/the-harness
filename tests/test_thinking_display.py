@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import helpers  # noqa: F401
 from harness.settings import SCHEMA, Settings
 from harness.tui import agent as tui_agent
 from harness.tui.chat import Chat as TuiChat

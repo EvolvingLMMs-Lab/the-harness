@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "src"), str(ROOT / "packages" / "mcp-server")]
 
+import helpers  # noqa: F401
 from harness.services.mcp import McpClient, McpError  # noqa: E402
 from harness_mcp_server import server as mcp  # noqa: E402
 

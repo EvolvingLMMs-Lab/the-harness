@@ -7,6 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import helpers  # noqa: F401
 from harness.core.http import RequestCancellation
 from harness.runtime.decision.model import ChatModel
 

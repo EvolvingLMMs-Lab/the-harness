@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import helpers  # noqa: F401
 from harness.runtime.decision.protocol import may_be_silent_done_prefix, parse_silent_done
 
 
