@@ -211,6 +211,39 @@ def _tool_result_from_update(update: dict, *, skill: str = "") -> dict:
     return {}
 
 
+def _is_owner_approval_denial(reason: str) -> bool:
+    """Whether a refusal came from an owner approval prompt rather than an automatic safety refusal."""
+    low = str(reason or "").strip().lower()
+    return low.startswith("approval ")
+
+
+def _build_refusal_continuation_prompt(refusals: list[dict[str, str]]) -> str:
+    """One-shot continuation sent to an ACP agent when a safety refusal aborted the turn before any reply."""
+    lines = [
+        "[System notice: the previous turn ended without a reply after a tool call was blocked by safety policy.]",
+    ]
+    for item in refusals[-3:]:
+        target = str(item.get("target") or "action").strip()
+        reason = str(item.get("reason") or "not allowed").strip()
+        lines.append(f"- Blocked: {target} ({reason})")
+    lines.append(
+        "Do not retry, rephrase, or circumvent the blocked action. "
+        "Reply concisely to the user with what you found so far and what was blocked."
+    )
+    return "\n".join(lines)
+
+
+def _format_refusal_fallback(refusals: list[dict[str, str]]) -> str:
+    """Concise factual fallback reply when an ACP turn ends empty after a permission refusal."""
+    last = refusals[-1]
+    target = str(last.get("target") or "action").strip()
+    reason = str(last.get("reason") or "").strip()
+    prefix = "Action not approved" if _is_owner_approval_denial(reason) else "Action blocked by safety policy"
+    if reason:
+        return f"{prefix}: {target} ({reason})."
+    return f"{prefix}: {target}."
+
+
 class AcpConversationRun:
     """Thin-client ACP conversation runner matching `TaskRun`'s interactive lifecycle."""
 
@@ -312,6 +345,7 @@ class AcpConversationRun:
         self._active_tools: dict[str, dict[str, Any]] = {}
         self._suppressed_tools: set[str] = set()
         self._pending_permissions: set[Any] = set()
+        self._turn_refusals: list[dict[str, str]] = []
         self._host_tools: dict[str, Any] = {}
         self._tool_server: HostToolServer | None = None
         self._replaying = False
@@ -498,6 +532,15 @@ class AcpConversationRun:
                 if is_bridge and "end_turn_silent" in title_low:
                     self._reply_permission(identifier, allow_id)
                 else:
+                    with self._lock:
+                        self._turn_refusals.append(
+                            {
+                                "id": str(tool.get("toolCallId") or identifier),
+                                "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
+                                "effect": "",
+                                "reason": "beyond its authority",
+                            }
+                        )
                     self._reply_permission(identifier, reject_id)
                 return
             if is_bridge:
@@ -543,8 +586,27 @@ class AcpConversationRun:
                 if self._closing or self._cancelling:
                     self._reply_permission(identifier, None)
                     return
+                if not accepted:
+                    with self._lock:
+                        self._turn_refusals.append(
+                            {
+                                "id": request["id"],
+                                "target": str(request.get("target") or request.get("tool") or request.get("kind") or "action"),
+                                "effect": str(request.get("effect") or ""),
+                                "reason": str(reason or "not allowed"),
+                            }
+                        )
                 self._reply_permission(identifier, allow_id if accepted else reject_id)
                 return
+            with self._lock:
+                self._turn_refusals.append(
+                    {
+                        "id": request["id"],
+                        "target": str(request.get("target") or request.get("tool") or request.get("kind") or "action"),
+                        "effect": str(request.get("effect") or ""),
+                        "reason": "no approval handler",
+                    }
+                )
             self._reply_permission(identifier, reject_id)
         finally:
             with self._lock:
@@ -885,6 +947,14 @@ class AcpConversationRun:
         self._suppressed_tools.clear()
 
     def _run_turn(self, text: str, files: tuple[str, ...]) -> None:
+        recorded_user_text = text
+        refusal_continued = False
+        accumulated_input_tokens = 0
+        accumulated_output_tokens = 0
+        cost_start = float(self._cost or 0.0)
+        with self._lock:
+            self._turn_refusals.clear()
+
         while True:
             self._turns += 1
             self._in_turn = True
@@ -914,8 +984,11 @@ class AcpConversationRun:
                 return
 
             peer = shared.ensure_peer()
-            prompt_blocks = self._build_prompt_blocks(text, files)
-            cost_before = float(self._cost or 0.0)
+            prompt_blocks = (
+                [{"type": "text", "text": text}]
+                if refusal_continued
+                else self._build_prompt_blocks(text, files)
+            )
             turn_future = peer.request("session/prompt", {"sessionId": self._session_id, "prompt": prompt_blocks})
             self._turn_future = turn_future
 
@@ -1029,6 +1102,13 @@ class AcpConversationRun:
                     self._next_prompt = None
                 if steered is not None and not self._closing:
                     text, files = steered
+                    recorded_user_text = text
+                    refusal_continued = False
+                    accumulated_input_tokens = 0
+                    accumulated_output_tokens = 0
+                    cost_start = float(self._cost or 0.0)
+                    with self._lock:
+                        self._turn_refusals.clear()
                     continue
 
                 if self._cancelling or self._closing or answer.get("stopReason") == "cancelled":
@@ -1044,18 +1124,35 @@ class AcpConversationRun:
                 reply_text = "".join(reply_chunks)
                 reasoning_text = "".join(all_thoughts)
                 raw_usage = answer.get("usage") or {}
-                input_tokens = sum(
+                accumulated_input_tokens += sum(
                     int(raw_usage.get(k) or 0) for k in ("inputTokens", "cachedReadTokens", "cachedWriteTokens")
                 )
-                output_tokens = int(raw_usage.get("outputTokens") or 0)
+                accumulated_output_tokens += int(raw_usage.get("outputTokens") or 0)
+
+                silent_note = self._silent_note if self._silent_note is not None else parse_silent_done(reply_text)
+                with self._lock:
+                    refusals = list(self._turn_refusals)
+                if not reply_text.strip() and silent_note is None and refusals:
+                    has_policy_refusal = any(
+                        not _is_owner_approval_denial(r.get("reason") or "") for r in refusals
+                    )
+                    if has_policy_refusal and not refusal_continued and not self._closing and not self._cancelling:
+                        refusal_continued = True
+                        text = _build_refusal_continuation_prompt(refusals)
+                        files = ()
+                        continue
+                    reply_text = _format_refusal_fallback(refusals)
+                    if callable(self.on_live):
+                        self.on_live("text", reply_text)
+
                 with self._lock:
                     ctx_used = self._context_used
                     ctx_win = self._window
                     cost_now = float(self._cost or 0.0)
-                spent = max(0.0, cost_now - cost_before)
+                spent = max(0.0, cost_now - cost_start)
                 usage = {
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
+                    "input_tokens": accumulated_input_tokens,
+                    "output_tokens": accumulated_output_tokens,
                     "multi_step": True,
                     **({"context_tokens": ctx_used} if ctx_used is not None else {}),
                     **({"cost_usd": spent} if spent > 0 else {}),
@@ -1063,8 +1160,7 @@ class AcpConversationRun:
                 }
                 self.trace.emit("model_reply", text=reply_text, reasoning=reasoning_text, usage=usage)
 
-                self.messages.append({"role": "user", "content": text})
-                silent_note = self._silent_note if self._silent_note is not None else parse_silent_done(reply_text)
+                self.messages.append({"role": "user", "content": recorded_user_text})
                 if silent_note is not None:
                     note = silent_note
                     self.messages.append({"role": "assistant", "content": f"[silent: {note}]"})

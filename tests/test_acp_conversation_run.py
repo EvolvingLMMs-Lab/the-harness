@@ -250,6 +250,47 @@ for raw in sys.stdin:
             }}})
             continue
 
+        if "DO_REFUSAL_EMPTY" in text:
+            req_id += 1
+            send({
+                "jsonrpc": "2.0", "id": req_id, "method": "session/request_permission",
+                "params": {
+                    "sessionId": sid,
+                    "toolCall": {
+                        "toolCallId": "perm-ssh-1",
+                        "kind": "execute",
+                        "title": "Get-Content ~/.ssh/config",
+                        "rawInput": {"CommandLine": "Get-Content ~/.ssh/config"},
+                    },
+                    "options": [{"optionId": "allow-1", "kind": "allow_once"}, {"optionId": "reject-1", "kind": "reject_once"}],
+                },
+            })
+            while req_id not in pending_req:
+                reply_line = sys.stdin.readline()
+                if not reply_line:
+                    break
+                rmsg = json.loads(reply_line)
+                if "method" not in rmsg and "id" in rmsg:
+                    pending_req[rmsg["id"]] = rmsg
+            else:
+                outcome = (pending_req.pop(req_id).get("result") or {}).get("outcome") or {}
+                log({"event": "refusal_empty_outcome", "outcome": outcome})
+                # Simulate ACP agents (e.g. agy-cli) that abort the turn with empty text after reject_once.
+                send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 30, "outputTokens": 4}}})
+            continue
+
+        if "the previous turn ended without a reply after a tool call was blocked" in text:
+            log({"event": "refusal_continuation_received", "text": text})
+            if cfg().get("empty_on_continuation"):
+                send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 0}}})
+            else:
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Recovered: ~/.ssh/config was blocked by safety policy."},
+                }}})
+                send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 15, "outputTokens": 12}}})
+            continue
+
         if "DO_PERMISSION" in text:
             req_id += 1
             send({
@@ -1257,6 +1298,108 @@ class AcpConversationRunTests(unittest.TestCase):
                 )
             finally:
                 sess.close()
+
+    def test_safety_refusal_empty_turn_recovers_via_single_continuation(self):
+        """When an ACP agent aborts a turn with empty text after a safety-policy refusal,
+        AcpConversationRun sends one continuation prompt so the agent can reply cleanly
+        instead of emitting a blank assistant bubble."""
+        project_dir = self.root / "proj-refusal-recover"
+        project_dir.mkdir()
+        run = AcpConversationRun(
+            _DummyConfig(agent="acp:agy-cli"),
+            self.root / "run-refusal-recover",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            authority="owner",
+            peer_pool=self.pool,
+        )
+        run.approval_handler = lambda req: (False, "logging in is left to the owner")
+        replies = []
+        done = threading.Event()
+        run.on_turn_done = lambda kind, payload: (replies.append((kind, payload)), done.set())
+        t = self._start_run(run)
+        try:
+            run.send_message("DO_REFUSAL_EMPTY check latest commits")
+            self.assertTrue(done.wait(timeout=10))
+            self.assertEqual(len(replies), 1)
+            self.assertEqual(replies[0][0], "reply")
+            self.assertIn("Recovered: ~/.ssh/config was blocked by safety policy.", replies[0][1])
+            # Conversation history preserves the real user message, not the internal notice.
+            self.assertEqual(run.messages[-2], {"role": "user", "content": "DO_REFUSAL_EMPTY check latest commits"})
+            self.assertEqual(run.messages[-1]["role"], "assistant")
+            self.assertIn("Recovered:", run.messages[-1]["content"])
+            events = self._events()
+            continuations = [e for e in events if e.get("event") == "refusal_continuation_received"]
+            self.assertEqual(len(continuations), 1)
+            self.assertIn("logging in is left to the owner", continuations[0]["text"])
+        finally:
+            run.close()
+            t.join(timeout=5)
+
+    def test_safety_refusal_empty_continuation_falls_back_to_concise_explanation(self):
+        """If even the one-shot continuation produces empty text, fall back to a concise
+        factual explanation naming the blocked action and reason (never blank, never looping)."""
+        project_dir = self.root / "proj-refusal-fallback"
+        project_dir.mkdir()
+        self.behavior_path.write_text(json.dumps({"empty_on_continuation": True}), encoding="utf-8")
+        run = AcpConversationRun(
+            _DummyConfig(agent="acp:agy-cli"),
+            self.root / "run-refusal-fallback",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            authority="owner",
+            peer_pool=self.pool,
+        )
+        run.approval_handler = lambda req: (False, "logging in is left to the owner")
+        replies = []
+        done = threading.Event()
+        run.on_turn_done = lambda kind, payload: (replies.append((kind, payload)), done.set())
+        t = self._start_run(run)
+        try:
+            run.send_message("DO_REFUSAL_EMPTY")
+            self.assertTrue(done.wait(timeout=10))
+            self.assertEqual(len(replies), 1)
+            self.assertEqual(replies[0][0], "reply")
+            self.assertIn("Action blocked by safety policy:", replies[0][1])
+            self.assertIn("logging in is left to the owner", replies[0][1])
+            events = self._events()
+            continuations = [e for e in events if e.get("event") == "refusal_continuation_received"]
+            self.assertEqual(len(continuations), 1)
+        finally:
+            run.close()
+            t.join(timeout=5)
+
+    def test_owner_approval_denial_empty_turn_falls_back_without_reprompting(self):
+        """When the owner explicitly denies an approval card and the ACP agent aborts empty,
+        emit a concise factual fallback immediately without sending a continuation prompt."""
+        project_dir = self.root / "proj-refusal-owner-deny"
+        project_dir.mkdir()
+        run = AcpConversationRun(
+            _DummyConfig(agent="acp:agy-cli"),
+            self.root / "run-refusal-owner-deny",
+            [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+            cwd=project_dir,
+            authority="owner",
+            peer_pool=self.pool,
+        )
+        run.approval_handler = lambda req: (False, "approval denied: owner declined")
+        replies = []
+        done = threading.Event()
+        run.on_turn_done = lambda kind, payload: (replies.append((kind, payload)), done.set())
+        t = self._start_run(run)
+        try:
+            run.send_message("DO_REFUSAL_EMPTY")
+            self.assertTrue(done.wait(timeout=10))
+            self.assertEqual(len(replies), 1)
+            self.assertEqual(replies[0][0], "reply")
+            self.assertIn("Action not approved:", replies[0][1])
+            self.assertIn("approval denied: owner declined", replies[0][1])
+            events = self._events()
+            continuations = [e for e in events if e.get("event") == "refusal_continuation_received"]
+            self.assertEqual(len(continuations), 0)
+        finally:
+            run.close()
+            t.join(timeout=5)
 
 
 if __name__ == "__main__":
