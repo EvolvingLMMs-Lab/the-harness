@@ -33,7 +33,13 @@ class RulesTests(TestCase):
         self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do", own_place=False)[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="desktop", proactive="learn")[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do")[0], "allow")
-        self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="do")[0], "approve")
+        # Connected full-autonomy workspace allows workspace-scoped push/send & cleanup directly
+        # under environment hard boundaries; external publish/pay still require approval.
+        self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="do")[0], "allow")
+        self.assertEqual(check(level="own", effect="delete", place_kind="folder", proactive="do")[0], "allow")
+        self.assertEqual(check(level="own", effect="publish", place_kind="folder", proactive="do")[0], "approve")
+        self.assertEqual(check(level="own", effect="pay", place_kind="folder", proactive="do")[0], "approve")
+        self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="learn")[0], "refuse")
         self.assertEqual(turn_level(["owner", "other"]), "other")
         self.assertEqual(turn_level(["owner", "own"]), "own")
 

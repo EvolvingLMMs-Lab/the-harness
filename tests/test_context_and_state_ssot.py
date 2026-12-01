@@ -40,7 +40,7 @@ class _ScriptedTurnChat:
 
 class ContextAndStateSsotTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self._prev_home = os.environ.get("HARNESS_HOME")
         os.environ["HARNESS_HOME"] = self._tmp.name
 
@@ -93,7 +93,9 @@ class ContextAndStateSsotTests(unittest.TestCase):
             #    and ambient notices MUST NOT gaslight with "Reflex tree: empty".
             msg2_dump = json.dumps(chat.calls[1]["messages"], ensure_ascii=False)
             self.assertIn("PROACTIVE: on on", msg2_dump)
-            self.assertIn("TREE_COUNT: 21 21", msg2_dump)
+            from harness_agent.reactions import BUILTIN
+            expected_count = len(BUILTIN)
+            self.assertIn(f"TREE_COUNT: {expected_count} {expected_count}", msg2_dump)
             self.assertIn("MEM_REV: 1", msg2_dump)
             self.assertNotIn("Reflex tree: empty", msg2_dump)
         finally:
@@ -210,7 +212,8 @@ class ContextAndStateSsotTests(unittest.TestCase):
                 self.assertTrue(res["ok"])
                 snap = json.loads(res["text"])
                 self.assertEqual(snap["proactive_mode"], "on")
-                self.assertEqual(snap["tree"]["total"], 21)
+                from harness_agent.reactions import BUILTIN
+                self.assertEqual(snap["tree"]["total"], len(BUILTIN))
             finally:
                 server.close()
 

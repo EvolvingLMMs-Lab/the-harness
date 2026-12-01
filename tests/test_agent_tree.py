@@ -41,10 +41,11 @@ class TreeTests(TestCase):
         from harness_agent.reactions import BUILTIN, FORMAT, Tree
 
         tree = Tree(self.identity)
-        self.assertEqual(FORMAT, 4)
-        self.assertEqual(len(tree.data["nodes"]), 21)
-        self.assertEqual(len(BUILTIN), 21)
+        self.assertEqual(FORMAT, 5)
+        self.assertEqual(len(tree.data["nodes"]), len(BUILTIN))
+        self.assertEqual(len(BUILTIN), 22)
         self.assertIsNotNone(tree.node("unhandled_world"))
+        self.assertIsNotNone(tree.node("idle_recheck"))
         self.assertIsNone(tree.node("backlog_piled"))
         top_names = [n["name"] for n in tree.level()["nodes"]]
         self.assertEqual(top_names, [
