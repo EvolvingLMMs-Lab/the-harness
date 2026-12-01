@@ -16,6 +16,8 @@ import * as keys from './keys.js'
 
 // Milliseconds after the last key before the host is asked to search.
 const SEARCH_MS = 200
+const DRAG_THRESHOLD = 5
+const PROJECT_KINDS = new Set(['folder', 'ssh'])
 
 let q = '' // what the search field holds
 let archived = false // the list shows the archived chats
@@ -23,6 +25,10 @@ let found = null // the host's answer for the search or the archived chats; null
 let searching = null
 let inboxOpen = false // Codex/T3-style sidebar Priority/Inbox mode
 let inboxFilter = 'all' // 'all' | 'approval' | 'unread'
+let activeDrag = null // pointer-based project drag session
+let deferredDrawApp = null // redraw deferred until drag finishes
+let suppressNextClick = false
+let lastVisibleProjectIds = [] // current rendered visual order of projects in .pg-list
 
 const DEFAULT_VIEW = { groupBy: 'project', sortChats: 'updated', sortProjects: 'custom', filter: 'all' }
 const viewPrefs = () => ({ ...DEFAULT_VIEW, ...(prefs.get('side.view', {}) || {}) })
@@ -87,6 +93,60 @@ export function pruneNavHistory(history, index, removedChat) {
     if (out.length && nextIndex < 0) nextIndex = 0
     return { history: out, index: nextIndex }
 }
+
+// Reorder `draggedId` relative to `targetId` ('before' | 'after') within `visibleIds`,
+// then merge back into `allProjectIds` so filtered/hidden projects keep their original slots.
+// Returns null when the move is a no-op or invalid.
+export function reorderProjectIds(allProjectIds, visibleIds, draggedId, targetId, position = 'before') {
+    const all = Array.isArray(allProjectIds) ? [...allProjectIds] : []
+    const visible = Array.isArray(visibleIds) ? [...visibleIds] : []
+    if (!draggedId || !targetId || draggedId === targetId) return null
+    const fromIdx = visible.indexOf(draggedId)
+    const toIdx = visible.indexOf(targetId)
+    if (fromIdx < 0 || toIdx < 0) return null
+    const nextVisible = [...visible]
+    nextVisible.splice(fromIdx, 1)
+    let insertAt = nextVisible.indexOf(targetId)
+    if (position === 'after') insertAt += 1
+    nextVisible.splice(insertAt, 0, draggedId)
+    if (nextVisible.every((id, i) => id === visible[i])) return null
+    const visibleSet = new Set(visible)
+    let cursor = 0
+    const merged = all.map((id) => (visibleSet.has(id) ? nextVisible[cursor++] : id))
+    for (const id of nextVisible.slice(cursor)) {
+        if (!merged.includes(id)) merged.push(id)
+    }
+    return merged
+}
+
+export function moveProjectByDelta(allProjectIds, visibleIds, projectId, delta) {
+    const visible = Array.isArray(visibleIds) ? visibleIds : []
+    const idx = visible.indexOf(projectId)
+    if (idx < 0 || !delta) return null
+    const targetIdx = idx + delta
+    if (targetIdx < 0 || targetIdx >= visible.length) return null
+    return reorderProjectIds(allProjectIds, visible, projectId, visible[targetIdx], delta < 0 ? 'before' : 'after')
+}
+
+export function applyPlacesOrder(allPlaces, orderedProjectIds) {
+    const places = Array.isArray(allPlaces) ? allPlaces : []
+    const order = Array.isArray(orderedProjectIds) ? orderedProjectIds : []
+    const projectRows = places.filter((p) => p && PROJECT_KINDS.has(p.kind))
+    const byId = new Map(projectRows.map((p) => [p.id, p]))
+    const ordered = []
+    const seen = new Set()
+    for (const pid of order) {
+        if (byId.has(pid) && !seen.has(pid)) {
+            seen.add(pid)
+            ordered.push(byId.get(pid))
+        }
+    }
+    for (const p of projectRows) {
+        if (!seen.has(p.id)) ordered.push(p)
+    }
+    let idx = 0
+    return places.map((p) => (p && PROJECT_KINDS.has(p.kind) ? ordered[idx++] : p))
+}
 function toggleProject(id) {
     const set = closedProjects()
     if (set.has(id)) set.delete(id)
@@ -143,8 +203,19 @@ export function mount(app) {
         searching = setTimeout(() => app.refreshList(), SEARCH_MS)
         draw(app)
     }
-    // the keyboard in the list: the arrows move, F2 renames, Delete deletes, Shift+F10 opens the menu
+    // the keyboard in the list: arrows move, F2 renames, Delete deletes, Shift+F10 opens menu,
+    // Alt+ArrowUp/Down reorders projects when a project header is focused.
     list.addEventListener('keydown', (e) => {
+        const projHead = e.target.closest('.pg-proj-head')
+        if (projHead && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            const proj = projHead.closest('.pg-proj')
+            const pid = proj && proj.dataset.project
+            if (pid) {
+                e.preventDefault()
+                reorderProjectStep(app, pid, e.key === 'ArrowUp' ? -1 : 1, { refocus: true })
+                return
+            }
+        }
         const row = e.target.closest('.pg-row')
         if (!row || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
         const chat = row.dataset.chat, rows = $$('.pg-row', list)
@@ -156,6 +227,7 @@ export function mount(app) {
         else if (e.key === 'Delete') { e.preventDefault(); remove(app, chat) }
         else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') { e.preventDefault(); chatMenu(app, chat, row.querySelector('.more')) }
     })
+    mountProjectDrag(list, app)
     list.addEventListener('contextmenu', (e) => {
         const projHead = e.target.closest('.pg-proj-head')
         if (projHead) {
@@ -291,15 +363,263 @@ function rowHtml(app, c, busy, extraCls = '') {
         + (c.kind === 'main' ? '' : ic('more', tt(`“${name}”的菜单`, `Menu of "${name}"`), { act: 'chat-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` })) + `</div>`
 }
 
+async function commitProjectReorder(app, nextOrder, { refocusId = null } = {}) {
+    if (!nextOrder || !nextOrder.length) return false
+    const v = viewPrefs()
+    if (v.sortProjects !== 'custom') setViewPref({ sortProjects: 'custom' })
+    if (app.life && Array.isArray(app.life.places)) {
+        app.life.places = applyPlacesOrder(app.life.places, nextOrder)
+    }
+    draw(app)
+    if (refocusId) {
+        const list = $('.pg-list')
+        const btn = list && list.querySelector(`.pg-proj[data-project="${refocusId}"] .proj-tog`)
+        if (btn && typeof btn.focus === 'function') btn.focus()
+    }
+    const r = await agent.places(app.identity.id, { action: 'reorder', order: nextOrder })
+    if (!r.ok) {
+        said(r)
+        await app.refreshList()
+        return false
+    }
+    if (r.data && Array.isArray(r.data.places) && app.life) {
+        app.life.places = r.data.places
+        draw(app)
+    }
+    return true
+}
+
+function currentAllProjectIds(app) {
+    const raw = (app.life && app.life.places) || []
+    return raw.filter((p) => p && PROJECT_KINDS.has(p.kind)).map((p) => p.id)
+}
+
+function reorderProjectStep(app, placeId, delta, { refocus = false } = {}) {
+    const visible = lastVisibleProjectIds.length ? lastVisibleProjectIds : currentAllProjectIds(app)
+    const allIds = viewPrefs().sortProjects === 'custom' ? currentAllProjectIds(app) : visible
+    const nextOrder = moveProjectByDelta(allIds, visible, placeId, delta)
+    if (!nextOrder) return
+    commitProjectReorder(app, nextOrder, { refocusId: refocus ? placeId : null })
+}
+
+function canReorderProjects(list) {
+    if (filtering() || inboxOpen) return false
+    if (viewPrefs().groupBy !== 'project') return false
+    return $$('.pg-proj[data-project]', list).length > 1
+}
+
+function mountProjectDrag(list, app) {
+    // Capture-phase click suppressor so releasing a drag never toggles project collapse.
+    list.addEventListener('click', (e) => {
+        if (!suppressNextClick) return
+        suppressNextClick = false
+        e.preventDefault()
+        e.stopPropagation()
+    }, true)
+
+    list.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+        if (e.target.closest('.proj-acts')) return
+        const head = e.target.closest('.pg-proj-head')
+        if (!head) return
+        const sourceEl = head.closest('.pg-proj[data-project]')
+        if (!sourceEl || !canReorderProjects(list)) return
+        const draggedId = sourceEl.dataset.project
+        if (!draggedId) return
+
+        const headRect = head.getBoundingClientRect()
+        const state = {
+            pointerId: e.pointerId,
+            draggedId,
+            sourceEl,
+            head,
+            startX: e.clientX,
+            startY: e.clientY,
+            offsetY: e.clientY - headRect.top,
+            left: headRect.left,
+            width: headRect.width,
+            active: false,
+            ghost: null,
+            dropLine: null,
+            dropTargetId: null,
+            dropPos: null,
+            lastClientY: e.clientY,
+            rafScroll: 0,
+        }
+
+        const updateDropTarget = (clientY) => {
+            const items = $$('.pg-proj[data-project]', list)
+            if (items.length < 2) return
+            let targetEl = null
+            let pos = 'before'
+            for (let i = 0; i < items.length; i++) {
+                const r = items[i].getBoundingClientRect()
+                const mid = r.top + r.height / 2
+                if (clientY < mid) {
+                    targetEl = items[i]
+                    pos = 'before'
+                    break
+                }
+            }
+            if (!targetEl) {
+                targetEl = items[items.length - 1]
+                pos = 'after'
+            }
+            const visible = items.map((el) => el.dataset.project)
+            const targetId = targetEl.dataset.project
+            const allIds = viewPrefs().sortProjects === 'custom' ? currentAllProjectIds(app) : visible
+            const preview = reorderProjectIds(allIds, visible, draggedId, targetId, pos)
+            if (!preview) {
+                state.dropTargetId = null
+                state.dropPos = null
+                if (state.dropLine) state.dropLine.hidden = true
+                return
+            }
+            state.dropTargetId = targetId
+            state.dropPos = pos
+            if (state.dropLine) {
+                const listRect = list.getBoundingClientRect()
+                const tr = targetEl.getBoundingClientRect()
+                const y = (pos === 'before' ? tr.top : tr.bottom) - listRect.top + list.scrollTop
+                state.dropLine.style.top = `${Math.max(0, Math.round(y))}px`
+                state.dropLine.hidden = false
+            }
+        }
+
+        const stepAutoScroll = () => {
+            if (!state.active) { state.rafScroll = 0; return }
+            const lr = list.getBoundingClientRect()
+            const edge = 32
+            let delta = 0
+            if (state.lastClientY < lr.top + edge) delta = -Math.max(2, Math.round((lr.top + edge - state.lastClientY) / 3))
+            else if (state.lastClientY > lr.bottom - edge) delta = Math.max(2, Math.round((state.lastClientY - (lr.bottom - edge)) / 3))
+            if (delta !== 0) {
+                list.scrollTop += delta
+                updateDropTarget(state.lastClientY)
+                state.rafScroll = requestAnimationFrame(stepAutoScroll)
+            } else {
+                state.rafScroll = 0
+            }
+        }
+
+        const startDrag = () => {
+            state.active = true
+            activeDrag = state
+            sourceEl.classList.add('is-dragging')
+            document.body.classList.add('proj-dragging')
+            const ghost = document.createElement('div')
+            ghost.className = 'pg-proj-ghost'
+            const tog = head.querySelector('.proj-tog')
+            const labelEl = tog && tog.querySelector('span')
+            const isSsh = !!(app.life && (app.life.places || []).find((p) => p.id === draggedId && p.kind === 'ssh'))
+            ghost.innerHTML = `${icon(isSsh ? 'server' : 'folder', 13)}<span>${esc(labelEl ? labelEl.textContent : draggedId)}</span>`
+            ghost.style.left = `${Math.round(state.left)}px`
+            ghost.style.width = `${Math.round(state.width)}px`
+            ghost.style.top = `${Math.round(state.lastClientY - state.offsetY)}px`
+            document.body.appendChild(ghost)
+            state.ghost = ghost
+
+            const dropLine = document.createElement('div')
+            dropLine.className = 'pg-proj-drop-line'
+            dropLine.hidden = true
+            list.appendChild(dropLine)
+            state.dropLine = dropLine
+            updateDropTarget(state.lastClientY)
+        }
+
+        const cleanup = (commit) => {
+            if (state.rafScroll) cancelAnimationFrame(state.rafScroll)
+            window.removeEventListener('pointermove', onMove)
+            window.removeEventListener('pointerup', onUp)
+            window.removeEventListener('pointercancel', onCancel)
+            window.removeEventListener('keydown', onKey, true)
+            window.removeEventListener('blur', onCancel)
+            const wasActive = state.active
+            const targetId = state.dropTargetId
+            const pos = state.dropPos
+            state.active = false
+            if (activeDrag === state) activeDrag = null
+            sourceEl.classList.remove('is-dragging')
+            document.body.classList.remove('proj-dragging')
+            if (state.ghost) state.ghost.remove()
+            if (state.dropLine) state.dropLine.remove()
+            if (wasActive) {
+                suppressNextClick = true
+                setTimeout(() => { suppressNextClick = false }, 0)
+            }
+            const items = $$('.pg-proj[data-project]', list)
+            const visible = items.map((el) => el.dataset.project)
+            const allIds = viewPrefs().sortProjects === 'custom' ? currentAllProjectIds(app) : visible
+            const nextOrder = (commit && wasActive && targetId && pos)
+                ? reorderProjectIds(allIds, visible, draggedId, targetId, pos)
+                : null
+            if (nextOrder) {
+                deferredDrawApp = null
+                commitProjectReorder(app, nextOrder)
+            } else if (deferredDrawApp) {
+                const pending = deferredDrawApp
+                deferredDrawApp = null
+                draw(pending)
+            }
+        }
+
+        const onMove = (ev) => {
+            if (ev.pointerId !== state.pointerId) return
+            state.lastClientY = ev.clientY
+            if (!state.active) {
+                if (Math.hypot(ev.clientX - state.startX, ev.clientY - state.startY) < DRAG_THRESHOLD) return
+                startDrag()
+            }
+            ev.preventDefault()
+            if (state.ghost) {
+                state.ghost.style.top = `${Math.round(ev.clientY - state.offsetY)}px`
+            }
+            updateDropTarget(ev.clientY)
+            if (!state.rafScroll) {
+                const lr = list.getBoundingClientRect()
+                if (ev.clientY < lr.top + 32 || ev.clientY > lr.bottom - 32) {
+                    state.rafScroll = requestAnimationFrame(stepAutoScroll)
+                }
+            }
+        }
+        const onUp = (ev) => {
+            if (ev.pointerId !== state.pointerId) return
+            cleanup(true)
+        }
+        const onCancel = () => cleanup(false)
+        const onKey = (ev) => {
+            if (ev.key === 'Escape' && state.active) {
+                ev.preventDefault()
+                ev.stopPropagation()
+                cleanup(false)
+            }
+        }
+
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', onUp)
+        window.addEventListener('pointercancel', onCancel)
+        window.addEventListener('keydown', onKey, true)
+        window.addEventListener('blur', onCancel)
+    })
+}
+
 function projectMenu(app, placeId, anchor, point) {
     const p = (app.life.places || []).find((x) => x.id === placeId)
     if (!p) return
     const pathText = p.kind === 'ssh' ? `${p.target || p.host || ''}:${p.folder || '~'}` : (p.folder || '')
+    const visible = lastVisibleProjectIds.length ? lastVisibleProjectIds : currentAllProjectIds(app)
+    const idx = visible.indexOf(placeId)
+    const canMove = !filtering() && !inboxOpen && viewPrefs().groupBy === 'project' && visible.length > 1 && idx >= 0
     menu(anchor, [
         { label: tt('在此项目新建对话', 'New conversation'), icon: 'plus', run: () => app.newProjectChat(placeId) },
         ...(p.git ? [{ label: tt('新建隔离分支对话 (Worktree)', 'New worktree conversation'), icon: 'branch', run: () => app.newProjectChat(placeId, 'worktree') }] : []),
         ...(pathText ? [{ label: tt('复制路径', 'Copy path'), icon: 'copy', run: () => copy(pathText, tt('路径已复制', 'Path copied')) }] : []),
         ...(p.kind === 'ssh' ? [{ label: tt('在此主机打开其他目录…', 'Open folder on this host…'), icon: 'folderPlus', run: () => app.openSshFolder && app.openSshFolder(p) }] : []),
+        ...(canMove ? [
+            '-',
+            { label: tt('上移', 'Move up'), icon: 'up', keys: 'Alt+↑', disabled: idx === 0, run: () => reorderProjectStep(app, placeId, -1) },
+            { label: tt('下移', 'Move down'), icon: 'down', keys: 'Alt+↓', disabled: idx === visible.length - 1, run: () => reorderProjectStep(app, placeId, 1) },
+        ] : []),
         '-',
         { label: tt('从项目列表移除', 'Remove project'), icon: 'trash', danger: true, run: async () => {
             const r = await agent.places(app.identity.id, { action: 'disconnect', place: placeId })
@@ -409,6 +729,7 @@ export function draw(app) {
         let projectsHtml = ''
         let convsHtml = ''
         if (v.groupBy === 'none') {
+            lastVisibleProjectIds = []
             const visibleAll = sortChatsList(nonMain.filter((c) => !isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy })))
             const flatPinned = visibleAll.filter((c) => c.pinned)
             const flatRest = visibleAll.filter((c) => !c.pinned)
@@ -418,11 +739,13 @@ export function draw(app) {
                 + (flatPinned.length ? `<div class="pg-sub">${tt('置顶', 'Pinned')}</div>` + flatPinned.map((c) => rowHtml(app, c, busy)).join('') : '')
                 + (flatRest.length ? flatRest.map((c) => rowHtml(app, c, busy)).join('') : (!flatPinned.length ? empty(tt('没有符合筛选条件的对话', 'No matching conversations'), '') : ''))
         } else {
+            const visibleProjects = folderPlaces.filter((p) => v.filter === 'all' || (byProject.get(p.id) || []).length > 0)
+            lastVisibleProjectIds = visibleProjects.map((p) => p.id)
+            const draggable = visibleProjects.length > 1
             projectsHtml = projHeader + filterBar
                 + (folderPlaces.length
-                    ? folderPlaces.map((p) => {
+                    ? visibleProjects.map((p) => {
                         const chats = byProject.get(p.id) || []
-                        if (v.filter !== 'all' && !chats.length) return ''
                         const isClosed = closed.has(p.id)
                         const label = (p.title || p.id).replace(/^(folder|ssh)\s*·\s*/i, '')
                         const tip = p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || '')
@@ -441,7 +764,7 @@ export function draw(app) {
                             : chats.length
                                 ? shownChats.map((c) => rowHtml(app, c, busy, 'in-proj')).join('') + moreBtn
                                 : `<button type="button" class="pg-proj-none" data-act="project-new-chat" data-arg="${esc(p.id)}">${tt('暂无对话', 'No conversations yet')}</button>`
-                        return `<div class="pg-proj${isClosed ? ' closed' : ''}" data-project="${esc(p.id)}">`
+                        return `<div class="pg-proj${isClosed ? ' closed' : ''}${draggable ? ' can-drag' : ''}" data-project="${esc(p.id)}">`
                             + `<div class="pg-proj-head" title="${esc(tip)}">`
                             + `<button type="button" class="proj-tog" data-act="project-toggle" data-arg="${esc(p.id)}" aria-expanded="${!isClosed}">${icon(isClosed ? 'right' : 'down', 11)}${icon(p.kind === 'ssh' ? 'server' : 'folder', 13)}<span>${esc(label)}</span></button>`
                             + `<span class="proj-acts">${ic('plus', tt(`在 ${label} 新建对话`, `New chat in ${label}`), { act: 'project-new-chat', cls: 'pa', attrs: `data-arg="${esc(p.id)}"` })}${ic('more', tt(`${label} 菜单`, `${label} menu`), { act: 'project-menu', cls: 'pa', attrs: `data-arg="${esc(p.id)}"` })}</span></div>`
@@ -461,7 +784,9 @@ export function draw(app) {
             + projectsHtml
             + convsHtml
     }
-    if (list._html !== html) {
+    if (activeDrag && activeDrag.active) {
+        deferredDrawApp = app
+    } else if (list._html !== html) {
         // drawn again only when something changed, and the keyboard stays on the row it was on
         const at = document.activeElement && list.contains(document.activeElement) ? document.activeElement : null
         const where = at ? [at.closest('.pg-row') && at.closest('.pg-row').dataset.chat, at.classList.contains('more')] : null

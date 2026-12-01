@@ -90,3 +90,39 @@ test('isHiddenPlaceShell hides untouched connected project and disconnected orph
     assert.equal(sidebar.isHiddenPlaceShell(channelPlace, { projectIds, connectedPlaceIds, currentChat: 'main' }), false)
     assert.equal(sidebar.isHiddenPlaceShell({ chat: 'chat-1', kind: 'new', place: 'ssh-jd-weiyang' }, { projectIds, connectedPlaceIds, currentChat: 'main' }), false)
 })
+
+test('reorderProjectIds reorders visible projects while keeping hidden projects in original slots', () => {
+    const all = ['p1', 'p2', 'p3', 'p4']
+    // Full visible list: drag p3 before p1
+    assert.deepEqual(sidebar.reorderProjectIds(all, all, 'p3', 'p1', 'before'), ['p3', 'p1', 'p2', 'p4'])
+    // Drag p1 after p4
+    assert.deepEqual(sidebar.reorderProjectIds(all, all, 'p1', 'p4', 'after'), ['p2', 'p3', 'p4', 'p1'])
+    // No-op moves return null (dropping right where it already is)
+    assert.equal(sidebar.reorderProjectIds(all, all, 'p2', 'p1', 'after'), null)
+    assert.equal(sidebar.reorderProjectIds(all, all, 'p2', 'p3', 'before'), null)
+    assert.equal(sidebar.reorderProjectIds(all, all, 'p2', 'p2', 'before'), null)
+
+    // Filtered subset (p2 and p4 hidden): dragging p3 before p1 swaps only visible slots, preserving p2 and p4 positions
+    assert.deepEqual(sidebar.reorderProjectIds(all, ['p1', 'p3'], 'p3', 'p1', 'before'), ['p3', 'p2', 'p1', 'p4'])
+
+    // moveProjectByDelta moves up/down cleanly and blocks out-of-bounds
+    assert.deepEqual(sidebar.moveProjectByDelta(all, all, 'p2', -1), ['p2', 'p1', 'p3', 'p4'])
+    assert.deepEqual(sidebar.moveProjectByDelta(all, all, 'p2', 1), ['p1', 'p3', 'p2', 'p4'])
+    assert.equal(sidebar.moveProjectByDelta(all, all, 'p1', -1), null)
+    assert.equal(sidebar.moveProjectByDelta(all, all, 'p4', 1), null)
+})
+
+test('applyPlacesOrder reorders folder/ssh projects while preserving non-project place slots', () => {
+    const places = [
+        { id: 'p1', kind: 'folder' },
+        { id: 'qq', kind: 'qq' },
+        { id: 'p2', kind: 'ssh' },
+        { id: 'p3', kind: 'folder' },
+        { id: 'browser', kind: 'browser' },
+    ]
+    const next = sidebar.applyPlacesOrder(places, ['p3', 'p1', 'p2'])
+    assert.deepEqual(next.map((p) => p.id), ['p3', 'qq', 'p1', 'p2', 'browser'])
+    // Unlisted project preserved at end of project slots
+    const partial = sidebar.applyPlacesOrder(places, ['p2'])
+    assert.deepEqual(partial.map((p) => p.id), ['p2', 'qq', 'p1', 'p3', 'browser'])
+})
