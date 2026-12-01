@@ -761,6 +761,7 @@ class AcpConversationRunTests(unittest.TestCase):
                     self.identity = identity
                     self.chats = chats
                     self.busy = set()
+                    self.facts = {}
                     self.clock = time.time
                     self.model_config_fn = lambda name=None: {"backend": backend, "model": "default"}
 
@@ -890,8 +891,8 @@ class AcpConversationRunTests(unittest.TestCase):
                 self.assertEqual(len(replies), 1)
                 self.assertFalse(replies[0].get("reasoning"))
 
-                # TUI parity: renders chronological thoughts & normalized commands with zero "Run Run".
-                tui_rendered = [line for s in steps for line, _ in tui_agent.lines(s)]
+                # TUI parity: renders chronological thoughts (in expanded mode) & normalized commands with zero "Run Run".
+                tui_rendered = [line for s in steps for line, _ in tui_agent.lines(s, thinking="expanded")]
                 self.assertTrue(any("Thought" in line and "Planning gist upload" in line for line in tui_rendered))
                 self.assertTrue(any("Run gh auth status" in line for line in tui_rendered))
                 self.assertTrue(any("Edit pr_body.md" in line for line in tui_rendered))
