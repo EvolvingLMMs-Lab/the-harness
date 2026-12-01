@@ -205,12 +205,13 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(still[0]["status"], "active")
         self.assertNotIn("at", still[0], "dispatched incubating intent must not attach a hidden repeat timer")
 
-        # Restart -> intent persists cleanly and is visible in notes until completed/dropped.
+        # Restart -> intent persists cleanly and is visible in autonomous wake notes (not cluttering normal owner chat).
         lf.close()
         self.lives.remove(lf)
         lf2 = self._make_life(chat, clock=lambda: now[0])
         self.assertTrue(any(r.get("id") == intent_id for r in lf2.intentions))
-        self.assertIn("build log regression scanner", lf2.notes(MAIN))
+        self.assertIn("build log regression scanner", lf2.notes(MAIN, job_kind="wake"))
+        self.assertNotIn("build log regression scanner", lf2.notes(MAIN, job_kind="owner"))
 
         done = lf2.intend(MAIN, {"op": "complete", "id": intent_id})
         self.assertEqual(done.get("complete"), intent_id)
@@ -505,13 +506,12 @@ class AutonomousAgentContractTests(TestCase):
             def complete(self, system, messages, **_kw):
                 with self._lock:
                     self.calls.append((system, messages))
-                    idx = self._step
                     self._step += 1
                 last_user = str(messages[-1].get("content") or "") if messages else ""
                 # Ignore initial place.connected cleanly
                 if "place.connected" in last_user:
                     return ChatReply(text="<done>connected</done>", usage=dict(USAGE))
-                if "drop1.txt" in last_user and "The program ended" not in last_user:
+                if "batch.drop" in last_user and "drop1.txt" in last_user and "The program ended" not in last_user:
                     code_block = (
                         "<python>\n"
                         f"r1 = life.learn_skill(name='normalize_drop', description='uppercase dropped file', "
@@ -521,7 +521,7 @@ class AutonomousAgentContractTests(TestCase):
                         "</python>"
                     )
                     return ChatReply(text=code_block, usage=dict(USAGE))
-                if "drop2.txt" in last_user and "The program ended" not in last_user:
+                if "batch.drop" in last_user and "drop2.txt" in last_user and "The program ended" not in last_user:
                     code_block = (
                         "<python>\n"
                         "r = life.run_skill(name='normalize_drop', event={'data': {'file': 'raw/drop2.txt'}})\n"
@@ -531,6 +531,10 @@ class AutonomousAgentContractTests(TestCase):
                     return ChatReply(text=code_block, usage=dict(USAGE))
                 return ChatReply(text="<done>handled</done>", usage=dict(USAGE))
 
+        # Pre-stage drop1/drop2 input files before connect so FolderPlace's poll thread
+        # doesn't race the explicit `batch.drop` events in Event 1 & Event 2.
+        (proj / "raw" / "drop1.txt").write_text("alpha\n", encoding="utf-8")
+        (proj / "raw" / "drop2.txt").write_text("beta\n", encoding="utf-8")
         chat = _ScriptedMasteryChat()
         lf = self._make_life(chat, clock=lambda: now[0])
         row = lf.connect("folder", id="ws-skill", folder=str(proj))
@@ -554,14 +558,12 @@ class AutonomousAgentContractTests(TestCase):
         self.assertTrue(bad.get("failed"))
 
         # Event 1: agent authors skill via life.learn_skill & executes via life.run_skill
-        (proj / "raw" / "drop1.txt").write_text("alpha\n", encoding="utf-8")
         now[0] += 200.0
         lf.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop1.txt"}})
         _wait(lambda: (proj / "out" / "drop1.txt").exists() and not lf.busy, timeout=15.0)
         self.assertEqual((proj / "out" / "drop1.txt").read_text(encoding="utf-8").strip(), "ALPHA")
 
         # Event 2: agent executes learned skill again via life.run_skill
-        (proj / "raw" / "drop2.txt").write_text("beta\n", encoding="utf-8")
         now[0] += 200.0
         lf.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop2.txt"}})
         _wait(lambda: (proj / "out" / "drop2.txt").exists() and not lf.busy, timeout=15.0)
@@ -691,7 +693,7 @@ class AutonomousAgentContractTests(TestCase):
     def test_11_standard_bt_three_state_selector_sequence_parallel_decorators_and_halt(self):
         ident = Identity("default")
         tree = Tree(ident)
-        self.assertEqual(FORMAT, 6)
+        self.assertEqual(FORMAT, 7)
 
         # 1. Selector preemption with RUNNING + halt() + clean recovery
         tree.add("preempt_root", {}, None, kind="selector", under="learned_reactive")
@@ -949,6 +951,123 @@ class AutonomousAgentContractTests(TestCase):
         _wait(lambda: len(seen_prompts) >= 1 and not lf.busy)
         self.assertTrue(any("reflex_miss" in p and "learned_reactive" in p for p in seen_prompts))
         self.assertFalse(any("SITUATED_MARKER_42" in p for p in seen_prompts), "ephemeral context must not bleed across actions")
+
+    def test_15_tree_driven_context_assembly_providers_isolation_and_budget_facts(self):
+        """Locks Theorems 1-4 for T_0 context_assembly:
+        1. Normal private owner chat is lightweight (zero budget/calendar/clock clutter).
+        2. Autonomous wake assembles wake_envelope, clock, budget, calendar, intentions via T_0.
+        3. Disabling `ctx_autonomous_wake` removes those slices immediately (zero hardcoded Python fallback).
+        4. Shared multi-participant space blocks private slices both in T_0 (`ctx_private`) AND L4 safety layer.
+        5. Learned `inject` leaves must live under `context_assembly`/`ctx_learned`; Format 6 migration re-homes stranded ones.
+        6. Objective Blackboard budget facts (`own_left_usd`, `own_budget_ratio`, `hours_left_today`) drive adaptive `ctx_learned` nodes.
+        """
+        from datetime import datetime
+        import json
+        from harness_agent.reactions import PRIVATE_CONTEXT_PROVIDERS
+
+        now = [datetime(2026, 12, 1, 14, 0).timestamp()]
+        lf = self._make_life(_StubChat("<done>ok</done>"), clock=lambda: now[0])
+        lf.identity.set_setting("daily_budget", 1.0)
+        lf.identity.set_setting("reserve", 0.2)
+        lf.calendar.add("Owner sync", "2026-12-01T15:00", until="2026-12-01T16:00", kind="task", by="owner")
+        lf.intend(MAIN, {"what": "inspect weekend feed", "kind": "idea", "status": "incubating"})
+
+        # 1. Normal owner chat is lightweight: NO budget, NO calendar, NO clock, NO wake envelope!
+        owner_notes = lf.notes(MAIN, job_kind="owner")
+        self.assertIn("Your tree of reactions:", owner_notes)
+        self.assertNotIn("Own-budget envelope", owner_notes)
+        self.assertNotIn("Upcoming calendar blocks", owner_notes)
+        self.assertNotIn("Current local time:", owner_notes)
+        self.assertNotIn("You were woken autonomously", owner_notes)
+
+        # 2. Autonomous wake assembles full situational envelope via `ctx_autonomous_wake`
+        wake_notes = lf.notes(MAIN, job_kind="wake")
+        self.assertIn("You were woken autonomously", wake_notes)
+        self.assertIn("Current local time: 2026-12-01 14:00", wake_notes)
+        self.assertIn("Own-budget envelope today:", wake_notes)
+        self.assertIn("Owner sync", wake_notes)
+        self.assertIn("2026-12-01T16:00", wake_notes)
+        self.assertIn("inspect weekend feed", wake_notes)
+
+        # 3. Disabling `ctx_autonomous_wake` immediately drops wake/budget/calendar slices (proves zero hardcoded if/else!)
+        lf.tree.enable("ctx_autonomous_wake", False)
+        wake_disabled = lf.notes(MAIN, job_kind="wake")
+        self.assertNotIn("You were woken autonomously", wake_disabled)
+        self.assertNotIn("Own-budget envelope", wake_disabled)
+        self.assertNotIn("Owner sync", wake_disabled)
+        lf.tree.enable("ctx_autonomous_wake", True)
+
+        # 4. Shared multi-participant space: `ctx_private` blocked + L4 blocks even mis-authored `ctx_learned` private providers!
+        class _SharedRoom:
+            id = "public-room"
+            kind = "space"
+            online = True
+            row = {"id": "public-room", "kind": "space", "title": "Public Room", "proactive": "do",
+                   "verbs": {"send": {"effect": "send"}}}
+            verbs = {"send": {"effect": "send"}}
+            def close(self): pass
+
+        lf.places["public-room"] = _SharedRoom()
+        lf.chats.ensure("shared-room", kind="place", place="public-room", thing="group:42", title="Public Room")
+        lf.tree.evolve(
+            authority="own", op="add", name="bad_private_leak_attempt", under="ctx_learned", kind="leaf",
+            when={"always": True}, do={"inject": {"providers": sorted(PRIVATE_CONTEXT_PROVIDERS)}},
+        )
+        shared_notes = lf.notes("shared-room", job_kind="wake")
+        self.assertIn("Shared space public-room verbs", shared_notes)
+        self.assertNotIn("Own-budget envelope", shared_notes)
+        self.assertNotIn("Owner sync", shared_notes)
+        self.assertNotIn("inspect weekend feed", shared_notes)
+        self.assertNotIn("Your tree of reactions:", shared_notes)
+        lf.tree.evolve(authority="own", op="remove", name="bad_private_leak_attempt")
+
+        # 5. Guardrails on `inject` placement + default auto-routing to `ctx_learned` + Format 6 migration
+        with self.assertRaises(ValueError):
+            lf.tree.evolve(
+                authority="own", op="add", name="misplaced_inject", under="learned_reactive",
+                kind="leaf", when={"always": True}, do={"inject": {"text": "stranded"}},
+            )
+        auto_routed = lf.tree.evolve(
+            authority="own", op="add", name="auto_ctx_tip", under=None,
+            kind="leaf", when={"action": "respond"}, do={"inject": {"text": "keep replies crisp"}},
+        )
+        self.assertEqual(auto_routed["under"], "ctx_learned")
+        self.assertIn("keep replies crisp", lf.notes(MAIN, job_kind="owner"))
+
+        # Format 6 migration re-homes stranded `inject` nodes under `learned_reactive` into `ctx_learned`
+        legacy_v6 = {
+            "format": 6,
+            "nodes": [
+                {"name": "old_stranded_inject", "about": "stranded", "kind": "leaf",
+                 "when": {"action": "wake"}, "do": {"inject": {"text": "rehomed tip"}},
+                 "under": "learned_reactive", "source": "learned", "evidence": "proposed", "enabled": True},
+            ],
+        }
+        (lf.identity.directory / "reactions.json").write_text(json.dumps(legacy_v6), encoding="utf-8")
+        migrated = Tree(lf.identity)
+        self.assertEqual(migrated.node("old_stranded_inject")["under"], "ctx_learned")
+
+        # 6. Objective Blackboard budget measurements drive adaptive `ctx_learned` micro-prompts,
+        #    and an untimed incubating intention MUST NOT set has_pending_work=True (prevents active_idle deadlock!).
+        bb = lf._view(chat=MAIN, action={"name": "wake"})
+        self.assertFalse(bb["facts"]["has_pending_work"])
+        self.assertAlmostEqual(bb["facts"]["daily_budget"], 1.0, places=3)
+        self.assertAlmostEqual(bb["facts"]["own_left_usd"], 0.8, places=3)
+        self.assertAlmostEqual(bb["facts"]["own_budget_ratio"], 0.8, places=3)
+        self.assertAlmostEqual(bb["facts"]["hours_left_today"], 10.0, places=1)
+        lf.tree.evolve(
+            authority="own", op="add", name="low_budget_mode", under="ctx_learned", kind="leaf",
+            when={"all": [{"action": "wake"}, {"fact": "own_budget_ratio", "below": 0.25}]},
+            do={"inject": {"text": "budget low: defer heavy tasks to tomorrow"}},
+        )
+        self.assertNotIn("budget low: defer heavy tasks", lf.notes(MAIN, job_kind="wake"))
+        # Spend $0.70 of own budget -> own_left_usd = $0.10 (ratio 0.10 < 0.25)
+        lf.identity.account().charge(
+            type("M", (), {"prices": {"input": 0.7e6, "output": 0}, "model": "m"})(),
+            {"input_tokens": 1, "output_tokens": 0},
+            {"kind": "chat", "id": "x", "whose": "own"},
+        )
+        self.assertIn("budget low: defer heavy tasks to tomorrow", lf.notes(MAIN, job_kind="wake"))
 
 
 

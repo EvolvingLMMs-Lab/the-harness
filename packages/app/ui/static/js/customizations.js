@@ -643,6 +643,12 @@ function matchesFilter(node, q) {
 
 const BUILTIN_LABELS = {
     context_assembly: ['情境装配 (Parallel)', 'Context assembly (Parallel)'],
+    ctx_private: ['私密域装配门控', 'Private domain gate'],
+    ctx_autonomous_wake: ['自主唤醒上下文装配', 'Autonomous wake context'],
+    ctx_owner_private: ['主人私聊轻量上下文', 'Private owner turn context'],
+    ctx_plan_mode: ['规划模式只读契约', 'Plan mode contract'],
+    ctx_shared_space: ['公开空间隔离装配', 'Shared space isolated context'],
+    ctx_learned: ['情境微提示与原则生长区', 'Learned context assembly'],
     desktop_yield: ['用户操作桌面时立即让出', 'Yield desktop when owner active'],
     approval_waiting: ['待审批时提醒', 'Remind on pending approval'],
     channel_login_expired: ['渠道登录失效时提醒', 'Remind on expired channel login'],
@@ -721,7 +727,14 @@ function answerParts(doObj) {
     if ('skill' in doObj) return { kind: 'skill', arg: String(doObj.skill || '') }
     if ('inject' in doObj) {
         const inj = doObj.inject
-        return { kind: 'inject', arg: typeof inj === 'string' ? inj : String((inj && inj.text) || JSON.stringify(inj || {})) }
+        if (typeof inj === 'string') return { kind: 'inject', arg: inj }
+        if (inj && typeof inj === 'object') {
+            if (inj.text && !inj.providers && !inj.memory && !inj.skills) {
+                return { kind: 'inject', arg: String(inj.text) }
+            }
+            return { kind: 'inject', arg: JSON.stringify(inj) }
+        }
+        return { kind: 'inject', arg: '' }
     }
     if ('nothing' in doObj) return { kind: 'nothing', arg: '' }
     return { kind: 'none', arg: '' }
@@ -733,7 +746,16 @@ function buildAnswer(kind, arg) {
     if (kind === 'remind') return { remind: arg || 'Reminder' }
     if (kind === 'stop_remind') return { stop: true, remind: arg || 'Stopped' }
     if (kind === 'skill') return { skill: arg || '' }
-    if (kind === 'inject') return { inject: { text: arg || '' } }
+    if (kind === 'inject') {
+        const raw = String(arg || '').trim()
+        if (raw.startsWith('{')) {
+            try {
+                const parsed = JSON.parse(raw)
+                if (parsed && typeof parsed === 'object') return { inject: parsed }
+            } catch {}
+        }
+        return { inject: { text: raw } }
+    }
     if (kind === 'nothing') return { nothing: true }
     return null
 }

@@ -87,3 +87,31 @@ class CalendarTests(TestCase):
         self.assertIn("fixed the failing test (done)", summaries[0]["text"])
         self.assertTrue((life.identity.directory / "DREAMS.md").exists())
         life.close()
+
+    def test_calendar_action_list_returns_upcoming_blocks_with_until(self):
+        now = [datetime(2026, 12, 1, 10, 0).timestamp()]
+        life = self.life(Recorder([]), lambda: now[0])
+        added = life.calendar.add(
+            "Team design review",
+            "2026-12-01T14:00",
+            until="2026-12-01T16:00",
+            kind="task",
+            by="owner",
+        )
+        life.calendar.add(
+            "Explore anime trailer",
+            "2026-12-02T11:00",
+            until="2026-12-02T12:00",
+            kind="plan",
+            by="agent",
+        )
+        listed = life._calendar_action("main", {"op": "list", "days": 7})
+        self.assertIn("now", listed)
+        titles = [e["title"] for e in listed["entries"]]
+        self.assertEqual(titles, ["Team design review", "Explore anime trailer"])
+        first = listed["entries"][0]
+        self.assertEqual(first["id"], added["id"])
+        self.assertEqual(first["start"], "2026-12-01T14:00")
+        self.assertEqual(first["until"], "2026-12-01T16:00")
+        self.assertEqual(first["by"], "owner")
+        life.close()

@@ -73,7 +73,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
         try:
             proj = Path(self.folder.name) / "repo"
             proj.mkdir()
-            life.connect("folder", id="repo", title="Repo", folder=str(proj))
+            life.connect("folder", id="repo", title="Repo", folder=str(proj), proactive="learn")
 
             # 1. Skill named after itself (no `main` function) that is strictly read-only
             res = life.learning.learn_skill("main", {

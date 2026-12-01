@@ -97,7 +97,7 @@ multi-axis object combining independent axes worth keeping:
             "test":"Python using stdlib only that calls the function and raises when it does not work"},
   "tree_evolve": {"op":"add|edit|move|enable|disable|remove","name":"short","about":"condition -> answer",
                   "kind":"leaf|selector|sequence|parallel","policy":"collect|all|any","decorator":null,
-                  "when":CONDITION,"do":ANSWER,"under":"context_assembly|learned_reactive|learned_proactive|<composite>"},
+                  "when":CONDITION,"do":ANSWER,"under":"ctx_learned|learned_reactive|learned_proactive|<composite>"},
   "practice": {"what":"what you did badly and want to practise","minutes":20}
 }
 Omit any axis that has nothing genuinely reusable (or return {"propose":"nothing","why":"..."}).

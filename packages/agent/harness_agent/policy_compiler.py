@@ -253,7 +253,7 @@ class PolicyCompiler:
             return {"ok": False, "reason": f"learning mode is {mode}"}
         is_structural_or_context = (
             kind in ("selector", "sequence", "parallel")
-            or under == "context_assembly"
+            or under in ("context_assembly", "ctx_learned")
             or (isinstance(do, dict) and "inject" in do)
             or (isinstance(when, dict) and "action" in when)
             or do is None

@@ -38,7 +38,7 @@ from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
 from .state import read
 
-FORMAT = 6
+FORMAT = 7
 
 # Standard Behavior Tree three-state return codes.
 SUCCESS = "SUCCESS"
@@ -54,6 +54,30 @@ SOURCES = ("builtin", "owner", "learned")
 EVIDENCE = ("builtin", "owner", "proposed", "own_test", "replayed", "effective")
 EVIDENCE_RANK = {"proposed": 0, "own_test": 1, "replayed": 2, "effective": 3}
 
+# Stateless read-only context providers P_ctx (0 token unless assembled by an `inject` leaf).
+CONTEXT_PROVIDERS = (
+    "wake_envelope",
+    "clock",
+    "budget",
+    "calendar",
+    "intentions",
+    "places",
+    "norms",
+    "tree_outline",
+    "place_verbs",
+    "plan_contract",
+)
+# Providers restricted by L4 safety boundary when `chat_others == True` (Theorem 3.1 defense-in-depth).
+PRIVATE_CONTEXT_PROVIDERS = frozenset({
+    "wake_envelope",
+    "budget",
+    "calendar",
+    "intentions",
+    "places",
+    "norms",
+    "tree_outline",
+})
+
 # Canonical core facts documented for convenience; Blackboard fact paths are open-ended
 # (any dotted path such as `action.name`, `action.args.path`, `idle_seconds`, etc. is valid).
 FACTS = (
@@ -64,9 +88,15 @@ FACTS = (
     "paused",
     "busy",
     "hour",
+    "hours_left_today",
+    "daily_budget",
+    "own_left_usd",
+    "own_budget_ratio",
     "pace_ok",
     "proactive_mode",
     "learning_mode",
+    "chat_mode",
+    "chat_others",
     "has_pending_work",
     "idle_seconds",
     "chat_quiet_seconds",
@@ -76,7 +106,7 @@ FACTS = (
     "since_consolidated",
 )
 
-EXTENSION_SLOTS = ("context_assembly", "learned_reactive", "learned_proactive")
+EXTENSION_SLOTS = ("ctx_learned", "context_assembly", "learned_reactive", "learned_proactive")
 PROTECTED_EVENTS = frozenset({
     "owner.message",
     "approval.waiting",
@@ -91,22 +121,91 @@ _FACT_OPS = frozenset({
     "below", "lte", "above", "gte", "exists",
 })
 
-# Minimal Complete Seed Behavior Tree (T_0, Format 6):
-#   - `context_assembly` (Parallel): open recursive atomic-behavior context/principle/skill injection.
-#   - Core Guardrails (immutable core): desktop_yield, approval_waiting, channel_login_expired,
-#     sleep_notice, owner_message, owner_calendar_due.
-#   - `learned_reactive` (Selector, open growth): zero-LLM passive reflexes & hierarchical subtrees.
-#   - Escalation & explicit Blackboard-driven cognitive branches (all thresholds visible & editable).
+# Minimal Complete Seed Behavior Tree (T_0, Format 7):
+#   - Plane ② `context_assembly` (Parallel[collect]): explicit tree-driven context assembly across
+#     ALL entries & actions (`ctx_private` Core gate -> editable `ctx_autonomous_wake`,
+#     `ctx_owner_private`, `ctx_plan_mode`; `ctx_shared_space` Core gate; `ctx_learned` open slot).
+#   - Planes ①③④ `control_root` (top-level Selector): Tier 1 Core Guardrails, Tier 2 Owner Direct
+#     & `learned_reactive`, Tier 3 `awake_own` (sleep cut-set, learning_evolution, proactive_act,
+#     practice_due).
 BUILTIN = (
-    # --- Parallel Context Assembly Branch (Open Recursive Growth, 0 LLM) ---
+    # --- Plane ②: Situated Context Assembly (Parallel[collect], 0 LLM) ---
     {
         "name": "context_assembly",
         "under": None,
         "kind": "parallel",
         "policy": "collect",
         "core": True,
+        "about": "situated context assembly across all cognitive entries & open actions (parallel merge)",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "ctx_private",
+        "under": "context_assembly",
+        "kind": "parallel",
+        "policy": "collect",
+        "core": True,
+        "about": "private domain structural gate (chat_others == false)",
+        "when": {"fact": "chat_others", "is": False},
+        "do": None,
+    },
+    {
+        "name": "ctx_autonomous_wake",
+        "under": "ctx_private",
+        "kind": "leaf",
+        "core": False,
+        "editable": True,
+        "about": "autonomous wake -> assemble wake envelope, clock, budget, calendar, intentions, places, norms & tree",
+        "when": {"action": "wake"},
+        "do": {"inject": {"providers": [
+            "wake_envelope",
+            "clock",
+            "budget",
+            "calendar",
+            "intentions",
+            "places",
+            "norms",
+            "tree_outline",
+        ]}},
+    },
+    {
+        "name": "ctx_owner_private",
+        "under": "ctx_private",
+        "kind": "leaf",
+        "core": False,
+        "editable": True,
+        "about": "private owner turn -> lightweight places, norms & tree (zero budget/calendar clutter)",
+        "when": {"action": "respond"},
+        "do": {"inject": {"providers": ["places", "norms", "tree_outline"]}},
+    },
+    {
+        "name": "ctx_plan_mode",
+        "under": "ctx_private",
+        "kind": "leaf",
+        "core": False,
+        "editable": True,
+        "about": "plan mode -> assemble read-only plan contract",
+        "when": {"fact": "chat_mode", "is": "plan"},
+        "do": {"inject": {"providers": ["plan_contract"]}},
+    },
+    {
+        "name": "ctx_shared_space",
+        "under": "context_assembly",
+        "kind": "leaf",
+        "core": True,
+        "about": "shared multi-participant space -> place verbs only (zero private slices)",
+        "when": {"fact": "chat_others", "is": True},
+        "do": {"inject": {"providers": ["place_verbs"]}},
+    },
+    {
+        "name": "ctx_learned",
+        "under": "context_assembly",
+        "kind": "parallel",
+        "policy": "collect",
+        "core": True,
         "slot": True,
-        "about": "open atomic-behavior context, principle, habit & skill assembly (parallel merge)",
+        "about": "open micro-prompts, habits, principles & skill assembly growth zone",
         "when": {"always": True},
         "do": None,
     },
@@ -518,18 +617,27 @@ def check_answer(answer):
             text = str(inj.get("text") or "").strip()
             mem = inj.get("memory") or []
             sk = inj.get("skills") or []
-            if not isinstance(mem, list) or not isinstance(sk, list):
-                raise ValueError("inject.memory and inject.skills must be lists of strings")
-            if not text and not mem and not sk:
-                raise ValueError("inject must specify text, memory, or skills")
+            provs = inj.get("providers") or []
+            if not isinstance(mem, list) or not isinstance(sk, list) or not isinstance(provs, list):
+                raise ValueError("inject.providers, inject.memory, and inject.skills must be lists of strings")
+            cleaned_provs = [str(p).strip() for p in provs if str(p).strip()]
+            unknown_provs = [p for p in cleaned_provs if p not in CONTEXT_PROVIDERS]
+            if unknown_provs:
+                raise ValueError(
+                    f"unknown inject provider(s): {', '.join(unknown_provs)} "
+                    f"(allowed: {', '.join(CONTEXT_PROVIDERS)})"
+                )
+            if not text and not mem and not sk and not cleaned_provs:
+                raise ValueError("inject must specify providers, text, memory, or skills")
             cleaned = {
+                **({"providers": cleaned_provs} if cleaned_provs else {}),
                 **({"text": text} if text else {}),
                 **({"memory": [str(m).strip() for m in mem if str(m).strip()]} if mem else {}),
                 **({"skills": [str(s).strip() for s in sk if str(s).strip()]} if sk else {}),
                 **({"id": str(inj["id"]).strip()} if inj.get("id") else {}),
             }
             return {**answer, "inject": cleaned}
-        raise ValueError("inject is a string or {text?, memory?, skills?, id?}")
+        raise ValueError("inject is a string or {providers?, text?, memory?, skills?, id?}")
     if "remind" in answer and not isinstance(answer["remind"], str):
         raise ValueError("remind is the text to remind the owner with")
     if "wake" in answer:
@@ -808,8 +916,9 @@ class Tree:
         self._build()
 
     def _migrate(self, old: dict) -> dict:
-        """Upgrade any format-1..5 tree to format-6 Standard Behavior Tree, preserving owner &
-        learned subtrees and enabled/counter state of surviving builtins."""
+        """Upgrade any format-1..6 tree to format-7 Standard Behavior Tree, preserving owner &
+        learned subtrees, re-homing stranded `inject` leaves into `ctx_learned`, and keeping
+        enabled/counter state of surviving builtins."""
         defaults = _default_nodes()
         by_name = {n["name"]: n for n in defaults}
         custom = []
@@ -830,6 +939,12 @@ class Tree:
             row.setdefault("kind", _infer_kind(row))
             if row["name"] in by_name:
                 continue
+            if (
+                isinstance(row.get("do"), dict)
+                and "inject" in row["do"]
+                and row.get("under") in ("learned_reactive", "learned_proactive", None)
+            ):
+                row["under"] = "ctx_learned"
             custom.append(row)
         return {"format": FORMAT, "extension_slots": list(EXTENSION_SLOTS), "nodes": defaults + custom}
 
@@ -1207,17 +1322,23 @@ class Tree:
 
     def assemble_context(self, view: dict) -> dict[str, Any]:
         """Run a zero-LLM tick over `context_assembly` (Parallel merge + Selector overrides) and
-        return deterministic, deduplicated texts, memory keys, skill names, and matched nodes."""
+        return deterministic, deduplicated providers, texts, memory keys, skill names, and matched nodes."""
         res = self.tick(view, root_name="context_assembly", record_use=False)
+        providers: list[str] = []
         texts: list[str] = []
         memories: list[str] = []
         skills: list[str] = []
         matched_nodes: list[str] = []
+        seen_prov: set[str] = set()
         seen_text: set[str] = set()
         seen_mem: set[str] = set()
         seen_skill: set[str] = set()
         for item in res.contexts:
             matched_nodes.append(item["node"])
+            for p in item.get("providers") or ():
+                if p not in seen_prov:
+                    seen_prov.add(p)
+                    providers.append(p)
             t = str(item.get("text") or "").strip()
             if t and t not in seen_text:
                 seen_text.add(t)
@@ -1231,6 +1352,7 @@ class Tree:
                     seen_skill.add(s)
                     skills.append(s)
         return {
+            "providers": providers,
             "texts": texts,
             "memory": memories,
             "skills": skills,
@@ -1407,6 +1529,11 @@ class Tree:
             raise ValueError("a learned node cannot use unconstrained wildcard event '*'")
         if "learned_reactive" in anc and _shadows_named(when):
             raise ValueError("a learned_reactive node cannot use wildcard event '*' that shadows 'named'")
+        if do and "inject" in do and "context_assembly" not in anc:
+            raise ValueError(
+                "inject leaves must attach under 'ctx_learned' (or a composite inside 'context_assembly') "
+                "so they execute during context assembly"
+            )
         if do and "skill" in do:
             sname = do["skill"]
             if sname.startswith("builtin."):
@@ -1456,8 +1583,8 @@ class Tree:
             if op == "add":
                 target_under = under
                 if authority == "own" and target_under is None:
-                    # Inject leaves default to `context_assembly`; other reflexes default to `learned_reactive`.
-                    target_under = "context_assembly" if (isinstance(do, dict) and "inject" in do) else "learned_reactive"
+                    # Inject leaves default to `ctx_learned`; other reflexes default to `learned_reactive`.
+                    target_under = "ctx_learned" if (isinstance(do, dict) and "inject" in do) else "learned_reactive"
                 checked_when = check_condition(when if when else {"always": True})
                 checked_do = check_answer(do)
                 checked_dec = check_decorator(decorator)

@@ -52,7 +52,7 @@ Host-owned `life` tools available inside <python> blocks (enforced by the host s
   overflow, and archived memories scoped to this chat/project)
 - life.history(query) -> {"matches": [...]} (search earlier conversations)
 - life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", op="add", id=None)
-- life.calendar(op="add", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None)
+- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)
 - life.persona(name=None, soul=None) -> update identity name / SOUL.md (owner in main chat only)
 - life.tree_evolve(op="add", name="", when=None, do=None, under=None, before=None, about=None)
 - life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)
@@ -198,11 +198,15 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "calendar": (
-        "Create, update, or remove a shared calendar entry (write-only: add requires title and at; update/remove require id).",
+        "Inspect upcoming days (op='list', days=7) or create, update, or remove a shared calendar entry (add requires title and at; update/remove require id).",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["add", "update", "remove"], "description": "Operation (default 'add')."},
+                "op": {"type": "string", "enum": ["list", "add", "update", "remove"], "description": "Operation (default 'add'; use 'list' to inspect upcoming days)."},
+                "days": {"type": "integer", "description": "Days ahead to list for op='list' (default 7, max 30)."},
+                "start": {"type": "string", "description": "Optional start ISO time for op='list'."},
+                "end": {"type": "string", "description": "Optional end ISO time for op='list'."},
+                "q": {"type": "string", "description": "Optional search filter for op='list'."},
                 "title": {"type": "string", "description": "Entry title."},
                 "at": {"type": "string", "description": "Start time as HH:MM or ISO-8601 timestamp."},
                 "until": {"type": "string", "description": "Optional end time as HH:MM or ISO-8601 timestamp."},
@@ -252,8 +256,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "policy": {"type": "string", "enum": ["collect", "all", "any"], "description": "Parallel merge policy."},
                 "decorator": {"type": "object", "description": "Optional decorator: {inverter?, cooldown?, retry?, force_success?, subtree?}."},
                 "when": {"type": "object", "description": "Blackboard/event/action/outcome condition object."},
-                "do": {"type": "object", "description": "Action leaf: {skill, args?} | {inject} | {wake} | {stop} | {remind} | {nothing}."},
-                "under": {"type": "string", "description": "Parent node/slot (e.g. 'context_assembly', 'learned_reactive', 'learned_proactive', or any nested subtree)."},
+                "do": {"type": "object", "description": "Action leaf: {skill, args?} | {inject: {providers?, text?, memory?, skills?}} | {wake} | {stop} | {remind} | {nothing}."},
+                "under": {"type": "string", "description": "Parent node/slot ('ctx_learned' for inject leaves, 'learned_reactive', 'learned_proactive', or any nested composite)."},
                 "before": {"type": "string", "description": "Optional sibling node name to insert before (higher priority)."},
             },
             "required": ["name"],
@@ -650,7 +654,7 @@ class Session:
         if "norm" in self.extras and self.authority != "other":
             tool_lines.append('- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", id=None)')
         if "calendar" in self.extras:
-            tool_lines.append('- life.calendar(op="add", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None)')
+            tool_lines.append('- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)')
         if "persona" in self.extras and self.id == "main" and self.authority == "owner":
             tool_lines.append('- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)')
         if "place_policy" in self.extras and self.authority != "other":

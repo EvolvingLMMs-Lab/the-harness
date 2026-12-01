@@ -4,7 +4,7 @@ nodes under a situation, scoped desktop yield, anti-lobotomy & R11 evidence-gate
 evolution, intentions & calendar surviving sleep, frozen-library immutability, anti-livelock
 auto-demotion, accounting-layer budget replenishment (day rollover or mid-day raise), and
 pressure+idle consolidation."""
-from datetime import datetime, timedelta
+from datetime import datetime
 import json
 import os
 import tempfile
@@ -41,11 +41,18 @@ class TreeTests(TestCase):
         from harness_agent.reactions import BUILTIN, FORMAT, Tree
 
         tree = Tree(self.identity)
-        self.assertEqual(FORMAT, 6)
+        self.assertEqual(FORMAT, 7)
         self.assertEqual(len(tree.data["nodes"]), len(BUILTIN))
-        self.assertEqual(len(BUILTIN), 23)
+        self.assertEqual(len(BUILTIN), 29)
         self.assertIsNotNone(tree.node("context_assembly"))
         self.assertEqual(tree.node("context_assembly")["kind"], "parallel")
+        for ctx_name in ("ctx_private", "ctx_autonomous_wake", "ctx_owner_private", "ctx_plan_mode", "ctx_shared_space", "ctx_learned"):
+            self.assertIsNotNone(tree.node(ctx_name), ctx_name)
+        self.assertTrue(tree.node("ctx_private").get("core"))
+        self.assertTrue(tree.node("ctx_shared_space").get("core"))
+        self.assertTrue(tree.node("ctx_learned").get("slot"))
+        self.assertTrue(tree.node("ctx_autonomous_wake").get("editable"))
+        self.assertTrue(tree.node("ctx_owner_private").get("editable"))
         self.assertIsNotNone(tree.node("unhandled_world"))
         self.assertIsNotNone(tree.node("active_idle"))
         self.assertIsNone(tree.node("idle_recheck"))
