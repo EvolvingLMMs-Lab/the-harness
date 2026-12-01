@@ -1342,6 +1342,10 @@ class Life:
             elif rel in deleted:
                 if p.exists():
                     return False
+            elif p.is_dir() and any(
+                w.startswith(str(rel).rstrip("/") + "/") for w in (*wrote, *deleted)
+            ):
+                continue
             else:
                 return False
         return True
@@ -1684,7 +1688,13 @@ class Life:
                 self.chats.record(chat, "outcome", verb="skill", end="refused", reason=f"no skill {answer['skill']!r}")
             else:
                 outcome = runner(chat, answer["skill"], answer.get("args") or {}, event, taken)
-                demoted = self.tree.counted(taken["node"], (outcome or {}).get("end") == "done")
+                ok = (outcome or {}).get("end") == "done"
+                if ok and isinstance(event, dict) and event.get("seq") is not None:
+                    rows = self.waiting.get(chat)
+                    if rows:
+                        self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
+                        self._persist()
+                demoted = self.tree.counted(taken["node"], ok)
                 if demoted:
                     self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
         else:
@@ -2135,7 +2145,10 @@ class Life:
 
     def _intentions_on(self, event) -> None:
         """An intention that waits for an event of this kind comes due and routes through T_0."""
-        due = [row for row in self.intentions if row.get("after_event") in (event.get("kind"), event.get("verb"))]
+        targets = tuple(t for t in (event.get("kind"), event.get("verb")) if t)
+        if not targets:
+            return
+        due = [row for row in self.intentions if row.get("after_event") and row.get("after_event") in targets]
         if due:
             self._dispatch_intentions(due)
 
@@ -2921,6 +2934,8 @@ class Life:
             import sys as _sys
 
             folder = getattr(place, "folder", None) or self.identity.directory
+            is_folder_place = bool(place is not None and place.kind == "folder" and hasattr(place, "_snapshot"))
+            skill_before_snap = place._snapshot() if is_folder_place else None
             runner = (
                 "import inspect, json, sys, runpy\n"
                 "space = runpy.run_path(sys.argv[1])\n"
@@ -2932,7 +2947,9 @@ class Life:
                 "if fn is None:\n"
                 "    raise KeyError(f'no entrypoint main or {skill_name} in skill')\n"
                 "data = json.load(sys.stdin)\n"
-                "ev, kw = data.get('event') or {}, data.get('args') or {}\n"
+                "ev = data.get('event') or {}\n"
+                "ev_data = ev.get('data') if isinstance(ev, dict) and isinstance(ev.get('data'), dict) else {}\n"
+                "kw = {**ev_data, **(data.get('args') or {})}\n"
                 "sig = inspect.signature(fn)\n"
                 "params = list(sig.parameters.values())\n"
                 "has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)\n"
@@ -2940,10 +2957,10 @@ class Life:
                 "if not params:\n"
                 "    result = fn()\n"
                 "elif has_var_kw and pos_params:\n"
-                "    result = fn(ev, **kw)\n"
+                "    result = fn(ev, **kw) if pos_params[0].name not in kw else fn(**kw)\n"
                 "elif has_var_kw:\n"
                 "    result = fn(**kw)\n"
-                "elif len(pos_params) == 1 and not kw:\n"
+                "elif len(pos_params) == 1 and pos_params[0].name not in kw:\n"
                 "    result = fn(ev)\n"
                 "else:\n"
                 "    call_kw = {k: v for k, v in kw.items() if k in sig.parameters}\n"
@@ -2972,6 +2989,19 @@ class Life:
             except subprocess.TimeoutExpired:
                 elapsed = round(max(0.0, time.monotonic() - started), 3)
                 outcome = {"end": "unknown", "reason": "the skill ran out of time"}
+            finally:
+                if is_folder_place and skill_before_snap is not None:
+                    skill_after_snap = place._snapshot()
+                    wrote = {rel: mt for rel, mt in skill_after_snap.items() if skill_before_snap.get(rel) != mt}
+                    deleted = {rel for rel in skill_before_snap if rel not in skill_after_snap}
+                    if wrote or deleted:
+                        prev = self._place_own_writes.get(place.id)
+                        if prev and (time.monotonic() - prev[2]) <= 15.0:
+                            merged_wrote = {**prev[0], **wrote}
+                            merged_deleted = (prev[1] | deleted) - set(wrote)
+                        else:
+                            merged_wrote, merged_deleted = wrote, deleted
+                        self._place_own_writes[place.id] = (merged_wrote, merged_deleted, time.monotonic())
 
         if executed:
             try:
