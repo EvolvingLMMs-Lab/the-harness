@@ -1284,9 +1284,11 @@ class Commands:
             if row.get("kind", "harness") == "harness":
                 # It goes on in its own session: its messages and facts, a new kernel.
                 try:
-                    await self._request(self._continue, row["id"], None, (), self.generation)
+                    # Not through _request: a resume that works switches the conversation (a
+                    # new generation), which _request would take for a cancelled wait.
+                    await asyncio.to_thread(self._continue, row["id"], None, (), self.generation)
                     return
-                except ValueError as error:
+                except Exception as error:  # noqa: BLE001 - the host's refusal comes as RemoteError
                     if "kept no conversation" not in str(error):
                         raise
                     # It ended before it kept anything to go on from (it failed to start): its
