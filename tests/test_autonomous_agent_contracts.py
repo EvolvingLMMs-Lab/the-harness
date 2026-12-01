@@ -569,14 +569,46 @@ class AutonomousAgentContractTests(TestCase):
         lf.close()
         self.lives.remove(lf)
         lf2 = self._make_life(chat, clock=lambda: now[0])
+        # A future time-based practice intention (no `after_event`) MUST NOT be misfired by
+        # `_intentions_on(event)` when `batch.drop` (verb=None) arrives.
+        lf2.intend(place_chat, {"what": "practise: future drill", "kind": "practice", "in_minutes": 60})
         calls_before = len(chat.calls)
         (proj / "raw" / "drop3.txt").write_text("gamma\n", encoding="utf-8")
         now[0] += 200.0
         lf2.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop3.txt"}})
         _wait(lambda: (proj / "out" / "drop3.txt").exists(), timeout=15.0)
-        time.sleep(0.15)
+        # Simulated FolderPlace watcher notification for the 0-LLM skill's own write (including parent dir)
+        # must be suppressed as self-echo with 0 LLM calls.
+        lf2.tell("ws-skill", {"type": "folder.changed", "data": {"files": ["out", "out/drop3.txt"]}, "source": "outside"})
+        time.sleep(0.2)
         self.assertEqual((proj / "out" / "drop3.txt").read_text(encoding="utf-8").strip(), "GAMMA")
         self.assertEqual(len(chat.calls), calls_before, "post-restart compiled BT skill node must execute with 0 LLM calls")
+        self.assertEqual(len(lf2.intentions), 1, "future time-based intention must not be consumed by unrelated event")
+        self.assertFalse(
+            any(e.get("kind") == "batch.drop" for e in lf2.waiting.get(place_chat, [])),
+            "BT-skill-handled event must be popped from waiting queue",
+        )
+
+        # Verify BT runner also binds `event['data']` into named keyword parameters when `args={}`.
+        kw_code = (
+            "from pathlib import Path\n"
+            "def main(name, text):\n"
+            "    out = Path('out') / name\n"
+            "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    out.write_text(text.strip().upper() + '\\n', encoding='utf-8')\n"
+            "    return {'ok': True}\n"
+        )
+        kw_test = (
+            "from pathlib import Path\n"
+            "assert main('k.txt', 'hi')['ok'] is True\n"
+            "assert Path('out/k.txt').read_text(encoding='utf-8').strip() == 'HI'\n"
+        )
+        lf2.levels[place_chat] = "own"
+        learned_kw = lf2._learn_skill_action(place_chat, {"name": "kw_norm", "description": "kw test", "code": kw_code, "test": kw_test})
+        self.assertEqual(learned_kw.get("learned"), "kw_norm")
+        kw_out = lf2.run_skill(place_chat, "kw_norm", {}, {"kind": "batch.drop", "data": {"name": "kw1.txt", "text": "delta"}}, {"node": "bt_kw"})
+        self.assertEqual(kw_out.get("end"), "done", kw_out)
+        self.assertEqual((proj / "out" / "kw1.txt").read_text(encoding="utf-8").strip(), "DELTA")
 
     def test_10_acp_quiet_review_runs_silently_without_loop_and_persists_across_restart(self):
         now = [time.time()]
