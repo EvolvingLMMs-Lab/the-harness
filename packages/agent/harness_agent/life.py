@@ -1404,10 +1404,12 @@ class Life:
             if seq is None:
                 raise Problem("seq is required to rewind", "choose a message to rewind to", code="no_record")
             self.stop(chat, hold=True)
-            result = self.chats.rewind(chat, int(seq))
+            # The session first: closing it may save its state, which the rewind then trims
+            # (the other way round, its old messages and summary came back).
             old_session = self.sessions.pop(chat, None)
             if old_session is not None:
                 old_session.close()
+            result = self.chats.rewind(chat, int(seq))
             # Clear saved TaskRun checkpoint so the rewound chat starts cleanly from the rewound state.
             run_dir = self.chats.folder(chat) / "run"
             if run_dir.exists():

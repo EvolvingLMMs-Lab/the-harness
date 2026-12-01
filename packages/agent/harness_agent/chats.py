@@ -216,6 +216,30 @@ REACTION_MAX_LEN = 16
 ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 
+REWOUND_CHARS, REWOUND_LINES = 12000, 60
+
+
+def rewound_summary(rows) -> str:
+    """The conversation kept by a rewind, as the summary the next turn reads: the owner's
+    messages and the replies, newest kept when it is long; empty when nothing was said."""
+    lines = []
+    for row in rows:
+        text = str(row.get("text") or "").strip()
+        if not text:
+            continue
+        if row.get("event") == "user":
+            lines.append(f"[user] {text[:1500]}")
+        elif row.get("event") == "reply":
+            lines.append(f"[assistant] {text[:1500]}")
+    lines = lines[-REWOUND_LINES:]
+    while lines and sum(len(line) + 1 for line in lines) > REWOUND_CHARS:
+        lines.pop(0)
+    if not lines:
+        return ""
+    return ("The conversation before this point, as kept after the owner rewound it (anything said "
+            "after it was taken back):\n" + "\n".join(lines))
+
+
 class Chats:
     """The chats of one identity (its sessions/ folder and sessions/chats.db SQLite WAL store)."""
 
@@ -1328,6 +1352,10 @@ class Chats:
                             cut = idx + 1
                         state["messages"] = state["messages"][:cut]
                     state["pending"] = None
+                    # The model's own context (the run's checkpoint) is cleared by the rewind,
+                    # and a summary of a compaction may hold what was rewound away: what the
+                    # next turn carries of the past is rebuilt from the records kept.
+                    state["summary"] = rewound_summary(kept_rows)
                     save(state_path, state)
             last_updated = float(self.meta(target_chat).get("created") or 0)
             last_preview = ""
