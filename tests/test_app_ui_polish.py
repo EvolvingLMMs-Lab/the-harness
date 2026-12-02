@@ -110,7 +110,8 @@ class AppUiPolishTests(TestCase):
         project.mkdir()
         pdf = b"%PDF-1.4\nwithout NULs\n"
         for name, content in {"report.PDF": pdf, "report.dat": pdf, "empty.pdf": b"", "page.html": b"<script>alert(1)</script>",
-                              "script.js": b"alert(1)", "image.svg": b"<svg/>"}.items():
+                              "script.js": b"alert(1)", "image.svg": b"<svg/>",
+                              "photo.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"}.items():
             (project / name).write_bytes(content)
         secret = self.root / "secret.pdf"
         secret.write_bytes(pdf)
@@ -145,6 +146,14 @@ class AppUiPolishTests(TestCase):
                 self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
                 self.assertIn("sandbox", headers["Content-Security-Policy"])
                 self.assertTrue(headers["Content-Disposition"].startswith("attachment;"))
+
+        status, headers, body = request("photo.png", raw="1", token="test-token")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, (project / "photo.png").read_bytes())
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+        self.assertIsNone(headers.get("Content-Disposition"))
 
         self.assertEqual(request("report.PDF", raw="1")[0], 401)
         self.assertEqual(request("../secret.pdf", raw="1", token="test-token")[0], 400)

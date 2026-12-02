@@ -475,6 +475,12 @@ def place_tree(server, body):
     return {"folder": root.name, "root": str(root), "path": rel, "entries": entries}
 
 
+_INLINE_IMAGE_MIMES = frozenset({
+    "image/png", "image/jpeg", "image/gif", "image/webp",
+    "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif",
+})
+
+
 def place_file(server, body):
     """GET {identity, chat?, place?, path, raw?}: inspect a project file, or get its bytes locally."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
@@ -504,7 +510,8 @@ def place_file(server, body):
         raw = stream.read() if raw_requested else stream.read(_FILE_LIMIT)
     mime = _file_mime(rel, target.name, raw.startswith(b"%PDF-"))
     if raw_requested:
-        return file_response(raw, mime, target.name, download=mime != PDF_MIME)
+        inline_safe = mime == PDF_MIME or mime in _INLINE_IMAGE_MIMES
+        return file_response(raw, mime, target.name, download=not inline_safe)
     if mime == PDF_MIME or b"\x00" in raw[:4096]:
         return {"path": rel, "name": target.name, "full_path": str(target), "binary": True,
                 "mime": mime, "size": size, "text": "", "lines": 0, "truncated": False, "language": ""}

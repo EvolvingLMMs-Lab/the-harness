@@ -471,6 +471,7 @@ export async function openFile(app, relPath, line = null) {
     const chat = app.chat
     const { tab } = tabStore.openTab(chat, { kind: 'file', path: clean, targetLine })
     tab.data.targetLine = targetLine
+    if (targetLine) tab.data.fileMode = 'source'
     sidePanelOpen = true
     render(app, { force: false })
     await loadFileTab(app, chat, tab)
@@ -1587,12 +1588,39 @@ function buildBrowserHtml(app, tab) {
     return bar + `<div class="br-blank">${icon('browser', 24)}<b>${esc(safeUrl)}</b><div class="br-blank-acts"><button type="button" class="b" data-act="br-ext">${icon('external', 13)}${tt('在新标签页打开', 'Open in new tab')}</button><button type="button" class="b quiet" data-act="br-agent">${tt('Agent 视图', 'Agent view')}</button></div></div>`
 }
 
+const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)$/i
+
+export function filePreviewKind(f) {
+    if (!f) return null
+    const mime = String(f.mime || '').toLowerCase()
+    const name = String(f.name || f.path || '')
+    if (!f.ssh && mime === 'application/pdf') return 'pdf'
+    if (!f.ssh && RASTER_IMAGE_MIME_RE.test(mime)) return 'image'
+    if (f.binary) return null
+    if (mime === 'text/markdown' || f.language === 'markdown' || /\.(?:md|markdown|mdx)$/i.test(name)) return 'markdown'
+    if (mime === 'text/html' || /\.html?$/i.test(name)) return 'html'
+    if (mime === 'image/svg+xml' || /\.svg$/i.test(name)) return 'svg'
+    return null
+}
+
 function buildFileHtml(tab) {
     const f = tab && tab.data ? tab.data.viewing : null
     if (!f) {
         if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
         return loading()
     }
+    const previewKind = filePreviewKind(f)
+    const toggleable = previewKind === 'markdown' || previewKind === 'html' || previewKind === 'svg'
+    const targetLine = tab && tab.data ? tab.data.targetLine : null
+    const viewMode = toggleable
+        ? (tab.data.fileMode === 'source' || (!tab.data.fileMode && targetLine) ? 'source' : 'preview')
+        : 'source'
+    const modeToggle = toggleable
+        ? `<div class="seg" role="tablist" aria-label="${esc(tt('视图模式', 'View mode'))}">`
+            + `<button type="button" role="tab" data-fv="mode" data-mode="preview" class="${viewMode === 'preview' ? 'on' : ''}" aria-selected="${viewMode === 'preview'}">${tt('预览', 'Preview')}</button>`
+            + `<button type="button" role="tab" data-fv="mode" data-mode="source" class="${viewMode === 'source' ? 'on' : ''}" aria-selected="${viewMode === 'source'}">${tt('源码', 'Source')}</button>`
+            + `</div>`
+        : ''
     const open = !f.ssh && f.full_path
         ? `<button type="button" class="b quiet" data-fv="open" data-full="${esc(f.full_path)}">${tt('用默认应用打开', 'Open locally')}</button>`
         : ''
@@ -1600,22 +1628,42 @@ function buildFileHtml(tab) {
         <button type="button" class="b quiet" data-fv="tree">${icon('files', 13)}${tt('文件树', 'Files')}</button>
         <span class="ft-crumb" title="${esc(f.path)}">${esc(f.path)}</span>
         <span class="grow"></span>
+        ${modeToggle}
         <button type="button" class="b quiet" data-fv="mention" data-path="${esc(f.path)}">@ ${tt('引用', 'Mention')}</button>
         ${ic('copy', tt('复制路径', 'Copy path'), { attrs: `data-fv="copy" data-path="${esc(f.path)}"` })}
         ${open}
         ${f.ssh ? '' : ic('external', tt('在编辑器打开', 'Open in VS Code'), { attrs: `data-fv="code" data-full="${esc(f.full_path || '')}"` })}
     </div>`
-    if (!f.ssh && f.mime === 'application/pdf' && tab.data.fileQuery && globalThis.navigator?.pdfViewerEnabled !== false) {
+    if (previewKind === 'pdf' && tab.data.fileQuery && globalThis.navigator?.pdfViewerEnabled !== false) {
         const query = new URLSearchParams({ ...tab.data.fileQuery, raw: '1' })
         const token = sessionKey()
         if (token) query.set('token', token)
         return header + `<iframe class="fv-pdf" src="/api/app/place_file?${esc(query.toString())}" title="${esc(f.name || f.path)}" referrerpolicy="no-referrer"></iframe>`
     }
+    if (previewKind === 'image' && tab.data.fileQuery) {
+        const query = new URLSearchParams({ ...tab.data.fileQuery, raw: '1' })
+        const token = sessionKey()
+        if (token) query.set('token', token)
+        return header + `<div class="fv-meta">${formatSize(f.size)}</div>`
+            + `<div class="fv-img-wrap fv-preview"><img class="fv-img" src="/api/app/place_file?${esc(query.toString())}" alt="${esc(f.name || f.path)}"></div>`
+    }
     if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size), open)
+    if (toggleable && viewMode === 'preview') {
+        const meta = `<div class="fv-meta">${f.lines} ${tt('行', 'lines')} · ${formatSize(f.size)}${f.truncated ? ' · ' + tt('已截断', 'truncated') : ''}</div>`
+        if (previewKind === 'markdown') {
+            return header + meta + `<div class="pane-scroll fv-preview"><div class="art-view md fv-md">${markdown(f.text || '')}</div></div>`
+        }
+        if (previewKind === 'html') {
+            return header + meta + `<iframe class="fv-html fv-preview" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(f.name || f.path)}" srcdoc="${esc(f.text || '')}"></iframe>`
+        }
+        if (previewKind === 'svg') {
+            const svgSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.text || '')}`
+            return header + meta + `<div class="fv-img-wrap fv-preview"><img class="fv-img" src="${esc(svgSrc)}" alt="${esc(f.name || f.path)}"></div>`
+        }
+    }
     const highlighted = highlightCode(f.text || '', f.language)
     const codeLines = splitHighlightedLines(highlighted)
     const lineCount = Math.max(1, f.lines || codeLines.length || 1)
-    const targetLine = tab && tab.data ? tab.data.targetLine : null
     const hl = targetLine && targetLine <= lineCount ? targetLine : null
     const nums = Array.from({ length: lineCount }, (_, i) => {
         const n = i + 1
@@ -1858,6 +1906,12 @@ function wireView(app, pane, shown, activeTab = null) {
             if (!fv) return
             const act = fv.dataset.fv
             if (act === 'tree') open(app, 'files')
+            else if (act === 'mode') {
+                const nextMode = fv.dataset.mode === 'source' ? 'source' : 'preview'
+                if (activeTab.data.fileMode === nextMode) return
+                activeTab.data.fileMode = nextMode
+                await render(app, { force: true })
+            }
             else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
             else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))
             else if ((act === 'code' || act === 'open') && fv.dataset.full) {

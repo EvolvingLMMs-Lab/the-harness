@@ -348,6 +348,93 @@ test('workspace PDF previews are scoped to the local project and can open in the
     assert.doesNotMatch(paneEl.innerHTML, /fv-pdf|data-fv="open"/)
 })
 
+test('workspace markdown, html, svg default to preview with source toggle and line jump switches to source', async () => {
+    const app = makeApp('chat-preview-test')
+    app.chatScope = () => ({ place: 'my-project' })
+    const files = {
+        'README.md': {
+            path: 'README.md', name: 'README.md', full_path: '/project/README.md',
+            mime: 'text/markdown', language: 'markdown', binary: false, size: 42, lines: 3,
+            text: '# Hello\n\nParagraph line',
+        },
+        'demo.html': {
+            path: 'demo.html', name: 'demo.html', full_path: '/project/demo.html',
+            mime: 'text/html', language: 'html', binary: false, size: 36, lines: 1,
+            text: '<h1>Hi</h1><script>1</script>',
+        },
+        'logo.svg': {
+            path: 'logo.svg', name: 'logo.svg', full_path: '/project/logo.svg',
+            mime: 'image/svg+xml', language: 'xml', binary: false, size: 40, lines: 1,
+            text: '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>',
+        },
+        'shot.png': {
+            path: 'shot.png', name: 'shot.png', full_path: '/project/shot.png',
+            mime: 'image/png', language: '', binary: true, size: 128, lines: 0, text: '',
+        },
+        'ssh.png': {
+            path: 'ssh.png', name: 'ssh.png', full_path: 'ssh://box:ssh.png', ssh: true,
+            mime: 'image/png', language: '', binary: true, size: 128, lines: 0, text: '',
+        },
+        'main.py': {
+            path: 'main.py', name: 'main.py', full_path: '/project/main.py',
+            mime: 'text/x-python', language: 'python', binary: false, size: 12, lines: 1,
+            text: 'print(1)',
+        },
+    }
+    fetchHandler = async (url) => {
+        if (url.startsWith('/api/app/place_file')) {
+            const parsed = new URL(url, location.href)
+            const p = parsed.searchParams.get('path')
+            return { ok: true, status: 200, json: async () => files[p] }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+    }
+
+    // Markdown defaults to preview with toggle
+    await panel.openFile(app, 'README.md')
+    assert.match(paneEl.innerHTML, /class="art-view md fv-md"/)
+    assert.match(paneEl.innerHTML, /data-fv="mode" data-mode="preview" class="on"/)
+    assert.doesNotMatch(paneEl.innerHTML, /class="fv-code"/)
+
+    // Toggle to source and back to preview
+    await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'mode', mode: 'source' } }) } })
+    assert.match(paneEl.innerHTML, /class="fv-code"/)
+    assert.match(paneEl.innerHTML, /data-fv="mode" data-mode="source" class="on"/)
+    await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'mode', mode: 'preview' } }) } })
+    assert.match(paneEl.innerHTML, /class="art-view md fv-md"/)
+
+    // Explicit line jump switches Markdown to source and highlights target line
+    await panel.openFile(app, 'README.md', 3)
+    assert.match(paneEl.innerHTML, /class="fv-code"/)
+    assert.match(paneEl.innerHTML, /fv-line fv-line-hl" data-line="3"/)
+
+    // HTML defaults to sandboxed srcdoc iframe without allow-same-origin
+    await panel.openFile(app, 'demo.html')
+    assert.match(paneEl.innerHTML, /<iframe class="fv-html fv-preview" sandbox="allow-scripts"/)
+    assert.doesNotMatch(paneEl.innerHTML, /allow-same-origin/)
+    await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'mode', mode: 'source' } }) } })
+    assert.match(paneEl.innerHTML, /class="fv-code"/)
+
+    // SVG renders safely inside <img> data URL (never raw inline <svg>) and toggles to source
+    await panel.openFile(app, 'logo.svg')
+    assert.match(paneEl.innerHTML, /<img class="fv-img" src="data:image\/svg\+xml;charset=utf-8,/)
+    assert.doesNotMatch(paneEl.innerHTML, /<circle/)
+    await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'mode', mode: 'source' } }) } })
+    assert.match(paneEl.innerHTML, /class="fv-code"/)
+
+    // Local raster image renders <img> via raw place_file URL; SSH image falls back to binary empty state
+    await panel.openFile(app, 'shot.png')
+    assert.match(paneEl.innerHTML, /<img class="fv-img" src="\/api\/app\/place_file\?[^"]*raw=1/)
+    assert.doesNotMatch(paneEl.innerHTML, /data-fv="mode"/)
+    await panel.openFile(app, 'ssh.png')
+    assert.match(paneEl.innerHTML, /st-empty/)
+
+    // Regular code file has no preview/source toggle
+    await panel.openFile(app, 'main.py')
+    assert.match(paneEl.innerHTML, /class="fv-code"/)
+    assert.doesNotMatch(paneEl.innerHTML, /data-fv="mode"/)
+})
+
 test('failed file and artifact loads show retryable error instead of permanent loading spinner', async () => {
     const app = makeApp('chat-fail-test')
     let fileShouldFail = true

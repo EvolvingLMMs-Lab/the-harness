@@ -392,7 +392,7 @@ export function mount(app) {
         const inlineFile = target.closest('[data-act="open-file"], .md-file, .ts-file')
         const treeRow = target.closest('[data-ft-path]')
         const diffCard = target.closest('.df-card')
-        const inFileViewer = target.closest('.fv-code, .ft-bar')
+        const inFileViewer = target.closest('.fv-code, .fv-preview, .ft-bar')
 
         if (inlineFile) {
             const p = inlineFile.dataset.path || inlineFile.dataset.arg || ''
