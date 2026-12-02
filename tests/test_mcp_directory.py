@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 from unittest import TestCase, mock
+from urllib.parse import parse_qs, urlparse
 
 import helpers  # noqa: F401  (source paths)
 
@@ -39,8 +40,10 @@ class ChosenTests(Base):
                 self.assertTrue(connectors.NAME.fullmatch(entry["name"]))
                 self.assertIn(entry["category"], categories)
                 self.assertTrue(entry["title"] and entry["by"] and entry["about"] and entry["about_zh"])
-                self.assertNotEqual(bool(entry["url"]), bool(entry["command"]))
-                if entry["url"]:
+                self.assertEqual(sum(map(bool, (entry["url"], entry["command"], entry["builtin"]))), 1)
+                if entry["builtin"]:   # a server of the harness's own: a module of services
+                    self.assertTrue((Path(mcp_directory.__file__).parents[1] / "services" / f"{entry['builtin']}.py").is_file())
+                elif entry["url"]:
                     self.assertTrue(entry["url"].startswith("https://"))
                     self.assertIn(entry["auth"], ("oauth", "none", "token"))
                     self.assertEqual(entry["auth"] == "token", any(item["to"] == "header" for item in entry["inputs"]))
@@ -72,8 +75,9 @@ class ChosenTests(Base):
         self.assertEqual(servers["github"]["headers"], {"Authorization": "Bearer t0ken"})
         self.assertEqual(servers["brave-search"]["env"], {"BRAVE_API_KEY": "k3y"})
         installed = {entry["name"]: entry["installed"] for entry in mcp_directory.entries()}
+        # filesystem is given a folder: it is added again for another one, so it is never "installed"
         self.assertEqual((installed["brave-search"], installed["github"], installed["filesystem"], installed["linear"]),
-                         ("brave-search", "github", "filesystem", None))
+                         ("brave-search", "github", None, None))
         self.assertEqual(mcp_directory.install("brave-search", values={"BRAVE_API_KEY": "other"})["name"], "brave-search-2")
         with self.assertRaises(Problem) as refused:
             mcp_directory.install("nothing-of-the-kind")
@@ -96,6 +100,38 @@ class ChosenTests(Base):
         self.assertIn("Signed in to notes.", browse(row["sign_in"]))
         self.assertTrue(connectors.mcp_signed_in("notes", timeout=5))
         self.assertEqual(connectors.mcp_test("notes")["tools"][0]["name"], "search_notes")
+
+    def test_gmail_signs_in_in_one_click_and_other_mailboxes_are_added_one_each(self):
+        from harness.paths import data
+        from harness.services.connectors import configured_servers
+        from harness.settings import Credentials, Settings
+
+        unset = {"HARNESS_GOOGLE_CLIENT_ID": "", "HARNESS_GOOGLE_CLIENT_SECRET": ""}
+        with mock.patch.dict(os.environ, unset), self.assertRaises(Problem) as refused:
+            mcp_directory.install("gmail")
+        self.assertEqual(refused.exception.code, "mcp_client")      # says which keys, before anything is added
+        self.assertIn("HARNESS_GOOGLE_CLIENT_ID", refused.exception.reason)
+        self.assertEqual(connectors.mcp_servers(), [])
+        with mock.patch.dict(os.environ, {"HARNESS_GOOGLE_CLIENT_ID": "cid.apps", "HARNESS_GOOGLE_CLIENT_SECRET": "s"}):
+            row = mcp_directory.install("gmail")
+        self.addCleanup(connectors._SIGNING.clear)
+        query = parse_qs(urlparse(row["sign_in"]).query)
+        self.assertTrue(row["sign_in"].startswith("https://accounts.google.com/o/oauth2/v2/auth?"))
+        self.assertEqual((query["client_id"], query["access_type"], query["scope"]),
+                         (["cid.apps"], ["offline"], ["openid email https://mail.google.com/"]))
+        self.assertEqual((row["name"], row["builtin"], row["args"]), ("gmail", "mail", ["-m", "harness.services.mail", "gmail"]))
+        self.assertEqual(connectors.mcp_servers()[0]["state"], "waiting")   # for the browser
+        self.assertEqual(next(e for e in mcp_directory.entries() if e["name"] == "gmail")["installed"], "gmail")
+        connectors.mcp_remove("gmail")                              # and the sign-in under way with it
+        qq = mcp_directory.install("mail", values={"address": "me@qq.com", "MAIL_PASSWORD": "code"})
+        netease = mcp_directory.install("mail", values={"address": "me@163.com", "MAIL_PASSWORD": "code2"})
+        self.assertEqual((qq["name"], qq["title"], qq["target"], qq["env"]),
+                         ("qq", "Email (IMAP)", "imap me@qq.com", ["MAIL_PASSWORD"]))
+        self.assertEqual((netease["name"], netease["target"]), ("163", "imap me@163.com"))
+        self.assertIsNone(next(e for e in mcp_directory.entries() if e["name"] == "mail")["installed"])
+        servers = configured_servers(Settings(data()).get(), Credentials(data()))
+        self.assertEqual((servers["qq"]["args"], servers["qq"]["env"]),
+                         (["-m", "harness.services.mail", "imap", "me@qq.com"], {"MAIL_PASSWORD": "code"}))
 
     def test_the_command_line_browses_and_installs(self):
         status, out, _ = run("mcp", "browse")

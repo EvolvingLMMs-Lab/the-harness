@@ -4,9 +4,60 @@
 # "none": it needs no sign-in; "token": a header it is given), a local one's package is on
 # npm or PyPI. `icon` names a file of packages/app/ui/static/mcp/ (the service's own
 # favicon). An input is asked when it is added: to an environment variable ("env"), a
-# header ("header", after `prefix`) or the command's last argument ("arg").
+# header ("header", after `prefix`) or the command's last argument ("arg"). A `builtin` one is
+# a server of The Harness's own (services/<builtin>.py, given `args`); `provider` is where it
+# signs in, as the client registered there for The Harness (services/mcp_oauth.py), for `scope`.
 
 # -- work ------------------------------------------------------------------------------------
+
+[[server]]
+name = "gmail"
+title = "Gmail"
+by = "The Harness"
+category = "work"
+about = "Search and read your mail, write drafts"
+about_zh = "搜索和阅读邮件、写草稿"
+builtin = "mail"
+args = ["gmail"]
+auth = "oauth"
+provider = "google"
+scope = "openid email https://mail.google.com/"
+site = "https://mail.google.com"
+icon = "gmail.png"
+featured = true
+
+[[server]]
+name = "mail"
+title = "Email (IMAP)"
+by = "The Harness"
+category = "work"
+about = "QQ Mail, 163, iCloud and other mailboxes: search, read, write drafts"
+about_zh = "QQ 邮箱、163、iCloud 等邮箱：搜索、阅读、写草稿"
+builtin = "mail"
+args = ["imap"]
+icon = "mail.svg"
+
+[[server.input]]
+name = "address"
+to = "arg"
+label = "Email address"
+label_zh = "邮箱地址"
+placeholder = "you@qq.com"
+
+[[server.input]]
+name = "MAIL_PASSWORD"
+to = "env"
+secret = true
+label = "App password (or password)"
+label_zh = "授权码（或密码）"
+
+[[server.input]]
+name = "MAIL_IMAP_SERVER"
+to = "env"
+optional = true
+label = "IMAP server, if not found by itself"
+label_zh = "IMAP 服务器（找不到时填）"
+placeholder = "imap.example.com"
 
 [[server]]
 name = "linear"

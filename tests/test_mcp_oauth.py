@@ -26,10 +26,13 @@ from harness.services import mcp_oauth
 class Server:
     """An MCP server at /mcp whose authorization server is at /auth (a path, so discovery
     goes by RFC 8414's path-aware address): it registers clients, signs every one in at
-    once (the user said yes) and checks PKCE, the redirect and the resource."""
+    once (the user said yes) and checks PKCE, the redirect and the resource. With `issued`
+    (client id, secret) it is a provider such as Google: it registers no clients, knows only
+    that one, takes any loopback port, wants access_type=offline and no resource, and gives an
+    ID token with the account's address."""
 
-    def __init__(self, *, expires_in=3600, register=True):
-        self.expires_in, self.register = expires_in, register
+    def __init__(self, *, expires_in=3600, register=True, issued=None):
+        self.expires_in, self.register, self.issued = expires_in, register, issued
         self.clients, self.codes, self.access, self.refresh = {}, {}, {}, {}
         self.grants = []
         server = self
@@ -62,7 +65,13 @@ class Server:
                     return self._json(found)
                 if parts.path == "/auth/authorize":
                     client = server.clients.get(query.get("client_id"))
-                    if not client or query.get("redirect_uri") not in client or query.get("resource") != server.url \
+                    if server.issued:
+                        if query.get("client_id") != server.issued[0] or "resource" in query \
+                                or query.get("access_type") != "offline" \
+                                or not query.get("redirect_uri", "").startswith("http://127.0.0.1:") \
+                                or query.get("code_challenge_method") != "S256":
+                            return self._json({"error": "invalid_request"}, 400)
+                    elif not client or query.get("redirect_uri") not in client or query.get("resource") != server.url \
                             or query.get("code_challenge_method") != "S256":
                         return self._json({"error": "invalid_request"}, 400)
                     code = secrets.token_urlsafe(8)
@@ -84,7 +93,10 @@ class Server:
                 if parts.path == "/auth/token":
                     form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
                     server.grants.append(form["grant_type"])
-                    if form.get("resource") != server.url:
+                    if server.issued:
+                        if (form.get("client_id"), form.get("client_secret")) != server.issued or "resource" in form:
+                            return self._json({"error": "invalid_client"}, 401)
+                    elif form.get("resource") != server.url:
                         return self._json({"error": "invalid_target"}, 400)
                     if form["grant_type"] == "authorization_code":
                         client, challenge, redirect = server.codes.pop(form.get("code"), (None, None, None))
@@ -97,8 +109,12 @@ class Server:
                     access, refresh = secrets.token_urlsafe(12), secrets.token_urlsafe(12)
                     server.access[access] = time.time() + server.expires_in
                     server.refresh[refresh] = True
-                    return self._json({"access_token": access, "token_type": "Bearer", "expires_in": server.expires_in,
-                                       "refresh_token": refresh})
+                    answer = {"access_token": access, "token_type": "Bearer", "expires_in": server.expires_in,
+                              "refresh_token": refresh}
+                    if server.issued and form["grant_type"] == "authorization_code":
+                        claims = base64.urlsafe_b64encode(json.dumps({"email": "me@example.com"}).encode()).rstrip(b"=")
+                        answer["id_token"] = "e30." + claims.decode() + ".signature"
+                    return self._json(answer)
                 if parts.path == "/mcp":
                     token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
                     if server.access.get(token, 0) < time.time():
@@ -243,6 +259,53 @@ class SignInTests(TestCase):
         self.assertIn("Signed in to notes: 1 tool", out)
         status, out, _ = run("mcp", "logout", "notes")
         self.assertEqual(out.strip(), "Signed out of notes")
+
+    def provider(self, server):
+        """Google as `server` (its endpoints), with the client registered for the harness set."""
+        google = {**mcp_oauth.PROVIDERS["google"], "authorization_endpoint": server.base + "/auth/authorize",
+                  "token_endpoint": server.base + "/auth/token"}
+        for patch in (mock.patch.dict(mcp_oauth.PROVIDERS, {"google": google}),
+                      mock.patch.dict(os.environ, {"HARNESS_GOOGLE_CLIENT_ID": server.issued[0],
+                                                   "HARNESS_GOOGLE_CLIENT_SECRET": server.issued[1]})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_server_of_the_harness_signs_in_at_google_as_the_client_registered_for_it(self):
+        with self.assertRaises(mcp_oauth.McpError) as refused:     # no client set: says which keys to set
+            mcp_oauth.provider_plan("google", "openid email", self.credentials())
+        self.assertIn("HARNESS_GOOGLE_CLIENT_ID", str(refused.exception))
+        server = self.serve(issued=("cid.apps", "s3cret"))
+        self.provider(server)
+        row = connectors.mcp_add("gmail", builtin="mail", args=["gmail"], provider="google",
+                                 scope="openid email https://mail.google.com/", title="Gmail")
+        self.assertEqual((row["state"], row["target"], row["builtin"]), ("sign_in", "gmail", "mail"))
+        begun = connectors.mcp_sign_in("gmail")
+        query = {k: v[0] for k, v in parse_qs(urlparse(begun["url"]).query).items()}
+        self.assertEqual((query["client_id"], query["scope"], query["access_type"], query["prompt"]),
+                         ("cid.apps", "openid email https://mail.google.com/", "offline", "consent"))
+        self.assertNotIn("resource", query)
+        self.assertIn("Signed in to gmail.", browse(begun["url"]))
+        self.assertTrue(connectors.mcp_signed_in("gmail", timeout=5))
+        self.assertEqual(server.clients, {})                        # nothing was registered
+        row = connectors.mcp_servers()[0]
+        self.assertEqual((row["auth"]["account"], row["target"]), ("me@example.com", "me@example.com"))
+        # Its process reads its own sign-in: where it is kept, never the token, and run by this Python.
+        import sys
+
+        from harness.paths import data
+        from harness.services.connectors import configured_servers
+        from harness.settings import Settings
+
+        config = configured_servers(Settings(data()).get(), self.credentials())["gmail"]
+        self.assertEqual((config["command"], config["args"]), (sys.executable, ["-m", "harness.services.mail", "gmail"]))
+        self.assertEqual(config["env"], {"HARNESS_MCP_NAME": "gmail", "HARNESS_MCP_CREDENTIALS": str(self.credentials().directory)})
+        kept = json.loads(self.credentials().secret(mcp_oauth.key("gmail")))
+        self.assertNotIn(kept["access_token"], json.dumps(config))
+        # It is renewed with the client's secret; a new title keeps the sign-in.
+        mcp_oauth.Bearer("gmail", self.credentials())(renew=True)
+        self.assertEqual(server.grants, ["authorization_code", "refresh_token"])
+        connectors.mcp_update("gmail", title="Work mail")
+        self.assertTrue(connectors.mcp_servers()[0]["auth"]["signed_in"])
 
     def test_a_challenge_is_read_with_commas_in_its_quotes(self):
         self.assertEqual(mcp_oauth._www_authenticate('Bearer realm="a, b", resource_metadata="https://x/.well-known/p", '

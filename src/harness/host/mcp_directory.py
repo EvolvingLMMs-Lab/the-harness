@@ -47,6 +47,9 @@ def _same(entry, row) -> bool:
     """Whether the connected server `row` is the directory's `entry`."""
     if entry.get("url"):
         return (row.get("url") or "").rstrip("/") == entry["url"].rstrip("/")
+    if entry.get("builtin"):
+        wanted = ["-m", f"harness.services.{entry['builtin']}", *entry.get("args", [])]
+        return row.get("builtin") == entry["builtin"] and row.get("args", [])[:len(wanted)] == wanted
     return row.get("command") == entry.get("command") and row.get("args", [])[:len(entry.get("args", []))] == entry.get("args", [])
 
 
@@ -54,9 +57,11 @@ def _shown(entry, installed) -> dict:
     """An entry as a frontend lists it: what it is, whether it is connected (`installed`:
     the name it has), and for a command whether what runs it is here (`runs`, `missing`)."""
     row = {key: entry.get(key) for key in ("name", "title", "by", "category", "about", "about_zh", "site", "icon",
-                                           "url", "command", "args", "auth", "featured", "source")}
+                                           "url", "command", "args", "auth", "featured", "source", "builtin")}
     row["inputs"] = [dict(item) for item in entry.get("input", entry.get("inputs", []))]
-    row["installed"] = next((server["name"] for server in installed if _same(entry, server)), None)
+    # one given an argument (a folder, a mailbox) is added again for another
+    row["installed"] = None if any(item.get("to") == "arg" for item in row["inputs"]) else \
+        next((server["name"] for server in installed if _same(entry, server)), None)
     if entry.get("command"):
         row["runs"] = RUNTIMES.get(entry["command"], entry["command"])
         row["missing"] = shutil.which(entry["command"]) is None
@@ -166,6 +171,16 @@ def install(name=None, *, entry=None, values=None, title=None, open_browser=Fals
                           code="mcp_directory")
     if entry.get("source") == "registry" and not (entry.get("url") or entry.get("command")):
         raise Problem("this server cannot be added in one step", "add it by hand", code="mcp_directory")
+    if entry.get("provider"):   # the client registered for the harness there is set, before anything is added
+        from ..services import mcp_oauth
+        from ..services.mcp import McpError
+        from .connectors import _settings
+
+        try:
+            mcp_oauth.provider_plan(entry["provider"], entry.get("scope"), _settings(directory)[1])
+        except McpError as error:
+            raise Problem(f"{entry.get('title') or entry.get('name')}: {error}",
+                          "set them in the environment, or under [keys] in config.toml", code="mcp_client") from None
     values, env, headers, args = dict(values or {}), {}, {}, list(entry.get("args") or [])
     for item in entry.get("input", entry.get("inputs", [])):
         value = str(values.get(item["name"]) or "").strip()
@@ -182,6 +197,8 @@ def install(name=None, *, entry=None, values=None, title=None, open_browser=Fals
             env[item["name"]] = value
     taken = {row["name"] for row in connectors.mcp_servers(directory)}
     name = entry.get("name") or connectors.mcp_name(entry.get("command"), args, entry.get("url"))
+    if entry.get("builtin") and entry.get("input"):   # a mailbox of its own: named after what it is given
+        name = connectors.mcp_name(url="https://" + args[-1].rpartition("@")[2]) if "@" in (args or [""])[-1] else name
     base = name
     for number in range(2, 100):
         if name not in taken:
@@ -189,7 +206,8 @@ def install(name=None, *, entry=None, values=None, title=None, open_browser=Fals
         name = f"{base[:37]}-{number}"
     auth = {"oauth": "oauth", "none": "none", "token": "none"}.get(entry.get("auth") or "", None)
     row = connectors.mcp_add(name, title=title or entry.get("title"), command=entry.get("command"), args=args,
-                             url=entry.get("url"), env=env, headers=headers, auth=auth, directory=directory)
+                             url=entry.get("url"), env=env, headers=headers, auth=auth, builtin=entry.get("builtin"),
+                             provider=entry.get("provider"), scope=entry.get("scope"), directory=directory)
     if row.get("auth"):
         row["sign_in"] = connectors.mcp_sign_in(row["name"], directory, open_browser=open_browser)["url"]
     return row

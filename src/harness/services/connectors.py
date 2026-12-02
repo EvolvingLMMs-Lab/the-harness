@@ -3,10 +3,13 @@
 The existing connectors settings are shared by headless hosts and optional frontends.
 Catalog entries belong to their installed provider. Generic entries are owned here.
 Secrets resolve only in the host, never in the controller namespace or run manifest.
+A `builtin` server is a module of the harness (services/<builtin>.py), run by the Python
+the host runs on, wherever that is now.
 """
 import math
 import os
 import re
+import sys
 
 from .mcp import McpError
 
@@ -50,11 +53,16 @@ def configured_servers(settings, credentials):
         transport = record.get("transport")
         if transport == "stdio":
             command, args = record.get("command"), record.get("args", [])
+            if record.get("builtin"):
+                command = sys.executable
             if not isinstance(command, str) or not command or not isinstance(args, list) or any(
                     not isinstance(arg, str) for arg in args):
                 raise ValueError(f"{identifier}: stdio requires command and an argv list")
             config.update(command=render(command), args=[render(arg) for arg in args],
                           env={key: render(value) for key, value in record.get("env", {}).items()})
+            if record.get("auth") == "oauth":
+                # it reads its own sign-in (mcp_oauth.Bearer): where it is kept, not the token
+                config["env"].update(HARNESS_MCP_NAME=identifier, HARNESS_MCP_CREDENTIALS=str(credentials.directory))
             if record.get("cwd"):
                 config["cwd"] = render(record["cwd"])
         elif transport == "http":

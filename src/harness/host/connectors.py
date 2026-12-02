@@ -122,10 +122,14 @@ def mcp_row(record: dict, checked: dict | None = None, auth: dict | None = None)
         state = "waiting" if auth.get("waiting") else "sign_in"
     else:
         state = "untested" if not checked else "ready" if checked.get("ok") else "failed"
+    if record.get("builtin"):   # python -m harness.services.<builtin> ARGS: who signed in, else its ARGS
+        target = (auth or {}).get("account") or " ".join(map(str, (record.get("args") or [])[2:]))
+    elif stdio:
+        target = " ".join([str(record.get("command") or ""), *map(str, record.get("args") or ())]).strip()
+    else:
+        target = str(record.get("url") or "")
     return {"name": record.get("id"), "title": record.get("name") or record.get("id"),
-            "transport": record.get("transport"),
-            "target": " ".join([str(record.get("command") or ""), *map(str, record.get("args") or ())]).strip()
-            if stdio else str(record.get("url") or ""),
+            "transport": record.get("transport"), "target": target, "builtin": record.get("builtin"),
             "command": str(record.get("command") or "") if stdio else None,
             "args": [str(arg) for arg in record.get("args") or ()] if stdio else [],
             "url": None if stdio else str(record.get("url") or ""),
@@ -255,14 +259,20 @@ def _wants_sign_in(url) -> bool:
 
 
 def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=None, tools=None, title=None,
-            timeout=None, auth=None, directory=None) -> dict:
+            timeout=None, auth=None, builtin=None, provider=None, scope=None, directory=None) -> dict:
     """Connect an MCP server: `command` (and `args`) for one started on this computer over
     stdio, or `url` for one over streamable HTTP. `env` and `headers` are kept as secrets.
     `tools`: the tools conversations may call (default: all of it; a list names them).
     Without a name it is named after what it is (mcp_name). `auth`: "oauth" for an address
     the user signs in to (mcp_sign_in); not given, an address without headers is asked
-    whether it wants one. The server as listed. Nothing is started until it is tested, a
-    sign-in begins or a conversation uses it."""
+    whether it wants one. `builtin`: a server of the harness's own (services/<builtin>.py,
+    `args` its arguments) instead of a command. `provider`: where it signs in with the client
+    registered there for the harness (mcp_oauth.PROVIDERS), asking for `scope`. The server as
+    listed. Nothing is started until it is tested, a sign-in begins or a conversation uses it."""
+    if builtin:
+        if not re.fullmatch(r"[a-z_]+", str(builtin)) or command or url:
+            raise Problem(f"{builtin!r} is not a server of The Harness", "add it from the directory", code="mcp_target")
+        command, args = "python", ["-m", f"harness.services.{builtin}", *map(str, args or ())]
     if bool(command) == bool(url):
         raise Problem("an MCP server is either a command or a URL", "give its command (after --) for one that runs "
                       "here, or its http(s) address", code="mcp_target")
@@ -287,8 +297,12 @@ def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=Non
     if timeout is not None:
         record["timeout_seconds"] = float(timeout)
     _target(record, command, args, url)
+    if builtin:
+        record["builtin"] = str(builtin)
     _secrets(record, name, env or {}, headers or {}, credentials)
-    if url and (auth == "oauth" or (auth is None and not headers and _wants_sign_in(url))):
+    if provider:
+        record.update(auth="oauth", provider=str(provider), scope=str(scope or ""))
+    elif url and (auth == "oauth" or (auth is None and not headers and _wants_sign_in(url))):
         record["auth"] = "oauth"
     settings.put("connectors", [*records, record])
     return mcp_row(record, None, _auth(record, credentials))
@@ -313,7 +327,7 @@ def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=
     elif args is not None and record.get("transport") == "stdio":
         record["args"] = [str(arg) for arg in args]
     _secrets(record, name, env, headers, credentials)
-    if record.get("url") != reached["url"] or record.get("transport") != "http":
+    if not record.get("provider") and (record.get("url") != reached["url"] or record.get("transport") != "http"):
         from ..services import mcp_oauth
 
         mcp_oauth.sign_out(name, credentials, everything=True)
@@ -385,19 +399,26 @@ def mcp_sign_in(name: str, directory=None, open_browser=False) -> dict:
 
     settings, credentials = _settings(directory)
     record = _record(settings, name)
-    if record.get("transport") != "http":
+    if record.get("transport") != "http" and not record.get("provider"):
         raise Problem(f"{name} runs on this computer: there is nothing to sign in to", "only an address signs in",
                       code="mcp_signin")
     where = (str(credentials.directory), name)
     pending = _SIGNING.pop(where, None)
     if pending is not None:
         pending.cancel()
+    if record.get("provider"):
+        try:
+            plan = mcp_oauth.provider_plan(record["provider"], record.get("scope"), credentials)
+        except McpError as error:
+            raise Problem(f"{name}: {error}", "set them in the environment, or under [keys] in config.toml",
+                          code="mcp_client") from None
     try:
-        plan = mcp_oauth.discover(record["url"])
-        if plan is None:
-            raise Problem(f"{name} lets a client in without signing in", "test it: it needs no sign-in",
-                          code="mcp_signin")
-        sign_in = mcp_oauth.SignIn(name, record["url"], credentials, plan=plan)
+        if not record.get("provider"):
+            plan = mcp_oauth.discover(record["url"])
+            if plan is None:
+                raise Problem(f"{name} lets a client in without signing in", "test it: it needs no sign-in",
+                              code="mcp_signin")
+        sign_in = mcp_oauth.SignIn(name, record.get("url"), credentials, plan=plan)
     except (McpError, URLError, OSError, ValueError) as error:
         raise Problem(f"{name}: the sign-in could not begin: {' '.join(str(error).split())[:300]}",
                       "check the address, or give it a token as a header instead", code="mcp_signin") from None
@@ -469,6 +490,11 @@ def _probe(name: str, directory=None) -> list:
     try:
         config = configured_servers({"connectors": [{**record, "enabled": True}]}, credentials)[name]
         seconds = min(float(config.get("timeout_seconds", 60)), 60.0)
+        from ..services import mcp_oauth
+
+        if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
+            raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
+                          f"login {name}", code="mcp_signin")
         if config.get("command"):
             import shutil
             import tempfile
@@ -482,11 +508,6 @@ def _probe(name: str, directory=None) -> list:
             client = StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
                                  cwd=config.get("cwd"), timeout=seconds)
         else:
-            from ..services import mcp_oauth
-
-            if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
-                raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
-                              f"login {name}", code="mcp_signin")
             client = McpClient(config["url"], timeout=seconds, headers=config.get("headers"),
                                auth=mcp_oauth.Bearer(name, credentials) if record.get("auth") == "oauth" else None)
         return client.tools()
@@ -506,6 +527,8 @@ def _probe(name: str, directory=None) -> list:
         elif "401" in low or "403" in low or "unauthorized" in low:
             fix = ("its sign-in was refused: sign in to it again" if record.get("auth") == "oauth"
                    else "it wants a token: give it a header \"Authorization: Bearer ...\"")
+        elif record.get("builtin"):
+            fix = "do what it says: edit it, or sign in to it again"
         elif record.get("transport") == "stdio":
             fix = "run its command by itself to see what it prints"
         else:
