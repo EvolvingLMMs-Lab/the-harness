@@ -1,9 +1,7 @@
 ---
-bump: minor
+core: minor
+agent: minor
 ---
-
-Add the Phase 2 Continuous Thought Engine for autonomous agents:
-- Introduce `sender="internal"` on `TaskRun.send_message()` with opt-in assistant prefill (`supports_prefill`), stripping `"Message from the user:"` and mechanical trigger boilerplate on autonomous thought continuations and opening every moment with an explicit first-person (`我/我要` or `I/I want to`) Prefill-Thought stem.
-- Replace fixed-duration cognitive timers with pure causal `turn.settled` -> `thought_momentum` (soft evolvable node on `agent/ghost-bot` under `paced_own`), yielding immediately on incoming work and terminating cleanly on cognitive saturation without runaway loops.
-- Extend `intend()` with `kind="thread"`, `note`, and `touched_at` for unified persistent open loops rendered as `"Still on my mind:"` (zero arbitrary day-expiry).
-- Add isomorphic cross-space `Chats.recent_snapshot()` and `spaces_overview` context provider with strict L4 privacy isolation in shared chats, and remove routine prompt bloat (`tree_outline` / `OWNER_REACTION` / domain-prior `"before coding"` and `"researching"`).
+Add the Phase 2 Continuous Thought Engine: first-person Prefill-Thought stems (`sender="internal"`), causal `turn.settled` -> `thought_momentum` continuation, unified `kind="thread"` open loops, and L4-isolated `spaces_overview` cross-space context.
+<!-- zh -->
+新增第二阶段持续思考引擎：第一人称 Prefill-Thought 起手（`sender="internal"`）、因果驱动的 `turn.settled -> thought_momentum` 续思、统一 `kind="thread"` 开放线索与 L4 隔离的跨空间 `spaces_overview` 概览。
