@@ -1623,13 +1623,13 @@ class Session:
         try:
             with file_lock(self.directory / ".turn.lock", blocking=False):
                 self._open()
-                told = {"woken_because": why, "events": events}
+                told = {"trigger": why, "events": events}
                 if summary:
                     told["older_events_summary"] = summary
                 if isinstance(extra_context, dict) and extra_context:
                     told.update(extra_context)
                 self._event("woken", why=why, events=len(events), **({"summarized": True} if summary else {}))
-                prompt = "What happened:\n" + json.dumps(told, ensure_ascii=False)
+                prompt = "[Self-triggered by my behavior tree]\n" + json.dumps(told, ensure_ascii=False)
                 result = self._execute_turn(prompt)
                 return None if silent_only else result
         finally:

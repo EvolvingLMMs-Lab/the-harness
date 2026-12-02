@@ -223,10 +223,60 @@ class TestContinuousCalendarAgency(unittest.TestCase):
     def test_wake_prompts_decouple_silence_from_inaction_without_guidance(self):
         for blob in (WAKE, WAKE_NATIVE):
             self.assertNotIn("not a mandatory command", blob)
+            self.assertNotIn("You were woken", blob)
+            self.assertIn("Your own behavior tree brought you into this turn", blob)
             self.assertIn("without sending a message here", blob)
         for blob in (CALENDAR, CALENDAR_NATIVE):
             self.assertIn('op="update"', blob)
             self.assertIn("outcome", blob)
+
+    def test_self_owned_wake_framing_and_no_third_person_alienation(self):
+        from harness_agent import tree_git
+
+        # 1. Seed BT node `about` strings never objectify self as `Language Model` or `wake it`.
+        all_seed_nodes = (
+            *tree_git.T_MIN_NODES,
+            *tree_git.EXT_DESKTOP_NODES,
+            *tree_git.EXT_CHANNELS_NODES,
+            *tree_git.EXT_CALENDAR_NODES,
+            *tree_git.EXT_PLAN_MODE_NODES,
+            *tree_git.EXT_LEARNING_NODES,
+            *tree_git.RULE_AUTONOMOUS_NODES,
+            tree_git.PRACTICE_DUE_NODE,
+            tree_git.NATURAL_VOICE_NODE,
+            tree_git.ACTION_BEFORE_REPLY_NODE,
+        )
+        for node in all_seed_nodes:
+            about = str(node.get("about") or "")
+            self.assertNotIn("Language Model", about, f"node {node['name']!r} still objectifies self")
+            self.assertNotIn("wake it", about.lower(), f"node {node['name']!r} still uses third-person 'wake it'")
+
+        # 2. Session.wake sends self-owned trigger frame and _wake_reason uses clean self-owned phrasing
+        #    even for legacy identities whose active_idle.json still has an older `about` string.
+        base = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1))
+        now = [base]
+        chat = _ScriptedChat(["<done>ok</done>"])
+        lf = self._make_life(chat, now_ref=now)
+        try:
+            self.assertEqual(
+                lf._wake_reason({"node": "active_idle", "about": "legacy hand free time to Language Model"}, None),
+                "open time on my calendar",
+            )
+            self.assertEqual(
+                lf._wake_reason({"node": "deferred_wakeup"}, {"kind": "sleep.deferred_ready"}),
+                "events queued while asleep",
+            )
+            now[0] += 15.0
+            lf._tick()
+            _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
+            sent_prompt = str(chat.calls[0][1][-1].get("content") or "")
+            self.assertIn("[Self-triggered by my behavior tree]", sent_prompt)
+            self.assertIn('"trigger": ["open time on my calendar"]', sent_prompt)
+            self.assertNotIn("What happened:", sent_prompt)
+            self.assertNotIn("woken_because", sent_prompt)
+            self.assertNotIn("Language Model", sent_prompt)
+        finally:
+            lf.close()
 
 
 if __name__ == "__main__":

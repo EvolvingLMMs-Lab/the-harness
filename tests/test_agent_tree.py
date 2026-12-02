@@ -567,13 +567,13 @@ class TreeTests(TestCase):
         sys_owner = session._dynamic_system()
         self.assertIn("Quiet stoic observer.", sys_owner)
         self.assertLess(sys_owner.index("Quiet stoic observer."), sys_owner.index("Your tree of reactions:"))
-        self.assertNotIn("You were woken autonomously", sys_owner)
+        self.assertNotIn("Your own behavior tree brought you into this turn", sys_owner)
         self.assertNotIn("This is your first conversation with your owner", sys_owner)
         # Wake turn: personality-neutral WAKE guidance IS injected after SOUL.md
         session._job_kind = "wake"
         sys_wake = session._dynamic_system()
-        self.assertIn("You were woken autonomously", sys_wake)
-        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("You were woken autonomously"))
+        self.assertIn("Your own behavior tree brought you into this turn", sys_wake)
+        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("Your own behavior tree brought you into this turn"))
 
         # persona(mode="replace") replaces SOUL.md cleanly
         life.levels["main"] = "owner"

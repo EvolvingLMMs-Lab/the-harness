@@ -85,8 +85,8 @@ class StartupResumeTests(TestCase):
         woken_rows = [r for r in rows if r.get("event") == "woken"]
         self.assertTrue(any("resumed_after_restart" in (r.get("why") or []) for r in woken_rows))
         self.assertTrue(resumed_seen and any("resumed_after_restart" in str(m) for m in resumed_seen[0]))
-        self.assertFalse(any("You were woken autonomously" in str(m) for m in resumed_seen[0]),
-                         "Restart-resume of owner work must not inject the hands-off autonomous wake preamble")
+        self.assertFalse(any("Your own behavior tree brought you into this turn" in str(m) for m in resumed_seen[0]),
+                         "Restart-resume of owner work must not inject the autonomous wake preamble")
 
     def test_hard_crash_auto_resumes_and_respects_opt_out_and_crash_loop_cap(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

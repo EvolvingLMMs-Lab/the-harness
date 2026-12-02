@@ -980,11 +980,11 @@ class AutonomousAgentContractTests(TestCase):
         self.assertNotIn("Own-budget envelope", owner_notes)
         self.assertNotIn("Upcoming calendar blocks", owner_notes)
         self.assertNotIn("Current local time:", owner_notes)
-        self.assertNotIn("You were woken autonomously", owner_notes)
+        self.assertNotIn("Your own behavior tree brought you into this turn", owner_notes)
 
         # 2. Autonomous wake assembles full situational envelope via `wake_context` + `wake_calendar_context`
         wake_notes = lf.notes(MAIN, job_kind="wake")
-        self.assertIn("You were woken autonomously", wake_notes)
+        self.assertIn("Your own behavior tree brought you into this turn", wake_notes)
         self.assertIn("Current local time: 2026-12-01 14:00", wake_notes)
         self.assertIn("Own-budget envelope today:", wake_notes)
         self.assertIn("Owner sync", wake_notes)
@@ -995,7 +995,7 @@ class AutonomousAgentContractTests(TestCase):
         lf.tree.enable("wake_context", False)
         lf.tree.enable("wake_calendar_context", False)
         wake_disabled = lf.notes(MAIN, job_kind="wake")
-        self.assertNotIn("You were woken autonomously", wake_disabled)
+        self.assertNotIn("Your own behavior tree brought you into this turn", wake_disabled)
         self.assertNotIn("Own-budget envelope", wake_disabled)
         self.assertNotIn("Owner sync", wake_disabled)
         lf.tree.enable("wake_context", True)
