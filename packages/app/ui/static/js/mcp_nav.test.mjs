@@ -1,8 +1,11 @@
 // Where the MCP servers are reached, and that reaching them leaves no one stranded:
 // Settings › Integrations shows the same MCP block as Customizations and browses the
-// directory in place.
+// directory in place, and every page that opens Customizations names one of its tabs.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 const store = new Map()
 class El {
@@ -37,7 +40,9 @@ globalThis.fetch = async (url) => {
 }
 
 const connectors = await import('./pages/connectors.js')
+const customizations = await import('./customizations.js')
 const ui = await import('./ui.js')
+const { prefs } = await import('./prefs.js')
 
 test('Settings › Integrations shows the MCP block of Customizations and browses the directory in place', async () => {
     const jumps = []
@@ -82,4 +87,17 @@ test('a search shows the registry in the MCP block it was typed in, not in one b
     await new Promise((resolve) => setTimeout(resolve, 500))
     assert.match(front.list.innerHTML, /Weather Now/, 'the results are where the search was typed')
     assert.doesNotMatch(behind.list.innerHTML, /Weather Now/)
+})
+
+test('every page that opens Customizations names one of its tabs', async () => {
+    const js = path.dirname(fileURLToPath(import.meta.url))
+    const sources = fs.readdirSync(js, { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(js, f), 'utf8'))
+    const asked = [...new Set(sources.flatMap((s) => [...s.matchAll(/openCustomizations\(\s*'([^']+)'/g)].map((m) => m[1])))]
+    assert.ok(asked.includes('connectors'), '/mcp opens MCP & Connectors')
+    const app = { identity: { id: 'gemini' }, identities: [], chat: 'main', view: 'chat', isDraft: () => false, chatScope: () => ({ chat: 'main' }) }
+    for (const tab of asked) {
+        await customizations.open(app, tab === 'skills' ? 'rules' : 'skills')
+        await customizations.open(app, tab)
+        assert.equal(prefs.get('customizations.tab'), tab, `openCustomizations('${tab}') opens that tab`)
+    }
 })

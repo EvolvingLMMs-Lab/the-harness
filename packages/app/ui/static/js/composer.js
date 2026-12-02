@@ -316,7 +316,7 @@ async function runSlashAction(app, name, arg = '') {
     if (cmd === 'memory') { app.openCustomizations && app.openCustomizations('memory'); return true }
     if (cmd === 'rules') { app.openCustomizations && app.openCustomizations('rules'); return true }
     if (cmd === 'skills') { app.openCustomizations && app.openCustomizations('skills'); return true }
-    if (cmd === 'mcp') { app.openCustomizations && app.openCustomizations('mcp'); return true }
+    if (cmd === 'mcp') { app.openCustomizations && app.openCustomizations('connectors'); return true }
     if (cmd === 'calendar') { app.openCalendar && app.openCalendar(); return true }
     if (cmd === 'export') { app.exportChat && app.exportChat(); return true }
     if (cmd === 'copy') { app.copyLastReply && app.copyLastReply(); return true }
