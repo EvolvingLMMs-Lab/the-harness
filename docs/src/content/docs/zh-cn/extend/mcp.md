@@ -90,6 +90,14 @@ content 中的图像自动附加到下一次模型观察。检查原生错误和
 
 密钥和 token 保存在 `~/.harness/config.toml` 的 `[keys]` 下。agent 的程序通过 The Harness 访问服务器，由 The Harness 附上密钥，程序本身永远看不到密钥。
 
+### 邮件
+
+目录里的 **Gmail** 在你的浏览器里用 Google 账号登录，你同意后就连上。**Email (IMAP)** 连接其他邮箱（QQ 邮箱、163、iCloud、Yahoo 等），需要填邮箱地址和它给邮件客户端用的专用密码：QQ 邮箱和 163 叫“授权码”，并且要先在邮箱设置里开启 IMAP。每个邮箱单独添加。
+
+两者都是 The Harness 自带的服务器，走 IMAP。agent 可以搜索邮箱（在 Gmail 上可以用 Gmail 的搜索语法，比如 `from:`、`newer_than:7d`）、阅读邮件、列出文件夹，以及往草稿箱里写草稿。没有发送邮件的工具：草稿由你在自己的邮件应用里发送。阅读邮件不会把它标为已读。
+
+Gmail 以为 The Harness 注册的 Google OAuth 客户端登录，客户端从环境变量或 `~/.harness/config.toml` 的 `[keys]` 里的 `HARNESS_GOOGLE_CLIENT_ID` 和 `HARNESS_GOOGLE_CLIENT_SECRET` 读取。注册步骤都在 [Google Cloud 控制台](https://console.cloud.google.com/) 里：启用 Gmail API；设置 Google Auth Platform，受众选 External，测试期间把要登录的账号加为测试用户（最多 100 个）；添加权限范围 `https://mail.google.com/`；创建类型为 **Desktop app** 的客户端。客户端处于测试状态时，Google 每 7 天会要求重新登录一次。
+
 App 允许调用目录中 Fetch、Filesystem 和 Brave Search 连接器经过审查的只读工具。Brave Search 支持网页搜索和本地搜索。
 自定义连接器和目录中的其他工具仍可列出，但列出的工具也可能在弹出审批提示前被拒绝。服务器提供的 `readOnlyHint` 等注解不能授予调用权限。 添加自定义连接器时，可信操作者可以通过 `read_only_tools` 指定已审查的工具名。
 

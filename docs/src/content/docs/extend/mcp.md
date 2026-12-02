@@ -123,6 +123,28 @@ Claude Code, `servers` of VS Code). **Settings → Integrations** has the same l
 Keys and tokens stay under `[keys]` in `~/.harness/config.toml`. The agent's programs reach
 the servers through The Harness, which adds the keys, and never see them.
 
+### Mail
+
+**Gmail** in the directory signs in with your Google account in your browser and is connected
+once you agree. **Email (IMAP)** connects another mailbox (QQ Mail, 163, iCloud, Yahoo and the
+like) with its address and the app password it makes for mail apps: QQ Mail and 163 call it an
+authorization code, and IMAP has to be switched on in the mailbox's settings. Each mailbox is
+added on its own.
+
+Both are a server of The Harness's own, over IMAP. The agent can search the mailbox (on Gmail
+with Gmail's search operators, such as `from:` and `newer_than:7d`), read a message, list the
+folders and write a draft into the drafts folder. No tool sends mail: you send a draft from
+your mail app. Reading a message leaves it unread.
+
+Gmail signs in as the Google OAuth client registered for The Harness, read from
+`HARNESS_GOOGLE_CLIENT_ID` and `HARNESS_GOOGLE_CLIENT_SECRET` in the environment or under
+`[keys]` in `~/.harness/config.toml`. To register one, in the
+[Google Cloud console](https://console.cloud.google.com/): enable the Gmail API; set up the
+Google Auth Platform with the audience External, and while it is in testing add the accounts
+that will sign in as test users (up to 100); add the scope `https://mail.google.com/`; and
+create a client of the type **Desktop app**. While the client is in testing, Google asks for
+the sign-in again every 7 days.
+
 The app allows reviewed read tools from the Fetch, Filesystem and Brave Search catalog
 connectors. For Brave Search, this covers web and local search. Custom connectors and
 other catalog tools can still be listed, but a listed tool can be refused before any
