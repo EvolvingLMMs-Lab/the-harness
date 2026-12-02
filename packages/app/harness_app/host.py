@@ -148,7 +148,16 @@ def _place_folder(server, identity, chat, *, place_id=None):
     folder = row.get("folder") if row.get("kind") == "folder" else None
     if folder and copy_folder:
         folder = copy_folder  # this chat works in an isolated copy of the project
-    return Path(folder) if folder and Path(folder).is_dir() else None
+    if folder and Path(folder).is_dir():
+        return Path(folder)
+    if not pid and chat == "main":
+        try:
+            ws = life.identity.workspace_dir(create=True)
+            if ws.is_dir():
+                return ws
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def folders(server, body):
@@ -253,14 +262,19 @@ def about(server, body):
     row = _identity_row(server, _one(body, "identity"))
     downloads = Path.home() / "Downloads"
     fingerprint = None
+    workspace = None
     try:
         from harness_agent.state import Identity
 
-        fingerprint = Identity(row["id"], create=False).to_dict(verbose=True).get("fingerprint")
+        ident = Identity(row["id"], create=False)
+        fingerprint = ident.to_dict(verbose=True).get("fingerprint")
+        workspace = ident.workspace_snapshot()
     except Exception:
         fingerprint = None
+        workspace = None
     return {"version": __version__, "identity": row["id"], "name": row.get("name"), "fingerprint": fingerprint,
-            "folder": f"agents/{row['id']}/", "save_to": str(downloads if downloads.is_dir() else Path.home()),
+            "folder": f"agents/{row['id']}/", "workspace": workspace,
+            "save_to": str(downloads if downloads.is_dir() else Path.home()),
             # The `harness` a new terminal runs ({path, mine, version, fix, ...}); null until it was found.
             "command": _command()}
 

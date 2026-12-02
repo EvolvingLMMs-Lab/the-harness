@@ -117,6 +117,9 @@ FACTS = (
     "unconsolidated_turns",
     "unconsolidated_memories",
     "since_consolidated",
+    "workspace_used_mb",
+    "workspace_quota_mb",
+    "workspace_usage_ratio",
 )
 
 PROTECTED_EVENTS = frozenset({

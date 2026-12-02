@@ -585,11 +585,12 @@ app.showStatus = () => {
     const ctxText = used != null && (used > 0 || ctx.source === 'reported')
         ? `${Number(used).toLocaleString()}${win ? ` / ${Number(win).toLocaleString()}` : ''}`
         : (win ? `— / ${Number(win).toLocaleString()}` : '—')
+    const homeWs = (!place && app.chat === 'main') ? (app.life && app.life.workspace) : null
     const rows = [
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
         [tt('权限模式', 'Mode'), mode],
-        [tt('工作区', 'Workspace'), place ? (place.folder || place.title || place.id) : tt('无项目', 'No project')],
+        [tt('工作区', 'Workspace'), place ? (place.folder || place.title || place.id) : (homeWs ? homeWs.path : tt('无项目', 'No project'))],
         [tt('上下文', 'Context'), ctxText],
     ]
     const d = dialog(`<h5>${tt('会话状态', 'Session status')}</h5>`

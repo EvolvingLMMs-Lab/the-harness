@@ -210,7 +210,9 @@ def _extract_init_settings(body: dict) -> dict:
     init_settings = dict(body.get("settings") or {}) if isinstance(body.get("settings"), dict) else {}
     for short, full in (("model", "agent.model"), ("daily_budget", "agent.daily_budget"),
                         ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
-                        ("proactive", "agent.proactive"), ("learning_mode", "learning.mode")):
+                        ("proactive", "agent.proactive"), ("learning_mode", "learning.mode"),
+                        ("workspace_path", "agent.workspace_path"),
+                        ("workspace_quota_mb", "agent.workspace_quota_mb")):
         if body.get(short) not in (None, ""):
             init_settings[full] = body[short]
     return init_settings
@@ -873,6 +875,14 @@ def settings(server, body):
         else:
             try:
                 identity.set_setting(key, value, section)
+                if (section, key) == ("agent", "workspace_path"):
+                    identity.workspace_dir(create=True)
+                    old_main = found.sessions.pop("main", None)
+                    if old_main is not None:
+                        try:
+                            old_main.close()
+                        except Exception:
+                            pass
             except ValueError as error:
                 spec = (settings_schema.get(section) or {}).get(key)
                 raise Problem(str(error), "" if spec is None else

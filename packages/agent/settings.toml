@@ -84,6 +84,24 @@ about = "per identity: its model, an entry of the model list (its ID, or provide
 title = { en = "Model", zh = "模型" }
 about_zh = "这个身份的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
 
+[agent.workspace_path]
+default = ""
+kind = "text"
+bounds = [0, 500]
+scope = "identity"
+about = "per identity: folder for this identity's personal space bound to its main chat (empty: default workspace folder inside the identity directory)"
+title = { en = "Personal space folder", zh = "个人空间目录" }
+about_zh = "绑定到主对话的个人空间目录（留空则使用该身份目录下的默认 workspace 文件夹）。"
+
+[agent.workspace_quota_mb]
+default = 1024
+kind = "int"
+bounds = [0, 1048576]
+scope = "identity"
+about = "per identity: disk space limit in MB for the personal space (0: no limit); enforced on writes while reads and deletes stay allowed"
+title = { en = "Personal space limit (MB)", zh = "个人空间上限（MB）" }
+about_zh = "个人空间的磁盘上限（MB，0 表示不限）；超出时拦截写入，仍允许读取和删除清理。"
+
 [agent.autostart]
 default = true
 kind = "bool"

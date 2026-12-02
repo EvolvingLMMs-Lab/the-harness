@@ -329,6 +329,7 @@ class Identity:
                 self.config = read(path, {})
         self.library = self.directory / "library"
         self.library.mkdir(exist_ok=True)
+        self._ws_usage_cache: tuple[str, float, int] | None = None
 
     # Creation and migration.
 
@@ -355,6 +356,7 @@ class Identity:
             atomic_write(self.directory / "IDENTITY.md", _identity_md(name or self.id))
         (self.directory / "memory").mkdir(exist_ok=True)
         (self.directory / "sessions").mkdir(exist_ok=True)
+        (self.directory / "workspace").mkdir(exist_ok=True)
         key = self.root / ".keys" / f"{self.id}.json"
         if key.exists():
             public = base64.b64decode(read(key, {})["public_key"])
@@ -1027,10 +1029,15 @@ class Identity:
         elif (section_name, key) == ("learning", "admission") and value == OWN_ADMISSION:
             section[key] = value   # an identity's own level beside the global ones
         else:
-            section[key] = check_setting(section_name, key, value)
+            checked = check_setting(section_name, key, value)
+            if (section_name, key) == ("agent", "workspace_path") and str(checked).strip():
+                checked = str(self._validate_workspace_path(str(checked)))
+            section[key] = checked
         if not section:
             own.pop(section_name, None)
         atomic_write(self.directory / "settings.toml", toml_dumps(own))
+        if (section_name, key) in (("agent", "workspace_path"), ("agent", "workspace_quota_mb")):
+            self.invalidate_workspace_usage()
         return self.settings()
 
     def own(self) -> dict:
@@ -1059,6 +1066,97 @@ class Identity:
         """The model list's entry this identity uses (agent.model: its own, else the global
         one, else what an earlier version kept), or None for the default model."""
         return self.effective().get("agent.model") or self.config.get("model") or None
+
+    _RESERVED_IDENTITY_DIRS = frozenset({"memory", "sessions", "tree", "library", "usage", "calendar"})
+
+    def _validate_workspace_path(self, raw: str) -> Path:
+        text = str(raw or "").strip()
+        candidate = Path(text).expanduser()
+        if not candidate.is_absolute():
+            raise ValueError("workspace_path must be an absolute folder path")
+        resolved = candidate.resolve()
+        if resolved.exists() and not resolved.is_dir():
+            raise ValueError(f"workspace_path is not a directory: {resolved}")
+        id_dir = self.directory.resolve()
+        if resolved == id_dir or resolved in id_dir.parents:
+            raise ValueError("workspace_path cannot be or contain the identity runtime directory")
+        for sub in self._RESERVED_IDENTITY_DIRS:
+            reserved = (id_dir / sub).resolve()
+            if resolved == reserved or reserved in resolved.parents:
+                raise ValueError(f"workspace_path cannot overlap internal identity folder {sub!r}")
+        return resolved
+
+    def workspace_dir(self, *, create: bool = True) -> Path:
+        """The identity's personal space folder bound to its main chat.
+        Strictly isolated from internal runtime state (`tree/`, `memory/`, `settings.toml`)."""
+        raw = str(self.settings().get("workspace_path") or "").strip()
+        ws = self._validate_workspace_path(raw) if raw else (self.directory / "workspace").resolve()
+        if create:
+            ws.mkdir(parents=True, exist_ok=True)
+        return ws
+
+    def workspace_quota_mb(self) -> int:
+        """Configured disk quota in MB for the personal space (0 = unlimited)."""
+        raw = self.settings().get("workspace_quota_mb", 1024)
+        if raw is None:
+            return 1024
+        try:
+            return max(0, int(raw))
+        except (ValueError, TypeError):
+            return 1024
+
+    def invalidate_workspace_usage(self) -> None:
+        self._ws_usage_cache = None
+
+    def workspace_usage_bytes(self, *, force: bool = False) -> int:
+        """Recursive byte count inside `workspace_dir` (skipping symlinks; 5s TTL cache)."""
+        ws = self.workspace_dir(create=False)
+        key = str(ws)
+        now = time.monotonic()
+        cached = getattr(self, "_ws_usage_cache", None)
+        if not force and cached is not None and cached[0] == key and (now - cached[1]) < 5.0:
+            return cached[2]
+        if not ws.is_dir():
+            self._ws_usage_cache = (key, now, 0)
+            return 0
+        total = 0
+        stack = [ws]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(Path(entry.path))
+                            elif entry.is_file(follow_symlinks=False):
+                                total += int(entry.stat(follow_symlinks=False).st_size)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        self._ws_usage_cache = (key, now, total)
+        return total
+
+    def workspace_snapshot(self, *, force: bool = False) -> dict:
+        """Objective snapshot of the personal space path, disk usage, and quota."""
+        ws = self.workspace_dir(create=False)
+        used_bytes = self.workspace_usage_bytes(force=force)
+        quota_mb = self.workspace_quota_mb()
+        quota_bytes = quota_mb * 1024 * 1024 if quota_mb > 0 else 0
+        used_mb = round(used_bytes / (1024 * 1024), 2)
+        usage_ratio = round(used_bytes / quota_bytes, 4) if quota_bytes > 0 else 0.0
+        return {
+            "path": str(ws),
+            "used_bytes": used_bytes,
+            "used_mb": used_mb,
+            "quota_mb": quota_mb,
+            "quota_bytes": quota_bytes,
+            "usage_ratio": usage_ratio,
+            "over_quota": bool(quota_bytes > 0 and used_bytes >= quota_bytes),
+        }
 
     def settings_section(self, name) -> dict:
         """This identity's own values of a section that is not a global setting (spaces:
@@ -1326,6 +1424,7 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:
             identity.set_setting(key, checked_value, section_name=section_name)
+        identity.workspace_dir(create=True)
     except Exception:
         rmtree_force(identity.directory, ignore_errors=True)
         (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)

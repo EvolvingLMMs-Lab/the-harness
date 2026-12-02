@@ -106,6 +106,8 @@ export async function openBotWizard(app, {
         budget: initial.budget ?? '',
         calls: initial.calls ?? '',
         reserve: initial.reserve ?? '',
+        workspacePath: initial.workspacePath ?? '',
+        workspaceQuotaMb: initial.workspaceQuotaMb ?? '',
         autostart: initial.autostart ?? (isOnboarding ? true : !!(found && found.background === true)),
         cloneSource: initial.cloneSource || (existingIdentities[0] ? existingIdentities[0].id : ''),
         clonePersona: initial.clonePersona ?? true,
@@ -219,6 +221,10 @@ export async function openBotWizard(app, {
                   + `<label><span>${tt('无计费调用上限', 'Unpriced calls')}</span><input class="field" data-calls type="number" min="0" max="1000000" step="10" value="${esc(draft.calls)}" placeholder="${tt('不限', 'Unlimited')}"></label>`
                   + `<label><span>${tt('用户预留 (US$)', 'Reserved (US$)')}</span><input class="field" data-reserve type="number" min="0" max="10000" step="0.5" value="${esc(draft.reserve)}" placeholder="${tt('不预留', 'None')}"></label>`
                   + `</div>`
+                  + `<div class="bw-ws-grid">`
+                  + `<label><span>${tt('个人空间目录', 'Personal space folder')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
+                  + `<label><span>${tt('空间上限 (MB)', 'Space limit (MB)')}</span><input class="field" data-ws-quota type="number" min="0" max="1048576" step="128" value="${esc(draft.workspaceQuotaMb)}" placeholder="1024"></label>`
+                  + `</div>`
                   + (isOnboarding ? `<label class="check bw-auto"><input type="checkbox" data-autostart${draft.autostart ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>` : ''))
             + `<div class="row"><span class="res" role="status"></span>`
             + `<button type="button" class="btn quiet" data-cancel>${isOnboarding ? tt('稍后设置', 'Later') : tt('取消', 'Cancel')}</button>`
@@ -237,6 +243,10 @@ export async function openBotWizard(app, {
             if (bEl) draft.budget = bEl.value
             if (cEl) draft.calls = cEl.value
             if (rEl) draft.reserve = rEl.value
+            const wsPathEl = d.querySelector('[data-ws-path]')
+            const wsQuotaEl = d.querySelector('[data-ws-quota]')
+            if (wsPathEl) draft.workspacePath = wsPathEl.value
+            if (wsQuotaEl) draft.workspaceQuotaMb = wsQuotaEl.value
             const aEl = d.querySelector('[data-autostart]')
             if (aEl) draft.autostart = aEl.checked
             const csEl = d.querySelector('[data-clone-src]')
@@ -291,6 +301,18 @@ export async function openBotWizard(app, {
             idEl.oninput = () => {
                 draft.idTouched = true
                 draft.id = idEl.value
+            }
+            const wsPickBtn = d.querySelector('[data-ws-pick]')
+            const wsPathEl = d.querySelector('[data-ws-path]')
+            if (wsPickBtn && wsPathEl) {
+                wsPickBtn.onclick = async () => {
+                    const initialPath = wsPathEl.value.trim()
+                    const picked = await post('/api/app/pick_folder', initialPath ? { initial: initialPath } : {})
+                    if (picked.ok && picked.data && picked.data.path) {
+                        wsPathEl.value = picked.data.path
+                        draft.workspacePath = picked.data.path
+                    }
+                }
             }
             const modelBtn = d.querySelector('[data-model]')
             modelBtn.onclick = () => {
@@ -373,7 +395,8 @@ export async function openBotWizard(app, {
             const budget = parseNum(draft.budget, parseFloat)
             const calls = parseNum(draft.calls, (s) => parseInt(s, 10))
             const reserve = parseNum(draft.reserve, parseFloat)
-            if ([budget, calls, reserve].some((v) => Number.isNaN(v))) {
+            const wsQuota = parseNum(draft.workspaceQuotaMb, (s) => parseInt(s, 10))
+            if ([budget, calls, reserve, wsQuota].some((v) => Number.isNaN(v))) {
                 res.innerHTML = `<span class="c-failed">✕ ${tt('额度与上限请输入 0 或正数', 'Enter 0 or a positive number for limits')}</span>`
                 return
             }
@@ -523,6 +546,8 @@ export async function openBotWizard(app, {
         const budget = hideBudget ? null : parseNum(draft.budget, parseFloat)
         const calls = hideBudget ? null : parseNum(draft.calls, (s) => parseInt(s, 10))
         const reserve = hideBudget ? null : parseNum(draft.reserve, parseFloat)
+        const wsPath = String(draft.workspacePath || '').trim()
+        const wsQuota = parseNum(draft.workspaceQuotaMb, (s) => parseInt(s, 10))
         const proactiveVal = proactiveSetting(catalog, draft.proactiveMode)
         res.innerHTML = `<span class="spin"></span>${tt('正在保存…', 'Saving…')}`
 
@@ -531,6 +556,8 @@ export async function openBotWizard(app, {
             ...(budget !== null ? { daily_budget: budget } : {}),
             ...(calls !== null ? { daily_calls: calls } : {}),
             ...(reserve !== null ? { reserve } : {}),
+            ...(wsPath ? { workspace_path: wsPath } : {}),
+            ...(wsQuota !== null && !Number.isNaN(wsQuota) ? { workspace_quota_mb: wsQuota } : {}),
             proactive: proactiveVal,
             lang: language(),
         }

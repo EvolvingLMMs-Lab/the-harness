@@ -1783,9 +1783,10 @@ export function pickWhere(app, anchor, { fromSlash = false } = {}) {
     const others = places.filter((p) => ['browser', 'desktop'].includes(p.kind))
     const clean = (p) => (p.title || p.id).replace(/^folder\s*·\s*/i, '')
     const pick = (placeId, iso = null) => (locked && app.newProjectChat ? app.newProjectChat(placeId, iso) : setWhere(app, placeId, iso))
+    const homeWs = at.kind === 'main' ? (app.life && app.life.workspace) : null
     const items = [
         { head: locked ? tt('在新对话打开项目', 'New conversation in project') : tt('项目', 'Project') },
-        ...(!locked ? [{ label: tt('无项目', 'No project'), sub: '', checked: !at.place, run: () => setWhere(app, null) }] : []),
+        ...(!locked ? [{ label: homeWs ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'), sub: homeWs ? (homeWs.path || '') : '', checked: !at.place, run: () => setWhere(app, null) }] : []),
         ...projects.flatMap((p) => [
             {
                 label: clean(p),
@@ -2311,17 +2312,19 @@ export function draw(app) {
     if (wtBtn) wtBtn.hidden = true
     if (at) {
         const p = placeOf(app, at.place)
+        const homeWs = (at.kind === 'main' && !p) ? (app.life && app.life.workspace) : null
         const locked = !!at.locked
         const name = p ? (p.title || p.id).replace(/^folder\s*·\s*/i, '') : ''
         const showWtPicker = !!(at.kind === 'new' && !locked && p && p.kind === 'folder' && p.git)
-        const label = !p ? tt('无项目', 'No project')
+        const label = !p ? (homeWs ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'))
             : (!showWtPicker && at.isolation === 'worktree') ? `${name} · Worktree` : name
         const html = `${icon(p ? (!showWtPicker && at.isolation === 'worktree' ? 'branch' : ({ folder: 'folder', ssh: 'server', browser: 'browser', desktop: 'terminal' })[p.kind] || 'folder') : 'folder', 13)}<span>${esc(label)}</span>`
         if (where._html !== html) { where.innerHTML = html; where._html = html }
         where.classList.toggle('own', !!p)
         where.classList.toggle('is-locked', locked)
         where.disabled = locked
-        where.dataset.tip = !p ? tt('项目', 'Project')
+        where.dataset.tip = !p
+            ? (homeWs ? `${homeWs.path} (${homeWs.used_mb} / ${homeWs.quota_mb > 0 ? `${homeWs.quota_mb} MB` : '∞'})` : tt('项目', 'Project'))
             : p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}`
                 : at.isolation === 'worktree' ? `Worktree · ${at.folder || at.branch || ''}`
                     : p.folder || name

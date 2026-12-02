@@ -608,12 +608,37 @@ class Session:
         """Whether the active TaskRun dispatches tools via structured OpenAI `tools=[...]`."""
         return bool(getattr(self._task_run, "uses_native_tools", False))
 
+    def _chat_context_framing(self) -> str:
+        """Pure objective conversation topology (zero domain priors)."""
+        if self.id == "main":
+            return (
+                "This is your main private conversation with your owner. "
+                "Plain-text replies are sent directly to your owner here."
+            )
+        if self.place is not None and self.place.get("others"):
+            return "This is a shared multi-participant conversation."
+        if self.bound_place:
+            return f"This conversation is bound to place {self.bound_place}."
+        return "This is a private conversation with your owner."
+
+    def _native_agent_prompt(self) -> str:
+        """Compact static operational framing for native ACP agents (e.g. Codex / Claude Code).
+        States objective Harness role and chat topology with zero domain priors and no XML tags."""
+        return "\n".join([
+            "You are a persistent autonomous agent in The Harness (an independent peer principal, not a passive CLI tool).",
+            f"- {self._chat_context_framing()}",
+            "- Your SOUL.md governs how you act, what you care about, and when you speak.",
+            "- Call the provided `life__*` host tools for live state, memory, intentions, calendar, norms, skills, artifacts, and your behavior tree.",
+            "- During an autonomous wake, reply in plain text whenever you have something to say in this conversation; call `end_turn_silent(reason=...)` only if you have nothing to say.",
+        ])
+
     def _system_prompt(self) -> str:
         """Assemble the resident system prompt advertising only tools active in this chat."""
         if self._uses_native_tools():
             in_shared = bool(self.place is not None and self.place.get("others"))
             lines = [
                 "You are a persistent autonomous agent (an independent peer principal, not a servile assistant) living in one continuous four-layer loop.",
+                f"- {self._chat_context_framing()}",
                 "- Your persona (SOUL.md above) genuinely governs your disposition, initiative, restraint, and voice.",
                 "- Reply in plain text to communicate directly and end the turn.",
                 "- Call the provided `life__*` host tools directly for live state, memory, scoped per-place",
@@ -646,6 +671,7 @@ class Session:
             ])
         lines = [
             "You are a persistent autonomous agent (an independent principal, not a servile assistant) living in one continuous four-layer loop.",
+            f"- {self._chat_context_framing()}",
             "- Reply in plain text (without XML tags) to communicate directly and end the turn.",
             "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
             "  environments, or call resident life tools, write a single <python>...</python> block.",
@@ -700,14 +726,16 @@ class Session:
 
     def _static_system(self) -> str:
         """Session-stable static prefix: first-class IDENTITY.md / SOUL.md prior FIRST,
-        followed by the operational contract (native TaskRun only). Kept immutable across
+        followed by the operational contract (native ACP or TaskRun). Kept immutable across
         tool calls and turns unless SOUL.md changes, preserving causal timeline and KV cache."""
         native_agent = bool(getattr(self._task_run, "native_agent", False))
         parts = []
         persona = self.identity.persona()
         if persona:
             parts.append(persona.strip())
-        if not native_agent:
+        if native_agent:
+            parts.append(self._native_agent_prompt())
+        else:
             parts.append(self._system_prompt())
         return "\n\n".join(parts)
 
