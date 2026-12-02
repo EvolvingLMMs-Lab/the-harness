@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 from unittest import TestCase, mock
 
 import helpers  # noqa: F401  (source paths)
@@ -83,8 +84,14 @@ class ChosenTests(Base):
         self.addCleanup(server.close)
         chosen = [{"name": "notes", "title": "Notes", "by": "Notes", "category": "work", "about": "Notes",
                    "about_zh": "笔记", "url": server.url, "auth": "oauth"}]
-        with mock.patch.object(mcp_directory, "_chosen", return_value=chosen):
-            row = mcp_directory.install("notes")
+        with mock.patch.object(mcp_directory, "_chosen", return_value=chosen), \
+                mock.patch("webbrowser.open") as opened:
+            row = mcp_directory.install("notes", open_browser=True)
+            for _ in range(50):
+                if opened.called:
+                    break
+                time.sleep(0.02)
+        opened.assert_called_once_with(row["sign_in"])      # one click: the browser opens by itself
         self.assertEqual(row["auth"]["kind"], "oauth")
         self.assertIn("Signed in to notes.", browse(row["sign_in"]))
         self.assertTrue(connectors.mcp_signed_in("notes", timeout=5))

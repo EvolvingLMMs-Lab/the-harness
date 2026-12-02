@@ -361,10 +361,11 @@ def mcp_tools(name: str, off=(), directory=None) -> dict:
     return mcp_row(record, _checked(directory).get(name), _auth(record, directory=directory))
 
 
-def mcp_sign_in(name: str, directory=None) -> dict:
+def mcp_sign_in(name: str, directory=None, open_browser=False) -> dict:
     """Begin signing in to a server that asks for it: {name, url}, the address to open in a
-    browser. A loopback address waits for the browser to come back with the code; the
-    server's rows then say whether it signed in (auth). One that was under way is dropped."""
+    browser (opened in this computer's browser too with `open_browser`). A loopback address
+    waits for the browser to come back with the code; the server's rows then say whether it
+    signed in (auth). One that was under way is dropped."""
     from urllib.error import URLError
 
     from ..services import mcp_oauth
@@ -392,6 +393,11 @@ def mcp_sign_in(name: str, directory=None) -> dict:
         settings.put("connectors", [{**row, "auth": "oauth"} if row.get("id") == name else row
                                     for row in settings.get().get("connectors", [])])
     _SIGNING[where] = sign_in
+    if open_browser:
+        import threading
+        import webbrowser
+
+        threading.Thread(target=webbrowser.open, args=(sign_in.url,), daemon=True).start()
     return {"name": name, "url": sign_in.url}
 
 

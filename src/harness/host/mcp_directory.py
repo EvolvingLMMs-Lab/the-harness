@@ -152,11 +152,11 @@ def search(query: str, limit=20, timeout=8.0, directory=None) -> dict:
     return {"chosen": chosen, "registry": registry, "problem": ""}
 
 
-def install(name=None, *, entry=None, values=None, title=None, directory=None) -> dict:
+def install(name=None, *, entry=None, values=None, title=None, open_browser=False, directory=None) -> dict:
     """Add a server of the directory: the chosen one called `name`, or `entry` (one that
     search gave, of the registry), its inputs filled from `values` ({input: value}). The
     server as listed, with `sign_in` (the address to open in a browser) when it asks for
-    a sign-in: that sign-in has begun."""
+    a sign-in: that sign-in has begun, in this computer's browser with `open_browser`."""
     from . import connectors
 
     if entry is None:
@@ -191,5 +191,5 @@ def install(name=None, *, entry=None, values=None, title=None, directory=None) -
     row = connectors.mcp_add(name, title=title or entry.get("title"), command=entry.get("command"), args=args,
                              url=entry.get("url"), env=env, headers=headers, auth=auth, directory=directory)
     if row.get("auth"):
-        row["sign_in"] = connectors.mcp_sign_in(row["name"], directory)["url"]
+        row["sign_in"] = connectors.mcp_sign_in(row["name"], directory, open_browser=open_browser)["url"]
     return row

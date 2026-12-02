@@ -1470,7 +1470,8 @@ class TaskHandler(Handler):
         signout, name, ...}: the servers after it, and `result` (test: the server's tools;
         parse: the servers of `json`, not added; install: a server of the directory (`name`,
         or `entry` from its search) with its `values`, and `sign_in` when it asks for one;
-        signin: the address to open in a browser, whose outcome the servers' `auth` says). add takes `command` (with `args`) or `url`,
+        signin: the address to open in a browser, whose outcome the servers' `auth` says;
+        with `open`, install and signin open it in this computer's browser themselves). add takes `command` (with `args`) or `url`,
         and `env`, `headers`, `tools`, `title`, `auth` (without `name` it is named after what
         it is); update takes what changes of these; tools takes `off`, the tools turned off."""
         from . import connectors
@@ -1496,9 +1497,10 @@ class TaskHandler(Handler):
             from . import mcp_directory
 
             result = mcp_directory.install(name, entry=body.get("entry"), values=body.get("values"),
-                                           title=body.get("title"), directory=directory)
+                                           title=body.get("title"), open_browser=bool(body.get("open")),
+                                           directory=directory)
         elif action == "signin":
-            result = connectors.mcp_sign_in(name, directory)
+            result = connectors.mcp_sign_in(name, directory, open_browser=bool(body.get("open")))
         elif action == "signout":
             result = connectors.mcp_sign_out(name, directory)
         elif action == "remove":
