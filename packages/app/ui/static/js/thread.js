@@ -11,7 +11,7 @@ import { esc, tt } from './i18n.js'
 import { $, ic, loading, problem, hasOpenOverlay } from './ui.js'
 import { icon } from './icons.js'
 import { perChat, prefs } from './prefs.js'
-import { renderFeed, fmtDur } from './chat.js'
+import { renderFeed, fmtDur, isMessageRecord } from './chat.js'
 import * as timeline from './timeline.js'
 import { label } from './keys.js'
 import { hydrateWidgets } from './widget.js'
@@ -22,6 +22,7 @@ const positions = perChat('scroll')
 
 let follow = true // at the live edge: new output stays in view
 let unseen = false // something arrived below while an earlier part is being read
+let lastMsgSeq = 0 // highest seq of user-facing message/alert records seen in this chat
 let restore = null // the saved distance from the bottom, until the chat's first rows are in
 let waiting = new Set() // approval codes already seen waiting in this chat
 let saving = null
@@ -401,6 +402,17 @@ function emptyState(app) {
     return `<div class="pg-empty start"><b>${esc(heading)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`
 }
 
+const latestMessageSeq = (records) => {
+    let maxSeq = 0
+    for (const r of records || []) {
+        if (isMessageRecord(r)) {
+            const s = Number(r.seq || 0)
+            if (s > maxSeq) maxSeq = s
+        }
+    }
+    return maxSeq
+}
+
 // Draw the open chat from what the app holds of it (records, the live reply, whether a turn runs).
 export function draw(app) {
     const feed = $('.pg-feed'), chat = app.chat, tl = $('.tl'), chatKey = key(app)
@@ -409,7 +421,7 @@ export function draw(app) {
     if (first) {
         deferredApp = null; draggingSelection = false
         feed.innerHTML = ''; feed._rows = []; feed.dataset.chat = chatKey
-        restore = positions.get(app); follow = !restore; unseen = false; waiting = new Set(); drawnAt = null
+        restore = positions.get(app); follow = !restore; unseen = false; lastMsgSeq = 0; waiting = new Set(); drawnAt = null
         timelineSeq += 1
         timeline.cancel(tl)
         if (tl) tl.innerHTML = ''
@@ -443,9 +455,13 @@ export function draw(app) {
         deferredApp = null
     }
     // Reconcile changed rows in-place (preserving DOM identity, <details> state, and preventing rise flicker)
+    const allForMsg = pending.length ? [...recs, ...pending] : recs
+    const curMsgSeq = latestMessageSeq(allForMsg)
+    const hasNewMessage = curMsgSeq > lastMsgSeq || Boolean(live && live.text)
+    if (curMsgSeq > lastMsgSeq) lastMsgSeq = curMsgSeq
     const { changed, grew } = reconcileFeed(feed, html)
     if (changed) {
-        if (!first && !follow && grew) unseen = true
+        if (!first && !follow && (hasNewMessage || (grew && pending.length > 0))) unseen = true
         if (findOpen()) refind()
     }
     syncTimers(feed)

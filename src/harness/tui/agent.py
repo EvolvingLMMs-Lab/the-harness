@@ -643,19 +643,47 @@ def _is_quiet_bg_record(record: dict) -> bool:
     if ev == "event":
         data = record.get("data") if isinstance(record.get("data"), dict) else {}
         return not (data.get("text") and (data.get("name") or data.get("from")))
-    if ev in ("reaction", "woken"):
+    if ev == "reaction":
         return True
+    if ev == "woken":
+        whys = [str(w) for w in (record.get("why") or [])]
+        return "resumed_after_restart" not in whys
     if ev == "done" and record.get("note"):
         return True
     return False
 
 
+def _is_quiet_bg_step(record: dict) -> bool:
+    """True for clean tool-step records inside an active silent background wake."""
+    ev = record.get("event")
+    if ev == "task_step":
+        kind = record.get("kind")
+        if kind == "error" or record.get("ok") is False:
+            return False
+        if kind == "cell" and record.get("status") not in (None, "", "ok", "finished"):
+            return False
+        return True
+    if ev == "action":
+        return True
+    if ev == "outcome":
+        return record.get("end") == "done"
+    return False
+
+
 def fold_quiet_records(records: list) -> list:
-    """Collapse runs of 2+ consecutive quiet background records into a single compact
-    `quiet_cluster` summary record while leaving all dialogue, replies, approvals, actions,
-    and errors unfolded (mirrors Web `chat.js` `foldQuietBackground`)."""
+    """Collapse runs of consecutive silent background records (including clean tool steps
+    inside silent wakes) into a single compact `quiet_cluster` summary record while leaving
+    all dialogue, replies, approvals, failed actions, and errors unfolded (1:1 parity with
+    Web `chat.js` `foldQuietBackground`)."""
     out: list = []
     run: list[dict] = []
+    wake_buf: list[dict] | None = None
+
+    def _commit_wake() -> None:
+        nonlocal wake_buf
+        if wake_buf:
+            run.extend(wake_buf)
+            wake_buf = None
 
     def _flush() -> None:
         if not run:
@@ -664,7 +692,7 @@ def fold_quiet_records(records: list) -> list:
             out.append(run[0])
             run.clear()
             return
-        events = wakes = reactions = dones = 0
+        events = wakes = reactions = dones = skill_steps = cell_steps = direct_actions = 0
         last_event = ""
         for item in run:
             ev = item.get("event")
@@ -678,6 +706,14 @@ def fold_quiet_records(records: list) -> list:
                 reactions += 1
             elif ev == "done":
                 dones += 1
+            elif ev == "task_step":
+                if item.get("kind") == "skill":
+                    skill_steps += 1
+                elif item.get("kind") == "cell":
+                    cell_steps += 1
+            elif ev == "action":
+                direct_actions += 1
+        steps = skill_steps or cell_steps or direct_actions
         out.append({
             "event": "quiet_cluster",
             "seq": run[0].get("seq"),
@@ -686,17 +722,52 @@ def fold_quiet_records(records: list) -> list:
             "wakes": wakes,
             "reactions": reactions,
             "dones": dones,
+            "steps": steps,
             "last_event": last_event,
             "count": len(run),
         })
         run.clear()
 
     for row in records:
-        if isinstance(row, dict) and _is_quiet_bg_record(row):
+        if not isinstance(row, dict):
+            _commit_wake()
+            _flush()
+            out.append(row)
+            continue
+        ev = row.get("event")
+        if ev in QUIET and ev not in ("woken", "done", "event", "reaction", "task_step", "action", "outcome"):
+            # Transparent bookkeeping (turn_started, model_request, etc.) does not break a silent wake.
+            continue
+        if ev == "woken" and _is_quiet_bg_record(row):
+            _commit_wake()
+            wake_buf = [row]
+            continue
+        if wake_buf is not None:
+            if _is_quiet_bg_step(row):
+                wake_buf.append(row)
+                continue
+            if ev == "done":
+                if row.get("note"):
+                    wake_buf.append(row)
+                _commit_wake()
+                continue
+            if _is_quiet_bg_record(row):
+                _commit_wake()
+                run.append(row)
+                continue
+            # Substantive event (reply, approval, error, failed outcome, user, etc.):
+            # flush earlier silent wakes, then emit this wake's records unfolded!
+            _flush()
+            out.extend(wake_buf)
+            wake_buf = None
+            out.append(row)
+            continue
+        if _is_quiet_bg_record(row):
             run.append(row)
         else:
             _flush()
             out.append(row)
+    _commit_wake()
     _flush()
     return out
 
@@ -718,6 +789,7 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         wakes = int(record.get("wakes") or 0)
         reactions = int(record.get("reactions") or 0)
         dones = int(record.get("dones") or 0)
+        steps = int(record.get("steps") or 0)
         count = int(record.get("count") or 0)
         last_ev = str(record.get("last_event") or "")
         parts = []
@@ -730,7 +802,9 @@ def lines(record, *, thinking: str = "collapsed") -> list:
             parts.append("1 reaction" if reactions == 1 else f"{reactions} reactions")
         if dones and not wakes:
             parts.append("1 silent turn" if dones == 1 else f"{dones} silent turns")
-        label = "background" if (wakes or dones) else "events"
+        if steps:
+            parts.append("1 step" if steps == 1 else f"{steps} steps")
+        label = "background" if (wakes or dones or steps) else "events"
         summary = " · ".join(parts) or f"{count} items"
         return [(f"— {label} · {summary}", "dim")]
     if kind == "notice":

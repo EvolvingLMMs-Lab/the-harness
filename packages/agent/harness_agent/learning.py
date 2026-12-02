@@ -408,7 +408,7 @@ class Learning:
         except SpendingLimit as error:
             self.life.chats.record(MAIN, "deferred", reason=f"learning waits: {error}")
         except Exception as error:
-            self.life.chats.record(MAIN, "error", error=f"learning: {type(error).__name__}: {error}")
+            self.life.chats.record(MAIN, "error", quiet=True, error=f"learning: {type(error).__name__}: {error}")
 
     def _model(self):
         from .cli import model as chat_model

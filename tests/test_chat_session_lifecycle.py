@@ -316,6 +316,33 @@ class ChatSessionLifecycleTests(unittest.TestCase):
         self.assertFalse(sess._task_thread.is_alive())
         self.assertIsNone(sess._task_run)
 
+    def test_non_message_events_and_silent_wakes_never_mark_unread_or_block_opened(self):
+        chat = self.chats.new("Quiet BG")
+        base_updated = next(r for r in self.chats.listing() if r["chat"] == chat)["updated"]
+        time.sleep(0.02)
+
+        # Non-message world/telemetry events and silent wakes must NOT bump unread or updated.
+        self.chats.record(chat, "event", kind="desktop.active", data={"window": "Code"})
+        self.chats.record(chat, "event", kind="world.idle", data={"idle_seconds": 600})
+        self.chats.record(chat, "woken", why=["active_idle"])
+        self.chats.record(chat, "task_step", kind="skill", skill="read", ok=True)
+        self.chats.record(chat, "done", note="nothing to report")
+        self.chats.record(chat, "error", quiet=True, error="background learning retry")
+
+        row = next(r for r in self.chats.listing() if r["chat"] == chat)
+        self.assertEqual(row["unread"], 0)
+        self.assertEqual(row["updated"], base_updated)
+
+        # A real reply marks unread=1, and subsequent silent wakes must NOT prevent opened(through=reply_seq)
+        # from clearing unread=0!
+        reply_row = self.chats.record(chat, "reply", text="Ready for review")
+        self.assertEqual(self.chats.meta(chat)["unread"], 1)
+        self.chats.record(chat, "woken", why=["active_idle"])
+        self.chats.record(chat, "task_step", kind="skill", skill="run", ok=True)
+        self.chats.record(chat, "done", note="quiet check after reply")
+        self.chats.opened(chat, through=reply_row["seq"])
+        self.assertEqual(self.chats.meta(chat)["unread"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

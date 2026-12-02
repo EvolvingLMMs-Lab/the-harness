@@ -81,7 +81,10 @@ def _counts_as_unread(event: str, data: dict, *, quiet: bool = False) -> bool:
         # Safety-layer refusals need owner attention (and cross-chat TUI notices); routine done/failed steps stay quiet.
         return data.get("end") == "refused"
     if event == "event":
-        return str(data.get("kind") or "") not in _SYSTEM_EVENT_KINDS
+        if str(data.get("kind") or "") in _SYSTEM_EVENT_KINDS:
+            return False
+        payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        return bool(str(payload.get("text") or "").strip()) or bool(data.get("addressed"))
     return False
 
 
@@ -577,6 +580,7 @@ class Chats:
                     changed = {**meta}
                     if inc_unread:
                         changed["unread"] = int(meta.get("unread") or 0) + 1
+                        changed["last_unread_seq"] = row["seq"]
                     if bump_updated:
                         changed["updated"] = now
                         self._legacy_updated.pop(chat, None)
@@ -679,15 +683,40 @@ class Chats:
             raise Problem(f"no attachment {missing[0]} in this chat", "attach the file again", code="no_attachment")
         return [rows[identifier] for identifier in ids]
 
+    def _has_unread_after(self, chat, through: int, meta: dict) -> bool:
+        """True iff any unread-worthy record exists after `through` (quiet background wakes/steps never block read)."""
+        saved = meta.get("last_unread_seq")
+        if isinstance(saved, int) and saved > 0:
+            return saved > through
+        if self._last(chat) <= through:
+            return False
+        path = self.folder(chat) / "events.jsonl"
+        if not path.exists():
+            return False
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and int(row.get("seq") or 0) > through:
+                    if _counts_as_unread(str(row.get("event") or ""), row, quiet=bool(row.get("quiet"))):
+                        return True
+        except OSError:
+            return False
+        return False
+
     def opened(self, chat, through=None) -> None:
         """The owner looked at it: clear unread count and acknowledged failure alert. With
-        `through`, the last record shown: one written after it is not seen yet, and the chat
-        stays unread until it is."""
+        `through`, the last record shown: an unread-worthy record written after it is not seen yet,
+        and the chat stays unread until it is."""
         with self._lock:
             meta = self.meta(chat)
             if not meta.get("unread") and not meta.get("last_error"):
                 return
-            if through is not None and self._last(chat) > int(through):   # also after a restart
+            if through is not None and self._has_unread_after(chat, int(through), meta):
                 return
             meta["unread"] = 0
             meta["last_error"] = None

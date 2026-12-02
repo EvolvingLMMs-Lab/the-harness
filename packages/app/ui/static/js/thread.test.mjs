@@ -190,7 +190,7 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, renderFeed, deriveFeedModel, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords } = await import('./chat.js')
+const { rows, renderFeed, deriveFeedModel, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords, isMessageRecord } = await import('./chat.js')
 const { setLanguage, language } = await import('./i18n.js')
 
 function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false, thinking = 'collapsed' } = {}) {
@@ -1618,6 +1618,121 @@ test('chronological commentary settles above tools so post-tool thinking keeps a
         const idxA = finalOrder.indexOf('已工作')
         const idxR = finalOrder.indexOf('读完了，下面是下一步方案。')
         assert.ok(idxC >= 0 && idxA > idxC && idxR > idxA, `expected commentary -> settled tools -> reply, got:\n${finalOrder}`)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('consecutive silent background wakes with tool steps collapse into one expandable quiet-run row and never flip unseen pill', () => {
+    const prevLang = language()
+    setLanguage('zh')
+    try {
+        const recs = [
+            { seq: 1, event: 'user', text: '帮我看着这个仓库', time: 100 },
+            { seq: 2, event: 'reply', text: '好的，有变化我再告诉你。', time: 105 },
+        ]
+        let seq = 3
+        let t = 200
+        for (let i = 0; i < 6; i++) {
+            recs.push({ seq: seq++, event: 'woken', why: ['active_idle'], time: t })
+            recs.push({ seq: seq++, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'git status' }, result: { exit_code: 0 }, time: t + 1 })
+            if (i % 2 === 0) {
+                recs.push({ seq: seq++, event: 'task_step', kind: 'skill', skill: 'read', ok: true, args: { path: 'README.md' }, result: {}, time: t + 3 })
+            }
+            recs.push({ seq: seq++, event: 'done', note: 'nothing changed', time: t + 4 })
+            t += 300
+        }
+        const rendered = rows(recs, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: false })
+        assert.equal(rendered.length, 3, `expected user + reply + 1 folded quiet-run row, got ${rendered.length}`)
+        assert.match(rendered[2], /class="pe quiet-run"/)
+        assert.match(rendered[2], /data-dk="bg:3"/)
+        assert.match(rendered[2], /后台观察/)
+        assert.match(rendered[2], /6 次唤醒/)
+        assert.match(rendered[2], /9 步/)
+        assert.match(rendered[2], /class="qr-list"/)
+        assert.match(rendered[2], /git status/)
+
+        // Currently running 7th background wake stays live and unfolded while prior 6 remain folded into 1 row.
+        const withLiveWake = [
+            ...recs,
+            { seq: seq++, event: 'woken', why: ['active_idle'], time: t },
+            { seq: seq++, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'git diff' }, result: {}, time: t + 1 },
+        ]
+        const liveModel = deriveFeedModel(withLiveWake, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: true })
+        assert.equal(liveModel.phase, 'activity_group')
+        assert.equal(liveModel.recordHtml.length, 4)
+
+        // A background wake that produces a reply keeps its work card visible right above the reply (not swallowed).
+        const withReplyWake = [
+            ...recs,
+            { seq: seq++, event: 'woken', why: ['folder.changed'], time: t },
+            { seq: seq++, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'pytest' }, result: { exit_code: 0 }, time: t + 1 },
+            { seq: seq++, event: 'reply', text: '测试全部通过。', time: t + 5 },
+        ]
+        const replyRows = rows(withReplyWake, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: false })
+        assert.equal(replyRows.length, 5, 'expected user + reply + 1 quiet-run (6 prior wakes + 7th woken) + visible activity card + reply')
+        assert.match(replyRows[3], /pytest/)
+        assert.match(replyRows[4], /测试全部通过/)
+
+        // isMessageRecord distinguishes real messages/alerts from silent background wakes & sensor events.
+        assert.equal(isMessageRecord({ seq: 1, event: 'woken', why: ['active_idle'] }), false)
+        assert.equal(isMessageRecord({ seq: 2, event: 'task_step', kind: 'skill', skill: 'read' }), false)
+        assert.equal(isMessageRecord({ seq: 3, event: 'done', note: 'quiet' }), false)
+        assert.equal(isMessageRecord({ seq: 4, event: 'event', kind: 'desktop.active', data: { window: 'Code' } }), false)
+        assert.equal(isMessageRecord({ seq: 5, event: 'reaction', node: 'unhandled_world' }), false)
+        assert.equal(isMessageRecord({ seq: 6, event: 'error', quiet: true, error: 'bg retry' }), false)
+        assert.equal(isMessageRecord({ seq: 7, event: 'reply', text: '发现一个问题' }), true)
+        assert.equal(isMessageRecord({ seq: 8, event: 'user', text: 'hello' }), true)
+        assert.equal(isMessageRecord({ seq: 9, event: 'approval', code: 'A1' }), true)
+        assert.equal(isMessageRecord({ seq: 10, event: 'event', kind: 'qq.message', data: { from: 'Alice', text: 'hi' } }), true)
+
+        // Scrolled away from bottom (simulated via saved scroll offset): silent background wake must NOT
+        // flip .pg-latest to .new ("有新消息"), whereas a real reply MUST flip it to .new.
+        const latestBtn = new MockElement('button')
+        latestBtn.setAttribute('class', 'pg-latest')
+        const latestSpan = new MockElement('span')
+        latestBtn.appendChild(latestSpan)
+        const prevQS = globalThis.document.querySelector
+        const prevLS = globalThis.localStorage
+        const store = new Map()
+        globalThis.localStorage = {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => { store.set(k, String(v)) },
+            removeItem: (k) => { store.delete(k) },
+        }
+        globalThis.document.querySelector = (sel) => (sel === '.pg-latest' ? latestBtn : prevQS(sel))
+        try {
+            const baseRecs = [
+                { seq: 1, event: 'user', text: 'hello', time: 100 },
+                { seq: 2, event: 'reply', text: 'hi', time: 105 },
+            ]
+            localStorage.setItem('harness.app.scroll', JSON.stringify({ 'default/chat-unseen-bg': 400 }))
+            feed.scrollHeight = 1200
+            feed.clientHeight = 400
+            draw(makeApp({ chat: 'chat-unseen-bg', records: baseRecs, busy: false }))
+            assert.equal(latestBtn.classList.contains('new'), false)
+
+            const afterQuietWake = [
+                ...baseRecs,
+                { seq: 3, event: 'woken', why: ['active_idle'], time: 200 },
+                { seq: 4, event: 'task_step', kind: 'skill', skill: 'read', ok: true, args: { path: 'a.py' }, result: {}, time: 201 },
+                { seq: 5, event: 'done', note: 'quiet', time: 202 },
+            ]
+            draw(makeApp({ chat: 'chat-unseen-bg', records: afterQuietWake, busy: false }))
+            assert.equal(latestBtn.classList.contains('new'), false, 'silent background wake must not flip .pg-latest to unseen "有新消息"')
+
+            const afterRealReply = [
+                ...afterQuietWake,
+                { seq: 6, event: 'reply', text: '发现一个需要你确认的问题。', time: 300 },
+            ]
+            draw(makeApp({ chat: 'chat-unseen-bg', records: afterRealReply, busy: false }))
+            assert.equal(latestBtn.classList.contains('new'), true, 'real assistant reply must flip .pg-latest.new')
+            assert.equal(latestSpan.textContent, '有新消息')
+        } finally {
+            globalThis.document.querySelector = prevQS
+            if (prevLS === undefined) delete globalThis.localStorage
+            else globalThis.localStorage = prevLS
+        }
     } finally {
         setLanguage(prevLang)
     }

@@ -203,6 +203,20 @@ function hasTrailingUnrepliedArtifact(records) {
     return false
 }
 
+export function isMessageRecord(r) {
+    if (!r || typeof r !== 'object') return false
+    const ev = r.event
+    if (ev === 'user' || ev === 'reply' || ev === 'commentary' || ev === 'approval' || ev === 'artifact'
+        || ev === 'reminder' || ev === 'channel' || ev === 'asleep' || ev === 'spending_limit') return true
+    if (ev === 'error') return !r.quiet && Boolean(r.job || r.text || r.error)
+    if (ev === 'outcome') return r.end === 'refused'
+    if (ev === 'event') {
+        const d = r.data || {}
+        return Boolean(String(d.text || '').trim()) || Boolean(r.addressed)
+    }
+    return false
+}
+
 // Pure single-source-of-truth projection from chat records + live state -> typed feed rows + single active phase
 // (Plan B / T3 Code model: when an activity group is open and busy, its header owns the ONLY spinner in the feed).
 export function deriveFeedModel(records, ctx = {}) {
@@ -211,6 +225,18 @@ export function deriveFeedModel(records, ctx = {}) {
     let group = null // the run of actions being gathered
     let lastLimit = -1
     let sawUser = false
+    let inBackgroundWake = false
+    const unmarkCurrentWakeActivities = () => {
+        for (let i = out.length - 1; i >= 0; i--) {
+            const row = out[i]
+            if (row && row.kind === 'activity' && row.bgWake) {
+                row.bgWake = false
+                continue
+            }
+            if (row && row.quietBg && row.quietBg.kind === 'woken') break
+            if (!row || !row.quietBg) break
+        }
+    }
     const isStepFailed = (s) => Boolean(s && (s.ok === false || (s.kind === 'cell' && s.status && s.status !== 'ok' && s.status !== 'finished')))
     const settleSynthetic = () => {
         if (!group) return
@@ -241,12 +267,12 @@ export function deriveFeedModel(records, ctx = {}) {
         const ev = r.event
         if (HIDDEN.has(ev)) continue
         if (ev === 'action') {
-            if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
+            if (!group) { group = { kind: 'activity', actions: [], bgWake: inBackgroundWake }; out.push(group) }
             group.actions.push({ seq: r.seq, verb: r.verb, call: call(r), args: r.verb === 'task' ? { goal: r.goal, ...(r.send ? { send: r.send } : {}) } : r.args, object: r.object, start: r.time, steps: [] })
         } else if (ev === 'task_step') {
             let open = group && [...group.actions].reverse().find((a) => a.verb === 'task' && !a.end)
             if (!open) {
-                if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
+                if (!group) { group = { kind: 'activity', actions: [], bgWake: inBackgroundWake }; out.push(group) }
                 open = {
                     seq: r.seq,
                     verb: 'task',
@@ -284,6 +310,7 @@ export function deriveFeedModel(records, ctx = {}) {
             if (last && last.result === undefined) last.result = r.result
         } else if (ev === 'user') {
             sawUser = true
+            inBackgroundWake = false
             flushArtifacts()
             const via = r.channel ? ` · ${esc(r.channel)}` : ''
             const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
@@ -306,9 +333,13 @@ export function deriveFeedModel(records, ctx = {}) {
             }
         } else if (ev === 'commentary') {
             if (r.text) {
+                unmarkCurrentWakeActivities()
+                inBackgroundWake = false
                 push({ kind: 'html', html: `<div class="pe say commentary" data-seq="${r.seq}"><small>${esc(ctx.name)}</small><div class="md">${markdown(r.text)}</div></div>` })
             }
         } else if (ev === 'reply') {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`
                 + `<button type="button" class="ma" data-act="msg-regen" data-arg="${r.seq}" aria-label="${tt('重新生成', 'Regenerate')}" data-tip="${tt('重新生成', 'Regenerate')}">${icon('retry', 12)}</button>`
@@ -332,18 +363,19 @@ export function deriveFeedModel(records, ctx = {}) {
             const t = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
             push({ kind: 'html', html: line('reaction', L('reaction'), esc(t)), quietBg: { kind: 'reaction', label: r.node || 'reaction', seq: r.seq } })
         } else if (ev === 'woken') {
-            const labelWhy = (w) => {
-                const raw = typeof w === 'string' ? w : (w.why || w.kind || JSON.stringify(w))
-                return raw === 'resumed_after_restart' ? tt('重启后自动恢复工作', 'resumed after restart') : raw
-            }
-            const why = (r.why || []).map(labelWhy).join(', ')
-            push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), quietBg: { kind: 'woken', label: 'woken', seq: r.seq } })
+            const rawWhys = (r.why || []).map((w) => (typeof w === 'string' ? w : (w.why || w.kind || JSON.stringify(w))))
+            const isRestartResume = rawWhys.includes('resumed_after_restart')
+            const why = rawWhys.map((raw) => (raw === 'resumed_after_restart' ? tt('重启后自动恢复工作', 'resumed after restart') : raw)).join(', ')
+            inBackgroundWake = !isRestartResume
+            push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), ...(isRestartResume ? {} : { quietBg: { kind: 'woken', label: 'woken', seq: r.seq } }) })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
             push({ kind: 'html', html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)) })
         } else if (ev === 'summary') {
             push({ kind: 'html', html: summaryCard(r) })
         } else if (ev === 'artifact') {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
             pendingArtifacts.set(String(r.name || 'implementation_plan.md'), { rec: r, idx: ri })
         } else if (ev === 'channel' && r.owner_code) {
             // binding the owner in a channel: the words are the channel package's own (text: {en, zh})
@@ -360,17 +392,25 @@ export function deriveFeedModel(records, ctx = {}) {
         } else if (ev === 'review') {
             push({ kind: 'html', html: line('review', L('review'), esc(r.text || r.note || '')) })
         } else if (ev === 'approval') {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
             const known = approvals.get(r.code)
             if (known) { Object.assign(known.data, r); continue }
             const row = { kind: 'approval', approval: true, data: { ...r } }
             approvals.set(r.code, row); push(row)
         } else if (ev === 'asleep' || ev === 'spending_limit') {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
             if (lastLimit === out.length - 1 && lastLimit >= 0) continue
             lastLimit = out.length
             push({ kind: 'html', html: limitCard(r.fix) })
         } else if (ev === 'done') {
             if (r.note) push({ kind: 'html', html: line('quiet', tt('完成', 'done'), esc(r.note), 'quiet'), quietBg: { kind: 'done', label: 'done', seq: r.seq } })
+            else { settleSynthetic(); group = null }
+            inBackgroundWake = false
         } else if (ev === 'error') {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
             // a turn that failed gets the card; a failure of work in the background is one line
             if (r.job) {
                 const idx = records.indexOf(r)
@@ -387,6 +427,8 @@ export function deriveFeedModel(records, ctx = {}) {
             const s = { paused: tt('已暂停', 'paused'), resumed: tt('已继续', 'resumed'), 'own paused': tt('已暂停自主运行', 'autonomous mode paused'), 'own resumed': tt('已恢复自主运行', 'autonomous mode resumed') }[r.state] || r.state
             push({ kind: 'html', html: line('quiet', tt('状态', 'state'), esc(s), 'quiet') })
         } else if (ev === 'interrupted') {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
             // what it had written when it was stopped stays on the screen
             if (r.text) push({ kind: 'html', html: `<div class="pe say cut" data-seq="${r.seq}"><small>${esc(ctx.name)} · ${tt('已停止', 'Stopped')}</small><div class="md">${markdown(r.text)}</div></div>` })
             const idx = records.indexOf(r)
@@ -403,6 +445,21 @@ export function deriveFeedModel(records, ctx = {}) {
     const hasCommentaryWithTool = hasLiveText && hasLiveStep
     if (!ctx.busy || hasLiveText) settleSynthetic()
     flushArtifacts()
+
+    // Promote settled, error-free activity groups from silent background wakes into quietBg rows
+    // so consecutive silent wakes + their 1-2 step probes collapse into one expandable summary row.
+    for (let i = 0; i < out.length; i++) {
+        const row = out[i]
+        if (!row || row.kind !== 'activity' || !row.bgWake) continue
+        const settledClean = row.actions.length > 0 && row.actions.every((a) => a.end === 'done')
+        if (!settledClean) continue
+        const m = activityMetrics(row.actions)
+        out[i] = {
+            kind: 'html',
+            html: activity(row.actions, false, i, ctx),
+            quietBg: { kind: 'activity', steps: m.steps, seconds: m.seconds, seq: row.actions[0]?.seq ?? null },
+        }
+    }
 
     const folded = foldQuietBackground(out)
     let last = null
@@ -473,7 +530,7 @@ function foldQuietBackground(out) {
             run = []
             return
         }
-        let events = 0, wakes = 0, reactions = 0, dones = 0
+        let events = 0, wakes = 0, reactions = 0, dones = 0, steps = 0, dur = 0
         let lastEventKind = ''
         for (const item of run) {
             const k = item.quietBg.kind
@@ -481,14 +538,21 @@ function foldQuietBackground(out) {
             else if (k === 'woken') wakes++
             else if (k === 'reaction') reactions++
             else if (k === 'done') dones++
+            else if (k === 'activity') {
+                steps += Number(item.quietBg.steps || 0)
+                dur += Number(item.quietBg.seconds || 0)
+            }
         }
         const parts = []
         if (events) parts.push(tt(`${events} 条事件`, events === 1 ? '1 event' : `${events} events`) + (lastEventKind && events === run.length ? ` (${lastEventKind})` : ''))
         if (wakes) parts.push(tt(`${wakes} 次唤醒`, wakes === 1 ? '1 wake' : `${wakes} wakes`))
         else if (reactions && !events) parts.push(tt(`${reactions} 条反应`, reactions === 1 ? '1 reaction' : `${reactions} reactions`))
         if (dones && !wakes) parts.push(tt(`${dones} 次静默完成`, dones === 1 ? '1 silent turn' : `${dones} silent turns`))
-        const label = wakes || dones ? tt('后台观察', 'Background') : tt('后台事件', 'Events')
-        const dk = `bg:${run[0].quietBg.seq ?? res.length}:${run.length}`
+        if (steps) parts.push(tt(`${steps} 步`, steps === 1 ? '1 step' : `${steps} steps`))
+        const durText = dur >= 0.5 ? seconds(dur) : ''
+        if (durText) parts.push(durText)
+        const label = wakes || dones || steps ? tt('后台观察', 'Background') : tt('后台事件', 'Events')
+        const dk = `bg:${run[0].quietBg.seq ?? res.length}`
         const inner = run.map((item) => item.html).join('')
         res.push({
             html: `<details class="pe quiet-run" data-dk="${esc(dk)}"><summary><span class="k quiet">${esc(label)}</span><span class="t">${esc(parts.join(' · ') || tt(`${run.length} 条记录`, `${run.length} items`))}</span></summary><div class="qr-list">${inner}</div></details>`,
@@ -971,14 +1035,28 @@ function renderLiveThoughtRow(reasoning) {
     return `<div class="ts-row ts-thought-live" data-step-key="live-thought"><span class="ts-live-dot" aria-hidden="true">·</span><span class="ts-t">${esc(snippet)}</span></div>`
 }
 
-function taskSummaryText(steps) {
+function taskSummaryCount(steps) {
     let skills = 0, cells = 0
     for (const s of steps) {
         if (!s) continue
         if (s.kind === 'skill') skills++
         else if (s.kind === 'cell') cells++
     }
-    const count = skills > 0 ? skills : cells
+    return skills > 0 ? skills : cells
+}
+
+function activityMetrics(actions) {
+    let steps = 0, dur = 0
+    for (const a of actions || []) {
+        const sc = taskSummaryCount(Array.isArray(a.steps) ? a.steps : [])
+        steps += sc > 0 ? sc : 1
+        if (a.end && a.stop && a.start && a.stop > a.start) dur += (a.stop - a.start)
+    }
+    return { steps, seconds: dur }
+}
+
+function taskSummaryText(steps) {
+    const count = taskSummaryCount(steps)
     if (count > 0) return tt(`${count} 步`, count === 1 ? '1 step' : `${count} steps`)
     return ''
 }
