@@ -82,7 +82,7 @@ class Calendar:
 
     # Planned entries.
 
-    def add(self, title, at, *, until=None, kind="task", repeat=None, by="owner", chat=None, note="") -> dict:
+    def add(self, title, at, *, until=None, kind="task", repeat=None, by="owner", chat=None, place=None, note="") -> dict:
         if kind not in KINDS:
             raise ValueError(f"an entry's kind is one of {', '.join(KINDS)}")
         if repeat not in REPEATS:
@@ -96,9 +96,11 @@ class Calendar:
             end = _time(until, start)
             if end <= start:
                 raise ValueError("an entry ends after it starts")
+        target_place = str(place or "").strip() or None
         row = {"id": "c" + uuid.uuid4().hex[:8], "title": str(title).strip()[:200], "at": start,
                "until": end, "kind": kind, "repeat": repeat, "by": by,
-               "chat": chat or MAIN, "note": str(note or "")[:500], "created": now, "done": None}
+               "chat": chat or MAIN, **({"place": target_place} if target_place else {}),
+               "note": str(note or "")[:500], "created": now, "done": None}
         self._placed(row)
         with self._lock:
             self.entries.append(row)
@@ -120,10 +122,10 @@ class Calendar:
         """Change a planned entry: any of title, at, until (None: no end), kind, repeat, note,
         outcome. A new time makes it due again. When the owner moves something it planned itself,
         it remembers that."""
-        unknown = set(changes) - {"title", "at", "until", "kind", "repeat", "note", "outcome"}
+        unknown = set(changes) - {"title", "at", "until", "kind", "repeat", "note", "outcome", "place"}
         if unknown:
             raise Problem(f"an entry has no {sorted(unknown)[0]}", "what can change is title, at, until, kind, repeat, "
-                          "note and outcome", code="calendar_field")
+                          "note, outcome and place", code="calendar_field")
         with self._lock:
             kept = self._find(entry)
             before = kept["at"]
@@ -158,6 +160,12 @@ class Calendar:
                               code="calendar_time")
             if "note" in changes:
                 row["note"] = str(changes["note"] or "")[:500]
+            if "place" in changes:
+                p_val = str(changes["place"] or "").strip() or None
+                if p_val:
+                    row["place"] = p_val
+                else:
+                    row.pop("place", None)
             if "outcome" in changes:
                 out_text = str(changes["outcome"] or "").strip()[:500]
                 if out_text:
@@ -419,6 +427,7 @@ class Calendar:
                                 "has_end": bool(row.get("until")), "repeat": row.get("repeat"),
                                 "note": row.get("note") or "",
                                 "kind": row["kind"], "by": row["by"], "who": row["by"], "chat": row["chat"],
+                                **({"place": row["place"]} if row.get("place") else {}),
                                 "planned": True, "missed": missed,
                                 **({"completed_at": row["completed_at"]} if row.get("completed_at") else {}),
                                 "outcome": "missed" if missed

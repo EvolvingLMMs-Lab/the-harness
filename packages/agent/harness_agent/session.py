@@ -211,12 +211,24 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "at": {"type": "string", "description": "Start time as HH:MM or ISO-8601 timestamp."},
                 "until": {"type": "string", "description": "Optional end time as HH:MM or ISO-8601 timestamp."},
                 "kind": {"type": "string", "enum": ["goal", "task", "reminder", "plan"], "description": "Entry kind."},
+                "place": {"type": "string", "description": "Optional target connected place ID whose resident place chat runs this entry when due."},
                 "repeat": {"type": "string", "description": "Optional repeat rule."},
                 "mine": {"type": "boolean", "description": "Schedule as an agent-owned entry."},
                 "note": {"type": "string", "description": "Optional note text."},
                 "outcome": {"type": "string", "description": "Optional outcome or completion summary (for update)."},
                 "id": {"type": "string", "description": "Calendar entry ID (for update/remove)."},
             },
+            "additionalProperties": False,
+        },
+    ),
+    "note_parent": (
+        "Optionally post a concise update from this child private scope to its immediate parent scope (e.g. a place chat updating main) when you judge it worth sharing.",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Concise update text for the parent scope."},
+            },
+            "required": ["text"],
             "additionalProperties": False,
         },
     ),
@@ -613,13 +625,19 @@ class Session:
         """Pure objective conversation topology (zero domain priors)."""
         if self.id == "main":
             return (
-                "This is your main private conversation with your owner. "
-                "Plain-text replies are sent directly to your owner here."
+                "This is your main private conversation with your owner (root scope `identity`). "
+                "Plain-text replies are sent directly to your owner here. "
+                "Write ownership of each connected project folder belongs to its own resident place chat "
+                "(delegate project execution via `life__intend(place=..., in_minutes=0)` or `life__calendar(place=...)`; "
+                "downward read-only inspection is allowed)."
             )
         if self.place is not None and self.place.get("others"):
             return "This is a shared multi-participant conversation."
         if self.bound_place:
-            return f"This conversation is bound to place {self.bound_place}."
+            return (
+                f"This conversation is bound to place {self.bound_place}. "
+                "You may optionally call `life__note_parent(text=...)` whenever you judge an update worth sharing with your parent scope."
+            )
         return "This is a private conversation with your owner."
 
     def _native_agent_prompt(self) -> str:

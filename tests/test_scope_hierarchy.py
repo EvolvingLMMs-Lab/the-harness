@@ -1,0 +1,251 @@
+"""Contract tests for the Scope Hierarchy & Write Locality model:
+1. Pure scope lattice: strict one-way downward read visibility (`can_read_scope`) & external L4 isolation.
+2. Local write ownership (`can_write_folder`, `find_command_foreign_place`) & L4 `_mediate_approval` guard.
+3. Autonomous delegation routing (`intend(place=...)`, `calendar(place=...)`) strictly targets canonical
+   `kind='place'` chats and never wakes reactive-only `kind='new'` threads.
+4. Realtime mid-turn self-echo suppression (`_sync_turn_folder_writes` + `_is_folder_self_echo`).
+5. User-started non-worktree `new` threads defer concurrent `unhandled_world` wakes on the same folder.
+6. Downward-only `state_snapshot()['visible_scopes']` and optional agent-judged `life.note_parent(...)`.
+"""
+import os
+import tempfile
+import time
+from pathlib import Path
+from unittest import TestCase, mock
+
+import helpers  # noqa: F401
+from test_agent_life import NoTasks, Recorder
+
+
+class ScopeLatticeUnitTests(TestCase):
+    def test_one_way_downward_read_visibility_and_external_isolation(self):
+        from harness_agent.scope import can_read_scope, parent_scope_chat, scope_of
+
+        root = scope_of("main", {"kind": "main"})
+        place_a = scope_of("place-a", {"kind": "place", "place": "a"})
+        place_b = scope_of("place-b", {"kind": "place", "place": "b"})
+        thread_a = scope_of("c-t1", {"kind": "new", "place": "a"})
+        thread_free = scope_of("c-t2", {"kind": "new"})
+        shared = scope_of("place-tg-grp", {"kind": "place", "place": "tg", "thing": "group:42"})
+
+        self.assertTrue(root.autonomous)
+        self.assertTrue(place_a.autonomous)
+        self.assertFalse(thread_a.autonomous)
+        self.assertFalse(thread_free.autonomous)
+
+        # Root sees all private scopes downward, never external.
+        for target in (root, place_a, place_b, thread_a, thread_free):
+            self.assertTrue(can_read_scope(root, target), f"root should read {target}")
+        self.assertFalse(can_read_scope(root, shared))
+
+        # Place A sees itself and its descendant threads only; never root, sibling place B, or external.
+        self.assertTrue(can_read_scope(place_a, place_a))
+        self.assertTrue(can_read_scope(place_a, thread_a))
+        self.assertFalse(can_read_scope(place_a, root))
+        self.assertFalse(can_read_scope(place_a, place_b))
+        self.assertFalse(can_read_scope(place_a, thread_free))
+        self.assertFalse(can_read_scope(place_a, shared))
+
+        # Leaf thread sees only itself.
+        self.assertTrue(can_read_scope(thread_a, thread_a))
+        self.assertFalse(can_read_scope(thread_a, place_a))
+        self.assertFalse(can_read_scope(thread_a, root))
+
+        # External shared chat is completely isolated.
+        self.assertTrue(can_read_scope(shared, shared))
+        self.assertFalse(can_read_scope(shared, root))
+        self.assertFalse(can_read_scope(shared, place_a))
+
+        # Parent resolution along the private tree.
+        finder = lambda pid: f"place-{pid}"
+        self.assertIsNone(parent_scope_chat(root, finder))
+        self.assertEqual(parent_scope_chat(place_a, finder), "main")
+        self.assertEqual(parent_scope_chat(thread_a, finder), "place-a")
+        self.assertEqual(parent_scope_chat(thread_free, finder), "main")
+        self.assertIsNone(parent_scope_chat(shared, finder))
+
+    def test_write_locality_and_shell_command_detection(self):
+        from harness_agent.scope import can_write_folder, find_command_foreign_place, scope_of
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "workspace"
+            proj_a = Path(tmp) / "sihan-machine"
+            proj_b = Path(tmp) / "other-repo"
+            for d in (ws, proj_a, proj_b):
+                d.mkdir()
+            reg = {"sihan": proj_a, "other": proj_b}
+            root = scope_of("main", {"kind": "main"})
+            place_a = scope_of("place-sihan", {"kind": "place", "place": "sihan"})
+
+            # Main writes personal workspace -> allowed; writes registered project -> refused.
+            self.assertEqual(can_write_folder(root, ws / "note.md", actor_folder=ws, registered_places=reg), (True, None))
+            self.assertEqual(can_write_folder(root, proj_a / "SelfLearning.lean", actor_folder=ws, registered_places=reg), (False, "sihan"))
+
+            # Place A writes inside A -> allowed; writes inside sibling B -> refused.
+            self.assertEqual(can_write_folder(place_a, proj_a / "SelfLearning.lean", actor_folder=proj_a, registered_places=reg), (True, None))
+            self.assertEqual(can_write_folder(place_a, proj_b / "app.py", actor_folder=proj_a, registered_places=reg), (False, "other"))
+
+            # Read-only shell inspection downward is allowed; mutating command in foreign place is caught.
+            self.assertIsNone(find_command_foreign_place(root, f'cd "{proj_a}" && git status', actor_folder=ws, registered_places=reg))
+            self.assertIsNone(find_command_foreign_place(root, f'git -C "{proj_a}" log -n 5', actor_folder=ws, registered_places=reg))
+            self.assertEqual(find_command_foreign_place(root, f'cd "{proj_a}" && lake build', actor_folder=ws, registered_places=reg), "sihan")
+            self.assertEqual(find_command_foreign_place(place_a, f'echo hi > "{proj_b / "x.txt"}"', actor_folder=proj_a, registered_places=reg), "other")
+
+
+class ScopeHierarchyLifeTests(TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
+        self.env.start()
+        self.proj_a = Path(self.folder.name) / "proj_a"
+        self.proj_b = Path(self.folder.name) / "proj_b"
+        self.proj_a.mkdir()
+        self.proj_b.mkdir()
+
+    def tearDown(self):
+        self.env.stop()
+        self.folder.cleanup()
+
+    def _make_life(self, *, clock=None):
+        from harness_agent.life import Life
+        from harness_agent.places import FolderPlace
+        from harness_agent.state import Identity
+
+        life = Life(Identity("default"), model=lambda: Recorder([]), tasks=lambda row: NoTasks(), clock=clock or time.time)
+        life.places["proj_a"] = FolderPlace({"id": "proj_a", "kind": "folder", "title": "Project A", "folder": str(self.proj_a), "proactive": "do"}, lambda *_: None)
+        life.places["proj_b"] = FolderPlace({"id": "proj_b", "kind": "folder", "title": "Project B", "folder": str(self.proj_b), "proactive": "do"}, lambda *_: None)
+        life.chats.ensure("place-proj_a", kind="place", title="Project A", place="proj_a")
+        life.chats.ensure("place-proj_b", kind="place", title="Project B", place="proj_b")
+        return life
+
+    def test_l4_mediate_approval_allows_downward_read_and_refuses_cross_place_write(self):
+        life = self._make_life()
+        home_row = life._home_place_row()
+        life.levels["main"] = "owner"
+        life.levels["place-proj_a"] = "own"
+
+        # Main reading Project A -> allowed (one-way downward read visibility).
+        ok_read, _ = life._mediate_approval("main", home_row, {"tool": "read_file", "input": {"path": str(self.proj_a / "README.md")}})
+        self.assertTrue(ok_read)
+
+        # Main writing directly into Project A -> L4 refused with delegation hint.
+        ok_write, reason_write = life._mediate_approval("main", home_row, {"tool": "write_file", "input": {"path": str(self.proj_a / "a.py"), "content": "x = 1"}})
+        self.assertFalse(ok_write)
+        self.assertIn("proj_a", reason_write)
+        self.assertIn("life__intend", reason_write)
+
+        # Main running read-only shell command in Project A -> allowed; mutating command -> refused.
+        ok_git, _ = life._mediate_approval("main", home_row, {"tool": "run_command", "input": {"command": f'cd "{self.proj_a}" && git status'}})
+        self.assertTrue(ok_git)
+        ok_mut, reason_mut = life._mediate_approval("main", home_row, {"tool": "run_command", "input": {"command": f'cd "{self.proj_a}" && python build.py'}})
+        self.assertFalse(ok_mut)
+        self.assertIn("proj_a", reason_mut)
+
+        # Project A writing inside Project A -> allowed; writing inside sibling Project B -> refused.
+        ok_own, _ = life._mediate_approval("place-proj_a", life.places["proj_a"].row, {"tool": "write_file", "input": {"path": str(self.proj_a / "ok.py"), "content": "1"}})
+        self.assertTrue(ok_own)
+        ok_sib, reason_sib = life._mediate_approval("place-proj_a", life.places["proj_a"].row, {"tool": "write_file", "input": {"path": str(self.proj_b / "bad.py"), "content": "1"}})
+        self.assertFalse(ok_sib)
+        self.assertIn("proj_b", reason_sib)
+
+    def test_place_routing_targets_canonical_place_chat_and_never_wakes_new_thread(self):
+        now = [1_760_000_000.0]
+        life = self._make_life(clock=lambda: now[0])
+        life.chats.ensure("c-new-a", kind="new", title="User thread A", place="proj_a")
+        life.chats.ensure("c-new-free", kind="new", title="User thread free")
+
+        woken = []
+        life._answer = lambda chat, taken, event=None: woken.append((chat, taken["node"], (event or {}).get("kind")))
+
+        # Intention created from main for proj_a routes strictly to place-proj_a (not main, not c-new-a).
+        life.intend("main", {"what": "work on proj_a", "place": "proj_a", "in_minutes": 0})
+        life._intentions_due(now[0])
+        self.assertTrue(any(c == "place-proj_a" and k == "intention.due" for c, _, k in woken))
+        self.assertFalse(any(c == "c-new-a" for c, _, _ in woken))
+
+        # Intention created inside a `new` chat with no place still never wakes the `new` chat (falls back to main).
+        woken.clear()
+        life.intend("c-new-free", {"what": "global follow-up", "in_minutes": 0})
+        life._intentions_due(now[0])
+        self.assertTrue(any(c == "main" and k == "intention.due" for c, _, k in woken))
+        self.assertFalse(any(c == "c-new-free" for c, _, _ in woken))
+
+        # Calendar entry with place="proj_a" routes strictly to place-proj_a when due.
+        woken.clear()
+        life.levels["main"] = "owner"
+        added = life._calendar_action("main", {"op": "add", "title": "proj_a review", "at": now[0] + 60, "place": "proj_a"})
+        self.assertEqual(added["added"]["place"], "proj_a")
+        now[0] += 120
+        life._calendar_due(now[0])
+        self.assertTrue(any(c == "place-proj_a" and k == "calendar.due" for c, _, k in woken))
+        self.assertFalse(any(c in ("main", "c-new-a") for c, _, _ in woken))
+
+    def test_new_thread_is_strictly_reactive_and_busy_new_thread_coalesces_place_world_wake(self):
+        life = self._make_life()
+        life.chats.ensure("c-new-a", kind="new", title="User editing A", place="proj_a")
+        life.chats.ensure("c-new-wt", kind="new", title="Worktree thread", place="proj_a")
+        life.chats.update("c-new-wt", copy={"folder": str(self.proj_a / "wt"), "branch": "feat"})
+
+        answers = []
+        life._answer = lambda chat, taken, event=None: answers.append((chat, taken["node"]))
+
+        # World event sent to a `new` thread is strictly dropped (reactive-only).
+        life._route("c-new-a", {"kind": "folder.changed", "scope": "world", "place": "proj_a", "data": {"files": ["x.py"]}})
+        self.assertEqual(answers, [])
+
+        # While non-worktree `new` thread on proj_a is busy, world event on place-proj_a coalesces (no unhandled_world wake).
+        life.busy.add("c-new-a")
+        self.assertTrue(life._place_has_busy_thread("proj_a"))
+        life._route("place-proj_a", {"kind": "folder.changed", "scope": "world", "place": "proj_a", "data": {"files": ["x.py"]}})
+        self.assertFalse(any(node == "unhandled_world" for _, node in answers))
+
+        # Worktree-isolated thread does NOT mark the shared physical folder busy.
+        life.busy.discard("c-new-a")
+        life.busy.add("c-new-wt")
+        self.assertFalse(life._place_has_busy_thread("proj_a"))
+
+    def test_realtime_mid_turn_self_echo_suppression(self):
+        life = self._make_life()
+        place_obj = life.places["proj_a"]
+        before = place_obj._snapshot()
+        life.busy.add("place-proj_a")
+        life._turn_folder_snaps["place-proj_a"] = ("proj_a", place_obj, before)
+
+        # Agent writes a file mid-turn (before `finally` runs): immediately recognized as self-echo.
+        f_agent = self.proj_a / "generated.lean"
+        f_agent.write_text("-- proof\n", encoding="utf-8")
+        self.assertTrue(life._is_folder_self_echo("proj_a", {"files": ["generated.lean"]}))
+
+        # External edit after the turn ends is NOT falsely suppressed.
+        life.busy.discard("place-proj_a")
+        life._turn_folder_snaps.pop("place-proj_a", None)
+        f_ext = self.proj_a / "external.lean"
+        f_ext.write_text("-- human edit\n", encoding="utf-8")
+        self.assertFalse(life._is_folder_self_echo("proj_a", {"files": ["external.lean"]}))
+
+    def test_downward_only_state_snapshot_and_optional_note_parent(self):
+        life = self._make_life()
+        life.chats.ensure("c-new-a", kind="new", title="Thread A", place="proj_a")
+        life.chats.ensure("c-new-b", kind="new", title="Thread B", place="proj_b")
+        life.chats.ensure("place-tg-grp", kind="place", title="TG Group", place="tg", thing="group:99")
+
+        main_vis = {s["chat"] for s in life.state_snapshot("main")["visible_scopes"]}
+        self.assertTrue({"place-proj_a", "place-proj_b", "c-new-a", "c-new-b"} <= main_vis)
+        self.assertNotIn("place-tg-grp", main_vis)
+
+        pa_vis = {s["chat"] for s in life.state_snapshot("place-proj_a")["visible_scopes"]}
+        self.assertEqual(pa_vis, {"c-new-a"})
+
+        ext_vis = life.state_snapshot("place-tg-grp")["visible_scopes"]
+        self.assertEqual(ext_vis, [])
+
+        # Optional upward communication via note_parent: place-proj_a -> main (no recursive wake).
+        res = life.note_parent("place-proj_a", {"text": "Theorem 1 compiles cleanly."})
+        self.assertTrue(res.get("posted"))
+        self.assertEqual(res.get("parent"), "main")
+        main_replies = [r for r in life.chats.read("main") if r.get("event") == "reply"]
+        self.assertTrue(any("[Project A] Theorem 1 compiles cleanly." in r["text"] for r in main_replies))
+
+        # Root has no parent; external shared chat is refused at L4.
+        self.assertIn("error", life.note_parent("main", {"text": "hello"}))
+        self.assertIn("error", life.note_parent("place-tg-grp", {"text": "injected"}))
