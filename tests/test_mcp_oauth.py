@@ -163,7 +163,8 @@ class SignInTests(TestCase):
     def test_a_server_that_asks_is_signed_in_to_in_the_browser_and_then_used(self):
         server = self.serve()
         row = connectors.mcp_add("notes", url=server.url)
-        self.assertEqual(row["auth"], {"kind": "oauth", "signed_in": False, "expires_at": None, "waiting": False, "error": ""})
+        self.assertEqual(row["auth"], {"kind": "oauth", "signed_in": False, "expires_at": None, "account": None,
+                                       "waiting": False, "error": ""})
         with self.assertRaises(Problem) as refused:
             connectors.mcp_test("notes")
         self.assertEqual(refused.exception.code, "mcp_signin")

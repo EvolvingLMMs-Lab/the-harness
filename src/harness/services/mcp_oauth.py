@@ -9,12 +9,18 @@ challenge, a state and the resource (RFC 8707), takes the code at a loopback add
 (RFC 8252) and trades it for tokens. The client, the token endpoint and the tokens are kept
 with the credentials (HARNESS_MCP_<NAME>_OAUTH), renewed with the refresh token when they
 expire, and never listed or put in a connection's configuration.
+
+An authorization server that registers no clients by itself, such as Google's, is one of
+PROVIDERS: the harness signs in there as the client registered for it by hand, whose id and
+secret are read from the environment or the credentials ([keys]), and asks for the scope the
+server it runs needs (provider_plan).
 """
 
 import base64
 import hashlib
 import http.server
 import json
+import os
 import secrets
 import threading
 import time
@@ -29,6 +35,17 @@ CLIENT_NAME = "The Harness"
 EARLY = 60
 _locks = {}
 _guard = threading.Lock()
+# Authorization servers that register no clients by themselves: their endpoints, and the names
+# of the environment variables (or [keys]) that hold the client registered there for the harness.
+PROVIDERS = {
+    "google": {"title": "Google", "issuer": "https://accounts.google.com",
+               "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+               "token_endpoint": "https://oauth2.googleapis.com/token",
+               "client_id": "HARNESS_GOOGLE_CLIENT_ID", "client_secret": "HARNESS_GOOGLE_CLIENT_SECRET",
+               "console": "https://console.cloud.google.com/auth/clients",
+               # Google gives a refresh token to an offline request only, and again only on consent.
+               "params": {"access_type": "offline", "prompt": "consent"}},
+}
 
 
 def key(name: str) -> str:
@@ -181,14 +198,45 @@ def discover(url, timeout=15.0) -> dict | None:
             "scope": challenge.get("scope") or " ".join(resource.get("scopes_supported") or [])}
 
 
+def provider_plan(provider, scope, credentials) -> dict:
+    """How to sign in at `provider` (one of PROVIDERS) as the client registered there for the
+    harness, asking for `scope`: the plan SignIn takes. A McpError says what is not set."""
+    found = PROVIDERS.get(provider)
+    if found is None:
+        raise McpError(f"no sign-in provider called {provider!r}")
+    client = {field: os.environ.get(found[field]) or credentials.secret(found[field])
+              for field in ("client_id", "client_secret")}
+    if not client["client_id"]:
+        raise McpError(f"no {found['title']} client is set: set {found['client_id']} and {found['client_secret']} "
+                       f"to the OAuth client (Desktop app) registered for The Harness ({found['console']})")
+    return {"issuer": found["issuer"], "authorization_endpoint": found["authorization_endpoint"],
+            "token_endpoint": found["token_endpoint"], "registration_endpoint": None, "resource": None,
+            "scope": scope or "", "params": dict(found.get("params") or {}),
+            "client": {**client, "auth_method": "client_secret_post"}}
+
+
+def _claims(token) -> dict:
+    """The claims of an OpenID Connect ID token, read without checking its signature: it came
+    from the token endpoint over TLS (OpenID Connect Core 3.1.3.7)."""
+    try:
+        payload = str(token).split(".")[1]
+        found = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (IndexError, ValueError, TypeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
 def _token_request(kept, fields, timeout=30.0) -> dict:
-    """POST `fields` to the token endpoint as the client the server registered."""
+    """POST `fields` to the token endpoint as the client the server registered (or the
+    one registered for the harness by hand), for the resource when there is one."""
     client = kept["client"]
-    fields = {**fields, "client_id": client["client_id"], "resource": kept["resource"]}
+    fields = {**fields, "client_id": client["client_id"]}
+    if kept.get("resource"):
+        fields["resource"] = kept["resource"]
     extra = {}
     if client.get("client_secret"):
         if client.get("auth_method") == "client_secret_basic":
@@ -206,7 +254,9 @@ def _with_tokens(kept, answer) -> dict:
     return {**kept, "access_token": answer["access_token"],
             "refresh_token": answer.get("refresh_token") or kept.get("refresh_token"),
             "expires_at": time.time() + float(expires) if expires else None,
-            "scope": answer.get("scope") or kept.get("scope")}
+            "scope": answer.get("scope") or kept.get("scope"),
+            # who signed in, when an ID token came with the tokens (scope "openid email")
+            "account": _claims(answer.get("id_token")).get("email") or kept.get("account")}
 
 
 class SignIn:
@@ -222,15 +272,21 @@ class SignIn:
         self._done = threading.Event()
         self._server = self._listen(before.get("client", {}).get("redirect_uri"))
         redirect = f"http://127.0.0.1:{self._server.server_address[1]}/callback"
-        client = before.get("client") if (before.get("client", {}).get("redirect_uri") == redirect
-                                          and before.get("issuer") == self.plan["issuer"]) else self._register(redirect)
-        self._kept = {"client": client, "issuer": self.plan["issuer"], "resource": self.plan["resource"],
+        if self.plan.get("client"):    # registered by hand: any loopback port is its redirect (RFC 8252)
+            client = {**self.plan["client"], "redirect_uri": redirect}
+        elif before.get("client", {}).get("redirect_uri") == redirect and before.get("issuer") == self.plan["issuer"]:
+            client = before["client"]
+        else:
+            client = self._register(redirect)
+        self._kept = {"client": client, "issuer": self.plan["issuer"], "resource": self.plan.get("resource"),
                       "token_endpoint": self.plan["token_endpoint"]}
         self._verifier = secrets.token_urlsafe(48)
         self._state = secrets.token_urlsafe(24)
         query = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect,
                  "code_challenge": _b64(hashlib.sha256(self._verifier.encode()).digest()),
-                 "code_challenge_method": "S256", "state": self._state, "resource": self.plan["resource"]}
+                 "code_challenge_method": "S256", "state": self._state, **(self.plan.get("params") or {})}
+        if self.plan.get("resource"):
+            query["resource"] = self.plan["resource"]
         if self.plan.get("scope"):
             query["scope"] = self.plan["scope"]
         endpoint = self.plan["authorization_endpoint"]
@@ -350,9 +406,11 @@ class Bearer:
 
 
 def state(name, credentials) -> dict:
-    """{signed_in, expires_at} of a server's sign-in (no token in it)."""
+    """{signed_in, expires_at, account} of a server's sign-in (no token in it); `account`:
+    who signed in, when the authorization server said."""
     kept = _kept(credentials, name)
-    return {"signed_in": bool(kept.get("access_token") or kept.get("refresh_token")), "expires_at": kept.get("expires_at")}
+    return {"signed_in": bool(kept.get("access_token") or kept.get("refresh_token")), "expires_at": kept.get("expires_at"),
+            "account": kept.get("account")}
 
 
 def sign_out(name, credentials, everything=False) -> None:
