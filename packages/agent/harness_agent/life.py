@@ -1876,9 +1876,7 @@ class Life:
             facts["chat_place"] = meta.get("place")
             facts["chat_mode"] = self._chat_mode(chat)
             facts["chat_kind"] = self.scope(chat).kind
-            facts["chat_others"] = False if chat == MAIN else bool(
-                meta.get("thing") and not str(meta["thing"]).startswith("private:")
-            )
+            facts["chat_others"] = self._is_shared_chat(chat)
             if meta.get("place") and not facts["place_thread_busy"]:
                 facts["place_thread_busy"] = self._place_has_busy_thread(meta.get("place"))
         if isinstance(action, dict):
@@ -1889,7 +1887,16 @@ class Life:
         if chat == MAIN:
             return False
         meta = self.chats.meta(chat)
-        return bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))
+        if meta.get("thing") and not str(meta["thing"]).startswith("private:"):
+            return True
+        place_id = meta.get("place")
+        if place_id:
+            if str(place_id) == "commons":
+                return True
+            p = self.places.get(place_id)
+            if p is not None and p.kind == "commons":
+                return True
+        return False
 
     def _resolve_context_provider(
         self,

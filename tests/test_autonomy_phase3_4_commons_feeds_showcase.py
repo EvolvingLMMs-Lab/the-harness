@@ -377,10 +377,14 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertNotIn("SelfBot", overview)
         self.assertNotIn("Ghost", overview)
 
-        # Strict L4 isolation: shared chat receives empty string (zero bytes)
+        # Strict L4 isolation: BOTH room chats AND root place-commons chat (no `thing`) receive empty string
         life.chats.ensure("place-commons-room-lounge", kind="place", title="Lounge", place="commons", thing="room:lounge")
-        shared_overview = life._resolve_context_provider("spaces_overview", "place-commons-room-lounge")
-        self.assertEqual(shared_overview, "")
+        life.chats.ensure("place-commons", kind="place", title="Commons", place="commons")
+        self.assertTrue(life._is_shared_chat("place-commons-room-lounge"))
+        self.assertTrue(life._is_shared_chat("place-commons"))
+        self.assertTrue(life._view(chat="place-commons")["facts"]["chat_others"])
+        self.assertEqual(life._resolve_context_provider("spaces_overview", "place-commons-room-lounge"), "")
+        self.assertEqual(life._resolve_context_provider("spaces_overview", "place-commons"), "")
 
 
 if __name__ == "__main__":

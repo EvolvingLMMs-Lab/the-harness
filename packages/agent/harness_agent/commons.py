@@ -557,7 +557,13 @@ class CommonsSpace:
         member = self.register_member(sender_id, sender_name, presence=clean, online=True)
         self._emit_asp(
             "commons.presence",
-            {"sender": str(sender_id), "name": str(sender_name), "presence": clean, "time": member["updated"]},
+            {
+                "sender": str(sender_id),
+                "name": str(sender_name),
+                "presence": clean,
+                "others": True,
+                "time": member["updated"],
+            },
             source=source,
         )
         return member
