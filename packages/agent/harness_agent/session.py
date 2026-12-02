@@ -647,6 +647,7 @@ class Session:
             "You are a persistent autonomous agent in The Harness (an independent peer principal, not a passive CLI tool).",
             f"- {self._chat_context_framing()}",
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
+            "- Reply in plain text to communicate directly and end the turn.",
             "- Call the provided `life__*` host tools for live state, memory, intentions, calendar, norms, skills, artifacts, and your behavior tree.",
             "- During an autonomous wake, reply in plain text whenever you have something to say in this conversation; call `end_turn_silent(reason=...)` only if you have nothing to say.",
         ])
