@@ -560,21 +560,116 @@ function toasts() {
     if (!box) { box = el('div', 'toasts'); box.setAttribute('aria-live', 'polite'); host.append(box) }
     return box
 }
-// `action`: {label, keys, run}: one thing to do about what was just said ("Saved" with Undo). Such a
-// toast stays longer, and a newer one with an action takes the place of the one before.
-export function toast(text, { error = false, fix = '', action = null } = {}) {
-    if (!text) return
-    const t = el('div', 'toast' + (error ? ' error' : '') + (action ? ' has-act' : ''), `<span>${esc(text)}</span>${fix ? `<small>${esc(fix)}</small>` : ''}`)
-    if (error) t.setAttribute('role', 'alert')
-    if (action) {
-        $$('.toast.has-act').forEach((old) => old.remove())
-        const b = el('button', 'ta', esc(action.label) + (action.keys ? `<kbd>${esc(action.keys)}</kbd>` : ''))
-        b.type = 'button'
-        b.onclick = () => { t.remove(); action.run() }
-        t.append(b)
+// `action`: {label, keys, run, keepOpen?, disabled?}: one thing to do about what was just said
+// ("Saved" with Undo). Such a toast stays longer, and a newer one with an action takes the place
+// of the one before. When `persistent: true` (or `timeout === 0`), the toast stays until closed
+// and returns a handle `{ element, update(next), close() }` for in-place transitions.
+export function toast(text, opts = {}) {
+    if (!text) return null
+    const state = {
+        text,
+        error: !!opts.error,
+        fix: opts.fix || '',
+        iconName: opts.iconName || '',
+        tone: opts.tone || '',
+        action: opts.action || null,
+        secondaryAction: opts.secondaryAction || null,
+        persistent: !!opts.persistent || opts.timeout === 0,
+        timeout: opts.timeout,
+        id: opts.id || '',
+        onClose: opts.onClose || null,
     }
+    if (state.id) {
+        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(state.id) : state.id
+        $$(`.toast[data-toast-id="${escaped}"]`).forEach((old) => old.remove())
+    } else if (state.action && !state.persistent) {
+        $$('.toast.has-act:not(.persistent)').forEach((old) => old.remove())
+    }
+    const t = el('div', 'toast')
+    if (state.id) t.dataset.toastId = state.id
+    let timer = null
+    let closed = false
+
+    const close = () => {
+        if (closed) return
+        closed = true
+        clearTimeout(timer)
+        t.remove()
+        if (typeof state.onClose === 'function') state.onClose()
+    }
+
+    const render = () => {
+        const hasActs = !!(state.action || state.secondaryAction)
+        const classes = ['toast']
+        if (state.error) classes.push('error')
+        if (hasActs) classes.push('has-act')
+        if (state.persistent) classes.push('persistent')
+        if (state.tone) classes.push(`tone-${state.tone}`)
+        t.className = classes.join(' ')
+        if (state.error) t.setAttribute('role', 'alert')
+        else t.removeAttribute('role')
+
+        t.innerHTML = (state.iconName ? `<span class="toast-ic">${icon(state.iconName, 14)}</span>` : '')
+            + `<span class="toast-body"><span>${esc(state.text)}</span>${state.fix ? `<small>${esc(state.fix)}</small>` : ''}</span>`
+
+        if (hasActs) {
+            const acts = el('span', 'toast-acts')
+            if (state.action) {
+                const b = el('button', state.persistent ? 'ta ta-primary' : 'ta', esc(state.action.label) + (state.action.keys ? `<kbd>${esc(state.action.keys)}</kbd>` : ''))
+                b.type = 'button'
+                if (state.action.disabled) b.disabled = true
+                b.onclick = () => {
+                    if (!state.action.keepOpen) close()
+                    if (typeof state.action.run === 'function') state.action.run()
+                }
+                acts.append(b)
+            }
+            if (state.secondaryAction) {
+                const s = el('button', 'ta ta-sec', esc(state.secondaryAction.label))
+                s.type = 'button'
+                if (state.secondaryAction.disabled) s.disabled = true
+                s.onclick = () => {
+                    if (!state.secondaryAction.keepOpen) close()
+                    if (typeof state.secondaryAction.run === 'function') state.secondaryAction.run()
+                }
+                acts.append(s)
+            }
+            t.append(acts)
+        }
+
+        clearTimeout(timer)
+        if (!state.persistent) {
+            const ms = typeof state.timeout === 'number' && state.timeout > 0
+                ? state.timeout
+                : state.error ? 7000 : hasActs ? 8000 : 3200
+            timer = setTimeout(close, ms)
+        }
+    }
+
+    render()
     toasts().append(t)
-    setTimeout(() => t.remove(), error ? 7000 : action ? 8000 : 3200)
+
+    return {
+        element: t,
+        close,
+        update(next = {}) {
+            if (closed) return
+            if (next.text !== undefined) state.text = next.text
+            if (next.error !== undefined) state.error = !!next.error
+            if (next.fix !== undefined) state.fix = next.fix || ''
+            if (next.iconName !== undefined) state.iconName = next.iconName || ''
+            if (next.tone !== undefined) state.tone = next.tone || ''
+            if ('action' in next) state.action = next.action
+            if ('secondaryAction' in next) state.secondaryAction = next.secondaryAction
+            if (next.persistent !== undefined) state.persistent = !!next.persistent
+            if (next.timeout !== undefined) {
+                state.timeout = next.timeout
+                if (next.timeout > 0 && next.persistent === undefined) state.persistent = false
+            }
+            if ('onClose' in next) state.onClose = next.onClose
+            render()
+        },
+    }
 }
 // A failed request (api.js post()) as a toast: the reason, and what to do about it.
 export function said(r, fallback = '') {

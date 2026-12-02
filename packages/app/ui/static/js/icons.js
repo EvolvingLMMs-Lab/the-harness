@@ -68,6 +68,7 @@ const PATHS = {
     clear: 'M2.5 4h11M2.5 8h7M2.5 12h4.5M9.5 9.5l4 4M13.5 9.5l-4 4',
     download: 'M8 2.5v7.5M4.5 7l3.5 3.5L11.5 7M3 13h10',
     home: 'M2.5 7.5L8 2.5l5.5 5M4 6.5V13.5h8V6.5',
+    star: 'M8 2.1l1.8 3.65 4.03.59-2.92 2.84.69 4.02L8 11.3l-3.6 1.9.69-4.02-2.92-2.84 4.03-.59z',
 }
 
 // stop is the one filled shape: the square of a transport control

@@ -856,13 +856,25 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .menu .ml small { display: block; font: 400 11px var(--ar-mono); color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .mr { font: 400 10.5px var(--ar-mono); color: var(--ar-dim); flex: none; white-space: nowrap; }
 .toasts { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: var(--z-toast, 80); display: flex; flex-direction: column; align-items: center; gap: 6px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
-.toast { padding: 8px 15px; border-radius: var(--r-sm, 6px); font: 500 13px var(--ar-body); background: var(--ar-fg); color: var(--ar-bg); animation: toast 3.2s ease both; max-width: 100%; overflow-wrap: anywhere; }
-.toast.has-act { display: flex; align-items: center; gap: 14px; pointer-events: auto; animation-duration: 8s; }
-.toast .ta { font: 600 13px var(--ar-body); color: inherit; text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center; gap: 6px; }
+.toast { padding: 8px 15px; border-radius: var(--r-sm, 6px); font: 500 13px var(--ar-body); background: var(--ar-fg); color: var(--ar-bg); animation: toast 3.2s ease both; max-width: 100%; overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 10px; }
+.toast.has-act { gap: 14px; pointer-events: auto; animation-duration: 8s; }
+.toast.persistent { pointer-events: auto; animation: toast-in .18s ease both; padding: 9px 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.toast-ic { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.toast.tone-star .toast-ic { color: #f59e0b; }
+.toast.tone-success .toast-ic { color: var(--ar-outcome-done, #22c55e); }
+.toast-body { min-width: 0; }
+.toast-acts { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.toast .ta { font: 600 13px var(--ar-body); color: inherit; text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.toast .ta:disabled { opacity: .6; cursor: default; }
+.toast .ta.ta-primary { text-decoration: none; padding: 4px 10px; border-radius: var(--r-xs, 4px); background: var(--ar-bg); color: var(--ar-fg); font-weight: 600; font-size: 12.5px; }
+.toast .ta.ta-primary:hover:not(:disabled) { opacity: .9; }
+.toast .ta.ta-sec { text-decoration: none; padding: 4px 6px; opacity: .74; font-weight: 500; font-size: 12.5px; }
+.toast .ta.ta-sec:hover:not(:disabled) { opacity: 1; }
 .toast .ta kbd { font: 400 11px var(--ar-mono); padding: 0 4px; border: 1px solid currentColor; background: none; color: inherit; opacity: .7; }
 .toast small { display: block; font: 400 12px var(--ar-body); opacity: .85; margin-top: 2px; }
 .toast.error { background: var(--ar-outcome-failed); color: #fff; animation-duration: 7s; }
 @keyframes toast { 0% { opacity: 0; transform: translateY(12px); } 6%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+@keyframes toast-in { 0% { opacity: 0; transform: translateY(12px); } 100% { opacity: 1; transform: none; } }
 .flash { font: 400 12px var(--ar-mono); color: var(--ar-outcome-done); white-space: nowrap; animation: fadein .15s ease both; }
 .flash.error { color: var(--ar-outcome-failed); white-space: normal; overflow-wrap: anywhere; }
 .flash small { display: block; color: var(--ar-muted); font: 400 12px var(--ar-body); }

@@ -17,6 +17,7 @@ import { $, ic, toast, said, menu, closeMenu, overlayHost, confirm, dialog, clos
 import { icon } from './icons.js'
 import { renderAttachments, attachmentUrl, openAttachmentPreview, isImageAttachment } from './attachments.js'
 import { perChat } from './prefs.js'
+import { recordPromptSent } from './star_prompt.js'
 import { label } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
@@ -942,6 +943,7 @@ export async function send(app, given) {
     if (key(app) === `${identity}/${targetChat}` && shown === `${identity}/${targetChat}`) recall = null
     if (isDraftSend && app.refreshList) app.refreshList()
     if (app.kick) app.kick()
+    void recordPromptSent()
 }
 
 // Up and Down in an empty composer: the messages sent in this chat, the newest first.

@@ -29,6 +29,7 @@ from urllib.parse import unquote, urlparse
 from .shell import focus  # noqa: F401  (extensions.focus)
 from . import terminal as _terminal
 from .attachments import PDF_MIME, file_response, serve_attachment as attachments
+from .github_star import github_star
 from .overview import overview
 from .update import update
 
@@ -964,4 +965,5 @@ api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": ru
        "place_changes": place_changes, "terminal": terminal, "open_path": open_path, "pick_folder": pick_folder,
        "ssh_hosts": ssh_hosts, "ssh_probe": ssh_probe, "ssh_browse": ssh_browse,
        "artifacts": artifacts, "artifact": artifact, "attachments": attachments,
-       "overview": overview, "folders": folders, "about": about, "update": update}
+       "overview": overview, "folders": folders, "about": about, "update": update,
+       "github_star": github_star}
