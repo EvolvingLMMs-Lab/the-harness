@@ -580,19 +580,22 @@ async def _tools(host, row):
 
 async def _edit(host, row, note):
     """Change a server: what it is called, its address or command, its variables or headers
-    (a NAME alone keeps the value kept for it; one left out is dropped)."""
-    stdio = row.get("transport") == "stdio"
+    (a NAME alone keeps the value kept for it; one left out is dropped). One of the harness's
+    own (Gmail, a mailbox) changes only its name and its secrets."""
+    stdio, own = row.get("transport") == "stdio", bool(row.get("builtin"))
     title = await views.ask("Its name as shown", default=str(row.get("title") or row["name"]))
     if title is None:
         return
-    now = row.get("url") if not stdio else join([row.get("command") or "", *(row.get("args") or [])])
-    target = await views.ask("Its address (https://…), or the command that starts it", default=str(now or ""))
+    now = "" if own else row.get("url") if not stdio else join([row.get("command") or "", *(row.get("args") or [])])
+    target = "" if own else await views.ask("Its address (https://…), or the command that starts it",
+                                            default=str(now or ""))
     if target is None:
         return
     remote = target.strip().startswith(("http://", "https://"))
     kept = row.get("headers") if not stdio else row.get("env")
-    secrets = await views.ask(("Headers" if remote else "Environment variables") + " as NAME=value; a NAME alone keeps "
-                              "its value; one left out is dropped", default=" ".join(kept or []))
+    secrets = "" if own and not kept else await views.ask(
+        ("Headers" if remote else "Environment variables") + " as NAME=value; a NAME alone keeps its value; one left "
+        "out is dropped", default=" ".join(kept or []))
     if secrets is None:
         return
     pairs = {}

@@ -439,7 +439,7 @@ async function mcpInstall(e, n) {
 // A server of the directory that asks for something first: a key, a folder, or a program here.
 function installDialog(e) {
     const inputs = e.inputs || []
-    const d = dialog(`<h5>${tt('添加', 'Add')} · ${esc(e.title)}</h5><div class="mcp-head">${mcpIcon(e.icon, e.title)}<div><b>${esc(e.title)}</b><small>${esc([e.by, e.url ? where({ transport: 'http', url: e.url }) : [e.command, ...(e.args || [])].join(' ')].filter(Boolean).join(' · '))}</small></div></div>`
+    const d = dialog(`<h5>${tt('添加', 'Add')} · ${esc(e.title)}</h5><div class="mcp-head">${mcpIcon(e.icon, e.title)}<div><b>${esc(e.title)}</b><small>${esc([e.by, e.url ? where({ transport: 'http', url: e.url }) : e.builtin ? '' : [e.command, ...(e.args || [])].join(' ')].filter(Boolean).join(' · '))}</small></div></div>`
         + inputs.map((i) => `<label><span>${esc(tt(i.label_zh || i.label, i.label))}</span><input class="field" data-in="${esc(i.name)}" ${i.secret ? 'type="password" autocomplete="off"' : 'type="text" spellcheck="false"'} placeholder="${esc(i.placeholder || '')}"></label>${i.get ? `<p class="note fh"><a href="${esc(i.get)}" target="_blank" rel="noopener noreferrer">${tt('去获取', 'Get one')}</a></p>` : ''}`).join('')
         + (e.missing ? `<p class="note">${esc(tt(`它用 ${e.runs} 在这台电脑上运行，先装好 ${e.runs}。`, `It runs here with ${e.runs}: install ${e.runs} first.`))}</p>` : '')
         + (unvetted(e) ? `<p class="note">${esc(tt(`${e.by || '其他人'} 发布的这条命令会在这台电脑上运行。`, `This command, published by ${e.by || 'others'}, runs on this computer.`))}</p>` : '')
@@ -634,16 +634,18 @@ async function mcpEdit(name) {
     const got = await get('/api/app/mcp')
     const s = got && (got.servers || []).find((x) => x.name === name)
     if (!s) return said(failed.get('/api/app/mcp') || { error: tt('这个 MCP 服务已不存在。', 'This MCP server no longer exists.') })
+    // A server of The Harness's own (Gmail, a mailbox): its title and its secrets, not how it runs.
+    const own = !!s.builtin
     const d = dialog(`<h5>${tt('编辑', 'Edit')} · ${esc(s.title || s.name)}</h5>
 <label><span>${tt('显示名', 'Title')}</span><input class="field" data-title spellcheck="false" value="${esc(s.title || s.name)}"></label>
-${ways([['command', tt('命令', 'Command')], ['url', tt('地址', 'URL')]], s.transport === 'http' ? 'url' : 'command')}${mcpFields(s)}` + foot(tt('保存并测试', 'Save and test')))
+${own ? ((s.env || []).length ? kv('env', s.env, true) : '') : ways([['command', tt('命令', 'Command')], ['url', tt('地址', 'URL')]], s.transport === 'http' ? 'url' : 'command') + mcpFields(s)}` + foot(tt('保存并测试', 'Save and test')))
     let way = s.transport === 'http' ? 'url' : 'command'
-    radios(d.querySelector('[role="radiogroup"]'), (b) => { way = b.dataset.way; d.querySelector('[data-command]').hidden = way !== 'command'; d.querySelector('[data-url]').hidden = way !== 'url' })
+    if (!own) radios(d.querySelector('[role="radiogroup"]'), (b) => { way = b.dataset.way; d.querySelector('[data-command]').hidden = way !== 'command'; d.querySelector('[data-url]').hidden = way !== 'url' })
     wireKv(d)
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
         busy(d, tt('正在保存…', 'Saving…'))
-        const r = await post('/api/app/mcp', { action: 'update', name, title: d.querySelector('[data-title]').value.trim(), ...fieldsBody(d, way) })
+        const r = await post('/api/app/mcp', { action: 'update', name, title: d.querySelector('[data-title]').value.trim(), ...(own ? { env: kvValues(d, 'env') } : fieldsBody(d, way)) })
         if (!r.ok) return fail(d, r)
         busy(d, tt(`正在连接 ${name}…`, `Connecting to ${name}…`))
         const t = await post('/api/app/mcp', { action: 'test', name })

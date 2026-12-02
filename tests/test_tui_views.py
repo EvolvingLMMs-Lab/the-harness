@@ -383,6 +383,22 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(host.posted, [("/api/app/mcp", {"action": "update", "name": "files", "title": "Files",
                                                          "env": {"API_KEY": None, "NEW": "x"}})])
 
+    async def test_a_server_of_the_harness_changes_only_its_name_and_its_secrets(self):
+        host = Host()
+        mailbox = {"name": "qq", "title": "Email (IMAP)", "transport": "stdio", "builtin": "mail", "command": "python",
+                   "args": ["-m", "harness.services.mail", "imap", "me@qq.com"], "env": ["MAIL_PASSWORD"], "headers": []}
+        with self.waits(), mock.patch.object(views, "ask", side_effect=answered("QQ Mail", "MAIL_PASSWORD=n3w")) as asked:
+            await connectors._edit(host, mailbox, lambda text: None)
+        self.assertEqual(asked.call_count, 2)                         # its name and its secrets: no command
+        self.assertEqual(host.posted, [("/api/app/mcp", {"action": "update", "name": "qq", "title": "QQ Mail",
+                                                         "env": {"MAIL_PASSWORD": "n3w"}})])
+        host.posted.clear()
+        gmail = {**mailbox, "name": "gmail", "title": "Gmail", "args": ["-m", "harness.services.mail", "gmail"], "env": []}
+        with self.waits(), mock.patch.object(views, "ask", side_effect=answered("Mail")) as asked:
+            await connectors._edit(host, gmail, lambda text: None)
+        self.assertEqual(asked.call_count, 1)
+        self.assertEqual(host.posted, [("/api/app/mcp", {"action": "update", "name": "gmail", "title": "Mail", "env": {}})])
+
     def waits(self):
         async def wait(title, call):
             return call()
