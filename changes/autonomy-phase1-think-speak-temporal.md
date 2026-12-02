@@ -1,6 +1,8 @@
-minor: Decouple autonomous thinking from overt messaging with unified timestamps, explicit send/react/presence primitives, and natural closure habits
-
-- Inject local wall-clock timestamps and sender tags uniformly across all conversations (`turn`, `steer`, `wake`, and turn context) without introducing relationship- or channel-specific blackboard variables.
-- Make autonomous wakes private/silent by default so internal wrap-up and background work never leak into chat as status reports; add explicit `send`, `react`, and `set_presence` primitives (with `silent_only` and `authority == "other"` L4 boundaries).
-- Persist and render lightweight message reactions (`msg_reaction` / `.pe-react-pill` + TUI reaction lines) and peripheral ambient presence (`presence.json` / Desktop App header + TUI status line) from a single source of truth, plus symmetric owner `POST /api/agent/react`.
-- Add the evolvable `soft` `conversational_presence` Behavior Tree seed node on `agent/ghost-bot` while keeping `t_min` minimal.
+---
+core: minor
+agent: minor
+app: minor
+---
+Decouple autonomous thinking from overt messaging with unified wall-clock timestamps, explicit `send`, `react`, and `set_presence` primitives, message reaction pills, and ambient presence across desktop and TUI.
+<!-- zh -->
+将自主思考与主动发言解耦：统一会话时间戳，新增 `send`、`react`、`set_presence` 原语，并在桌面端与 TUI 同步展示消息表态与在线状态。
