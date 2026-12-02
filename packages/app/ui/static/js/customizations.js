@@ -1019,7 +1019,8 @@ async function renderTree(app, body) {
 // ── 5. MCP & Connectors (real settings context) ──
 async function renderConnectors(app, body) {
     const ctx = await makeSubCtx(app)
-    body.innerHTML = `<div class="cu-page">${await connectors.draw(ctx)}</div>`
+    body.innerHTML = `<div class="cu-page cu-mcp">${await connectors.drawPage(ctx)}</div>`
+    connectors.wire(ctx, body)
     wireSettings(body, (name, v) => ctx.save(name, v), (name, told) => rulesDialog(ctx, name, told))
 }
 

@@ -1004,6 +1004,36 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .ld pre { margin: 6px 0; padding: 8px 10px; max-height: 320px; overflow: auto; background: var(--ar-surface); color: var(--ar-fg); font: 400 12px/1.5 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ld .la { margin: 6px 0 0; justify-content: flex-start; }
 .tools { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var(--ar-muted); } .tools li { margin: 2px 0; overflow-wrap: anywhere; } .tools code { color: var(--ar-fg); }
+/* the MCP page: search, the two halves, adding; a server's icon (the service's own, else its
+   initial); a connected server; the directory's cards in two columns */
+.cu-mcp { max-width: 980px; }
+.mcp-bar { display: flex; align-items: center; gap: 8px; margin: 4px 0 14px; }
+.mcp-bar .field { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); background: var(--ar-surface); color: var(--ar-fg); }
+.mcp-bar .field:focus { border-color: var(--ar-accent); outline: none; }
+.mcp-bar .seg { flex: none; }
+.mcp-bar .b { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.mcp-ic { flex: none; width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; background: #fff; border: 1px solid var(--ar-line); }
+.mcp-ic img { width: 22px; height: 22px; object-fit: contain; }
+.mcp-ic.mono { background: hsl(var(--h) 55% 46%); border-color: transparent; color: #fff; font: 600 15px var(--ar-display); }
+.li.mcp-li { gap: 6px 12px; padding: 10px 8px; }
+.li.mcp-li .lm { flex: 1 1 200px; }
+.li.mcp-li .lm small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.li.mcp-li .la { flex-wrap: nowrap; }
+.li.mcp-li .ld { margin-left: 52px; }
+.mcp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; margin: 2px 0 14px; }
+.mcp-card { display: flex; align-items: flex-start; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--ar-raise); min-width: 0; }
+.mcp-cm { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mcp-cm b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-cm small { font-size: 12.5px; color: var(--ar-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-cm small.by { font-size: 12px; color: var(--ar-dim); }
+.mcp-plus { flex: none; align-self: center; }
+.mcp-added { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ar-outcome-done); white-space: nowrap; }
+.mcp-added.busy { color: var(--ar-muted); max-width: 46%; white-space: normal; text-align: right; }
+.mcp-added a { color: var(--ar-accent); }
+.dlg .mcp-head { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; }
+.dlg .mcp-head > div { display: flex; flex-direction: column; min-width: 0; }
+.dlg .mcp-head small { color: var(--ar-dim); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .mcp-grid { grid-template-columns: minmax(0, 1fr); } }
 /* an MCP server's tools, each with its switch; the variables or headers of a server, a row each */
 .mcp-tools summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--ar-muted); }
 .mcp-tools summary span { font: 400 11px var(--ar-mono); color: var(--ar-dim); }
