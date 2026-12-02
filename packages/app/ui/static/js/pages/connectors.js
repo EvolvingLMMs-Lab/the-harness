@@ -411,9 +411,11 @@ async function connected(name, title) {
     return c.reload()
 }
 // One click: a server of the directory that asks for nothing is added there and then, and
-// one that asks for a sign-in opens it in the browser; the card says how far it is.
+// one that asks for a sign-in opens it in the browser; the card says how far it is. A command
+// someone published to the registry runs here only once its dialog, which shows it, is confirmed.
+const unvetted = (e) => e.source === 'registry' && !!e.command
 async function mcpInstall(e, n) {
-    if ((e.inputs || []).length || e.missing) return installDialog(e)
+    if ((e.inputs || []).length || e.missing || unvetted(e)) return installDialog(e)
     const at = n.dataset.arg
     const say = (html) => {
         const node = document.querySelector(`[data-act="mcp-install"][data-arg="${at}"], .mcp-added.busy[data-arg="${at}"]`)
@@ -436,6 +438,7 @@ function installDialog(e) {
     const d = dialog(`<h5>${tt('添加', 'Add')} · ${esc(e.title)}</h5><div class="mcp-head">${mcpIcon(e.icon, e.title)}<div><b>${esc(e.title)}</b><small>${esc([e.by, e.url ? where({ transport: 'http', url: e.url }) : [e.command, ...(e.args || [])].join(' ')].filter(Boolean).join(' · '))}</small></div></div>`
         + inputs.map((i) => `<label><span>${esc(tt(i.label_zh || i.label, i.label))}</span><input class="field" data-in="${esc(i.name)}" ${i.secret ? 'type="password" autocomplete="off"' : 'type="text" spellcheck="false"'} placeholder="${esc(i.placeholder || '')}"></label>${i.get ? `<p class="note fh"><a href="${esc(i.get)}" target="_blank" rel="noopener noreferrer">${tt('去获取', 'Get one')}</a></p>` : ''}`).join('')
         + (e.missing ? `<p class="note">${esc(tt(`它用 ${e.runs} 在这台电脑上运行，先装好 ${e.runs}。`, `It runs here with ${e.runs}: install ${e.runs} first.`))}</p>` : '')
+        + (unvetted(e) ? `<p class="note">${esc(tt(`${e.by || '其他人'} 发布的这条命令会在这台电脑上运行。`, `This command, published by ${e.by || 'others'}, runs on this computer.`))}</p>` : '')
         + foot(e.auth === 'oauth' ? tt('添加并登录', 'Add and sign in') : tt('添加', 'Add')))
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {

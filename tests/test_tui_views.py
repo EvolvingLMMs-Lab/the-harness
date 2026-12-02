@@ -189,11 +189,11 @@ class Host:
     """The host's /api/app/mcp and /api/app/mcp_directory as the terminal asks them."""
 
     def __init__(self):
-        self.posted, self.parsed, self.signed_in_after, self.asked = [], [], 0, 0
+        self.posted, self.parsed, self.signed_in_after, self.asked, self.registry = [], [], 0, 0, []
 
     def get(self, path, timeout=None):
         if path.startswith("/api/app/mcp_directory"):
-            return DIRECTORY
+            return {**DIRECTORY, "registry": self.registry if "q=" in path else []}
         self.asked += 1
         return {"servers": [{"name": "linear", "auth": {"signed_in": self.asked > self.signed_in_after, "error": ""}}]}
 
@@ -332,6 +332,30 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
             await connectors._add_from_directory(host, notes.append)
         self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "name": "linear", "values": {}, "open": True}))
         self.assertEqual(notes, ["connected Linear · 2 tools"])
+
+    async def test_a_command_of_the_registry_is_added_only_once_it_is_confirmed(self):
+        host, notes, questions = Host(), [], []
+        host.registry = [{"name": "io.github.someone/weather", "title": "weather", "by": "io.github.someone",
+                          "command": "npx", "args": ["-y", "weather-mcp"], "inputs": [], "installed": None,
+                          "source": "registry"}]
+
+        async def confirm(title, text="", **options):
+            questions.append((title, text))
+            return answers.pop(0)
+
+        answers = [False, True]
+        for _ in range(2):
+            with self.waits(), mock.patch.object(views, "choose", side_effect=answered(2, 0)), \
+                    mock.patch.object(views, "ask", side_effect=answered("weather")), \
+                    mock.patch.object(views, "confirm", side_effect=confirm):
+                await connectors._add_from_directory(host, notes.append)
+            if not host.posted:
+                self.assertEqual(notes, [])                                      # no: nothing is added
+        self.assertEqual(questions[0], ("weather runs npx -y weather-mcp on this computer",
+                                        "Published by io.github.someone. Add it?"))
+        self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "entry": host.registry[0], "values": {},
+                                                           "open": True}))
+        self.assertEqual(notes, ["connected weather · 2 tools"])
 
     async def test_a_servers_tools_are_turned_off_and_on_and_it_is_changed_keeping_its_secrets(self):
         host = Host()

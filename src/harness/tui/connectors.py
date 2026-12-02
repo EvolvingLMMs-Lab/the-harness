@@ -399,6 +399,11 @@ async def _add_from_directory(host, note):
     if entry.get("installed"):
         note(f"{entry['title']} is added already, as {entry['installed']}")
         return
+    command = " ".join([entry["command"], *(entry.get("args") or ())]) if entry.get("command") else ""
+    if entry.get("source") == "registry" and command and not await views.confirm(
+            f"{entry['title']} runs {command} on this computer", f"Published by {entry.get('by') or 'others'}. Add it?",
+            yes="Add it"):
+        return
     if entry.get("missing") and not await views.confirm(
             f"{entry['title']} runs here with {entry.get('runs')}, which is not on this computer", "Add it all the same?",
             yes="Add it"):

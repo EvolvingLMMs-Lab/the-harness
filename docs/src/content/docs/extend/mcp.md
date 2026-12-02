@@ -110,7 +110,8 @@ already dispatched remote effect. Owned stdio processes close with the task.
   API key) asks for that, with a link to get one. A local one says when the program it runs
   with (Node.js, [uv](https://docs.astral.sh/uv/)) is missing. A search also lists the
   servers of the official [MCP Registry](https://registry.modelcontextprotocol.io) that
-  match; those are published by others.
+  match; those are published by others, and one that runs on this computer is added only once
+  you confirm the command it runs.
 - **Installed**: each server with its state (its tools, sign-in needed, failed, off), a
   switch, and a menu to test, edit, sign in or out, and remove. Each of its tools has a
   switch: the agent neither sees nor calls a tool switched off.
