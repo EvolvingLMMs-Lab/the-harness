@@ -537,7 +537,8 @@ def _build_seed_template() -> Path:
         if _TEMPLATE_DIR is not None and (_TEMPLATE_DIR / ".git").is_dir():
             return _TEMPLATE_DIR
         tmp = Path(tempfile.mkdtemp(prefix="harness-bt-seed-"))
-        atexit.register(lambda d=tmp: shutil.rmtree(d, ignore_errors=True))
+        from .state import rmtree_force
+        atexit.register(lambda d=tmp: rmtree_force(d, ignore_errors=True))
         write_manifest(tmp, root="root")
         for node in T_MIN_NODES:
             write_node_file(tmp, node)
@@ -612,7 +613,8 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
     if git_available():
         template = _build_seed_template()
         if repo_dir.exists():
-            shutil.rmtree(repo_dir)
+            from .state import rmtree_force
+            rmtree_force(repo_dir)
         shutil.copytree(template, repo_dir)
         if initial_branch and initial_branch != "main":
             _run_git(repo_dir, "checkout", "-q", initial_branch)

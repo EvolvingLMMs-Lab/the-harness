@@ -28,9 +28,12 @@ migrated on first opening; every original file is kept, and identity.json keeps 
 and its instructions so an earlier version still opens it."""
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import sys
 import time
 import uuid
 import tomllib
@@ -1324,10 +1327,49 @@ def create(name, *, display=None, source=None, card=None, root=None, clone=None,
         for section_name, key, checked_value in checked_settings:
             identity.set_setting(key, checked_value, section_name=section_name)
     except Exception:
-        shutil.rmtree(identity.directory, ignore_errors=True)
+        rmtree_force(identity.directory, ignore_errors=True)
         (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
         raise
     return identity
+
+
+def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
+    """Remove a directory tree even when it contains read-only files (such as Git
+    `.git/objects/` packfiles and `commit-graph` created on Windows)."""
+    target = Path(path)
+    if not target.exists():
+        return
+
+    def _make_writable(func, p, exc):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        except OSError:
+            pass
+        try:
+            parent = os.path.dirname(p)
+            if parent:
+                os.chmod(parent, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        except OSError:
+            pass
+        try:
+            func(p)
+        except OSError:
+            if not ignore_errors:
+                raise
+
+    kwargs = {"onexc": _make_writable} if sys.version_info >= (3, 12) else {"onerror": _make_writable}
+    for attempt in range(6):
+        try:
+            shutil.rmtree(target, **kwargs)
+            return
+        except OSError as exc:
+            winerr = getattr(exc, "winerror", None)
+            if attempt < 5 and winerr in (5, 32, 145):
+                time.sleep(0.15 * (attempt + 1))
+                continue
+            if not ignore_errors:
+                raise
+            return
 
 
 def delete(name, *, root=None) -> None:
@@ -1352,7 +1394,7 @@ def delete(name, *, root=None) -> None:
             f"identity {identity.id} is alive in process {holder.get('pid')}; "
             "stop it before deleting")
     release(identity)
-    shutil.rmtree(identity.directory)
+    rmtree_force(identity.directory)
     (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
     if (identity.root / ".current").is_file() and \
             (identity.root / ".current").read_text(encoding="utf-8").strip() == name:

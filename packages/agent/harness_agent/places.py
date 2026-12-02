@@ -606,7 +606,8 @@ def restore_folder(folder: Path | str | None, checkpoint: dict | None) -> bool:
             target = (base / rel).resolve()
             if base in target.parents and target.exists():
                 if target.is_dir():
-                    shutil.rmtree(target, ignore_errors=True)
+                    from .state import rmtree_force
+                    rmtree_force(target, ignore_errors=True)
                 else:
                     try:
                         target.unlink()

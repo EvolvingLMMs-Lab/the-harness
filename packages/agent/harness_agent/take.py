@@ -307,7 +307,8 @@ def write_package(identity, folder, *, name, version, found, source) -> dict:
 
     folder = Path(folder)
     target = folder / "identity" / name
-    shutil.rmtree(target, ignore_errors=True)
+    from .state import rmtree_force
+    rmtree_force(target, ignore_errors=True)
     for relative, raw in found["files"].items():
         path = target / relative
         path.parent.mkdir(parents=True, exist_ok=True)
