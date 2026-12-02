@@ -103,3 +103,49 @@ test('Google Calendar cascading overlap keeps staggered cards wide and splits co
     assert.equal(coStart[1].leftPct, 50)
     assert.equal(coStart[1].widthPct, 50)
 })
+
+test('folds chained overlapping non-owner bursts even when instantaneous overlap stays within lane capacity', () => {
+    // 5 chained 20px autonomous mini-blocks stepping by 10px: max instantaneous overlap is only 2,
+    // which is <= week capacity (2) and day capacity (4), yet they form a 5-item chain that must fold.
+    const chainedOwn = [
+        item('o1', 100, 120, 2, false, 'own'),
+        item('o2', 110, 130, 2, false, 'own'),
+        item('o3', 120, 140, 2, false, 'own'),
+        item('o4', 130, 150, 2, false, 'own'),
+        item('o5', 140, 160, 2, false, 'own'),
+    ]
+    for (const cap of [2, 4]) {
+        const res = layout(chainedOwn, cap)
+        assert.deepEqual(groups(res), [['o1', 'o2', 'o3', 'o4', 'o5']], `expected chained own burst to fold at cap=${cap}`)
+        assert.equal(res.length, 1)
+        assert.equal(res[0].category, 'own')
+        assert.equal(res[0].widthPct, 100)
+    }
+
+    const chainedLearn = [
+        item('l1', 200, 220, 2, false, 'learn'),
+        item('l2', 210, 230, 2, false, 'learn'),
+        item('l3', 220, 240, 2, false, 'learn'),
+    ]
+    const learnRes = layout(chainedLearn, 4)
+    assert.deepEqual(groups(learnRes), [['l1', 'l2', 'l3']])
+    assert.equal(learnRes[0].category, 'learn')
+})
+
+test('counts cross-category overlap when deciding to fold mixed owner, own, and learn windows', () => {
+    // Short owner event (< 2*hour) overlaps 2 own + 2 learn events in a 2-lane week column.
+    // Neither own nor learn exceeds capacity alone, but together with owner they crowd the slot.
+    const mixed = [
+        item('owner-meeting', 100, 140, 1, false, 'owner'),
+        item('own-1', 104, 124, 2, false, 'own'),
+        item('own-2', 108, 128, 2, false, 'own'),
+        item('learn-1', 106, 126, 2, false, 'learn'),
+        item('learn-2', 110, 130, 2, false, 'learn'),
+    ]
+    const res = layout(mixed, 2)
+    assert.deepEqual(res.filter((x) => x.entry).map((x) => x.entry.id), ['owner-meeting'])
+    const grouped = res.filter((x) => x.group)
+    assert.equal(grouped.length, 2)
+    assert.deepEqual(grouped.find((g) => g.category === 'own').group.map((e) => e.id), ['own-1', 'own-2'])
+    assert.deepEqual(grouped.find((g) => g.category === 'learn').group.map((e) => e.id), ['learn-1', 'learn-2'])
+})

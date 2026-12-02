@@ -74,7 +74,7 @@ function positionCluster(cluster) {
     for (const item of ordered) delete item._rg
 }
 
-function foldCategory(items, category, longItems, capacity, hour, dayBottom) {
+function foldCategory(items, category, otherItems, capacity, hour, dayBottom) {
     const out = []
     let burst = [], bottom = -Infinity, lastGroup = null
     const maxSpan = 3 * hour
@@ -83,13 +83,13 @@ function foldCategory(items, category, longItems, capacity, hour, dayBottom) {
     const flush = (forcedSplit = false) => {
         if (!burst.length) return
         const [first] = burst
-        const neighbors = longItems.filter((item) => item.top < bottom && item.bottom > first.top)
+        const neighbors = otherItems.filter((item) => item.top < bottom && item.bottom > first.top)
         const together = lanes([...burst, ...neighbors]).reduce((max, item) => Math.max(max, item.of), 0)
         const dots = burst.filter((item) => item.dot)
         const crowdedDots = dots.some((item, i) => i > 0 && dots[i - 1].bottom > item.top)
         const shouldFold = category === 'owner'
             ? burst.length >= 4 && together > ownerCap
-            : burst.length >= 2 && (crowdedDots || together > capacity)
+            : burst.length >= 3 || (burst.length >= 2 && (crowdedDots || together > capacity))
         if (!shouldFold) {
             out.push(...burst)
             lastGroup = null
@@ -146,9 +146,16 @@ export function layoutTimed(items, capacity, hour, dayBottom) {
             byCategory.get(cat).push(item)
         }
     }
+    const ORDER = ['owner', 'own', 'learn']
+    const categories = [...byCategory.keys()].sort((a, b) => {
+        const ia = ORDER.indexOf(a), ib = ORDER.indexOf(b)
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b)
+    })
     const visible = [...long]
-    for (const [cat, catItems] of byCategory) {
-        visible.push(...foldCategory(catItems, cat, long, capacity, hour, dayBottom))
+    for (let i = 0; i < categories.length; i++) {
+        const cat = categories[i]
+        const rest = categories.slice(i + 1).flatMap((other) => byCategory.get(other))
+        visible.push(...foldCategory(byCategory.get(cat), cat, [...visible, ...rest], capacity, hour, dayBottom))
     }
     return lanes(visible)
 }
