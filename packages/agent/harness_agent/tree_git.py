@@ -19,9 +19,10 @@ gated by the caller-supplied Invariant Gate before taking effect.
 """
 from __future__ import annotations
 
-import atexit
 from copy import deepcopy
+import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -58,8 +59,6 @@ def _run_git(
         "GIT_COMMITTER_EMAIL": author_email,
         "GIT_TERMINAL_PROMPT": "0",
     }
-    import os
-
     env = {**os.environ, **env_overrides}
     return subprocess.run(
         [_GIT_BIN, *args],
@@ -529,80 +528,118 @@ SEED_NODE_NAMES: frozenset[str] = frozenset(
 )
 
 
+def _seed_signature() -> str:
+    payload = json.dumps(
+        {
+            "format": FORMAT,
+            "t_min": T_MIN_NODES,
+            "ext_desktop": EXT_DESKTOP_NODES,
+            "ext_channels": EXT_CHANNELS_NODES,
+            "ext_calendar": EXT_CALENDAR_NODES,
+            "ext_plan_mode": EXT_PLAN_MODE_NODES,
+            "ext_learning": EXT_LEARNING_NODES,
+            "rule_autonomous": RULE_AUTONOMOUS_NODES,
+            "practice_due": PRACTICE_DUE_NODE,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
 def _build_seed_template() -> Path:
-    """Build the canonical multi-branch native Git seed repository once per process
-    so creating any new identity copies a complete `.git/` repo in ~8ms."""
+    """Build (or reuse from content-addressed cross-process disk cache) the canonical
+    multi-branch native Git seed repository so creating any new identity copies a complete
+    packed `.git/` repo without re-running 40+ git commands per process."""
     global _TEMPLATE_DIR
     with _TEMPLATE_LOCK:
-        if _TEMPLATE_DIR is not None and (_TEMPLATE_DIR / ".git").is_dir():
+        if _TEMPLATE_DIR is not None and (_TEMPLATE_DIR / ".git").is_dir() and (_TEMPLATE_DIR / ".ready").is_file():
             return _TEMPLATE_DIR
-        tmp = Path(tempfile.mkdtemp(prefix="harness-bt-seed-"))
+        cache_dir = Path(tempfile.gettempdir()) / f"harness-bt-seed-v{FORMAT}-{_seed_signature()}"
+        if (cache_dir / ".git").is_dir() and (cache_dir / ".ready").is_file():
+            _TEMPLATE_DIR = cache_dir
+            return cache_dir
+
         from .state import rmtree_force
-        atexit.register(lambda d=tmp: rmtree_force(d, ignore_errors=True))
-        write_manifest(tmp, root="root")
-        for node in T_MIN_NODES:
-            write_node_file(tmp, node)
-        _run_git(tmp, "init", "-q", "-b", "t_min")
-        _run_git(tmp, "add", "manifest.json", "nodes")
-        _run_git(tmp, "commit", "-q", "-m", "T_min: universal minimal complete root behavior tree")
-        _run_git(tmp, "tag", "seed/t_min")
-
-        # Self-contained capability extension branches directly off t_min
-        for branch_name, nodes_list, msg in (
-            ("ext/desktop", EXT_DESKTOP_NODES, "ext/desktop: add desktop_yield hard guardrail"),
-            ("ext/channels", EXT_CHANNELS_NODES, "ext/channels: add channel_login_expired and shared_space_context"),
-            ("ext/calendar", EXT_CALENDAR_NODES, "ext/calendar: add owner/agent calendar due and wake calendar slice"),
-            ("ext/plan-mode", EXT_PLAN_MODE_NODES, "ext/plan-mode: add read-only plan contract slice"),
-            ("ext/learning", EXT_LEARNING_NODES, "ext/learning: add learning_evolution (dreaming + quiet_review)"),
-        ):
-            _run_git(tmp, "checkout", "-q", "-b", branch_name, "t_min")
-            for node in nodes_list:
+        tmp = Path(tempfile.mkdtemp(prefix=f"harness-bt-seed-tmp-{os.getpid()}-"))
+        try:
+            write_manifest(tmp, root="root")
+            for node in T_MIN_NODES:
                 write_node_file(tmp, node)
+            _run_git(tmp, "init", "-q", "-b", "t_min")
+            _run_git(tmp, "add", "manifest.json", "nodes")
+            _run_git(tmp, "commit", "-q", "-m", "T_min: universal minimal complete root behavior tree")
+            _run_git(tmp, "tag", "seed/t_min")
+
+            # Self-contained capability extension branches directly off t_min
+            for branch_name, nodes_list, msg in (
+                ("ext/desktop", EXT_DESKTOP_NODES, "ext/desktop: add desktop_yield hard guardrail"),
+                ("ext/channels", EXT_CHANNELS_NODES, "ext/channels: add channel_login_expired and shared_space_context"),
+                ("ext/calendar", EXT_CALENDAR_NODES, "ext/calendar: add owner/agent calendar due and wake calendar slice"),
+                ("ext/plan-mode", EXT_PLAN_MODE_NODES, "ext/plan-mode: add read-only plan contract slice"),
+                ("ext/learning", EXT_LEARNING_NODES, "ext/learning: add learning_evolution (dreaming + quiet_review)"),
+            ):
+                _run_git(tmp, "checkout", "-q", "-b", branch_name, "t_min")
+                for node in nodes_list:
+                    write_node_file(tmp, node)
+                _run_git(tmp, "add", "nodes")
+                _run_git(tmp, "commit", "-q", "-m", msg)
+
+            # rule/reactive: pure reactive (unhandled_world disabled)
+            _run_git(tmp, "checkout", "-q", "-b", "rule/reactive", "t_min")
+            uw_off = next(deepcopy(n) for n in T_MIN_NODES if n["name"] == "unhandled_world")
+            uw_off["enabled"] = False
+            write_node_file(tmp, uw_off)
             _run_git(tmp, "add", "nodes")
-            _run_git(tmp, "commit", "-q", "-m", msg)
+            _run_git(tmp, "commit", "-q", "-m", "rule/reactive: disable unhandled_world for reactive-only operation")
 
-        # rule/reactive: pure reactive (unhandled_world disabled)
-        _run_git(tmp, "checkout", "-q", "-b", "rule/reactive", "t_min")
-        uw_off = next(deepcopy(n) for n in T_MIN_NODES if n["name"] == "unhandled_world")
-        uw_off["enabled"] = False
-        write_node_file(tmp, uw_off)
-        _run_git(tmp, "add", "nodes")
-        _run_git(tmp, "commit", "-q", "-m", "rule/reactive: disable unhandled_world for reactive-only operation")
+            # rule/learn-only: ext/learning + practice_due, unhandled_world disabled
+            _run_git(tmp, "checkout", "-q", "-b", "rule/learn-only", "t_min")
+            _run_git(tmp, "merge", "-q", "--no-edit", "ext/learning")
+            write_node_file(tmp, uw_off)
+            write_node_file(tmp, PRACTICE_DUE_NODE)
+            _run_git(tmp, "add", "nodes")
+            _run_git(tmp, "commit", "-q", "-m", "rule/learn-only: enable learning & practice_due without open world wakes")
 
-        # rule/learn-only: ext/learning + practice_due, unhandled_world disabled
-        _run_git(tmp, "checkout", "-q", "-b", "rule/learn-only", "t_min")
-        _run_git(tmp, "merge", "-q", "--no-edit", "ext/learning")
-        write_node_file(tmp, uw_off)
-        write_node_file(tmp, PRACTICE_DUE_NODE)
-        _run_git(tmp, "add", "nodes")
-        _run_git(tmp, "commit", "-q", "-m", "rule/learn-only: enable learning & practice_due without open world wakes")
+            # rule/autonomous: wake_context + paced_own + intention_due + unhandled_world(under paced_own) + active_idle + ext/learning
+            _run_git(tmp, "checkout", "-q", "-b", "rule/autonomous", "t_min")
+            _run_git(tmp, "merge", "-q", "--no-edit", "ext/learning")
+            for node in RULE_AUTONOMOUS_NODES:
+                write_node_file(tmp, node)
+            uw_paced = next(deepcopy(n) for n in T_MIN_NODES if n["name"] == "unhandled_world")
+            uw_paced["parent"] = "paced_own"
+            uw_paced["order"] = 300.0
+            write_node_file(tmp, uw_paced)
+            _run_git(tmp, "add", "nodes")
+            _run_git(tmp, "commit", "-q", "-m", "rule/autonomous: add wake_context, paced_own, intention_due, active_idle")
 
-        # rule/autonomous: wake_context + paced_own + intention_due + unhandled_world(under paced_own) + active_idle + ext/learning
-        _run_git(tmp, "checkout", "-q", "-b", "rule/autonomous", "t_min")
-        _run_git(tmp, "merge", "-q", "--no-edit", "ext/learning")
-        for node in RULE_AUTONOMOUS_NODES:
-            write_node_file(tmp, node)
-        uw_paced = next(deepcopy(n) for n in T_MIN_NODES if n["name"] == "unhandled_world")
-        uw_paced["parent"] = "paced_own"
-        uw_paced["order"] = 300.0
-        write_node_file(tmp, uw_paced)
-        _run_git(tmp, "add", "nodes")
-        _run_git(tmp, "commit", "-q", "-m", "rule/autonomous: add wake_context, paced_own, intention_due, active_idle")
+            # agent/ghost-bot: organic native git merge of rule/autonomous + Ghost Bot capability extensions
+            _run_git(tmp, "checkout", "-q", "-b", "agent/ghost-bot", "rule/autonomous")
+            for ext_branch in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode"):
+                _run_git(tmp, "merge", "-q", "--no-edit", ext_branch)
+            write_node_file(tmp, PRACTICE_DUE_NODE)
+            _run_git(tmp, "add", "nodes")
+            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due for learn_only fallback")
 
-        # agent/ghost-bot: organic native git merge of rule/autonomous + Ghost Bot capability extensions
-        _run_git(tmp, "checkout", "-q", "-b", "agent/ghost-bot", "rule/autonomous")
-        for ext_branch in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode"):
-            _run_git(tmp, "merge", "-q", "--no-edit", ext_branch)
-        write_node_file(tmp, PRACTICE_DUE_NODE)
-        _run_git(tmp, "add", "nodes")
-        _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due for learn_only fallback")
-
-        # Default living branch `main` starts at `agent/ghost-bot`
-        _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")
-        # Pack objects into a single packfile so copying the seed template per identity is fast.
-        _run_git(tmp, "gc", "-q", check=False)
-        _TEMPLATE_DIR = tmp
-        return tmp
+            # Default living branch `main` starts at `agent/ghost-bot`
+            _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")
+            # Pack objects into a single packfile so copying the seed template per identity is fast.
+            _run_git(tmp, "gc", "-q", check=False)
+            (tmp / ".ready").write_text("ok\n", encoding="utf-8")
+            try:
+                os.replace(tmp, cache_dir)
+                _TEMPLATE_DIR = cache_dir
+                return cache_dir
+            except OSError:
+                if (cache_dir / ".git").is_dir() and (cache_dir / ".ready").is_file():
+                    rmtree_force(tmp, ignore_errors=True)
+                    _TEMPLATE_DIR = cache_dir
+                    return cache_dir
+                _TEMPLATE_DIR = tmp
+                return tmp
+        except Exception:
+            rmtree_force(tmp, ignore_errors=True)
+            raise
 
 
 def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
@@ -615,7 +652,7 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
         if repo_dir.exists():
             from .state import rmtree_force
             rmtree_force(repo_dir)
-        shutil.copytree(template, repo_dir)
+        shutil.copytree(template, repo_dir, ignore=shutil.ignore_patterns(".ready"))
         if initial_branch and initial_branch != "main":
             _run_git(repo_dir, "checkout", "-q", initial_branch)
         return
@@ -641,41 +678,146 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
         write_node_file(repo_dir, n)
 
 
+def _read_packed_refs(git_dir: Path) -> dict[str, str]:
+    packed = git_dir / "packed-refs"
+    refs: dict[str, str] = {}
+    if not packed.is_file():
+        return refs
+    try:
+        for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("^"):
+                continue
+            parts = line.split(" ", 1)
+            if len(parts) == 2:
+                refs[parts[1].strip()] = parts[0].strip()
+    except OSError:
+        return refs
+    return refs
+
+
+def _resolve_ref(git_dir: Path, ref_name: str, depth: int = 0) -> str:
+    if depth > 5 or not ref_name:
+        return ""
+    loose = git_dir / Path(*ref_name.split("/"))
+    if loose.is_file():
+        try:
+            text = loose.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+        if text.startswith("ref:"):
+            return _resolve_ref(git_dir, text[4:].strip(), depth + 1)
+        return text
+    return _read_packed_refs(git_dir).get(ref_name, "")
+
+
 class TreeGitRepo:
     """Thin, zero-wheel wrapper executing real native `git` commands over `<identity>/tree/`
-    with atomic Invariant Gate verification on every branch/merge/rebase/pull transition."""
+    with atomic Invariant Gate verification on every branch/merge/rebase/pull transition.
+
+    Read-only ref queries (`current_branch`, `head_sha`, `branches`) read `.git/` files
+    directly via stdlib (0 subprocesses), and `log`/`status` memoize against exact
+    `(head_sha, stat-fingerprint)` keys so UI polling and tests avoid redundant `git.exe` spawns."""
 
     def __init__(self, repo_dir: Path):
         self.dir = repo_dir
+        self._log_cache: dict[tuple[str, int], list[dict[str, str]]] = {}
+        self._status_cache: tuple[tuple[Any, ...], list[str]] | None = None
 
     def is_repo(self) -> bool:
         return git_available() and (self.dir / ".git").is_dir()
 
+    def _worktree_fingerprint(self) -> tuple[Any, ...]:
+        """Exact stat fingerprint of manifest, nodes/*.json, and .git/index (<0.3ms)."""
+        entries: list[tuple[Any, ...]] = [("head", self.head_sha())]
+        for rel in (self.dir / "manifest.json", self.dir / ".git" / "index"):
+            try:
+                st = rel.stat()
+                entries.append((rel.name, st.st_mtime_ns, st.st_size))
+            except OSError:
+                entries.append((rel.name, None, None))
+        nodes_dir = self.dir / "nodes"
+        if nodes_dir.is_dir():
+            try:
+                for p in sorted(nodes_dir.iterdir(), key=lambda x: x.name):
+                    try:
+                        st = p.stat()
+                        entries.append((p.name, st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        entries.append((p.name, None, None))
+            except OSError:
+                pass
+        return tuple(entries)
+
     def head_sha(self) -> str:
-        if not self.is_repo():
+        git_dir = self.dir / ".git"
+        if not git_available() or not git_dir.is_dir():
             return ""
+        head_file = git_dir / "HEAD"
+        if head_file.is_file():
+            try:
+                text = head_file.read_text(encoding="utf-8", errors="replace").strip()
+                if text.startswith("ref:"):
+                    sha = _resolve_ref(git_dir, text[4:].strip())
+                    if sha:
+                        return sha
+                elif len(text) >= 40 and all(c in "0123456789abcdefABCDEF" for c in text[:40]):
+                    return text[:40]
+            except OSError:
+                pass
         res = _run_git(self.dir, "rev-parse", "HEAD", check=False)
         return res.stdout.strip() if res.returncode == 0 else ""
 
     def current_branch(self) -> str:
-        if not self.is_repo():
+        git_dir = self.dir / ".git"
+        if not git_available() or not git_dir.is_dir():
             return "main"
+        head_file = git_dir / "HEAD"
+        if head_file.is_file():
+            try:
+                text = head_file.read_text(encoding="utf-8", errors="replace").strip()
+                if text.startswith("ref: refs/heads/"):
+                    return text[len("ref: refs/heads/"):]
+                if text.startswith("ref:"):
+                    ref = text[4:].strip()
+                    return ref.rsplit("/", 1)[-1] or "HEAD"
+                if text:
+                    return text[:10]
+            except OSError:
+                pass
         res = _run_git(self.dir, "symbolic-ref", "--short", "HEAD", check=False)
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
         return self.head_sha()[:10] or "HEAD"
 
     def branches(self) -> list[str]:
-        if not self.is_repo():
+        git_dir = self.dir / ".git"
+        if not git_available() or not git_dir.is_dir():
             return ["main"]
+        found: set[str] = set()
+        heads_dir = git_dir / "refs" / "heads"
+        if heads_dir.is_dir():
+            for p in heads_dir.rglob("*"):
+                if p.is_file():
+                    found.add(p.relative_to(heads_dir).as_posix())
+        for ref_name in _read_packed_refs(git_dir):
+            if ref_name.startswith("refs/heads/"):
+                found.add(ref_name[len("refs/heads/"):])
+        if found:
+            return sorted(found)
         res = _run_git(self.dir, "for-each-ref", "--format=%(refname:short)", "refs/heads", check=False)
         return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()] if res.returncode == 0 else []
 
     def status(self) -> dict[str, Any]:
         if not self.is_repo():
             return {"git": False, "branch": "main", "head": "", "clean": True, "dirty": []}
-        res = _run_git(self.dir, "status", "--porcelain", check=False)
-        dirty = [ln for ln in res.stdout.splitlines() if ln.strip()]
+        fp = self._worktree_fingerprint()
+        if self._status_cache is not None and self._status_cache[0] == fp:
+            dirty = list(self._status_cache[1])
+        else:
+            res = _run_git(self.dir, "--no-optional-locks", "status", "--porcelain", check=False)
+            dirty = [ln for ln in res.stdout.splitlines() if ln.strip()]
+            self._status_cache = (self._worktree_fingerprint(), list(dirty))
         return {
             "git": True,
             "branch": self.current_branch(),
@@ -687,13 +829,22 @@ class TreeGitRepo:
     def log(self, limit: int = 20) -> list[dict[str, str]]:
         if not self.is_repo():
             return []
+        eff_limit = max(1, min(100, int(limit)))
+        head = self.head_sha()
+        cache_key = (head, eff_limit)
+        if head and cache_key in self._log_cache:
+            return [dict(r) for r in self._log_cache[cache_key]]
         fmt = "%H%x1f%h%x1f%an%x1f%ai%x1f%s"
-        res = _run_git(self.dir, "log", f"-n{max(1, min(100, int(limit)))}", f"--format={fmt}", check=False)
+        res = _run_git(self.dir, "log", f"-n{eff_limit}", f"--format={fmt}", check=False)
         rows = []
         for line in res.stdout.splitlines():
             parts = line.split("\x1f")
             if len(parts) == 5:
                 rows.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "message": parts[4]})
+        if head:
+            if len(self._log_cache) > 32:
+                self._log_cache.clear()
+            self._log_cache[cache_key] = [dict(r) for r in rows]
         return rows
 
     def diff(self, ref_a: str | None = None, ref_b: str | None = None) -> str:
@@ -707,16 +858,31 @@ class TreeGitRepo:
         res = _run_git(self.dir, *args, check=False)
         return res.stdout
 
-    def commit_all(self, message: str, *, author: str = "agent") -> str:
+    def commit_all(self, message: str, *, author: str = "agent", paths: list[str] | None = None) -> str:
+        """Stage touched paths (or `manifest.json` + `nodes`) and create one native Git commit
+        using at most 2 git subprocesses (`add` + `commit`)."""
         if not self.is_repo():
             return ""
-        _run_git(self.dir, "add", "-A", "manifest.json", "nodes")
-        st = _run_git(self.dir, "status", "--porcelain", check=False)
-        if not st.stdout.strip():
-            return self.head_sha()
+        if paths:
+            _run_git(self.dir, "add", "-A", "--", *paths)
+        else:
+            _run_git(self.dir, "add", "-A", "manifest.json", "nodes")
         author_name = {"owner": "Owner", "system": "Harness System"}.get(author, "Harness Agent")
-        _run_git(self.dir, "commit", "-q", "-m", message, author_name=author_name)
+        res = _run_git(self.dir, "commit", "-q", "-m", message, author_name=author_name, check=False)
+        if res.returncode != 0:
+            combined = (res.stdout + "\n" + res.stderr).lower()
+            if "nothing to commit" not in combined and "no changes added" not in combined:
+                raise RuntimeError((res.stderr or res.stdout).strip())
+        self._status_cache = None
         return self.head_sha()
+
+    def restore_worktree(self) -> None:
+        """Discard uncommitted working-tree changes in `manifest.json` / `nodes/` (used on batch rollback)."""
+        if not self.is_repo():
+            return
+        _run_git(self.dir, "checkout", "-q", "--", "manifest.json", "nodes", check=False)
+        _run_git(self.dir, "clean", "-fdq", "nodes", check=False)
+        self._status_cache = None
 
     def branch(self, name: str, *, start_point: str | None = None, delete: bool = False) -> dict[str, Any]:
         if not self.is_repo():

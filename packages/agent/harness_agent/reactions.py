@@ -26,6 +26,7 @@ container ghettos:
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 import fnmatch
@@ -44,6 +45,7 @@ from .tree_git import (
     T_MIN_HARD_NODES,
     TreeGitRepo,
     _canonical_node_payload,
+    _node_filename,
     init_tree_repo,
     load_nodes_from_dir,
     remove_node_file,
@@ -714,6 +716,10 @@ class Tree:
         self._lock = threading.RLock()
         self._running: set[str] = set()
         self._cooldowns: dict[tuple[str, str], float] = {}
+        self._batch_depth = 0
+        self._batch_paths: set[str] = set()
+        self._batch_messages: list[str] = []
+        self._batch_author = "agent"
         self.lit: list[str] = []
         self.git = TreeGitRepo(self.repo_dir)
 
@@ -786,15 +792,59 @@ class Tree:
     def _validate_loaded_nodes(self, nodes: dict[str, dict[str, Any]]) -> None:
         validate_tree_invariants(nodes, authority="git")
 
+    @contextmanager
+    def batch(self, message: str | None = None, *, author: str = "owner"):
+        """Group multiple tree mutations into a single atomic native Git commit.
+        Every operation inside the batch still enforces `validate_tree_invariants`
+        immediately; if any operation raises, the entire batch rolls back cleanly."""
+        with self._lock:
+            self._batch_depth += 1
+            if self._batch_depth == 1:
+                self._batch_paths.clear()
+                self._batch_messages.clear()
+                self._batch_author = author
+            try:
+                yield self
+            except Exception:
+                self._batch_depth -= 1
+                if self._batch_depth == 0:
+                    self._batch_paths.clear()
+                    self._batch_messages.clear()
+                    self.git.restore_worktree()
+                    self._reload_from_disk()
+                raise
+            else:
+                self._batch_depth -= 1
+                if self._batch_depth == 0 and self._batch_paths:
+                    paths = sorted(self._batch_paths)
+                    msg = message or (
+                        self._batch_messages[0]
+                        if len(self._batch_messages) == 1
+                        else f"batch({len(self._batch_messages)}): " + "; ".join(self._batch_messages[:4])
+                    )
+                    self._batch_paths.clear()
+                    self._batch_messages.clear()
+                    sha = self.git.commit_all(msg, author=self._batch_author, paths=paths)
+                    self.data["branch"] = self.git.current_branch()
+                    self.data["head"] = sha
+
     def _commit_nodes(self, message: str, *, author: str = "agent", changed: list[dict[str, Any]] | None = None, removed: list[str] | None = None) -> str:
-        """Write only touched node files and create one atomic native Git commit."""
+        """Write only touched node files and create one atomic native Git commit (or defer
+        inside `with tree.batch():`)."""
+        paths: list[str] = []
         if changed:
             for node in changed:
                 write_node_file(self.repo_dir, node)
+                paths.append(f"nodes/{_node_filename(node['name'])}")
         if removed:
             for name in removed:
                 remove_node_file(self.repo_dir, name)
-        sha = self.git.commit_all(message, author=author)
+                paths.append(f"nodes/{_node_filename(name)}")
+        if self._batch_depth > 0:
+            self._batch_paths.update(paths)
+            self._batch_messages.append(message)
+            return self.data.get("head", "")
+        sha = self.git.commit_all(message, author=author, paths=paths or None)
         self.data["branch"] = self.git.current_branch()
         self.data["head"] = sha
         return sha

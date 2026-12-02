@@ -698,9 +698,24 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(FORMAT, 8)
 
         # 1. Selector preemption with RUNNING + halt() + clean recovery
-        tree.add("preempt_root", {}, None, kind="selector", parent="dispatch")
-        tree.add("urgent_guard", {"fact": "emergency", "is": True}, {"stop": True}, kind="leaf", parent="preempt_root")
-        tree.add("long_job", {"fact": "work_ready", "is": True}, {"wake": True}, kind="leaf", parent="preempt_root")
+        with tree.batch("setup test_11 fixtures"):
+            tree.add("preempt_root", {}, None, kind="selector", parent="dispatch")
+            tree.add("urgent_guard", {"fact": "emergency", "is": True}, {"stop": True}, kind="leaf", parent="preempt_root")
+            tree.add("long_job", {"fact": "work_ready", "is": True}, {"wake": True}, kind="leaf", parent="preempt_root")
+            tree.add("deploy_seq", {}, None, kind="sequence", parent="dispatch")
+            tree.add("pre_ok", {"fact": "tests_green", "is": True}, {"nothing": True}, kind="leaf", parent="deploy_seq")
+            tree.add("ship_step", {"fact": "ready_to_ship", "is": True}, {"wake": True}, kind="leaf", parent="deploy_seq")
+            tree.add("dec_zone", {}, None, kind="selector", parent="dispatch")
+            tree.add("inv_node", {"fact": "blocked", "is": True}, {"nothing": True},
+                     kind="leaf", decorator={"inverter": True}, parent="dec_zone")
+            tree.add("cool_node", {"fact": "ping", "is": True}, {"nothing": True},
+                     kind="leaf", decorator={"cooldown": 60}, parent="dec_zone")
+            tree.add("retry_node", {"fact": "go", "is": True}, {"nothing": True},
+                     kind="leaf", decorator={"retry": 3}, parent="dec_zone")
+            tree.add("fs_node", {"fact": "never", "is": True}, {"nothing": True},
+                     kind="leaf", decorator={"force_success": True}, parent="dec_zone")
+            tree.add("reusable_leaf", {"fact": "x", "is": 1}, {"inject": {"text": "from subtree"}}, kind="leaf", parent="root")
+            tree.add("ref_node", {}, None, kind="leaf", decorator={"subtree": "reusable_leaf"}, parent="dec_zone")
 
         halted: list[str] = []
 
@@ -734,9 +749,6 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(r3.taken[0]["node"], "long_job")
 
         # 2. Sequence with per-tick precondition re-check
-        tree.add("deploy_seq", {}, None, kind="sequence", parent="dispatch")
-        tree.add("pre_ok", {"fact": "tests_green", "is": True}, {"nothing": True}, kind="leaf", parent="deploy_seq")
-        tree.add("ship_step", {"fact": "ready_to_ship", "is": True}, {"wake": True}, kind="leaf", parent="deploy_seq")
         s_ok = tree.tick({"facts": {"tests_green": True, "ready_to_ship": True}, "now": 110.0}, root_name="deploy_seq")
         self.assertEqual(s_ok.status, SUCCESS)
         self.assertEqual([m["node"] for m in s_ok.taken], ["pre_ok", "ship_step"])
@@ -745,14 +757,9 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(s_fail.taken, [])
 
         # 3. Decorators: inverter, cooldown, retry, force_success, subtree
-        tree.add("dec_zone", {}, None, kind="selector", parent="dispatch")
-        tree.add("inv_node", {"fact": "blocked", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"inverter": True}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"blocked": True}, "now": 120.0}, root_name="inv_node").status, FAILURE)
         self.assertEqual(tree.tick({"facts": {"blocked": False}, "now": 120.0}, root_name="inv_node").status, SUCCESS)
 
-        tree.add("cool_node", {"fact": "ping", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"cooldown": 60}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 200.0}, root_name="cool_node").status, SUCCESS)
         self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 230.0}, root_name="cool_node").status, FAILURE)
         self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 261.0}, root_name="cool_node").status, SUCCESS)
@@ -763,18 +770,12 @@ class AutonomousAgentContractTests(TestCase):
             attempts[0] += 1
             return SUCCESS if attempts[0] >= 3 else FAILURE
 
-        tree.add("retry_node", {"fact": "go", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"retry": 3}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"go": True}, "now": 300.0}, root_name="retry_node", executor=flaky_runner).status, SUCCESS)
         self.assertEqual(attempts[0], 3)
 
-        tree.add("fs_node", {"fact": "never", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"force_success": True}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"never": False}, "now": 300.0}, root_name="fs_node").status, SUCCESS)
 
         # Subtree decorator references reusable branch
-        tree.add("reusable_leaf", {"fact": "x", "is": 1}, {"inject": {"text": "from subtree"}}, kind="leaf", parent="root")
-        tree.add("ref_node", {}, None, kind="leaf", decorator={"subtree": "reusable_leaf"}, parent="dec_zone")
         sub_res = tree.tick({"facts": {"x": 1}, "now": 300.0}, root_name="ref_node")
         self.assertEqual(sub_res.status, SUCCESS)
         self.assertEqual(sub_res.contexts[0]["text"], "from subtree")
@@ -787,33 +788,32 @@ class AutonomousAgentContractTests(TestCase):
         ident = Identity("default")
         tree = Tree(ident)
 
-        # Arbitrary unseen verb 1: `send_message` with nested Parallel + Selector subtrees directly under `root`
-        tree.evolve(authority="own", op="add", name="act_send_msg", parent="root",
-                    kind="parallel", when={"action": "send_message"}, about="send_message context")
-        tree.evolve(authority="own", op="add", name="msg_tone", parent="act_send_msg",
-                    kind="selector", when={}, about="tone & catchphrase selector")
-        tree.evolve(authority="own", op="add", name="tone_frustrated", parent="msg_tone", kind="leaf",
-                    when={"fact": "action.mood", "is": "frustrated"},
-                    do={"inject": {"text": "drop catchphrases; give concise conclusion and evidence"}})
-        tree.evolve(authority="own", op="add", name="tone_buddy", parent="msg_tone", kind="selector",
-                    when={"fact": "action.relationship", "is": "close"})
-        tree.evolve(authority="own", op="add", name="tone_buddy_solved", parent="tone_buddy", kind="leaf",
-                    when={"fact": "action.just_solved", "is": True},
-                    do={"inject": {"text": "light playful banter + learned short catchphrase"}})
-        tree.evolve(authority="own", op="add", name="tone_buddy_casual", parent="tone_buddy", kind="leaf",
-                    when={}, do={"inject": {"text": "natural short sentences + casual catchphrase"}})
-        tree.evolve(authority="own", op="add", name="tone_default", parent="msg_tone", kind="leaf",
-                    when={}, do={"inject": {"text": "baseline natural voice"}})
-        tree.evolve(authority="own", op="add", name="msg_late_night", parent="act_send_msg", kind="leaf",
-                    when={"fact": "hour", "gte": 23},
-                    do={"inject": {"text": "late night: wrap up briefly"}})
-
-        # Arbitrary unseen verb 2: completely novel domain verb `deploy_firmware` (never existed in engine!)
-        tree.evolve(authority="own", op="add", name="act_firmware", parent="root",
-                    kind="parallel", when={"action": "deploy_firmware"})
-        tree.evolve(authority="own", op="add", name="fw_crc", parent="act_firmware", kind="leaf",
-                    when={"fact": "action.board", "is": "rev4"},
-                    do={"inject": {"text": "verify SHA-256 and dual-bank fallback before flashing rev4"}})
+        # Arbitrary unseen verbs with nested Parallel + Selector subtrees directly under `root`
+        with tree.batch("setup test_12 action subtrees"):
+            tree.evolve(authority="own", op="add", name="act_send_msg", parent="root",
+                        kind="parallel", when={"action": "send_message"}, about="send_message context")
+            tree.evolve(authority="own", op="add", name="msg_tone", parent="act_send_msg",
+                        kind="selector", when={}, about="tone & catchphrase selector")
+            tree.evolve(authority="own", op="add", name="tone_frustrated", parent="msg_tone", kind="leaf",
+                        when={"fact": "action.mood", "is": "frustrated"},
+                        do={"inject": {"text": "drop catchphrases; give concise conclusion and evidence"}})
+            tree.evolve(authority="own", op="add", name="tone_buddy", parent="msg_tone", kind="selector",
+                        when={"fact": "action.relationship", "is": "close"})
+            tree.evolve(authority="own", op="add", name="tone_buddy_solved", parent="tone_buddy", kind="leaf",
+                        when={"fact": "action.just_solved", "is": True},
+                        do={"inject": {"text": "light playful banter + learned short catchphrase"}})
+            tree.evolve(authority="own", op="add", name="tone_buddy_casual", parent="tone_buddy", kind="leaf",
+                        when={}, do={"inject": {"text": "natural short sentences + casual catchphrase"}})
+            tree.evolve(authority="own", op="add", name="tone_default", parent="msg_tone", kind="leaf",
+                        when={}, do={"inject": {"text": "baseline natural voice"}})
+            tree.evolve(authority="own", op="add", name="msg_late_night", parent="act_send_msg", kind="leaf",
+                        when={"fact": "hour", "gte": 23},
+                        do={"inject": {"text": "late night: wrap up briefly"}})
+            tree.evolve(authority="own", op="add", name="act_firmware", parent="root",
+                        kind="parallel", when={"action": "deploy_firmware"})
+            tree.evolve(authority="own", op="add", name="fw_crc", parent="act_firmware", kind="leaf",
+                        when={"fact": "action.board", "is": "rev4"},
+                        do={"inject": {"text": "verify SHA-256 and dual-bank fallback before flashing rev4"}})
 
         # Case A: close buddy + just_solved + 23:00 -> Parallel merges tone_buddy_solved AND msg_late_night!
         res_a = tree.assemble_context({

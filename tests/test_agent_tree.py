@@ -609,3 +609,83 @@ class TreeTests(TestCase):
             self.assertEqual(up_ok["proactive"], "do")
             self.assertEqual(len(asked), 1)
         life.close()
+
+    def test_git_ref_parity_batch_rollback_and_subprocess_budget(self):
+        from harness_agent import tree_git
+        from harness_agent.reactions import Tree
+        from harness_agent.state import Identity
+
+        if not tree_git.git_available():
+            self.skipTest("git binary not installed")
+
+        # Warm the cross-process seed cache once
+        Tree(Identity("seed-warm"))
+
+        orig_run = tree_git._run_git
+        calls: list[tuple[str, ...]] = []
+
+        def spy_run(repo_dir, *args, **kwargs):
+            calls.append(tuple(args))
+            return orig_run(repo_dir, *args, **kwargs)
+
+        with mock.patch.object(tree_git, "_run_git", side_effect=spy_run):
+            # 1. Warm Tree(Identity) init on default branch spawns ZERO git subprocesses!
+            calls.clear()
+            tree = Tree(Identity("perf-check"))
+            self.assertEqual(calls, [], f"expected 0 git spawns on warm init, got {calls}")
+
+            # 2. Pure-stdlib ref queries match real git CLI output (packed refs, loose refs, detached HEAD)
+            self.assertEqual(tree.git.current_branch(), orig_run(tree.repo_dir, "symbolic-ref", "--short", "HEAD").stdout.strip())
+            self.assertEqual(tree.git.head_sha(), orig_run(tree.repo_dir, "rev-parse", "HEAD").stdout.strip())
+            cli_branches = sorted(
+                ln.strip() for ln in orig_run(tree.repo_dir, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.splitlines() if ln.strip()
+            )
+            self.assertEqual(tree.git.branches(), cli_branches)
+            self.assertEqual(calls, [], "ref queries must not spawn git subprocesses")
+
+            # 3. Single mutation spawns at most 2 git subprocesses (`add` + `commit`)
+            calls.clear()
+            tree.add("one_rule", {"event": "ops.a", "place": "p"}, {"nothing": True}, parent="dispatch")
+            self.assertLessEqual(len(calls), 2, f"expected <=2 git spawns on add(), got {calls}")
+
+            # 4. 20x full() spawns at most 2 git subprocesses total (`status` + `log`, memoized thereafter)
+            calls.clear()
+            for _ in range(20):
+                snap = tree.full()
+                self.assertTrue(snap["git"]["clean"])
+            self.assertLessEqual(len(calls), 2, f"expected <=2 git spawns across 20x full(), got {calls}")
+
+            # 5. External file modification invalidates status fingerprint cache immediately
+            target_file = tree.repo_dir / "nodes" / "one_rule.json"
+            original_bytes = target_file.read_bytes()
+            target_file.write_bytes(original_bytes + b"\n")
+            self.assertFalse(tree.git_status()["clean"])
+            target_file.write_bytes(original_bytes)
+            self.assertTrue(tree.git_status()["clean"])
+
+            # 6. `tree.batch()` commits 8 nodes in ONE atomic commit (<= 2 git spawns)
+            calls.clear()
+            with tree.batch("add 8 rules"):
+                for i in range(8):
+                    tree.add(f"batch_n_{i}", {"event": f"b.{i}", "place": "p"}, {"nothing": True}, parent="dispatch")
+            self.assertLessEqual(len(calls), 2, f"expected <=2 git spawns for 8-node batch, got {calls}")
+            self.assertEqual(tree.git_log(1)[0]["message"], "add 8 rules")
+            self.assertTrue(tree.git_status()["clean"])
+
+            # 7. Exception inside `tree.batch()` rolls back earlier staged files cleanly
+            head_before = tree.git.head_sha()
+            with self.assertRaises(ValueError):
+                with tree.batch("failing batch"):
+                    tree.add("temp_rolled_back", {"event": "rb.1", "place": "p"}, {"nothing": True}, parent="dispatch")
+                    tree.remove("owner_message")  # violates hard invariant -> raises
+            self.assertEqual(tree.git.head_sha(), head_before)
+            self.assertIsNone(tree.node("temp_rolled_back"))
+            self.assertFalse((tree.repo_dir / "nodes" / "temp_rolled_back.json").exists())
+            self.assertTrue(tree.git_status()["clean"])
+
+        # 8. Detached HEAD parity check
+        det_sha = tree.git.head_sha()
+        orig_run(tree.repo_dir, "checkout", "-q", "--detach", det_sha)
+        self.assertEqual(tree.git.head_sha(), det_sha)
+        self.assertEqual(tree.git.current_branch(), det_sha[:10])
+
