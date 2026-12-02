@@ -77,11 +77,8 @@ export async function draw(ctx, { only = 'all', mcp: withMcp = true } = {}) {
         }
         if (kinds.length) channels += `<div class="btns"><button type="button" class="b" data-act="channel-add">${icon('plus', 14)}${tt('添加渠道…', 'Add a channel…')}</button></div>`
     }
-    // ── MCP servers ──
-    const servers = (mcp && mcp.servers) || []
-    const mcpHtml = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('无法加载 MCP 服务', 'Failed to load MCP servers'), retry: 'settings' })
-        : (servers.length ? servers.map(mcpRow).join('') : empty(tt('暂无已连接的 MCP 服务', 'No MCP servers connected'), ''))
-        + `<div class="btns"><button type="button" class="b" data-act="mcp-browse">${icon('plus', 14)}${tt('浏览 MCP 目录…', 'Browse MCP servers…')}</button><button type="button" class="b" data-act="mcp-add-menu">${tt('手动添加…', 'Add by hand…')}</button></div>`
+    // ── MCP servers: the same block as Customizations' MCP page ──
+    const mcpHtml = withMcp ? mcpBlock(mcp, { heading: false }) : ''
     // ── external agents ──
     const agents = (acp && acp.agents) || []
     const acpHtml = !acp ? problem(failed.get('/api/app/acp'), { title: tt('无法加载外部代理', 'Failed to load external agents'), retry: 'settings' })
@@ -348,11 +345,9 @@ function dirHtml() {
     if (!chosen.length && found.q === words.join(' ') && !found.registry.length) out = empty(tt('没有找到', 'Nothing found'), '') + out
     return out
 }
-// The MCP page of Customizations: search, the two halves, and adding by hand.
-export async function drawPage(ctx) {
-    c = ctx
-    const [mcp, listed] = await Promise.all([ctx.get('/api/app/mcp'), ctx.get('/api/app/mcp_directory')])
-    if (listed) dir = listed
+// The MCP servers as Customizations and Settings both show them: search, the installed ones
+// or the directory, and adding by hand. The directory opens where the block is.
+function mcpBlock(mcp, { heading = true } = {}) {
     const servers = (mcp && mcp.servers) || []
     const bar = `<div class="mcp-bar"><input class="field" type="search" data-mcp-q value="${esc(mcpQuery)}" placeholder="${tt('搜索 MCP 服务', 'Search MCP servers')}" aria-label="${tt('搜索 MCP 服务', 'Search MCP servers')}">`
         + `<div class="seg" role="radiogroup" aria-label="${tt('显示', 'Show')}">${[['installed', tt(`已安装 ${servers.length}`, `Installed ${servers.length}`)], ['browse', tt('目录', 'Directory')]].map(([v, label]) => `<button type="button" role="radio" aria-checked="${mcpView === v}" data-mcp-view="${v}">${label}</button>`).join('')}</div>`
@@ -364,16 +359,25 @@ export async function drawPage(ctx) {
         : shown.length ? shown.map(mcpRow).join('')
             : servers.length ? empty(tt('没有找到', 'Nothing found'), '')
                 : empty(tt('暂无已安装的 MCP 服务', 'No MCP servers installed'), '', `<div class="st-acts"><button type="button" class="b" data-act="mcp-browse">${tt('浏览目录', 'Browse the directory')}</button></div>`)
-    return `${bar}<div class="lg">${tt('MCP 服务', 'MCP servers')}</div><div data-mcp-list>${list}</div>${await draw(ctx, { only: 'all', mcp: false })}`
+    return `${bar}${heading ? `<div class="lg">${tt('MCP 服务', 'MCP servers')}</div>` : ''}<div data-mcp-list>${list}</div>`
+}
+// The MCP page of Customizations: the block, then (not while browsing) the rest it connects.
+export async function drawPage(ctx) {
+    c = ctx
+    const [mcp, listed] = await Promise.all([ctx.get('/api/app/mcp'), ctx.get('/api/app/mcp_directory')])
+    if (listed) dir = listed
+    return mcpBlock(mcp) + (mcpView === 'browse' ? '' : await draw(ctx, { only: 'all', mcp: false }))
 }
 // Search as it is typed: the list below the field is drawn again, the field keeps its focus.
+// Settings and Customizations can both hold the block (Settings over Customizations): what is
+// looked up is looked up in this one, `pane`, which stays as the page is drawn again.
 function wirePage(pane) {
     const q = pane.querySelector('[data-mcp-q]'), box = pane.querySelector('[data-mcp-list]')
     if (!q || !box) return
     $$('[data-mcp-view]', pane).forEach((b) => { b.onclick = () => { if (mcpView !== b.dataset.mcpView) { mcpView = b.dataset.mcpView; c.reload() } } })
     q.oninput = () => {
         mcpQuery = q.value
-        if (mcpView !== 'browse') { c.reload().then(() => { const again = document.querySelector('[data-mcp-q]'); if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length) } }); return }
+        if (mcpView !== 'browse') { c.reload().then(() => { const again = pane.querySelector('[data-mcp-q]'); if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length) } }); return }
         box.innerHTML = dirHtml()
         const words = mcpQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).join(' ')
         clearTimeout(searching)
@@ -382,7 +386,7 @@ function wirePage(pane) {
             const got = await get('/api/app/mcp_directory', { q: words })
             if (words !== mcpQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).join(' ')) return
             found = { q: words, registry: (got && got.registry) || [], problem: got ? got.problem : (failed.get('/api/app/mcp_directory') || {}).error || '' }
-            const live = document.querySelector('[data-mcp-list]')
+            const live = pane.querySelector('[data-mcp-list]')
             if (live && mcpView === 'browse') live.innerHTML = dirHtml()
         }, 350)
     }
@@ -416,9 +420,9 @@ async function connected(name, title) {
 const unvetted = (e) => e.source === 'registry' && !!e.command
 async function mcpInstall(e, n) {
     if ((e.inputs || []).length || e.missing || unvetted(e)) return installDialog(e)
-    const at = n.dataset.arg
+    const at = n.dataset.arg, block = n.closest('[data-mcp-list]') || document
     const say = (html) => {
-        const node = document.querySelector(`[data-act="mcp-install"][data-arg="${at}"], .mcp-added.busy[data-arg="${at}"]`)
+        const node = block.querySelector(`[data-act="mcp-install"][data-arg="${at}"], .mcp-added.busy[data-arg="${at}"]`)
         if (node) node.outerHTML = `<span class="mcp-added busy" data-arg="${esc(at)}">${html}</span>`
     }
     say(`<span class="spin"></span>${tt('正在连接…', 'Connecting…')}`)
@@ -729,7 +733,6 @@ function sourceRemove(id) {
 
 function browse() {
     mcpView = 'browse'
-    if (c && c.app && c.app.openCustomizations && !document.querySelector('[data-mcp-q]')) return c.app.openCustomizations('connectors')
     return c.reload()
 }
 

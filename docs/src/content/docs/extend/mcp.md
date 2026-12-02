@@ -118,7 +118,7 @@ already dispatched remote effect. Owned stdio processes close with the task.
 
 **Add** also takes a server by hand: the command that starts it on this computer (stdio),
 its URL (HTTP), or the JSON other tools keep (`mcpServers` of Claude Desktop, Cursor and
-Claude Code, `servers` of VS Code). **Settings → Integrations** lists the same servers.
+Claude Code, `servers` of VS Code). **Settings → Integrations** has the same list and directory, and browses it in place.
 
 Keys and tokens stay under `[keys]` in `~/.harness/config.toml`. The agent's programs reach
 the servers through The Harness, which adds the keys, and never see them.

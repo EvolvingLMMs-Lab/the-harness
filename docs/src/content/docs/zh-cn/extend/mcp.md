@@ -86,7 +86,7 @@ content 中的图像自动附加到下一次模型观察。检查原生错误和
 - **目录**：一键添加的服务器，比如 Linear、Notion、Atlassian、Figma、GitHub、Sentry、Playwright 和 Context7，按类别排列。点 **+** 添加：不需要登录的当场连上；需要登录的打开你的浏览器到它的授权页，你同意后就连上；需要密钥的（GitHub 的 token、Brave Search 的 API key）只问这一项，并附上获取的链接。在本机运行的服务器缺少它依赖的程序（Node.js、[uv](https://docs.astral.sh/uv/)）时会标出来。搜索时还会列出官方 [MCP Registry](https://registry.modelcontextprotocol.io) 里匹配的服务器，它们由其他人发布；要在这台电脑上运行的，你确认它运行的命令后才会添加。
 - **已安装**：每个服务器显示它的状态（工具数、需要登录、连接失败、已关闭）、一个开关，以及测试、编辑、登录或退出登录、移除的菜单。它的每个工具都有开关：关掉的工具，agent 既看不到也调不了。
 
-**添加** 也能手动添加：在这台电脑上启动它的命令（stdio）、它的 URL（HTTP），或别的工具保存的 JSON（Claude Desktop、Cursor 和 Claude Code 的 `mcpServers`，VS Code 的 `servers`）。**设置 → 连接与扩展** 列出的是同样的服务器。
+**添加** 也能手动添加：在这台电脑上启动它的命令（stdio）、它的 URL（HTTP），或别的工具保存的 JSON（Claude Desktop、Cursor 和 Claude Code 的 `mcpServers`，VS Code 的 `servers`）。**设置 → 连接与扩展** 里是同一份列表和目录，在设置里直接浏览。
 
 密钥和 token 保存在 `~/.harness/config.toml` 的 `[keys]` 下。agent 的程序通过 The Harness 访问服务器，由 The Harness 附上密钥，程序本身永远看不到密钥。
 
