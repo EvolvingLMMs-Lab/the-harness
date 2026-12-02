@@ -177,11 +177,48 @@ CHANNELS = {"identity": "default", "from": {"en": "Channels come from channel pa
                           "pending": [{"code": "K7", "user": "u9", "name": "Sam", "expires": 0}]}]}
 
 
+DIRECTORY = {"categories": [{"id": "work", "en": "Work", "zh": "工作"}], "chosen": [
+    {"name": "linear", "title": "Linear", "about": "Issues", "url": "https://mcp.linear.app/mcp", "auth": "oauth",
+     "inputs": [], "installed": None, "source": "chosen"},
+    {"name": "brave-search", "title": "Brave Search", "about": "Search", "command": "npx", "auth": None,
+     "inputs": [{"name": "BRAVE_API_KEY", "to": "env", "secret": True, "label": "API key", "get": "https://brave.com"}],
+     "installed": None, "source": "chosen"}], "registry": [], "problem": ""}
+
+
+class Host:
+    """The host's /api/app/mcp and /api/app/mcp_directory as the terminal asks them."""
+
+    def __init__(self):
+        self.posted, self.parsed, self.signed_in_after, self.asked = [], [], 0, 0
+
+    def get(self, path, timeout=None):
+        if path.startswith("/api/app/mcp_directory"):
+            return DIRECTORY
+        self.asked += 1
+        return {"servers": [{"name": "linear", "auth": {"signed_in": self.asked > self.signed_in_after, "error": ""}}]}
+
+    def post(self, path, body, timeout=None):
+        self.posted.append((path, body))
+        action, name = body["action"], body.get("name") or "example"
+        if action == "parse":
+            return {"result": self.parsed}
+        if action == "install":
+            return {"result": {"name": name, "title": name, **({"sign_in": "https://auth.example/s"} if name == "linear" else {})}}
+        if action == "add":
+            return {"result": {"name": name, "title": body.get("title") or name, "auth": None}}
+        if action == "test":
+            return {"result": {"tools": [{"name": "a"}, {"name": "b"}]}}
+        return {"result": {}}
+
+
 class ConnectorTests(unittest.IsolatedAsyncioTestCase):
     def test_the_four_classes_each_with_its_rows_and_a_way_to_add(self):
         rows, headers, items = connectors.listing({
             "channels": CHANNELS, "mcp": {"servers": [{"name": "files", "transport": "stdio", "target": "node server.js",
-                                                       "enabled": True}]},
+                                                       "enabled": True, "state": "ready", "tools_on": 2, "tools_all": 3},
+                                                      {"name": "linear", "title": "Linear", "transport": "http",
+                                                       "target": "https://mcp.linear.app/mcp", "enabled": True,
+                                                       "state": "sign_in"}]},
             "acp": {"agents": [{"id": "acp:one", "name": "One", "source": "found", "state": "connected", "signed_in": False,
                                 "sign_in": "run one login"}]},
             "skills": {"sources": [{"id": "s1", "from": "github:someone/skills", "kind": "git", "skills": [{"name": "tidy"}]}],
@@ -190,7 +227,9 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         text = "\n".join(rows)
         self.assertRegex(text, r"My account +Example Chat +waits for its login +no owner bound · dm pairing")
         self.assertIn("asks to pair: Sam · code K7", text)
-        self.assertRegex(text, r"files +stdio +on +node server.js")
+        self.assertRegex(text, r"files +2/3 tools +node server.js")
+        self.assertRegex(text, r"Linear +sign-in needed +https://mcp.linear.app/mcp")
+        self.assertIn(("directory", "mcp"), items)
         self.assertRegex(text, r"One +found +connected +not signed in: run one login")
         self.assertRegex(text, r"github:someone/skills +git +1 skills: tidy")
         self.assertRegex(text, r"common +shared library · 4 entries · read only")
@@ -238,21 +277,81 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
             await connectors._add_channel(None, Client(), {"kinds": [], "from": CHANNELS["from"]}, lambda text: None)
         self.assertEqual(read, ["Channels come from channel packages: harness install NAME."])
 
-    async def test_an_mcp_server_is_added_by_command_or_address(self):
-        posted = []
-        host = mock.Mock(post=lambda path, body, timeout=None: posted.append((path, body)) or {})
+    async def test_an_mcp_server_is_added_by_command_or_address_and_then_connected(self):
+        host, notes = Host(), []
+        with self.waits():
+            with mock.patch.object(views, "ask", side_effect=answered("python -m server --root .", "files", "API_KEY=k1")):
+                await connectors._add_server(host, None, {}, notes.append)
+            with mock.patch.object(views, "ask", side_effect=answered("https://mcp.example/mcp", "", "")):
+                await connectors._add_server(host, None, {}, notes.append)
+        self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "add", "name": "files", "command": "python",
+                                                           "args": ["-m", "server", "--root", "."], "env": {"API_KEY": "k1"}}))
+        self.assertEqual(host.posted[1], ("/api/app/mcp", {"action": "test", "name": "files"}))
+        self.assertEqual(host.posted[2], ("/api/app/mcp", {"action": "add", "name": "", "url": "https://mcp.example/mcp"}))
+        self.assertEqual(notes, ["connected files · 2 tools", "connected example · 2 tools"])
 
+    async def test_the_json_other_tools_keep_is_added_asking_what_it_leaves_to_fill_in(self):
+        host, notes, asked = Host(), [], []
+        host.parsed = [{"name": "gh", "title": "GitHub", "command": "npx", "args": ["-y", "gh-mcp"], "env": {"TOKEN": ""},
+                        "needs": ["TOKEN"], "exists": False},
+                       {"name": "files", "title": "files", "command": "files-server", "args": [], "env": {}, "needs": [],
+                        "exists": True}]
+
+        async def ask(title, default="", **options):
+            asked.append((title, options.get("secret", False)))
+            return {"Its address (https://…), the command that starts it, or its JSON (a line, or a .json file)":
+                    '{"mcpServers": {}}', "GitHub: TOKEN": "t0k"}[title]
+
+        with self.waits(), mock.patch.object(views, "ask", side_effect=ask):
+            await connectors._add_server(host, None, {}, notes.append)
+        self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "parse", "json": '{"mcpServers": {}}'}))
+        self.assertEqual(host.posted[1], ("/api/app/mcp", {"action": "add", "name": "gh", "title": "GitHub", "command": "npx",
+                                                           "args": ["-y", "gh-mcp"], "env": {"TOKEN": "t0k"}}))
+        self.assertEqual(asked[-1], ("GitHub: TOKEN", True))
+        self.assertEqual(notes, ["added gh · skipped files (there is one already) · t in /mcp tests one"])
+
+    async def test_a_server_of_the_directory_is_added_with_its_key_or_its_sign_in(self):
+        host, notes = Host(), []
+        with self.waits(), mock.patch.object(views, "choose", side_effect=answered(1)), \
+                mock.patch.object(views, "ask", side_effect=answered("k3y")) as asked:
+            await connectors._add_from_directory(host, notes.append)
+        self.assertEqual(asked.call_args.kwargs.get("secret"), True)            # a key is not shown as it is typed
+        self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "name": "brave-search",
+                                                           "values": {"BRAVE_API_KEY": "k3y"}, "open": True}))
+        self.assertEqual(notes, ["connected Brave Search · 2 tools"])
+        # One that signs in: the host opens the browser, the terminal waits until it has signed in.
+        host.posted.clear()
+        notes.clear()
+        host.signed_in_after = 1
+
+        async def working(title, function, **options):
+            return function(lambda text: None), None
+
+        with self.waits(), mock.patch.object(views, "choose", side_effect=answered(0)), \
+                mock.patch.object(views, "working", side_effect=working), mock.patch.object(connectors.time, "sleep"):
+            await connectors._add_from_directory(host, notes.append)
+        self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "name": "linear", "values": {}, "open": True}))
+        self.assertEqual(notes, ["connected Linear · 2 tools"])
+
+    async def test_a_servers_tools_are_turned_off_and_on_and_it_is_changed_keeping_its_secrets(self):
+        host = Host()
+        row = {"name": "files", "title": "files", "transport": "stdio", "command": "files-server", "args": ["/data"],
+               "env": ["API_KEY", "OLD"], "headers": [], "tools_off": [],
+               "checked": {"ok": True, "tools": [{"name": "convert", "description": "Convert"}, {"name": "drop"}]}}
+        with self.waits(), mock.patch.object(views, "choose", side_effect=answered(1, 1, None)):
+            await connectors._tools(host, row)
+        self.assertEqual([body["off"] for _, body in host.posted], [["drop"], []])
+        host.posted.clear()
+        with self.waits(), mock.patch.object(views, "ask", side_effect=answered("Files", "files-server /data", "API_KEY NEW=x")):
+            await connectors._edit(host, row, lambda text: None)
+        self.assertEqual(host.posted, [("/api/app/mcp", {"action": "update", "name": "files", "title": "Files",
+                                                         "env": {"API_KEY": None, "NEW": "x"}})])
+
+    def waits(self):
         async def wait(title, call):
             return call()
 
-        with mock.patch.object(views, "_load", side_effect=wait):
-            with mock.patch.object(views, "ask", side_effect=answered("files", "python -m server --root .", "API_KEY=k1")):
-                await connectors._add_server(host, None, {}, lambda text: None)
-            with mock.patch.object(views, "ask", side_effect=answered("remote", "https://mcp.example/mcp", "")):
-                await connectors._add_server(host, None, {}, lambda text: None)
-        self.assertEqual(posted[0], ("/api/app/mcp", {"action": "add", "name": "files", "command": "python",
-                                                      "args": ["-m", "server", "--root", "."], "env": {"API_KEY": "k1"}}))
-        self.assertEqual(posted[1], ("/api/app/mcp", {"action": "add", "name": "remote", "url": "https://mcp.example/mcp"}))
+        return mock.patch.object(views, "_load", side_effect=wait)
 
     def test_the_terminal_names_no_channel(self):
         names = re.compile(r"\b(qq|onebot|wechat|weixin|telegram|discord|slack|whatsapp|feishu|lark|dingtalk)\b",

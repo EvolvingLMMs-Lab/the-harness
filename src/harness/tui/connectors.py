@@ -5,8 +5,10 @@ classes the app's Connectors page has, each listed, added, removed and tested th
                       channel packages declare (/channels). Every question of adding one, and
                       every word shown, comes from the package's declaration: this file knows
                       no channel.
-    MCP servers       /mcp, in the form of Claude Code's /mcp list (a server, how it is
-                      reached, whether it is on; Enter for its tools and what can be done)
+    MCP servers       /mcp, in the form of Claude Code's /mcp list (a server, its state, how
+                      it is reached; Enter for its tools and what can be done): added from
+                      the directory (a sign-in opens the browser) or by hand (an address, a
+                      command, or the JSON other tools keep them in)
     external agents   /acp: agents that speak ACP, found here, from the public registry, or a
                       command of your own
     skill sources     where this identity's skills come from besides what it learned, and
@@ -18,8 +20,10 @@ identity; /api/app/mcp and /api/app/acp of the computer), as `the-harness channe
 `the-harness mcp`, `the-harness agents` and `the-harness skills` do."""
 
 import asyncio
-from shlex import split
+from pathlib import Path
+from shlex import join, split
 import time
+from urllib.parse import urlencode
 
 from . import views
 
@@ -28,6 +32,30 @@ TITLES = {"channels": "Channels", "mcp": "MCP servers", "acp": "External agents"
 STATES = {"starting": "starting", "waiting_login": "waits for its login", "logged_in": "online",
           "unavailable": "its package is gone"}
 HINT = "↑ ↓ move · Enter open · a add · t test · x remove · esc back"
+# A server's state (host/connectors.py mcp_row) in words.
+MCP_STATES = {"off": "off", "waiting": "waiting for the browser", "sign_in": "sign-in needed", "untested": "not tested",
+              "failed": "failed"}
+
+
+def mcp_state(row) -> str:
+    """What an MCP server is now, as its row says it: its tools when it answered."""
+    if row.get("state") == "ready":
+        on, every = row.get("tools_on"), row.get("tools_all")
+        return f"{on}/{every} tools" if on != every else f"{every} tool{'' if every == 1 else 's'}"
+    return MCP_STATES.get(row.get("state"), str(row.get("state") or ""))
+
+
+def asks(entry) -> str:
+    """What adding a server of the directory takes."""
+    if entry.get("missing"):
+        return f"needs {entry.get('runs')}"
+    if entry.get("auth") == "oauth":
+        return "sign-in"
+    if entry.get("inputs"):
+        return "needs a key" if any(item.get("secret") for item in entry["inputs"]) else "asks a value"
+    if entry.get("command"):
+        return "runs here"
+    return "no sign-in" if entry.get("auth") == "none" else "remote"
 
 
 def en(words) -> str:
@@ -79,10 +107,12 @@ def listing(found: dict) -> tuple[list, list, list]:
     group("mcp")
     if not problem("mcp"):
         for row in (found.get("mcp") or {}).get("servers") or ():
-            rows.append(f"{row['name'][:22]:<22} {row.get('transport', ''):<6} {'on' if row.get('enabled') else 'off':<4} "
-                        f"{str(row.get('target') or '')[:60]}")
+            rows.append(f"{str(row.get('title') or row['name'])[:22]:<22} {mcp_state(row):<24} "
+                        f"{str(row.get('target') or '')[:56]}")
             items.append(("server", row))
-        rows.append("＋ Add an MCP server")
+        rows.append("＋ Add from the directory")
+        items.append(("directory", "mcp"))
+        rows.append("＋ Add an MCP server by hand")
         items.append(("add", "mcp"))
     group("acp")
     if not problem("acp"):
@@ -142,9 +172,11 @@ async def connectors_view(host, client, note, group=None) -> None:
         at = index or 0
         item = items[index] if index is not None else ("group", "mcp")
         try:
-            if key == "a" or item[0] == "add" and key == "enter":
-                where = item[1] if item[0] in ("add", "group") else {"account": "channels", "request": "channels",
-                                                                     "server": "mcp", "agent": "acp"}.get(item[0], "skills")
+            where = item[1] if item[0] in ("add", "group", "directory") else {
+                "account": "channels", "request": "channels", "server": "mcp", "agent": "acp"}.get(item[0], "skills")
+            if (item[0] == "directory" and key == "enter") or (key == "a" and where == "mcp" and item[0] != "add"):
+                await _add_from_directory(host, note)
+            elif key == "a" or item[0] == "add" and key == "enter":
                 await {"channels": _add_channel, "mcp": _add_server, "acp": _add_agent, "skills": _add_source}[where](
                     host, client, found.get(where) or {}, note)
             elif item[0] == "account":
@@ -338,14 +370,102 @@ async def _account(client, channels, row, key, note):
 
 # -- MCP servers ---------------------------------------------------------------------------
 
-async def _add_server(host, client, servers, note):
-    name = await views.ask("A name for the MCP server (lower-case letters, digits, hyphens)", hint="Enter next · Esc cancel")
-    if not name:
+async def _add_from_directory(host, note):
+    """Add a server of the directory: what it asks for, then its sign-in in the browser."""
+    found = await _wait("Reading the directory", lambda: host.get("/api/app/mcp_directory"))
+    entries = found.get("chosen") or []
+    rows = [f"{entry['title'][:20]:<20} {asks(entry):<14} {entry.get('about') or ''}"
+            + (f"  (added as {entry['installed']})" if entry.get("installed") else "") for entry in entries]
+    picked = await views.choose("Add an MCP server", rows + ["Search the MCP Registry…"],
+                                hint="type to filter · Enter add · Esc back")
+    if picked is None:
         return
-    target = await views.ask("Its address (https://…), or the command that starts it", hint="Enter next · Esc cancel")
+    if picked == len(entries):
+        words = await views.ask("Search the MCP Registry for", hint="Enter search · Esc cancel")
+        if not words or not words.strip():
+            return
+        found = await _wait(f"Searching for {words.strip()}",
+                            lambda: host.get("/api/app/mcp_directory?" + urlencode({"q": words.strip()}), timeout=30))
+        entries = found.get("registry") or []
+        if not entries:
+            await views.read("MCP Registry", found.get("problem") or f"Nothing of the MCP Registry matches {words.strip()}.")
+            return
+        picked = await views.choose(f"MCP Registry · {words.strip()}", [
+            f"{entry['title'][:28]:<28} {asks(entry):<14} {entry.get('about') or ''}" for entry in entries],
+            hint="type to filter · Enter add · Esc back")
+        if picked is None:
+            return
+    entry = entries[picked]
+    if entry.get("installed"):
+        note(f"{entry['title']} is added already, as {entry['installed']}")
+        return
+    if entry.get("missing") and not await views.confirm(
+            f"{entry['title']} runs here with {entry.get('runs')}, which is not on this computer", "Add it all the same?",
+            yes="Add it"):
+        return
+    values = {}
+    for item in entry.get("inputs") or ():
+        label = str(item.get("label") or item["name"]) + (f" (get one: {item['get']})" if item.get("get") else "")
+        value = await views.ask(label, hint="Enter add · Esc cancel", secret=bool(item.get("secret")))
+        if value is None:
+            return
+        values[item["name"]] = value
+    body = {"action": "install", **({"entry": entry} if entry.get("source") == "registry" else {"name": entry["name"]}),
+            "values": values, "open": True}
+    added = (await _wait(f"Adding {entry['title']}", lambda: host.post("/api/app/mcp", body)))["result"]
+    if added.get("sign_in") and not await _signed_in(host, added["name"], entry["title"], added["sign_in"]):
+        return
+    await _connected(host, added["name"], entry["title"], note)
+
+
+async def _signed_in(host, name, title, url) -> bool:
+    """Wait while the browser (opened by the host) signs in: whether it did."""
+    def follow(log):
+        log(f"Sign in to {title} in your browser. Not open? {url}")
+        until = time.monotonic() + 600
+        while time.monotonic() < until:
+            row = next((row for row in host.get("/api/app/mcp").get("servers") or () if row["name"] == name), None)
+            if row is None or not row.get("auth"):
+                return False
+            if row["auth"].get("error"):
+                raise RuntimeError(row["auth"]["error"])
+            if row["auth"].get("signed_in"):
+                return True
+            time.sleep(1.5)
+        raise TimeoutError("the sign-in was not finished in 10 minutes")
+
+    done, error = await views.working(f"Signing in to {title}", follow, cancellable=True)
+    if error is not None:
+        await views.failed(f"Could not sign in to {title}", error)
+        return False
+    return bool(done)
+
+
+async def _connected(host, name, title, note):
+    """Connect to a server just added or signed in to, and say so."""
+    try:
+        result = (await _wait(f"Connecting to {title}", lambda: host.post("/api/app/mcp", {"action": "test", "name": name},
+                                                                          timeout=180)))["result"]
+    except Exception as error:  # noqa: BLE001 - it was added; its row says why it does not answer
+        note(f"added {title}, but it did not connect: {error}")
+        return
+    note(f"connected {title} · {len(result.get('tools') or [])} tools")
+
+
+async def _add_server(host, client, servers, note):
+    """Add a server by hand: its address, the command that starts it, or its JSON."""
+    target = await views.ask("Its address (https://…), the command that starts it, or its JSON (a line, or a .json file)",
+                             hint="Enter next · Esc cancel")
     if not target or not target.strip():
         return
     target = target.strip()
+    if target.startswith(("{", '"')) or (target.endswith(".json") and Path(target).expanduser().is_file()):
+        text = target if target.startswith(("{", '"')) else Path(target).expanduser().read_text(encoding="utf-8")
+        await _add_json(host, text, note)
+        return
+    name = await views.ask("A name for it (Enter: named after what it is)", hint="Enter next · Esc cancel")
+    if name is None:
+        return
     secrets = await views.ask("Environment variables or headers it needs, as NAME=value separated by spaces (optional)",
                               hint="Enter add · Esc cancel")
     if secrets is None:
@@ -356,23 +476,61 @@ async def _add_server(host, client, servers, note):
     else:
         command, *args = split(target, posix=False)
         body = {"action": "add", "name": name.strip(), "command": command, "args": args, **({"env": pairs} if pairs else {})}
-    await _wait(f"Adding {name}", lambda: host.post("/api/app/mcp", body))
-    note(f"added the MCP server {name.strip()} · t in /mcp tests it")
+    added = (await _wait(f"Adding {name.strip() or target}", lambda: host.post("/api/app/mcp", body)))["result"]
+    if added.get("auth") and not added["auth"].get("signed_in"):
+        begun = (await _wait("Opening the sign-in", lambda: host.post("/api/app/mcp", {
+            "action": "signin", "name": added["name"], "open": True})))["result"]
+        if not await _signed_in(host, added["name"], added["title"], begun["url"]):
+            return
+    await _connected(host, added["name"], added["title"], note)
+
+
+async def _add_json(host, text, note):
+    """Add the servers of a JSON configuration, asking for the values it leaves to fill in."""
+    found = (await _wait("Reading it", lambda: host.post("/api/app/mcp", {"action": "parse", "json": text})))["result"]
+    added, skipped = [], []
+    for server in found:
+        if server.get("exists"):
+            skipped.append(f"{server['name']} (there is one already)")
+            continue
+        given = {}
+        for key in server.get("needs") or ():
+            value = await views.ask(f"{server['title']}: {key}", hint="Enter next · Esc skip this one", secret=True)
+            if value is None:
+                break
+            given[key] = value
+        if len(given) < len(server.get("needs") or ()):
+            skipped.append(server["name"])
+            continue
+        body = ({"url": server["url"], "headers": {**server.get("headers", {}), **given}} if server.get("url") else
+                {"command": server["command"], "args": server.get("args", []), "env": {**server.get("env", {}), **given}})
+        await _wait(f"Adding {server['title']}", lambda: host.post("/api/app/mcp", {
+            "action": "add", "name": server["name"], "title": server["title"], **body}))
+        added.append(server["name"])
+    note(f"added {', '.join(added) or 'none'}" + (f" · skipped {', '.join(skipped)}" if skipped else "")
+         + (" · t in /mcp tests one" if added else ""))
 
 
 async def _server(host, row, key, note):
-    name = row["name"]
+    name, title = row["name"], str(row.get("title") or row["name"])
     if key == "t":
         action = "test"
     elif key == "x":
         action = "remove"
     else:
-        about = "\n".join([f"reached   {row.get('transport')} · {row.get('target')}", f"state     {'on' if row.get('enabled') else 'off'}",
-                           f"tools     {', '.join(row.get('tools') or ['*'])}",
-                           f"secrets   {', '.join([*(row.get('env') or ()), *(row.get('headers') or ())]) or 'none'} (kept, never shown)"])
-        action = await _menu(str(row.get("title") or name), about, [
-            ("test", "Test it: connect and list its tools"), ("disable" if row.get("enabled") else "enable",
-                                                              "Turn it off" if row.get("enabled") else "Turn it on"),
+        stdio = row.get("transport") == "stdio"
+        about = "\n".join([f"state     {mcp_state(row)}", f"reached   {row.get('transport')} · {row.get('target')}",
+                           f"secrets   {', '.join([*(row.get('env') or ()), *(row.get('headers') or ())]) or 'none'} "
+                           "(kept, never shown)"]
+                          + ([f"failed    {row['checked'].get('error')}"] if row.get("state") == "failed" else []))
+        signs = row.get("auth")
+        action = await _menu(title, about, [
+            ("test", "Test it: connect and list its tools"),
+            *([("signin", "Sign in, in the browser")] if signs and not signs.get("signed_in") else []),
+            *([("tools", "Its tools: turn them on or off")] if row.get("tools_all") else []),
+            ("edit", "Change it: its name, " + ("command" if stdio else "address") + ", variables or headers"),
+            *([("signout", "Sign out")] if signs and signs.get("signed_in") else []),
+            ("disable" if row.get("enabled") else "enable", "Turn it off" if row.get("enabled") else "Turn it on"),
             ("remove", "Remove it")])
     if action == "test":
         result = (await views._load(f"Connecting to {name}", lambda: host.post("/api/app/mcp", {"action": "test", "name": name},
@@ -380,11 +538,72 @@ async def _server(host, row, key, note):
         tools = result.get("tools") or []
         await views.read(f"{name} answers in {result.get('seconds')} s · {len(tools)} tools",
                          "\n".join(f"{tool['name']:<28} {tool.get('description') or ''}" for tool in tools) or "It offers no tools.")
+    elif action == "signin":
+        begun = (await _wait("Opening the sign-in", lambda: host.post("/api/app/mcp", {
+            "action": "signin", "name": name, "open": True})))["result"]
+        if await _signed_in(host, name, title, begun["url"]):
+            await _connected(host, name, title, note)
+    elif action == "signout":
+        await _wait("Signing out", lambda: host.post("/api/app/mcp", {"action": "signout", "name": name}))
+        note(f"signed out of {title}")
+    elif action == "tools":
+        await _tools(host, row)
+    elif action == "edit":
+        await _edit(host, row, note)
     elif action in ("enable", "disable"):
         await _wait("Saving", lambda: host.post("/api/app/mcp", {"action": action, "name": name}))
     elif action == "remove" and await views.confirm(f"Remove the MCP server {name}?", yes="Yes, remove it"):
         await _wait("Removing", lambda: host.post("/api/app/mcp", {"action": "remove", "name": name}))
         note(f"removed the MCP server {name}")
+
+
+async def _tools(host, row):
+    """A server's tools as its last test listed them, each turned on or off with Enter."""
+    tools = (row.get("checked") or {}).get("tools") or []
+    off, at = set(row.get("tools_off") or ()), 0
+    while True:
+        rows = [f"{'on ' if tool['name'] not in off else 'off'}  {tool['name'][:28]:<28} {tool.get('description') or ''}"
+                for tool in tools]
+        picked = await views.choose(f"Tools of {row.get('title') or row['name']}", rows, current=at,
+                                    hint="↑↓ move · Enter on/off · Esc done")
+        if picked is None:
+            return
+        at = picked
+        off ^= {tools[picked]["name"]}
+        await _wait("Saving", lambda: host.post("/api/app/mcp", {"action": "tools", "name": row["name"], "off": sorted(off)}))
+
+
+async def _edit(host, row, note):
+    """Change a server: what it is called, its address or command, its variables or headers
+    (a NAME alone keeps the value kept for it; one left out is dropped)."""
+    stdio = row.get("transport") == "stdio"
+    title = await views.ask("Its name as shown", default=str(row.get("title") or row["name"]))
+    if title is None:
+        return
+    now = row.get("url") if not stdio else join([row.get("command") or "", *(row.get("args") or [])])
+    target = await views.ask("Its address (https://…), or the command that starts it", default=str(now or ""))
+    if target is None:
+        return
+    remote = target.strip().startswith(("http://", "https://"))
+    kept = row.get("headers") if not stdio else row.get("env")
+    secrets = await views.ask(("Headers" if remote else "Environment variables") + " as NAME=value; a NAME alone keeps "
+                              "its value; one left out is dropped", default=" ".join(kept or []))
+    if secrets is None:
+        return
+    pairs = {}
+    for word in split(secrets):
+        key, found, value = word.partition("=")
+        pairs[key] = value if found else None
+    body = {"action": "update", "name": row["name"], "title": title.strip()}
+    if target.strip() != str(now or ""):
+        if remote:
+            body["url"] = target.strip()
+        else:
+            command, *args = split(target, posix=False)
+            body.update(command=command, args=args)
+    body["headers" if remote else "env"] = pairs
+    await _wait("Saving", lambda: host.post("/api/app/mcp", body))
+    note(f"changed {title.strip() or row['name']} · t in /mcp tests it")
 
 
 # -- external agents -------------------------------------------------------------------------

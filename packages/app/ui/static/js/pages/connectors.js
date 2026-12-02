@@ -288,13 +288,13 @@ function mcpIcon(file, title) {
 const where = (s) => (s.transport === 'http' ? (() => { try { return new URL(s.url).host } catch { return s.url } })() : s.target)
 // What a server is now: [words, kind of mark]
 function mcpState(s) {
-    const ch = s.checked, a = s.auth
-    if (s.enabled === false) return [tt('已关闭', 'off'), 'off']
-    if (a && !a.signed_in) return a.waiting ? [tt('等待登录', 'waiting for sign-in'), 'prop'] : [tt('需要登录', 'sign-in needed'), 'prop']
-    if (!ch) return [tt('未测试', 'not tested'), 'none']
-    if (!ch.ok) return [tt('连接失败', 'failed'), 'failed']
-    const all = (ch.tools || []).length, on = (ch.tools || []).filter((t) => !(s.tools_off || []).includes(t.name)).length
-    return [on < all ? tt(`${on}/${all} 个工具`, `${on}/${all} tools`) : tt(`${all} 个工具`, `${all} tool${all === 1 ? '' : 's'}`), 'eff']
+    const all = s.tools_all, on = s.tools_on
+    return {
+        off: [tt('已关闭', 'off'), 'off'], waiting: [tt('等待登录', 'waiting for sign-in'), 'prop'],
+        sign_in: [tt('需要登录', 'sign-in needed'), 'prop'], untested: [tt('未测试', 'not tested'), 'none'],
+        failed: [tt('连接失败', 'failed'), 'failed'],
+        ready: [on < all ? tt(`${on}/${all} 个工具`, `${on}/${all} tools`) : tt(`${all} 个工具`, `${all} tool${all === 1 ? '' : 's'}`), 'eff'],
+    }[s.state] || [s.state, 'none']
 }
 // A connected server: its icon, its name and where it is, its state, its switch and its menu;
 // below, why it failed, or its tools, each with a switch.

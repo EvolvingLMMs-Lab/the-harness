@@ -110,8 +110,18 @@ def _auth(record: dict, credentials=None, directory=None):
 
 def mcp_row(record: dict, checked: dict | None = None, auth: dict | None = None) -> dict:
     """An MCP server as a frontend lists it (no secret is in it). `checked`: its last test,
-    None before one; `auth`: how it signs in (_auth)."""
+    None before one; `auth`: how it signs in (_auth). `state`, the one every frontend words:
+    off, waiting (for the browser's sign-in), sign_in (to do), untested, failed or ready,
+    with `tools_on` of `tools_all` when its last test listed them."""
     stdio = record.get("transport") == "stdio"
+    off = set(record.get("tools_off") or ())
+    listed = [tool.get("name") for tool in (checked or {}).get("tools") or ()] if (checked or {}).get("ok") else None
+    if not record.get("enabled", True):
+        state = "off"
+    elif auth and not auth.get("signed_in"):
+        state = "waiting" if auth.get("waiting") else "sign_in"
+    else:
+        state = "untested" if not checked else "ready" if checked.get("ok") else "failed"
     return {"name": record.get("id"), "title": record.get("name") or record.get("id"),
             "transport": record.get("transport"),
             "target": " ".join([str(record.get("command") or ""), *map(str, record.get("args") or ())]).strip()
@@ -122,7 +132,9 @@ def mcp_row(record: dict, checked: dict | None = None, auth: dict | None = None)
             "enabled": bool(record.get("enabled", True)), "env": sorted(record.get("env") or {}),
             "headers": sorted(record.get("headers") or {}), "tools": list(record.get("allowed_tools") or ()),
             "tools_off": list(record.get("tools_off") or ()), "from": "catalog" if record.get("catalog") else "added",
-            "checked": checked, "auth": auth}
+            "checked": checked, "auth": auth, "state": state,
+            "tools_all": None if listed is None else len(listed),
+            "tools_on": None if listed is None else len([name for name in listed if name not in off])}
 
 
 def mcp_servers(directory=None) -> list:

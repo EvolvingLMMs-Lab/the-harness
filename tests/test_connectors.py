@@ -186,13 +186,16 @@ class McpTests(Base):
         server.write_text(SERVER, encoding="utf-8")
         connectors.mcp_add("units", command=sys.executable, args=[str(server)])
         self.assertIsNone(connectors.mcp_servers()[0]["checked"])
+        self.assertEqual(connectors.mcp_servers()[0]["state"], "untested")
         connectors.mcp_test("units")
         checked = connectors.mcp_servers()[0]["checked"]
         self.assertEqual((checked["ok"], checked["tools"]), (True, [{"name": "convert", "description": "Convert a value between units"}]))
         self.assertIsInstance(checked["at"], float)
-        connectors.mcp_tools("units", off=["convert"])        # what it connects to is the same
+        row = connectors.mcp_tools("units", off=["convert"])        # what it connects to is the same
+        self.assertEqual((row["state"], row["tools_on"], row["tools_all"]), ("ready", 0, 1))
         connectors.mcp_enable("units", False)
         self.assertTrue(connectors.mcp_servers()[0]["checked"]["ok"])
+        self.assertEqual(connectors.mcp_servers()[0]["state"], "off")
         connectors.mcp_update("units", args=[str(server), "--other"])
         self.assertIsNone(connectors.mcp_servers()[0]["checked"])
         connectors.mcp_add("gone", command="no-such-command-anywhere")
@@ -200,6 +203,7 @@ class McpTests(Base):
             connectors.mcp_test("gone")
         checked = {row["name"]: row["checked"] for row in connectors.mcp_servers()}["gone"]
         self.assertEqual((checked["ok"], checked["fix"]), (False, "install it, or give its full path"))
+        self.assertEqual({row["name"]: row["state"] for row in connectors.mcp_servers()}["gone"], "failed")
         self.assertIn("no-such-command-anywhere", checked["error"])
         connectors.mcp_remove("gone")
         connectors.mcp_add("gone", url="https://gone.example/mcp")
