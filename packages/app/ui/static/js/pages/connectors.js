@@ -73,12 +73,12 @@ export async function draw(ctx, { only = 'all', mcp: withMcp = true } = {}) {
                 marks: mark(tt('待批准', 'pending'), 'prop'), actions: act(tt('批准', 'Approve'), 'channel-pair', p.account, { more: `data-code="${esc(p.code)}"` }) })).join('')
         if (!accounts.length && !broken.length) {
             channels = kinds.length ? empty(tt('暂无已连接渠道', 'No channels connected'), '')
-                : empty(tt('尚未安装渠道扩展包', 'No channel packages installed'), words(ch.from), `<div class="st-acts"><button type="button" class="b" data-act="settings" data-arg="packages">${tt('去扩展包…', 'Go to Packages…')}</button></div>`)
+                : empty(tt('尚未安装渠道扩展包', 'No channel packages installed'), '', `<div class="st-acts"><button type="button" class="b" data-act="${ctx.section === 'connectors' ? 'connectors-packages' : 'settings'}" data-arg="packages">${tt('去扩展包…', 'Go to Packages…')}</button></div>`)
         }
         if (kinds.length) channels += `<div class="btns"><button type="button" class="b" data-act="channel-add">${icon('plus', 14)}${tt('添加渠道…', 'Add a channel…')}</button></div>`
     }
-    // ── MCP servers: the same block as Customizations' MCP page ──
-    const mcpHtml = withMcp ? mcpBlock(mcp, { heading: false }) : ''
+    // ── MCP servers: one shared block across Settings and Customizations ──
+    const mcpHtml = wantGlobal && withMcp ? mcpBlock(mcp) : ''
     // ── external agents ──
     const agents = (acp && acp.agents) || []
     const acpHtml = !acp ? problem(failed.get('/api/app/acp'), { title: tt('无法加载外部代理', 'Failed to load external agents'), retry: 'settings' })
@@ -100,12 +100,14 @@ export async function draw(ctx, { only = 'all', mcp: withMcp = true } = {}) {
             : empty(tt('暂无技能来源', 'No skill sources'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="source-add">${icon('plus', 14)}${tt('添加技能来源…', 'Add a skill source…')}</button></div>`
     let out = ''
-    if (wantIdentity) out += `<div class="lg">${tt('渠道', 'Channels')}</div>${channels}`
     if (wantGlobal) {
-        if (withMcp) out += `<div class="lg">${tt('MCP 服务', 'MCP servers')}</div>${mcpHtml}`
+        if (withMcp) out += mcpHtml
         out += `<div class="lg">${tt('外部 agent（ACP）', 'External agents (ACP)')}</div>${acpHtml}`
     }
-    if (wantIdentity) out += `<div class="lg">${tt('技能来源', 'Skill sources')}</div>${srcHtml}`
+    if (wantIdentity) {
+        out += `<div class="lg">${tt('渠道', 'Channels')}</div>${channels}`
+        out += `<div class="lg">${tt('技能来源', 'Skill sources')}</div>${srcHtml}`
+    }
     return out
 }
 
@@ -345,28 +347,27 @@ function dirHtml() {
     if (!chosen.length && found.q === words.join(' ') && !found.registry.length) out = empty(tt('没有找到', 'Nothing found'), '') + out
     return out
 }
-// The MCP servers as Customizations and Settings both show them: search, the installed ones
-// or the directory, and adding by hand. The directory opens where the block is.
-function mcpBlock(mcp, { heading = true } = {}) {
+// The MCP servers as Customizations and Settings both show them: heading, search bar,
+// installed list or directory grid, and adding by hand. The directory opens in place.
+function mcpBlock(mcp) {
     const servers = (mcp && mcp.servers) || []
+    const head = `<div class="lg">${tt('MCP 服务', 'MCP servers')}</div>`
     const bar = `<div class="mcp-bar"><input class="field" type="search" data-mcp-q value="${esc(mcpQuery)}" placeholder="${tt('搜索 MCP 服务', 'Search MCP servers')}" aria-label="${tt('搜索 MCP 服务', 'Search MCP servers')}">`
         + `<div class="seg" role="radiogroup" aria-label="${tt('显示', 'Show')}">${[['installed', tt(`已安装 ${servers.length}`, `Installed ${servers.length}`)], ['browse', tt('目录', 'Directory')]].map(([v, label]) => `<button type="button" role="radio" aria-checked="${mcpView === v}" data-mcp-view="${v}">${label}</button>`).join('')}</div>`
         + `<button type="button" class="b" data-act="mcp-add-menu">${icon('plus', 14)}${tt('添加', 'Add')}${icon('down', 12)}</button></div>`
-    if (mcpView === 'browse') return `${bar}<div data-mcp-list>${dirHtml()}</div>`
+    if (mcpView === 'browse') return `${head}${bar}<div data-mcp-list>${dirHtml()}</div>`
     const words = mcpQuery.trim().toLowerCase()
     const shown = servers.filter((s) => !words || [s.name, s.title, s.target].join(' ').toLowerCase().includes(words))
     const list = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('无法加载 MCP 服务', 'Failed to load MCP servers'), retry: 'settings' })
         : shown.length ? shown.map(mcpRow).join('')
             : servers.length ? empty(tt('没有找到', 'Nothing found'), '')
                 : empty(tt('暂无已安装的 MCP 服务', 'No MCP servers installed'), '', `<div class="st-acts"><button type="button" class="b" data-act="mcp-browse">${tt('浏览目录', 'Browse the directory')}</button></div>`)
-    return `${bar}${heading ? `<div class="lg">${tt('MCP 服务', 'MCP servers')}</div>` : ''}<div data-mcp-list>${list}</div>`
+    return `${head}${bar}<div data-mcp-list>${list}</div>`
 }
-// The MCP page of Customizations: the block, then (not while browsing) the rest it connects.
+// The MCP & Connectors page of Customizations: delegates directly to draw() so Settings and
+// Customizations share one canonical section order, heading placement, and directory behavior.
 export async function drawPage(ctx) {
-    c = ctx
-    const [mcp, listed] = await Promise.all([ctx.get('/api/app/mcp'), ctx.get('/api/app/mcp_directory')])
-    if (listed) dir = listed
-    return mcpBlock(mcp) + (mcpView === 'browse' ? '' : await draw(ctx, { only: 'all', mcp: false }))
+    return draw(ctx, { only: 'all' })
 }
 // Search as it is typed: the list below the field is drawn again, the field keeps its focus.
 // Settings and Customizations can both hold the block (Settings over Customizations): what is
@@ -745,6 +746,7 @@ export function wire(ctx, pane) {
 }
 
 export function actions() {
+    on('connectors-packages', () => (c && c.app && c.app.openCustomizations ? c.app.openCustomizations('packages') : null))
     on('channel-add', () => connect(kinds.length === 1 ? { kind: kinds[0].kind } : {}))
     on('channel-step', async (n) => {
         const got = await get('/api/agent/channels', { identity: c.id })

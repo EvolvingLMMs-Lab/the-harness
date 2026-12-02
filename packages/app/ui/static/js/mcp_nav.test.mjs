@@ -101,3 +101,53 @@ test('every page that opens Customizations names one of its tabs', async () => {
         assert.equal(prefs.get('customizations.tab'), tab, `openCustomizations('${tab}') opens that tab`)
     }
 })
+
+test('Customizations › MCP & Connectors and Settings › Integrations share identical MCP/ACP markup, ordering, and CSS surface', async () => {
+    const ANSWERS_ALL = {
+        ...ANSWERS,
+        '/api/agent/channels': { channels: [], kinds: [], problems: {}, from: { zh: '说明', en: 'explanation' } },
+        '/api/agent/skill_sources': { sources: [] },
+    }
+    const ctx = {
+        id: 'gemini',
+        section: 'connectors',
+        get: async (p) => ANSWERS_ALL[p] || null,
+        reload: async () => {},
+        app: { openCustomizations: () => {} },
+    }
+    // Ensure we test both browse (currently active from prior test) and installed views
+    const settingsBrowse = await connectors.draw(ctx, { only: 'global' })
+    const customBrowse = await connectors.drawPage(ctx)
+    assert.ok(customBrowse.startsWith(settingsBrowse), 'Customizations starts with the exact same global MCP + ACP markup as Settings in browse mode')
+    assert.ok(settingsBrowse.indexOf('class="lg"') < settingsBrowse.indexOf('class="mcp-bar"'), 'MCP section heading precedes the search bar in Settings')
+    assert.ok(customBrowse.indexOf('class="lg"') < customBrowse.indexOf('class="mcp-bar"'), 'MCP section heading precedes the search bar in Customizations')
+
+    // Switch back to installed view via the view toggle
+    const q = { value: '', focus() {}, setSelectionRange() {} }
+    const list = { innerHTML: '' }
+    const installedBtn = { dataset: { mcpView: 'installed' }, onclick: null }
+    const pane = {
+        querySelector: (sel) => ({ '[data-mcp-q]': q, '[data-mcp-list]': list })[sel] || null,
+        querySelectorAll: (sel) => (sel === '[data-mcp-view]' ? [installedBtn] : []),
+    }
+    connectors.wire(ctx, pane)
+    installedBtn.onclick()
+
+    const settingsInstalled = await connectors.draw(ctx, { only: 'global' })
+    const customInstalled = await connectors.drawPage(ctx)
+    assert.ok(customInstalled.startsWith(settingsInstalled), 'Customizations starts with the exact same global MCP + ACP markup as Settings in installed mode')
+    assert.ok(customInstalled.indexOf('MCP') < customInstalled.indexOf('ACP') && customInstalled.indexOf('ACP') < customInstalled.indexOf('data-act="source-add"'),
+        'Global sections (MCP, ACP) precede identity sections (Channels, Skill sources)')
+    assert.doesNotMatch(customInstalled, /explanation|说明/, 'Channels empty state carries no explanatory prose')
+    assert.match(customInstalled, /data-act="connectors-packages"/, 'Customizations channel empty state links to the sibling Packages tab')
+
+    // CSS SSOT parity: .cu-page shares .pg-settings .pane geometry, .lg, .st-empty, and .btns without a narrower max-width override
+    const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'app.css')
+    const css = fs.readFileSync(cssPath, 'utf8')
+    assert.match(css, /\.pg-settings \.pane,\s*\.cu-page\s*\{/, '.cu-page shares .pg-settings .pane container geometry')
+    assert.match(css, /\.pg-settings \.pane > \*,\s*\.cu-page > \*\s*\{\s*max-width:\s*980px;/, '.cu-page children share 980px max-width')
+    assert.match(css, /\.pg-settings \.lg,\s*\.cu-page \.lg\s*\{/, '.cu-page shares .lg section heading style')
+    assert.match(css, /\.pg-settings \.pane \.st-empty,\s*\.cu-page \.st-empty\s*\{/, '.cu-page shares inline .st-empty style')
+    assert.match(css, /\.pg-settings \.btns,\s*\.cu-page \.btns\s*\{/, '.cu-page shares .btns action bar style')
+    assert.doesNotMatch(css, /\.cu-page\s*\{[^}]*max-width:\s*860px/, 'no stale 860px override on .cu-page')
+})
