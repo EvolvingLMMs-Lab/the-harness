@@ -122,8 +122,8 @@ export function press(node, run) {
 export function ic(name, text, { act: action, keys = '', cls = '', attrs = '' } = {}) {
     return `<button type="button" class="pg-ic${cls ? ' ' + cls : ''}"${action ? ` data-act="${esc(action)}"` : ''} aria-label="${esc(text)}" data-tip="${esc(text)}"${keys ? ` data-keys="${esc(keys)}"` : ''}${attrs ? ' ' + attrs : ''}>${icon(name)}</button>`
 }
-// a two-state switch
-export function toggle(on, label = '') { return `<button type="button" class="tog${on ? ' on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}"></button>` }
+// a two-state switch; `attrs`: further attributes (data-act and its data)
+export function toggle(on, label = '', attrs = '') { return `<button type="button" class="tog${on ? ' on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}"${attrs ? ' ' + attrs : ''}></button>` }
 export function steps(names, n) {
     return `<div class="steps">${names.map((s, i) => `<span class="${i === n ? 'on' : i < n ? 'done' : ''}">${i + 1} ${esc(s)}</span>`).join('')}</div>`
 }

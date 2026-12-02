@@ -13,6 +13,7 @@ export async function draw(ctx) {
 }
 
 export function wire(ctx, pane) {
+    connectors.wire(ctx, pane)
     if (packages.wire) packages.wire(ctx, pane)
 }
 

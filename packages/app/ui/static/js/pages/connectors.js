@@ -10,14 +10,14 @@
 // gives. With no channel package installed, the page says where channels come from.
 import { esc, tt, when } from '../i18n.js'
 import { get, post, failed } from '../api.js'
-import { $, $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios } from '../ui.js'
+import { $, $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios, toggle, ic } from '../ui.js'
 import { icon } from '../icons.js'
 import { said as words } from '../names.js'
 
 export const identity = true
 let c = null
 let kinds = [] // the channel kinds the installed packages declare
-const tools = new Map() // MCP server → the tools its last test listed
+const openTools = new Set() // MCP servers whose tools are shown
 const looked = new Map() // skill source → what its last look found
 
 const fail = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
@@ -71,13 +71,7 @@ export async function draw(ctx, { only = 'all' } = {}) {
     // ── MCP servers ──
     const servers = (mcp && mcp.servers) || []
     const mcpHtml = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('无法加载 MCP 服务', 'Failed to load MCP servers'), retry: 'settings' })
-        : (servers.length ? servers.map((s) => {
-            const listed = tools.get(s.name)
-            return row({ title: esc(s.title || s.name), sub: esc([s.title && s.title !== s.name ? s.name : '', s.target, (s.env || []).length ? tt(`环境变量 ${s.env.join('、')}`, `env ${s.env.join(', ')}`) : ''].filter(Boolean).join(' · ')),
-                marks: mark(s.transport === 'http' ? tt('远程地址', 'remote') : tt('本机命令', 'local command'), 'none') + mark(s.enabled === false ? tt('关', 'off') : tt('开', 'on'), s.enabled === false ? 'off' : 'eff'),
-                actions: act(tt('测试', 'Test'), 'mcp-test', s.name) + act(s.enabled === false ? tt('打开', 'Enable') : tt('关掉', 'Disable'), 'mcp-enable', s.name, { more: `data-on="${s.enabled === false ? 1 : 0}"` }) + act(tt('移除', 'Remove'), 'mcp-remove', s.name, { danger: true }),
-                more: listed ? `<div class="ld"><p>${tt(`上次测试列出 ${listed.tools.length} 个工具，用了 ${listed.seconds} 秒：`, `The last test listed ${listed.tools.length} tool${listed.tools.length === 1 ? '' : 's'} in ${listed.seconds} s:`)}</p><ul class="tools">${listed.tools.map((t) => `<li><code>${esc(t.name)}</code> ${esc(t.description || '')}</li>`).join('')}</ul></div>` : '' })
-        }).join('') : empty(tt('暂无已连接的 MCP 服务', 'No MCP servers connected'), ''))
+        : (servers.length ? servers.map(mcpRow).join('') : empty(tt('暂无已连接的 MCP 服务', 'No MCP servers connected'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="mcp-add">${icon('plus', 14)}${tt('添加 MCP 服务…', 'Add an MCP server…')}</button></div>`
     // ── external agents ──
     const agents = (acp && acp.agents) || []
@@ -274,30 +268,156 @@ async function channelSettings(account) {
 }
 
 // ── MCP servers ──
+// A server: its state (what its last test found), its switch, and its tools, each with a switch.
+function mcpRow(s) {
+    const ch = s.checked, own = s.from !== 'catalog'
+    const listed = ch && ch.ok ? ch.tools || [] : null
+    const off = new Set(s.tools_off || [])
+    const on = listed ? listed.filter((t) => !off.has(t.name)).length : 0
+    const state = s.enabled === false ? mark(tt('已关闭', 'off'), 'off')
+        : !ch ? mark(tt('未测试', 'not tested'), 'none')
+        : !ch.ok ? mark(tt('连接失败', 'failed'), 'failed')
+        : mark(off.size ? tt(`${on}/${listed.length} 个工具`, `${on}/${listed.length} tools`) : tt(`${listed.length} 个工具`, `${listed.length} tool${listed.length === 1 ? '' : 's'}`), 'eff')
+    const more = ch && !ch.ok ? `<div class="ld"><p class="c-failed">${esc(ch.error)}</p>${ch.fix ? `<small class="fix">${esc(ch.fix)}</small>` : ''}</div>`
+        : listed && listed.length ? `<details class="ld mcp-tools" data-tools-of="${esc(s.name)}"${openTools.has(s.name) ? ' open' : ''}><summary>${tt('工具', 'Tools')}<span>${esc(tt(`${when(ch.at)} 测试`, `tested ${when(ch.at)}`))}</span></summary><ul>${listed.map((t) => `<li>${toggle(!off.has(t.name), t.name, `data-act="mcp-tool" data-arg="${esc(s.name)}" data-tool="${esc(t.name)}"`)}<span><code>${esc(t.name)}</code>${t.description ? ` <small>${esc(t.description)}</small>` : ''}</span></li>`).join('')}</ul></details>` : ''
+    return row({ title: esc(s.title || s.name), sub: esc([s.title && s.title !== s.name ? s.name : '', s.target].filter(Boolean).join(' · ')), marks: state,
+        actions: act(tt('测试', 'Test'), 'mcp-test', s.name) + (own ? act(tt('编辑…', 'Edit…'), 'mcp-edit', s.name) : '') + act(tt('移除', 'Remove'), 'mcp-remove', s.name, { danger: true })
+            + toggle(s.enabled !== false, tt('启用', 'Enabled'), `data-act="mcp-enable" data-arg="${esc(s.name)}"`),
+        more })
+}
+// Environment variables (KEY=value) and headers (Name: value), one row each; a kept one is blank.
+const KV = () => ({ env: ['=', 'API_KEY', tt('添加变量', 'Add variable'), tt('环境变量', 'Environment')], headers: [':', 'Authorization', tt('添加请求头', 'Add header'), tt('请求头', 'Headers')] })
+const kvRow = (kind, key = '', kept = false) => `<div class="kvr"><input class="field" data-k spellcheck="false" value="${esc(key)}" placeholder="${KV()[kind][1]}" aria-label="${tt('名称', 'Name')}"><input class="field" data-v type="password" autocomplete="off" placeholder="${kept ? tt('已保存', 'saved') : tt('值', 'value')}" aria-label="${tt('值', 'Value')}">${ic('close', tt('移除', 'Remove'), { attrs: 'data-kv-del' })}</div>`
+const kv = (kind, keys = [], kept = false) => `<div class="kvl"><span>${KV()[kind][3]}</span><div class="kv" data-kv="${kind}">${keys.map((k) => kvRow(kind, k, kept)).join('')}<button type="button" class="lb" data-kv-add>${icon('plus', 12)}${KV()[kind][2]}</button></div></div>`
+const kvValues = (d, kind) => Object.fromEntries($$(`[data-kv="${kind}"] .kvr`, d).map((r) => [r.querySelector('[data-k]').value.trim(), r.querySelector('[data-v]').value]).filter(([k]) => k).map(([k, v]) => [k, v === '' ? null : v]))
+function wireKv(d) {
+    d.addEventListener('click', (e) => {
+        const add = e.target.closest('[data-kv-add]'), del = e.target.closest('[data-kv-del]')
+        if (add) { add.insertAdjacentHTML('beforebegin', kvRow(add.closest('[data-kv]').dataset.kv)); add.previousElementSibling.querySelector('[data-k]').focus() }
+        if (del) del.closest('.kvr').remove()
+    })
+    // lines pasted into a name (KEY=value of an .env file) become rows
+    d.addEventListener('paste', (e) => {
+        const k = e.target.closest && e.target.closest('[data-k]')
+        if (!k) return
+        const box = k.closest('[data-kv]'), cut = KV()[box.dataset.kv][0], text = e.clipboardData.getData('text')
+        if (!text.includes(cut)) return
+        e.preventDefault()
+        let at = k.closest('.kvr')
+        Object.entries(pairs(text, cut)).forEach(([key, value], i) => {
+            if (i) { at.insertAdjacentHTML('afterend', kvRow(box.dataset.kv)); at = at.nextElementSibling }
+            at.querySelector('[data-k]').value = key; at.querySelector('[data-v]').value = value
+        })
+    })
+}
+// the words of a command line, those with spaces quoted
+const line = (words) => words.map((w) => (/\s/.test(w) ? (w.includes('"') ? `'${w}'` : `"${w}"`) : w)).join(' ')
+// a command and its variables, or an address and its headers; `s`: the server being changed
+function mcpFields(s = null) {
+    const stdio = !s || s.transport === 'stdio'
+    return `<div data-command${stdio ? '' : ' hidden'}><label><span>${tt('命令', 'Command')}</span><input class="field" data-line spellcheck="false" value="${esc(s && stdio ? line([s.command, ...(s.args || [])]) : '')}" placeholder="npx -y @modelcontextprotocol/server-everything"></label>${kv('env', s && stdio ? s.env : [], !!s)}</div>
+<div data-url${stdio ? ' hidden' : ''}><label><span>${tt('地址', 'URL')}</span><input class="field" data-address spellcheck="false" value="${esc(s && !stdio ? s.url : '')}" placeholder="https://example.com/mcp"></label>${kv('headers', s && !stdio ? s.headers : [], !!s)}</div>`
+}
+const ways = (names, at) => `<div role="radiogroup" aria-label="${tt('连接方式', 'Transport')}" class="seg wide">${names.map(([way, label]) => `<button type="button" role="radio" aria-checked="${way === at}" data-way="${way}">${label}</button>`).join('')}</div>`
+const fieldsBody = (d, way) => (way === 'command'
+    ? (() => { const w = argv(d.querySelector('[data-line]').value); return { command: w[0], args: w.slice(1), env: kvValues(d, 'env') } })()
+    : { url: d.querySelector('[data-address]').value.trim(), headers: kvValues(d, 'headers') })
+// Add each, then connect to it: [{name, tools}] or [{name, error, fix}].
+async function addAndTest(d, bodies) {
+    const out = []
+    for (const body of bodies) {
+        busy(d, tt(`正在添加 ${body.title || body.name || ''}…`, `Adding ${body.title || body.name || ''}…`))
+        const r = await post('/api/app/mcp', { action: 'add', ...body })
+        if (!r.ok) { out.push({ name: body.title || body.name || '', error: r.error, fix: r.fix }); continue }
+        const name = r.data.result.name
+        busy(d, tt(`正在连接 ${name}…`, `Connecting to ${name}…`))
+        const t = await post('/api/app/mcp', { action: 'test', name })
+        out.push(t.ok ? { name, tools: t.data.result.tools.length } : { name, error: t.error, fix: t.fix })
+    }
+    return out
+}
+// What adding (or saving) came to: closed when every server answered, else said in the dialog.
+function settled(d, results) {
+    const bad = results.filter((x) => x.error)
+    if (!bad.length) {
+        closeDialog()
+        toast(results.length === 1 ? tt(`已连接 ${results[0].name}：${results[0].tools} 个工具`, `Connected ${results[0].name}: ${results[0].tools} tool${results[0].tools === 1 ? '' : 's'}`)
+            : tt(`已连接 ${results.length} 个 MCP 服务`, `Connected ${results.length} MCP servers`))
+        return c.reload()
+    }
+    d.querySelector('.res').innerHTML = results.map((x) => (x.error ? `<span class="c-failed">✕ ${esc(x.name)}：${esc(x.error)}</span>${x.fix ? `<small class="fix">${esc(x.fix)}</small>` : ''}` : `<span class="c-done">✓ ${esc(x.name)}</span>`)).join('<br>')
+    d.querySelector('[data-default]').hidden = true
+    const close = d.querySelector('[data-no]')
+    close.textContent = tt('关闭', 'Close')
+    close.onclick = () => { closeDialog(); c.reload() }
+}
 function mcpAdd() {
     const d = dialog(`<h5>${tt('添加 MCP 服务', 'Add an MCP server')}</h5>
-<label><span>${tt('名字', 'Name')}</span><input class="field" data-name spellcheck="false" placeholder="units" pattern="[a-z0-9-]+"></label>
-<div role="radiogroup" aria-label="${tt('连接方式', 'Transport')}" class="seg wide"><button type="button" role="radio" aria-checked="true" data-way="command">${tt('本地命令', 'Local command')}</button><button type="button" role="radio" aria-checked="false" data-way="url">${tt('远程地址', 'Remote URL')}</button></div>
-<div data-command><label><span>${tt('命令', 'Command')}</span><input class="field" data-line spellcheck="false" placeholder="npx -y @modelcontextprotocol/server-everything"></label>
-<label><span>${tt('环境变量', 'Environment')}</span><textarea class="field" data-env rows="2" spellcheck="false" placeholder="KEY=value"></textarea></label></div>
-<div data-url hidden><label><span>${tt('地址', 'Address')}</span><input class="field" data-address spellcheck="false" placeholder="https://example.com/mcp"></label>
-<label><span>${tt('请求头', 'Headers')}</span><textarea class="field" data-headers rows="2" spellcheck="false" placeholder="Authorization: Bearer …"></textarea></label></div>
-<p class="note">${tt('名字：小写字母、数字、连字符', 'Name: lowercase letters, digits and hyphens')}</p>` + foot(tt('添加并测试', 'Add and test')))
-    let way = 'command'
+${ways([['command', tt('命令', 'Command')], ['url', tt('地址', 'URL')], ['json', 'JSON']], 'command')}
+<div data-form><label><span>${tt('名字', 'Name')}</span><input class="field" data-name spellcheck="false" placeholder="${tt('可选', 'optional')}" pattern="[a-z0-9-]+"></label>${mcpFields()}</div>
+<div data-json hidden><textarea class="field" data-text rows="6" spellcheck="false" aria-label="JSON" placeholder='{ "mcpServers": { "name": { "command": "npx", "args": ["-y", "…"] } } }'></textarea><div data-found></div></div>` + foot(tt('添加并测试', 'Add and test')))
+    let way = 'command', found = null
+    const yes = d.querySelector('[data-default]')
+    const label = () => { yes.textContent = way !== 'json' ? tt('添加并测试', 'Add and test') : found ? tt(`添加并测试 ${found.length} 个`, `Add and test ${found.length}`) : tt('下一步', 'Next') }
+    radios(d.querySelector('[role="radiogroup"]'), (b) => {
+        way = b.dataset.way
+        d.querySelector('[data-form]').hidden = way === 'json'
+        d.querySelector('[data-json]').hidden = way !== 'json'
+        if (way !== 'json') { d.querySelector('[data-command]').hidden = way !== 'command'; d.querySelector('[data-url]').hidden = way !== 'url' }
+        label()
+    })
+    d.querySelector('[data-text]').addEventListener('input', () => { found = null; d.querySelector('[data-found]').innerHTML = ''; label() })
+    wireKv(d)
+    d.querySelector('[data-no]').onclick = closeDialog
+    press(yes, async () => {
+        if (way !== 'json') {
+            const body = { name: d.querySelector('[data-name]').value.trim(), ...fieldsBody(d, way) }
+            return settled(d, await addAndTest(d, [body]))
+        }
+        if (!found) {
+            // 1. what the JSON holds, each with a name to change and the values it still needs
+            busy(d, tt('正在读取…', 'Reading…'))
+            const r = await post('/api/app/mcp', { action: 'parse', json: d.querySelector('[data-text]').value })
+            if (!r.ok) return fail(d, r)
+            found = r.data.result
+            d.querySelector('.res').innerHTML = ''
+            d.querySelector('[data-found]').innerHTML = found.map((x, i) => `<div class="mcp-pick" data-i="${i}"><label class="check"><input type="checkbox" data-use${x.exists ? ' disabled' : ' checked'}><span><b>${esc(x.title)}</b><small>${esc(x.url || line([x.command, ...(x.args || [])]))}</small></span></label>
+<label><span>${tt('名字', 'Name')}</span><input class="field" data-pname spellcheck="false" value="${esc(x.name)}">${x.exists ? mark(tt('已存在', 'exists'), 'prop') : ''}</label>
+${(x.needs || []).map((k) => `<label><span>${esc(k)}</span><input class="field" data-need="${esc(k)}" type="password" autocomplete="off" placeholder="${tt('值', 'value')}"></label>`).join('')}</div>`).join('')
+            $$('[data-pname]', d).forEach((n) => n.addEventListener('input', () => { const use = n.closest('.mcp-pick').querySelector('[data-use]'); use.disabled = false; use.checked = true }))
+            label()
+            return
+        }
+        // 2. the ones chosen, with what was filled in
+        const bodies = $$('.mcp-pick', d).filter((box) => box.querySelector('[data-use]').checked).map((box) => {
+            const x = found[+box.dataset.i], given = Object.fromEntries($$('[data-need]', box).map((n) => [n.dataset.need, n.value]))
+            const name = box.querySelector('[data-pname]').value.trim()
+            return x.url ? { name, title: x.title, url: x.url, headers: { ...x.headers, ...given } } : { name, title: x.title, command: x.command, args: x.args, env: { ...x.env, ...given } }
+        })
+        if (!bodies.length) return fail(d, { error: tt('先选一个。', 'Choose one first.') })
+        return settled(d, await addAndTest(d, bodies))
+    })
+}
+
+// Change a server: what it is called, what starts it or where it is, its variables or headers.
+async function mcpEdit(name) {
+    const got = await get('/api/app/mcp')
+    const s = got && (got.servers || []).find((x) => x.name === name)
+    if (!s) return said(failed.get('/api/app/mcp') || { error: tt('这个 MCP 服务已不存在。', 'This MCP server no longer exists.') })
+    const d = dialog(`<h5>${tt('编辑', 'Edit')} · ${esc(s.title || s.name)}</h5>
+<label><span>${tt('显示名', 'Title')}</span><input class="field" data-title spellcheck="false" value="${esc(s.title || s.name)}"></label>
+${ways([['command', tt('命令', 'Command')], ['url', tt('地址', 'URL')]], s.transport === 'http' ? 'url' : 'command')}${mcpFields(s)}` + foot(tt('保存并测试', 'Save and test')))
+    let way = s.transport === 'http' ? 'url' : 'command'
     radios(d.querySelector('[role="radiogroup"]'), (b) => { way = b.dataset.way; d.querySelector('[data-command]').hidden = way !== 'command'; d.querySelector('[data-url]').hidden = way !== 'url' })
+    wireKv(d)
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
-        const name = d.querySelector('[data-name]').value.trim()
-        const words_ = argv(d.querySelector('[data-line]').value)
-        const body = way === 'command' ? { command: words_[0], args: words_.slice(1), env: pairs(d.querySelector('[data-env]').value, '=') } : { url: d.querySelector('[data-address]').value.trim(), headers: pairs(d.querySelector('[data-headers]').value, ':') }
-        busy(d, tt('正在添加…', 'adding…'))
-        const r = await post('/api/app/mcp', { action: 'add', name, ...body })
+        busy(d, tt('正在保存…', 'Saving…'))
+        const r = await post('/api/app/mcp', { action: 'update', name, title: d.querySelector('[data-title]').value.trim(), ...fieldsBody(d, way) })
         if (!r.ok) return fail(d, r)
-        busy(d, tt('已添加，正在获取工具列表…', 'Added; fetching tools…'))
+        busy(d, tt(`正在连接 ${name}…`, `Connecting to ${name}…`))
         const t = await post('/api/app/mcp', { action: 'test', name })
-        if (!t.ok) { fail(d, { error: tt('已添加，但连接失败：', 'Added, but connection failed: ') + (t.error || ''), fix: t.fix }); d.querySelector('[data-default]').hidden = true; d.querySelector('[data-no]').textContent = tt('关闭', 'Close'); d.querySelector('[data-no]').onclick = () => { closeDialog(); c.reload() }; return }
-        tools.set(name, t.data.result)
-        closeDialog(); toast(tt(`已连接 ${name}：${t.data.result.tools.length} 个工具`, `Connected ${name}: ${t.data.result.tools.length} tool${t.data.result.tools.length === 1 ? '' : 's'}`)); c.reload()
+        return settled(d, [t.ok ? { name, tools: t.data.result.tools.length } : { name, error: t.error, fix: t.fix }])
     })
 }
 
@@ -381,6 +501,11 @@ function sourceRemove(id) {
     })
 }
 
+// Which servers show their tools stays as the page is drawn again.
+export function wire(ctx, pane) {
+    $$('details[data-tools-of]', pane).forEach((d) => d.addEventListener('toggle', () => { if (d.open) openTools.add(d.dataset.toolsOf); else openTools.delete(d.dataset.toolsOf) }))
+}
+
 export function actions() {
     on('channel-add', () => connect(kinds.length === 1 ? { kind: kinds[0].kind } : {}))
     on('channel-step', async (n) => {
@@ -408,15 +533,23 @@ export function actions() {
         toast(tt('已批准', 'Approved')); return c.reload()
     })
     on('mcp-add', mcpAdd)
+    on('mcp-edit', (n) => mcpEdit(n.dataset.arg))
     on('mcp-test', async (n) => {
         const r = await post('/api/app/mcp', { action: 'test', name: n.dataset.arg })
-        if (!r.ok) { tools.delete(n.dataset.arg); return said(r, tt('连接失败', 'Connection failed')) }
-        tools.set(n.dataset.arg, r.data.result)
+        if (!r.ok) return c.reload() // the row says why
         toast(tt(`连接成功，${r.data.result.tools.length} 个工具（${r.data.result.seconds} 秒）`, `Connected: ${r.data.result.tools.length} tool${r.data.result.tools.length === 1 ? '' : 's'} (${r.data.result.seconds} s)`))
         return c.reload()
     })
     on('mcp-enable', async (n) => {
-        const r = await post('/api/app/mcp', { action: n.dataset.on === '1' ? 'enable' : 'disable', name: n.dataset.arg })
+        const r = await post('/api/app/mcp', { action: n.getAttribute('aria-checked') === 'true' ? 'disable' : 'enable', name: n.dataset.arg })
+        if (!r.ok) return said(r)
+        return c.reload()
+    })
+    on('mcp-tool', async (n) => {
+        // the server's tools that are off once this one is switched
+        const box = n.closest('[data-tools-of]')
+        const off = $$('[data-tool]', box).filter((t) => (t === n) === (t.getAttribute('aria-checked') === 'true')).map((t) => t.dataset.tool)
+        const r = await post('/api/app/mcp', { action: 'tools', name: n.dataset.arg, off })
         if (!r.ok) return said(r)
         return c.reload()
     })
@@ -424,7 +557,7 @@ export function actions() {
         if (!(await confirm({ title: tt(`移除 MCP 服务 ${n.dataset.arg}？`, `Remove the MCP server ${n.dataset.arg}?`), text: tt('它的工具不再可用；存下的密钥一起去掉。', 'Its tools are no longer available; the secrets kept for it go too.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await post('/api/app/mcp', { action: 'remove', name: n.dataset.arg })
         if (!r.ok) return said(r)
-        tools.delete(n.dataset.arg); return c.reload()
+        openTools.delete(n.dataset.arg); return c.reload()
     })
     on('acp-add', acpAdd)
     on('acp-test', async (n) => {
