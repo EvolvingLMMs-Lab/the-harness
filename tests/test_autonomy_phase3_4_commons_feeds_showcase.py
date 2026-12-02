@@ -353,6 +353,35 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         item = life.inbox.get_nowait()
         self.assertEqual(item, ("turn_settled", "main", "dialogue"))
 
+    def test_07_spaces_overview_includes_commons_peers_with_strict_l4_isolation(self):
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_overview")
+        self.closables.append(commons)
+        commons.register_member("self-bot", "SelfBot", presence="reading", online=True)
+        commons.register_member("milo", "Milo", presence="drinking tea by the window", online=True)
+        commons.register_member("offline-bot", "Ghost", presence="away", online=False)
+
+        ident = Identity("self-bot")
+        ident.rename("SelfBot")
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        self.closables.append(life)
+
+        # Private main chat sees #lounge and online peer Milo (excluding self and offline peers)
+        overview = life._resolve_context_provider("spaces_overview", "main")
+        self.assertIn("Local Commons:", overview)
+        self.assertIn("#lounge (0 msgs)", overview)
+        self.assertIn("Milo (drinking tea by the window)", overview)
+        self.assertNotIn("SelfBot", overview)
+        self.assertNotIn("Ghost", overview)
+
+        # Strict L4 isolation: shared chat receives empty string (zero bytes)
+        life.chats.ensure("place-commons-room-lounge", kind="place", title="Lounge", place="commons", thing="room:lounge")
+        shared_overview = life._resolve_context_provider("spaces_overview", "place-commons-room-lounge")
+        self.assertEqual(shared_overview, "")
+
 
 if __name__ == "__main__":
     import unittest

@@ -2006,22 +2006,56 @@ class Life:
                 lines.append(f"- [{' | '.join(meta_bits)}] {what}{due_bit}{note_bit}")
             return "\n".join(lines)
         if provider == "spaces_overview":
+            sections: list[str] = []
             snaps = self.chats.recent_snapshot(limit=8, now=now, exclude=chat)
-            if not snaps:
-                return ""
-            lines = ["Recent conversations:"]
-            for s in snaps:
-                who = s.get("last_speaker") or "activity"
-                elapsed = s.get("elapsed") or ""
-                tag = "shared" if s.get("shared") else (s.get("kind") or "chat")
-                unread = f", {s['unread']} unread" if s.get("unread") else ""
-                preview = f': "{s["preview"]}"' if s.get("preview") else ""
-                lines.append(
-                    f"- {s['title']} ({s['chat']}, {tag}, last: {who}"
-                    + (f" {elapsed}" if elapsed else "")
-                    + f"{unread}){preview}"
-                )
-            return "\n".join(lines)
+            if snaps:
+                lines = ["Recent conversations:"]
+                for s in snaps:
+                    who = s.get("last_speaker") or "activity"
+                    elapsed = s.get("elapsed") or ""
+                    tag = "shared" if s.get("shared") else (s.get("kind") or "chat")
+                    unread = f", {s['unread']} unread" if s.get("unread") else ""
+                    preview = f': "{s["preview"]}"' if s.get("preview") else ""
+                    lines.append(
+                        f"- {s['title']} ({s['chat']}, {tag}, last: {who}"
+                        + (f" {elapsed}" if elapsed else "")
+                        + f"{unread}){preview}"
+                    )
+                sections.append("\n".join(lines))
+            if self.commons_space is not None:
+                try:
+                    c_rooms = self.commons_space.list_rooms()
+                    c_members = self.commons_space.members()
+                except Exception:
+                    c_rooms, c_members = [], []
+                peers = [
+                    m for m in c_members
+                    if str(m.get("id") or "") != self.identity.id and m.get("online")
+                ]
+                if c_rooms or peers:
+                    c_lines = ["Local Commons:"]
+                    for r in c_rooms[:8]:
+                        cnt = int(r.get("message_count") or 0)
+                        if cnt > 0:
+                            last_at = r.get("last_at")
+                            el = _format_elapsed(max(0.0, now - float(last_at))) if isinstance(last_at, (int, float)) else ""
+                            who = r.get("last_speaker") or "someone"
+                            prev = f': "{r["last_preview"]}"' if r.get("last_preview") else ""
+                            c_lines.append(
+                                f"- #{r['id']} ({cnt} msgs, last: {who}"
+                                + (f" {el}" if el else "")
+                                + f"){prev}"
+                            )
+                        else:
+                            c_lines.append(f"- #{r['id']} (0 msgs)")
+                    if peers:
+                        peer_bits = [
+                            f"{m['name']} ({m['presence']})" if m.get("presence") else str(m["name"])
+                            for m in peers[:12]
+                        ]
+                        c_lines.append("- Online peers: " + ", ".join(peer_bits))
+                    sections.append("\n".join(c_lines))
+            return "\n\n".join(sections)
         if provider == "norms":
             active_norms = [n for n in self.norms if n.get("status", "active") == "active"]
             if not active_norms:
