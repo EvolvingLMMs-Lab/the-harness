@@ -636,6 +636,11 @@ def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> li
     return out
 
 
+_INTERNAL_META_VERBS = frozenset({
+    "tree_evolve", "learn_skill", "remember", "forget", "intend", "norm", "persona", "place_policy", "note_parent", "reaction",
+})
+
+
 def _is_quiet_bg_record(record: dict) -> bool:
     """True for low-signal background autonomy records that fold together in history
     (1:1 semantic parity with Web `chat.js` `foldQuietBackground`)."""
@@ -643,13 +648,22 @@ def _is_quiet_bg_record(record: dict) -> bool:
     if ev == "event":
         data = record.get("data") if isinstance(record.get("data"), dict) else {}
         return not (data.get("text") and (data.get("name") or data.get("from")))
-    if ev == "reaction":
+    if ev in ("reaction", "learned", "review"):
         return True
     if ev == "woken":
         whys = [str(w) for w in (record.get("why") or [])]
         return "resumed_after_restart" not in whys
     if ev == "done" and record.get("note"):
         return True
+    return False
+
+
+def _is_internal_meta_action(record: dict) -> bool:
+    ev = record.get("event")
+    if ev == "action":
+        return str(record.get("verb") or "") in _INTERNAL_META_VERBS
+    if ev == "outcome":
+        return str(record.get("verb") or "") in _INTERNAL_META_VERBS and record.get("end") == "done"
     return False
 
 
@@ -688,11 +702,11 @@ def fold_quiet_records(records: list) -> list:
     def _flush() -> None:
         if not run:
             return
-        if len(run) == 1:
+        if len(run) == 1 and run[0].get("event") not in ("learned", "review") and not _is_internal_meta_action(run[0]):
             out.append(run[0])
             run.clear()
             return
-        events = wakes = reactions = dones = skill_steps = cell_steps = direct_actions = 0
+        events = wakes = reactions = dones = skill_steps = cell_steps = direct_actions = learned = meta_actions = 0
         last_event = ""
         for item in run:
             ev = item.get("event")
@@ -706,14 +720,20 @@ def fold_quiet_records(records: list) -> list:
                 reactions += 1
             elif ev == "done":
                 dones += 1
+            elif ev in ("learned", "review"):
+                learned += 1
             elif ev == "task_step":
                 if item.get("kind") == "skill":
                     skill_steps += 1
                 elif item.get("kind") == "cell":
                     cell_steps += 1
             elif ev == "action":
-                direct_actions += 1
+                if _is_internal_meta_action(item):
+                    meta_actions += 1
+                else:
+                    direct_actions += 1
         steps = skill_steps or cell_steps or direct_actions
+        updates = max(learned, meta_actions) if (learned or meta_actions) else 0
         out.append({
             "event": "quiet_cluster",
             "seq": run[0].get("seq"),
@@ -723,6 +743,7 @@ def fold_quiet_records(records: list) -> list:
             "reactions": reactions,
             "dones": dones,
             "steps": steps,
+            "updates": updates,
             "last_event": last_event,
             "count": len(run),
         })
@@ -735,7 +756,7 @@ def fold_quiet_records(records: list) -> list:
             out.append(row)
             continue
         ev = row.get("event")
-        if ev in QUIET and ev not in ("woken", "done", "event", "reaction", "task_step", "action", "outcome"):
+        if ev in QUIET and ev not in ("woken", "done", "event", "reaction", "learned", "review", "task_step", "action", "outcome"):
             # Transparent bookkeeping (turn_started, model_request, etc.) does not break a silent wake.
             continue
         if ev == "woken" and _is_quiet_bg_record(row):
@@ -743,7 +764,7 @@ def fold_quiet_records(records: list) -> list:
             wake_buf = [row]
             continue
         if wake_buf is not None:
-            if _is_quiet_bg_step(row):
+            if _is_quiet_bg_step(row) or ev in ("learned", "review") or _is_internal_meta_action(row):
                 wake_buf.append(row)
                 continue
             if ev == "done":
@@ -762,7 +783,7 @@ def fold_quiet_records(records: list) -> list:
             wake_buf = None
             out.append(row)
             continue
-        if _is_quiet_bg_record(row):
+        if _is_quiet_bg_record(row) or _is_internal_meta_action(row):
             run.append(row)
         else:
             _flush()
@@ -790,6 +811,7 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         reactions = int(record.get("reactions") or 0)
         dones = int(record.get("dones") or 0)
         steps = int(record.get("steps") or 0)
+        updates = int(record.get("updates") or 0)
         count = int(record.get("count") or 0)
         last_ev = str(record.get("last_event") or "")
         parts = []
@@ -804,7 +826,9 @@ def lines(record, *, thinking: str = "collapsed") -> list:
             parts.append("1 silent turn" if dones == 1 else f"{dones} silent turns")
         if steps:
             parts.append("1 step" if steps == 1 else f"{steps} steps")
-        label = "background" if (wakes or dones or steps) else "events"
+        if updates:
+            parts.append("1 update" if updates == 1 else f"{updates} updates")
+        label = "background" if (wakes or dones or steps) else ("internal" if updates and not events else "events")
         summary = " · ".join(parts) or f"{count} items"
         return [(f"— {label} · {summary}", "dim")]
     if kind == "notice":

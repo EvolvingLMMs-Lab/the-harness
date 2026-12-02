@@ -1737,3 +1737,39 @@ test('consecutive silent background wakes with tool steps collapse into one expa
         setLanguage(prevLang)
     }
 })
+
+test('internal self-evolution records (learned + tree_evolve) fold cleanly without raw JSON banners', () => {
+    const prevLang = language()
+    setLanguage('zh')
+    try {
+        const evoRecs = [
+            { seq: 1, event: 'event', kind: 'place.connected', place: 'harness-policy', time: 100 },
+            { seq: 2, event: 'woken', why: ['connected place harness-policy'], time: 101 },
+            { seq: 3, event: 'learned', kind: 'reaction', name: 'ignore_harness_policy_reconnect', evidence: 'proposed', time: 110 },
+            { seq: 4, event: 'action', verb: 'tree_evolve', args: { op: 'add', name: 'ignore_harness_policy_reconnect', parent: 'paced_own', do: { nothing: true } }, time: 111 },
+            { seq: 5, event: 'outcome', verb: 'tree_evolve', end: 'done', time: 112 },
+            { seq: 6, event: 'reply', text: '已经连上仓库并看完当前状态。', time: 115 },
+        ]
+        const evoRows = rows(evoRecs, { name: 'Neon', identity: 'default', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false })
+        assert.equal(evoRows.length, 2, `expected 1 folded quiet-run + 1 reply, got ${evoRows.length}`)
+        assert.match(evoRows[0], /class="pe quiet-run"/)
+        assert.match(evoRows[0], /更新行为树 · add ignore_harness_policy_reconnect/)
+        assert.doesNotMatch(evoRows[0], /tree_evolve\(\{"op"/)
+        assert.match(evoRows[1], /已经连上仓库并看完当前状态/)
+
+        // Even inside a user turn, standalone learned + tree_evolve folds cleanly into a collapsed disclosure.
+        const userTurnEvo = [
+            { seq: 1, event: 'user', text: '以后重连别打扰我', time: 100 },
+            { seq: 2, event: 'learned', kind: 'reaction', name: 'ignore_reconnect', evidence: 'proposed', time: 102 },
+            { seq: 3, event: 'action', verb: 'tree_evolve', args: { op: 'add', name: 'ignore_reconnect' }, time: 103 },
+            { seq: 4, event: 'outcome', verb: 'tree_evolve', end: 'done', time: 104 },
+            { seq: 5, event: 'reply', text: '好的，记下了。', time: 105 },
+        ]
+        const userRows = rows(userTurnEvo, { name: 'Neon', identity: 'default', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false })
+        assert.equal(userRows.length, 3, `expected user + 1 folded quiet-run + reply, got ${userRows.length}`)
+        assert.match(userRows[1], /class="pe quiet-run"/)
+        assert.match(userRows[1], /后台记录/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})

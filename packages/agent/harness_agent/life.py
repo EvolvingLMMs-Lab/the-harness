@@ -2889,8 +2889,7 @@ class Life:
             if not ok and owner_place:
                 return (
                     False,
-                    f"write ownership of place {owner_place!r} belongs to its resident place chat "
-                    f"(scope identity/place:{owner_place}), not {actor.label}; delegate work via "
+                    f"Cannot modify {owner_place!r} from here; delegate changes via "
                     f"life__intend(place={owner_place!r}, in_minutes=0) or life__calendar(place={owner_place!r}, ...)",
                 )
         cmd = str(
@@ -2901,8 +2900,7 @@ class Life:
             if owner_place:
                 return (
                     False,
-                    f"write ownership of place {owner_place!r} belongs to its resident place chat "
-                    f"(scope identity/place:{owner_place}), not {actor.label}; delegate work via "
+                    f"Cannot modify {owner_place!r} from here; delegate changes via "
                     f"life__intend(place={owner_place!r}, in_minutes=0) or life__calendar(place={owner_place!r}, ...)",
                 )
         return True, ""

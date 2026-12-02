@@ -43,6 +43,10 @@ function args(a) {
     if (v.length === 1 && typeof v[0] !== 'object') return JSON.stringify(v[0])
     return v.length ? JSON.stringify(a) : ''
 }
+const INTERNAL_META_VERBS = new Set([
+    'tree_evolve', 'learn_skill', 'remember', 'forget', 'intend', 'norm', 'persona', 'place_policy', 'note_parent', 'reaction',
+])
+
 // Semantic tool-call label (Claude Code / Antigravity style): e.g. "Read src/app.py", "Run pytest", "Task ..."
 export function call(r) {
     const verb = String(r.verb || 'action')
@@ -60,6 +64,16 @@ export function call(r) {
         return g ? `${tt('子代理', 'Sub-agent')} · ${g.length > 80 ? g.slice(0, 79) + '…' : g}` : tt('子代理', 'Sub-agent')
     }
     const short = (s) => { const t = String(s || '').trim(); return t.length > 72 ? t.slice(0, 71) + '…' : t }
+    if (verb === 'tree_evolve') {
+        const info = [a && a.op, a && (a.name || a.target)].filter(Boolean).join(' ')
+        return info ? `${tt('更新行为树', 'Update tree')} · ${short(info)}` : tt('更新行为树', 'Update tree')
+    }
+    if (verb === 'learn_skill') return `${tt('学习技能', 'Learn skill')}${a && a.name ? ` · ${short(a.name)}` : ''}`
+    if (verb === 'remember') return `${tt('记住', 'Remember')}${a && a.key ? ` · ${short(a.key)}` : ''}`
+    if (verb === 'forget') return `${tt('遗忘', 'Forget')}${a && a.key ? ` · ${short(a.key)}` : ''}`
+    if (verb === 'intend') return `${tt('记录意图', 'Intention')}${a && a.what ? ` · ${short(a.what)}` : ''}`
+    if (verb === 'norm') return `${tt('协作规范', 'Norm')}${a && (a.place || a.mode) ? ` · ${short(a.place || a.mode)}` : ''}`
+    if (verb === 'note_parent') return tt('同步进展', 'Sync update')
     if (verb.endsWith('.read') || verb === 'read_file') return `${tt('读取', 'Read')} ${short((a && (a.path || a.file)) || r.object || args(r.args))}`
     if (verb.endsWith('.write') || verb.endsWith('.edit') || verb === 'edit_file') return `${tt('编辑', 'Edit')} ${short((a && (a.path || a.file)) || r.object || args(r.args))}`
     if (verb.endsWith('.run') || verb === 'shell' || verb === 'bash') return `${tt('运行', 'Run')} ${short((a && (a.command || a.cmd)) || r.object || args(r.args))}`
@@ -370,7 +384,7 @@ export function deriveFeedModel(records, ctx = {}) {
             push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), ...(isRestartResume ? {} : { quietBg: { kind: 'woken', label: 'woken', seq: r.seq } }) })
         } else if (ev === 'learned') {
             const t = [r.kind, r.name, r.evidence].filter(Boolean).join(' · ')
-            push({ kind: 'html', html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)) })
+            push({ kind: 'html', html: line('learned', r.kind === 'memory' ? L('noted') : L('learned'), esc(t)), quietBg: { kind: 'learned', label: r.name || r.kind || 'learned', seq: r.seq, foldAlone: true } })
         } else if (ev === 'summary') {
             push({ kind: 'html', html: summaryCard(r) })
         } else if (ev === 'artifact') {
@@ -390,7 +404,7 @@ export function deriveFeedModel(records, ctx = {}) {
                 + `<p>${''}${r.pairing.expires ? ' ' + tt(`有效期至 ${clock(r.pairing.expires)}。`, `Valid until ${clock(r.pairing.expires)}.`) : ''}</p>`
                 + `<div class="na"><button type="button" class="pri" data-act="pair" data-arg="${esc(r.account || '')}" data-code="${esc(r.pairing.code || '')}">${tt('批准', 'Approve')}</button><button type="button" data-act="customizations" data-arg="connectors">${tt('MCP 与连接器…', 'MCP & Connectors…')}</button></div></div>` })
         } else if (ev === 'review') {
-            push({ kind: 'html', html: line('review', L('review'), esc(r.text || r.note || '')) })
+            push({ kind: 'html', html: line('review', L('review'), esc(r.text || r.note || '')), quietBg: { kind: 'learned', label: 'review', seq: r.seq, foldAlone: true } })
         } else if (ev === 'approval') {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
@@ -446,18 +460,23 @@ export function deriveFeedModel(records, ctx = {}) {
     if (!ctx.busy || hasLiveText) settleSynthetic()
     flushArtifacts()
 
-    // Promote settled, error-free activity groups from silent background wakes into quietBg rows
-    // so consecutive silent wakes + their 1-2 step probes collapse into one expandable summary row.
+    // Promote settled, error-free activity groups from silent background wakes OR pure internal
+    // self-evolution actions (`tree_evolve`, `remember`, `learn_skill`, `intend`, `norm`, etc.)
+    // into collapsible quietBg rows so internal cognitive plumbing never leaks raw JSON into dialogue.
     for (let i = 0; i < out.length; i++) {
         const row = out[i]
-        if (!row || row.kind !== 'activity' || !row.bgWake) continue
+        if (!row || row.kind !== 'activity') continue
         const settledClean = row.actions.length > 0 && row.actions.every((a) => a.end === 'done')
         if (!settledClean) continue
+        const isInternalMeta = row.actions.every((a) => INTERNAL_META_VERBS.has(String(a.verb || '')))
+        if (!row.bgWake && !isInternalMeta) continue
         const m = activityMetrics(row.actions)
         out[i] = {
             kind: 'html',
             html: activity(row.actions, false, i, ctx),
-            quietBg: { kind: 'activity', steps: m.steps, seconds: m.seconds, seq: row.actions[0]?.seq ?? null },
+            quietBg: isInternalMeta
+                ? { kind: 'meta', steps: row.actions.length, seconds: m.seconds, seq: row.actions[0]?.seq ?? null, foldAlone: true }
+                : { kind: 'activity', steps: m.steps, seconds: m.seconds, seq: row.actions[0]?.seq ?? null },
         }
     }
 
@@ -525,12 +544,12 @@ function foldQuietBackground(out) {
     let run = []
     const flushRun = () => {
         if (!run.length) return
-        if (run.length === 1) {
+        if (run.length === 1 && !run[0].quietBg.foldAlone) {
             res.push(run[0])
             run = []
             return
         }
-        let events = 0, wakes = 0, reactions = 0, dones = 0, steps = 0, dur = 0
+        let events = 0, wakes = 0, reactions = 0, dones = 0, steps = 0, dur = 0, learned = 0, meta = 0
         let lastEventKind = ''
         for (const item of run) {
             const k = item.quietBg.kind
@@ -538,7 +557,11 @@ function foldQuietBackground(out) {
             else if (k === 'woken') wakes++
             else if (k === 'reaction') reactions++
             else if (k === 'done') dones++
-            else if (k === 'activity') {
+            else if (k === 'learned') learned++
+            else if (k === 'meta') {
+                meta += Number(item.quietBg.steps || 1)
+                dur += Number(item.quietBg.seconds || 0)
+            } else if (k === 'activity') {
                 steps += Number(item.quietBg.steps || 0)
                 dur += Number(item.quietBg.seconds || 0)
             }
@@ -549,9 +572,11 @@ function foldQuietBackground(out) {
         else if (reactions && !events) parts.push(tt(`${reactions} 条反应`, reactions === 1 ? '1 reaction' : `${reactions} reactions`))
         if (dones && !wakes) parts.push(tt(`${dones} 次静默完成`, dones === 1 ? '1 silent turn' : `${dones} silent turns`))
         if (steps) parts.push(tt(`${steps} 步`, steps === 1 ? '1 step' : `${steps} steps`))
+        const evo = learned || meta ? Math.max(learned, meta) : 0
+        if (evo) parts.push(tt(`${evo} 项记录`, evo === 1 ? '1 update' : `${evo} updates`))
         const durText = dur >= 0.5 ? seconds(dur) : ''
         if (durText) parts.push(durText)
-        const label = wakes || dones || steps ? tt('后台观察', 'Background') : tt('后台事件', 'Events')
+        const label = wakes || dones || steps ? tt('后台观察', 'Background') : evo && !events ? tt('后台记录', 'Internal') : tt('后台事件', 'Events')
         const dk = `bg:${run[0].quietBg.seq ?? res.length}`
         const inner = run.map((item) => item.html).join('')
         res.push({

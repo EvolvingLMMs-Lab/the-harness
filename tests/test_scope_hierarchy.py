@@ -85,10 +85,17 @@ class ScopeLatticeUnitTests(TestCase):
             self.assertEqual(can_write_folder(place_a, proj_a / "SelfLearning.lean", actor_folder=proj_a, registered_places=reg), (True, None))
             self.assertEqual(can_write_folder(place_a, proj_b / "app.py", actor_folder=proj_a, registered_places=reg), (False, "other"))
 
-            # Read-only shell inspection downward is allowed; mutating command in foreign place is caught.
+            # Read-only shell inspection downward is allowed (including powershell, cmd, python -c, pipes);
+            # mutating commands in a foreign place are still caught.
             self.assertIsNone(find_command_foreign_place(root, f'cd "{proj_a}" && git status', actor_folder=ws, registered_places=reg))
             self.assertIsNone(find_command_foreign_place(root, f'git -C "{proj_a}" log -n 5', actor_folder=ws, registered_places=reg))
+            self.assertIsNone(find_command_foreign_place(root, f'powershell -NoProfile -Command "Get-ChildItem \'{proj_a}\' | Select-Object Name"', actor_folder=ws, registered_places=reg))
+            self.assertIsNone(find_command_foreign_place(root, f'cmd /c dir "{proj_a}"', actor_folder=ws, registered_places=reg))
+            self.assertIsNone(find_command_foreign_place(root, f'python -c "import os; print(os.listdir(r\'{proj_a}\'))"', actor_folder=ws, registered_places=reg))
+            self.assertIsNone(find_command_foreign_place(root, f'cd "{proj_a}" && echo "=== src ===" && ls -la', actor_folder=ws, registered_places=reg))
             self.assertEqual(find_command_foreign_place(root, f'cd "{proj_a}" && lake build', actor_folder=ws, registered_places=reg), "sihan")
+            self.assertEqual(find_command_foreign_place(root, f'python -c "from pathlib import Path; Path(r\'{proj_a / "x.txt"}\').write_text(\'hi\')"', actor_folder=ws, registered_places=reg), "sihan")
+            self.assertEqual(find_command_foreign_place(root, f'powershell -Command "Remove-Item \'{proj_a / "a.txt"}\'"', actor_folder=ws, registered_places=reg), "sihan")
             self.assertEqual(find_command_foreign_place(place_a, f'echo hi > "{proj_b / "x.txt"}"', actor_folder=proj_a, registered_places=reg), "other")
 
 

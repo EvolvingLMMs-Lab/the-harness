@@ -21,8 +21,10 @@ Two unified axioms (zero `if chat == "main"` special cases):
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -33,14 +35,27 @@ from .chats import MAIN
 _READONLY_CMD_HEADS = frozenset({
     "ls", "dir", "cat", "type", "head", "tail", "less", "more", "wc", "stat", "file",
     "pwd", "rg", "grep", "egrep", "fgrep", "find", "fd", "tree", "which", "where", "readlink",
-    "realpath", "du", "df", "Get-ChildItem", "Get-Content", "Select-String", "get-childitem",
-    "get-content", "select-string",
+    "realpath", "du", "df", "echo", "printf", "sort", "uniq", "cut", "tr", "awk", "basename",
+    "dirname", "env", "export", "true", "false", "test", "[", "for", "do", "done", "in",
+    "get-childitem", "get-content", "select-string", "get-item", "test-path", "gci", "gc", "sls",
+    "select-object", "where-object", "sort-object", "measure-object", "format-table", "format-list",
+    "out-string", "write-output", "foreach-object", "%", "?",
 })
 _READONLY_GIT_SUBS = frozenset({
     "status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "ls-tree",
     "describe", "tag", "shortlog", "blame", "grep", "remote", "config",
 })
-_WRITE_SHELL_TOKENS = (">", ">>", "tee ", "sed -i", "rm ", "rmdir ", "del ", "mv ", "cp ", "mkdir ", "touch ", "chmod ", "chown ")
+_WRITE_SHELL_TOKENS = (
+    ">", ">>", "tee ", "sed -i", "perl -i", "rm ", "rmdir ", "del ", "erase ", "mv ", "cp ",
+    "mkdir ", "touch ", "chmod ", "chown ", "set-content", "add-content", "out-file",
+    "new-item", "remove-item", "move-item", "copy-item", "rename-item", "clear-content",
+)
+_PY_WRITE_MODULES = frozenset({"subprocess", "shutil", "ctypes", "urllib", "http", "socket"})
+_PY_WRITE_ATTRS = frozenset({
+    "write_text", "write_bytes", "unlink", "rmdir", "remove", "rename", "replace",
+    "mkdir", "makedirs", "system", "popen", "chmod", "chown", "truncate",
+})
+_PY_WRITE_BUILTINS = frozenset({"exec", "eval", "compile"})
 
 
 @dataclass(frozen=True)
@@ -192,27 +207,127 @@ def can_write_folder(
     return True, None
 
 
+def _python_snippet_is_readonly(code: str) -> bool:
+    """AST-based check: True iff an inline `python -c` snippet performs no writes or subprocesses."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".", 1)[0] in _PY_WRITE_MODULES:
+                    return False
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".", 1)[0] in _PY_WRITE_MODULES:
+                return False
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _PY_WRITE_ATTRS:
+                return False
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name):
+                if fn.id in _PY_WRITE_BUILTINS:
+                    return False
+                if fn.id == "open":
+                    # Only read-only modes allowed (default 'r' / 'rt' / 'rb').
+                    mode = None
+                    if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                        mode = node.args[1].value
+                    else:
+                        for kw in node.keywords:
+                            if kw.arg == "mode" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                                mode = kw.value.value
+                    if mode is not None and any(ch in mode for ch in ("w", "a", "x", "+")):
+                        return False
+    return True
+
+
+def _split_shell_tokens(seg: str) -> list[str]:
+    try:
+        tokens = shlex.split(seg, posix=not bool(re.search(r"[A-Za-z]:\\", seg)))
+        return [t.strip("\"'") if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
+    except ValueError:
+        return seg.split()
+
+
+def _unwrap_shell_wrapper(text: str) -> str:
+    """Unwrap outer `powershell -Command "..."`, `bash -lc "..."`, `cmd /c "..."` wrappers."""
+    cur = text.strip()
+    for _ in range(3):
+        parts = _split_shell_tokens(cur)
+        if len(parts) < 3:
+            break
+        head = os.path.basename(parts[0].strip("\"'")).lower()
+        if head in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+            for i, tok in enumerate(parts[1:], start=1):
+                if tok.lower() in ("-c", "-command") and i + 1 < len(parts):
+                    cur = " ".join(parts[i + 1:]).strip()
+                    break
+            else:
+                break
+        elif head in ("bash", "sh", "zsh"):
+            for i, tok in enumerate(parts[1:], start=1):
+                if tok in ("-c", "-lc") and i + 1 < len(parts):
+                    cur = parts[i + 1].strip()
+                    break
+            else:
+                break
+        elif head in ("cmd", "cmd.exe"):
+            for i, tok in enumerate(parts[1:], start=1):
+                if tok.lower() == "/c" and i + 1 < len(parts):
+                    cur = " ".join(parts[i + 1:]).strip()
+                    break
+            else:
+                break
+        else:
+            break
+    return cur
+
+
 def is_readonly_shell_command(command: str) -> bool:
-    """Conservative check: True only when every simple segment in `command` is clearly read-only."""
-    text = str(command or "").strip()
+    """Conservative check: True when every command segment is strictly read-only inspection."""
+    text = _unwrap_shell_wrapper(str(command or "").strip())
     if not text:
         return False
     low = text.lower()
     if any(tok in low for tok in _WRITE_SHELL_TOKENS):
         return False
+    # Handle `python -c "..."` before splitting on `;` so Python semicolons stay intact.
+    top_parts = _split_shell_tokens(text)
+    if top_parts:
+        top_head = os.path.basename(top_parts[0].strip("\"'")).lower()
+        if top_head in ("python", "python3", "python.exe", "py", "py.exe"):
+            for i, tok in enumerate(top_parts[1:], start=1):
+                if tok == "-c" and i + 1 < len(top_parts):
+                    return _python_snippet_is_readonly(top_parts[i + 1])
+            return False
     segments = [seg.strip() for seg in re.split(r"\s*(?:&&|\|\||;|\|)\s*", text) if seg.strip()]
     if not segments:
         return False
     for seg in segments:
-        parts = seg.split()
+        parts = _split_shell_tokens(seg)
         if not parts:
             continue
-        head = parts[0].strip("\"'")
+        head = os.path.basename(parts[0].strip("\"'"))
         head_low = head.lower()
         if head_low in ("cd", "set-location", "pushd", "popd"):
             continue
-        if head in _READONLY_CMD_HEADS or head_low in _READONLY_CMD_HEADS:
+        if head_low in _READONLY_CMD_HEADS:
             continue
+        if head_low == "sed":
+            if any(p == "-i" or p.startswith("-i") or p == "--in-place" for p in parts[1:]):
+                return False
+            continue
+        if head_low in ("python", "python3", "python.exe", "py", "py.exe"):
+            code_arg = None
+            for i, tok in enumerate(parts[1:], start=1):
+                if tok == "-c" and i + 1 < len(parts):
+                    code_arg = parts[i + 1]
+                    break
+            if code_arg is not None and _python_snippet_is_readonly(code_arg):
+                continue
+            return False
         if head_low == "git":
             sub = ""
             idx = 1
