@@ -89,10 +89,16 @@ class Calendar:
             raise ValueError("repeat is daily, weekly or nothing")
         if not str(title or "").strip():
             raise ValueError("an entry needs a title")
-        start = _time(at, self.life.clock())
+        now = self.life.clock()
+        start = _time(at, now)
+        end = None
+        if until not in (None, ""):
+            end = _time(until, start)
+            if end <= start:
+                raise ValueError("an entry ends after it starts")
         row = {"id": "c" + uuid.uuid4().hex[:8], "title": str(title).strip()[:200], "at": start,
-               "until": _time(until) if until else None, "kind": kind, "repeat": repeat, "by": by,
-               "chat": chat or MAIN, "note": str(note or "")[:500], "created": self.life.clock(), "done": None}
+               "until": end, "kind": kind, "repeat": repeat, "by": by,
+               "chat": chat or MAIN, "note": str(note or "")[:500], "created": now, "done": None}
         self._placed(row)
         with self._lock:
             self.entries.append(row)
@@ -111,13 +117,13 @@ class Calendar:
             row["done"] = now   # due() takes it for handled up to now
 
     def update(self, entry, *, by="owner", **changes) -> dict:
-        """Change a planned entry: any of title, at, until (None: no end), kind, repeat, note.
-        A new time makes it due again. When the owner moves something it planned itself, it
-        remembers that."""
-        unknown = set(changes) - {"title", "at", "until", "kind", "repeat", "note"}
+        """Change a planned entry: any of title, at, until (None: no end), kind, repeat, note,
+        outcome. A new time makes it due again. When the owner moves something it planned itself,
+        it remembers that."""
+        unknown = set(changes) - {"title", "at", "until", "kind", "repeat", "note", "outcome"}
         if unknown:
-            raise Problem(f"an entry has no {sorted(unknown)[0]}", "what can change is title, at, until, kind, repeat "
-                          "and note", code="calendar_field")
+            raise Problem(f"an entry has no {sorted(unknown)[0]}", "what can change is title, at, until, kind, repeat, "
+                          "note and outcome", code="calendar_field")
         with self._lock:
             kept = self._find(entry)
             before = kept["at"]
@@ -136,11 +142,14 @@ class Calendar:
                     raise Problem("repeat is daily, weekly or nothing", f"not {changes['repeat']!r}", code="calendar_repeat")
                 row["repeat"] = changes["repeat"]
             try:
+                now = self.life.clock()
                 if changes.get("at") not in (None, ""):
-                    row["at"], row["done"] = _time(changes["at"], self.life.clock()), None
+                    row["at"], row["done"] = _time(changes["at"], now), None
+                    row.pop("completed_at", None)
+                    row.pop("outcome", None)
                     self._placed(row)
                 if "until" in changes:
-                    row["until"] = _time(changes["until"]) if changes["until"] not in (None, "") else None
+                    row["until"] = _time(changes["until"], row["at"]) if changes["until"] not in (None, "") else None
             except (ValueError, TypeError):
                 raise Problem("a time is an ISO time (2026-11-26T15:00), HH:MM, or seconds",
                               f"not {changes.get('at') or changes.get('until')!r}", code="calendar_time") from None
@@ -149,6 +158,15 @@ class Calendar:
                               code="calendar_time")
             if "note" in changes:
                 row["note"] = str(changes["note"] or "")[:500]
+            if "outcome" in changes:
+                out_text = str(changes["outcome"] or "").strip()[:500]
+                if out_text:
+                    row["outcome"] = out_text
+                    if out_text.lower() != "in_progress":
+                        row["completed_at"] = self.life.clock()
+                else:
+                    row.pop("outcome", None)
+                    row.pop("completed_at", None)
             kept.clear()
             kept.update(row)
             row = kept
@@ -158,6 +176,91 @@ class Calendar:
                            f"{iso(before)}, to {iso(row['at'])}. Plan such things for times like that.")
         self.life.chats.record(row.get("chat") or MAIN, "calendar", action="changed", entry=row)
         return row
+
+    def record_outcome(self, entry_id: str, outcome: str, *, completed_at: float | None = None,
+                       note: str | None = None) -> dict | None:
+        """Record execution outcome and completion timestamp on a planned calendar block
+        without overwriting a richer outcome already written by the agent during the turn."""
+        out_text = str(outcome or "").strip()[:500]
+        if not out_text:
+            return None
+        ts = self.life.clock() if completed_at is None else float(completed_at)
+        with self._lock:
+            row = next((r for r in self.entries if r["id"] == entry_id), None)
+            if row is None:
+                return None
+            row["outcome"] = out_text
+            row["completed_at"] = ts
+            if note is not None and not (row.get("note") or "").strip():
+                row["note"] = str(note).strip()[:500]
+            self._save()
+            return dict(row)
+
+    def slot_snapshot(self, now: float | None = None) -> dict:
+        """Pure objective calendar occupancy snapshot at `now` for Blackboard & context:
+        - `calendar_active_block`: True if a non-missed, non-completed planned block covers `now`.
+        - `upcoming_blocks_today`: count of non-missed planned blocks starting later today.
+        - `free_slot_minutes`: minutes from `now` until next block (or end of today); 0 while active.
+        """
+        t = self.life.clock() if now is None else float(now)
+        day_start = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        day_end = day_start + 86400.0
+        window_start = day_start - 86400.0
+        window_end = day_end + 86400.0
+        active_block = None
+        upcoming_today = 0
+        next_block = None
+        with self._lock:
+            entries = [dict(r) for r in self.entries]
+        for row in entries:
+            step = {"daily": 86400.0, "weekly": 7 * 86400.0}.get(row.get("repeat"))
+            lasts = row["until"] - row["at"] if row.get("until") and row["until"] > row["at"] else 1800.0
+            times = [row["at"]]
+            if step:
+                first = row["at"] + max(0, int((window_start - lasts - row["at"]) // step)) * step
+                times = [at for at in (first + i * step for i in range(int((window_end - window_start + lasts) // step) + 2))
+                         if at >= row["at"]]
+            completed_at = row.get("completed_at")
+            missed_at = row.get("missed")
+            for at in times:
+                end = at + lasts
+                if end <= t or at >= window_end:
+                    continue
+                if missed_at and at <= missed_at:
+                    continue
+                if completed_at is not None and at <= float(completed_at) <= t:
+                    continue
+                occ = {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "start": at,
+                    "end": end,
+                    "has_end": bool(row.get("until")),
+                    "kind": row["kind"],
+                    "by": row["by"],
+                    "note": row.get("note") or "",
+                }
+                if at <= t < end:
+                    if active_block is None or at < active_block["start"]:
+                        active_block = occ
+                elif at > t:
+                    if at < day_end:
+                        upcoming_today += 1
+                    if next_block is None or at < next_block["start"]:
+                        next_block = occ
+        if active_block is not None:
+            free_minutes = 0
+        elif next_block is not None and next_block["start"] < day_end:
+            free_minutes = max(0, int((next_block["start"] - t) // 60))
+        else:
+            free_minutes = max(1, int((day_end - t) // 60)) if day_end > t else 0
+        return {
+            "active_block": active_block,
+            "calendar_active_block": active_block is not None,
+            "upcoming_blocks_today": upcoming_today,
+            "next_block": next_block,
+            "free_slot_minutes": free_minutes,
+        }
 
     def move(self, entry, at, *, until=None, by="owner") -> dict:
         return self.update(entry, by=by, at=at, **({"until": until} if until else {}))
@@ -317,8 +420,10 @@ class Calendar:
                                 "note": row.get("note") or "",
                                 "kind": row["kind"], "by": row["by"], "who": row["by"], "chat": row["chat"],
                                 "planned": True, "missed": missed,
-                                "outcome": "missed" if missed else "done" if row.get("done") and row["done"] >= at
-                                else None})
+                                **({"completed_at": row["completed_at"]} if row.get("completed_at") else {}),
+                                "outcome": "missed" if missed
+                                else (row.get("outcome") if (row.get("outcome") and (row.get("completed_at") or (row.get("done") and row["done"] >= at)))
+                                      else ("done" if row.get("done") and row["done"] >= at else None))})
         done = [{"id": f"log-{i}", "title": row.get("title") or row.get("what") or row.get("kind"),
                  "start": row.get("start", row["time"]), "end": row.get("end", row["time"] + 300),
                  "kind": row.get("kind", "record"), "by": "owner" if row.get("who") == "owner" else "agent",

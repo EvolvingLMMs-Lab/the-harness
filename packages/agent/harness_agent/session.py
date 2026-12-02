@@ -214,6 +214,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "repeat": {"type": "string", "description": "Optional repeat rule."},
                 "mine": {"type": "boolean", "description": "Schedule as an agent-owned entry."},
                 "note": {"type": "string", "description": "Optional note text."},
+                "outcome": {"type": "string", "description": "Optional outcome or completion summary (for update)."},
                 "id": {"type": "string", "description": "Calendar entry ID (for update/remove)."},
             },
             "additionalProperties": False,
@@ -655,8 +656,9 @@ class Session:
                     "  `decide()` via `answer_program`).",
                 ])
             lines.extend([
-                "- When woken autonomously and nothing needs to be said (including after silent inspection,",
-                "  tool troubleshooting, or saving memory/intentions), call `end_turn_silent(reason=...)`.",
+                "- Call `end_turn_silent(reason=...)` when you finish an autonomous turn without sending",
+                "  a message to this conversation (you may still act with tools, work in your space, or",
+                "  update your calendar before calling it).",
                 "- Speak naturally: never mention internal runtime/scheduler symbols (`e1`, `e2`,",
                 "  `after()`, `entries()`, `units`, `state()`, `end_turn_silent`) or post internal debugging",
                 "  monologues into user-facing replies.",
@@ -675,8 +677,8 @@ class Session:
             "- Reply in plain text (without XML tags) to communicate directly and end the turn.",
             "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
             "  environments, or call resident life tools, write a single <python>...</python> block.",
-            "- When you are woken autonomously and decide nothing needs to be said to anyone, reply with",
-            "  <done>brief reason</done> to end the turn silently.",
+            "- When finishing an autonomous turn without sending a message to this conversation, end with",
+            "  <done>brief note</done> (you may still act with tools beforehand).",
         ]
         if self._has_skill("agents"):
             lines.append("- Delegate to sub-agents (delegate(...)) only for genuinely parallel or isolated long-running work.")

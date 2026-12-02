@@ -120,6 +120,10 @@ FACTS = (
     "workspace_used_mb",
     "workspace_quota_mb",
     "workspace_usage_ratio",
+    "calendar_active_block",
+    "upcoming_blocks_today",
+    "free_slot_minutes",
+    "idle_backoff_ok",
 )
 
 PROTECTED_EVENTS = frozenset({
@@ -1404,7 +1408,10 @@ class Tree:
             scope_key = self._cooldown_scope(sit_view)
             active: list[dict[str, Any]] = []
 
-            def walk(parent: str | None) -> None:
+            def walk(parent: str | None) -> bool:
+                parent_node = self._by_name.get(parent) if parent is not None else None
+                is_selector = bool(parent_node is not None and parent_node.get("kind") == "selector")
+                matched_any = False
                 for node in self._children.get(parent, ()):
                     if not node.get("enabled", True):
                         continue
@@ -1415,10 +1422,16 @@ class Tree:
                         last_at = self._cooldowns.get((node["name"], scope_key))
                         if last_at is not None and (now - last_at) < float(dec["cooldown"]):
                             continue
-                    walk(node["name"])
+                    child_matched = walk(node["name"])
                     ans = node.get("do")
-                    if ans is not None and "inject" not in ans:
+                    leaf_matched = bool(ans is not None and "inject" not in ans)
+                    if leaf_matched:
                         active.append(node)
+                    if child_matched or leaf_matched:
+                        matched_any = True
+                        if is_selector:
+                            break
+                return matched_any
 
             walk(None)
             active_names = {n["name"] for n in active}
