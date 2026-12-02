@@ -304,7 +304,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .k.quiet { color: var(--ar-record-quiet); } .k.failed { color: var(--ar-outcome-failed); }
 .oc { flex: none; margin-left: auto; font: 600 12px var(--ar-mono); padding: 1px 7px; border: 1px solid currentColor; white-space: nowrap; }
 .oc::before { margin-right: 4px; }
-.oc.pending { color: var(--ar-outcome-pending); border-style: dashed; }
+.oc.pending { color: var(--ar-outcome-pending); border-style: dashed; } .oc.pending::before { content: '●'; }
 .oc.done { color: var(--ar-outcome-done); } .oc.done::before { content: var(--ar-sym-done); }
 .oc.refused { color: var(--ar-outcome-refused); } .oc.refused::before { content: var(--ar-sym-refused); }
 .oc.failed { color: var(--ar-outcome-failed); } .oc.failed::before { content: var(--ar-sym-failed); }
@@ -1311,6 +1311,10 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .pc-ev.owner .oc, .pc-ev.learn .oc { color: var(--ar-bg); }
 .pc-ev.wait { border: 1.5px dashed var(--ar-outcome-refused); background: var(--ar-bg); color: var(--ar-outcome-refused); }
 .pc-ev.own.wait { border-style: solid; }
+.pc-ev.live { border-style: solid; box-shadow: 0 0 0 1px var(--ar-bg), inset 0 0 0 1px color-mix(in srgb, var(--ar-outcome-pending) 35%, transparent); }
+.pc-ev.live .oc.pending { color: var(--ar-outcome-pending); animation: pc-pulse 1.6s ease-in-out infinite; }
+.pc-ev.owner.live .oc.pending { color: var(--ar-bg); }
+@keyframes pc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 /* put at a time already past, never done: a dotted outline, its title struck through */
 .pc-ev.missed { background: var(--ar-bg); border: 1.5px dotted var(--ar-muted); color: var(--ar-muted); } .pc-ev.missed b { text-decoration: line-through; font-weight: 500; }
 .pc-ev.missed .oc { color: var(--ar-muted); }

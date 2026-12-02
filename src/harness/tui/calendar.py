@@ -78,9 +78,10 @@ def entry_row(entry: dict) -> str:
     else:
         mark = MARKS["refused"][0] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", ("·",))[0]
         label = "learning" if entry.get("learning") else {"owner": "yours", "own": "its own"}.get(who, who or "")
-        tail = " · ".join(part for part in (entry.get("outcome") if entry.get("outcome") not in (None, "done", "refused") else "",
+        outcome = "in progress" if entry.get("live") or entry.get("outcome") == "pending" else entry.get("outcome")
+        tail = " · ".join(part for part in (outcome if outcome not in (None, "done", "refused") else "",
                                            "safety refused" if entry.get("refused") else "", entry.get("note") or "") if part)
-    when = clock(entry["start"]) + (f"–{clock(entry['end'])}" if entry.get("has_end") or kind in ("asleep", "paused") else "")
+    when = clock(entry["start"]) + ("–now" if entry.get("live") and kind not in ("asleep", "paused") else f"–{clock(entry['end'])}" if entry.get("has_end") or kind in ("asleep", "paused") else "")
     title = " ".join(str(entry.get("title") or "").split())  # one line, whatever it was given as
     return f"{when:<12} {mark:<2} {label:<8} {title[:46]:<46} {tail}"
 
@@ -102,7 +103,8 @@ def rows(entries, mode: str, start: float, end: float, now=None):
         day = start
         while day < end:
             found = by_day.get(day, [])
-            done = sum(1 for e in found if not e.get("planned") and e.get("kind") not in ("asleep", "paused") and not e.get("refused"))
+            running = sum(1 for e in found if e.get("live") and e.get("kind") not in ("asleep", "paused"))
+            done = sum(1 for e in found if not e.get("planned") and not e.get("live") and e.get("kind") not in ("asleep", "paused") and not e.get("refused"))
             missed = sum(1 for e in found if e.get("missed") or e.get("outcome") == "missed")
             planned = sum(1 for e in found if e.get("planned")) - missed
             has_asleep = any(e.get("kind") == "asleep" for e in found)
@@ -110,7 +112,8 @@ def rows(entries, mode: str, start: float, end: float, now=None):
             quiet_text = ("paused/asleep" if has_asleep and has_paused
                           else "asleep a while" if has_asleep
                           else "paused a while" if has_paused else "")
-            parts = [f"{done} done" if done else "", f"{sum(1 for e in found if e.get('refused'))} refused"
+            parts = [f"{running} in progress" if running else "", f"{done} done" if done else "",
+                     f"{sum(1 for e in found if e.get('refused'))} refused"
                      if any(e.get("refused") for e in found) else "",
                      f"{planned} planned" if planned > 0 else "", f"{missed} missed" if missed else "",
                      quiet_text]
@@ -130,12 +133,19 @@ def rows(entries, mode: str, start: float, end: float, now=None):
 
 
 def details(entry: dict) -> str:
+    end_text = "now" if entry.get("live") else clock(entry["end"])
+    outcome_text = (
+        "missed: it was put at a time already past, so it was never due"
+        if entry.get("missed") or entry.get("outcome") == "missed"
+        else "in progress"
+        if entry.get("live") or entry.get("outcome") == "pending"
+        else entry.get("outcome") or "—"
+    )
     return "\n".join(f"{name:<9} {value}" for name, value in (
-        ("when", f"{formats.timestamp(entry['start'])} – {clock(entry['end'])}"), ("kind", entry.get("kind")),
+        ("when", f"{formats.timestamp(entry['start'])} – {end_text}"), ("kind", entry.get("kind")),
         ("who", {"owner": "you", "tree": "its tree of reactions", "own": "it, on its own"}.get(
             entry.get("who") or entry.get("by"), entry.get("who") or entry.get("by"))),
-        ("outcome", "missed: it was put at a time already past, so it was never due" if entry.get("missed")
-         or entry.get("outcome") == "missed" else entry.get("outcome") or "—"),
+        ("outcome", outcome_text),
         ("refused", "by the safety layer" if entry.get("refused") else "no"),
         ("repeats", entry.get("repeat") or "no"), ("chat", entry.get("chat") or "—"), ("place", entry.get("place") or "—"),
         ("note", entry.get("note") or "—"), ("id", entry.get("id"))) if value is not None)

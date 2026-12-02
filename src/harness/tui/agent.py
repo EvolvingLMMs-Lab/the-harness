@@ -36,7 +36,7 @@ QUIET = {"queued", "wake_queued", "turn_started", "model_request", "model_reply"
          "opened", "intention", "action_result", "dreamed", "approval_answer", "queue", "checkpoint"}
 # The mark of each of the five outcomes (and a request waiting), and its colour.
 MARKS = {"done": ("✓", "green"), "refused": ("⊘", "#ff8700"), "failed": ("✗", "red"), "unknown": ("?", "yellow"),
-         "cancelled": ("–", "dim"), "waiting": ("●", "#ff8700")}
+         "cancelled": ("–", "dim"), "waiting": ("●", "#ff8700"), "pending": ("●", "cyan")}
 EVIDENCE = {"builtin": "built in", "owner": "added by owner", "proposed": "proposed", "own_test": "own test",
             "replayed": "replayed", "effective": "effective", "archived": "archived", "undone": "undone"}
 # How many records of its history a chat shows when it is opened.

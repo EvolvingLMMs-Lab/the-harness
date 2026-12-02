@@ -102,6 +102,18 @@ class CalendarTests(unittest.TestCase):
         self.assertNotIn("planned", rows[24])
         self.assertIn("never due", calendar.details(missed))
 
+    def test_live_running_turn_renders_as_in_progress_until_now(self):
+        running = {"id": "live-j1", "title": "folder.changed in sihan-machine", "start": self.at(26, 11, 30),
+                   "end": self.at(26, 12, 0), "has_end": True, "kind": "turn", "by": "agent", "who": "own",
+                   "outcome": "pending", "live": True, "place": "sihan-machine"}
+        self.assertRegex(calendar.entry_row(running), r"11:30–now +● +its own +folder\.changed in sihan-machine +in progress")
+        start, end = calendar.span("month", self.NOW)
+        rows, _, _ = calendar.rows([running, *self.entries()], "month", start, end, now=self.NOW)
+        self.assertRegex(rows[25], r"Thu 11-26 · today +1 in progress · 1 refused · paused/asleep")
+        detail = calendar.details(running)
+        self.assertIn("– now", detail)
+        self.assertIn("in progress", detail)
+
     def test_an_empty_stretch_has_no_rows(self):
         self.assertEqual(calendar.rows([], "week", *calendar.span("week", self.NOW)), ([], [], []))
 

@@ -177,3 +177,80 @@ class CalendarTests(TestCase):
         live_asleep = [e for e in week_asleep["entries"] if e["kind"] == "asleep" and e.get("live")]
         self.assertEqual(len(live_asleep), 1)
         life.close()
+
+    def test_week_projects_live_running_turn_until_it_finishes(self):
+        import threading
+        from harness_agent.life import Job
+
+        now = [datetime(2026, 12, 2, 0, 1, 0).timestamp()]
+        entered = threading.Event()
+        release = threading.Event()
+
+        class BlockingChat(Recorder):
+            def complete(self, system, messages, **options):
+                entered.set()
+                release.wait(5)
+                return super().complete(system, messages, **options)
+
+        life = self.life(BlockingChat(["finished autonomous run"]), lambda: now[0])
+        try:
+            chat_id = "place-sihan-machine"
+            life.chats.ensure(chat_id, kind="place", title="sihan-machine", place="sihan-machine")
+            job = Job("wake", chat_id, why=["folder.changed in sihan-machine"], whose="own", paced=False)
+            life._submit(job)
+            self.assertTrue(entered.wait(5), "autonomous turn did not start")
+
+            # Advance clock while the turn is still running: it must appear live on the calendar.
+            now[0] += 180
+            week = life.calendar.week()
+            live_entries = [e for e in week["entries"] if e.get("live")]
+            self.assertEqual(len(live_entries), 1)
+            live = live_entries[0]
+            self.assertEqual(live["id"], f"live-{job.id}")
+            self.assertEqual(live["who"], "own")
+            self.assertEqual(live["by"], "agent")
+            self.assertEqual(live["kind"], "turn")
+            self.assertEqual(live["outcome"], "pending")
+            self.assertEqual(live["chat"], chat_id)
+            self.assertEqual(live["place"], "sihan-machine")
+            self.assertIn("folder.changed in sihan-machine", live["title"])
+            self.assertGreater(live["end"], live["start"])
+
+            # Search also finds the live running entry.
+            searched = life.calendar.week(q="sihan-machine")
+            self.assertTrue(any(e["id"] == f"live-{job.id}" for e in searched["entries"]))
+
+            # Release the turn: once finished, the live entry is replaced by the completed log entry.
+            release.set()
+            wait_for(lambda: job.done.is_set())
+            after = life.calendar.week()
+            self.assertFalse(any(e.get("live") for e in after["entries"]))
+            completed = [e for e in after["entries"] if e["kind"] == "turn" and e["chat"] == chat_id]
+            self.assertEqual(len(completed), 1)
+            self.assertEqual(completed[0]["outcome"], "done")
+            self.assertTrue(str(completed[0]["id"]).startswith("log-"))
+        finally:
+            release.set()
+            life.close()
+
+    def test_week_excludes_compact_and_review_only_live_jobs(self):
+        from harness_agent.life import Job
+
+        now = [datetime(2026, 12, 2, 0, 5, 0).timestamp()]
+        life = self.life(Recorder([]), lambda: now[0])
+        try:
+            compact = Job("compact", "main")
+            compact.started = now[0] - 30
+            review = Job("wake", "review-chat", why=["quiet_review"], review_only=True)
+            review.started = now[0] - 20
+            with life._ready:
+                life.current["main"] = compact
+                life.current["review-chat"] = review
+                life.busy.update({"main", "review-chat"})
+            week = life.calendar.week()
+            self.assertFalse(any(e.get("live") for e in week["entries"]))
+        finally:
+            with life._ready:
+                life.current.clear()
+                life.busy.clear()
+            life.close()

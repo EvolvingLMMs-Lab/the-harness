@@ -388,8 +388,70 @@ class Calendar:
                     rows.append(row)
         return rows
 
+    def _running(self, start, end, now, holds, done) -> list:
+        """Turns currently running on the life, projected onto the calendar until they finish."""
+        current = getattr(self.life, "current", None)
+        if not current:
+            return []
+        ready = getattr(self.life, "_ready", None)
+        if ready is not None:
+            with ready:
+                active = list(current.items())
+                raw_busy = getattr(self.life, "busy", None)
+                busy = set(raw_busy) if raw_busy is not None else None
+        else:
+            active = list(current.items())
+            raw_busy = getattr(self.life, "busy", None)
+            busy = set(raw_busy) if raw_busy is not None else None
+        chats = getattr(self.life, "chats", None)
+        rows = []
+        for chat, job in active:
+            if job is None or (busy is not None and chat not in busy):
+                continue
+            if getattr(job, "kind", None) == "compact":
+                continue
+            data = getattr(job, "data", None) or {}
+            if data.get("review_only"):
+                continue
+            done_event = getattr(job, "done", None)
+            if done_event is not None and done_event.is_set():
+                continue
+            job_start = float(getattr(job, "started", None) or now)
+            job_end = max(now, job_start)
+            if job_start > end or job_end < start:
+                continue
+            if any(
+                row.get("chat") == chat and row.get("kind") == "turn" and abs(row["start"] - job_start) < 1.0
+                for row in done
+            ):
+                continue
+            who = "owner" if job.kind == "owner" else "own"
+            meta = chats.meta(chat) if chats is not None else {}
+            place = meta.get("place")
+            raw_title = data.get("text") if job.kind == "owner" else "; ".join(data.get("why") or [])
+            title = " ".join(str(raw_title or "").split())[:160] or str(place or meta.get("title") or chat or "turn")
+            if not holds(title, place):
+                continue
+            rows.append({
+                "id": f"live-{job.id}",
+                "title": title,
+                "start": job_start,
+                "end": job_end,
+                "has_end": True,
+                "kind": "turn",
+                "by": "owner" if who == "owner" else "agent",
+                "who": who,
+                "outcome": "pending",
+                "live": True,
+                "chat": chat,
+                "place": place,
+                "refused": False,
+                "note": None,
+            })
+        return rows
+
     def week(self, start=None, end=None, q=None) -> dict:
-        """Planned and done entries between start and end (default: this week, Monday first).
+        """Planned, done, and currently running entries between start and end (default: this week, Monday first).
         `q`: only those whose title or note holds that text (then the default stretch is a
         year back to a year ahead, and a repeating entry is one row: its next time, or its
         last in the stretch)."""
@@ -458,6 +520,7 @@ class Calendar:
                              "kind": lkind, "by": "owner" if lwho == "owner" else "agent",
                              "who": lwho, "outcome": None, "chat": None, "place": None,
                              "refused": False, "note": None, "live": True})
+        live.extend(self._running(start, end, now, holds, done))
         return {"start": start, "end": end, "entries": sorted(planned + done + live, key=lambda r: r["start"]),
                 "paused_own": self.life.paused_own, "paused": bool(getattr(self.life, "paused", False)),
                 "asleep": bool(getattr(self.life, "asleep_since", None))}
