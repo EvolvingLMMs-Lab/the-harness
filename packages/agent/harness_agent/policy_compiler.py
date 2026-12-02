@@ -236,8 +236,11 @@ class PolicyCompiler:
         name: str,
         when: dict[str, Any] | None,
         do: dict[str, Any] | None,
-        under: str | None,
-        about: str,
+        under: str | None = None,
+        parent: str | None = None,
+        before: str | None = None,
+        after: str | None = None,
+        about: str = "",
         kind: str | None = None,
         policy: str | None = None,
         decorator: dict[str, Any] | None = None,
@@ -246,14 +249,15 @@ class PolicyCompiler:
     ) -> dict[str, Any]:
         """Validate and admit a candidate via `Tree.evolve(authority='own')`, respecting
         learning.mode (off/frozen/review_first/on). Structural composites (`selector`/`sequence`/
-        `parallel`), `context_assembly` nodes, `inject` leaves, and open `action` nodes bypass
-        historical event `replay_check` cleanly."""
+        `parallel`), `inject` leaves, and open `action` nodes bypass historical event
+        `replay_check` cleanly."""
         mode = self.life.learning.mode()
         if mode in ("frozen", "off"):
             return {"ok": False, "reason": f"learning mode is {mode}"}
+        eff_parent = parent if parent is not None else under
         is_structural_or_context = (
             kind in ("selector", "sequence", "parallel")
-            or under in ("context_assembly", "ctx_learned")
+            or eff_parent == "root"
             or (isinstance(do, dict) and "inject" in do)
             or (isinstance(when, dict) and "action" in when)
             or do is None
@@ -277,7 +281,9 @@ class PolicyCompiler:
                 name=name,
                 when=when,
                 do=do,
-                under=under,
+                parent=eff_parent,
+                before=before,
+                after=after,
                 about=about,
                 kind=kind,
                 policy=policy,
@@ -296,7 +302,7 @@ class PolicyCompiler:
             kind="reaction",
             name=row["name"],
             evidence=row.get("evidence", "proposed"),
-            under=row.get("under"),
+            under=row.get("parent"),
             op="add",
             replay_precision=gate["precision"],
             replay_matched=gate["matched"],
@@ -306,9 +312,12 @@ class PolicyCompiler:
     def distill(self) -> dict[str, Any]:
         """0-LLM deterministic distillation of `decision-trace.jsonl` during idle consolidation:
         1. Silent filter compilation: same (place, event_kind) woken >= 3 times with >= 80%
-           `silent_done` and 0 negative feedback -> compile `{"nothing": True}` under `learned_proactive`.
+           `silent_done` and 0 negative feedback -> compile `{"nothing": True}` under `awake_own`
+           before `paced_own`.
         2. Skill takeover compilation: eligible skill invoked & succeeded >= 2 times on the same
-           (place, event_kind) -> compile `{"skill": s}` under `learned_proactive`."""
+           (place, event_kind) -> compile `{"skill": s}` under `awake_own` before `paced_own`."""
+        from .tree_git import SEED_NODE_NAMES
+
         mode = self.life.learning.mode()
         if mode in ("frozen", "off"):
             return {"frozen": True, "compiled": [], "rejected": []}
@@ -324,10 +333,15 @@ class PolicyCompiler:
                 continue
             groups.setdefault((row.get("place"), ev_kind), []).append(row)
 
-        existing_whens = [n.get("when") for n in self.life.tree.data.get("nodes", ()) if n.get("source") == "learned"]
+        existing_whens = [
+            n.get("when")
+            for n in self.life.tree.data.get("nodes", ())
+            if n.get("invariant") == "soft" and n.get("name") not in SEED_NODE_NAMES
+        ]
         skills_by_name = {r["name"]: r for r in self.life.learning.skills() if not r.get("archived")}
         compiled: list[str] = []
         rejected: list[dict[str, Any]] = []
+        before_target = "paced_own" if self.life.tree.node("paced_own") is not None else None
 
         for (place_id, ev_kind), rows in sorted(groups.items(), key=lambda kv: (str(kv[0][0] or ""), kv[0][1])):
             when: dict[str, Any] = {"event": ev_kind}
@@ -349,7 +363,8 @@ class PolicyCompiler:
                         name=name,
                         when=when,
                         do={"nothing": True},
-                        under="learned_proactive",
+                        parent="awake_own",
+                        before=before_target,
                         about=f"compiled silence filter for {ev_kind}" + (f" in {place_id}" if place_id else ""),
                         require_matches=SILENT_MIN_MATCHES,
                     )
@@ -382,7 +397,8 @@ class PolicyCompiler:
                     name=name,
                     when=when,
                     do={"skill": sname},
-                    under="learned_proactive",
+                    parent="awake_own",
+                    before=before_target,
                     about=f"compiled skill reflex {sname} for {ev_kind}" + (f" in {place_id}" if place_id else ""),
                     require_matches=SKILL_MIN_MATCHES,
                 )

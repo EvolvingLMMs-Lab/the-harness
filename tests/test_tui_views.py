@@ -291,7 +291,7 @@ class LibraryTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
-        from harness_agent.reactions import BUILTIN, Tree
+        from harness_agent.reactions import Tree
 
         # Empty extension slot and empty gate both render as folders, never as leaf rules
         rows = library.tree_rows({"nodes": [
@@ -320,7 +320,7 @@ class LibraryTests(unittest.TestCase):
             tree = Tree(SimpleNamespace(directory=Path(tmp)))
             rows_full, _, _ = library.listing({"skills": [], "memory": {}}, tree.full())
             rows_lvl, _, _ = library.listing({"skills": [], "memory": {}}, tree.level())
-        expected = len(BUILTIN)
+            expected = len(tree.data["nodes"])
         self.assertRegex("\n".join(rows_full), rf"▸ root +{expected} nodes")
         self.assertRegex("\n".join(rows_lvl), rf"▸ root +{expected} nodes")
 

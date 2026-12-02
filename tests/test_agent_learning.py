@@ -107,7 +107,7 @@ class LearningTests(TestCase):
                                     "when": {"outcome": ["refused"], "verb": "desktop.input"}, "do": {"nothing": True},
                                     "under": "desktop"})
         node = life.tree.node("owner took the mouse")
-        self.assertEqual((node["under"], node["source"], node["evidence"]), ("desktop", "learned", "proposed"))
+        self.assertEqual((node["parent"], node["invariant"], node["evidence"]), ("desktop", "soft", "proposed"))
         life.close()
 
     def test_dreaming_archives_what_went_unused_for_30_days(self):

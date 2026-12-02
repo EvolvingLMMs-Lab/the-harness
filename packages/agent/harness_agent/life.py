@@ -1555,6 +1555,7 @@ class Life:
             **self.facts,
             **learn_facts,
             "asleep": bool(self.asleep_since),
+            "sleep_notified": bool(getattr(self, "_sleep_notified", False)),
             "paused": self.paused,
             "busy": bool(self.busy),
             "pace_ok": pace_ok,
@@ -2031,10 +2032,12 @@ class Life:
             return
         self._sleep_check()
         # Evaluate rising-edge situation leaves directly from the Behavior Tree (`desktop_yield`,
-        # `sleep_notice`, `dreaming`, `active_idle`, and any user/agent-created fact nodes).
+        # `sleep_entered`, `dreaming`, `active_idle`, and any user/agent-created fact nodes).
         for taken in self.tree.judge_situations(self._view(now=now), self.held):
             if taken["node"] == "active_idle":
                 self._last_activity_at = now
+            elif taken["node"] == "sleep_entered":
+                self._sleep_notified = True
             self._answer(MAIN, taken)
         self._intentions_due(now)
         for name, hook in list(self.hooks.items()):
@@ -2056,6 +2059,8 @@ class Life:
             return
         since = self.asleep_since
         self.asleep_since = None
+        self._sleep_notified = False
+        self.held.discard("sleep_entered")
         self.held.discard("sleep_notice")
         self.chats.record(MAIN, "awake", since=since, reason=reason)
         hook = self.hooks.get("asleep")
@@ -2778,10 +2783,49 @@ class Life:
         return self.tree_evolve(chat, {**request, "op": "add"})
 
     def tree_evolve(self, chat, request) -> dict:
-        """Governed evolution of the identity's behaviour tree (add | edit | move | enable | disable | remove),
-        enforcing provenance authority, anti-lobotomy core protection, non-shadowing, and R11 evidence."""
+        """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
+        wrap | enable | disable | remove | git_*), backed by native Git with Invariant Gate."""
         authority = self.levels.get(chat, "own")
         op = str(request.get("op") or "add").lower()
+        if op.startswith("git_"):
+            if authority not in ("owner", "own"):
+                return {"error": "only the owner or the agent's own initiative may inspect or branch the behavior tree"}
+            try:
+                if op == "git_status":
+                    return self.tree.git_status()
+                if op == "git_branches":
+                    return {"branches": self.tree.git_branches(), "branch": self.tree.git.current_branch()}
+                if op == "git_log":
+                    return {"log": self.tree.git_log(int(request.get("limit") or 12))}
+                if op == "git_diff":
+                    return {"diff": self.tree.git_diff(request.get("ref_a"), request.get("ref_b"))}
+                if op == "git_branch":
+                    return self.tree.git_branch(
+                        str(request.get("name") or ""),
+                        start_point=request.get("start_point"),
+                        delete=bool(request.get("delete")),
+                    )
+                if op == "git_checkout":
+                    return self.tree.git_checkout(
+                        str(request.get("ref") or request.get("name") or ""),
+                        create=bool(request.get("create")),
+                        start_point=request.get("start_point"),
+                    )
+                if op == "git_merge":
+                    return self.tree.git_merge(
+                        str(request.get("ref") or request.get("name") or ""),
+                        strategy_option=request.get("strategy_option"),
+                    )
+                if op == "git_rebase":
+                    return self.tree.git_rebase(str(request.get("ref") or request.get("name") or ""))
+                if op == "git_cherry_pick":
+                    return self.tree.git_cherry_pick(str(request.get("ref") or request.get("name") or ""))
+                if op == "git_revert":
+                    return self.tree.git_revert(str(request.get("ref") or request.get("name") or ""))
+                return {"error": f"unknown git tree op {op!r}"}
+            except (ValueError, TypeError, RuntimeError) as error:
+                return {"error": str(error)}
+
         skills_map = {r["name"]: r for r in self.learning.skills()}
         places_map = {pid: {"kind": p.kind} for pid, p in self.places.items()}
         try:
@@ -2791,8 +2835,12 @@ class Life:
                 name=str(request.get("name") or ""),
                 when=request.get("when"),
                 do=request.get("do"),
+                parent=request.get("parent"),
                 under=request.get("under"),
                 before=request.get("before"),
+                after=request.get("after"),
+                order=request.get("order"),
+                target=request.get("target"),
                 about=str(request.get("about") or "") if request.get("about") is not None else None,
                 kind=request.get("kind"),
                 policy=request.get("policy"),
@@ -2806,7 +2854,7 @@ class Life:
                              "remember it as a preference instead"}
         if isinstance(row, dict) and row.get("name"):
             self.chats.record(chat, "learned", kind="reaction", name=row["name"],
-                              evidence=row.get("evidence", authority), under=row.get("under"), op=op)
+                              evidence=row.get("evidence", authority), under=row.get("parent"), op=op)
             return {"added": row} if op == "add" else {"evolved": row, "op": op}
         self.chats.record(chat, "learned", kind="reaction", name=str(request.get("name") or ""),
                           evidence=authority, op=op)
@@ -3358,10 +3406,7 @@ class Life:
             if job.data.get("node") == "unhandled_world":
                 wake_meta = {
                     "reflex_miss": True,
-                    "growth_zones": {
-                        "context_assembly": self.tree.describe("context_assembly"),
-                        "learned_reactive": self.tree.describe("learned_reactive"),
-                    },
+                    "tree_outline": self.tree.describe(),
                 }
             answer = session.wake(job.data.get("why") or [], recent, summary=summary, extra_context=wake_meta or None)
             if answer:
@@ -3536,8 +3581,16 @@ class Life:
             "args": args if isinstance(args, dict) else {},
         }
         assembled = self.assemble_context(chat, act_desc)
-        # Check learned action-scoped guardrails (e.g., `stop` reflex bound to an open action verb).
-        guard_res = self.tree.tick(self._view(chat=chat, action=act_desc), root_name="learned_reactive", record_use=False)
+        # Canonical single-root tick checking any action-scoped `stop` guardrail anywhere in the tree.
+        guard_res = self.tree.tick(
+            self._view(chat=chat, action=act_desc),
+            accept=lambda n: (
+                isinstance(n.get("do"), dict)
+                and "stop" in n["do"]
+                and '"action"' in json.dumps(n["when"])
+            ),
+            record_use=False,
+        )
         if guard_res.primary and "stop" in (guard_res.primary.get("answer") or {}):
             note = (guard_res.primary.get("answer") or {}).get("remind") or guard_res.primary.get("about") or guard_res.primary["node"]
             return refused("behavior_tree_stop", f"blocked by Behavior Tree node {guard_res.primary['node']}: {note}")
@@ -4141,21 +4194,23 @@ CALENDAR_NATIVE = """Your calendar is shared with your owner. Inspect upcoming d
 schedule entries with life__calendar(op="add", title="...", at="ISO time or HH:MM", until=None,
 kind="goal|task|reminder|plan", repeat=None, mine=True); you are woken when an entry comes due."""
 
-OWNER_REACTION = """Your Behavior Tree runs at zero model cost on events, Blackboard facts, and open atomic actions.
+OWNER_REACTION = """Your single-root Standard Behavior Tree runs at zero model cost on events, Blackboard facts, and open atomic actions (versioned in Git).
 Evolve it inside a <python> block with:
-life.tree_evolve(op="add|edit|move|enable|disable|remove", name="short name", about="condition -> answer",
+life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove", name="short name", about="condition -> answer",
 kind="leaf|selector|sequence|parallel", policy="collect|all|any", decorator=DECORATOR, when=CONDITION, do=ANSWER,
-under="ctx_learned|learned_reactive|learned_proactive|<any composite>").
+parent="root|dispatch|awake_own|paced_own|<any composite>", before=None, after=None, target=None).
+Any soft node can be wrapped in-place with op="wrap", target="<existing node>", name="<new composite>", kind="selector|sequence|parallel".
 CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]}, {"action":VERB,"match":{...}},
 {"fact":"<any blackboard dotted path>","below|above|is|in|has|contains":VALUE}, or all/any/not of these.
 ANSWER (for kind="leaf") is {"wake":True}, {"stop":True|{"place_kind":"desktop"}}, {"remind":"text"},
 {"skill":"name"}, {"inject":{"providers":[...],"text":"...","memory":[...],"skills":[...]}}, or {"nothing":True}."""
 
-OWNER_REACTION_NATIVE = """Your Behavior Tree runs at zero model cost on events, Blackboard facts, and open atomic actions.
+OWNER_REACTION_NATIVE = """Your single-root Standard Behavior Tree runs at zero model cost on events, Blackboard facts, and open atomic actions (versioned in Git).
 Evolve it with the host tool:
-life__tree_evolve(op="add|edit|move|enable|disable|remove", name="short name", about="condition -> answer",
+life__tree_evolve(op="add|edit|move|wrap|enable|disable|remove", name="short name", about="condition -> answer",
 kind="leaf|selector|sequence|parallel", policy="collect|all|any", decorator=DECORATOR, when=CONDITION, do=ANSWER,
-under="ctx_learned|learned_reactive|learned_proactive|<any composite>").
+parent="root|dispatch|awake_own|paced_own|<any composite>", before=None, after=None, target=None).
+Any soft node can be wrapped in-place with op="wrap", target="<existing node>", name="<new composite>", kind="selector|sequence|parallel".
 CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]}, {"action":VERB,"match":{...}},
 {"fact":"<any blackboard dotted path>","below|above|is|in|has|contains":VALUE}, or all/any/not of these.
 ANSWER (for kind="leaf") is {"wake":True}, {"stop":True|{"place_kind":"desktop"}}, {"remind":"text"},

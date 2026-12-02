@@ -219,7 +219,8 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             for node_name in rf_res["compiled"]:
                 node = life.tree.node(node_name)
                 self.assertIsNotNone(node)
-                self.assertEqual(node["under"], "learned_proactive")
+                self.assertEqual(node["parent"], "awake_own")
+                self.assertLess(node["order"], life.tree.node("paced_own")["order"])
                 self.assertFalse(node["enabled"])
 
             # Multi-axis decoupled review output stores memory AND evolves tree in one call
@@ -232,7 +233,8 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
                     "about": "release tag -> wake",
                     "when": {"event": "git.tag", "place": "repo2"},
                     "do": {"wake": True},
-                    "under": "learned_proactive",
+                    "parent": "awake_own",
+                    "before": "paced_own",
                 },
             })
             self.assertEqual(multi["memory"]["learned"], "repo2_lang")

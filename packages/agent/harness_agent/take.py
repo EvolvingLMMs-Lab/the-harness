@@ -263,15 +263,19 @@ def collect(identity, *, with_memory=False) -> dict:
                 text(f"skills/{name}/{relative}", raw.decode("utf-8"))
             except UnicodeDecodeError:
                 files[f"skills/{name}/{relative}"] = raw
-    nodes = [node for node in (read(identity.directory / "reactions.json", {}) or {}).get("nodes", [])
-             if node.get("source") != "builtin"]
+    from .reactions import FORMAT as TREE_FORMAT, Tree
+    from .tree_git import SEED_NODE_NAMES
+    live_tree = Tree(identity)
+    nodes = [
+        node for node in live_tree.data.get("nodes", [])
+        if node.get("name") not in SEED_NODE_NAMES and node.get("invariant") != "hard"
+    ]
     replaced = {}
     known = _known_groups(identity)
-    shared = [_placeholders(_scrubbed({key: node.get(key) for key in ("name", "about", "when", "do", "under", "source")
+    shared = [_placeholders(_scrubbed({key: node.get(key) for key in ("name", "about", "kind", "policy", "decorator", "when", "do", "parent", "under", "order")
                                        if key in node}, places), replaced, known)
               for node in nodes]
     if shared:
-        from .reactions import FORMAT as TREE_FORMAT
         text("reactions.json", json.dumps({"format": TREE_FORMAT, "nodes": shared}, ensure_ascii=False, indent=2) + "\n")
     secrets = _secrets(identity)
     for relative, raw in files.items():
@@ -458,14 +462,16 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
         for _ in range(len(nodes) + 1):  # a node after the node it hangs under
             waiting = []
             for node in nodes:
-                if node.get("under") is not None and tree.node(node["under"]) is None and \
-                        any(other.get("name") == node["under"] for other in nodes):
+                parent_ref = node.get("parent") if node.get("parent") is not None else node.get("under")
+                if parent_ref is not None and tree.node(parent_ref) is None and \
+                        any(other.get("name") == parent_ref for other in nodes):
                     waiting.append(node)
                     continue
                 try:
-                    tree.add(str(node.get("name") or ""), node.get("when"), node.get("do"), under=node.get("under"),
+                    tree.add(str(node.get("name") or ""), node.get("when"), node.get("do"), parent=parent_ref,
                              about=str(node.get("about") or ""),
-                             source="owner" if node.get("source") == "owner" else "learned", evidence="proposed",
+                             kind=node.get("kind"), policy=node.get("policy"), decorator=node.get("decorator"),
+                             authority="owner" if node.get("source") == "owner" else "own", evidence="proposed",
                              origin={"adopted": text})
                     tree.enable(node["name"], False)
                     reactions.append(node["name"])

@@ -139,14 +139,16 @@ class FrontendTests(Base):
         life.tree.add("spreadsheet", {"fact": "owner_active", "is": False}, None, under="desktop",
                       about="in a spreadsheet")
         life.tree.add("edit mode", {"fact": "battery", "below": 20}, {"nothing": True}, under="spreadsheet",
-                      about="a cell left in edit mode → press Esc", source="owner")
+                      about="a cell left in edit mode → press Esc", authority="owner")
         status, out, _ = run(library_main, "tree")
         self.assertEqual(status, 0)
         self.assertIn("tree › root", out)
-        self.assertIn("built in", out)  # the three built-in nodes
+        status, out, _ = run(library_main, "tree", "root/dispatch")
+        self.assertEqual(status, 0)
+        self.assertIn("built in", out)
         self.assertRegex(out, r"▸ working on the desktop +2 nodes")
-        status, out, _ = run(library_main, "tree", "desktop/spreadsheet")
-        self.assertIn("tree › root › working on the desktop › in a spreadsheet", out)
+        status, out, _ = run(library_main, "tree", "root/dispatch/desktop/spreadsheet")
+        self.assertIn("working on the desktop › in a spreadsheet", out)
         self.assertIn("a cell left in edit mode", out)
         self.assertIn("added by owner", out)
         level = Agent().reactions("desktop")

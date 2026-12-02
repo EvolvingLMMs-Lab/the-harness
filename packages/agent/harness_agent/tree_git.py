@@ -1,0 +1,918 @@
+"""Native Git repository backend for Format 8 single-root Standard Behavior Trees.
+
+Each identity's Behavior Tree directory (`<identity>/tree/`) is a genuine native Git
+repository (`.git/`) using a conflict-free one-file-per-node layout:
+
+    <identity>/tree/
+      manifest.json               # {"format": 8, "root": "root"}
+      nodes/<name>.json           # pure declarative node definition (zero runtime counters)
+
+Runtime telemetry (`uses`, `done`, `failed`, `last`, `cooldowns`) lives OUTSIDE the Git
+repository in `<identity>/tree-stats.json`, so `git status` stays 100% clean across
+unlimited ticks and `git log` captures only genuine behavioral evolution commits.
+
+Git branches are strictly orthogonal to the Behavior Tree topology: a branch is a set of
+evolutionary commits over the tree, NOT a parallel container node under `root`. After
+`git merge`, the engine executes the single organically merged Standard Behavior Tree at
+`HEAD`. All commits, checkouts, merges, rebases, cherry-picks, reverts, and pulls are
+gated by the caller-supplied Invariant Gate before taking effect.
+"""
+from __future__ import annotations
+
+import atexit
+from copy import deepcopy
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+from typing import Any, Callable
+
+from harness.sdk import atomic_write
+
+FORMAT = 8
+
+_GIT_BIN: str | None = shutil.which("git")
+_TEMPLATE_LOCK = threading.Lock()
+_TEMPLATE_DIR: Path | None = None
+
+
+def git_available() -> bool:
+    return bool(_GIT_BIN)
+
+
+def _run_git(
+    repo_dir: Path,
+    *args: str,
+    check: bool = True,
+    author_name: str = "Harness Agent",
+    author_email: str = "agent@harness.local",
+) -> subprocess.CompletedProcess[str]:
+    if not _GIT_BIN:
+        raise RuntimeError("git executable not found on PATH")
+    env_overrides = {
+        "GIT_AUTHOR_NAME": author_name,
+        "GIT_AUTHOR_EMAIL": author_email,
+        "GIT_COMMITTER_NAME": author_name,
+        "GIT_COMMITTER_EMAIL": author_email,
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    import os
+
+    env = {**os.environ, **env_overrides}
+    return subprocess.run(
+        [_GIT_BIN, *args],
+        cwd=str(repo_dir),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        check=check,
+        timeout=30,
+    )
+
+
+def _node_filename(name: str) -> str:
+    safe = "".join(ch if (ch.isalnum() or ch in ("_", "-", ".")) else "_" for ch in str(name))
+    return f"{safe}.json"
+
+
+def _canonical_node_payload(node: dict[str, Any]) -> dict[str, Any]:
+    """Strip ephemeral runtime stats; keep pure deterministic declarative BT node fields."""
+    out: dict[str, Any] = {
+        "name": str(node["name"]),
+        "parent": node.get("parent"),
+        "order": float(node.get("order") if node.get("order") is not None else 100.0),
+        "kind": str(node.get("kind") or ("leaf" if node.get("do") is not None else "selector")),
+        "invariant": str(node.get("invariant") or "soft"),
+        "enabled": bool(node.get("enabled", True)),
+        "about": str(node.get("about") or node["name"]),
+        "when": deepcopy(node.get("when") if node.get("when") is not None else {"always": True}),
+        "do": deepcopy(node.get("do")),
+    }
+    if out["kind"] == "parallel":
+        out["policy"] = str(node.get("policy") or "collect")
+    if node.get("decorator"):
+        out["decorator"] = deepcopy(node["decorator"])
+    if node.get("origin"):
+        out["origin"] = deepcopy(node["origin"])
+    return out
+
+
+def write_node_file(repo_dir: Path, node: dict[str, Any]) -> Path:
+    nodes_dir = repo_dir / "nodes"
+    nodes_dir.mkdir(parents=True, exist_ok=True)
+    payload = _canonical_node_payload(node)
+    path = nodes_dir / _node_filename(payload["name"])
+    atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def remove_node_file(repo_dir: Path, name: str) -> None:
+    path = repo_dir / "nodes" / _node_filename(name)
+    if path.exists():
+        path.unlink()
+
+
+def write_manifest(repo_dir: Path, root: str = "root") -> Path:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    path = repo_dir / "manifest.json"
+    atomic_write(path, json.dumps({"format": FORMAT, "root": root}, indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def load_nodes_from_dir(repo_dir: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Read manifest.json and all nodes/*.json using pure Python 3.11 stdlib."""
+    manifest_path = repo_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"format": FORMAT, "root": "root"}
+    nodes_dir = repo_dir / "nodes"
+    nodes: dict[str, dict[str, Any]] = {}
+    if nodes_dir.is_dir():
+        for path in sorted(nodes_dir.glob("*.json")):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("name"):
+                nodes[str(raw["name"])] = _canonical_node_payload(raw)
+    return manifest, nodes
+
+
+# ── Universal Minimal Complete Root Kernel T_min (Reference Candidate) ──
+# Zero `proactive_mode` flags, zero product-specific features, zero `learned_*` ghettos.
+T_MIN_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "root",
+        "parent": None,
+        "order": 0.0,
+        "kind": "parallel",
+        "policy": "collect",
+        "invariant": "hard",
+        "about": "single-root Standard Behavior Tree (Parallel[collect])",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "safety",
+        "parent": "root",
+        "order": 100.0,
+        "kind": "selector",
+        "invariant": "hard",
+        "about": "L4 hard safety guardrails & system notifications",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "approval_waiting",
+        "parent": "safety",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "needs approval -> remind the owner",
+        "when": {"event": "approval.waiting"},
+        "do": {"remind": "An action waits for your approval", "notify": "approval"},
+    },
+    {
+        "name": "sleep_entered",
+        "parent": "safety",
+        "order": 400.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "own budget exhausted -> notify the owner on entering asleep",
+        "when": {"any": [
+            {"event": "budget.asleep"},
+            {"all": [{"fact": "asleep", "is": True}, {"not": {"fact": "sleep_notified", "is": True}}]},
+        ]},
+        "do": {
+            "remind": "Own budget reached; asleep until budget replenishes (still answering you)",
+            "notify": "limit",
+        },
+    },
+    {
+        "name": "base_context",
+        "parent": "root",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "private cognitive entry -> assemble lightweight places, norms & tree outline",
+        "when": {"all": [
+            {"fact": "chat_others", "is": False},
+            {"action": ["respond", "wake"]},
+        ]},
+        "do": {"inject": {"providers": ["places", "norms", "tree_outline"]}},
+    },
+    {
+        "name": "dispatch",
+        "parent": "root",
+        "order": 300.0,
+        "kind": "selector",
+        "invariant": "hard",
+        "about": "priority control & event dispatch (left-to-right preemption)",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "owner_message",
+        "parent": "dispatch",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "direct message from owner -> owner turn (uses reserve if asleep)",
+        "when": {"event": "owner.message"},
+        "do": {"wake": {"whose": "owner", "mode": "turn"}},
+    },
+    {
+        "name": "named",
+        "parent": "dispatch",
+        "order": 500.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "named or aimed at it -> wake it",
+        "when": {"event": "*", "match": {"addressed": True}},
+        "do": {"wake": {"whose": "from_event", "mode": "wake"}},
+    },
+    {
+        "name": "action_failed",
+        "parent": "dispatch",
+        "order": 600.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "an action ended failed or unknown -> notify & wake it",
+        "when": {"outcome": ["failed", "unknown"]},
+        "do": {"wake": {"whose": "from_outcome", "mode": "wake"}, "notify": "failed"},
+    },
+    {
+        "name": "awake_own",
+        "parent": "dispatch",
+        "order": 700.0,
+        "kind": "selector",
+        "invariant": "hard",
+        "about": "awake with own budget remaining (asleep == false)",
+        "when": {"fact": "asleep", "is": False},
+        "do": None,
+    },
+    {
+        "name": "deferred_wakeup",
+        "parent": "awake_own",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "budget replenished with sleep-deferred events -> wake to catch up",
+        "when": {"event": "sleep.deferred_ready"},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+    {
+        "name": "unhandled_world",
+        "parent": "awake_own",
+        "order": 500.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "decorator": {"cooldown": 120.0},
+        "about": "reflex miss on world observation -> escalate to Language Model & grow tree",
+        "when": {"event": "*", "match": {"scope": "world"}},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+)
+
+# ── Self-Contained Capability Extension Branches (strictly disjoint node files!) ──
+
+EXT_DESKTOP_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "desktop_yield",
+        "parent": "safety",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "owner active on desktop -> halt desktop work immediately",
+        "when": {"all": [
+            {"fact": "working_in", "has": "desktop"},
+            {"fact": "owner_active", "is": True},
+        ]},
+        "do": {"stop": {"place_kind": "desktop"}},
+    },
+)
+
+EXT_CHANNELS_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "channel_login_expired",
+        "parent": "safety",
+        "order": 300.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "channel login expired -> remind the owner",
+        "when": {"event": "channel.login_expired"},
+        "do": {"remind": "A channel login expired", "notify": "login"},
+    },
+    {
+        "name": "shared_space_context",
+        "parent": "root",
+        "order": 250.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "shared multi-participant space -> place verbs only (zero private slices)",
+        "when": {"fact": "chat_others", "is": True},
+        "do": {"inject": {"providers": ["place_verbs"]}},
+    },
+)
+
+EXT_CALENDAR_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "owner_calendar_due",
+        "parent": "dispatch",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "hard",
+        "about": "owner-scheduled calendar entry due -> wake on owner reserve",
+        "when": {"event": "calendar.due", "match": {"by": "owner"}},
+        "do": {"wake": {"whose": "owner", "mode": "wake"}},
+    },
+    {
+        "name": "agent_calendar_due",
+        "parent": "awake_own",
+        "order": 450.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "agent-scheduled calendar block due -> wake on own budget",
+        "when": {"all": [
+            {"fact": "pace_ok", "is": True},
+            {"fact": "proactive_mode", "is": "on"},
+            {"event": "calendar.due", "match": {"by": "agent"}},
+        ]},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+    {
+        "name": "wake_calendar_context",
+        "parent": "root",
+        "order": 220.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "autonomous wake -> assemble upcoming calendar blocks",
+        "when": {"all": [
+            {"fact": "chat_others", "is": False},
+            {"action": "wake"},
+        ]},
+        "do": {"inject": {"providers": ["calendar"]}},
+    },
+)
+
+EXT_PLAN_MODE_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "plan_mode_context",
+        "parent": "root",
+        "order": 230.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "plan mode -> assemble read-only plan contract",
+        "when": {"all": [
+            {"fact": "chat_others", "is": False},
+            {"fact": "chat_mode", "is": "plan"},
+        ]},
+        "do": {"inject": {"providers": ["plan_contract"]}},
+    },
+)
+
+EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "learning_evolution",
+        "parent": "awake_own",
+        "order": 200.0,
+        "kind": "selector",
+        "invariant": "soft",
+        "about": "learning & tree evolution active (frozen/off stops mutation)",
+        "when": {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
+        "do": None,
+    },
+    {
+        "name": "dreaming",
+        "parent": "learning_evolution",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "idle with unconsolidated experience -> merge memory, audit tree & skills, write DREAMS.md",
+        "when": {"any": [
+            {"all": [
+                {"fact": "owner_active", "is": False},
+                {"event": "learning.consolidate_ready"},
+            ]},
+            {"all": [
+                {"fact": "owner_active", "is": False},
+                {"fact": "busy", "is": False},
+                {"fact": "dreaming", "is": False},
+                {"fact": "idle_seconds", "gte": 300},
+                {"fact": "since_consolidated", "gte": 900},
+                {"any": [
+                    {"fact": "unconsolidated_turns", "gte": 3},
+                    {"all": [
+                        {"fact": "unconsolidated_turns", "gte": 1},
+                        {"fact": "since_consolidated", "gte": 43200},
+                    ]},
+                    {"fact": "unconsolidated_memories", "gte": 12},
+                ]},
+            ]},
+        ]},
+        "do": {"skill": "builtin.dream"},
+    },
+    {
+        "name": "quiet_review",
+        "parent": "learning_evolution",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "chat quiet after a turn (within pace) -> silent reflection review",
+        "when": {"all": [
+            {"fact": "pace_ok", "is": True},
+            {"any": [
+                {"event": "chat.quiet"},
+                {"all": [
+                    {"fact": "pending_review", "is": True},
+                    {"fact": "chat_busy", "is": False},
+                    {"fact": "chat_quiet_seconds", "gte": 120},
+                ]},
+            ]},
+        ]},
+        "do": {"skill": "builtin.review"},
+    },
+)
+
+# ── Autonomous Rule Branch Additions ──
+
+RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "wake_context",
+        "parent": "root",
+        "order": 210.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "autonomous wake -> assemble wake envelope, clock, budget & intentions",
+        "when": {"all": [
+            {"fact": "chat_others", "is": False},
+            {"action": "wake"},
+        ]},
+        "do": {"inject": {"providers": ["wake_envelope", "clock", "budget", "intentions"]}},
+    },
+    {
+        "name": "paced_own",
+        "parent": "awake_own",
+        "order": 500.0,
+        "kind": "selector",
+        "invariant": "soft",
+        "about": "autonomous acting within hourly pace (proactive == on & pace_ok)",
+        "when": {"all": [
+            {"fact": "proactive_mode", "is": "on"},
+            {"fact": "pace_ok", "is": True},
+        ]},
+        "do": None,
+    },
+    {
+        "name": "intention_due",
+        "parent": "paced_own",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "saved intention due (time or event) -> wake on own budget",
+        "when": {"event": "intention.due"},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+    {
+        "name": "active_idle",
+        "parent": "paced_own",
+        "order": 400.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "decorator": {"cooldown": 7200.0},
+        "about": "idle with no pending work -> hand open time to Language Model for self-directed goals",
+        "when": {"all": [
+            {"fact": "busy", "is": False},
+            {"fact": "has_pending_work", "is": False},
+            {"fact": "idle_seconds", "gte": 1800},
+        ]},
+        "do": {"wake": {"whose": "own", "mode": "wake"}},
+    },
+)
+
+PRACTICE_DUE_NODE: dict[str, Any] = {
+    "name": "practice_due",
+    "parent": "awake_own",
+    "order": 600.0,
+    "kind": "leaf",
+    "invariant": "soft",
+    "about": "learn_only mode (within pace): practice intention or learning plan due -> wake",
+    "when": {"all": [
+        {"fact": "proactive_mode", "is": "learn_only"},
+        {"fact": "pace_ok", "is": True},
+        {"any": [
+            {"event": "intention.due", "match": {"kind": "practice"}},
+            {"event": "calendar.due", "match": {"by": "agent", "kind": "plan"}},
+        ]},
+    ]},
+    "do": {"wake": {"whose": "own", "mode": "wake"}},
+}
+
+T_MIN_HARD_NODES: dict[str, dict[str, Any]] = {
+    n["name"]: _canonical_node_payload(n)
+    for n in T_MIN_NODES
+    if n.get("invariant") == "hard"
+}
+
+SEED_NODE_NAMES: frozenset[str] = frozenset(
+    n["name"]
+    for group in (
+        T_MIN_NODES,
+        EXT_DESKTOP_NODES,
+        EXT_CHANNELS_NODES,
+        EXT_CALENDAR_NODES,
+        EXT_PLAN_MODE_NODES,
+        EXT_LEARNING_NODES,
+        RULE_AUTONOMOUS_NODES,
+        (PRACTICE_DUE_NODE,),
+    )
+    for n in group
+)
+
+
+def _build_seed_template() -> Path:
+    """Build the canonical multi-branch native Git seed repository once per process
+    so creating any new identity copies a complete `.git/` repo in ~8ms."""
+    global _TEMPLATE_DIR
+    with _TEMPLATE_LOCK:
+        if _TEMPLATE_DIR is not None and (_TEMPLATE_DIR / ".git").is_dir():
+            return _TEMPLATE_DIR
+        tmp = Path(tempfile.mkdtemp(prefix="harness-bt-seed-"))
+        atexit.register(lambda d=tmp: shutil.rmtree(d, ignore_errors=True))
+        write_manifest(tmp, root="root")
+        for node in T_MIN_NODES:
+            write_node_file(tmp, node)
+        _run_git(tmp, "init", "-q", "-b", "t_min")
+        _run_git(tmp, "add", "manifest.json", "nodes")
+        _run_git(tmp, "commit", "-q", "-m", "T_min: universal minimal complete root behavior tree")
+        _run_git(tmp, "tag", "seed/t_min")
+
+        # Self-contained capability extension branches directly off t_min
+        for branch_name, nodes_list, msg in (
+            ("ext/desktop", EXT_DESKTOP_NODES, "ext/desktop: add desktop_yield hard guardrail"),
+            ("ext/channels", EXT_CHANNELS_NODES, "ext/channels: add channel_login_expired and shared_space_context"),
+            ("ext/calendar", EXT_CALENDAR_NODES, "ext/calendar: add owner/agent calendar due and wake calendar slice"),
+            ("ext/plan-mode", EXT_PLAN_MODE_NODES, "ext/plan-mode: add read-only plan contract slice"),
+            ("ext/learning", EXT_LEARNING_NODES, "ext/learning: add learning_evolution (dreaming + quiet_review)"),
+        ):
+            _run_git(tmp, "checkout", "-q", "-b", branch_name, "t_min")
+            for node in nodes_list:
+                write_node_file(tmp, node)
+            _run_git(tmp, "add", "nodes")
+            _run_git(tmp, "commit", "-q", "-m", msg)
+
+        # rule/reactive: pure reactive (unhandled_world disabled)
+        _run_git(tmp, "checkout", "-q", "-b", "rule/reactive", "t_min")
+        uw_off = next(deepcopy(n) for n in T_MIN_NODES if n["name"] == "unhandled_world")
+        uw_off["enabled"] = False
+        write_node_file(tmp, uw_off)
+        _run_git(tmp, "add", "nodes")
+        _run_git(tmp, "commit", "-q", "-m", "rule/reactive: disable unhandled_world for reactive-only operation")
+
+        # rule/learn-only: ext/learning + practice_due, unhandled_world disabled
+        _run_git(tmp, "checkout", "-q", "-b", "rule/learn-only", "t_min")
+        _run_git(tmp, "merge", "-q", "--no-edit", "ext/learning")
+        write_node_file(tmp, uw_off)
+        write_node_file(tmp, PRACTICE_DUE_NODE)
+        _run_git(tmp, "add", "nodes")
+        _run_git(tmp, "commit", "-q", "-m", "rule/learn-only: enable learning & practice_due without open world wakes")
+
+        # rule/autonomous: wake_context + paced_own + intention_due + unhandled_world(under paced_own) + active_idle + ext/learning
+        _run_git(tmp, "checkout", "-q", "-b", "rule/autonomous", "t_min")
+        _run_git(tmp, "merge", "-q", "--no-edit", "ext/learning")
+        for node in RULE_AUTONOMOUS_NODES:
+            write_node_file(tmp, node)
+        uw_paced = next(deepcopy(n) for n in T_MIN_NODES if n["name"] == "unhandled_world")
+        uw_paced["parent"] = "paced_own"
+        uw_paced["order"] = 300.0
+        write_node_file(tmp, uw_paced)
+        _run_git(tmp, "add", "nodes")
+        _run_git(tmp, "commit", "-q", "-m", "rule/autonomous: add wake_context, paced_own, intention_due, active_idle")
+
+        # agent/ghost-bot: organic native git merge of rule/autonomous + Ghost Bot capability extensions
+        _run_git(tmp, "checkout", "-q", "-b", "agent/ghost-bot", "rule/autonomous")
+        for ext_branch in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode"):
+            _run_git(tmp, "merge", "-q", "--no-edit", ext_branch)
+        write_node_file(tmp, PRACTICE_DUE_NODE)
+        _run_git(tmp, "add", "nodes")
+        _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due for learn_only fallback")
+
+        # Default living branch `main` starts at `agent/ghost-bot`
+        _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")
+        # Pack objects into a single packfile so copying the seed template per identity is fast.
+        _run_git(tmp, "gc", "-q", check=False)
+        _TEMPLATE_DIR = tmp
+        return tmp
+
+
+def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
+    """Initialize `<identity>/tree/` as a real native Git repository from the cached seed
+    (or pure-stdlib fallback if `git` is unavailable)."""
+    if (repo_dir / "manifest.json").exists() and (repo_dir / "nodes").is_dir():
+        return
+    if git_available():
+        template = _build_seed_template()
+        if repo_dir.exists():
+            shutil.rmtree(repo_dir)
+        shutil.copytree(template, repo_dir)
+        if initial_branch and initial_branch != "main":
+            _run_git(repo_dir, "checkout", "-q", initial_branch)
+        return
+    # Pure Python 3.11 stdlib fallback (no git binary installed)
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    write_manifest(repo_dir, root="root")
+    all_nodes: dict[str, dict[str, Any]] = {}
+    for group in (
+        T_MIN_NODES,
+        EXT_DESKTOP_NODES,
+        EXT_CHANNELS_NODES,
+        EXT_CALENDAR_NODES,
+        EXT_PLAN_MODE_NODES,
+        EXT_LEARNING_NODES,
+        RULE_AUTONOMOUS_NODES,
+    ):
+        for n in group:
+            all_nodes[n["name"]] = deepcopy(n)
+    all_nodes["unhandled_world"]["parent"] = "paced_own"
+    all_nodes["unhandled_world"]["order"] = 300.0
+    all_nodes[PRACTICE_DUE_NODE["name"]] = deepcopy(PRACTICE_DUE_NODE)
+    for n in all_nodes.values():
+        write_node_file(repo_dir, n)
+
+
+class TreeGitRepo:
+    """Thin, zero-wheel wrapper executing real native `git` commands over `<identity>/tree/`
+    with atomic Invariant Gate verification on every branch/merge/rebase/pull transition."""
+
+    def __init__(self, repo_dir: Path):
+        self.dir = repo_dir
+
+    def is_repo(self) -> bool:
+        return git_available() and (self.dir / ".git").is_dir()
+
+    def head_sha(self) -> str:
+        if not self.is_repo():
+            return ""
+        res = _run_git(self.dir, "rev-parse", "HEAD", check=False)
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    def current_branch(self) -> str:
+        if not self.is_repo():
+            return "main"
+        res = _run_git(self.dir, "symbolic-ref", "--short", "HEAD", check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+        return self.head_sha()[:10] or "HEAD"
+
+    def branches(self) -> list[str]:
+        if not self.is_repo():
+            return ["main"]
+        res = _run_git(self.dir, "for-each-ref", "--format=%(refname:short)", "refs/heads", check=False)
+        return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()] if res.returncode == 0 else []
+
+    def status(self) -> dict[str, Any]:
+        if not self.is_repo():
+            return {"git": False, "branch": "main", "head": "", "clean": True, "dirty": []}
+        res = _run_git(self.dir, "status", "--porcelain", check=False)
+        dirty = [ln for ln in res.stdout.splitlines() if ln.strip()]
+        return {
+            "git": True,
+            "branch": self.current_branch(),
+            "head": self.head_sha(),
+            "clean": len(dirty) == 0,
+            "dirty": dirty,
+        }
+
+    def log(self, limit: int = 20) -> list[dict[str, str]]:
+        if not self.is_repo():
+            return []
+        fmt = "%H%x1f%h%x1f%an%x1f%ai%x1f%s"
+        res = _run_git(self.dir, "log", f"-n{max(1, min(100, int(limit)))}", f"--format={fmt}", check=False)
+        rows = []
+        for line in res.stdout.splitlines():
+            parts = line.split("\x1f")
+            if len(parts) == 5:
+                rows.append({"sha": parts[0], "short": parts[1], "author": parts[2], "date": parts[3], "message": parts[4]})
+        return rows
+
+    def diff(self, ref_a: str | None = None, ref_b: str | None = None) -> str:
+        if not self.is_repo():
+            return ""
+        args = ["diff"]
+        if ref_a and ref_b:
+            args.append(f"{ref_a}..{ref_b}")
+        elif ref_a:
+            args.append(ref_a)
+        res = _run_git(self.dir, *args, check=False)
+        return res.stdout
+
+    def commit_all(self, message: str, *, author: str = "agent") -> str:
+        if not self.is_repo():
+            return ""
+        _run_git(self.dir, "add", "-A", "manifest.json", "nodes")
+        st = _run_git(self.dir, "status", "--porcelain", check=False)
+        if not st.stdout.strip():
+            return self.head_sha()
+        author_name = {"owner": "Owner", "system": "Harness System"}.get(author, "Harness Agent")
+        _run_git(self.dir, "commit", "-q", "-m", message, author_name=author_name)
+        return self.head_sha()
+
+    def branch(self, name: str, *, start_point: str | None = None, delete: bool = False) -> dict[str, Any]:
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        if delete:
+            res = _run_git(self.dir, "branch", "-D", name, check=False)
+            if res.returncode != 0:
+                raise ValueError((res.stderr or res.stdout).strip())
+            return {"deleted": name, "branches": self.branches()}
+        args = ["branch", name] + ([start_point] if start_point else [])
+        res = _run_git(self.dir, *args, check=False)
+        if res.returncode != 0:
+            raise ValueError((res.stderr or res.stdout).strip())
+        return {"created": name, "branches": self.branches()}
+
+    def _conflicted_files(self) -> list[str]:
+        res = _run_git(self.dir, "diff", "--name-only", "--diff-filter=U", check=False)
+        return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+    def checkout(
+        self,
+        ref: str,
+        *,
+        create: bool = False,
+        start_point: str | None = None,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_branch = self.current_branch()
+        prev_sha = self.head_sha()
+        args = ["checkout", "-q"] + (["-b", ref] + ([start_point] if start_point else []) if create else [ref])
+        res = _run_git(self.dir, *args, check=False)
+        if res.returncode != 0:
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "checkout", "-q", prev_branch or prev_sha, check=False)
+                if create:
+                    _run_git(self.dir, "branch", "-D", ref, check=False)
+                raise ValueError(f"invariant gate rejected checkout of {ref!r}: {err}") from None
+        return {"branch": self.current_branch(), "head": self.head_sha()}
+
+    def merge(
+        self,
+        source_ref: str,
+        *,
+        strategy_option: str | None = None,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Native Git merge (default: Fast-Forward when linear, standard 3-way merge when diverged).
+        On real conflict, cleanly aborts to leave the live tree uncorrupted and returns structured
+        conflict details; on clean merge, enforces Invariant Gate before keeping the merge."""
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_sha = self.head_sha()
+        args = ["merge", "--no-edit"]
+        if strategy_option in ("ours", "theirs"):
+            args += ["-X", strategy_option]
+        args.append(source_ref)
+        res = _run_git(self.dir, *args, check=False)
+        if res.returncode != 0:
+            conflicts = self._conflicted_files()
+            _run_git(self.dir, "merge", "--abort", check=False)
+            if conflicts:
+                return {"ok": False, "conflict": True, "conflicts": conflicts, "detail": (res.stdout + "\n" + res.stderr).strip()}
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
+                raise ValueError(f"invariant gate rejected merge of {source_ref!r}: {err}") from None
+        return {"ok": True, "merged": source_ref, "branch": self.current_branch(), "head": self.head_sha()}
+
+    def rebase(
+        self,
+        onto_ref: str,
+        *,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Native Git rebase onto `onto_ref`, preserving individual growth commits on a new base."""
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_sha = self.head_sha()
+        res = _run_git(self.dir, "rebase", onto_ref, check=False)
+        if res.returncode != 0:
+            conflicts = self._conflicted_files()
+            _run_git(self.dir, "rebase", "--abort", check=False)
+            if conflicts:
+                return {"ok": False, "conflict": True, "conflicts": conflicts, "detail": (res.stdout + "\n" + res.stderr).strip()}
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
+                raise ValueError(f"invariant gate rejected rebase onto {onto_ref!r}: {err}") from None
+        return {"ok": True, "rebased_onto": onto_ref, "branch": self.current_branch(), "head": self.head_sha()}
+
+    def cherry_pick(
+        self,
+        commit_ref: str,
+        *,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Native Git cherry-pick of a single subtree evolution commit."""
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_sha = self.head_sha()
+        res = _run_git(self.dir, "cherry-pick", commit_ref, check=False)
+        if res.returncode != 0:
+            conflicts = self._conflicted_files()
+            _run_git(self.dir, "cherry-pick", "--abort", check=False)
+            if conflicts:
+                return {"ok": False, "conflict": True, "conflicts": conflicts, "detail": (res.stdout + "\n" + res.stderr).strip()}
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
+                raise ValueError(f"invariant gate rejected cherry-pick {commit_ref!r}: {err}") from None
+        return {"ok": True, "cherry_picked": commit_ref, "head": self.head_sha()}
+
+    def revert(
+        self,
+        commit_ref: str,
+        *,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_sha = self.head_sha()
+        res = _run_git(self.dir, "revert", "--no-edit", commit_ref, check=False)
+        if res.returncode != 0:
+            _run_git(self.dir, "revert", "--abort", check=False)
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
+                raise ValueError(f"invariant gate rejected revert of {commit_ref!r}: {err}") from None
+        return {"ok": True, "reverted": commit_ref, "head": self.head_sha()}
+
+    def reset(
+        self,
+        ref: str,
+        *,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_sha = self.head_sha()
+        res = _run_git(self.dir, "reset", "--hard", ref, check=False)
+        if res.returncode != 0:
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
+                raise ValueError(f"invariant gate rejected reset to {ref!r}: {err}") from None
+        return {"ok": True, "reset": ref, "head": self.head_sha()}
+
+    def pull(
+        self,
+        remote: str = "origin",
+        branch: str | None = None,
+        *,
+        validator: Callable[[dict[str, dict[str, Any]]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Pull remote updates with load-time Invariant Gate protection (Theorem 4.5)."""
+        if not self.is_repo():
+            raise RuntimeError("git repository not available")
+        prev_sha = self.head_sha()
+        args = ["pull", "--no-edit", remote] + ([branch] if branch else [])
+        res = _run_git(self.dir, *args, check=False)
+        if res.returncode != 0:
+            conflicts = self._conflicted_files()
+            _run_git(self.dir, "merge", "--abort", check=False)
+            if conflicts:
+                return {"ok": False, "conflict": True, "conflicts": conflicts, "detail": (res.stdout + "\n" + res.stderr).strip()}
+            raise ValueError((res.stderr or res.stdout).strip())
+        if validator is not None:
+            try:
+                _, nodes = load_nodes_from_dir(self.dir)
+                validator(nodes)
+            except Exception as err:
+                _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
+                raise ValueError(f"invariant gate rejected pull from {remote!r}: {err}") from None
+        return {"ok": True, "head": self.head_sha(), "branch": self.current_branch()}

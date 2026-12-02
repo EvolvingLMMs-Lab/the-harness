@@ -38,37 +38,31 @@ class TreeTests(TestCase):
         self.folder.cleanup()
 
     def test_minimal_initial_tree_nodes_can_be_disabled_not_deleted(self):
-        from harness_agent.reactions import BUILTIN, FORMAT, Tree
+        from harness_agent.reactions import FORMAT, Tree
 
         tree = Tree(self.identity)
-        self.assertEqual(FORMAT, 7)
-        self.assertEqual(len(tree.data["nodes"]), len(BUILTIN))
-        self.assertEqual(len(BUILTIN), 29)
-        self.assertIsNotNone(tree.node("context_assembly"))
-        self.assertEqual(tree.node("context_assembly")["kind"], "parallel")
-        for ctx_name in ("ctx_private", "ctx_autonomous_wake", "ctx_owner_private", "ctx_plan_mode", "ctx_shared_space", "ctx_learned"):
-            self.assertIsNotNone(tree.node(ctx_name), ctx_name)
-        self.assertTrue(tree.node("ctx_private").get("core"))
-        self.assertTrue(tree.node("ctx_shared_space").get("core"))
-        self.assertTrue(tree.node("ctx_learned").get("slot"))
-        self.assertTrue(tree.node("ctx_autonomous_wake").get("editable"))
-        self.assertTrue(tree.node("ctx_owner_private").get("editable"))
-        self.assertIsNotNone(tree.node("unhandled_world"))
-        self.assertIsNotNone(tree.node("active_idle"))
-        self.assertIsNone(tree.node("idle_recheck"))
-        self.assertIsNone(tree.node("backlog_piled"))
+        self.assertEqual(FORMAT, 8)
+        # Single-root Standard BT (Parallel[collect]) — zero `learned_*` or `context_assembly` ghettos!
         top_names = [n["name"] for n in tree.level()["nodes"]]
-        self.assertEqual(top_names, [
-            "context_assembly", "desktop_yield", "approval_waiting", "channel_login_expired",
-            "sleep_notice", "owner_message", "owner_calendar_due", "learned_reactive",
-            "named", "action_failed", "awake_own",
-        ])
-        self.assertIsNone(tree.node("midnight_reset"))
-        self.assertIsNone(tree.node("morning_brief"))
+        self.assertEqual(top_names, ["root"])
+        self.assertEqual(tree.node("root")["kind"], "parallel")
+        self.assertEqual(tree.node("root")["invariant"], "hard")
+        for retired in ("context_assembly", "ctx_learned", "learned_reactive", "learned_proactive", "midnight_reset", "morning_brief", "idle_recheck", "backlog_piled"):
+            self.assertIsNone(tree.node(retired), retired)
+        for core_node in ("safety", "dispatch", "owner_message", "named", "action_failed", "awake_own", "deferred_wakeup"):
+            self.assertIsNotNone(tree.node(core_node), core_node)
+            self.assertEqual(tree.node(core_node)["invariant"], "hard")
+        for soft_node in ("base_context", "wake_context", "dreaming", "quiet_review", "unhandled_world", "active_idle"):
+            self.assertIsNotNone(tree.node(soft_node), soft_node)
+            self.assertEqual(tree.node(soft_node)["invariant"], "soft")
+            self.assertTrue(tree.node(soft_node).get("editable"))
+        # Hard nodes cannot be deleted; owner can disable/re-enable non-root nodes
         with self.assertRaises(ValueError):
             tree.remove("named")
         with self.assertRaises(ValueError):
             tree.remove("awake_own")
+        with self.assertRaises(ValueError):
+            tree.enable("root", False)
         tree.enable("named", False)
         event = {"kind": "qq.message", "data": {"text": "hi"}, "addressed": True}
         self.assertIsNone(tree.judge({"event": event, "facts": {}}))
@@ -103,13 +97,14 @@ class TreeTests(TestCase):
         self.assertFalse(tree.node("dreaming")["enabled"])
         self.assertEqual(tree.node("dreaming")["uses"], 5)
         self.assertTrue(tree.node("dreaming").get("editable"))
-        # Format 6 exposes consolidation thresholds explicitly as Blackboard conditions on `dreaming`
+        # Explicit Blackboard conditions remain on `dreaming`
         dream_when = json.dumps(tree.node("dreaming")["when"])
         self.assertIn("learning.consolidate_ready", dream_when)
         self.assertIn("unconsolidated_turns", dream_when)
         self.assertIn("idle_seconds", dream_when)
         self.assertIsNotNone(tree.node("my_learned_rx"))
-        self.assertEqual(tree.node("my_learned_rx")["under"], "learned_reactive")
+        self.assertEqual(tree.node("my_learned_rx")["parent"], "dispatch")
+        self.assertEqual(tree.node("my_learned_rx")["uses"], 7)
 
     def test_idle_pressure_consolidation_respects_owner_active_and_zero_idle_burn(self):
         from harness_agent import learning
@@ -194,8 +189,8 @@ class TreeTests(TestCase):
         self.assertEqual(tree.node("action_failed")["uses"], 2)
         self.assertEqual(tree.node("approval_waiting")["uses"], 1)
         self.assertIsNotNone(tree.node("custom_rule"))
-        self.assertIsNotNone(tree.node("learned_reactive"))
-        self.assertIsNotNone(tree.node("learned_proactive"))
+        self.assertIsNotNone(tree.node("dispatch"))
+        self.assertIsNotNone(tree.node("awake_own"))
 
     def test_match_reads_payload_kind_without_envelope_collision(self):
         from harness_agent.reactions import Tree
@@ -222,8 +217,8 @@ class TreeTests(TestCase):
         refused = {"kind": "asp.outcome", "end": "refused", "verb": "desktop.input"}
         self.assertIsNone(tree.judge({"event": refused, "facts": {"working_in": []}}))
         taken = tree.judge({"event": refused, "facts": {"working_in": ["desktop"]}})
-        self.assertEqual((taken["node"], taken["path"]), ("refused input", ["desktop", "refused input"]))
-        level = tree.level()
+        self.assertEqual((taken["node"], taken["path"]), ("refused input", ["root", "dispatch", "desktop", "refused input"]))
+        level = tree.level(["root", "dispatch"])
         self.assertEqual(next(n for n in level["nodes"] if n["name"] == "desktop")["children"], 1)
         self.assertTrue(next(n for n in level["nodes"] if n["name"] == "desktop")["lit"])
         self.assertEqual([n["name"] for n in tree.level(["desktop"])["nodes"]], ["refused input"])
@@ -255,15 +250,19 @@ class TreeTests(TestCase):
         # 'other' authority is always refused
         with self.assertRaises(ValueError):
             tree.evolve(authority="other", op="add", name="hijack",
-                        when={"event": "chat.message", "place": "group"}, do={"nothing": True}, under="learned_reactive")
-        # 'own' cannot delete/disable/edit core guardrail nodes or use unconstrained wildcard or protected events
+                        when={"event": "chat.message", "place": "group"}, do={"nothing": True}, parent="dispatch")
+        # 'own' cannot delete/disable/edit hard invariant nodes, precede owner_message, or use unconstrained wildcard/protected events
         for kwargs in (
             {"op": "remove", "name": "owner_message"},
             {"op": "disable", "name": "desktop_yield"},
             {"op": "edit", "name": "awake_own", "when": {"fact": "asleep", "is": True}},
-            {"op": "add", "name": "swallow", "under": "learned_reactive", "when": {"event": "*"}, "do": {"nothing": True}},
-            {"op": "add", "name": "steal", "under": "learned_reactive", "when": {"event": "owner.message"}, "do": {"nothing": True}},
-            {"op": "add", "name": "untested_local", "under": "learned_reactive",
+            {"op": "add", "name": "before_owner", "parent": "dispatch", "before": "owner_message",
+             "when": {"event": "chat.message", "place": "group"}, "do": {"nothing": True}},
+            {"op": "add", "name": "inside_safety", "parent": "safety",
+             "when": {"event": "chat.message", "place": "group"}, "do": {"nothing": True}},
+            {"op": "add", "name": "swallow", "parent": "dispatch", "when": {"event": "*"}, "do": {"nothing": True}},
+            {"op": "add", "name": "steal", "parent": "dispatch", "when": {"event": "owner.message"}, "do": {"nothing": True}},
+            {"op": "add", "name": "untested_local", "parent": "dispatch",
              "when": {"event": "folder.changed", "place": "repo"}, "do": {"skill": "draft"}},
         ):
             with self.assertRaises(ValueError, msg=str(kwargs)):
@@ -271,23 +270,23 @@ class TreeTests(TestCase):
 
         # Principle 3 (zero trial-count bureaucracy): any skill passing objective `own_test`
         # attaches directly to any place (folder OR external space) immediately!
-        direct = tree.evolve(authority="own", op="add", name="direct_ext", under="learned_reactive",
+        direct = tree.evolve(authority="own", op="add", name="direct_ext", parent="dispatch",
                              when={"event": "chat.message", "place": "group", "match": {"faq": True}},
                              do={"skill": "tested"}, skills=skills, places=places)
         self.assertEqual(direct["do"], {"skill": "tested"})
         tree.evolve(authority="own", op="remove", name="direct_ext", skills=skills, places=places)
 
-        # Editable cognitive nodes (`dreaming`, `quiet_review`, `active_idle`) CAN be edited/disabled by `own`
+        # Soft cognitive nodes (`dreaming`, `quiet_review`, `active_idle`) CAN be edited/disabled by `own`
         tree.evolve(authority="own", op="disable", name="dreaming", skills=skills, places=places)
         self.assertFalse(tree.node("dreaming")["enabled"])
         tree.evolve(authority="own", op="enable", name="dreaming", skills=skills, places=places)
         self.assertTrue(tree.node("dreaming")["enabled"])
 
-        # Valid full CRUD cycle for own authority inside extension slots
-        added = tree.evolve(authority="own", op="add", name="auto_faq", under="learned_reactive",
+        # Valid full CRUD cycle for own authority directly inside unified tree (no ghetto slots!)
+        added = tree.evolve(authority="own", op="add", name="auto_faq", parent="dispatch",
                             when={"event": "chat.message", "place": "group", "match": {"faq": True}},
                             do={"skill": "eff"}, skills=skills, places=places)
-        self.assertEqual((added["under"], added["source"]), ("learned_reactive", "learned"))
+        self.assertEqual((added["parent"], added["invariant"]), ("dispatch", "soft"))
         tree.evolve(authority="own", op="edit", name="auto_faq",
                     when={"event": "chat.message", "place": "group", "match": {"faq": True, "addressed": True}},
                     skills=skills, places=places)
@@ -295,8 +294,8 @@ class TreeTests(TestCase):
         self.assertFalse(tree.node("auto_faq")["enabled"])
         tree.evolve(authority="own", op="enable", name="auto_faq", skills=skills, places=places)
         self.assertTrue(tree.node("auto_faq")["enabled"])
-        tree.evolve(authority="own", op="move", name="auto_faq", under="learned_proactive", skills=skills, places=places)
-        self.assertEqual(tree.node("auto_faq")["under"], "learned_proactive")
+        tree.evolve(authority="own", op="move", name="auto_faq", parent="awake_own", before="paced_own", skills=skills, places=places)
+        self.assertEqual(tree.node("auto_faq")["parent"], "awake_own")
         tree.evolve(authority="own", op="remove", name="auto_faq", skills=skills, places=places)
         self.assertIsNone(tree.node("auto_faq"))
 
@@ -304,15 +303,16 @@ class TreeTests(TestCase):
         from harness_agent.reactions import Tree
 
         tree = Tree(self.identity)
-        tree.evolve(authority="own", op="add", name="flaky", under="learned_reactive",
+        tree.evolve(authority="own", op="add", name="flaky", parent="dispatch",
                     when={"event": "folder.changed", "place": "repo"}, do={"nothing": True})
-        tree.evolve(authority="own", op="add", name="solid", under="learned_reactive",
+        tree.evolve(authority="own", op="add", name="solid", parent="dispatch",
                     when={"event": "pr.opened", "place": "repo"}, do={"nothing": True})
         self.assertFalse(tree.counted("flaky", False))
         self.assertFalse(tree.counted("flaky", False))
-        self.assertTrue(tree.counted("flaky", False))  # 3 failures -> auto-demoted!
+        self.assertTrue(tree.counted("flaky", False))  # 3 failures -> auto-demoted + Git commit!
         self.assertFalse(tree.node("flaky")["enabled"])
         self.assertEqual(tree.node("flaky")["evidence"], "proposed")
+        self.assertIn("auto-demote", tree.git_log(1)[0]["message"])
         for _ in range(5):
             tree.counted("solid", True)
         audited = tree.audit()
@@ -350,7 +350,7 @@ class TreeTests(TestCase):
         life = self.life(chat)
         life.say("main", "When the battery is below 20%, stop what you are doing and remind me to plug in", wait=True)
         node = life.tree.node("low battery")
-        self.assertEqual((node["source"], node["evidence"]), ("owner", "owner"))
+        self.assertEqual(((node.get("origin") or {}).get("by"), node["evidence"]), ("owner", "owner"))
         life.facts["battery"] = 12
         wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "reminder"])
         life.close()
@@ -494,12 +494,12 @@ class TreeTests(TestCase):
         # Genuine host-envelope scope="world" matches unhandled_world
         world_ev = {"kind": "folder.changed", "scope": "world", "place": "proj", "data": {"files": ["a.py"]}}
         self.assertEqual(tree.judge({"event": world_ev, "facts": facts})["node"], "unhandled_world")
-        # Wildcard in learned_reactive cannot shadow `named`
+        # Wildcard before `named` under `dispatch` cannot shadow `named`
         with self.assertRaises(ValueError):
-            tree.evolve(authority="own", op="add", name="bad_scope_wild", under="learned_reactive",
+            tree.evolve(authority="own", op="add", name="bad_scope_wild", parent="dispatch",
                         when={"event": "*", "match": {"scope": "world"}}, do={"nothing": True})
         with self.assertRaises(ValueError):
-            tree.evolve(authority="own", op="add", name="bad_place_wild", under="learned_reactive",
+            tree.evolve(authority="own", op="add", name="bad_place_wild", parent="dispatch",
                         when={"event": "*", "place": "proj"}, do={"nothing": True})
 
     def test_world_fallback_cooldown_prevents_wake_storm_while_zero_llm_reflexes_fire(self):
@@ -532,8 +532,8 @@ class TreeTests(TestCase):
         life._route("place-proj", ev3)
         world_wakes = [w for w in woken if w[2] == "unhandled_world" and "file(s) changed" in w[1]]
         self.assertEqual(len(world_wakes), 2)
-        # A 0-LLM learned reflex fires immediately even during cooldown!
-        life.tree.evolve(authority="own", op="add", name="ignore_proj_changes", under="learned_proactive",
+        # A 0-LLM reflex fires immediately even during cooldown!
+        life.tree.evolve(authority="own", op="add", name="ignore_proj_changes", parent="awake_own", before="paced_own",
                          when={"event": "folder.changed", "place": "proj"}, do={"nothing": True})
         ev4 = {"seq": 4, "time": clock.now + 2, "kind": "folder.changed", "scope": "world", "place": "proj",
                "data": {"files": ["d.py"]}, "addressed": False, "own": False}

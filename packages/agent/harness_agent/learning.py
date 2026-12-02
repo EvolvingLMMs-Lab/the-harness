@@ -95,9 +95,10 @@ multi-axis object combining independent axes worth keeping:
   "skill": {"name":"snake_case_name","description":"one line: when to use it","body":"how to do it, for SKILL.md",
             "code":"Python defining main(event=None, **args) or a function named like the skill",
             "test":"Python using stdlib only that calls the function and raises when it does not work"},
-  "tree_evolve": {"op":"add|edit|move|enable|disable|remove","name":"short","about":"condition -> answer",
+  "tree_evolve": {"op":"add|edit|move|wrap|enable|disable|remove","name":"short","about":"condition -> answer",
                   "kind":"leaf|selector|sequence|parallel","policy":"collect|all|any","decorator":null,
-                  "when":CONDITION,"do":ANSWER,"under":"ctx_learned|learned_reactive|learned_proactive|<composite>"},
+                  "when":CONDITION,"do":ANSWER,"parent":"root|dispatch|awake_own|paced_own|<composite>",
+                  "before":null,"after":null,"target":null},
   "practice": {"what":"what you did badly and want to practise","minutes":20}
 }
 Omit any axis that has nothing genuinely reusable (or return {"propose":"nothing","why":"..."}).
@@ -289,7 +290,10 @@ class Learning:
 
     def consolidate_ready(self, now) -> bool:
         """Evaluate consolidation readiness directly from the Behavior Tree's explicit `dreaming` node."""
-        node = self.life.tree.node("dreaming")
+        tree = getattr(self.life, "tree", None)
+        if tree is None:
+            return False
+        node = tree.node("dreaming")
         if node is None or not node.get("enabled", True):
             return False
         from .reactions import holds
@@ -326,7 +330,8 @@ class Learning:
                     self._save()
             return events
         from .reactions import holds
-        qnode = self.life.tree.node("quiet_review")
+        tree = getattr(self.life, "tree", None)
+        qnode = tree.node("quiet_review") if tree is not None else None
         if qnode is not None and qnode.get("enabled", True):
             for chat in list(self.reviews):
                 view = self.life._view(chat=chat, now=now)
@@ -503,7 +508,10 @@ class Learning:
                     name=str(proposal.get("name") or ""),
                     when=proposal.get("when"),
                     do=proposal.get("do"),
+                    parent=proposal.get("parent"),
                     under=proposal.get("under"),
+                    before=proposal.get("before"),
+                    after=proposal.get("after"),
                     about=str(proposal.get("about") or ""),
                     kind=proposal.get("kind"),
                     policy=proposal.get("policy"),
@@ -526,8 +534,11 @@ class Learning:
                     name=str(proposal.get("name") or ""),
                     when=proposal.get("when"),
                     do=proposal.get("do"),
+                    parent=proposal.get("parent"),
                     under=proposal.get("under"),
                     before=proposal.get("before"),
+                    after=proposal.get("after"),
+                    target=proposal.get("target"),
                     about=str(proposal.get("about") or "") if proposal.get("about") is not None else None,
                     kind=proposal.get("kind"),
                     policy=proposal.get("policy"),

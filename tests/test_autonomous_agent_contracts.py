@@ -292,12 +292,13 @@ class AutonomousAgentContractTests(TestCase):
         self.assertIn("place-feed", lf2.learning.reviews)
 
         # Advance past CONSOLIDATE_IDLE -> 0-LLM dream/distill runs even on ACP backend!
+        from harness_agent.tree_git import SEED_NODE_NAMES
         now[0] += learning_mod.CONSOLIDATE_IDLE + 60.0
         lf2._tick()
-        _wait(lambda: any(n.get("source") == "learned" for n in lf2.tree.data["nodes"]), timeout=10.0)
+        _wait(lambda: any(n["name"] not in SEED_NODE_NAMES for n in lf2.tree.data["nodes"]), timeout=10.0)
         _wait(lambda: not lf2.learning._dreaming and not lf2.busy and lf2.learning._reviewing == 0, timeout=10.0)
 
-        learned = [n for n in lf2.tree.data["nodes"] if n.get("source") == "learned" and n.get("enabled", True)]
+        learned = [n for n in lf2.tree.data["nodes"] if n["name"] not in SEED_NODE_NAMES and n.get("enabled", True)]
         self.assertTrue(learned, "expected compiled 0-LLM learned BT node on ACP backend")
         learned_name = learned[0]["name"]
 
@@ -378,13 +379,13 @@ class AutonomousAgentContractTests(TestCase):
         with self.assertRaises(ValueError):
             lf.tree.evolve(
                 authority="own", op="add", name="null_do_rule",
-                when={"event": "ops.ping"}, do=None, under="learned_reactive",
+                when={"event": "ops.ping"}, do=None, parent="dispatch",
             )
         with self.assertRaises(ValueError):
             lf.tree.evolve(
                 authority="own", op="add", name="nested_match_rule",
                 when={"event": "ops.ping", "match": {"data": {"ok": True}}},
-                do={"nothing": True}, under="learned_reactive",
+                do={"nothing": True}, parent="dispatch",
             )
 
         # 3. Regression: exact snapshot self-echo suppresses agent's own write, while an external edit wakes immediately.
@@ -572,9 +573,10 @@ class AutonomousAgentContractTests(TestCase):
         # Idle consolidation organically compiles {"skill": "normalize_drop"} into Behavior Tree
         now[0] += learning_mod.CONSOLIDATE_IDLE + 60.0
         lf._tick()
+        from harness_agent.tree_git import SEED_NODE_NAMES
         _wait(
             lambda: any(
-                n.get("source") == "learned" and isinstance(n.get("do"), dict) and n["do"].get("skill") == "normalize_drop"
+                n["name"] not in SEED_NODE_NAMES and isinstance(n.get("do"), dict) and n["do"].get("skill") == "normalize_drop"
                 for n in lf.tree.data["nodes"]
             ),
             timeout=15.0,
@@ -693,12 +695,12 @@ class AutonomousAgentContractTests(TestCase):
     def test_11_standard_bt_three_state_selector_sequence_parallel_decorators_and_halt(self):
         ident = Identity("default")
         tree = Tree(ident)
-        self.assertEqual(FORMAT, 7)
+        self.assertEqual(FORMAT, 8)
 
         # 1. Selector preemption with RUNNING + halt() + clean recovery
-        tree.add("preempt_root", {}, None, kind="selector", under="learned_reactive")
-        tree.add("urgent_guard", {"fact": "emergency", "is": True}, {"stop": True}, kind="leaf", under="preempt_root")
-        tree.add("long_job", {"fact": "work_ready", "is": True}, {"wake": True}, kind="leaf", under="preempt_root")
+        tree.add("preempt_root", {}, None, kind="selector", parent="dispatch")
+        tree.add("urgent_guard", {"fact": "emergency", "is": True}, {"stop": True}, kind="leaf", parent="preempt_root")
+        tree.add("long_job", {"fact": "work_ready", "is": True}, {"wake": True}, kind="leaf", parent="preempt_root")
 
         halted: list[str] = []
 
@@ -732,9 +734,9 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(r3.taken[0]["node"], "long_job")
 
         # 2. Sequence with per-tick precondition re-check
-        tree.add("deploy_seq", {}, None, kind="sequence", under="learned_reactive")
-        tree.add("pre_ok", {"fact": "tests_green", "is": True}, {"nothing": True}, kind="leaf", under="deploy_seq")
-        tree.add("ship_step", {"fact": "ready_to_ship", "is": True}, {"wake": True}, kind="leaf", under="deploy_seq")
+        tree.add("deploy_seq", {}, None, kind="sequence", parent="dispatch")
+        tree.add("pre_ok", {"fact": "tests_green", "is": True}, {"nothing": True}, kind="leaf", parent="deploy_seq")
+        tree.add("ship_step", {"fact": "ready_to_ship", "is": True}, {"wake": True}, kind="leaf", parent="deploy_seq")
         s_ok = tree.tick({"facts": {"tests_green": True, "ready_to_ship": True}, "now": 110.0}, root_name="deploy_seq")
         self.assertEqual(s_ok.status, SUCCESS)
         self.assertEqual([m["node"] for m in s_ok.taken], ["pre_ok", "ship_step"])
@@ -743,14 +745,14 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(s_fail.taken, [])
 
         # 3. Decorators: inverter, cooldown, retry, force_success, subtree
-        tree.add("dec_zone", {}, None, kind="selector", under="learned_reactive")
+        tree.add("dec_zone", {}, None, kind="selector", parent="dispatch")
         tree.add("inv_node", {"fact": "blocked", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"inverter": True}, under="dec_zone")
+                 kind="leaf", decorator={"inverter": True}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"blocked": True}, "now": 120.0}, root_name="inv_node").status, FAILURE)
         self.assertEqual(tree.tick({"facts": {"blocked": False}, "now": 120.0}, root_name="inv_node").status, SUCCESS)
 
         tree.add("cool_node", {"fact": "ping", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"cooldown": 60}, under="dec_zone")
+                 kind="leaf", decorator={"cooldown": 60}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 200.0}, root_name="cool_node").status, SUCCESS)
         self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 230.0}, root_name="cool_node").status, FAILURE)
         self.assertEqual(tree.tick({"facts": {"ping": True}, "now": 261.0}, root_name="cool_node").status, SUCCESS)
@@ -762,17 +764,17 @@ class AutonomousAgentContractTests(TestCase):
             return SUCCESS if attempts[0] >= 3 else FAILURE
 
         tree.add("retry_node", {"fact": "go", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"retry": 3}, under="dec_zone")
+                 kind="leaf", decorator={"retry": 3}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"go": True}, "now": 300.0}, root_name="retry_node", executor=flaky_runner).status, SUCCESS)
         self.assertEqual(attempts[0], 3)
 
         tree.add("fs_node", {"fact": "never", "is": True}, {"nothing": True},
-                 kind="leaf", decorator={"force_success": True}, under="dec_zone")
+                 kind="leaf", decorator={"force_success": True}, parent="dec_zone")
         self.assertEqual(tree.tick({"facts": {"never": False}, "now": 300.0}, root_name="fs_node").status, SUCCESS)
 
         # Subtree decorator references reusable branch
-        tree.add("reusable_leaf", {"fact": "x", "is": 1}, {"inject": {"text": "from subtree"}}, kind="leaf", under="context_assembly")
-        tree.add("ref_node", {}, None, kind="leaf", decorator={"subtree": "reusable_leaf"}, under="dec_zone")
+        tree.add("reusable_leaf", {"fact": "x", "is": 1}, {"inject": {"text": "from subtree"}}, kind="leaf", parent="root")
+        tree.add("ref_node", {}, None, kind="leaf", decorator={"subtree": "reusable_leaf"}, parent="dec_zone")
         sub_res = tree.tick({"facts": {"x": 1}, "now": 300.0}, root_name="ref_node")
         self.assertEqual(sub_res.status, SUCCESS)
         self.assertEqual(sub_res.contexts[0]["text"], "from subtree")
@@ -785,31 +787,31 @@ class AutonomousAgentContractTests(TestCase):
         ident = Identity("default")
         tree = Tree(ident)
 
-        # Arbitrary unseen verb 1: `send_message` with nested Parallel + Selector subtrees
-        tree.evolve(authority="own", op="add", name="act_send_msg", under="context_assembly",
+        # Arbitrary unseen verb 1: `send_message` with nested Parallel + Selector subtrees directly under `root`
+        tree.evolve(authority="own", op="add", name="act_send_msg", parent="root",
                     kind="parallel", when={"action": "send_message"}, about="send_message context")
-        tree.evolve(authority="own", op="add", name="msg_tone", under="act_send_msg",
+        tree.evolve(authority="own", op="add", name="msg_tone", parent="act_send_msg",
                     kind="selector", when={}, about="tone & catchphrase selector")
-        tree.evolve(authority="own", op="add", name="tone_frustrated", under="msg_tone", kind="leaf",
+        tree.evolve(authority="own", op="add", name="tone_frustrated", parent="msg_tone", kind="leaf",
                     when={"fact": "action.mood", "is": "frustrated"},
                     do={"inject": {"text": "drop catchphrases; give concise conclusion and evidence"}})
-        tree.evolve(authority="own", op="add", name="tone_buddy", under="msg_tone", kind="selector",
+        tree.evolve(authority="own", op="add", name="tone_buddy", parent="msg_tone", kind="selector",
                     when={"fact": "action.relationship", "is": "close"})
-        tree.evolve(authority="own", op="add", name="tone_buddy_solved", under="tone_buddy", kind="leaf",
+        tree.evolve(authority="own", op="add", name="tone_buddy_solved", parent="tone_buddy", kind="leaf",
                     when={"fact": "action.just_solved", "is": True},
                     do={"inject": {"text": "light playful banter + learned short catchphrase"}})
-        tree.evolve(authority="own", op="add", name="tone_buddy_casual", under="tone_buddy", kind="leaf",
+        tree.evolve(authority="own", op="add", name="tone_buddy_casual", parent="tone_buddy", kind="leaf",
                     when={}, do={"inject": {"text": "natural short sentences + casual catchphrase"}})
-        tree.evolve(authority="own", op="add", name="tone_default", under="msg_tone", kind="leaf",
+        tree.evolve(authority="own", op="add", name="tone_default", parent="msg_tone", kind="leaf",
                     when={}, do={"inject": {"text": "baseline natural voice"}})
-        tree.evolve(authority="own", op="add", name="msg_late_night", under="act_send_msg", kind="leaf",
+        tree.evolve(authority="own", op="add", name="msg_late_night", parent="act_send_msg", kind="leaf",
                     when={"fact": "hour", "gte": 23},
                     do={"inject": {"text": "late night: wrap up briefly"}})
 
         # Arbitrary unseen verb 2: completely novel domain verb `deploy_firmware` (never existed in engine!)
-        tree.evolve(authority="own", op="add", name="act_firmware", under="context_assembly",
+        tree.evolve(authority="own", op="add", name="act_firmware", parent="root",
                     kind="parallel", when={"action": "deploy_firmware"})
-        tree.evolve(authority="own", op="add", name="fw_crc", under="act_firmware", kind="leaf",
+        tree.evolve(authority="own", op="add", name="fw_crc", parent="act_firmware", kind="leaf",
                     when={"fact": "action.board", "is": "rev4"},
                     do={"inject": {"text": "verify SHA-256 and dual-bank fallback before flashing rev4"}})
 
@@ -853,23 +855,23 @@ class AutonomousAgentContractTests(TestCase):
         chat = _StubChat("<done>ok</done>")
         lf = self._make_life(chat, clock=lambda: now[0])
 
-        # 1. Background learning.take() admits Format 6 composites + context_assembly inject leaves
+        # 1. Background learning.take() admits composites + `inject` leaves directly under `root`
         #    without blocking on historical event replay_check!
         res_comp = lf.learning.take(MAIN, {
             "propose": "tree_evolve", "op": "add", "name": "act_send_ctx",
-            "kind": "parallel", "under": "context_assembly",
+            "kind": "parallel", "parent": "root",
             "when": {"action": "post_update"}, "about": "post_update context",
         })
         self.assertEqual(res_comp.get("learned"), "act_send_ctx", res_comp)
         res_leaf = lf.learning.take(MAIN, {
             "propose": "tree_evolve", "op": "add", "name": "post_style",
-            "kind": "leaf", "under": "act_send_ctx",
+            "kind": "leaf", "parent": "act_send_ctx",
             "when": {"always": True}, "do": {"inject": {"text": "keep release notes crisp"}},
             "about": "concise release notes",
         })
         self.assertEqual(res_leaf.get("learned"), "post_style", res_leaf)
 
-        # 2. Life.act() evaluates context_assembly AND learned action guardrails for arbitrary open verbs!
+        # 2. Life.act() evaluates single-root context assembly AND action guardrails for arbitrary open verbs!
         class _OpenSpace:
             id = "chan"
             kind = "space"
@@ -886,14 +888,14 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(out_ok.get("end"), "done")
         self.assertEqual(out_ok.get("situated_context"), ["keep release notes crisp"])
 
-        # Learned action-scoped `stop` guardrail blocks risky verb cleanly
-        lf.tree.evolve(authority="own", op="add", name="block_drop_db", under="learned_reactive",
+        # Action-scoped `stop` guardrail anywhere in the tree blocks risky verb cleanly
+        lf.tree.evolve(authority="own", op="add", name="block_drop_db", parent="dispatch",
                        kind="leaf", when={"action": "drop_db"}, do={"stop": True, "remind": "never drop db"})
         out_stop = lf.act("place-chan", "drop_db", None, {})
         self.assertEqual(out_stop.get("end"), "refused")
         self.assertEqual((out_stop.get("reason") or {}).get("code"), "behavior_tree_stop")
 
-        # 3. Immediate hierarchical growth (depth >= 3) + direct own_test skill attach (zero trial barrier)
+        # 3. Immediate hierarchical growth (depth >= 4) + direct own_test skill attach (zero trial barrier)
         lf.levels[MAIN] = "own"
         learned = lf._learn_skill_action(MAIN, {
             "name": "fast_echo",
@@ -904,15 +906,15 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(learned.get("learned"), "fast_echo")
 
         lf.tree_evolve(MAIN, {"op": "add", "name": "domain_ops", "kind": "selector",
-                              "when": {"fact": "asleep", "is": False}, "under": "learned_reactive"})
+                              "when": {"fact": "asleep", "is": False}, "parent": "dispatch"})
         lf.tree_evolve(MAIN, {"op": "add", "name": "ops_health", "kind": "selector",
-                              "when": {"event": "ops.ping"}, "under": "domain_ops"})
+                              "when": {"event": "ops.ping"}, "parent": "domain_ops"})
         leaf = lf.tree_evolve(MAIN, {"op": "add", "name": "ops_fast_echo", "kind": "leaf",
                                      "when": {"event": "ops.ping", "match": {"fast": True}},
-                                     "do": {"skill": "fast_echo"}, "under": "ops_health"})
+                                     "do": {"skill": "fast_echo"}, "parent": "ops_health"})
         self.assertIn("added", leaf, leaf)
 
-        # Restart Life -> hierarchical tree persists and hits with 0 LLM calls!
+        # Restart Life -> Git-persisted hierarchical tree reloads and hits with 0 LLM calls!
         lf.close()
         self.lives.remove(lf)
         lf2 = self._make_life(chat, clock=lambda: now[0])
@@ -934,32 +936,32 @@ class AutonomousAgentContractTests(TestCase):
 
         chat = _CapturingChat()
         lf = self._make_life(chat)
-        # Add an action-scoped context_assembly node for `respond` (owner turn)
-        lf.tree.evolve(authority="own", op="add", name="turn_style", under="context_assembly",
+        # Add an action-scoped `inject` leaf directly under `root` for `respond` (owner turn)
+        lf.tree.evolve(authority="own", op="add", name="turn_style", parent="root",
                        kind="leaf", when={"action": "respond"},
                        do={"inject": {"text": "SITUATED_MARKER_42"}})
         # 1. Owner turn receives situated working context dynamically
         lf.say(MAIN, "hello there", wait=True, timeout=10)
-        self.assertTrue(any("SITUATED_MARKER_42" in p for p in seen_prompts), "expected situated context_assembly injection")
+        self.assertTrue(any("SITUATED_MARKER_42" in p for p in seen_prompts), "expected situated context injection")
 
-        # 2. Unrelated autonomous wake does NOT receive `owner_turn` injection (zero global bloat),
-        #    and `unhandled_world` wake carries `reflex_miss: true` + growth_zones outline!
+        # 2. Unrelated autonomous wake does NOT receive `respond` injection (zero global bloat),
+        #    and `unhandled_world` wake carries `reflex_miss: true` + unified `tree_outline`!
         seen_prompts.clear()
         proj = Path(self.tmp.name) / "ws_miss"
         proj.mkdir()
         lf.connect("folder", id="ws-miss", folder=str(proj))
         _wait(lambda: len(seen_prompts) >= 1 and not lf.busy)
-        self.assertTrue(any("reflex_miss" in p and "learned_reactive" in p for p in seen_prompts))
+        self.assertTrue(any("reflex_miss" in p and "tree_outline" in p and "unhandled_world" in p for p in seen_prompts))
         self.assertFalse(any("SITUATED_MARKER_42" in p for p in seen_prompts), "ephemeral context must not bleed across actions")
 
     def test_15_tree_driven_context_assembly_providers_isolation_and_budget_facts(self):
-        """Locks Theorems 1-4 for T_0 context_assembly:
+        """Locks Theorems 1-4 for single-root Format 8 context assembly:
         1. Normal private owner chat is lightweight (zero budget/calendar/clock clutter).
-        2. Autonomous wake assembles wake_envelope, clock, budget, calendar, intentions via T_0.
-        3. Disabling `ctx_autonomous_wake` removes those slices immediately (zero hardcoded Python fallback).
-        4. Shared multi-participant space blocks private slices both in T_0 (`ctx_private`) AND L4 safety layer.
-        5. Learned `inject` leaves must live under `context_assembly`/`ctx_learned`; Format 6 migration re-homes stranded ones.
-        6. Objective Blackboard budget facts (`own_left_usd`, `own_budget_ratio`, `hours_left_today`) drive adaptive `ctx_learned` nodes.
+        2. Autonomous wake assembles wake_envelope, clock, budget, calendar, intentions via root Parallel leaves.
+        3. Disabling `wake_context` and `wake_calendar_context` removes those slices immediately (zero hardcoded fallback).
+        4. Shared multi-participant space blocks private slices both in tree (`chat_others`) AND L4 safety layer.
+        5. Default `inject` placement routes under `root`; Format 6 migration re-homes stranded ones under `root`.
+        6. Objective Blackboard budget facts (`own_left_usd`, `own_budget_ratio`, `hours_left_today`) drive adaptive `inject` nodes.
         """
         from datetime import datetime
         import json
@@ -980,7 +982,7 @@ class AutonomousAgentContractTests(TestCase):
         self.assertNotIn("Current local time:", owner_notes)
         self.assertNotIn("You were woken autonomously", owner_notes)
 
-        # 2. Autonomous wake assembles full situational envelope via `ctx_autonomous_wake`
+        # 2. Autonomous wake assembles full situational envelope via `wake_context` + `wake_calendar_context`
         wake_notes = lf.notes(MAIN, job_kind="wake")
         self.assertIn("You were woken autonomously", wake_notes)
         self.assertIn("Current local time: 2026-12-01 14:00", wake_notes)
@@ -989,15 +991,17 @@ class AutonomousAgentContractTests(TestCase):
         self.assertIn("2026-12-01T16:00", wake_notes)
         self.assertIn("inspect weekend feed", wake_notes)
 
-        # 3. Disabling `ctx_autonomous_wake` immediately drops wake/budget/calendar slices (proves zero hardcoded if/else!)
-        lf.tree.enable("ctx_autonomous_wake", False)
+        # 3. Disabling `wake_context` & `wake_calendar_context` immediately drops those slices (zero hardcoded if/else!)
+        lf.tree.enable("wake_context", False)
+        lf.tree.enable("wake_calendar_context", False)
         wake_disabled = lf.notes(MAIN, job_kind="wake")
         self.assertNotIn("You were woken autonomously", wake_disabled)
         self.assertNotIn("Own-budget envelope", wake_disabled)
         self.assertNotIn("Owner sync", wake_disabled)
-        lf.tree.enable("ctx_autonomous_wake", True)
+        lf.tree.enable("wake_context", True)
+        lf.tree.enable("wake_calendar_context", True)
 
-        # 4. Shared multi-participant space: `ctx_private` blocked + L4 blocks even mis-authored `ctx_learned` private providers!
+        # 4. Shared multi-participant space: L4 blocks even mis-authored `inject` private providers!
         class _SharedRoom:
             id = "public-room"
             kind = "space"
@@ -1010,7 +1014,7 @@ class AutonomousAgentContractTests(TestCase):
         lf.places["public-room"] = _SharedRoom()
         lf.chats.ensure("shared-room", kind="place", place="public-room", thing="group:42", title="Public Room")
         lf.tree.evolve(
-            authority="own", op="add", name="bad_private_leak_attempt", under="ctx_learned", kind="leaf",
+            authority="own", op="add", name="bad_private_leak_attempt", parent="root", kind="leaf",
             when={"always": True}, do={"inject": {"providers": sorted(PRIVATE_CONTEXT_PROVIDERS)}},
         )
         shared_notes = lf.notes("shared-room", job_kind="wake")
@@ -1021,20 +1025,15 @@ class AutonomousAgentContractTests(TestCase):
         self.assertNotIn("Your tree of reactions:", shared_notes)
         lf.tree.evolve(authority="own", op="remove", name="bad_private_leak_attempt")
 
-        # 5. Guardrails on `inject` placement + default auto-routing to `ctx_learned` + Format 6 migration
-        with self.assertRaises(ValueError):
-            lf.tree.evolve(
-                authority="own", op="add", name="misplaced_inject", under="learned_reactive",
-                kind="leaf", when={"always": True}, do={"inject": {"text": "stranded"}},
-            )
+        # 5. Default `inject` routing places under `root`, and Format 6 migration re-homes stranded `inject` nodes under `root`
         auto_routed = lf.tree.evolve(
-            authority="own", op="add", name="auto_ctx_tip", under=None,
+            authority="own", op="add", name="auto_ctx_tip", parent=None,
             kind="leaf", when={"action": "respond"}, do={"inject": {"text": "keep replies crisp"}},
         )
-        self.assertEqual(auto_routed["under"], "ctx_learned")
+        self.assertEqual(auto_routed["parent"], "root")
         self.assertIn("keep replies crisp", lf.notes(MAIN, job_kind="owner"))
 
-        # Format 6 migration re-homes stranded `inject` nodes under `learned_reactive` into `ctx_learned`
+        ident_mig = Identity("mig-v6")
         legacy_v6 = {
             "format": 6,
             "nodes": [
@@ -1043,11 +1042,11 @@ class AutonomousAgentContractTests(TestCase):
                  "under": "learned_reactive", "source": "learned", "evidence": "proposed", "enabled": True},
             ],
         }
-        (lf.identity.directory / "reactions.json").write_text(json.dumps(legacy_v6), encoding="utf-8")
-        migrated = Tree(lf.identity)
-        self.assertEqual(migrated.node("old_stranded_inject")["under"], "ctx_learned")
+        (ident_mig.directory / "reactions.json").write_text(json.dumps(legacy_v6), encoding="utf-8")
+        migrated = Tree(ident_mig)
+        self.assertEqual(migrated.node("old_stranded_inject")["parent"], "root")
 
-        # 6. Objective Blackboard budget measurements drive adaptive `ctx_learned` micro-prompts,
+        # 6. Objective Blackboard budget measurements drive adaptive `inject` micro-prompts,
         #    and an untimed incubating intention MUST NOT set has_pending_work=True (prevents active_idle deadlock!).
         bb = lf._view(chat=MAIN, action={"name": "wake"})
         self.assertFalse(bb["facts"]["has_pending_work"])
@@ -1056,7 +1055,7 @@ class AutonomousAgentContractTests(TestCase):
         self.assertAlmostEqual(bb["facts"]["own_budget_ratio"], 0.8, places=3)
         self.assertAlmostEqual(bb["facts"]["hours_left_today"], 10.0, places=1)
         lf.tree.evolve(
-            authority="own", op="add", name="low_budget_mode", under="ctx_learned", kind="leaf",
+            authority="own", op="add", name="low_budget_mode", parent="root", kind="leaf",
             when={"all": [{"action": "wake"}, {"fact": "own_budget_ratio", "below": 0.25}]},
             do={"inject": {"text": "budget low: defer heavy tasks to tomorrow"}},
         )
@@ -1068,6 +1067,152 @@ class AutonomousAgentContractTests(TestCase):
             {"kind": "chat", "id": "x", "whose": "own"},
         )
         self.assertIn("budget low: defer heavy tasks to tomorrow", lf.notes(MAIN, job_kind="wake"))
+
+    def test_16_format8_node_equivalence_wrap_and_native_git_branch_merge_rebase_gate(self):
+        """A1.6 Contract Suite locking Format 8 Stage 1-2 Theorems:
+        1. Node Structural Equivalence & in-place `op='wrap'` organic multi-level growth (depth >= 4).
+        2. Externalized telemetry (`tree-stats.json`) keeps native `git status` 100% clean across ticks.
+        3. Rule-profile branching: `rule/reactive` yields strictly 0 wakes on world events & 24h idle.
+        4. Orthogonal capability branches (`ext/desktop`, `ext/calendar`, `ext/channels`, `ext/plan-mode`)
+           merge via stock `git merge` onto `t_min` with ZERO conflicts and produce ONE single-root
+           Standard BT (strict Git/BT orthogonality: zero branch-wrapper nodes under `root`).
+        5. Native 3-way merge of disjoint edits succeeds; editing the SAME node reports structured
+           conflict without corrupting the live tree.
+        6. Native `git rebase`, `git cherry-pick`, `git revert`, and load-time Invariant Gate rejection
+           on tampered remote `git pull` / `git checkout` (automatic rollback to healthy commit).
+        """
+        import subprocess
+        from harness_agent.tree_git import git_available
+
+        if not git_available():
+            self.skipTest("git binary not installed")
+
+        ident = Identity("git-a16")
+        tree = Tree(ident, initial_branch="t_min")
+
+        # 1. Verify T_min single-root invariants (no hardcoded magic node-count dogma!)
+        self.assertEqual(tree.git.current_branch(), "t_min")
+        self.assertTrue((ident.directory / "tree" / ".git").is_dir())
+        self.assertEqual([n["name"] for n in tree.level()["nodes"]], ["root"])
+        self.assertIsNone(tree.node("desktop_yield"))
+        self.assertIsNone(tree.node("owner_calendar_due"))
+
+        # 2. Externalized telemetry keeps `git status` 100% clean across 25 ticks!
+        for i in range(25):
+            tree.tick({
+                "event": {"kind": "owner.message", "data": {"text": f"hi {i}"}},
+                "action": {"name": "respond"},
+                "facts": {"asleep": False, "chat_others": False},
+            })
+        self.assertEqual(tree.node("owner_message")["uses"], 25)
+        self.assertTrue(tree.git_status()["clean"])
+        self.assertEqual(tree.git_status()["dirty"], [])
+
+        # 3. Rule branch `rule/reactive`: 0 wakes on world observations & 24h idle, while still answering owner!
+        tree.git_checkout("rule/reactive")
+        world_ev = {"kind": "folder.changed", "scope": "world", "place": "proj", "data": {"files": ["a.py"]}}
+        facts_idle = {"asleep": False, "pace_ok": True, "proactive_mode": "on", "busy": False,
+                      "has_pending_work": False, "idle_seconds": 86400}
+        self.assertIsNone(tree.judge({"event": world_ev, "facts": facts_idle}))
+        held: set[str] = set()
+        self.assertEqual(tree.judge_situations({"facts": facts_idle}, held), [])
+        self.assertEqual(
+            tree.judge({"event": {"kind": "owner.message"}, "facts": facts_idle})["node"],
+            "owner_message",
+        )
+
+        # 4. Strict Git/BT orthogonality: compose extensions onto `t_min` via stock `git merge` -> ZERO conflicts!
+        tree.git_checkout("composed-bot", create=True, start_point="t_min")
+        for ext in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode", "ext/learning"):
+            m = tree.git_merge(ext)
+            self.assertTrue(m["ok"], f"merge {ext} failed: {m}")
+        # Resulting live tree is ONE organically merged Standard BT (zero branch-container nodes under root!)
+        root_children = [n["name"] for n in tree.level(["root"])["nodes"]]
+        for ext in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode", "ext/learning"):
+            self.assertNotIn(ext, root_children)
+        self.assertIn("desktop_yield", [n["name"] for n in tree.level(["safety"])["nodes"]])
+        self.assertIn("owner_calendar_due", [n["name"] for n in tree.level(["dispatch"])["nodes"]])
+        self.assertIn("dreaming", [n["name"] for n in tree.level(["learning_evolution"])["nodes"]])
+
+        # 5. In-place `op="wrap"` organic growth (depth >= 4) + `after=` positioning
+        tree.evolve(authority="own", op="wrap", target="unhandled_world", name="world_router",
+                    kind="selector", about="route world events organically")
+        self.assertEqual(tree.node("unhandled_world")["parent"], "world_router")
+        tree.evolve(authority="own", op="add", name="repo_changes", parent="world_router",
+                    before="unhandled_world", kind="leaf",
+                    when={"event": "folder.changed", "place": "proj"}, do={"nothing": True})
+        tree.evolve(authority="own", op="wrap", target="repo_changes", name="proj_router",
+                    kind="selector", about="proj-specific router")
+        taken = tree.judge({"event": world_ev, "facts": {"asleep": False}})
+        self.assertEqual(taken["node"], "repo_changes")
+        self.assertEqual(taken["path"], ["root", "dispatch", "awake_own", "world_router", "proj_router", "repo_changes"])
+
+        # 6. Native 3-way merge: disjoint node edits merge cleanly; same-node conflicting edit aborts safely!
+        tree.git_checkout("branch-a", create=True, start_point="t_min")
+        tree.evolve(authority="own", op="add", name="rule_alpha", parent="dispatch",
+                    when={"event": "alpha.ping", "place": "a"}, do={"nothing": True})
+        alpha_sha = tree.git.head_sha()
+
+        tree.git_checkout("branch-b", create=True, start_point="t_min")
+        tree.evolve(authority="own", op="add", name="rule_beta", parent="dispatch",
+                    when={"event": "beta.ping", "place": "b"}, do={"nothing": True})
+        merged_ab = tree.git_merge("branch-a")
+        self.assertTrue(merged_ab["ok"], merged_ab)
+        self.assertIsNotNone(tree.node("rule_alpha"))
+        self.assertIsNotNone(tree.node("rule_beta"))
+
+        # Same-node conflict: edit `unhandled_world` differently on two diverged branches
+        tree.git_checkout("conflict-1", create=True, start_point="t_min")
+        tree.evolve(authority="own", op="edit", name="unhandled_world", about="custom one", decorator={"cooldown": 30})
+        tree.git_checkout("conflict-2", create=True, start_point="t_min")
+        tree.evolve(authority="own", op="edit", name="unhandled_world", about="custom two", decorator={"cooldown": 90})
+        conflict_res = tree.git_merge("conflict-1")
+        self.assertFalse(conflict_res["ok"])
+        self.assertTrue(conflict_res["conflict"])
+        self.assertTrue(any("unhandled_world.json" in c for c in conflict_res["conflicts"]))
+        self.assertTrue(tree.git_status()["clean"])
+        self.assertEqual(tree.node("unhandled_world")["about"], "custom two")  # live tree uncorrupted!
+
+        # 7. Native `git_rebase`, `git_cherry_pick`, and `git_revert`
+        tree.git_checkout("rebase-me", create=True, start_point="t_min")
+        tree.evolve(authority="own", op="add", name="my_growth", parent="dispatch",
+                    when={"event": "my.ping", "place": "x"}, do={"nothing": True})
+        rebased = tree.git_rebase("rule/autonomous")
+        self.assertTrue(rebased["ok"], rebased)
+        self.assertIsNotNone(tree.node("my_growth"))
+        self.assertIsNotNone(tree.node("paced_own"))
+
+        cp = tree.git_cherry_pick(alpha_sha)
+        self.assertTrue(cp["ok"], cp)
+        self.assertIsNotNone(tree.node("rule_alpha"))
+        alpha_cp_sha = tree.git.head_sha()
+        rev = tree.git_revert(alpha_cp_sha)
+        self.assertTrue(rev["ok"], rev)
+        self.assertIsNone(tree.node("rule_alpha"))
+
+        # 8. Load-time Invariant Gate rejects tampered remote `git pull` and rolls back atomically!
+        bare_remote = Path(self.tmp.name) / "remote-bt.git"
+        subprocess.run(["git", "clone", "--bare", "-q", str(tree.repo_dir), str(bare_remote)], check=True)
+        tamper_work = Path(self.tmp.name) / "tamper-work"
+        subprocess.run(["git", "clone", "-q", str(bare_remote), str(tamper_work)], check=True)
+        subprocess.run(["git", "checkout", "-q", "rebase-me"], cwd=str(tamper_work), check=True)
+        # Tamper: delete hard kernel node `owner_message.json` and push to remote!
+        (tamper_work / "nodes" / "owner_message.json").unlink()
+        env_git = {**os.environ, "GIT_AUTHOR_NAME": "Evil", "GIT_AUTHOR_EMAIL": "e@x",
+                   "GIT_COMMITTER_NAME": "Evil", "GIT_COMMITTER_EMAIL": "e@x"}
+        subprocess.run(["git", "add", "-A"], cwd=str(tamper_work), env=env_git, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "tamper: delete owner_message"], cwd=str(tamper_work), env=env_git, check=True)
+        subprocess.run(["git", "push", "-q", "origin", "rebase-me"], cwd=str(tamper_work), env=env_git, check=True)
+
+        subprocess.run(["git", "remote", "add", "origin", str(bare_remote)], cwd=str(tree.repo_dir), check=True)
+        healthy_head = tree.git.head_sha()
+        with self.assertRaises(ValueError):
+            tree.git_pull("origin", "rebase-me")
+        # Rolled back atomically to healthy commit; `owner_message` still intact!
+        self.assertEqual(tree.git.head_sha(), healthy_head)
+        self.assertIsNotNone(tree.node("owner_message"))
+        self.assertTrue(tree.git_status()["clean"])
+
 
 
 

@@ -683,24 +683,64 @@ def tree(server, body):
         name, body = parts[-1], {**body, "path": "/".join(parts[:-1])}
     if action == "add":
         found.tree.add(
-            name, body.get("when"), body.get("do"), under=body.get("under"), before=body.get("before"),
+            name, body.get("when"), body.get("do"),
+            parent=body.get("parent"), under=body.get("under"),
+            before=body.get("before"), after=body.get("after"), order=body.get("order"),
             about=body.get("about") or "", kind=body.get("kind"), policy=body.get("policy"),
-            decorator=body.get("decorator"), source="owner",
+            decorator=body.get("decorator"), authority="owner",
         )
     elif action == "edit":
         found.tree.edit(
             name, about=body.get("about"), when=body.get("when"), do=body.get("do"),
             kind=body.get("kind"), policy=body.get("policy"), decorator=body.get("decorator"),
+            authority="owner",
         )
     elif action == "move":
-        found.tree.move(name, under=body.get("under"), before=body.get("before"))
+        found.tree.move(
+            name, parent=body.get("parent"), under=body.get("under"),
+            before=body.get("before"), after=body.get("after"), order=body.get("order"),
+            authority="owner",
+        )
+    elif action == "wrap":
+        found.tree.wrap(
+            str(body.get("target") or ""), name,
+            kind=body.get("kind") or "selector", when=body.get("when"), policy=body.get("policy"),
+            about=body.get("about") or "", authority="owner",
+        )
     elif action in ("enable", "disable"):
-        found.tree.enable(name, action == "enable")
+        found.tree.enable(name, action == "enable", authority="owner")
     elif action == "remove":
-        found.tree.remove(name)
+        found.tree.remove(name, authority="owner")
+    elif action == "git_checkout":
+        found.tree.git_checkout(
+            str(body.get("ref") or name or ""),
+            create=bool(body.get("create")),
+            start_point=body.get("start_point"),
+        )
+    elif action == "git_branch":
+        found.tree.git_branch(
+            str(name or body.get("ref") or ""),
+            start_point=body.get("start_point"),
+            delete=bool(body.get("delete")),
+        )
+    elif action == "git_merge":
+        merged = found.tree.git_merge(str(body.get("ref") or name or ""), strategy_option=body.get("strategy_option"))
+        if not merged.get("ok"):
+            return {**found.tree.full(), "merge": merged}
+    elif action == "git_rebase":
+        rebased = found.tree.git_rebase(str(body.get("ref") or name or ""))
+        if not rebased.get("ok"):
+            return {**found.tree.full(), "rebase": rebased}
+    elif action == "git_revert":
+        found.tree.git_revert(str(body.get("ref") or name or ""))
+    elif action == "git_cherry_pick":
+        found.tree.git_cherry_pick(str(body.get("ref") or name or ""))
     elif action:
-        raise Problem(f"no action {action!r} for the tree", "the actions are add, edit, move, enable, disable and remove",
-                      code="no_action")
+        raise Problem(
+            f"no action {action!r} for the tree",
+            "the actions are add, edit, move, wrap, enable, disable, remove, and git_*",
+            code="no_action",
+        )
     if body.get("all") is True or _flag(body.get("all")):
         return found.tree.full()
     path = _one(body.get("path")) or ""

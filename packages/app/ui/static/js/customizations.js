@@ -642,20 +642,20 @@ function matchesFilter(node, q) {
 }
 
 const BUILTIN_LABELS = {
-    context_assembly: ['情境装配 (Parallel)', 'Context assembly (Parallel)'],
-    ctx_private: ['私密域装配门控', 'Private domain gate'],
-    ctx_autonomous_wake: ['自主唤醒上下文装配', 'Autonomous wake context'],
-    ctx_owner_private: ['主人私聊轻量上下文', 'Private owner turn context'],
-    ctx_plan_mode: ['规划模式只读契约', 'Plan mode contract'],
-    ctx_shared_space: ['公开空间隔离装配', 'Shared space isolated context'],
-    ctx_learned: ['情境微提示与原则生长区', 'Learned context assembly'],
+    root: ['行为树根 (Parallel)', 'Behavior tree root (Parallel)'],
+    safety: ['安全门控 (Selector)', 'Safety guardrails (Selector)'],
+    dispatch: ['优先级调度 (Selector)', 'Priority dispatch (Selector)'],
+    base_context: ['基础上下文装配', 'Base context assembly'],
+    wake_context: ['自主唤醒上下文', 'Autonomous wake context'],
+    wake_calendar_context: ['自主唤醒日程切片', 'Wake calendar context'],
+    plan_mode_context: ['规划模式只读契约', 'Plan mode contract'],
+    shared_space_context: ['公开空间隔离装配', 'Shared space isolated context'],
     desktop_yield: ['用户操作桌面时立即让出', 'Yield desktop when owner active'],
     approval_waiting: ['待审批时提醒', 'Remind on pending approval'],
     channel_login_expired: ['渠道登录失效时提醒', 'Remind on expired channel login'],
-    sleep_notice: ['自主额度用尽时通知', 'Notify on entering asleep'],
+    sleep_entered: ['自主额度用尽时通知', 'Notify on entering asleep'],
     owner_message: ['收到用户消息立即响应', 'Answer owner message'],
     owner_calendar_due: ['用户日程到期时唤醒', 'Wake on owner calendar entry'],
-    learned_reactive: ['被动反射生长区', 'Learned reactive reflexes'],
     named: ['被点名或提及时唤醒', 'Wake when addressed'],
     action_failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
     awake_own: ['自主额度可用', 'Awake with own budget'],
@@ -663,22 +663,21 @@ const BUILTIN_LABELS = {
     learning_evolution: ['学习与演进', 'Learning & evolution'],
     dreaming: ['空闲整合与策略蒸馏', 'Idle consolidation & distillation'],
     quiet_review: ['回合静默后反思复盘', 'Quiet turn review'],
-    proactive_act: ['自主运行开启', 'Autonomous acting enabled'],
-    learned_proactive: ['自主反射生长区', 'Learned proactive reflexes'],
-    proactive_wakes: ['自主节流允许', 'Within hourly pace'],
+    paced_own: ['自主节流运行 (proactive=on)', 'Paced autonomous acting'],
     agent_calendar_due: ['自主日程到期时唤醒', 'Wake on Ghost Bot calendar entry'],
     intention_due: ['预留意图到期时唤醒', 'Wake on due intention'],
     unhandled_world: ['未命中世界变化上报模型', 'Unhandled world observation -> Language Model'],
     active_idle: ['空闲自主启动', 'Idle self-directed turn'],
     practice_due: ['仅学习模式练习到期', 'Practice due (learn_only)'],
-    // Legacy format-1..5 aliases kept for older trees
+    // Legacy aliases
+    sleep_notice: ['自主额度用尽时通知', 'Notify on entering asleep'],
     failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
     approval: ['需要批准时提醒', 'Remind on pending approval'],
     idle_recheck: ['空闲自主启动', 'Idle self-directed turn'],
 }
 const KIND_GLYPH = { selector: '?', sequence: '→', parallel: '⇉' }
 function nodeLabel(n) {
-    if (n.source === 'builtin' && BUILTIN_LABELS[n.name]) {
+    if (BUILTIN_LABELS[n.name] && (!n.about || n.about === n.name || n.evidence === 'builtin' || n.invariant === 'hard')) {
         return tt(BUILTIN_LABELS[n.name][0], BUILTIN_LABELS[n.name][1])
     }
     return n.about || n.name
@@ -794,14 +793,14 @@ function inspectorHtml(node, situations) {
         </form>`
     }
     if (!node) return empty(tt('从左侧目录选择节点，或点击“新建”添加规则', 'Select a node from the tree or click New'), '')
-    const e = evidence(node.source === 'builtin' ? 'builtin' : node.source === 'owner' ? 'owner' : node.evidence)
+    const isHard = node.invariant === 'hard' || !!node.core
+    const e = evidence(isHard ? 'builtin' : (node.evidence || 'proposed'))
     const ans = answerParts(node.do)
-    const builtin = node.source === 'builtin'
-    const editable = !builtin || !!node.editable
+    const editable = !isHard && node.editable !== false
     const nodeKind = node.kind || (!node.do || (node.children && node.children.length > 0) ? 'selector' : 'leaf')
     const actLabels = { wake: tt('唤醒 Ghost Bot', 'Wake Ghost Bot'), inject: tt('注入工作上下文', 'Inject context'), remind: tt('提醒用户', 'Remind owner'), skill: tt('运行技能', 'Run skill'), stop: tt('停止当前任务', 'Stop task'), stop_remind: tt('停止并提醒', 'Stop & remind'), nothing: tt('忽略', 'Do nothing'), none: tt('组合节点', 'Composite') }
     const kindLabels = { leaf: tt('叶节点', 'Leaf'), selector: 'Selector (?)', sequence: 'Sequence (→)', parallel: 'Parallel (⇉)' }
-    const kindLabel = node.slot ? `${kindLabels[nodeKind] || nodeKind} · ${tt('生长区', 'Growth zone')}` : (kindLabels[nodeKind] || nodeKind)
+    const kindLabel = kindLabels[nodeKind] || nodeKind
     const doneCnt = Number(node.done ?? 0), failCnt = Number(node.failed ?? 0)
     const statsText = (doneCnt || failCnt)
         ? tt(`触发 ${node.uses ?? 0} · 成功 ${doneCnt} · 失败 ${failCnt}`, `${node.uses ?? 0} triggers · ${doneCnt} done · ${failCnt} failed`)
@@ -811,12 +810,12 @@ function inspectorHtml(node, situations) {
         : ''
     return `<form class="bt-form" data-bt-edit="${esc(node.name)}">
         <div class="cu-ins-head">
-            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel}${builtin ? ' · ' + tt('内置', 'Built-in') : ''}${originMeta ? ' · ' + esc(originMeta) : ''}</p></div>
+            <div><h3>${esc(nodeLabel(node))}</h3><p class="cu-sub">${esc(node.name)} · ${kindLabel} · ${isHard ? tt('硬不变式', 'Hard invariant') : tt('可变节点', 'Soft')}${originMeta ? ' · ' + esc(originMeta) : ''}</p></div>
             <div class="cu-ins-acts">
                 ${mark(e.text, e.cls)}
                 <span class="fv">${statsText}</span>
-                <button type="button" class="b${node.enabled === false ? '' : ' quiet'}" data-bt-enable="${esc(node.name)}" data-on="${node.enabled === false ? '1' : '0'}">${node.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable')}</button>
-                ${builtin ? '' : `<button type="button" class="b quiet danger" data-bt-del="${esc(node.name)}">${tt('删除', 'Delete')}</button>`}
+                ${node.name === 'root' ? '' : `<button type="button" class="b${node.enabled === false ? '' : ' quiet'}" data-bt-enable="${esc(node.name)}" data-on="${node.enabled === false ? '1' : '0'}">${node.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable')}</button>`}
+                ${isHard ? '' : `<button type="button" class="b quiet danger" data-bt-del="${esc(node.name)}">${tt('删除', 'Delete')}</button>`}
             </div>
         </div>
         ${!editable
@@ -843,10 +842,22 @@ async function renderTree(app, body) {
     const got = await get('/api/agent/tree', { identity: app.identity.id, all: 1 })
     if (!got) { body.innerHTML = problem(failed.get('/api/agent/tree'), { retry: 'customizations' }); return }
     treeNodes = got.nodes || []
+    const git = got.git || null
     const flat = flattenNodes(treeNodes)
     const situations = flat.filter((n) => n.situation)
+    if (treeExpanded.size === 0) {
+        treeExpanded.add('root')
+        treeExpanded.add('dispatch')
+    }
     if (!selectedNode && flat.length) selectedNode = flat[0].name
     if (selectedNode && !findNode(treeNodes, selectedNode)) selectedNode = flat[0] ? flat[0].name : null
+
+    const gitBar = (git && git.available && Array.isArray(git.branches) && git.branches.length)
+        ? `<div class="cu-bar" style="padding-top:0">
+            <select class="field" data-bt-branch aria-label="${tt('分支', 'Branch')}">${git.branches.map((b) => `<option value="${esc(b)}"${b === git.branch ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>
+            <span class="fv mono">${esc(git.head || '')}${git.clean === false ? ' *' : ''}</span>
+           </div>`
+        : ''
 
     body.innerHTML = `<div class="cu-split">
         <div class="cu-left">
@@ -854,6 +865,7 @@ async function renderTree(app, body) {
                 <input class="field" type="search" data-bt-q value="${esc(treeQuery)}" placeholder="${tt('搜索行为树节点…', 'Search tree…')}">
                 <button type="button" class="b" data-bt-new>${icon('plus', 13)}${tt('新建', 'New')}</button>
             </div>
+            ${gitBar}
             <div class="bt-explorer" data-bt-root></div>
         </div>
         ${sashHtml('custom')}
@@ -914,7 +926,7 @@ async function renderTree(app, body) {
             const node = findNode(treeNodes, name)
             const fd = new FormData(editForm)
             const payload = { identity: app.identity.id, action: 'edit', all: true, name, about: String(fd.get('about') || '').trim() }
-            if (node && (node.source !== 'builtin' || node.editable)) {
+            if (node && node.invariant !== 'hard' && node.editable !== false) {
                 try { payload.when = JSON.parse(String(fd.get('when') || '{}')) } catch { return toast(tt('条件 JSON 格式有误', 'Invalid JSON condition'), { error: true }) }
                 payload.do = buildAnswer(String(fd.get('do_kind') || 'none'), String(fd.get('do_arg') || '').trim())
             }
@@ -927,6 +939,14 @@ async function renderTree(app, body) {
 
     const qIn = body.querySelector('[data-bt-q]')
     if (qIn) qIn.oninput = () => { treeQuery = qIn.value; drawExplorer() }
+    const branchSel = body.querySelector('[data-bt-branch]')
+    if (branchSel) branchSel.onchange = async () => {
+        const ref = branchSel.value
+        const r = await post('/api/agent/tree', { identity: app.identity.id, action: 'git_checkout', all: true, ref })
+        if (!r.ok) { said(r); renderTree(app, body); return }
+        toast(ref)
+        renderTree(app, body)
+    }
 
     if (exp) {
         exp.ondragstart = (e) => { const r = e.target.closest('[data-bt-node]'); if (r) { dragNode = r.dataset.btNode; e.dataTransfer.effectAllowed = 'move' } }

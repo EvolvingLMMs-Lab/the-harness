@@ -54,7 +54,7 @@ Host-owned `life` tools available inside <python> blocks (enforced by the host s
 - life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", op="add", id=None)
 - life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)
 - life.persona(name=None, soul=None) -> update identity name / SOUL.md (owner in main chat only)
-- life.tree_evolve(op="add", name="", when=None, do=None, under=None, before=None, about=None)
+- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)
 - life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)
 - life.read_skill(name) -> {"skill": text}
 - life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space
@@ -244,23 +244,35 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "tree_evolve": (
-        "Add, edit, move, enable, disable, or remove a node in the Standard Behavior Tree "
-        "(supports selector/sequence/parallel composites, decorators, inject context leaves, and skill leaves).",
+        "Add, edit, move, wrap, enable, disable, or remove a node in the single-root Standard "
+        "Behavior Tree (or run git_* branch/merge/log ops). Supports selector/sequence/parallel "
+        "composites, decorators, inject context leaves, and skill leaves.",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["add", "edit", "move", "enable", "disable", "remove"]},
-                "name": {"type": "string", "description": "Short node name."},
+                "op": {
+                    "type": "string",
+                    "enum": [
+                        "add", "edit", "move", "wrap", "enable", "disable", "remove",
+                        "git_status", "git_branches", "git_log", "git_diff",
+                        "git_branch", "git_checkout", "git_merge", "git_rebase", "git_cherry_pick", "git_revert",
+                    ],
+                },
+                "name": {"type": "string", "description": "Short node or branch name."},
+                "target": {"type": "string", "description": "Existing soft node name to wrap in-place (for op='wrap')."},
                 "about": {"type": "string", "description": "Short 'condition -> answer' summary."},
                 "kind": {"type": "string", "enum": ["selector", "sequence", "parallel", "leaf"], "description": "Standard BT node kind."},
                 "policy": {"type": "string", "enum": ["collect", "all", "any"], "description": "Parallel merge policy."},
                 "decorator": {"type": "object", "description": "Optional decorator: {inverter?, cooldown?, retry?, force_success?, subtree?}."},
                 "when": {"type": "object", "description": "Blackboard/event/action/outcome condition object."},
                 "do": {"type": "object", "description": "Action leaf: {skill, args?} | {inject: {providers?, text?, memory?, skills?}} | {wake} | {stop} | {remind} | {nothing}."},
-                "under": {"type": "string", "description": "Parent node/slot ('ctx_learned' for inject leaves, 'learned_reactive', 'learned_proactive', or any nested composite)."},
+                "parent": {"type": "string", "description": "Parent composite node ('root', 'dispatch', 'awake_own', 'paced_own', or any nested composite)."},
+                "under": {"type": "string", "description": "Alias for parent."},
                 "before": {"type": "string", "description": "Optional sibling node name to insert before (higher priority)."},
+                "after": {"type": "string", "description": "Optional sibling node name to insert after."},
+                "ref": {"type": "string", "description": "Git branch/commit ref (for git_checkout/git_merge/git_rebase/git_cherry_pick/git_revert)."},
             },
-            "required": ["name"],
+            "required": ["op"],
             "additionalProperties": False,
         },
     ),
@@ -660,7 +672,7 @@ class Session:
         if "place_policy" in self.extras and self.authority != "other":
             tool_lines.append('- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)')
         if "tree_evolve" in self.extras:
-            tool_lines.append('- life.tree_evolve(op="add", name="", when=None, do=None, under=None, before=None, about=None)')
+            tool_lines.append('- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)')
         if "write_artifact" in self.extras:
             tool_lines.append('- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)')
         if "read_skill" in self.extras and self._has_identity_skills():
