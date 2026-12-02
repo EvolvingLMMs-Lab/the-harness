@@ -1423,7 +1423,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
 
     const secCls = isFull ? 'sp-sec' : 'ov-sec'
 
-    // Pull Requests (clean borderless rows, state-colored PR icon, regular #num, hover external icon, first 4 + See all up to 20)
+    // Pull Requests (clean borderless rows, state-colored PR icon, regular #num, hover chevron, first 4 + See all up to 20)
     const prs = Array.isArray(snap.pull_requests) ? snap.pull_requests : []
     const prExpKey = `${app.chat}:prs`
     const prShowAll = expandedLists.has(prExpKey)
@@ -1436,7 +1436,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
                     : stateCls === 'is-merged' ? ` · ${tt('已合并', 'Merged')}`
                     : stateCls === 'is-closed' ? ` · ${tt('已关闭', 'Closed')}` : ''
                 return `<a class="ov-row ov-pr ${stateCls}" href="${esc(pr.url || '#')}" target="_blank" rel="noopener noreferrer" title="#${esc(pr.number)}${tipState} ${esc(pr.title)}">`
-                    + `${icon('pr', 13)}<span class="ov-txt"><span class="ov-pr-num">#${esc(pr.number)}</span>${esc(pr.title)}</span><span class="ov-pr-ext">${icon('external', 12)}</span></a>`
+                    + `${icon('pr', 13)}<span class="ov-txt"><span class="ov-pr-num">#${esc(pr.number)}</span>${esc(pr.title)}</span><span class="ov-pr-ext">${icon('right', 12)}</span></a>`
             }).join('')
             + (prs.length > 4 ? `<button type="button" class="ov-more" data-ov-more="${esc(prExpKey)}">${prShowAll ? tt('收起', 'Show less') : tt('查看全部', 'See all')}</button>` : '')
             + `</div></details>`

@@ -26,6 +26,25 @@ export function parseSafeExternalUrl(raw) {
     return null
 }
 
+// Resolve whether a plain left-click on an <a href> should open in the integrated browser tab.
+// Right-click -> "Open in system browser", modifier clicks, downloads, modal dialogs, and non-chat
+// views fall through to the browser/system default.
+export function resolveInAppLinkUrl(anchor, event = null, { inChat = true } = {}) {
+    if (!inChat || !anchor) return null
+    if (event) {
+        if (event.defaultPrevented) return null
+        if (event.button != null && event.button !== 0) return null
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null
+    }
+    if (typeof anchor.hasAttribute === 'function' && anchor.hasAttribute('download')) return null
+    if (anchor.dataset && (anchor.dataset.act || anchor.dataset.external === '1')) return null
+    if (typeof anchor.closest === 'function' && anchor.closest('dialog')) return null
+    const rawHref = typeof anchor.getAttribute === 'function' ? anchor.getAttribute('href') : (anchor.href || '')
+    const trimmed = String(rawHref || '').trim()
+    if (!/^https?:\/\//i.test(trimmed)) return null
+    return parseSafeExternalUrl(trimmed)
+}
+
 export function parseMailtoAddress(raw) {
     if (!raw || typeof raw !== 'string') return null
     try {
@@ -500,5 +519,19 @@ export function mount(app) {
         }
 
         menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('右键菜单', 'Context menu') })
+    })
+
+    // Default plain left-clicks on http(s) links in chat surfaces (PR rows, markdown links, tool
+    // step links, artifact links) to the integrated browser; external opening stays on right-click.
+    document.addEventListener('click', (e) => {
+        const target = e.target instanceof Element ? e.target : null
+        const anchor = target ? target.closest('a[href]') : null
+        if (!anchor) return
+        const url = resolveInAppLinkUrl(anchor, e, {
+            inChat: !!app && app.view === 'chat' && !app.section,
+        })
+        if (!url) return
+        e.preventDefault()
+        panel.openUrl(app, url)
     })
 }

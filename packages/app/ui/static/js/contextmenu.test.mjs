@@ -11,6 +11,7 @@ globalThis.localStorage = globalThis.localStorage || { getItem: () => null, setI
 const {
     buildContextMenuSpec,
     parseSafeExternalUrl,
+    resolveInAppLinkUrl,
     parseMailtoAddress,
     formatQuoteText,
 } = await import('./contextmenu.js')
@@ -201,4 +202,43 @@ test('every context menu item specifies a registered icon with a non-empty SVG p
             assert.doesNotMatch(svg, /<path d=""\/>/, `icon "${it.icon}" for "${it.id}" is not defined in icons.js`)
         }
     }
+})
+
+test('resolveInAppLinkUrl routes plain chat http(s) clicks to integrated browser and preserves escapes', () => {
+    const mkAnchor = (href, { download = false, dataset = {}, inDialog = false } = {}) => ({
+        dataset,
+        hasAttribute: (name) => name === 'download' && download,
+        getAttribute: (name) => (name === 'href' ? href : null),
+        closest: (sel) => (sel === 'dialog' && inDialog ? {} : null),
+    })
+    const leftClick = { button: 0, defaultPrevented: false, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }
+
+    // Plain left-click on PR / markdown / tool http(s) link in chat opens in-app
+    assert.equal(
+        resolveInAppLinkUrl(mkAnchor('https://github.com/org/repo/pull/320'), leftClick, { inChat: true }),
+        'https://github.com/org/repo/pull/320',
+    )
+    assert.equal(
+        resolveInAppLinkUrl(mkAnchor('http://localhost:3000/docs'), leftClick, { inChat: true }),
+        'http://localhost:3000/docs',
+    )
+
+    // Non-http(s), anchors, relative paths, downloads, data-act, and explicit data-external opt-outs are ignored
+    assert.equal(resolveInAppLinkUrl(mkAnchor('#'), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('/api/app/attachment'), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('mailto:test@example.com'), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('javascript:alert(1)'), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com/a.zip', { download: true }), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com', { dataset: { act: 'custom' } }), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com', { dataset: { external: '1' } }), leftClick, { inChat: true }), null)
+
+    // Modal dialogs (e.g. connector OAuth login) and non-chat views (settings/calendar) do not hijack links
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com/oauth', { inDialog: true }), leftClick, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com'), leftClick, { inChat: false }), null)
+
+    // Modifier clicks, middle/right clicks, and already-prevented events fall through
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com'), { ...leftClick, ctrlKey: true }, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com'), { ...leftClick, metaKey: true }, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com'), { ...leftClick, button: 1 }, { inChat: true }), null)
+    assert.equal(resolveInAppLinkUrl(mkAnchor('https://example.com'), { ...leftClick, defaultPrevented: true }, { inChat: true }), null)
 })
