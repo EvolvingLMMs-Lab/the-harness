@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { laneCapacity, layoutTimed } from './calendar-layout.js'
 
-const item = (id, top, bottom, priority = 2, dot = false) => ({ entry: { id }, top, bottom, priority, dot })
+const item = (id, top, bottom, priority = 2, dot = false, category = 'own') => ({ entry: { id }, top, bottom, priority, dot, category })
 const layout = (items, capacity = 2) => layoutTimed(items, capacity, 44, 1056)
 const groups = (items) => items.filter((x) => x.group).map((x) => x.group.map((e) => e.id))
 
@@ -16,6 +16,7 @@ test('one burst is one group when there is nothing important to keep outside', (
     const result = layout([item('one', 100, 125), item('two', 105, 125), item('three', 110, 128)])
     assert.deepEqual(groups(result), [['one', 'two', 'three']])
     assert.equal(result[0].of, 1)
+    assert.equal(result[0].category, 'own')
     assert.ok(result[0].bottom - result[0].top >= 24)
 })
 
@@ -44,9 +45,61 @@ test('a long event does not bridge two bursts, and groups do not spill past midn
     assert.equal(result.at(-1).bottom - result.at(-1).top, 24)
 })
 
-test('continuous bursts never collapse a day into a single block or duplicate an entry', () => {
+test('continuous bursts split cleanly without checkerboard zigzag or duplicating entries', () => {
     const items = Array.from({ length: 48 }, (_, i) => item(i, 100 + i * 8, 118 + i * 8))
     const result = layout(items)
     assert.ok(groups(result).length > 1)
     assert.deepEqual(result.flatMap((x) => x.group || [x.entry]).map((x) => x.id).sort((a, b) => a - b), items.map((x) => x.entry.id))
+    // Every consecutive split group stays full-width in one column rather than alternating 50/50.
+    for (const block of result) {
+        assert.equal(block.of, 1)
+        assert.equal(block.leftPct, 0)
+        assert.equal(block.widthPct, 100)
+    }
+})
+
+test('folds strictly per category and never mixes owner tasks into autonomous or learning groups', () => {
+    const items = [
+        item('owner-1', 100, 130, 1, false, 'owner'),
+        item('owner-2', 116, 146, 1, false, 'owner'),
+        item('own-1', 102, 122, 2, false, 'own'),
+        item('own-2', 106, 126, 2, false, 'own'),
+        item('own-3', 110, 130, 2, false, 'own'),
+        item('learn-1', 104, 124, 2, false, 'learn'),
+        item('learn-2', 108, 128, 2, false, 'learn'),
+        item('learn-3', 112, 132, 2, false, 'learn'),
+    ]
+    const result = layout(items, 1)
+    const singles = result.filter((x) => x.entry).map((x) => x.entry.id).sort()
+    assert.deepEqual(singles, ['owner-1', 'owner-2'])
+    const grouped = result.filter((x) => x.group)
+    assert.equal(grouped.length, 2)
+    assert.deepEqual(grouped.map((g) => g.category).sort(), ['learn', 'own'])
+    assert.deepEqual(grouped.find((g) => g.category === 'own').group.map((e) => e.id), ['own-1', 'own-2', 'own-3'])
+    assert.deepEqual(grouped.find((g) => g.category === 'learn').group.map((e) => e.id), ['learn-1', 'learn-2', 'learn-3'])
+})
+
+test('Google Calendar cascading overlap keeps staggered cards wide and splits co-starting cards side-by-side', () => {
+    const staggered = layout([
+        item('first', 100, 160, 1, false, 'owner'),
+        item('second', 118, 178, 1, false, 'owner'),
+        item('third', 136, 196, 1, false, 'owner'),
+    ], 1)
+    assert.equal(staggered.length, 3)
+    const [a, b, c] = staggered
+    assert.equal(a.leftPct, 0)
+    assert.ok(a.widthPct >= 88, `earlier staggered card stays wide, got ${a.widthPct}`)
+    assert.ok(b.leftPct > a.leftPct && b.widthPct >= 75, `second card cascades cleanly, got left=${b.leftPct} width=${b.widthPct}`)
+    assert.ok(c.leftPct > b.leftPct && c.widthPct >= 65, `third card cascades cleanly, got left=${c.leftPct} width=${c.widthPct}`)
+    assert.ok(a.zIndex < b.zIndex && b.zIndex < c.zIndex)
+
+    const coStart = layout([
+        item('left', 200, 240, 1, false, 'owner'),
+        item('right', 204, 240, 1, false, 'owner'),
+    ], 1)
+    assert.equal(coStart.length, 2)
+    assert.equal(coStart[0].leftPct, 0)
+    assert.equal(coStart[0].widthPct, 50)
+    assert.equal(coStart[1].leftPct, 50)
+    assert.equal(coStart[1].widthPct, 50)
 })

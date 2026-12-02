@@ -258,11 +258,11 @@ def calendar_rows(week: dict) -> list:
         planned = bool(entry.get("planned"))
         kind = entry.get("kind")
         who = entry.get("who")
-        if kind == "asleep":
-            label, mark = "asleep", "☾"
-            tail = f"until {clock(entry['end'])}"
-        elif kind == "reaction":
-            label, mark, tail = "tree", MARKS.get(entry.get("outcome") or "", "·"), entry.get("note") or ""
+        if kind == "reaction" or (who == "tree" and kind not in ("asleep", "paused")):
+            continue
+        if kind in ("asleep", "paused"):
+            label, mark = ("paused", "⏸") if kind == "paused" else ("asleep", "☾")
+            tail = "now" if entry.get("live") else f"until {clock(entry['end'])}"
         elif planned:
             label = "yours" if entry.get("by") == "owner" else "planned"
             mark = MARKS["done"] if entry.get("outcome") == "done" else "·"

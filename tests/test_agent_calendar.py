@@ -115,3 +115,65 @@ class CalendarTests(TestCase):
         self.assertEqual(first["until"], "2026-12-01T16:00")
         self.assertEqual(first["by"], "owner")
         life.close()
+
+    def test_behavior_tree_reactions_are_excluded_from_calendar_week(self):
+        now = [datetime(2026, 12, 1, 10, 0).timestamp()]
+        life = self.life(Recorder([]), lambda: now[0])
+        # Historical reaction entries in calendar-log.jsonl are filtered out, while asleep remains.
+        life.calendar.log(kind="reaction", title="periodic check", who="tree", start=now[0] - 600, end=now[0] - 590)
+        life.calendar.log(kind="asleep", title="asleep", who="tree", start=now[0] - 3600, end=now[0] - 1800)
+        # New BT _answer firings no longer write reaction entries into calendar-log.jsonl.
+        life._answer("main", {"node": "demo", "about": "silent trigger", "path": ["root", "demo"], "answer": {}})
+        week = life.calendar.week(now[0] - 7200, now[0] + 3600)
+        self.assertFalse(any(e["kind"] == "reaction" for e in week["entries"]))
+        self.assertTrue(any(e["kind"] == "asleep" for e in week["entries"]))
+        life.close()
+
+    def test_silent_noop_autonomous_turn_is_not_logged_to_calendar(self):
+        from types import SimpleNamespace
+
+        now = [datetime(2026, 12, 1, 10, 0).timestamp()]
+        life = self.life(Recorder([]), lambda: now[0])
+        started = now[0] - 10
+        life.chats.record("main", "done", note="nothing needs attention")
+        job_silent = SimpleNamespace(kind="wake", data={"why": ["periodic check"]})
+        life._logged("main", job_silent, started, {})
+        week = life.calendar.week(now[0] - 3600, now[0] + 3600)
+        self.assertEqual([e for e in week["entries"] if e["kind"] == "turn"], [])
+
+        # An autonomous turn that actually replied IS logged.
+        started2 = now[0] + 10
+        now[0] = started2
+        life.chats.record("main", "reply", text="Found a regression in tests")
+        job_replied = SimpleNamespace(kind="wake", data={"why": ["check CI"]})
+        now[0] += 5
+        life._logged("main", job_replied, started2, {"answer": "Found a regression in tests"})
+        week2 = life.calendar.week(now[0] - 3600, now[0] + 3600)
+        turns = [e for e in week2["entries"] if e["kind"] == "turn"]
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["title"], "check CI")
+        life.close()
+
+    def test_live_and_completed_paused_and_asleep_bands_appear_in_week(self):
+        now = [datetime(2026, 12, 1, 10, 0).timestamp()]
+        life = self.life(Recorder([]), lambda: now[0])
+        life.pause_own(True)
+        week_live = life.calendar.week(now[0] - 3600, now[0] + 3600)
+        live_paused = [e for e in week_live["entries"] if e["kind"] == "paused" and e.get("live")]
+        self.assertEqual(len(live_paused), 1)
+        self.assertEqual(live_paused[0]["title"], "autonomous paused")
+
+        now[0] += 1800
+        life.pause_own(False)
+        week_done = life.calendar.week(now[0] - 3600, now[0] + 3600)
+        self.assertFalse(any(e.get("live") for e in week_done["entries"]))
+        completed = [e for e in week_done["entries"] if e["kind"] == "paused"]
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(completed[0]["end"] - completed[0]["start"], 1800)
+
+        # Active budget asleep state also renders live before waking.
+        life.asleep_since = now[0] - 900
+        week_asleep = life.calendar.week(now[0] - 3600, now[0] + 3600)
+        live_asleep = [e for e in week_asleep["entries"] if e["kind"] == "asleep" and e.get("live")]
+        self.assertEqual(len(live_asleep), 1)
+        life.close()

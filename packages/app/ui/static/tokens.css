@@ -54,7 +54,7 @@
 	--ar-who-own: var(--ar-accent);
 	--ar-who-tree: var(--ar-muted);
 	--ar-who-learn: var(--ar-event-learned);
-	--ar-asleep: color-mix(in srgb, var(--ar-line) 35%, transparent);
+	--ar-asleep: color-mix(in srgb, var(--ar-muted) 22%, transparent);
 	--ar-now: var(--ar-outcome-failed);
 
 	/* shared shell geometry, reading column, radii, and monotonic z-index stack */
@@ -106,6 +106,7 @@
 	--ar-chart-1: #0a8fae;
 	--ar-chart-2: #5b63d6;
 	--ar-chart-3: #c22a72;
+	--ar-asleep: color-mix(in srgb, var(--ar-muted) 20%, transparent);
 	--code-inline-bg: color-mix(in srgb, var(--ar-fg) 7%, transparent);
 	--user-bubble-bg: color-mix(in srgb, var(--ar-fg) 6%, var(--ar-surface));
 	--user-bubble-line: color-mix(in srgb, var(--ar-line) 80%, transparent);

@@ -323,11 +323,30 @@ class Calendar:
                  "start": row.get("start", row["time"]), "end": row.get("end", row["time"] + 300),
                  "kind": row.get("kind", "record"), "by": "owner" if row.get("who") == "owner" else "agent",
                  "who": row.get("who"), "outcome": row.get("outcome"), "chat": row.get("chat"),
-                 "place": row.get("place"), "refused": bool(row.get("refused")), "note": row.get("note")}
+                 "place": row.get("place"), "refused": bool(row.get("refused")), "note": row.get("note"),
+                 **({"learning": True} if row.get("learning") else {})}
                 for i, row in enumerate(self.happened(start, end))
-                if holds(row.get("title") or row.get("what"), row.get("note"))]
-        return {"start": start, "end": end, "entries": sorted(planned + done, key=lambda r: r["start"]),
-                "paused_own": self.life.paused_own}
+                if row.get("kind") != "reaction"
+                and not (row.get("who") == "tree" and row.get("kind") not in ("asleep", "paused"))
+                and holds(row.get("title") or row.get("what"), row.get("note"))]
+        live = []
+        live_specs = []
+        if getattr(self.life, "asleep_since", None) is not None:
+            live_specs.append(("live-asleep", "asleep", "asleep", "agent", float(self.life.asleep_since)))
+        if getattr(self.life, "paused", False) and getattr(self.life, "paused_since", None) is not None:
+            live_specs.append(("live-paused", "paused", "paused", "owner", float(self.life.paused_since)))
+        elif getattr(self.life, "paused_own", False) and getattr(self.life, "paused_own_since", None) is not None:
+            live_specs.append(("live-paused-own", "paused", "autonomous paused", "owner", float(self.life.paused_own_since)))
+        for lid, lkind, ltitle, lwho, lsince in live_specs:
+            lend = max(lsince + 60.0, now)
+            if start <= lend and lsince <= end and holds(ltitle):
+                live.append({"id": lid, "title": ltitle, "start": lsince, "end": lend,
+                             "kind": lkind, "by": "owner" if lwho == "owner" else "agent",
+                             "who": lwho, "outcome": None, "chat": None, "place": None,
+                             "refused": False, "note": None, "live": True})
+        return {"start": start, "end": end, "entries": sorted(planned + done + live, key=lambda r: r["start"]),
+                "paused_own": self.life.paused_own, "paused": bool(getattr(self.life, "paused", False)),
+                "asleep": bool(getattr(self.life, "asleep_since", None))}
 
     # The morning summary.
 

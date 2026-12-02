@@ -65,10 +65,10 @@ def day_name(seconds: float, now=None) -> str:
 def entry_row(entry: dict) -> str:
     """One entry: when, how it ended, who put or did it, what, and what else to know."""
     kind, who = entry.get("kind"), entry.get("who")
-    if kind == "asleep":
-        mark, label, tail = "☾", "asleep", f"until {clock(entry['end'])}"
-    elif kind == "reaction":
-        mark, label, tail = MARKS.get(entry.get("outcome") or "", ("·",))[0], "tree", entry.get("note") or ""
+    if kind in ("asleep", "paused"):
+        mark = "⏸" if kind == "paused" else "☾"
+        label = "paused" if kind == "paused" else "asleep"
+        tail = "now" if entry.get("live") else f"until {clock(entry['end'])}"
     elif entry.get("planned"):
         missed = entry.get("missed") or entry.get("outcome") == "missed"
         mark = MISSED if missed else "✓" if entry.get("outcome") == "done" else "·"
@@ -77,12 +77,17 @@ def entry_row(entry: dict) -> str:
                                            kind if kind not in ("task", None) else "", entry.get("repeat") or "") if part)
     else:
         mark = MARKS["refused"][0] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", ("·",))[0]
-        label = {"owner": "yours", "tree": "tree", "own": "its own"}.get(who, who or "")
+        label = "learning" if entry.get("learning") else {"owner": "yours", "own": "its own"}.get(who, who or "")
         tail = " · ".join(part for part in (entry.get("outcome") if entry.get("outcome") not in (None, "done", "refused") else "",
                                            "safety refused" if entry.get("refused") else "", entry.get("note") or "") if part)
-    when = clock(entry["start"]) + (f"–{clock(entry['end'])}" if entry.get("has_end") or kind == "asleep" else "")
+    when = clock(entry["start"]) + (f"–{clock(entry['end'])}" if entry.get("has_end") or kind in ("asleep", "paused") else "")
     title = " ".join(str(entry.get("title") or "").split())  # one line, whatever it was given as
     return f"{when:<12} {mark:<2} {label:<8} {title[:46]:<46} {tail}"
+
+
+def _visible_entry(entry: dict) -> bool:
+    kind, who = entry.get("kind"), entry.get("who")
+    return kind != "reaction" and not (who == "tree" and kind not in ("asleep", "paused"))
 
 
 def rows(entries, mode: str, start: float, end: float, now=None):
@@ -91,19 +96,24 @@ def rows(entries, mode: str, start: float, end: float, now=None):
     (items: the entry of a row, or ("day", its midnight))."""
     out, headers, items = [], [], []
     by_day = {}
-    for entry in sorted(entries or (), key=lambda entry: entry["start"]):
+    for entry in sorted((e for e in (entries or ()) if _visible_entry(e)), key=lambda entry: entry["start"]):
         by_day.setdefault(midnight(max(entry["start"], start)), []).append(entry)
     if mode == "month":
         day = start
         while day < end:
             found = by_day.get(day, [])
-            done = sum(1 for e in found if not e.get("planned") and e.get("kind") not in ("asleep",) and not e.get("refused"))
+            done = sum(1 for e in found if not e.get("planned") and e.get("kind") not in ("asleep", "paused") and not e.get("refused"))
             missed = sum(1 for e in found if e.get("missed") or e.get("outcome") == "missed")
             planned = sum(1 for e in found if e.get("planned")) - missed
+            has_asleep = any(e.get("kind") == "asleep" for e in found)
+            has_paused = any(e.get("kind") == "paused" for e in found)
+            quiet_text = ("paused/asleep" if has_asleep and has_paused
+                          else "asleep a while" if has_asleep
+                          else "paused a while" if has_paused else "")
             parts = [f"{done} done" if done else "", f"{sum(1 for e in found if e.get('refused'))} refused"
                      if any(e.get("refused") for e in found) else "",
                      f"{planned} planned" if planned > 0 else "", f"{missed} missed" if missed else "",
-                     "asleep a while" if any(e.get("kind") == "asleep" for e in found) else ""]
+                     quiet_text]
             first = next((str(e.get("title")) for e in found if e.get("planned")), "")
             out.append(f"{day_name(day, now):<20} {' · '.join(part for part in parts if part):<44} {first[:30]}")
             items.append(("day", day))

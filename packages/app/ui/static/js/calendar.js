@@ -26,7 +26,7 @@ const HOUR = 44, SNAP = 15, SLOP = 4
 const DAY = 86400
 // days are added on the calendar, not as 24 hours, so a change of summer time keeps midnights
 const plus = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
-const SHOW = { owner: true, own: true, learn: true, reflex: true, sleep: true }
+const SHOW = { owner: true, own: true, learn: true, sleep: true }
 const VIEWS = [['day', '日', 'Day', 'd'], ['week', '周', 'Week', 'w'], ['month', '月', 'Month', 'm'], ['year', '年', 'Year', 'y'], ['schedule', '日程', 'Schedule', 'a']]
 const KINDS = [['task', '任务', 'Task'], ['reminder', '提醒', 'Reminder'], ['goal', '目标', 'Goal']]
 
@@ -55,8 +55,8 @@ const title = () => (view === 'day' ? tt(`${anchor.getFullYear()}年${anchor.get
 
 // what an entry is drawn as: whose it is
 function cls(e) {
-    if (e.kind === 'asleep') return 'sleep'
-    if (e.who === 'tree') return 'reflex'
+    if (e.kind === 'asleep' || e.kind === 'paused') return 'sleep'
+    if (e.kind === 'reaction' || e.who === 'tree') return 'hidden'
     if (e.kind === 'plan' || (e.planned && e.by === 'agent' && date(e.start) > new Date())) return 'plan'
     if (e.who === 'owner' || e.by === 'owner') return 'owner'
     if (e.learning || e.kind === 'learn' || e.kind === 'practice' || e.kind === 'review' || e.kind === 'learning') return 'learn'
@@ -64,13 +64,19 @@ function cls(e) {
 }
 const missed = (e) => !!e.missed || e.outcome === 'missed' // put at a time already past: never due, nothing done
 const look = (e) => cls(e) + (missed(e) ? ' missed' : '') + (e.outcome === 'waiting' ? ' wait' : '')
-const shownKind = (c) => SHOW[c === 'plan' ? 'own' : c] !== false
+const shownKind = (c) => c !== 'hidden' && SHOW[c === 'plan' ? 'own' : c] !== false
+const categoryOf = (e) => { const c = cls(e); return c === 'plan' ? 'own' : c }
+const categoryName = (cat) => ({
+    owner: tt('计划任务', 'Scheduled'),
+    own: tt('自主运行', 'Autonomous'),
+    learn: tt('学习', 'Learning'),
+}[cat] || tt('日程', 'Events'))
 const mine = (e) => !!e.planned && !String(e.id).startsWith('log-') // what the owner can change
 const movable = (e) => mine(e) && !e.repeat
 const whole = (e) => e.end - e.start >= DAY // a whole day or longer: the row on top
 const visible = () => entries.filter((e) => shownKind(cls(e)))
-const who = (e) => ({ tree: tt('行为树触发', 'Behavior tree'), own: tt('自主运行', 'Autonomous'), owner: tt('计划任务', 'Scheduled') }[e.who]
-    || (e.by === 'owner' ? tt('计划任务', 'Scheduled') : tt('自主运行', 'Autonomous')))
+const who = (e) => ({ own: tt('自主运行', 'Autonomous'), owner: tt('计划任务', 'Scheduled') }[e.who]
+    || (cls(e) === 'learn' ? tt('学习', 'Learning') : e.by === 'owner' ? tt('计划任务', 'Scheduled') : tt('自主运行', 'Autonomous')))
 function span(e) {
     const a = date(e.start), b = date(e.end)
     if (whole(e)) { const last = plus(b, b.getHours() || b.getMinutes() ? 0 : -1); return a.toDateString() === last.toDateString() ? dayName(a) : `${dayName(a)} – ${dayName(last)}` }
@@ -94,7 +100,7 @@ export async function open(given) {
   <div class="pc-left"><button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
     <div class="pc-mini"></div>
     <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
-      ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['reflex', tt('行为树触发', 'Triggers')], ['sleep', tt('静默时段', 'Quiet hours')]]
+      ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
     <div class="pc-own"><label><input type="checkbox" data-own><span>${tt('自主执行', 'Autonomous mode')}</span></label></div>
     <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
@@ -115,6 +121,7 @@ export async function open(given) {
         const r = await post('/api/agent/calendar', { identity: app.identity.id, action: e.target.checked ? 'resume_own' : 'pause_own', ...stretch() })
         if (!r.ok) { e.target.checked = !e.target.checked; return said(r) }
         pausedOwn = !!r.data.paused_own
+        if (Array.isArray(r.data.entries)) { entries = r.data.entries; draw() }
         toast(pausedOwn ? tt('已暂停自主运行；你的消息与 @ 提及仍正常响应。', 'Autonomous mode paused; direct messages and mentions continue.') : tt('已恢复自主运行。', 'Autonomous mode resumed.'))
     }
     const find = host.querySelector('.pc-find')
@@ -278,12 +285,26 @@ function grid(body) {
         const start = secs(ds[i]), end = secs(plus(ds[i], 1))
         const here = list.filter((e) => (!whole(e) || cls(e) === 'sleep') && e.start < end && e.end > start)
         const px = (time) => (time - start) / 3600 * HOUR
-        const bands = here.filter((e) => cls(e) === 'sleep').map((e) => `<div class="pc-sleep" style="top:${px(Math.max(e.start, start))}px;height:${px(Math.min(e.end, end)) - px(Math.max(e.start, start))}px" title="${esc(tt('休眠中', 'Asleep'))}"></div>`).join('')
+        const sleepLabel = (e) => {
+            if (e.kind === 'paused') {
+                if (e.title === 'autonomous paused') return tt('自主已暂停', 'Autonomous paused')
+                return e.live ? tt('暂停中', 'Paused') : tt('已暂停', 'Paused')
+            }
+            return e.live ? tt('休眠中', 'Asleep') : tt('已休眠', 'Asleep')
+        }
         const dayBottom = 24 * HOUR
+        const bands = here.filter((e) => cls(e) === 'sleep').map((e) => {
+            const y0 = px(Math.max(e.start, start))
+            const y1 = px(Math.min(e.end, end))
+            const h = Math.max(14, Math.min(dayBottom - y0, y1 - y0))
+            const text = sleepLabel(e)
+            const tip = `${text} · ${hm(date(Math.max(e.start, start)))}–${e.live ? tt('现在', 'now') : hm(date(Math.min(e.end, end)))}`
+            return `<div class="pc-sleep${e.live ? ' live' : ''}" style="top:${y0}px;height:${h}px" title="${esc(tip)}">${h >= 18 ? `<span>${esc(text)}</span>` : ''}</div>`
+        }).join('')
         const items = here.filter((e) => cls(e) !== 'sleep').map((e) => {
-            const dot = cls(e) === 'reflex', y = px(Math.max(e.start, start))
-            const top = Math.max(0, Math.min(y - (dot ? 8 : 0), dayBottom - (dot ? 16 : 18)))
-            return { entry: e, priority: priority(e), dot, top, bottom: dot ? top + 16 : Math.min(dayBottom, Math.max(top + 18, px(Math.min(e.end, end)) - 2)) }
+            const y = px(Math.max(e.start, start))
+            const top = Math.max(0, Math.min(y, dayBottom - 18))
+            return { entry: e, priority: priority(e), category: categoryOf(e), top, bottom: Math.min(dayBottom, Math.max(top + 18, px(Math.min(e.end, end)) - 2)) }
         })
         col.innerHTML = bands + layoutTimed(items, gridCapacity, HOUR, dayBottom).map((item) => timedEntry(item, start, end)).join('')
     })
@@ -291,22 +312,28 @@ function grid(body) {
     scroll.scrollTop = keep !== null ? keep : Math.max(0, (new Date().getHours() - 2) * HOUR)
     nowLine()
 }
-function timedEntry({ entry: e, group, dot, top, bottom, lane, of }, day, dayEnd) {
+function timedEntry({ entry: e, group, category, top, bottom, leftPct, widthPct, zIndex, lane, of }, day, dayEnd) {
     const height = bottom - top
-    const style = `top:${top}px;height:${height}px;left:calc(${lane / of * 100}% + 2px);width:calc(${100 / of}% - 5px)`
+    const lp = leftPct ?? (lane / of * 100)
+    const wp = widthPct ?? (100 / of)
+    const z = zIndex ?? 1
+    const style = `top:${top}px;height:${height}px;left:calc(${lp.toFixed(2)}% + 2px);width:calc(${wp.toFixed(2)}% - 4px);z-index:${z}`
     if (group) {
+        const cat = category || categoryOf(group[0])
         const start = Math.max(day, Math.min(...group.map((x) => x.start)))
         const end = Math.min(dayEnd, Math.max(...group.map((x) => x.end)))
-        const g = { start, end, entries: group }
+        const g = { start, end, category: cat, entries: group }
         const index = groups.push(g) - 1
         const urgent = group.filter((x) => priority(x) === 0).length
         const plans = group.filter((x) => priority(x) === 1).length
-        const badge = urgent ? tt(`${urgent} 需关注`, `${urgent} flagged`) : plans ? tt(`${plans} 计划`, `${plans} planned`) : ''
-        const summary = [groupTime(g), entryCount(group.length), urgent && plans ? tt(`${urgent} 需关注，${plans} 计划`, `${urgent} flagged, ${plans} planned`) : badge].filter(Boolean).join(' · ')
+        const catLabel = categoryName(cat)
+        const badge = urgent ? tt(`${urgent} 需关注`, `${urgent} flagged`) : plans && cat !== 'owner' ? tt(`${plans} 计划`, `${plans} planned`) : ''
+        const summary = [catLabel, groupTime(g), entryCount(group.length), urgent && plans ? tt(`${urgent} 需关注，${plans} 计划`, `${urgent} flagged, ${plans} planned`) : badge].filter(Boolean).join(' · ')
         const title = group.find((x) => priority(x) === (urgent ? 0 : 1))?.title
-        return `<button type="button" class="pc-ev pc-group${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" title="${esc(summary)}"><span><strong>${esc(entryCount(group.length))}</strong>${badge ? `<em>${esc(badge)}</em>` : ''}</span>${height >= 34 ? `<small>${esc(title || groupTime(g))}</small>` : ''}</button>`
+        return `<button type="button" class="pc-ev pc-group ${esc(cat)}${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" title="${esc(summary)}">`
+            + `<span><strong>${esc(catLabel)}</strong><i class="cnt">${group.length}</i>${badge ? `<em>${esc(badge)}</em>` : ''}</span>`
+            + `${height >= 34 ? `<small>${esc(title || groupTime(g))}</small>` : ''}</button>`
     }
-    if (dot) return `<button type="button" class="pc-ev pc-dot" ${attrs(e)} style="${style}"><i></i><span>${esc(e.title)}</span></button>`
     return `<button type="button" class="pc-ev ${look(e)}${movable(e) ? ' can' : ''}" ${attrs(e)} style="${style}">`
         + `<b>${esc(e.title)}</b>${mark(e)}${height > 30 ? `<small>${hm(date(e.start))}${e.has_end === false ? '' : '–' + hm(date(e.end))}</small>` : ''}${movable(e) && e.end <= dayEnd ? '<i class="rs"></i>' : ''}</button>`
 }
@@ -330,7 +357,7 @@ function month(body) {
         const room = 3
         return `<div class="cell${d.getMonth() !== m.getMonth() ? ' out' : ''}${d.getTime() === today ? ' on' : ''}" data-day="${d.getTime()}">`
             + `<button type="button" class="num" data-act="cal-day" data-arg="${d.getTime()}" aria-label="${esc(dayName(d))}">${d.getDate()}</button>`
-            + here.slice(0, room).map((e) => `<button type="button" class="pc-ev chip ${look(e)}${movable(e) ? ' can' : ''}" ${attrs(e)}>${whole(e) || cls(e) === 'reflex' ? '' : `<small>${hm(date(e.start))}</small>`}<b>${esc(e.title)}</b>${mark(e)}</button>`).join('')
+            + here.slice(0, room).map((e) => `<button type="button" class="pc-ev chip ${look(e)}${movable(e) ? ' can' : ''}" ${attrs(e)}>${whole(e) ? '' : `<small>${hm(date(e.start))}</small>`}<b>${esc(e.title)}</b>${mark(e)}</button>`).join('')
             + (here.length > room ? `<button type="button" class="more" data-act="cal-day" data-arg="${d.getTime()}">${tt(`还有 ${here.length - room} 项`, `${here.length - room} more`)}</button>` : '') + `</div>`
     }).join('') + `</div>`
 }
@@ -364,7 +391,7 @@ async function search() {
 function results(body) {
     if (!found || found.q !== query) { body.innerHTML = loading(tt('搜索中…', 'Searching…')); if (!found) search(); return }
     if (!found.entries) { body.innerHTML = problem(failed.get('/api/agent/calendar'), { title: tt('搜索失败', 'Search failed'), retry: 'cal-refresh' }); return }
-    const hits = found.entries.filter((e) => cls(e) !== 'sleep')
+    const hits = found.entries.filter((e) => cls(e) !== 'sleep' && cls(e) !== 'hidden')
     body.innerHTML = `<div class="pc-found"><p>${tt(`共找到 ${hits.length} 项包含“${query}”的日程（前后一年内）`, `${hits.length} matching entr${hits.length === 1 ? 'y' : 'ies'} for "${query}" (±1 year)`)}</p>`
         + (hits.length ? hits.map((e) => `<button type="button" class="hit" data-act="cal-hit" data-arg="${esc(e.id)}" data-start="${e.start}"><i class="sw ${cls(e)}"></i><span class="when">${esc(span(e))}</span><b>${esc(e.title)}</b>${mark(e)}<span class="who">${esc(who(e))}</span></button>`).join('')
             : `<div class="st st-empty"><b>${tt('没有找到', 'Nothing found')}</b><span>${tt('标题和备注里都没有这段文字。', 'Neither a title nor a note has this text.')}</span></div>`) + `</div>`
@@ -432,7 +459,7 @@ function card(e, target, container = null) {
     const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome
     const c = cls(e)
     const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : tt('由助手创建', 'Created by assistant'))
-        : c === 'reflex' ? tt('行为树触发', 'Behavior tree trigger') : e.who === 'owner' ? tt('受托执行', 'Requested task') : c === 'learn' ? tt('学习任务', 'Learning session') : tt('自主执行', 'Autonomous run')
+        : e.who === 'owner' ? tt('受托执行', 'Requested task') : c === 'learn' ? tt('学习任务', 'Learning session') : tt('自主执行', 'Autonomous run')
     const kind = e.planned ? (KINDS.find((k) => k[0] === e.kind) || [e.kind, e.kind === 'plan' ? '它的打算' : e.kind, e.kind === 'plan' ? 'its own plan' : e.kind]) : null
     const box = container || el('div', 'pc-pop card')
     box.classList.add('card')
@@ -467,7 +494,8 @@ function showGroup(target, selected = null) {
     box._back = target
     box.tabIndex = -1
     box.setAttribute('role', 'dialog')
-    const heading = `${groupTime(group)} · ${entryCount(group.entries.length)}`
+    const cat = group.category || categoryOf(group.entries[0])
+    const heading = `${categoryName(cat)} · ${groupTime(group)} · ${entryCount(group.entries.length)}`
     const ordered = [...group.entries].sort((a, b) => priority(a) - priority(b) || a.start - b.start)
     let scroll = 0, index = -1
     const list = () => {
@@ -475,7 +503,7 @@ function showGroup(target, selected = null) {
         box.classList.remove('card')
         box._return = null
         box.setAttribute('aria-label', heading)
-        box.innerHTML = `<div class="ph"><b>${esc(heading)}</b><span class="pt">${ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' })}</span></div>`
+        box.innerHTML = `<div class="ph"><i class="sw ${esc(cat)}"></i><b>${esc(heading)}</b><span class="pt">${ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' })}</span></div>`
             + `<div class="pc-group-list">${ordered.map((e, i) => `<button type="button" data-row="${i}" aria-label="${esc(label(e))}"><i class="sw ${cls(e)}"></i><time>${hm(date(e.start))}</time><b>${esc(e.title)}</b>${e.outcome === 'waiting' ? `<small>${tt('待处理', 'Pending')}</small>` : mark(e)}<span aria-hidden="true">›</span></button>`).join('')}</div>`
         box.querySelector('[data-close]').onclick = () => closePop(true)
         const rows = box.querySelector('.pc-group-list')

@@ -205,6 +205,8 @@ class Life:
         self.held = set()                      # situation nodes that hold now
         self.day = saved.get("day") or Date.fromtimestamp(self.clock()).isoformat()
         self.paused_own = bool(saved.get("paused_own"))
+        self.paused_since = saved.get("paused_since") or (self.clock() if self.paused else None)
+        self.paused_own_since = saved.get("paused_own_since") or (self.clock() if self.paused_own else None)
         self.asleep_since = saved.get("asleep_since")
         self._oriented = bool(saved.get("oriented"))
         self._started_at = self.clock()
@@ -932,12 +934,20 @@ class Life:
         release(self.identity)
 
     def pause(self) -> None:
+        if not self.paused:
+            self.paused_since = self.clock()
         self.paused = True
         self._persist()
         self.chats.record(MAIN, "life", state="paused")
 
     def resume(self) -> None:
+        since = self.paused_since
         self.paused = False
+        self.paused_since = None
+        if since is not None:
+            now = self.clock()
+            if now > since:
+                self.calendar.log(kind="paused", title="paused", start=since, end=now, who="owner")
         self._persist()
         self.chats.record(MAIN, "life", state="resumed")
         for chat in list(self.waiting):
@@ -949,6 +959,8 @@ class Life:
                                    "held": sorted(self.holding),
                                    "waiting": {chat: rows for chat, rows in self.waiting.items() if rows},
                                    "day": self.day, "paused_own": self.paused_own,
+                                   "paused_since": self.paused_since,
+                                   "paused_own_since": self.paused_own_since,
                                    "asleep_since": self.asleep_since,
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
@@ -2061,9 +2073,6 @@ class Life:
 
     def _answer(self, chat, taken, event=None) -> None:
         answer = taken.get("answer") or {}
-        self.calendar.log(kind="reaction", title=taken.get("about") or taken["node"], who="tree", chat=chat,
-                          node=taken["node"], outcome="done" if "wake" not in answer else None,
-                          place=self.chats.meta(chat).get("place"))
         self.chats.record(chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
                           path=taken["path"], **({"event_seq": event["seq"]} if event and event.get("seq") else {}))
         if "wake" in answer:
@@ -2311,7 +2320,17 @@ class Life:
         return mode == "on" or purpose == "learn"
 
     def pause_own(self, on=True) -> None:
-        self.paused_own = bool(on)
+        on = bool(on)
+        if on and not self.paused_own:
+            self.paused_own_since = self.clock()
+        elif not on and self.paused_own:
+            since = self.paused_own_since
+            self.paused_own_since = None
+            if since is not None:
+                now = self.clock()
+                if now > since:
+                    self.calendar.log(kind="paused", title="autonomous paused", start=since, end=now, who="owner")
+        self.paused_own = on
         self._persist()
         self.chats.record(MAIN, "life", state="own paused" if on else "own resumed")
 
@@ -3448,19 +3467,26 @@ class Life:
         """One line on the calendar for a turn: who began it, what came of it, refusals."""
         rows = [r for r in self.chats.read(chat) if r["time"] >= started]
         outcomes = [r for r in rows if r["event"] == "outcome"]
+        learned = [r for r in rows if r["event"] == "learned"]
+        replied = any(r["event"] in ("reply", "commentary") for r in rows)
+        asleep_note = (result or {}).get("asleep")
         if job.kind == "owner":
             who, title = "owner", job.data.get("text")
+            if not outcomes and not replied and not learned and not any(r["event"] == "done" for r in rows):
+                return
         else:
             who, title = "own", "; ".join(job.data.get("why") or [])
-        if not outcomes and not [r for r in rows if r["event"] in ("reply", "commentary", "done")]:
-            return
+            if not outcomes and not replied and not learned and not asleep_note:
+                return
+        is_learning = bool(learned or (job.data.get("review_only") and (outcomes or replied)))
         self.calendar.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
                           place=self.chats.meta(chat).get("place"),
                           outcome=outcomes[-1].get("end") if outcomes else ("done" if (result or {}).get("answer")
                                                                            else None),
                           refused=any(r.get("end") == "refused" for r in outcomes),
+                          **({"learning": True} if is_learning else {}),
                           note=next((r.get("note") for r in reversed(rows) if r["event"] == "done"), None)
-                          or (result or {}).get("asleep"))
+                          or asleep_note)
 
     def _forget(self, job) -> None:
         with self._lock:

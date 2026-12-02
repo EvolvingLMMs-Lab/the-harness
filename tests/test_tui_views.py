@@ -66,6 +66,8 @@ class CalendarTests(unittest.TestCase):
                  "kind": "task", "who": "own", "outcome": "refused", "refused": True},
                 {"id": "log-2", "title": "battery low", "start": self.at(26, 10), "end": self.at(26, 10), "kind": "reaction",
                  "who": "tree", "outcome": "done", "note": "paused the download"},
+                {"id": "log-2b", "title": "autonomous paused", "start": self.at(26, 11), "end": self.at(26, 12),
+                 "kind": "paused", "who": "owner"},
                 {"id": "log-3", "title": "asleep", "start": self.at(26, 13), "end": self.at(26, 15), "kind": "asleep"},
                 {"id": "c1", "title": "weekly report", "start": self.at(27, 9), "end": self.at(27, 9, 30), "kind": "goal",
                  "planned": True, "by": "owner", "has_end": True, "repeat": "weekly"}]
@@ -76,7 +78,8 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual([rows[index] for index in headers], ["Thu 11-26 · today", "Fri 11-27"])
         text = "\n".join(rows)
         self.assertRegex(text, r"09:00 +⊘ +its own +git push origin main +safety refused")
-        self.assertRegex(text, r"10:00 +✓ +tree +battery low +paused the download")
+        self.assertNotIn("battery low", text)
+        self.assertRegex(text, r"11:00–12:00 +⏸ +paused +autonomous paused +until 12:00")
         self.assertRegex(text, r"13:00–15:00 +☾ +asleep +asleep +until 15:00")
         self.assertRegex(text, r"09:00–09:30 +· +yours +weekly report +goal · weekly")
         self.assertEqual(items[-1]["id"], "c1")
@@ -85,7 +88,7 @@ class CalendarTests(unittest.TestCase):
         start, end = calendar.span("month", self.NOW)
         rows, headers, items = calendar.rows(self.entries(), "month", start, end, now=self.NOW)
         self.assertEqual((len(rows), headers), (30, []))
-        self.assertRegex(rows[25], r"Thu 11-26 · today +1 done · 1 refused · asleep a while")
+        self.assertRegex(rows[25], r"Thu 11-26 · today +1 refused · paused/asleep")
         self.assertRegex(rows[26], r"Fri 11-27 +1 planned +weekly report")
         self.assertEqual(items[26][0], "day")
 
