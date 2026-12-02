@@ -528,6 +528,27 @@ NATURAL_VOICE_NODE: dict[str, Any] = {
     },
 }
 
+CONVERSATIONAL_PRESENCE_NODE: dict[str, Any] = {
+    "name": "conversational_presence",
+    "parent": "root",
+    "order": 232.0,
+    "kind": "leaf",
+    "invariant": "soft",
+    "about": "autonomous wakes -> separate peripheral work/presence from deliberate conversation and natural closure",
+    "when": {"action": ["respond", "wake"]},
+    "do": {
+        "inject": {
+            "text": (
+                "Keep peripheral work and status separate from conversation: what I am doing or finished "
+                "belongs in my workspace, calendar, or ambient status rather than a numbered status report in chat. "
+                "When I choose to message someone during an autonomous wake, bring one natural, low-pressure "
+                "opening that leaves room for them to respond; when a thread has naturally wrapped up or "
+                "ended on a reaction, leave it closed instead of forcing another polite turn."
+            ),
+        },
+    },
+}
+
 ACTION_BEFORE_REPLY_NODE: dict[str, Any] = {
     "name": "action_before_reply",
     "parent": "root",
@@ -567,7 +588,7 @@ SEED_NODE_NAMES: frozenset[str] = frozenset(
         EXT_PLAN_MODE_NODES,
         EXT_LEARNING_NODES,
         RULE_AUTONOMOUS_NODES,
-        (PRACTICE_DUE_NODE, NATURAL_VOICE_NODE, ACTION_BEFORE_REPLY_NODE),
+        (PRACTICE_DUE_NODE, NATURAL_VOICE_NODE, CONVERSATIONAL_PRESENCE_NODE, ACTION_BEFORE_REPLY_NODE),
     )
     for n in group
 )
@@ -586,6 +607,7 @@ def _seed_signature() -> str:
             "rule_autonomous": RULE_AUTONOMOUS_NODES,
             "practice_due": PRACTICE_DUE_NODE,
             "natural_voice": NATURAL_VOICE_NODE,
+            "conversational_presence": CONVERSATIONAL_PRESENCE_NODE,
             "action_before_reply": ACTION_BEFORE_REPLY_NODE,
         },
         sort_keys=True,
@@ -666,9 +688,10 @@ def _build_seed_template() -> Path:
                 _run_git(tmp, "merge", "-q", "--no-edit", ext_branch)
             write_node_file(tmp, PRACTICE_DUE_NODE)
             write_node_file(tmp, NATURAL_VOICE_NODE)
+            write_node_file(tmp, CONVERSATIONAL_PRESENCE_NODE)
             write_node_file(tmp, ACTION_BEFORE_REPLY_NODE)
             _run_git(tmp, "add", "nodes")
-            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due, natural_voice, and action_before_reply")
+            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due, natural_voice, conversational_presence, and action_before_reply")
 
             # Default living branch `main` starts at `agent/ghost-bot`
             _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")
@@ -724,6 +747,7 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
     all_nodes["unhandled_world"]["order"] = 300.0
     all_nodes[PRACTICE_DUE_NODE["name"]] = deepcopy(PRACTICE_DUE_NODE)
     all_nodes[NATURAL_VOICE_NODE["name"]] = deepcopy(NATURAL_VOICE_NODE)
+    all_nodes[CONVERSATIONAL_PRESENCE_NODE["name"]] = deepcopy(CONVERSATIONAL_PRESENCE_NODE)
     all_nodes[ACTION_BEFORE_REPLY_NODE["name"]] = deepcopy(ACTION_BEFORE_REPLY_NODE)
     for n in all_nodes.values():
         write_node_file(repo_dir, n)

@@ -1158,6 +1158,30 @@ class Identity:
             "over_quota": bool(quota_bytes > 0 and used_bytes >= quota_bytes),
         }
 
+    def presence(self) -> dict | None:
+        """Peripheral ambient status line set by the identity (`{text, updated}` or None)."""
+        raw = read(self.directory / "presence.json", None)
+        if not isinstance(raw, dict):
+            return None
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            return None
+        return {"text": text[:120], "updated": raw.get("updated")}
+
+    def set_presence(self, text: str = "", *, now: float | None = None) -> dict | None:
+        """Update or clear the identity's peripheral ambient status (never posts to chat)."""
+        cleaned = " ".join(str(text or "").split()).strip()[:120]
+        path = self.directory / "presence.json"
+        if not cleaned:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return None
+        payload = {"text": cleaned, "updated": float(now if now is not None else time.time())}
+        save(path, payload)
+        return payload
+
     def settings_section(self, name) -> dict:
         """This identity's own values of a section that is not a global setting (spaces:
         {place: {proactive}})."""

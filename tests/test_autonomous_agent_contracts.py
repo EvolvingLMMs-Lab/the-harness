@@ -984,7 +984,7 @@ class AutonomousAgentContractTests(TestCase):
 
         # 2. Autonomous wake assembles full situational envelope via `wake_context` + `wake_calendar_context`
         wake_notes = lf.notes(MAIN, job_kind="wake")
-        self.assertIn("You were woken autonomously", wake_notes)
+        self.assertIn("My behavior tree woke me", wake_notes)
         self.assertIn("Current local time: 2026-12-01 14:00", wake_notes)
         self.assertIn("Own-budget envelope today:", wake_notes)
         self.assertIn("Owner sync", wake_notes)

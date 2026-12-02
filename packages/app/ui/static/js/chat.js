@@ -27,7 +27,7 @@ import {
 
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
     'intention', 'span_start', 'span_end', 'approval_answer', 'deferred', 'awake', 'dreamed', 'model_cancelled', 'queue',
-    'checkpoint'])
+    'checkpoint', 'msg_reaction'])
 const label = { event: ['事件', 'event'], reaction: ['反应', 'reaction'], action: ['操作', 'action'], learned: ['已学习', 'learned'],
     review: ['回顾', 'review'], calendar: ['日历', 'calendar'], noted: ['已记录', 'noted'] }
 const L = (k) => tt(label[k][0], label[k][1])
@@ -200,12 +200,42 @@ export function mergeChatRecords(existing = [], incoming = []) {
     if (!unseen.length) return base
     const merged = [...base, ...unseen]
     for (const r of unseen) {
-        if (r && r.event === 'checkpoint' && r.target_seq != null && r.checkpoint) {
+        if (!r) continue
+        if (r.event === 'checkpoint' && r.target_seq != null && r.checkpoint) {
             const u = merged.find((x) => x && x.event === 'user' && String(x.seq) === String(r.target_seq))
             if (u) u.checkpoint = r.checkpoint
+        } else if (r.event === 'msg_reaction' && r.target_seq != null && r.reaction) {
+            const target = merged.find((x) => x && (x.event === 'user' || x.event === 'reply') && String(x.seq) === String(r.target_seq))
+            if (target) {
+                const list = Array.isArray(target.reactions) ? target.reactions.slice() : []
+                if (!list.some((item) => item && r.seq != null && String(item.seq) === String(r.seq))) {
+                    list.push({ seq: r.seq, reaction: r.reaction, sender: r.sender || '', from_owner: Boolean(r.from_owner), time: r.time })
+                    target.reactions = list
+                }
+            }
         }
     }
     return merged
+}
+
+function renderReactions(list) {
+    if (!Array.isArray(list) || !list.length) return ''
+    const grouped = new Map()
+    for (const item of list) {
+        const tok = String((item && item.reaction) || '').trim()
+        if (!tok) continue
+        const cur = grouped.get(tok) || { reaction: tok, count: 0, senders: [] }
+        cur.count += 1
+        if (item.sender && !cur.senders.includes(item.sender)) cur.senders.push(item.sender)
+        grouped.set(tok, cur)
+    }
+    if (!grouped.size) return ''
+    const pills = [...grouped.values()].map((g) => {
+        const tip = g.senders.length ? ` title="${esc(g.senders.join(', '))}"` : ''
+        const cnt = g.count > 1 ? `<span class="rc">${g.count}</span>` : ''
+        return `<span class="pe-react-pill"${tip}>${esc(g.reaction)}${cnt}</span>`
+    }).join('')
+    return `<div class="pe-reacts">${pills}</div>`
 }
 
 function hasTrailingUnrepliedArtifact(records) {
@@ -333,11 +363,12 @@ export function deriveFeedModel(records, ctx = {}) {
                 + `<button type="button" class="ma" data-act="msg-rewind" data-arg="${r.seq}" aria-label="${tt('回退到此处', 'Undo to this point')}" data-tip="${tt('回退到此处', 'Undo to this point')}">${icon('rewind', 12)}</button>`
                 + `</span>`
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}${acts}</div>`
+            const reactsHtml = renderReactions(r.reactions)
             const hasBody = !!(r.text || filesHtml)
             const sender = `<small>${tt('你', 'you')}${via}</small>`
             const bubble = hasBody
-                ? `<div class="pe say me">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${foot}</div>`
-                : `<div class="pe say me media-only">${sender}${foot}</div>`
+                ? `<div class="pe say me">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${reactsHtml}${foot}</div>`
+                : `<div class="pe say me media-only">${sender}${reactsHtml}${foot}</div>`
             const wrapAttr = r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"`
             if (r.optimistic) {
                 // Optimistic placeholder must never prematurely settle an active synthetic tool group.
@@ -354,11 +385,12 @@ export function deriveFeedModel(records, ctx = {}) {
         } else if (ev === 'reply') {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
+            const reactsHtml = renderReactions(r.reactions)
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`
                 + `<button type="button" class="ma" data-act="msg-regen" data-arg="${r.seq}" aria-label="${tt('重新生成', 'Regenerate')}" data-tip="${tt('重新生成', 'Regenerate')}">${icon('retry', 12)}</button>`
                 + `</span></div>`
-            push({ kind: 'html', html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`, r.thinking_seconds)}<div class="md">${markdown(r.text)}</div>${foot}</div>` })
+            push({ kind: 'html', html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`, r.thinking_seconds)}<div class="md">${markdown(r.text)}</div>${reactsHtml}${foot}</div>` })
             flushArtifacts()
         } else if (ev === 'event') {
             if (r.kind === 'approval.waiting') continue

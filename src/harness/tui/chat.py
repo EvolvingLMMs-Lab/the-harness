@@ -339,8 +339,14 @@ class Chat(Commands):
             return None
         name = identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         if isinstance(getattr(self, "conversation", None), life.AgentChat):
+            parts = [name]
+            pres = life.presence_text(self.conversation.life)
+            if pres:
+                parts.append(pres)
             spent = life.spend(self.conversation.life)
-            return f"{name} · {spent}" if spent else name
+            if spent:
+                parts.append(spent)
+            return " · ".join(parts)
         spent = self._spent()
         return f"{name} · {spending.line(spent)}" if spent else name
 

@@ -409,7 +409,7 @@ class TreeTests(TestCase):
         self.identity.set_setting("reserve", 0.5)
         self.identity.set_setting("proactive", "off")
         clock = Clock(time.time())
-        chat = Recorder(["owner reminder delivered"])
+        chat = Recorder(['<python>\nlife.send("owner reminder delivered")\n</python>', "<done>sent</done>"])
         life = self.life(chat, clock)
         account = self.identity.account()
         account.charge(type("M", (), {"prices": {"input": 0.8e6, "output": 0}, "model": "m"})(),
@@ -572,8 +572,8 @@ class TreeTests(TestCase):
         # Wake turn: personality-neutral WAKE guidance IS injected after SOUL.md
         session._job_kind = "wake"
         sys_wake = session._dynamic_system()
-        self.assertIn("You were woken autonomously", sys_wake)
-        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("You were woken autonomously"))
+        self.assertIn("My behavior tree woke me", sys_wake)
+        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("My behavior tree woke me"))
 
         # persona(mode="replace") replaces SOUL.md cleanly
         life.levels["main"] = "owner"

@@ -35,6 +35,20 @@ IMAGE_BYTES = ATTACHMENT_BYTES
 # Default idle hibernation timeout for a resident chat's TaskRun (seconds).
 DEFAULT_HIBERNATE_SECONDS = 300.0
 
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _format_clock(ts: float | None = None) -> str:
+    """Compact local wall-clock timestamp (`YYYY-MM-DD HH:MM`) uniform across all conversations."""
+    lt = time.localtime(time.time() if ts is None else float(ts))
+    return time.strftime("%Y-%m-%d %H:%M", lt)
+
+
+def _format_clock_with_day(ts: float | None = None) -> str:
+    """Compact local wall-clock timestamp with weekday (`YYYY-MM-DD HH:MM (Wed)`)."""
+    lt = time.localtime(time.time() if ts is None else float(ts))
+    return f"{time.strftime('%Y-%m-%d %H:%M', lt)} ({_WEEKDAYS[lt.tm_wday]})"
+
 SYSTEM = """You are a persistent autonomous assistant living in one continuous four-layer loop.
 - Reply in plain text (without XML tags) to answer the user directly and end the turn.
 - When you need to inspect or act on the workspace, run commands, read/write files, use connected
@@ -145,6 +159,39 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "args": {"type": "object", "description": "Optional keyword arguments for the verb."},
             },
             "required": ["verb"],
+            "additionalProperties": False,
+        },
+    ),
+    "send": (
+        "Send a visible message to this conversation (used during autonomous wakes when you deliberately choose to speak; plain-text wrap-up during wakes stays private).",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Message text to send to this conversation."},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    ),
+    "react": (
+        "Attach a lightweight non-turn-taking reaction (e.g. an emoji like '👌', '👍', '😂') onto a message in this conversation without sending a full reply.",
+        {
+            "type": "object",
+            "properties": {
+                "reaction": {"type": "string", "description": "Short reaction token (1-16 chars, e.g. '👌', '👍', '😂')."},
+                "target_seq": {"type": "integer", "description": "Optional message seq to react to (defaults to the latest message here)."},
+            },
+            "required": ["reaction"],
+            "additionalProperties": False,
+        },
+    ),
+    "set_presence": (
+        "Update or clear your peripheral ambient status line (shown passively outside the chat message stream; pass empty string to clear).",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Short ambient status line (max 120 chars; empty string clears it)."},
+            },
             "additionalProperties": False,
         },
     ),
@@ -466,6 +513,11 @@ class Session:
         self._inline_title_active = False
         self._in_turn = False
         self._cell_tool_steps = 0
+        self._wake_restart_resume = False
+        self._wake_sent_texts: list[str] = []
+        self._wake_delivered_texts: list[str] = []
+        self._current_wake_events: list = []
+        self.clock = time.time
         with file_lock(self.directory / ".turn.lock"):
             if not (self.directory / "state.json").exists():
                 save(self.directory / "state.json", {
@@ -496,8 +548,15 @@ class Session:
     def _private(self) -> bool:
         return not (self.place or {}).get("others") and self.authority != "other"
 
+    def _is_silent_by_default_wake(self) -> bool:
+        """Autonomous wakes default to private silent thinking unless explicitly sending via
+        `send(...)`. Crash-restart resumes of interrupted owner turns keep direct reply semantics."""
+        return self._job_kind == "wake" and not getattr(self, "_wake_restart_resume", False)
+
     def _live(self, text, reasoning) -> None:
-        if getattr(self, "_silent_only", False) and (text is not None or reasoning is not None):
+        if (getattr(self, "_silent_only", False) or self._is_silent_by_default_wake()) and (
+            text is not None or reasoning is not None
+        ):
             return
         if self.on_live is not None:
             self.on_live(text, reasoning)
@@ -626,7 +685,8 @@ class Session:
         if self.id == "main":
             return (
                 "This is your main private conversation with your owner. "
-                "Plain-text replies are sent directly to your owner here. "
+                "When your owner messages you directly, plain-text replies answer them directly; "
+                "during autonomous wakes, your thinking stays private by default and you call `send` / `react` only when you deliberately choose to communicate here. "
                 "Edits to each connected project folder belong to its own project conversation "
                 "(schedule work there via `life__intend(place=..., in_minutes=0)` or `life__calendar(place=...)`; "
                 "read-only inspection is allowed here)."
@@ -647,9 +707,9 @@ class Session:
             "You are a persistent autonomous agent in The Harness (an independent peer principal, not a passive CLI tool).",
             f"- {self._chat_context_framing()}",
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
-            "- Reply in plain text to communicate directly and end the turn.",
-            "- Call the provided `life__*` host tools for live state, memory, intentions, calendar, norms, skills, artifacts, and your behavior tree.",
-            "- During an autonomous wake, reply in plain text whenever you have something to say in this conversation; call `end_turn_silent(reason=...)` only if you have nothing to say.",
+            "- When answering a direct message from your owner, reply in plain text to end the turn.",
+            "- Call the provided `life__*` host tools for live state, memory, intentions, calendar, norms, skills, artifacts, your behavior tree, and explicit communication (`life__send`, `life__react`, `life__set_presence`).",
+            "- During an autonomous wake, thinking stays private/silent by default (plain-text wrap-up is not sent as a message; you may also call `end_turn_silent(reason=...)` to exit immediately). Call `life__send(text=...)` when you deliberately choose to send a message here, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status.",
         ])
 
     def _system_prompt(self) -> str:
@@ -660,11 +720,12 @@ class Session:
                 "You are a persistent autonomous agent (an independent peer principal, not a servile assistant) living in one continuous four-layer loop.",
                 f"- {self._chat_context_framing()}",
                 "- Your persona (SOUL.md above) genuinely governs your disposition, initiative, restraint, and voice.",
-                "- Reply in plain text to communicate directly and end the turn.",
+                "- When answering a direct message from your owner, reply in plain text to communicate directly and end the turn.",
                 "- Call the provided `life__*` host tools directly for live state, memory, scoped per-place",
                 "  collaboration norms (`life__norm`), persistent intentions/ideas (`life__intend`), calendar,",
                 "  persona, place policy, artifacts, executable skills (`life__learn_skill`, `life__run_skill`,",
-                "  `life__read_skill`), and reaction tree evolution (`life__tree_evolve`).",
+                "  `life__read_skill`), reaction tree evolution (`life__tree_evolve`), and explicit expression",
+                "  (`life__send`, `life__react`, `life__set_presence`).",
             ]
             if not in_shared:
                 lines.extend([
@@ -675,9 +736,11 @@ class Session:
                     "  `decide()` via `answer_program`).",
                 ])
             lines.extend([
-                "- Call `end_turn_silent(reason=...)` when you finish an autonomous turn without sending",
-                "  a message to this conversation (you may still act with tools, work in your space, or",
-                "  update your calendar before calling it).",
+                "- During an autonomous wake, thinking stays private by default (plain-text wrap-up is not",
+                "  sent as a chat message; you may also call `end_turn_silent(reason=...)` to exit immediately).",
+                "  Call `life__send(text=...)` only when you deliberately choose to message this conversation,",
+                "  `life__react(reaction=...)` for a lightweight reaction on a message, or `life__set_presence(text=...)`",
+                "  for peripheral ambient status.",
             ])
             if not in_shared and self._has_skill("agents"):
                 lines.append("- Delegate to sub-agents (delegate(...)) inside `python` only for genuinely parallel or isolated long-running work.")
@@ -690,16 +753,20 @@ class Session:
         lines = [
             "You are a persistent autonomous agent (an independent principal, not a servile assistant) living in one continuous four-layer loop.",
             f"- {self._chat_context_framing()}",
-            "- Reply in plain text (without XML tags) to communicate directly and end the turn.",
+            "- When answering a direct message from your owner, reply in plain text (without XML tags) to communicate directly and end the turn.",
             "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
             "  environments, or call resident life tools, write a single <python>...</python> block.",
-            "- When finishing an autonomous turn without sending a message to this conversation, end with",
-            "  <done>brief note</done> (you may still act with tools beforehand).",
+            "- During an autonomous wake, thinking stays private by default (plain-text wrap-up or <done>note</done>",
+            "  ends silently without messaging this conversation). Call life.send(text=...) to send a message here,",
+            "  life.react(reaction=...) for a lightweight reaction, or life.set_presence(text=...) for peripheral status.",
         ]
         if self._has_skill("agents"):
             lines.append("- Delegate to sub-agents (delegate(...)) only for genuinely parallel or isolated long-running work.")
         tool_lines = [
-            "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, budget)",
+            "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, budget, presence)",
+            '- life.send(text="...") -> explicitly send a message to this conversation during an autonomous wake',
+            '- life.react(reaction="👌", target_seq=None) -> attach a lightweight reaction onto a message here',
+            '- life.set_presence(text="...") -> update or clear your peripheral ambient status (never posts to chat)',
             '- life.end_turn_silent(reason="") -> end an autonomous turn silently without sending a visible reply',
             "- life.remember(key, text, scope=None) -> memory dict (store stable preferences/facts, never secrets;",
             '  in a project chat scope defaults to "project", use scope="global" for cross-project preferences;',
@@ -758,13 +825,14 @@ class Session:
         return "\n\n".join(parts)
 
     def _turn_context(self) -> str:
-        """Append-only per-turn dynamic snapshot: connected place & proactive policy,
-        live notes/tree/intentions, wake options (on wakes only), bounded memory hot slice,
-        and earlier conversation summary. Attached chronologically at turn start."""
+        """Append-only per-turn dynamic snapshot: current wall-clock time, connected place &
+        proactive policy, live notes/tree/intentions, wake options (on wakes only), bounded
+        memory hot slice, and earlier conversation summary. Attached chronologically at turn start."""
         self.memory = self._load_memory()
         native_agent = bool(getattr(self._task_run, "native_agent", False))
         structured_tools = native_agent or self._uses_native_tools()
-        parts = []
+        now_ts = self.clock() if callable(getattr(self, "clock", None)) else time.time()
+        parts = [f"Current time: {_format_clock_with_day(now_ts)}"]
         if self._job_kind == "wake":
             persona = (self.identity.persona() or "").strip()
             if persona:
@@ -903,6 +971,31 @@ class Session:
             tools["end_turn_silent"] = end_turn_silent
         for name, fn in dict(self.extras or {}).items():
             if name == "approve_send":
+                continue
+
+            if name == "send":
+                def _call_send(text="", _fn=fn):
+                    res = _fn({"text": text})
+                    if isinstance(res, dict) and res.get("error"):
+                        raise ValueError(str(res["error"]))
+                    return res
+                tools[name] = _call_send
+                continue
+            if name == "react":
+                def _call_react(reaction="", target_seq=None, _fn=fn):
+                    res = _fn({"reaction": reaction, "target_seq": target_seq})
+                    if isinstance(res, dict) and res.get("error"):
+                        raise ValueError(str(res["error"]))
+                    return res
+                tools[name] = _call_react
+                continue
+            if name == "set_presence":
+                def _call_presence(text="", _fn=fn):
+                    res = _fn({"text": text})
+                    if isinstance(res, dict) and res.get("error"):
+                        raise ValueError(str(res["error"]))
+                    return res
+                tools[name] = _call_presence
                 continue
 
             def _make_extra(tool_name, func):
@@ -1118,6 +1211,9 @@ class Session:
             seg_text = str(row.get("text") or "").strip()
             self._raw = ""
             self._live_suppressed = False
+            if getattr(self, "_silent_only", False) or self._is_silent_by_default_wake():
+                self._live(None, None)
+                return
             if self._inline_title_active and seg_text:
                 extracted, clean_body = extract_inline_title(seg_text)
                 if extracted:
@@ -1279,8 +1375,11 @@ class Session:
             return
         if ev == "host_tool":
             name = str(row.get("name") or "tool")
+            ok = bool(row.get("ok"))
             if name in ("write_artifact", "end_turn_silent"):
                 return  # write_artifact emits its own card; end_turn_silent ends silently
+            if ok and name in ("send", "react", "set_presence"):
+                return  # explicit send/react/set_presence emit their own native UI primitives
             self._flush_thought_step()
             if self.on_live_step is not None:
                 self.on_live_step(None)
@@ -1289,7 +1388,6 @@ class Session:
             if row.get("args"):
                 args_payload["_args"] = row["args"]
             self._event("action", verb=name, args=args_payload)
-            ok = bool(row.get("ok"))
             self._event("outcome", verb=name, end="done" if ok else "refused",
                         **({"reason": str(row.get("error") or "")[:400]} if not ok else {}),
                         **({"result": row.get("result")} if ok and row.get("result") is not None else {}))
@@ -1329,6 +1427,24 @@ class Session:
                 silent_note = parse_silent_done(raw_text)
             if silent_note is None and getattr(self, "_silent_only", False):
                 silent_note = raw_text or "quiet review done"
+            # Autonomous wakes keep internal thinking private by default: plain-text wrap-up
+            # is never broadcast as a chat reply unless the agent explicitly called `send(...)`.
+            if self._is_silent_by_default_wake():
+                self._thought = ""
+                self._step_thought = ""
+                self._thought_started = None
+                self._thought_ended = None
+                if self._wake_sent_texts:
+                    with self.chats.together():
+                        self._live(None, None)
+                else:
+                    note = silent_note if silent_note is not None else (raw_text or "quiet")
+                    with self.chats.together():
+                        self._event("done", note=str(note)[:500])
+                        self._live(None, None)
+                self._sync_state_messages()
+                self._save()
+                return
             if silent_note is not None:
                 self._thought = ""
                 self._step_thought = ""
@@ -1494,6 +1610,8 @@ class Session:
         self._thought_segments_emitted = False
         self._reply_emitted = False
         self._silent_tool_note = None
+        self._wake_sent_texts = []
+        self._wake_delivered_texts = []
         self._in_turn = True
         try:
             run.turn_whose = self.whose
@@ -1531,6 +1649,8 @@ class Session:
                 raise (self.explain(err) if self.explain is not None else err) from None
             msg = (run.summary or {}).get("error") or "turn failed"
             raise RuntimeError(msg)
+        if self._is_silent_by_default_wake():
+            return "\n\n".join(self._wake_sent_texts) if self._wake_sent_texts else None
         if reason == "done" or self._silent_tool_note is not None:
             return None
         if self._inline_title_active and isinstance(result, str):
@@ -1558,6 +1678,7 @@ class Session:
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
         self._job_kind = "owner"
+        self._wake_restart_resume = False
         with file_lock(self.directory / ".turn.lock", blocking=False):
             self._open()
             msg_index = len(self.state.get("messages") or ())
@@ -1580,8 +1701,9 @@ class Session:
                 self._event("checkpoint", checkpoint=checkpoint,
                             **({"target_seq": user_seq} if user_seq is not None else {}))
             base = str(expanded_text if expanded_text else text)
-            if channel:
-                base = f"[{channel}] {base}"
+            sender_tag = str(channel).strip() if channel else "owner"
+            ts_val = user_row.get("time") if isinstance(user_row, dict) else None
+            base = f"[{_format_clock(ts_val)} | {sender_tag}] {base}"
             if callable(self.resolve_mentions):
                 try:
                     mctx = str(self.resolve_mentions(base) or "").strip()
@@ -1604,11 +1726,15 @@ class Session:
                 self._current_action = None
 
     def wake(self, why, events, *, summary=None, silent_only: bool = False, extra_context: dict | None = None):
-        """Autonomous wake turn for this chat: single brain evaluates events and either acts,
-        replies, or silently ends with <done>. When `silent_only=True` (e.g. ACP quiet learning
-        review), streaming live bubbles and visible `reply` events are suppressed."""
+        """Autonomous wake turn for this chat: thinking is private/silent by default; explicit
+        communication uses `send(...)` / `react(...)` / `set_presence(...)`. When `silent_only=True`
+        (e.g. quiet learning review), outward sends and reactions are also refused."""
         self._job_kind = "wake"
         self._silent_only = bool(silent_only)
+        self._wake_restart_resume = bool(
+            isinstance(why, (list, tuple, set)) and "resumed_after_restart" in why
+        )
+        self._current_wake_events = list(events or ())
         self._current_action = {
             "name": "wake",
             "chat": self.id,
@@ -1616,24 +1742,33 @@ class Session:
             "others": bool(self.place and self.place.get("others")),
             "silent_only": bool(silent_only),
             "args": {
-                "why": list(why or ()),
+                "why": list(why or ()) if isinstance(why, (list, tuple, set)) else [str(why)],
                 "event_kinds": [e.get("kind") for e in (events or ()) if isinstance(e, dict)],
             },
         }
         try:
             with file_lock(self.directory / ".turn.lock", blocking=False):
                 self._open()
-                told = {"woken_because": why, "events": events}
+                now_ts = self.clock() if callable(getattr(self, "clock", None)) else time.time()
+                stamped_events = []
+                for ev in (events or ()):
+                    if isinstance(ev, dict) and isinstance(ev.get("time"), (int, float)) and "at" not in ev:
+                        stamped_events.append({**ev, "at": _format_clock(ev["time"])})
+                    else:
+                        stamped_events.append(ev)
+                told = {"trigger": why, "now": _format_clock(now_ts), "events": stamped_events}
                 if summary:
                     told["older_events_summary"] = summary
                 if isinstance(extra_context, dict) and extra_context:
                     told.update(extra_context)
-                self._event("woken", why=why, events=len(events), **({"summarized": True} if summary else {}))
-                prompt = "What happened:\n" + json.dumps(told, ensure_ascii=False)
+                self._event("woken", why=why, events=len(stamped_events), **({"summarized": True} if summary else {}))
+                prompt = "[Self-triggered by my behavior tree]\n" + json.dumps(told, ensure_ascii=False)
                 result = self._execute_turn(prompt)
                 return None if silent_only else result
         finally:
             self._silent_only = False
+            self._wake_restart_resume = False
+            self._current_wake_events = []
             self._current_action = None
 
     def steer(self, text: str, *, files=(), client_id=None) -> bool:
@@ -1647,11 +1782,13 @@ class Session:
         if not text and not files:
             return False
         cid = str(client_id).strip() if client_id else None
-        self._event("user", text=text, from_owner=True, steered=True,
-                    **({"client_id": cid} if cid else {}),
-                    **({"files": self._serialize_user_files(files)} if files else {}))
+        user_row = self._event("user", text=text, from_owner=True, steered=True,
+                               **({"client_id": cid} if cid else {}),
+                               **({"files": self._serialize_user_files(files)} if files else {}))
         file_paths, file_notes = self._prepare_attachments(files)
-        run.send_message(text + file_notes, files=file_paths)
+        ts_val = user_row.get("time") if isinstance(user_row, dict) else None
+        stamped = f"[{_format_clock(ts_val)} | owner] {text}"
+        run.send_message(stamped + file_notes, files=file_paths)
         return True
 
     def interrupt(self, why="stopped") -> None:

@@ -1069,8 +1069,23 @@ def worktree(server, body):
     raise Problem(f"no worktree action {action!r}", "the actions are status, list, merge and discard", code="no_action")
 
 
+def react(server, body):
+    """POST {identity, chat, reaction, target_seq?}: attach a lightweight owner reaction onto a
+    message in `chat` without triggering a full turn."""
+    found = _life(server, body)
+    name = _one(body.get("chat")) or "main"
+    res = found.react_message(
+        name,
+        {"reaction": body.get("reaction"), "target_seq": body.get("target_seq")},
+        from_owner=True,
+    )
+    if res.get("error"):
+        raise Problem(str(res["error"]), "provide a short reaction and valid target message", code="bad_reaction")
+    return res
+
+
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "opened": opened,
+       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "opened": opened,
        "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

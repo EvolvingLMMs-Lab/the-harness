@@ -206,6 +206,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-bar .state:empty { display: none; }
 .pg-bar .state.busy { color: var(--ar-accent); }
 .pg-bar .state.wait { color: var(--ar-outcome-refused); }
+.pg-bar .state.presence { font: 400 11.5px var(--ar-body); color: var(--ar-dim); max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .pg-bar .grow { flex: 1; min-width: 4px; }
 .pg-bar .pg-ic.on { color: var(--ar-fg); background: var(--ar-raise); }
 .pg-bar .show-side, .pc-head .show-side { display: none; }
@@ -1737,6 +1738,10 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .md-file:hover code { text-decoration-style: solid; }
 .msg-foot { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-top: 6px; font: 400 11px var(--ar-mono); color: var(--ar-dim); }
 .pe.say.me .msg-foot { justify-content: flex-end; }
+.pe-reacts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+.pe.say.me .pe-reacts { justify-content: flex-end; }
+.pe-react-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ar-line); background: var(--ar-raise); color: var(--ar-fg); font: 400 12px/1.35 var(--ar-body); }
+.pe-react-pill .rc { font: 500 10.5px var(--ar-mono); color: var(--ar-dim); }
 .msg-acts { display: inline-flex; align-items: center; gap: 2px; opacity: .55; transition: opacity .12s; }
 .pe.say:hover .msg-acts, .pe.say:focus-within .msg-acts { opacity: 1; }
 .msg-acts .ma { height: 22px; padding: 0 5px; display: inline-flex; align-items: center; gap: 3px; color: var(--ar-dim); font: 400 11px var(--ar-body); white-space: nowrap; }

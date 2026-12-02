@@ -257,8 +257,10 @@ function drawBar() {
     if (titleEl) titleEl.textContent = sidebar.title(c)
     const s = $('.pg-bar .state'), busy = app.busy(app.chat) || c.busy
     const wait = app.approvals.some((a) => a.chat === app.chat)
-    s.className = 'state' + (wait ? ' wait' : busy ? ' busy' : '')
-    s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : busy ? tt('● 运行中', '● running') : ''
+    const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
+    s.className = 'state' + (wait ? ' wait' : busy ? ' busy' : presence ? ' presence' : '')
+    s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : busy ? tt('● 运行中', '● running') : presence
+    s.title = (!app.life.paused && !wait && !busy && presence) ? presence : ''
 }
 function drawChat() {
     if (app.view !== 'chat') return

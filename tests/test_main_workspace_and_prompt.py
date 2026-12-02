@@ -231,7 +231,7 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             # 1. Non-native (TaskRun) main chat static system prompt
             static_builtin = sess._static_system()
             self.assertIn("main private conversation with your owner", static_builtin)
-            self.assertIn("Plain-text replies are sent directly to your owner here", static_builtin)
+            self.assertIn("plain-text replies answer them directly", static_builtin)
 
             # 2. Native tools (OpenAI tools=[...]) main chat static system prompt
             sess._task_run = type("FakeNativeToolsRun", (), {"native_agent": False, "uses_native_tools": True})()

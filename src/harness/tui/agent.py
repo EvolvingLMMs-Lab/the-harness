@@ -33,7 +33,7 @@ from . import control
 
 # Records that are the life's own bookkeeping: not shown.
 QUIET = {"queued", "wake_queued", "turn_started", "model_request", "model_reply", "model_cancelled",
-         "opened", "intention", "action_result", "dreamed", "approval_answer", "queue", "checkpoint"}
+         "opened", "intention", "action_result", "dreamed", "approval_answer", "queue", "checkpoint", "msg_reaction"}
 # The mark of each of the five outcomes (and a request waiting), and its colour.
 MARKS = {"done": ("✓", "green"), "refused": ("⊘", "#ff8700"), "failed": ("✗", "red"), "unknown": ("?", "yellow"),
          "cancelled": ("–", "dim"), "waiting": ("●", "#ff8700"), "pending": ("●", "cyan")}
@@ -799,6 +799,31 @@ def _thinking_mode(value) -> str:
     return "collapsed"
 
 
+def _reaction_line(reactions) -> str:
+    """Compact grouped reaction summary for TUI parity with Desktop App reaction pills."""
+    if not isinstance(reactions, list) or not reactions:
+        return ""
+    counts: dict[str, int] = {}
+    for item in reactions:
+        if not isinstance(item, dict):
+            continue
+        tok = str(item.get("reaction") or "").strip()
+        if not tok:
+            continue
+        counts[tok] = counts.get(tok, 0) + 1
+    if not counts:
+        return ""
+    return " · ".join(f"{tok} ×{cnt}" if cnt > 1 else tok for tok, cnt in counts.items())
+
+
+def presence_text(life_status) -> str:
+    """Peripheral ambient status line from `Life.status()` (SSOT across GUI and TUI)."""
+    pres = (life_status or {}).get("presence") if isinstance(life_status, dict) else None
+    if not isinstance(pres, dict):
+        return ""
+    return _text(pres.get("text"), 48)
+
+
 def lines(record, *, thinking: str = "collapsed") -> list:
     """A record of a chat as (text, style) lines; ("answer", text) for a reply in Markdown."""
     mode = _thinking_mode(thinking)
@@ -839,7 +864,11 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         text = str(record.get("text") or "")
         badges = _file_badges(record.get("files"))
         attached = (("  " if text else "") + badges) if badges else ""
-        return [(f"› {text}{attached}{channel}", "bold")]
+        out = [(f"› {text}{attached}{channel}", "bold")]
+        rline = _reaction_line(record.get("reactions"))
+        if rline:
+            out.append((f"  {rline}", "dim"))
+        return out
     if kind in ("reply", "commentary"):
         out = []
         reasoning = str(record.get("reasoning") or "").strip()
@@ -848,6 +877,9 @@ def lines(record, *, thinking: str = "collapsed") -> list:
             if clipped:
                 out.append((clipped, "dim italic"))
         out.append(("answer", str(record.get("text") or "")))
+        rline = _reaction_line(record.get("reactions"))
+        if rline:
+            out.append((f"  {rline}", "dim"))
         return out
     if kind == "action":
         verb = str(record.get("verb") or "action")

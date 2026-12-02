@@ -375,7 +375,7 @@ class ContextAndStateSsotTests(unittest.TestCase):
             session = life._session("main")
             session.chat = chat
             ans = session.wake("Wake check.", events=())
-            self.assertEqual(ans, "All set.")
+            self.assertIsNone(ans)
             self.assertEqual(len(chat.calls), 1)
             sys_text = chat.calls[0]["system"]
             msg_dump = json.dumps(chat.calls[0]["messages"], ensure_ascii=False)

@@ -126,6 +126,8 @@ def _preview_text(event: str, data: dict) -> str:
 
 
 TITLE_LENGTH = 200
+# Maximum length for a lightweight non-turn-taking message reaction token (e.g. emoji / short glyph).
+REACTION_MAX_LEN = 16
 # The largest file attached to a message.
 ATTACHMENT_BYTES = 20 * 1024 * 1024
 
@@ -597,6 +599,39 @@ class Chats:
             self.notify()
             return row
 
+    def react(self, chat, reaction: str, *, target_seq: int | None = None,
+              sender: str = "", from_owner: bool = False) -> dict:
+        """Attach a lightweight non-turn-taking reaction onto a message (`user` or `reply`).
+        If `target_seq` is omitted, targets the latest visible message in `chat`."""
+        token = " ".join(str(reaction or "").split()).strip()
+        if not token:
+            raise ValueError("reaction must be non-empty")
+        if len(token) > REACTION_MAX_LEN:
+            raise ValueError(f"reaction must be at most {REACTION_MAX_LEN} characters")
+        rows = self.read(chat, limit=None)
+        messages = [r for r in rows if r.get("event") in ("user", "reply")]
+        if not messages:
+            raise ValueError("no message in this conversation to react to")
+        if target_seq is None:
+            resolved_seq = int(messages[-1]["seq"])
+        else:
+            try:
+                resolved_seq = int(target_seq)
+            except (TypeError, ValueError):
+                raise ValueError("target_seq must be an integer message sequence number") from None
+            if not any(int(r.get("seq") or 0) == resolved_seq for r in messages):
+                raise ValueError(f"no message with seq {resolved_seq} in this conversation")
+        who = str(sender or ("owner" if from_owner else "agent")).strip()[:80]
+        return self.record(
+            chat,
+            "msg_reaction",
+            quiet=True,
+            target_seq=resolved_seq,
+            reaction=token,
+            sender=who,
+            from_owner=bool(from_owner),
+        )
+
     def read(self, chat, after=0, limit=500, *, slim=False) -> list:
         path = self.folder(chat) / "events.jsonl"
         if not path.exists():
@@ -614,11 +649,23 @@ class Chats:
                            **({"time": row["time"]} if "time" in row else {})}
                 rows.append(row)
         result = rows if (limit is None or limit <= 0) else rows[-limit:]
-        # Attach separate checkpoint records onto matching user rows present in this window.
+        # Attach separate checkpoint records onto matching user rows present in this window,
+        # and msg_reaction records onto matching user/reply message rows.
         users_by_seq = {row["seq"]: row for row in result if row.get("event") == "user"}
+        msgs_by_seq = {row["seq"]: row for row in result if row.get("event") in ("user", "reply")}
         for row in result:
-            if row.get("event") == "checkpoint" and row.get("target_seq") in users_by_seq and row.get("checkpoint"):
+            ev = row.get("event")
+            if ev == "checkpoint" and row.get("target_seq") in users_by_seq and row.get("checkpoint"):
                 users_by_seq[row["target_seq"]]["checkpoint"] = row["checkpoint"]
+            elif ev == "msg_reaction" and row.get("target_seq") in msgs_by_seq and row.get("reaction"):
+                bucket = msgs_by_seq[row["target_seq"]].setdefault("reactions", [])
+                bucket.append({
+                    "seq": row["seq"],
+                    "reaction": row["reaction"],
+                    "sender": row.get("sender") or "",
+                    "from_owner": bool(row.get("from_owner")),
+                    "time": row.get("time"),
+                })
         return result
 
     def prune(self, chat, before) -> int:
