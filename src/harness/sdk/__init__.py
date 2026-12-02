@@ -31,7 +31,8 @@ version. Its names, by what they are for:
     Paths          ROOT, CHECKOUT_ROOT, home, active_packages, import_roots, python_path, third_party, find,
                    atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O)
     Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations)
-    Connectors     connectors (mcp_servers, mcp_add, mcp_remove, mcp_enable, mcp_test; agents,
+    Connectors     connectors (mcp_servers, mcp_add, mcp_update, mcp_remove, mcp_enable, mcp_tools,
+                   mcp_test, mcp_from_json, mcp_name; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;

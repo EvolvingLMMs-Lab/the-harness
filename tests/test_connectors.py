@@ -24,6 +24,19 @@ def run(*words):
     return status, out.getvalue(), err.getvalue()
 
 
+# An MCP server over stdio with one tool, for the tests that connect to one.
+SERVER = '''import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "t", "version": "1"}}
+    if message["method"] == "tools/list":
+        result = {"tools": [{"name": "convert", "description": "Convert a value\\nbetween units", "inputSchema": {}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+'''
+
+
 class Base(TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -89,16 +102,7 @@ class McpTests(Base):
 
     def test_testing_connects_once_and_lists_the_tools_or_says_why_not(self):
         server = Path(self.folder.name) / "server.py"
-        server.write_text('''import json, sys
-for line in sys.stdin:
-    message = json.loads(line)
-    if "id" not in message:
-        continue
-    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "t", "version": "1"}}
-    if message["method"] == "tools/list":
-        result = {"tools": [{"name": "convert", "description": "Convert a value\\nbetween units", "inputSchema": {}}]}
-    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-''', encoding="utf-8")
+        server.write_text(SERVER, encoding="utf-8")
         connectors.mcp_add("units", command=sys.executable, args=[str(server)])
         found = connectors.mcp_test("units")
         self.assertEqual(found["tools"], [{"name": "convert", "description": "Convert a value between units"}])
@@ -115,6 +119,162 @@ for line in sys.stdin:
         self.assertEqual((failed.exception.code, failed.exception.fix),
                          ("mcp_failed", "check the address and that the server is running"))
 
+
+    def _servers(self):
+        from harness.paths import data
+        from harness.services.connectors import configured_servers
+        from harness.settings import Credentials, Settings
+
+        return configured_servers(Settings(data()).get(), Credentials(data())), Credentials(data())
+
+    def test_a_server_is_changed_in_place_keeping_replacing_or_dropping_its_secrets(self):
+        connectors.mcp_add("files", command="files-server", args=["--root", "/data"], env={"API_KEY": "one", "MODE": "a"})
+        row = connectors.mcp_update("files", env={"API_KEY": None, "NEW": "x"})   # None: keep what is kept
+        self.assertEqual(row["env"], ["API_KEY", "NEW"])
+        servers, credentials = self._servers()
+        self.assertEqual(servers["files"]["env"], {"API_KEY": "one", "NEW": "x"})
+        self.assertIsNone(credentials.secret("HARNESS_MCP_FILES_MODE"))          # dropped with its key
+        row = connectors.mcp_update("files", title="Files", args=["--root", "/srv"])
+        self.assertEqual((row["title"], row["command"], row["args"], row["env"]),
+                         ("Files", "files-server", ["--root", "/srv"], ["API_KEY", "NEW"]))
+        self.assertEqual(self._servers()[0]["files"]["env"], {"API_KEY": "one", "NEW": "x"})
+        for change, code in ((dict(env={"OTHER": ""}), "mcp_value"),               # a new key needs a value
+                             (dict(headers={"Authorization": "Bearer t"}), "mcp_target"),  # a command takes env
+                             (dict(url="ftp://x.example"), "mcp_target"),
+                             (dict(command="x", url="https://x.example"), "mcp_target")):
+            with self.assertRaises(Problem) as refused:
+                connectors.mcp_update("files", **change)
+            self.assertEqual(refused.exception.code, code)
+        # Moved to an address: the command's environment and its secrets go.
+        row = connectors.mcp_update("files", url="https://files.example/mcp", headers={"Authorization": "Bearer t"})
+        self.assertEqual((row["transport"], row["url"], row["env"], row["headers"]),
+                         ("http", "https://files.example/mcp", [], ["Authorization"]))
+        servers, credentials = self._servers()
+        self.assertEqual(servers["files"]["headers"], {"Authorization": "Bearer t"})
+        self.assertIsNone(credentials.secret("HARNESS_MCP_FILES_API_KEY"))
+        self.assertNotIn("Bearer t", json.dumps(connectors.mcp_servers()))
+        with self.assertRaises(Problem) as refused:
+            connectors.mcp_update("nothing", title="x")
+        self.assertEqual(refused.exception.code, "no_mcp_server")
+
+    def test_a_server_given_no_name_is_named_after_what_it_is(self):
+        self.assertEqual(connectors.mcp_add(command="npx", args=["-y", "@modelcontextprotocol/server-github"])["name"],
+                         "github")
+        self.assertEqual(connectors.mcp_add(command="npx", args=["-y", "@modelcontextprotocol/server-github"])["name"],
+                         "github-2")
+        self.assertEqual(connectors.mcp_add(url="https://mcp.linear.app/mcp")["name"], "linear")
+        for command, args, url, name in (("uvx", ["mcp-server-fetch"], None, "fetch"),
+                                         ("npx", ["-y", "@upstash/context7-mcp@latest"], None, "context7"),
+                                         ("docker", ["run", "-i", "--rm", "-e", "TOKEN", "ghcr.io/github/github-mcp-server"],
+                                          None, "github"),
+                                         (None, (), "http://127.0.0.1:8790/mcp", "server")):
+            self.assertEqual(connectors.mcp_name(command, args, url), name)
+
+    def test_tools_turned_off_are_kept_with_the_server_for_conversations(self):
+        connectors.mcp_add("notes", url="https://mcp.example.com/mcp")
+        row = connectors.mcp_tools("notes", off=["delete_note", " ", "delete_note", "archive"])
+        self.assertEqual(row["tools_off"], ["archive", "delete_note"])
+        self.assertEqual(self._servers()[0]["notes"]["tools_off"], ["archive", "delete_note"])
+        self.assertEqual(connectors.mcp_tools("notes", off=[])["tools_off"], [])
+        self.assertEqual(self._servers()[0]["notes"]["tools_off"], [])
+
+    def test_the_last_test_is_kept_until_the_server_changes_or_goes(self):
+        server = Path(self.folder.name) / "server.py"
+        server.write_text(SERVER, encoding="utf-8")
+        connectors.mcp_add("units", command=sys.executable, args=[str(server)])
+        self.assertIsNone(connectors.mcp_servers()[0]["checked"])
+        connectors.mcp_test("units")
+        checked = connectors.mcp_servers()[0]["checked"]
+        self.assertEqual((checked["ok"], checked["tools"]), (True, [{"name": "convert", "description": "Convert a value between units"}]))
+        self.assertIsInstance(checked["at"], float)
+        connectors.mcp_tools("units", off=["convert"])        # what it connects to is the same
+        connectors.mcp_enable("units", False)
+        self.assertTrue(connectors.mcp_servers()[0]["checked"]["ok"])
+        connectors.mcp_update("units", args=[str(server), "--other"])
+        self.assertIsNone(connectors.mcp_servers()[0]["checked"])
+        connectors.mcp_add("gone", command="no-such-command-anywhere")
+        with self.assertRaises(Problem):
+            connectors.mcp_test("gone")
+        checked = {row["name"]: row["checked"] for row in connectors.mcp_servers()}["gone"]
+        self.assertEqual((checked["ok"], checked["fix"]), (False, "install it, or give its full path"))
+        self.assertIn("no-such-command-anywhere", checked["error"])
+        connectors.mcp_remove("gone")
+        connectors.mcp_add("gone", url="https://gone.example/mcp")
+        self.assertIsNone({row["name"]: row["checked"] for row in connectors.mcp_servers()}["gone"])
+
+    def test_the_json_other_tools_write_gives_its_servers(self):
+        connectors.mcp_add("github", url="https://api.githubcopilot.com/mcp/")
+        claude = """{"mcpServers": {
+            "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+                       "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "<YOUR_TOKEN>"}},
+            "Brave Search": {"command": "npx", "args": ["-y", "@brave/brave-search-mcp-server"], "env": {"BRAVE_API_KEY": "k"}},
+            "linear": {"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${input:token}"}},
+        }}"""
+        rows = connectors.mcp_from_json(claude)
+        self.assertEqual([(row["name"], row["title"], row["exists"], row["needs"]) for row in rows],
+                         [("github", "github", True, ["GITHUB_PERSONAL_ACCESS_TOKEN"]),
+                          ("brave-search", "Brave Search", False, []),
+                          ("linear", "linear", False, ["Authorization"])])
+        self.assertEqual((rows[0]["command"], rows[0]["args"], rows[0]["env"]),
+                         ("npx", ["-y", "@modelcontextprotocol/server-github"], {"GITHUB_PERSONAL_ACCESS_TOKEN": ""}))
+        self.assertEqual((rows[2]["url"], rows[2]["headers"]), ("https://mcp.linear.app/mcp", {"Authorization": ""}))
+        vscode = """{
+            // VS Code's mcp.json
+            "servers": {"fetch": {"type": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]}}
+        }"""
+        zed = """{"context_servers": {"files": {"command": {"path": "files-server", "args": ["/data"], "env": {}}}}}"""
+        fragment = """"fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},"""
+        one = """{"url": "https://mcp.example.com/mcp"}"""
+        for text, want in ((vscode, [("fetch", "uvx", ["mcp-server-fetch"])]), (zed, [("files", "files-server", ["/data"])]),
+                           (fragment, [("fetch", "uvx", ["mcp-server-fetch"])])):
+            self.assertEqual([(row["name"], row["command"], row["args"]) for row in connectors.mcp_from_json(text)], want)
+        self.assertEqual([(row["name"], row["url"]) for row in connectors.mcp_from_json(one)],
+                         [("example", "https://mcp.example.com/mcp")])
+        for text in ("", "not json", "[1, 2]", '{"mcpServers": {"x": {"args": []}}}', '{"mcpServers": {"x": 1}}'):
+            with self.assertRaises(Problem) as refused:
+                connectors.mcp_from_json(text)
+            self.assertEqual(refused.exception.code, "mcp_json")
+        # What it gives is what mcp_add takes.
+        brave = rows[1]
+        self.assertEqual(connectors.mcp_add(brave["name"], title=brave["title"], command=brave["command"],
+                                            args=brave["args"], env=brave["env"])["title"], "Brave Search")
+
+    def test_the_command_line_imports_changes_and_turns_tools_off(self):
+        connectors.mcp_add("files", command="files-server", env={"API_KEY": "one", "MODE": "a"})
+        config = Path(self.folder.name) / "claude_desktop_config.json"
+        config.write_text(json.dumps({"mcpServers": {
+            "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
+            "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+                       "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "<YOUR_TOKEN>"}},
+            "files": {"command": "files-server"}}}), encoding="utf-8")
+        status, out, err = run("mcp", "import", str(config))
+        self.assertEqual(status, 0, err)
+        self.assertIn("Added 1 MCP server: fetch", out)
+        self.assertIn("Skipped github: GITHUB_PERSONAL_ACCESS_TOKEN needs a value", err)
+        self.assertIn("Skipped files: there is one called that already", err)
+        with mock.patch("sys.stdin", io.StringIO('{"mcpServers": {"fetch": {"command": "uvx"}}}')):
+            self.assertEqual(run("mcp", "import")[0], 1)              # nothing added: says why
+        status, out, err = run("mcp", "edit", "--env", "API_KEY=two", "--unset", "MODE", "--title", "Files", "files")
+        self.assertEqual(status, 0, err)
+        servers, credentials = self._servers()
+        self.assertEqual(servers["files"]["env"], {"API_KEY": "two"})
+        self.assertEqual({row["name"]: row["title"] for row in connectors.mcp_servers()}["files"], "Files")
+        status, out, err = run("mcp", "edit", "files", "--", "files-server", "--root", "/srv")
+        self.assertEqual(status, 0, err)
+        self.assertIn("Changed MCP server files: stdio files-server --root /srv", out)
+        self.assertEqual(self._servers()[0]["files"]["env"], {"API_KEY": "two"})   # kept
+        self.assertEqual(run("mcp", "edit", "--header", "A: b", "files")[0], 2)    # a command takes --env
+        server = Path(self.folder.name) / "server.py"
+        server.write_text(SERVER, encoding="utf-8")
+        connectors.mcp_add("units", command=sys.executable, args=[str(server)])
+        status, out, _ = run("mcp", "tools", "units")
+        self.assertIn("the-harness mcp test units lists its tools", out)
+        run("mcp", "test", "units")
+        status, out, _ = run("mcp", "tools", "--off", "convert", "units")
+        self.assertRegex(out, r"convert +off +Convert a value")
+        self.assertEqual(self._servers()[0]["units"]["tools_off"], ["convert"])
+        status, out, _ = run("mcp", "tools", "--on", "convert", "units")
+        self.assertRegex(out, r"convert +on ")
 
 class AgentTests(Base):
     def test_agents_found_here_and_ones_of_your_own_are_listed_together(self):

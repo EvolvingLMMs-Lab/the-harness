@@ -682,12 +682,13 @@ def _usage(command, message):
     return 2
 
 
-MCP_COMMANDS = ("list", "ls", "add", "get", "remove", "rm", "enable", "disable", "test")
+MCP_COMMANDS = ("list", "ls", "add", "import", "edit", "tools", "get", "remove", "rm", "enable", "disable", "test")
 
 
 def _mcp(words) -> int:
-    """harness mcp list | add | get | remove | enable | disable | test: the MCP servers the
-    agent may use (host/connectors.py), in the forms of `claude mcp`. harness mcp serve, and
+    """harness mcp list | add | import | edit | tools | get | remove | enable | disable | test:
+    the MCP servers the agent may use (host/connectors.py), in the forms of `claude mcp`
+    (import takes the JSON other tools keep them in). harness mcp serve, and
     harness mcp with no command, are the mcp-server package's: The Harness as an MCP server."""
     from .host import connectors
 
@@ -708,6 +709,26 @@ def _mcp(words) -> int:
     add.add_argument("--tools", metavar="A,B", help="only these of its tools may be called (default: all)")
     add.add_argument("name")
     add.add_argument("target", nargs=argparse.REMAINDER, help="its URL, or after -- its command and arguments")
+    imports = commands.add_parser("import", help="add the servers of a JSON configuration (mcpServers of Claude "
+                                  "Desktop, Cursor or Claude Code, servers of VS Code, or one server)",
+                                  epilog="the-harness mcp import ~/Library/Application\\ Support/Claude/"
+                                         "claude_desktop_config.json; pbpaste | the-harness mcp import")
+    imports.add_argument("file", nargs="?", default="-", help="the JSON file (default: what is piped in)")
+    edit = commands.add_parser("edit", help="change a server: NAME [URL | -- COMMAND ARGS]; what is not given stays",
+                               epilog="the-harness mcp edit --env API_KEY=new files; "
+                                      "the-harness mcp edit notes https://mcp.example.com/v2/mcp")
+    edit.add_argument("--title", help="the name it is shown with")
+    edit.add_argument("--env", "-e", action="append", default=[], metavar="KEY=VALUE",
+                      help="set an environment variable of the command (repeat)")
+    edit.add_argument("--header", "-H", action="append", default=[], metavar="NAME: VALUE",
+                      help="set a header sent to the URL (repeat)")
+    edit.add_argument("--unset", action="append", default=[], metavar="KEY", help="drop a variable or a header (repeat)")
+    edit.add_argument("name")
+    edit.add_argument("target", nargs=argparse.REMAINDER, help="a new URL, or after -- a new command and arguments")
+    tools = commands.add_parser("tools", help="a server's tools, and which are off for conversations")
+    tools.add_argument("--off", metavar="A,B", help="turn these tools off")
+    tools.add_argument("--on", metavar="A,B", help="turn these tools on again")
+    tools.add_argument("name")
     for name, text in (("get", "one server: what it is"), ("remove", "disconnect a server"), ("rm", "disconnect a server"),
                        ("enable", "switch a server on again"), ("disable", "switch a server off without removing it"),
                        ("test", "connect to it once and list its tools")):
@@ -720,6 +741,19 @@ def _mcp(words) -> int:
     def line(row):
         state = "" if row["enabled"] else "  (off)"
         return f"  {row['name']:<20} {row['transport']:<6} {row['target'][:70]}{state}"
+
+    def pairs(given, separator, what):
+        found = {}
+        for item in given:
+            key, found_separator, value = item.partition(separator)
+            if not found_separator or not key.strip():
+                raise UsageError(f"{what} is given as {what.upper()[0]}{separator}VALUE, not {item!r}"
+                                 if separator == "=" else f"a header is given as \"Name: value\", not {item!r}")
+            found[key.strip()] = value.strip()
+        return found
+
+    def names(text):
+        return [tool.strip() for tool in (text or "").split(",") if tool.strip()]
 
     if args.action in ("list", "ls"):
         rows = connectors.mcp_servers()
@@ -741,17 +775,6 @@ def _mcp(words) -> int:
             raise UsageError("--header goes with a URL; a command takes --env")
         if not stdio and args.env:
             raise UsageError("--env goes with a command; a URL takes --header")
-
-        def pairs(given, separator, what):
-            found = {}
-            for item in given:
-                key, found_separator, value = item.partition(separator)
-                if not found_separator or not key.strip():
-                    raise UsageError(f"{what} is given as {what.upper()[0]}{separator}VALUE, not {item!r}"
-                                     if separator == "=" else f"a header is given as \"Name: value\", not {item!r}")
-                found[key.strip()] = value.strip()
-            return found
-
         row = connectors.mcp_add(args.name, command=target[0] if stdio else None, args=target[1:] if stdio else (),
                                  url=None if stdio else target[0], env=pairs(args.env, "=", "key"),
                                  headers=pairs(args.header, ":", "header"),
@@ -759,6 +782,62 @@ def _mcp(words) -> int:
                                  if args.tools else None)
         print(f"Added {row['transport']} MCP server {row['name']}: {row['target']}")
         print(f"  the-harness mcp test {row['name']} connects to it and lists its tools")
+        return 0
+    if args.action == "import":
+        text = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
+        added, skipped = [], []
+        for server in connectors.mcp_from_json(text):
+            if server["exists"]:
+                skipped.append(f"{server['name']}: there is one called that already")
+            elif server["needs"]:
+                skipped.append(f"{server['name']}: {', '.join(server['needs'])} "
+                               f"{'needs' if len(server['needs']) == 1 else 'need'} a value (the-harness mcp add)")
+            else:
+                added.append(connectors.mcp_add(server["name"], title=server["title"], command=server.get("command"),
+                                                args=server.get("args") or (), url=server.get("url"),
+                                                env=server.get("env"), headers=server.get("headers"))["name"])
+        if added:
+            print(f"Added {len(added)} MCP server{'' if len(added) == 1 else 's'}: {', '.join(added)}")
+            print("  the-harness mcp test NAME connects to one and lists its tools")
+        for reason in skipped:
+            print(f"Skipped {reason}", file=sys.stderr)
+        return 0 if added or not skipped else 1
+    if args.action == "edit":
+        row = next((row for row in connectors.mcp_servers() if row["name"] == args.name), None)
+        if row is None:
+            connectors.mcp_remove(args.name)  # says that there is none, and what to do
+        target = [word for index, word in enumerate(args.target) if not (index == 0 and word == "--")]
+        remote = len(target) == 1 and target[0].startswith(("http://", "https://"))
+        http = remote or (not target and row["transport"] == "http")
+        if (args.env and http) or (args.header and not http):
+            raise UsageError("--env goes with a command; a URL takes --header")
+        changes = {}
+        for kind, given in (("env", pairs(args.env, "=", "key")), ("headers", pairs(args.header, ":", "header"))):
+            kept = row[kind] if (kind == "headers") == http else []
+            if given or args.unset or (target and kept):
+                changes[kind] = {**{key: None for key in kept if key not in args.unset}, **given}
+        row = connectors.mcp_update(args.name, title=args.title, command=None if remote or not target else target[0],
+                                    args=target[1:] if target and not remote else None,
+                                    url=target[0] if remote else None, **changes)
+        print(f"Changed MCP server {row['name']}: {row['transport']} {row['target']}"
+              + (f"\n  environment {', '.join(row['env'])}" if row["env"] else "")
+              + (f"\n  headers {', '.join(row['headers'])}" if row["headers"] else ""))
+        return 0
+    if args.action == "tools":
+        row = next((row for row in connectors.mcp_servers() if row["name"] == args.name), None)
+        if row is None:
+            connectors.mcp_remove(args.name)  # says that there is none, and what to do
+        if args.off or args.on:
+            off = (set(row["tools_off"]) | set(names(args.off))) - set(names(args.on))
+            row = connectors.mcp_tools(args.name, sorted(off))
+        listed = (row.get("checked") or {}).get("tools") if (row.get("checked") or {}).get("ok") else None
+        if listed is None:
+            print(f"{row['name']}: off for conversations: {', '.join(row['tools_off']) or 'none'}\n"
+                  f"  the-harness mcp test {row['name']} lists its tools")
+        else:
+            for tool in listed:
+                state = "off" if tool["name"] in row["tools_off"] else "on"
+                print(f"  {tool['name']:<28} {state:<4} {tool['description'][:80]}")
         return 0
     if args.action in ("remove", "rm"):
         connectors.mcp_remove(args.name)
