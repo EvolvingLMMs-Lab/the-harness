@@ -132,4 +132,13 @@ export const agent = {
     context: (identity, chat) => get('/api/agent/context', { identity, chat }),
     // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
     recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
+    // Local multi-agent Commons rooms (SSOT across GUI, TUI, CLI).
+    commons: (room = 'lounge', more = {}) => get('/api/agent/commons', { room, ...more }),
+    commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
+    // Passive private Showcase works.
+    showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
+    showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
+    // Universal World Watch / Feed subscriptions.
+    feeds: (identity, id = '') => get('/api/agent/feeds', id ? { identity, id } : { identity }),
+    feedsAct: (identity, action, body = {}) => post('/api/agent/feeds', { identity, action, ...body }),
 }

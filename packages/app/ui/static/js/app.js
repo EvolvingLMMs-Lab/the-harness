@@ -33,6 +33,7 @@ import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
 import * as settings from './settings.js'
 import * as calendar from './calendar.js'
+import * as commons from './commons.js'
 import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
 import { openBotWizard } from './bot_wizard.js'
@@ -195,6 +196,7 @@ ${sash.sashHtml('side')}
   </section>
 </div>
 <section class="pc"></section>
+<section class="pg-commons" aria-label="${tt('公共空间', 'Commons')}"></section>
 <section class="pg-custom" aria-label="${tt('自定义', 'Customizations')}"></section>
 <section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('side')}<div class="pane"></div></section>
 <div class="pg-layer"></div>
@@ -535,6 +537,16 @@ function openCalendar() {
     settings.closeSettings(app); sidebar.draw(app)
     return calendar.open(app)
 }
+function openCommons(tab = null) {
+    userNavigated = true
+    const root = $('.app')
+    if (app.view === 'chat') composer.leave(app)
+    closeChatStream()
+    app.view = 'commons'; root.dataset.view = 'commons'; root.classList.remove('side-open')
+    panel.syncNativeBrowser(app)
+    settings.closeSettings(app); sidebar.draw(app)
+    return commons.open(app, tab)
+}
 function openCustomizations(tab = null) {
     userNavigated = true
     const root = $('.app')
@@ -546,6 +558,7 @@ function openCustomizations(tab = null) {
     return customizations.open(app, tab)
 }
 app.openCustomizations = openCustomizations
+app.openCommons = openCommons
 app.openCalendar = openCalendar
 app.openPanel = (tab) => { if (app.view !== 'chat') return openChat(app.chat).then(() => panel.open(app, tab)); panel.open(app, tab) }
 app.focusRecord = (seq, stepKey = '') => thread.focusRecord(seq, stepKey)
@@ -850,6 +863,7 @@ async function list() {
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
+    else if (app.view === 'commons') { commons.refresh(app) }
 }
 async function slow() {
     const id = app.identity.id
@@ -878,6 +892,7 @@ async function slow() {
     }
     sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
+    else if (app.view === 'commons') { commons.refresh(app) }
 }
 app.refresh = async () => { await Promise.all([refreshList(), slow()]); if (app.view === 'chat') await app.kick() }
 app.refreshList = refreshList
@@ -1079,9 +1094,11 @@ function actions() {
     on('project-open-folder', () => composer.openFolder(app, { then: (place) => app.newProjectChat(place) }))
     on('project-open-ssh', () => composer.openSshProject(app, { then: (place) => app.newProjectChat(place) }))
     on('calendar', openCalendar)
+    on('commons', (n) => openCommons((n && n.dataset && n.dataset.arg) || null))
     on('customizations', (n) => openCustomizations((n && n.dataset && n.dataset.arg) || null))
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
+    commons.actions(app)
     on('copy-text', (n) => copy(n.dataset.arg))
     on('identity-menu', (n) => idMenu(n))
     on('approvals-next', () => sidebar.openInbox(app))
@@ -1279,6 +1296,7 @@ async function main() {
     if (!userNavigated) {
         await openChat(chat || 'main')
         if (view === 'calendar') openCalendar()
+        else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
         else if (view && view.startsWith('customizations')) openCustomizations(view.split(':')[1] || null)
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }

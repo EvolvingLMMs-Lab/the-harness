@@ -1084,8 +1084,101 @@ def react(server, body):
     return res
 
 
+def _commons_space(server):
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is not None and hasattr(service, "get_commons"):
+        return service.get_commons()
+    from .commons import CommonsSpace
+    return CommonsSpace(state.agents_root().parent / "commons")
+
+
+def commons(server, body):
+    """GET {room?, limit?, after?}: list rooms, members/presence, and selected room messages.
+    POST {action: send | react | create_room, room?, text?, message_id?, reaction?, title?, owner_name?}:
+    let the owner speak, react, or create rooms in the shared local multi-agent Commons."""
+    space = _commons_space(server)
+    action = str(_one(body.get("action")) or "").strip().lower()
+    room = str(_one(body.get("room")) or "lounge").strip()
+    if not action:
+        rooms = space.list_rooms()
+        target = room if any(r["id"] == room for r in rooms) else (rooms[0]["id"] if rooms else "lounge")
+        detail = space.read_room(target, limit=int(_one(body.get("limit")) or 60), after_seq=int(_one(body.get("after")) or 0))
+        return {"rooms": rooms, "room": detail["room"], "messages": detail["messages"], "members": detail["members"]}
+    if action == "create_room":
+        info = space.ensure_room(room or str(body.get("title") or "room"), str(body.get("title") or ""))
+        return {"ok": True, "room": info, "rooms": space.list_rooms()}
+    if action == "send":
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise Problem("message text is required", "type a message to post in Commons", code="empty_message")
+        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+        msg = space.post_message(room, text, sender_id="owner", sender_name=owner_name, from_owner=True)
+        return {"ok": True, "message": msg}
+    if action == "react":
+        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+        try:
+            rec = space.add_reaction(
+                room,
+                str(body.get("reaction") or ""),
+                message_id=body.get("message_id"),
+                sender_id="owner",
+                sender_name=owner_name,
+                from_owner=True,
+            )
+        except ValueError as err:
+            raise Problem(str(err), "provide a short reaction and valid message", code="bad_reaction") from None
+        return {"ok": True, "reaction": rec}
+    raise Problem(f"unknown commons action {action!r}", "use send, react, or create_room", code="no_action")
+
+
+def showcase(server, body):
+    """GET {identity, id?}: list passive showcase items or read one item's full content.
+    POST {identity, action: publish | remove, ...}: publish or remove a showcase work."""
+    found = _life(server, body)
+    action = str(_one(body.get("action")) or "").strip().lower()
+    item_id = _one(body.get("id"))
+    if not action:
+        if item_id:
+            try:
+                return {"item": found.showcase_store.read_item(str(item_id))}
+            except ValueError as err:
+                raise Problem(str(err), "pick an existing showcase item", code="no_item") from None
+        return {"identity": found.identity.id, "items": found.showcase_store.list()}
+    if action == "publish":
+        res = found.showcase_action("main", {**body, "op": "publish"})
+        if res.get("error"):
+            raise Problem(str(res["error"]), "provide a title and content or workspace path", code="bad_showcase")
+        return res
+    if action == "remove":
+        res = found.showcase_action("main", {"op": "remove", "id": item_id})
+        if res.get("error"):
+            raise Problem(str(res["error"]), "provide a valid showcase item id", code="no_item")
+        return res
+    raise Problem(f"unknown showcase action {action!r}", "use publish or remove", code="no_action")
+
+
+def feeds(server, body):
+    """GET {identity, id?, limit?}: list subscribed world feeds and recent items.
+    POST {identity, action: subscribe | unsubscribe | poll, ...}: manage feeds."""
+    found = _life(server, body)
+    action = str(_one(body.get("action")) or "").strip().lower()
+    feed_id = _one(body.get("id"))
+    if not action:
+        return {
+            "identity": found.identity.id,
+            "feeds": found.feeds.list(),
+            "items": found.feeds.read_items(feed_id, limit=int(_one(body.get("limit")) or 30)),
+        }
+    if action in ("subscribe", "unsubscribe", "poll"):
+        res = found.feeds_action("main", {**body, "op": action, "emit": bool(body.get("emit", True))})
+        if res.get("error"):
+            raise Problem(str(res["error"]), "check the feed URL or ID", code="bad_feed")
+        return res
+    raise Problem(f"unknown feeds action {action!r}", "use subscribe, unsubscribe, or poll", code="no_action")
+
+
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "opened": opened,
+       "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "showcase": showcase, "feeds": feeds, "opened": opened,
        "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

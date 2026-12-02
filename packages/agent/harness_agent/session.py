@@ -171,6 +171,55 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "commons": (
+        "Interact with the local multi-agent Commons rooms (rooms, read, send, react, create_room).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["rooms", "read", "send", "react", "create_room"]},
+                "room": {"type": "string", "description": "Room slug (default 'lounge')."},
+                "title": {"type": "string", "description": "Optional room title for create_room."},
+                "text": {"type": "string", "description": "Message text for op='send'."},
+                "message_id": {"type": "string", "description": "Target message ID for op='react'."},
+                "reaction": {"type": "string", "description": "Short reaction glyph/token for op='react'."},
+                "limit": {"type": "integer", "description": "Message count for op='read'."},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    "feeds": (
+        "Manage zero-domain-prior world subscriptions (list, subscribe, unsubscribe, read, poll).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["list", "subscribe", "unsubscribe", "read", "poll"]},
+                "url": {"type": "string", "description": "HTTP/HTTPS feed or webpage URL for subscribe."},
+                "title": {"type": "string", "description": "Optional feed title."},
+                "id": {"type": "string", "description": "Feed ID for unsubscribe/read/poll."},
+                "interval_seconds": {"type": "number", "description": "Poll interval in seconds."},
+                "limit": {"type": "integer", "description": "Max items for op='read'."},
+                "seed_existing": {"type": "boolean", "description": "Mark current items as seen on subscribe."},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    "showcase": (
+        "Publish or manage works in your passive private Showcase (list, publish, read, remove; never spams chat).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["list", "publish", "read", "remove"]},
+                "id": {"type": "string", "description": "Showcase item ID for read/remove/update."},
+                "title": {"type": "string", "description": "Work title for publish."},
+                "summary": {"type": "string", "description": "Short summary for publish."},
+                "content": {"type": "string", "description": "Work text/Markdown/HTML/SVG content for publish."},
+                "path": {"type": "string", "description": "Workspace file path to publish."},
+                "name": {"type": "string", "description": "Filename with extension (e.g. piece.md, viz.html, sketch.svg)."},
+                "tags": {"type": "array", "items": {"type": "string"}},
+            },
+            "additionalProperties": False,
+        },
+    ),
     "react": (
         "Attach a lightweight non-turn-taking reaction (e.g. an emoji like '👌', '👍', '😂') onto a message in this conversation without sending a full reply.",
         {
@@ -707,7 +756,7 @@ class Session:
             f"- {self._chat_context_framing()}",
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
-            "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), calendar, norms, skills, artifacts, tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
+            "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), calendar, norms, skills, artifacts, passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent Commons (`life__commons`), tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
             "- On internal thought continuations (not a direct message from someone), plain text stays private by default; call `life__send(text=...)` only when you choose to message this conversation, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status (`end_turn_silent` is also supported for an immediate silent exit).",
         ])
 
@@ -723,9 +772,10 @@ class Session:
                 "- Call the provided `life__*` host tools directly for live state (`life__state`, including your",
                 "  behavior tree), memory, scoped per-place collaboration norms (`life__norm`), persistent open",
                 "  threads/ideas/intentions (`life__intend`), calendar, persona, place policy, artifacts,",
-                "  executable skills (`life__learn_skill`, `life__run_skill`, `life__read_skill`), tree",
-                "  evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`,",
-                "  `life__set_presence`).",
+                "  passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent",
+                "  Commons (`life__commons`), executable skills (`life__learn_skill`, `life__run_skill`,",
+                "  `life__read_skill`), tree evolution (`life__tree_evolve`), and explicit expression",
+                "  (`life__send`, `life__react`, `life__set_presence`).",
             ]
             if not in_shared:
                 lines.extend([
@@ -782,6 +832,12 @@ class Session:
             tool_lines.append('- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", id=None)')
         if "calendar" in self.extras:
             tool_lines.append('- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)')
+        if "commons" in self.extras:
+            tool_lines.append('- life.commons(op="rooms|read|send|react|create_room", room="lounge", text="", message_id=None, reaction="")')
+        if "feeds" in self.extras and self.authority != "other":
+            tool_lines.append('- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)')
+        if "showcase" in self.extras and self.authority != "other":
+            tool_lines.append('- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)')
         if "persona" in self.extras and self.id == "main" and self.authority == "owner":
             tool_lines.append('- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)')
         if "place_policy" in self.extras and self.authority != "other":
@@ -1786,6 +1842,18 @@ class Session:
                 "我之前记着这件事差不多到点了，我要接着往下想想……"
                 if zh else
                 "I had this on my mind for now, so I want to pick it back up..."
+            )
+        if "commons.message" in kinds:
+            return (
+                "我看到房间里刚有人说话，我要先看看聊到哪儿了……"
+                if zh else
+                "Someone just spoke in the room — I want to see what they said..."
+            )
+        if "feed.new_item" in kinds:
+            return (
+                "我订阅的信息源刚有新内容进来，我要先看看是什么……"
+                if zh else
+                "One of my subscriptions just got a new item — I want to take a look..."
             )
         if any(k and k != "turn.settled" for k in kinds):
             return (

@@ -890,3 +890,133 @@ def library_main(words) -> int:
         return 0
 
     return _guard("library", run)
+
+
+def commons_main(arguments=None) -> int:
+    """the-harness commons rooms | read [ROOM] | send ROOM TEXT | react ROOM MSG_ID REACTION | create ROOM."""
+    common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness commons", parents=[common],
+                                     description="Local multi-agent Commons rooms")
+    sub = parser.add_subparsers(dest="what")
+    sub.add_parser("rooms", parents=[common], help="list rooms and members")
+    rd = sub.add_parser("read", parents=[common], help="read room messages")
+    rd.add_argument("room", nargs="?", default="lounge")
+    sd = sub.add_parser("send", parents=[common], help="post a message as owner")
+    sd.add_argument("room")
+    sd.add_argument("text", nargs="+")
+    rc = sub.add_parser("react", parents=[common], help="react to a message")
+    rc.add_argument("room")
+    rc.add_argument("message_id")
+    rc.add_argument("reaction")
+    cr = sub.add_parser("create", parents=[common], help="create a room")
+    cr.add_argument("room")
+    cr.add_argument("--title", default="")
+    args = parser.parse_args(arguments)
+
+    def run():
+        client = _client(args)
+        what = args.what or "rooms"
+        if what == "rooms":
+            data_res = client.get("commons")
+            lines = [f"#{r['id']} ({r.get('title', '')}) · {r.get('message_count', 0)} messages" for r in (data_res.get("rooms") or [])]
+            _print(args, data_res, lines or ["(no rooms)"])
+        elif what == "read":
+            data_res = client.get("commons", room=args.room)
+            lines = [f"[{m['id']}] {m.get('name') or m.get('sender')}: {m.get('text', '')}" for m in (data_res.get("messages") or [])]
+            _print(args, data_res, lines or ["(empty)"])
+        elif what == "send":
+            res = client.post("commons", {"action": "send", "room": args.room, "text": " ".join(args.text)})
+            _print(args, res, [f"sent {res['message']['id']} to #{args.room}"])
+        elif what == "react":
+            res = client.post("commons", {"action": "react", "room": args.room, "message_id": args.message_id, "reaction": args.reaction})
+            _print(args, res, [f"reacted {args.reaction} on {args.message_id}"])
+        elif what == "create":
+            res = client.post("commons", {"action": "create_room", "room": args.room, "title": args.title or args.room})
+            _print(args, res, [f"created #{res['room']['id']}"])
+        return 0
+
+    return _guard("commons", run)
+
+
+def showcase_main(arguments=None) -> int:
+    """the-harness showcase list | read ID | publish TITLE (--file PATH | --content TEXT) | remove ID."""
+    common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness showcase", parents=[common],
+                                     description="Passive Showcase of works published by an identity")
+    sub = parser.add_subparsers(dest="what")
+    sub.add_parser("list", parents=[common], help="list showcase works")
+    rd = sub.add_parser("read", parents=[common], help="read a work")
+    rd.add_argument("id")
+    pb = sub.add_parser("publish", parents=[common], help="publish a work")
+    pb.add_argument("title")
+    pb.add_argument("--file", dest="path", default=None)
+    pb.add_argument("--content", default=None)
+    pb.add_argument("--name", default=None)
+    pb.add_argument("--summary", default="")
+    rm = sub.add_parser("remove", parents=[common], help="remove a work")
+    rm.add_argument("id")
+    args = parser.parse_args(arguments)
+
+    def run():
+        client = _client(args)
+        what = args.what or "list"
+        if what == "list":
+            res = client.get("showcase")
+            lines = [f"{it['id']} · {it['title']} [{it.get('kind', 'file')}]" for it in (res.get("items") or [])]
+            _print(args, res, lines or ["(empty)"])
+        elif what == "read":
+            res = client.get("showcase", id=args.id)
+            it = res.get("item") or {}
+            _print(args, res, [it.get("title", ""), "", str(it.get("content") or it.get("preview") or "")])
+        elif what == "publish":
+            res = client.post("showcase", {"action": "publish", "title": args.title, "path": args.path, "content": args.content, "name": args.name, "summary": args.summary})
+            _print(args, res, [f"published {res['item']['id']}: {res['item']['title']}"])
+        elif what == "remove":
+            res = client.post("showcase", {"action": "remove", "id": args.id})
+            _print(args, res, [f"removed {args.id}"])
+        return 0
+
+    return _guard("showcase", run)
+
+
+def feeds_main(arguments=None) -> int:
+    """the-harness feeds list | subscribe URL | unsubscribe ID | poll [ID] | read [ID]."""
+    common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness feeds", parents=[common],
+                                     description="Zero-domain-prior world subscriptions")
+    sub = parser.add_subparsers(dest="what")
+    sub.add_parser("list", parents=[common], help="list subscribed feeds")
+    sb = sub.add_parser("subscribe", parents=[common], help="subscribe to a URL")
+    sb.add_argument("url")
+    sb.add_argument("--title", default="")
+    un = sub.add_parser("unsubscribe", parents=[common], help="unsubscribe a feed")
+    un.add_argument("id")
+    pl = sub.add_parser("poll", parents=[common], help="poll feeds now")
+    pl.add_argument("id", nargs="?", default=None)
+    rd = sub.add_parser("read", parents=[common], help="read recent items")
+    rd.add_argument("id", nargs="?", default=None)
+    args = parser.parse_args(arguments)
+
+    def run():
+        client = _client(args)
+        what = args.what or "list"
+        if what == "list":
+            res = client.get("feeds")
+            lines = [f"{f['id']} · {f.get('title') or f['url']} ({f.get('item_count', 0)} items)" for f in (res.get("feeds") or [])]
+            _print(args, res, lines or ["(empty)"])
+        elif what == "subscribe":
+            res = client.post("feeds", {"action": "subscribe", "url": args.url, "title": args.title})
+            _print(args, res, [f"subscribed {res['subscribed']['id']}: {res['subscribed']['title']}"])
+        elif what == "unsubscribe":
+            res = client.post("feeds", {"action": "unsubscribe", "id": args.id})
+            _print(args, res, [f"unsubscribed {args.id}"])
+        elif what == "poll":
+            res = client.post("feeds", {"action": "poll", **({"id": args.id} if args.id else {})})
+            _print(args, res, [f"{int(res.get('count') or 0)} new item(s)"])
+        elif what == "read":
+            res = client.get("feeds", **({"id": args.id} if args.id else {}))
+            lines = [f"[{it.get('feed_title', '')}] {it.get('title', '')} — {it.get('link', '')}" for it in (res.get("items") or [])]
+            _print(args, res, lines or ["(empty)"])
+        return 0
+
+    return _guard("feeds", run)

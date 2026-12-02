@@ -2092,3 +2092,106 @@ class Commands:
                           + ("; /clear starts it" if self.conversation is not None else ""))
 
         self.app.create_background_task(self._guarded(pick))
+
+    def do_commons(self, words):
+        """/commons [room | send <room> <text> | react <room> <id> <reaction> | new <room>]:
+        inspect or join the local multi-agent Commons rooms (same SSOT as Desktop App & CLI)."""
+        parts = str(words or "").strip().split()
+
+        async def run():
+            host = self._host()
+            if parts and parts[0] == "send" and len(parts) >= 3:
+                room, text = parts[1], " ".join(parts[2:])
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text}))
+                msg = (res or {}).get("message") or {}
+                self.note(f"#{room} [{msg.get('id', '')}] sent")
+                return
+            if parts and parts[0] == "react" and len(parts) >= 4:
+                room, mid, tok = parts[1], parts[2], parts[3]
+                await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "react", "room": room, "message_id": mid, "reaction": tok}))
+                self.note(f"#{room} {mid} {tok}")
+                return
+            if parts and parts[0] == "new" and len(parts) >= 2:
+                room = parts[1]
+                title = " ".join(parts[2:]) or room
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "create_room", "room": room, "title": title}))
+                created = (res or {}).get("room") or {}
+                self.note(f"Created room #{created.get('id', room)}")
+                return
+            room = parts[0] if parts else "lounge"
+            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}"))
+            rooms = (data_res or {}).get("rooms") or []
+            msgs = (data_res or {}).get("messages") or []
+            members = (data_res or {}).get("members") or []
+            room_summary = ", ".join(f"#{r['id']} ({r.get('message_count', 0)})" for r in rooms)
+            lines = [f"Rooms: {room_summary}"]
+            if members:
+                mlines = [f"{m.get('name') or m.get('id')}" + (f" [{m['presence']}]" if m.get("presence") else "") for m in members]
+                lines.append("Members: " + " · ".join(mlines))
+            lines.append("")
+            if not msgs:
+                lines.append("(empty)")
+            else:
+                for m in msgs[-25:]:
+                    reacts = " ".join(r.get("reaction", "") for r in (m.get("reactions") or []))
+                    tail = f"  [{reacts}]" if reacts else ""
+                    lines.append(f"[{m.get('id', '')}] {m.get('name') or m.get('sender')}: {m.get('text', '')}{tail}")
+            await self._view(views.tabs(f"Commons · #{room}", [("messages", lines)]))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_showcase(self, words):
+        """/showcase [list | view <id> | remove <id>]: inspect the active identity's passive Showcase."""
+        parts = str(words or "").strip().split()
+        ident = (self.identity or {}).get("id") or "default"
+
+        async def run():
+            host = self._host()
+            if parts and parts[0] == "remove" and len(parts) >= 2:
+                await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "remove", "id": parts[1]}))
+                self.note(f"Removed showcase item {parts[1]}")
+                return
+            if parts and parts[0] == "view" and len(parts) >= 2:
+                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}&id={parts[1]}"))
+                it = (res or {}).get("item") or {}
+                lines = [f"{it.get('title', '')} ({it.get('name', '')})", ""] + str(it.get("content") or it.get("preview") or "").splitlines()
+                await self._view(views.tabs(f"Showcase · {it.get('title', parts[1])}", [("work", lines)]))
+                return
+            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}"))
+            items = (res or {}).get("items") or []
+            lines = [f"{it['id']} · {it['title']} [{it.get('kind', 'file')}] — {it.get('summary') or it.get('preview') or ''}" for it in items] or ["(empty)"]
+            await self._view(views.tabs(f"Showcase · {ident}", [("works", lines)]))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_feeds(self, words):
+        """/feeds [list | add <url> | poll | remove <id>]: manage world subscriptions."""
+        parts = str(words or "").strip().split()
+        ident = (self.identity or {}).get("id") or "default"
+
+        async def run():
+            host = self._host()
+            if parts and parts[0] == "add" and len(parts) >= 2:
+                url = parts[1]
+                title = " ".join(parts[2:])
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "subscribe", "url": url, "title": title}))
+                sub = (res or {}).get("subscribed") or {}
+                self.note(f"Subscribed {sub.get('id', '')} {sub.get('title') or url}")
+                return
+            if parts and parts[0] == "remove" and len(parts) >= 2:
+                await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "unsubscribe", "id": parts[1]}))
+                self.note(f"Unsubscribed {parts[1]}")
+                return
+            if parts and parts[0] == "poll":
+                fid = parts[1] if len(parts) >= 2 else None
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "poll", **({"id": fid} if fid else {})}))
+                self.note(f"Poll complete: {int((res or {}).get('count') or 0)} new item(s)")
+                return
+            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/feeds?identity={ident}"))
+            feeds = (res or {}).get("feeds") or []
+            items = (res or {}).get("items") or []
+            flines = [f"{f['id']} · {f.get('title') or f['url']} ({f.get('item_count', 0)} items) · {f['url']}" for f in feeds] or ["(empty)"]
+            ilines = [f"[{it.get('feed_title', '')}] {it.get('title', '')} — {it.get('link', '')}" for it in items[:25]] or ["(empty)"]
+            await self._view(views.tabs(f"Feeds · {ident}", [("feeds", flines), ("items", ilines)]))
+
+        self.app.create_background_task(self._guarded(run))

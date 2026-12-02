@@ -63,10 +63,13 @@ from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree
 from . import safety
 from .approvals import Approvals, parse as parse_code
 from .calendar import Calendar, iso as calendar_iso
+from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
+from .feeds import FeedWatch
 from .learning import Learning
 from .policy_compiler import PolicyCompiler
 from .scope import Scope, can_read_scope, can_write_folder, find_command_foreign_place, parent_scope_chat, scope_of
 from .session import Interrupted, Session
+from .showcase import Showcase
 from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
 
 # Seconds between the life's looks at time (what comes due, timeouts).
@@ -153,7 +156,8 @@ class Life:
     """One identity's life (see the module)."""
 
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
-                 runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False):
+                 runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
+                 commons_space: CommonsSpace | None = None, feed_fetcher=None):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
@@ -239,6 +243,15 @@ class Life:
         self.hooks["action:learn_skill"] = self._learn_skill_action
         self.hooks["action:run_skill"] = self._run_skill_action
         self.hooks["skill"] = self.run_skill
+        self.commons_space: CommonsSpace | None = commons_space
+        self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
+        self.showcase_store = Showcase(identity, clock=clock)
+        self._feeds_poll_lock = threading.Lock()
+        self._feeds_polling = False
+        self.hooks["tick:feeds"] = self._feeds_tick
+        self.hooks["action:commons"] = self.commons_action
+        self.hooks["action:feeds"] = self.feeds_action
+        self.hooks["action:showcase"] = self.showcase_action
 
     # Starting and stopping.
 
@@ -986,7 +999,10 @@ class Life:
                 "budget_available": budget_ok,
                 "spent_today": spent["cost_usd"] if spent is not None else None,
                 "budget": spent["daily_budget"] if spent is not None else None,
-                "intentions": len(self.intentions)}
+                "intentions": len(self.intentions),
+                "showcase_count": len(self.showcase_store.list()),
+                "feeds_count": len(self.feeds.list()),
+                "commons_rooms": len(self.commons_space.list_rooms()) if self.commons_space is not None else 0}
 
     # What comes in.
 
@@ -1426,6 +1442,8 @@ class Life:
                     self._maybe_orient()
                 elif item[0] == "turn_settled":
                     self._handle_turn_settled(item[1], item[2])
+                elif item[0] == "feed_items":
+                    self._handle_feed_items(item[1])
                 else:
                     self._tick()
             except Exception:
@@ -1571,7 +1589,22 @@ class Life:
             return
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {"value": entry.get("data")}
         chat, how = self._chat_of(place, entry)
+        if kind == "place.online" and place == "commons" and self.commons_space is not None:
+            place_obj = self.places.get("commons")
+            pres_id = getattr(place_obj, "presence", None)
+            if pres_id:
+                self.commons_space.bind_presence(pres_id, self.identity.id, self.identity.name)
         own = self._own(place, entry)
+        if not own and kind in ("commons.message", "commons.reaction", "commons.presence"):
+            sender_tag = str(data.get("sender") or data.get("from") or "").strip()
+            if sender_tag and sender_tag == self.identity.id:
+                own = True
+        if kind == "commons.message" and not own:
+            body_cf = str(data.get("text") or "").casefold()
+            id_cf = self.identity.id.casefold()
+            name_cf = self.identity.name.casefold()
+            if (f"@{id_cf}" in body_cf) or (name_cf and f"@{name_cf}" in body_cf):
+                data = {**data, "addressed": True}
         if not own and kind == "folder.changed" and place:
             own = self._is_folder_self_echo(place, data)
         channel = self.channel_kinds.get(place) or {}
@@ -1645,6 +1678,9 @@ class Life:
         "sleep.deferred_ready",
         "world.idle",
         "turn.settled",
+        "commons.reaction",
+        "commons.presence",
+        "commons.room_created",
     })
 
     def _event_scope(self, place, kind: str, entry: dict) -> str:
@@ -2206,7 +2242,7 @@ class Life:
         if kind == "space.piled" and data.get("count"):
             return f"{data['count']} new events piled up here"
         if kind == "sleep.deferred_ready":
-            return "what piled up while it was asleep"
+            return "what piled up while I was asleep"
         if kind == "world.ready":
             return "initial world observation"
         if kind == "world.idle":
@@ -2218,6 +2254,10 @@ class Life:
         if kind == "folder.changed":
             files = data.get("files") or []
             return f"{len(files)} file(s) changed in {event.get('place')}"
+        if kind == "feed.new_item":
+            return f"new item in {data.get('feed_title') or 'feed'}: {data.get('title') or ''}"
+        if kind == "commons.message":
+            return f"{data.get('name') or 'someone'} spoke in #{data.get('room') or COMMONS_DEFAULT_ROOM}"
         if kind == "turn.settled":
             return "continuing my train of thought"
         return taken.get("about") or taken["node"]
@@ -2330,9 +2370,11 @@ class Life:
             self._route(chat, event)
 
     def _emit_turn_settled(self, chat: str, source: str) -> None:
-        """Enqueue a pure causal `turn.settled` event after a substantive turn completes
-        cleanly (zero fixed-duration timers; preempted automatically if new work is waiting)."""
+        """Enqueue a pure causal `turn.settled` event after a substantive turn in `main`
+        completes cleanly (zero fixed-duration timers; single-brain continuous thought in `main`)."""
         if self.closing.is_set() or self.paused or self.paused_own:
+            return
+        if chat != MAIN:
             return
         if self._is_shared_chat(chat):
             return
@@ -3376,6 +3418,93 @@ class Life:
         return {"ok": True, "name": safe, "title": title, "mime": mime, "display": display,
                 "rev": rev, "path": str(target), "size": size}
 
+    def _commons_room_of(self, chat: str) -> str | None:
+        """If `chat` is a Commons room chat (`place == 'commons'`, `thing == 'room:<slug>'`), return `<slug>`."""
+        meta = self.chats.meta(chat)
+        if meta.get("place") == "commons":
+            thing = str(meta.get("thing") or "")
+            if thing.startswith("room:"):
+                return thing.split(":", 1)[1] or COMMONS_DEFAULT_ROOM
+        return None
+
+    def attach_commons(self, commons_space: CommonsSpace, *, connect_place: bool = True) -> None:
+        """Attach this identity to the local multi-agent Commons space (zero-config ASP v0)."""
+        self.commons_space = commons_space
+        pres = self.identity.presence() or {}
+        commons_space.register_member(
+            self.identity.id,
+            self.identity.name,
+            presence=str(pres.get("text") or ""),
+            online=True,
+        )
+        if connect_place and commons_space.address and "commons" not in self.places:
+            row = {
+                "id": "commons",
+                "kind": "space",
+                "title": "Commons",
+                "address": commons_space.address,
+                "proactive": "do",
+            }
+            self._open_place(row)
+
+    def _feeds_tick(self, now: float) -> None:
+        """Non-blocking L3 0-LLM-cost feed delta check triggered by Life._tick()."""
+        if self.paused or self.closing.is_set():
+            return
+        if not self.feeds.has_due(now):
+            return
+        with self._feeds_poll_lock:
+            if self._feeds_polling:
+                return
+            self._feeds_polling = True
+
+        def _poll_bg() -> None:
+            try:
+                deltas = self.feeds.poll(now=now, force=False)
+                if deltas and not self.closing.is_set():
+                    self.inbox.put(("feed_items", deltas))
+            except Exception:
+                pass
+            finally:
+                with self._feeds_poll_lock:
+                    self._feeds_polling = False
+
+        threading.Thread(target=_poll_bg, name=f"feeds-{self.identity.id}", daemon=True).start()
+
+    def _handle_feed_items(self, deltas: list[dict]) -> None:
+        """Inject newly discovered world feed items as standard `scope='world'` events into MAIN."""
+        if self.closing.is_set() or not deltas:
+            return
+        for item in deltas:
+            row = self.chats.record(
+                MAIN,
+                "event",
+                quiet=True,
+                kind="feed.new_item",
+                place=None,
+                data=item,
+                addressed=False,
+            )
+            ev = {
+                "seq": row["seq"],
+                "time": row["time"],
+                "kind": "feed.new_item",
+                "scope": "world",
+                "place": None,
+                "data": item,
+                "addressed": False,
+                "own": False,
+                "others": False,
+            }
+            self.waiting.setdefault(MAIN, []).append(ev)
+            self._last_activity_at = self.clock()
+            self._empty_wake_streak = 0
+            self._empty_wake_until = 0.0
+            self._persist()
+            if not self.paused:
+                self._route(MAIN, ev)
+                self._intentions_on(ev)
+
     def send_message(self, chat, request) -> dict:
         """Explicitly send a visible message to `chat` (decouples thinking from overt speech)."""
         from .session import _format_clock
@@ -3386,6 +3515,24 @@ class Life:
         text = str((request or {}).get("text") or "").strip() if isinstance(request, dict) else str(request or "").strip()
         if not text:
             return {"error": "send requires non-empty text"}
+        commons_room = self._commons_room_of(chat)
+        if commons_room and self.commons_space is not None:
+            place_obj = self.places.get("commons")
+            presence = getattr(place_obj, "presence", None)
+            src = f"presence/{presence}" if presence else None
+            msg = self.commons_space.post_message(
+                commons_room,
+                text,
+                sender_id=self.identity.id,
+                sender_name=self.identity.name,
+                source=src,
+            )
+            row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
+            if session is not None:
+                session._wake_sent_texts.append(text)
+                session._reply_emitted = True
+                session._wake_delivered_texts.append(text)
+            return {"ok": True, "id": msg["id"], "room": commons_room, "seq": row["seq"], "time": _format_clock(row.get("time"))}
         row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True)
         if session is not None:
             session._wake_sent_texts.append(text)
@@ -3407,6 +3554,31 @@ class Life:
         reaction = str(req.get("reaction") or "").strip()
         target_seq = req.get("target_seq")
         sender = str(req.get("sender") or ("owner" if from_owner else self.identity.name)).strip()
+        commons_room = self._commons_room_of(chat)
+        if commons_room and self.commons_space is not None:
+            place_obj = self.places.get("commons")
+            presence = getattr(place_obj, "presence", None)
+            src = f"presence/{presence}" if presence else None
+            try:
+                rec = self.commons_space.add_reaction(
+                    commons_room,
+                    reaction,
+                    message_id=req.get("message_id"),
+                    sender_id="owner" if from_owner else self.identity.id,
+                    sender_name=sender,
+                    from_owner=from_owner,
+                    source=src,
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            return {
+                "ok": True,
+                "room": commons_room,
+                "message_id": rec["message_id"],
+                "reaction": rec["reaction"],
+                "sender": rec["name"],
+                "time": _format_clock(rec.get("time")),
+            }
         try:
             row = self.chats.react(chat, reaction, target_seq=target_seq, sender=sender, from_owner=from_owner)
         except ValueError as err:
@@ -3427,7 +3599,141 @@ class Life:
         req = request if isinstance(request, dict) else {"text": request}
         text = str(req.get("text") or "").strip()
         pres = self.identity.set_presence(text, now=self.clock())
+        if self.commons_space is not None:
+            place_obj = self.places.get("commons")
+            presence = getattr(place_obj, "presence", None)
+            src = f"presence/{presence}" if presence else None
+            self.commons_space.set_presence(self.identity.id, self.identity.name, text, source=src)
         return {"ok": True, "presence": pres}
+
+    def commons_action(self, chat, request) -> dict:
+        """Interact with the local multi-agent Commons space from any private or room chat:
+        op='rooms' | 'read' | 'send' | 'react' | 'create_room'."""
+        if self.commons_space is None:
+            return {"error": "local Commons space is not attached"}
+        session = self.sessions.get(chat)
+        req = request if isinstance(request, dict) else {}
+        op = str(req.get("op") or "rooms").strip().lower()
+        room = str(req.get("room") or self._commons_room_of(chat) or COMMONS_DEFAULT_ROOM).strip()
+        if op == "rooms":
+            return {"rooms": self.commons_space.list_rooms(), "members": self.commons_space.members()}
+        if op == "read":
+            try:
+                return self.commons_space.read_room(room, limit=int(req.get("limit") or 30))
+            except ValueError as err:
+                return {"error": str(err)}
+        if op == "create_room":
+            if self.levels.get(chat) == "other":
+                return {"error": "other participants cannot create rooms"}
+            info = self.commons_space.ensure_room(room, str(req.get("title") or ""))
+            return {"ok": True, "room": info}
+        if op == "send":
+            if session is not None and getattr(session, "_silent_only", False):
+                return {"error": "this quiet review turn does not send messages"}
+            text = str(req.get("text") or "").strip()
+            if not text:
+                return {"error": "commons send requires non-empty text"}
+            place_obj = self.places.get("commons")
+            presence = getattr(place_obj, "presence", None)
+            src = f"presence/{presence}" if presence else None
+            msg = self.commons_space.post_message(
+                room,
+                text,
+                sender_id=self.identity.id,
+                sender_name=self.identity.name,
+                source=src,
+            )
+            return {"ok": True, "message": msg}
+        if op == "react":
+            if session is not None and getattr(session, "_silent_only", False):
+                return {"error": "this quiet review turn does not react to messages"}
+            place_obj = self.places.get("commons")
+            presence = getattr(place_obj, "presence", None)
+            src = f"presence/{presence}" if presence else None
+            try:
+                rec = self.commons_space.add_reaction(
+                    room,
+                    str(req.get("reaction") or ""),
+                    message_id=req.get("message_id"),
+                    sender_id=self.identity.id,
+                    sender_name=self.identity.name,
+                    source=src,
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            return {"ok": True, "reaction": rec}
+        return {"error": f"unknown commons op {op!r} (expected rooms, read, send, react, create_room)"}
+
+    def feeds_action(self, chat, request) -> dict:
+        """Manage zero-domain-prior world subscriptions:
+        op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'poll'."""
+        req = request if isinstance(request, dict) else {}
+        op = str(req.get("op") or "list").strip().lower()
+        if op == "list":
+            return {"feeds": self.feeds.list()}
+        if op == "read":
+            return {"items": self.feeds.read_items(req.get("id"), limit=int(req.get("limit") or 20))}
+        if self.levels.get(chat) == "other":
+            return {"error": "other participants cannot modify your feed subscriptions"}
+        if op == "subscribe":
+            try:
+                return self.feeds.subscribe(
+                    str(req.get("url") or ""),
+                    title=str(req.get("title") or ""),
+                    interval_seconds=req.get("interval_seconds"),
+                    seed_existing=bool(req.get("seed_existing", True)),
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+        if op == "unsubscribe":
+            try:
+                return self.feeds.unsubscribe(str(req.get("id") or req.get("url") or ""))
+            except ValueError as err:
+                return {"error": str(err)}
+        if op == "poll":
+            deltas = self.feeds.poll(req.get("id"), force=True)
+            if deltas and bool(req.get("emit", False)):
+                self.inbox.put(("feed_items", deltas))
+            return {"new_items": deltas, "count": len(deltas)}
+        return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, poll)"}
+
+    def showcase_action(self, chat, request) -> dict:
+        """Manage passive private-space Showcase works (never spams chat):
+        op='list' | 'publish' | 'read' | 'remove'."""
+        req = request if isinstance(request, dict) else {}
+        op = str(req.get("op") or "list").strip().lower()
+        if op == "list":
+            return {"items": self.showcase_store.list()}
+        if op == "read":
+            try:
+                return {"item": self.showcase_store.read_item(str(req.get("id") or ""))}
+            except ValueError as err:
+                return {"error": str(err)}
+        if self.levels.get(chat) == "other":
+            return {"error": "other participants cannot publish to or modify your showcase"}
+        if op == "publish":
+            try:
+                item = self.showcase_store.publish(
+                    title=str(req.get("title") or ""),
+                    summary=str(req.get("summary") or ""),
+                    content=req.get("content"),
+                    path=req.get("path"),
+                    name=req.get("name"),
+                    item_id=req.get("id"),
+                    tags=req.get("tags") if isinstance(req.get("tags"), list) else None,
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            self.chats.record(chat, "showcase", quiet=True, op="publish", id=item["id"], title=item["title"], kind=item["kind"])
+            return {"ok": True, "item": item}
+        if op == "remove":
+            try:
+                res = self.showcase_store.remove(str(req.get("id") or ""))
+            except ValueError as err:
+                return {"error": str(err)}
+            self.chats.record(chat, "showcase", quiet=True, op="remove", id=res["removed"])
+            return {"ok": True, **res}
+        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove)"}
 
     def persona(self, chat, request) -> dict:
         """What the owner said it should be called and be like: into IDENTITY.md and SOUL.md.
@@ -5038,6 +5344,20 @@ class Service:
         self.errors: dict[str, str] = {}
         self._lock = threading.Lock()
         self._name_locks: dict[str, threading.RLock] = {}
+        self._commons: CommonsSpace | None = None
+
+    def get_commons(self) -> CommonsSpace:
+        """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
+        with self._lock:
+            if self._commons is None:
+                root = agents_root().parent / "commons"
+                space = CommonsSpace(root)
+                try:
+                    space.start()
+                except Exception:
+                    pass
+                self._commons = space
+            return self._commons
 
     def _lock_for(self, name: str) -> threading.RLock:
         with self._lock:
@@ -5132,7 +5452,8 @@ class Service:
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
-                    orient_on_start=has_model)
+                    orient_on_start=has_model,
+                    commons_space=self.get_commons())
 
     def start(self) -> None:
         from .recover import heal_identity
@@ -5172,6 +5493,7 @@ class Service:
                 life = self.make(identity)
                 try:
                     life.start()
+                    life.attach_commons(self.get_commons())
                 except BaseException:
                     if life.alive:
                         try:
@@ -5198,5 +5520,12 @@ class Service:
     def close(self) -> None:
         with self._lock:
             names = list(self.lives)
+            commons = self._commons
+            self._commons = None
         for name in names:
             self.close_life(name)
+        if commons is not None:
+            try:
+                commons.close()
+            except Exception:
+                pass

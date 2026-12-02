@@ -174,6 +174,7 @@ export function frameHtml() {
   <div class="pg-nav">
     <button type="button" class="pg-new primary-nav" data-act="chat-new" data-tip="${tt('新对话', 'New Conversation')}" data-keys="${keys.keysOf('new-chat')}">${icon('plus', 15)}<span>${tt('新对话', 'New Conversation')}</span></button>
     <button type="button" class="pg-new cal" data-act="calendar">${icon('calendar', 15)}<span>${tt('日历', 'Calendar')}</span></button>
+    <button type="button" class="pg-new commons" data-act="commons">${icon('chat', 15)}<span>${tt('公共空间', 'Commons')}</span></button>
     <button type="button" class="pg-new cust" data-act="customizations">${icon('sliders', 15)}<span>${tt('自定义', 'Customizations')}</span></button>
   </div>
   <input class="pg-find${q ? ' on' : ''}" type="search" value="${esc(q)}" placeholder="${tt('搜索标题和内容', 'Search titles and messages')}" aria-label="${tt('搜索对话', 'Search chats')}">
@@ -827,8 +828,9 @@ export function draw(app) {
     const backBtn = $('.pg-top .nav-back'), fwdBtn = $('.pg-top .nav-fwd')
     if (backBtn) backBtn.disabled = !(app.canNavBack && app.canNavBack())
     if (fwdBtn) fwdBtn.disabled = !(app.canNavForward && app.canNavForward())
-    const calBtn = $('.pg-new.cal'), custBtn = $('.pg-new.cust')
+    const calBtn = $('.pg-new.cal'), commonsBtn = $('.pg-new.commons'), custBtn = $('.pg-new.cust')
     if (calBtn) calBtn.classList.toggle('on', app.view === 'calendar' && !app.section)
+    if (commonsBtn) commonsBtn.classList.toggle('on', app.view === 'commons' && !app.section)
     if (custBtn) custBtn.classList.toggle('on', app.view === 'customizations' && !app.section)
     const inboxBtn = $('.pg-ic.inbox-btn')
     if (inboxBtn) {

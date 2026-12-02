@@ -91,6 +91,12 @@ COMMANDS = {
     "version": Command(note="The version of The Harness and where it runs"),
     "calendar": Command(note="The identity's calendar by day, week and month: what it did, who (tree, on its own, "
                              "you), outcomes, refusals, when it slept; add, edit, remove, undo; pause its own work"),
+    "commons": Command(words="[room | send <room> <text> | react <room> <id> <reaction> | new <room>]",
+                       note="Local multi-agent Commons rooms: list rooms, read messages, send, react, create room"),
+    "showcase": Command(words="[list | view <id> | remove <id>]",
+                        note="Passive Showcase of works published by this identity"),
+    "feeds": Command(words="[list | add <url> | poll | remove <id>]",
+                     note="World subscriptions (RSS/Atom/JSON Feed/web delta): list, subscribe, poll, remove"),
     "channels": Command(aliases=("platforms",),
                         note="The identity's accounts in the channels its packages declare: add, log in, groups, "
                              "pairing requests, test, remove"),
