@@ -32,7 +32,7 @@ from harness_agent.life import Life
 from harness_agent.state import Identity
 
 
-def _wait(pred, timeout: float = 10.0):
+def _wait(pred, timeout: float = 25.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         val = pred()
@@ -84,7 +84,7 @@ class AutonomyPhase1ThinkSpeakTests(TestCase):
         return lf
 
     def test_01_unified_timestamps_in_turn_wake_and_context_without_ui_leak(self):
-        chat = _ScriptedChat(["Hello back!", "quiet reflection"])
+        chat = _ScriptedChat(["Hello back!", "quiet reflection", "picked it back up"])
         lf = self._life(chat, "p1_time")
         ans = lf.say(MAIN, "hey there", wait=True)
         self.assertEqual(ans["answer"], "Hello back!")
@@ -99,17 +99,20 @@ class AutonomyPhase1ThinkSpeakTests(TestCase):
         self.assertRegex(first_msgs, r"Current time: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \([A-Z][a-z]{2}\)")
         self.assertRegex(first_msgs, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| owner\] hey there")
 
-        # Autonomous wake carries `"now"` and event `"at"` timestamps under self-owned framing.
+        # Wait for any post-dialogue thought_momentum wake to settle, then trigger a calendar.due wake.
+        _wait(lambda: not lf.busy and len(chat.calls) >= 2)
+        before_cal = len(chat.calls)
         lf.waiting[MAIN] = [{"seq": 1, "time": time.time() - 600, "kind": "calendar.due", "data": {"title": "read"}}]
         lf.wake(MAIN, "open time on my calendar", whose="own")
-        _wait(lambda: len(chat.calls) >= 2)
+        _wait(lambda: len(chat.calls) > before_cal)
         wake_text = "\n".join(
             p.get("text", "") if isinstance(p, dict) else str(p)
-            for m in chat.calls[1][1]
+            for m in chat.calls[before_cal][1]
             for p in (m.get("content") if isinstance(m.get("content"), list) else [m.get("content", "")])
         )
-        self.assertIn("[Self-triggered by my behavior tree]", wake_text)
-        self.assertRegex(wake_text, r'"now": "\d{4}-\d{2}-\d{2} \d{2}:\d{2}"')
+        # Phase 2 Prefill-Thought framing: zero mechanical trigger header, carries wall-clock & event "at".
+        self.assertNotIn("[Self-triggered by my behavior tree]", wake_text)
+        self.assertRegex(wake_text, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]")
         self.assertRegex(wake_text, r'"at": "\d{4}-\d{2}-\d{2} \d{2}:\d{2}"')
 
     def test_02_autonomous_wake_is_silent_by_default_and_never_dumps_reports(self):

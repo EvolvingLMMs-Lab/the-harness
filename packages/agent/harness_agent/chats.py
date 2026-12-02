@@ -95,6 +95,21 @@ def _counts_as_activity(event: str, data: dict, *, quiet: bool = False) -> bool:
     return _counts_as_unread(event, data, quiet=quiet)
 
 
+def _format_elapsed(seconds: float) -> str:
+    """Compact objective relative elapsed label (pure clock delta, no cognitive heuristics)."""
+    secs = max(0, int(seconds))
+    if secs < 60:
+        return "just now"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins}m ago"
+    hours = mins // 60
+    if hours < 24:
+        return f"{hours}h ago"
+    days = hours // 24
+    return f"{days}d ago"
+
+
 def _compact_preview(raw, limit: int = 120) -> str:
     """Single-line compact snippet for Inbox/sidebar thread previews."""
     text = str(raw or "").strip()
@@ -353,6 +368,85 @@ class Chats:
                          "archived": bool(meta.get("archived")), **({"match": match} if match is not None else {})})
         rows.sort(key=lambda row: (row["chat"] != MAIN, not row["pinned"], -row["updated"]))
         return rows
+
+    def _last_message_info(self, chat: str) -> tuple[str | None, float | None, str]:
+        """Scan the tail of `chat`'s events.jsonl for the latest visible conversational
+        message (`user`, `reply`, or text-bearing `event`) and return
+        `(last_speaker, last_message_at, preview)`."""
+        events = self.folder(chat) / "events.jsonl"
+        if not events.exists():
+            return (None, None, "")
+        try:
+            st = events.stat()
+            with events.open("rb") as fh:
+                if st.st_size > 32768:
+                    fh.seek(st.st_size - 32768)
+                chunk = fh.read().decode("utf-8", errors="replace")
+        except OSError:
+            return (None, None, "")
+        for line in reversed(chunk.splitlines()):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            ev = str(row.get("event") or "")
+            ts = row.get("time")
+            ts_val = float(ts) if isinstance(ts, (int, float)) else None
+            if ev == "reply":
+                text = _compact_preview(row.get("text"))
+                if text:
+                    return ("me", ts_val, text)
+            elif ev == "user":
+                text = _compact_preview(row.get("text"))
+                if text:
+                    who = str(row.get("sender") or row.get("name") or ("owner" if row.get("from_owner") else "participant")).strip()
+                    return (who, ts_val, text)
+            elif ev == "event":
+                data = row.get("data") if isinstance(row.get("data"), dict) else {}
+                text = _compact_preview(data.get("text"))
+                if text:
+                    who = "me" if row.get("own") else str(data.get("name") or data.get("from") or "participant").strip()
+                    return (who, ts_val, text)
+        return (None, None, "")
+
+    def recent_snapshot(self, limit: int = 8, *, now: float | None = None, exclude: str | None = None) -> list[dict]:
+        """Isomorphic, objective snapshot of recently active non-archived conversations
+        across all spaces (main, project chats, shared groups) with zero relationship
+        special-case fields."""
+        t = time.time() if now is None else float(now)
+        rows: list[dict] = []
+        for chat in self.ids():
+            if exclude and chat == exclude:
+                continue
+            meta = self.meta(chat)
+            if meta.get("archived"):
+                continue
+            kind = str(meta.get("kind") or "new")
+            if kind == "earlier":
+                continue
+            speaker, msg_ts, msg_preview = self._last_message_info(chat)
+            activity_ts = msg_ts if msg_ts is not None else self._activity_time(chat, meta)
+            preview = msg_preview or self._last_preview(chat, meta)
+            if speaker is None and not preview and not meta.get("has_turns"):
+                continue
+            shared = False if chat == MAIN else bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))
+            rows.append({
+                "chat": chat,
+                "title": str(meta.get("title") or chat),
+                "kind": kind,
+                "shared": shared,
+                "last_speaker": speaker,
+                "last_message_at": activity_ts,
+                "elapsed": _format_elapsed(max(0.0, t - activity_ts)) if activity_ts > 0 else "",
+                "unread": int(meta.get("unread") or 0),
+                "preview": preview,
+            })
+        rows.sort(key=lambda r: -float(r.get("last_message_at") or 0.0))
+        return rows[: max(0, int(limit))]
 
     def _match(self, chat, meta, wanted) -> str | None:
         """Where `wanted` (casefolded) is found in the chat: its title, else the words around

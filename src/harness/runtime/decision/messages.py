@@ -506,13 +506,20 @@ def _inbox_parts(pending) -> list[dict]:
     """Messages taken from the inbox as content parts: one text with each message of the
     user or of the agent that started this one, then the files attached to them; then what
     the environment told (TaskRun.tell), each as it gave it."""
-    people = [(sender, item, parts) for sender, item, parts in pending if not sender.startswith("environment")]
+    people = [(sender, item, parts) for sender, item, parts in pending
+              if not sender.startswith("environment") and sender != "internal"]
+    internal = [(item, parts) for sender, item, parts in pending if sender == "internal"]
     told = [(sender, parts) for sender, _, parts in pending if sender.startswith("environment")]
     out = []
     if people:
         text = "\n".join(f"Message from {'the user' if sender == 'user' else 'the agent that started you'}: "
                          + (item or "(the files below)") for sender, item, _ in people)
         out = [{"type": "input_text", "text": text}] + [part for *_, parts in people for part in parts]
+    for item, parts in internal:
+        if item:
+            out.append({"type": "input_text", "text": item})
+        if parts:
+            out.extend(parts)
     for sender, parts in told:
         out += [{"type": "input_text", "text": f"Message from the {sender}:"}, *parts]
     return out

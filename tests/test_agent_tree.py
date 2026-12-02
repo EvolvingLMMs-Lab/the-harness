@@ -364,6 +364,7 @@ class TreeTests(TestCase):
             "<done>looked</done>",
         ])
         life = self.life(chat, clock)
+        life.tree.evolve(authority="owner", op="disable", name="thought_momentum")
         life.say("main", "keep an eye on the PR", wait=True)
         self.assertEqual(len(chat.seen), 2)
         time.sleep(1.5)
@@ -562,18 +563,20 @@ class TreeTests(TestCase):
         (self.identity.directory / "SOUL.md").write_text("# Soul\nQuiet stoic observer.\n", encoding="utf-8")
         life = self.life(Recorder(["ok"]))
         session = life._session("main")
-        # Owner turn: SOUL.md appears BEFORE operational notes, and WAKE guidance is NOT injected
+        # Owner turn: SOUL.md appears BEFORE operational notes, and wake-only context is NOT injected
         session._job_kind = "owner"
         sys_owner = session._dynamic_system()
         self.assertIn("Quiet stoic observer.", sys_owner)
-        self.assertLess(sys_owner.index("Quiet stoic observer."), sys_owner.index("Your tree of reactions:"))
+        self.assertLess(sys_owner.index("Quiet stoic observer."), sys_owner.index("Connected places"))
         self.assertNotIn("You were woken autonomously", sys_owner)
+        self.assertNotIn("Your tree of reactions:", sys_owner)
         self.assertNotIn("This is your first conversation with your owner", sys_owner)
-        # Wake turn: personality-neutral WAKE guidance IS injected after SOUL.md
+        # Wake turn: wake-only temporal/budget context IS injected after SOUL.md (zero robotic wake banner)
         session._job_kind = "wake"
         sys_wake = session._dynamic_system()
-        self.assertIn("My behavior tree woke me", sys_wake)
-        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("My behavior tree woke me"))
+        self.assertIn("Current local time:", sys_wake)
+        self.assertLess(sys_wake.index("Quiet stoic observer."), sys_wake.index("Current local time:"))
+        self.assertNotIn("My behavior tree woke me", sys_wake)
 
         # persona(mode="replace") replaces SOUL.md cleanly
         life.levels["main"] = "owner"

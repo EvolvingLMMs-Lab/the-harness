@@ -73,7 +73,7 @@ class TestBtNaturalVoice(unittest.TestCase):
             # 3. Expression habit lives in Behavior Tree turn context (NOT hardcoded static system prompt),
             #    unified across all 3 backends and never duplicated.
             sess = life._session("main")
-            marker = "Speak as one continuous person in natural language."
+            marker = "I speak as one continuous person in natural language"
             for run_stub in (
                 type("LegacyRun", (), {"native_agent": False, "uses_native_tools": False})(),
                 type("NativeToolsRun", (), {"native_agent": False, "uses_native_tools": True})(),

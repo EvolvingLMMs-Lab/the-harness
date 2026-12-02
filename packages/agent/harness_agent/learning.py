@@ -109,7 +109,7 @@ zero-action noise events with `{"nothing": true}` or automating a verified skill
 kinds, and skills from `you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing
 memory key to update outdated facts."""
 
-MEMORY_CONSOLIDATE = """You consolidate an assistant's active memory entries during nightly dreaming.
+MEMORY_CONSOLIDATE = """I am consolidating my active memory entries during quiet maintenance.
 Given active entries grouped by scope/place, identify exact/semantic duplicates or superseded/obsolete facts.
 Return one JSON object:
 {"merge":[{"into":"surviving key","scope":"private|project","place":null,"from":["old key"],"text":"concise merged fact (<= 1200 chars)"}],

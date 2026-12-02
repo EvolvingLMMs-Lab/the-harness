@@ -1128,7 +1128,7 @@ class AcpConversationRunTests(unittest.TestCase):
                 self.assertNotIn("<python>", native_notes)
 
                 wake_native_notes = life.notes("main", job_kind="wake", native_agent=True)
-                self.assertIn("end_turn_silent", wake_native_notes)
+                self.assertIn("Current local time:", wake_native_notes)
                 self.assertNotIn("<done>", wake_native_notes)
                 self.assertNotIn("<python>", wake_native_notes)
 
@@ -1138,10 +1138,10 @@ class AcpConversationRunTests(unittest.TestCase):
                 self.assertIn("Mode: Plan", plan_native_notes)
                 self.assertIn("life__write_artifact", plan_native_notes)
 
-                # Built-in (non-native) sessions retain their existing Python tool guidance.
+                # Built-in (non-native) sessions retain their existing Python tool guidance without routine BT bloat.
                 builtin_notes = life.notes("main", job_kind="owner", native_agent=False)
                 self.assertIn("life.write_artifact", builtin_notes)
-                self.assertIn("<python>", builtin_notes)
+                self.assertNotIn("life__write_artifact", builtin_notes)
 
                 # Session._dynamic_system forwards native_agent=True to life.notes.
                 sess._task_run = type("FakeNativeRun", (), {"native_agent": True})()

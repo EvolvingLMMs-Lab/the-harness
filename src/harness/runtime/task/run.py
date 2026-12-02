@@ -409,44 +409,51 @@ class TaskRun:
 
     # What others call, from any thread.
 
-    def send_message(self, text: str, sender: str = "user", files=()) -> None:
-        """A message from the user (or, `sender` "parent", from the agent that started this
-        one): recorded now, told with the model's next call (a notice of priority `next`:
-        the call in flight goes on; cancel() is what ends a turn). `files`: paths the user
-        attached (read now: messages.attachment_parts)."""
+    def send_message(self, text: str, sender: str = "user", files=(), *, prefill: str | None = None) -> None:
+        """A message from the user (or `sender="parent"` from a parent agent, or `sender="internal"`
+        for an autonomous internal thought continuation without `"Message from the user:"` wrapping):
+        recorded now, told with the model's next call (a notice of priority `next`: the call in
+        flight goes on; cancel() is what ends a turn)."""
         text, files = str(text).strip(), [str(path) for path in files or ()]
-        if not text and not files:
+        if not text and not files and not prefill:
             return
         parts = attachment_parts(files)
         with self._condition:
             if self.status in (FINISHED, ERROR):
                 raise RuntimeError("The episode has ended")
             said = " ".join([text] + [f"@{path}" for path in files]).strip()
-            self._said.append(said if sender == "user" else f"(from the agent that started you) {said}")
+            if sender != "internal":
+                self._said.append(said if sender == "user" else f"(from the agent that started you) {said}")
             self.trace.emit("user_message", text=text, **({"files": files} if files else {}),
                             **({"sender": sender} if sender != "user" else {}))
             self._revision += 1
-            if self._managed_dispatcher is not None:
-                # (The message stops no program; an approval asked before it is void.)
-                self._cancel_managed_worker_approvals("a new user message arrived")
-            if self._physical is not None and self._physical["id"] in self._worker_approvals:
-                request = self._physical
-                self._worker_approvals.pop(request["id"])
-                self._physical = None
-                self._answer_physical(request, False, "once", "superseded by a user message")
-            # (The roles' calls that judged without it are stale.)
-            self._thoughts.cancel_where(
-                lambda item: item.role in ("verifier", "observer", "vlm", "pointer", "reflection"), "user message")
+            if sender != "internal":
+                if self._managed_dispatcher is not None:
+                    # (The message stops no program; an approval asked before it is void.)
+                    self._cancel_managed_worker_approvals("a new user message arrived")
+                if self._physical is not None and self._physical["id"] in self._worker_approvals:
+                    request = self._physical
+                    self._worker_approvals.pop(request["id"])
+                    self._physical = None
+                    self._answer_physical(request, False, "once", "superseded by a user message")
+                # (The roles' calls that judged without it are stale.)
+                self._thoughts.cancel_where(
+                    lambda item: item.role in ("verifier", "observer", "vlm", "pointer", "reflection"), "user message")
             # A new user/wake turn resets the per-turn system freeze and appends dynamic
             # turn context chronologically onto this turn's input (never mutating message #0).
             self._frozen_system_extra = None
+            self._pending_prefill = str(prefill) if prefill else None
             model_text = text
             if callable(self.turn_context):
                 try:
                     tctx = str(self.turn_context() or "").strip()
                 except Exception:
                     tctx = ""
-                if tctx and (tctx != self._last_turn_context or getattr(self, "turn_whose", "owner") != "owner"):
+                if sender == "internal":
+                    if tctx and tctx != self._last_turn_context:
+                        self._last_turn_context = tctx
+                        model_text = f"{tctx}\n\n{text}" if text else tctx
+                elif tctx and (tctx != self._last_turn_context or getattr(self, "turn_whose", "owner") != "owner"):
                     self._last_turn_context = tctx
                     model_text = f"[Current context]\n{tctx}\n\n---\n\n{text}" if text else f"[Current context]\n{tctx}"
             self._put("message", NEXT, (sender, model_text, parts))
@@ -4312,7 +4319,18 @@ class TaskRun:
         with self._span("model", name, call=thought.call + 1,
                         thought=thought.id, role="main", reason=thought.trigger) as end:
             thought.cancellation.check()
-            reply = chat.complete(thought.system, thought.messages, **options)
+            msgs_for_call = thought.messages
+            active_prefill = None
+            with self._condition:
+                pf = getattr(self, "_pending_prefill", None)
+                if pf:
+                    self._pending_prefill = None
+                    if getattr(chat, "supports_prefill", False) or getattr(getattr(chat, "_inner", None), "supports_prefill", False):
+                        active_prefill = pf
+                        msgs_for_call = [*list(thought.messages), {"role": "assistant", "content": active_prefill}]
+            reply = chat.complete(thought.system, msgs_for_call, **options)
+            if active_prefill and getattr(reply, "text", None) and not str(reply.text).startswith(active_prefill):
+                reply.text = active_prefill + str(reply.text)
             state = getattr(reply, "session_state", None)
             if isinstance(state, dict):
                 with self._condition:

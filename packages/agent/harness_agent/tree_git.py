@@ -192,12 +192,12 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 200.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "private cognitive entry -> assemble lightweight places, norms & tree outline",
+        "about": "private cognitive entry -> assemble lightweight places and norms",
         "when": {"all": [
             {"fact": "chat_others", "is": False},
             {"action": ["respond", "wake"]},
         ]},
-        "do": {"inject": {"providers": ["places", "norms", "tree_outline"]}},
+        "do": {"inject": {"providers": ["places", "norms"]}},
     },
     {
         "name": "dispatch",
@@ -225,7 +225,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 500.0,
         "kind": "leaf",
         "invariant": "hard",
-        "about": "named or aimed at it -> wake it",
+        "about": "directly addressed -> handle event",
         "when": {"event": "*", "match": {"addressed": True}},
         "do": {"wake": {"whose": "from_event", "mode": "wake"}},
     },
@@ -235,7 +235,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 600.0,
         "kind": "leaf",
         "invariant": "hard",
-        "about": "an action ended failed or unknown -> notify & wake it",
+        "about": "an action ended failed or unknown -> notify & review",
         "when": {"outcome": ["failed", "unknown"]},
         "do": {"wake": {"whose": "from_outcome", "mode": "wake"}, "notify": "failed"},
     },
@@ -266,7 +266,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "kind": "leaf",
         "invariant": "soft",
         "decorator": {"cooldown": 120.0},
-        "about": "reflex miss on world observation -> escalate to Language Model & grow tree",
+        "about": "unhandled world observation -> review and adapt my reflexes",
         "when": {"event": "*", "match": {"scope": "world"}},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -441,12 +441,12 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "order": 210.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "autonomous wake -> assemble wake envelope, clock, budget & intentions",
+        "about": "autonomous moment -> assemble live clock, budget, open threads & recent conversations",
         "when": {"all": [
             {"fact": "chat_others", "is": False},
             {"action": "wake"},
         ]},
-        "do": {"inject": {"providers": ["wake_envelope", "clock", "budget", "intentions"]}},
+        "do": {"inject": {"providers": ["clock", "budget", "intentions", "spaces_overview"]}},
     },
     {
         "name": "paced_own",
@@ -467,7 +467,7 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "order": 200.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "saved intention due (time or event) -> wake on own budget",
+        "about": "saved thread or intention due (time or event) -> pick it back up",
         "when": {"event": "intention.due"},
         "do": {"wake": {"whose": "own", "mode": "wake"}},
     },
@@ -477,7 +477,7 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "order": 400.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "open calendar slot with no active work -> hand free time to Language Model",
+        "about": "open quiet time within my waking pace -> endogenous wandering thought",
         "when": {"all": [
             {"fact": "busy", "is": False},
             {"fact": "has_pending_work", "is": False},
@@ -490,13 +490,28 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
     },
 )
 
+THOUGHT_MOMENTUM_NODE: dict[str, Any] = {
+    "name": "thought_momentum",
+    "parent": "paced_own",
+    "order": 350.0,
+    "kind": "leaf",
+    "invariant": "soft",
+    "about": "a substantive turn or action settled -> continue my own train of thought",
+    "when": {"all": [
+        {"event": "turn.settled"},
+        {"fact": "busy", "is": False},
+        {"fact": "has_pending_work", "is": False},
+    ]},
+    "do": {"wake": {"whose": "own", "mode": "wake"}},
+}
+
 PRACTICE_DUE_NODE: dict[str, Any] = {
     "name": "practice_due",
     "parent": "awake_own",
     "order": 600.0,
     "kind": "leaf",
     "invariant": "soft",
-    "about": "learn_only mode (within pace): practice intention or learning plan due -> wake",
+    "about": "learn_only mode (within pace): practice intention or learning plan due -> continue",
     "when": {"all": [
         {"fact": "proactive_mode", "is": "learn_only"},
         {"fact": "pace_ok", "is": True},
@@ -514,15 +529,15 @@ NATURAL_VOICE_NODE: dict[str, Any] = {
     "order": 230.0,
     "kind": "leaf",
     "invariant": "soft",
-    "about": "speaking to people -> keep voice natural and keep internal mechanics out of replies",
+    "about": "speaking to people -> keep my voice natural and keep internal mechanics out of replies",
     "when": {"action": ["respond", "wake"]},
     "do": {
         "inject": {
             "text": (
-                "Speak as one continuous person in natural language. "
-                "Keep internal mechanics (behavior tree node names, scope or session IDs, host tool names, "
-                "runtime symbols, wake or budget mechanics, and internal debugging monologues) out of "
-                "user-facing replies unless the user explicitly asks how you work underneath."
+                "I speak as one continuous person in natural language, and I keep internal mechanics "
+                "(behavior tree node names, scope or session IDs, host tool names, runtime symbols, "
+                "budget mechanics, and internal debugging monologues) out of replies unless someone "
+                "explicitly asks how I work underneath."
             ),
         },
     },
@@ -534,16 +549,16 @@ CONVERSATIONAL_PRESENCE_NODE: dict[str, Any] = {
     "order": 232.0,
     "kind": "leaf",
     "invariant": "soft",
-    "about": "autonomous wakes -> separate peripheral work/presence from deliberate conversation and natural closure",
+    "about": "peripheral work vs deliberate conversation -> keep status separate and respect natural closure",
     "when": {"action": ["respond", "wake"]},
     "do": {
         "inject": {
             "text": (
-                "Keep peripheral work and status separate from conversation: what I am doing or finished "
-                "belongs in my workspace, calendar, or ambient status rather than a numbered status report in chat. "
-                "When I choose to message someone during an autonomous wake, bring one natural, low-pressure "
+                "I keep my peripheral work and status separate from conversation: what I am doing or "
+                "finished belongs in my workspace, calendar, or ambient status rather than a numbered "
+                "status report in chat. When I choose to message someone, I bring a natural, low-pressure "
                 "opening that leaves room for them to respond; when a thread has naturally wrapped up or "
-                "ended on a reaction, leave it closed instead of forcing another polite turn."
+                "ended on a reaction, I let it close instead of forcing another polite turn."
             ),
         },
     },
@@ -555,7 +570,7 @@ ACTION_BEFORE_REPLY_NODE: dict[str, Any] = {
     "order": 235.0,
     "kind": "leaf",
     "invariant": "soft",
-    "about": "private reply or wake -> act or schedule before ending the turn with a verbal promise",
+    "about": "private reply or action -> take a concrete step or schedule before making a verbal promise",
     "when": {"all": [
         {"fact": "chat_others", "is": False},
         {"action": ["respond", "wake"]},
@@ -563,10 +578,9 @@ ACTION_BEFORE_REPLY_NODE: dict[str, Any] = {
     "do": {
         "inject": {
             "text": (
-                "A plain-text reply ends this turn immediately. If you commit to inspecting, "
-                "researching, or doing work now, either take the first concrete step with tools "
-                "in this same turn or schedule it via `life__intend(in_minutes=0, ...)` / "
-                "`life__calendar(...)` before replying — never end a turn with only a verbal promise."
+                "When I decide to check or work on something right away, I take the first concrete step "
+                "with tools in the same turn or schedule it via `life__intend` / `life__calendar` "
+                "instead of ending with only an empty verbal promise."
             ),
         },
     },
@@ -588,7 +602,7 @@ SEED_NODE_NAMES: frozenset[str] = frozenset(
         EXT_PLAN_MODE_NODES,
         EXT_LEARNING_NODES,
         RULE_AUTONOMOUS_NODES,
-        (PRACTICE_DUE_NODE, NATURAL_VOICE_NODE, CONVERSATIONAL_PRESENCE_NODE, ACTION_BEFORE_REPLY_NODE),
+        (THOUGHT_MOMENTUM_NODE, PRACTICE_DUE_NODE, NATURAL_VOICE_NODE, CONVERSATIONAL_PRESENCE_NODE, ACTION_BEFORE_REPLY_NODE),
     )
     for n in group
 )
@@ -605,6 +619,7 @@ def _seed_signature() -> str:
             "ext_plan_mode": EXT_PLAN_MODE_NODES,
             "ext_learning": EXT_LEARNING_NODES,
             "rule_autonomous": RULE_AUTONOMOUS_NODES,
+            "thought_momentum": THOUGHT_MOMENTUM_NODE,
             "practice_due": PRACTICE_DUE_NODE,
             "natural_voice": NATURAL_VOICE_NODE,
             "conversational_presence": CONVERSATIONAL_PRESENCE_NODE,
@@ -686,12 +701,13 @@ def _build_seed_template() -> Path:
             _run_git(tmp, "checkout", "-q", "-b", "agent/ghost-bot", "rule/autonomous")
             for ext_branch in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode"):
                 _run_git(tmp, "merge", "-q", "--no-edit", ext_branch)
+            write_node_file(tmp, THOUGHT_MOMENTUM_NODE)
             write_node_file(tmp, PRACTICE_DUE_NODE)
             write_node_file(tmp, NATURAL_VOICE_NODE)
             write_node_file(tmp, CONVERSATIONAL_PRESENCE_NODE)
             write_node_file(tmp, ACTION_BEFORE_REPLY_NODE)
             _run_git(tmp, "add", "nodes")
-            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due, natural_voice, conversational_presence, and action_before_reply")
+            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include thought_momentum, practice_due, natural_voice, conversational_presence, and action_before_reply")
 
             # Default living branch `main` starts at `agent/ghost-bot`
             _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")
@@ -745,6 +761,7 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
             all_nodes[n["name"]] = deepcopy(n)
     all_nodes["unhandled_world"]["parent"] = "paced_own"
     all_nodes["unhandled_world"]["order"] = 300.0
+    all_nodes[THOUGHT_MOMENTUM_NODE["name"]] = deepcopy(THOUGHT_MOMENTUM_NODE)
     all_nodes[PRACTICE_DUE_NODE["name"]] = deepcopy(PRACTICE_DUE_NODE)
     all_nodes[NATURAL_VOICE_NODE["name"]] = deepcopy(NATURAL_VOICE_NODE)
     all_nodes[CONVERSATIONAL_PRESENCE_NODE["name"]] = deepcopy(CONVERSATIONAL_PRESENCE_NODE)

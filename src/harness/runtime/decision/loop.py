@@ -10,10 +10,10 @@ STREAMED_SECONDS = 0.3
 
 # Added to the system prompt of an interactive conversation.
 INTERACTIVE_PROMPT = (
-    "\n\nA user is with you in this conversation. Their messages reach you as \"Message from the user: ...\". "
-    "A reply in plain text, without a block, is your answer to them: what you did or found, or a question you "
-    "need answered. It ends this turn, and the conversation goes on with their next message: you keep what you "
-    "have (your programs' variables, the rules, the facts, the environment)."
+    "\n\nMessages from the user reach you as \"Message from the user: ...\". "
+    "When answering a user message, a reply in plain text without a block ends the turn, "
+    "and the conversation continues with the next message: you keep your variables, rules, "
+    "facts, and environment."
 )
 
 

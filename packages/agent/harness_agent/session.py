@@ -13,14 +13,12 @@ There is no outer JSON dispatcher delegating to an amnesiac inner task engine:
 """
 import inspect
 import json
-from pathlib import Path
 import re
 import threading
 import time
 
 from harness.sdk import (
     Preempted,
-    RequestCancellation,
     SpendingLimit,
     TaskConfig,
     file_lock,
@@ -212,19 +210,20 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "intend": (
-        "Manage persistent multi-lifecycle intentions and incubating ideas (op='add'|'update'|'complete'|'drop'|'cancel'; status='incubating'|'active'|'deferred'; kind='act'|'practice'|'idea'; optional place id).",
+        "Manage persistent open loops, threads, ideas, and scheduled intentions (op='add'|'update'|'complete'|'drop'|'cancel'; status='incubating'|'active'|'deferred'; kind='thread'|'idea'|'act'|'practice'; optional place, note).",
         {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["add", "update", "complete", "drop", "cancel"], "description": "Operation (default 'add')."},
-                "what": {"type": "string", "description": "What to do or incubate."},
+                "what": {"type": "string", "description": "Open thread, thought, idea, or thing to do."},
+                "note": {"type": "string", "description": "Optional brief note or current judgment on this thread."},
                 "at": {"type": "string", "description": "Due time as HH:MM or ISO-8601 timestamp."},
                 "in_minutes": {"type": "number", "description": "Relative delay in minutes."},
                 "after_event": {"type": "string", "description": "Event kind that triggers this intention."},
-                "kind": {"type": "string", "enum": ["act", "practice", "idea"], "description": "Intention kind (default 'act'; use 'idea' for casual ideas worth incubating later)."},
+                "kind": {"type": "string", "enum": ["thread", "idea", "act", "practice"], "description": "Kind (use 'thread' for ongoing thoughts/open loops, 'idea' for incubating ideas, 'act' for concrete tasks)."},
                 "status": {"type": "string", "enum": ["incubating", "active", "deferred"], "description": "Lifecycle state."},
                 "place": {"type": "string", "description": "Optional target connected place ID."},
-                "id": {"type": "string", "description": "Intention ID (for update/complete/drop/cancel)."},
+                "id": {"type": "string", "description": "Intention/thread ID (for update/complete/drop/cancel)."},
             },
             "additionalProperties": False,
         },
@@ -708,8 +707,8 @@ class Session:
             f"- {self._chat_context_framing()}",
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
-            "- Call the provided `life__*` host tools for live state, memory, intentions, calendar, norms, skills, artifacts, your behavior tree, and explicit communication (`life__send`, `life__react`, `life__set_presence`).",
-            "- During an autonomous wake, thinking stays private/silent by default (plain-text wrap-up is not sent as a message; you may also call `end_turn_silent(reason=...)` to exit immediately). Call `life__send(text=...)` when you deliberately choose to send a message here, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status.",
+            "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), calendar, norms, skills, artifacts, tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
+            "- On internal thought continuations (not a direct message from someone), plain text stays private by default; call `life__send(text=...)` only when you choose to message this conversation, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status (`end_turn_silent` is also supported for an immediate silent exit).",
         ])
 
     def _system_prompt(self) -> str:
@@ -721,11 +720,12 @@ class Session:
                 f"- {self._chat_context_framing()}",
                 "- Your persona (SOUL.md above) genuinely governs your disposition, initiative, restraint, and voice.",
                 "- When answering a direct message from your owner, reply in plain text to communicate directly and end the turn.",
-                "- Call the provided `life__*` host tools directly for live state, memory, scoped per-place",
-                "  collaboration norms (`life__norm`), persistent intentions/ideas (`life__intend`), calendar,",
-                "  persona, place policy, artifacts, executable skills (`life__learn_skill`, `life__run_skill`,",
-                "  `life__read_skill`), reaction tree evolution (`life__tree_evolve`), and explicit expression",
-                "  (`life__send`, `life__react`, `life__set_presence`).",
+                "- Call the provided `life__*` host tools directly for live state (`life__state`, including your",
+                "  behavior tree), memory, scoped per-place collaboration norms (`life__norm`), persistent open",
+                "  threads/ideas/intentions (`life__intend`), calendar, persona, place policy, artifacts,",
+                "  executable skills (`life__learn_skill`, `life__run_skill`, `life__read_skill`), tree",
+                "  evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`,",
+                "  `life__set_presence`).",
             ]
             if not in_shared:
                 lines.extend([
@@ -736,11 +736,10 @@ class Session:
                     "  `decide()` via `answer_program`).",
                 ])
             lines.extend([
-                "- During an autonomous wake, thinking stays private by default (plain-text wrap-up is not",
-                "  sent as a chat message; you may also call `end_turn_silent(reason=...)` to exit immediately).",
-                "  Call `life__send(text=...)` only when you deliberately choose to message this conversation,",
-                "  `life__react(reaction=...)` for a lightweight reaction on a message, or `life__set_presence(text=...)`",
-                "  for peripheral ambient status.",
+                "- On internal thought continuations (not a direct incoming message), plain text stays private",
+                "  by default — nothing is sent to anyone unless you call `life__send(text=...)` or",
+                "  `life__react(reaction=...)`; `life__set_presence(text=...)` updates your peripheral ambient",
+                "  status (`end_turn_silent` is also available for an immediate silent exit).",
             ])
             if not in_shared and self._has_skill("agents"):
                 lines.append("- Delegate to sub-agents (delegate(...)) inside `python` only for genuinely parallel or isolated long-running work.")
@@ -756,9 +755,9 @@ class Session:
             "- When answering a direct message from your owner, reply in plain text (without XML tags) to communicate directly and end the turn.",
             "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
             "  environments, or call resident life tools, write a single <python>...</python> block.",
-            "- During an autonomous wake, thinking stays private by default (plain-text wrap-up or <done>note</done>",
-            "  ends silently without messaging this conversation). Call life.send(text=...) to send a message here,",
-            "  life.react(reaction=...) for a lightweight reaction, or life.set_presence(text=...) for peripheral status.",
+            "- On internal thought continuations (not a direct incoming message), plain text stays private by default —",
+            "  call life.send(text=...) only when you choose to message this conversation, life.react(reaction=...) for",
+            "  a lightweight reaction, or life.set_presence(text=...) for peripheral status.",
         ]
         if self._has_skill("agents"):
             lines.append("- Delegate to sub-agents (delegate(...)) only for genuinely parallel or isolated long-running work.")
@@ -836,7 +835,7 @@ class Session:
         if self._job_kind == "wake":
             persona = (self.identity.persona() or "").strip()
             if persona:
-                parts.append(f"Active persona (SOUL.md):\n{persona}")
+                parts.append(persona)
         if self.place is not None:
             if structured_tools:
                 verbs = json.dumps(self.place.get("verbs") or {}, ensure_ascii=False)
@@ -1593,7 +1592,14 @@ class Session:
             self._event("spending_limit", role="dialogue", reason=refused, whose=self.whose)
             raise SpendingLimit(refused)
 
-    def _execute_turn(self, prompt_text: str, *, file_paths=()) -> str | None:
+    def _execute_turn(
+        self,
+        prompt_text: str,
+        *,
+        file_paths=(),
+        sender: str = "user",
+        prefill: str | None = None,
+    ) -> str | None:
         self._check_spending_before()
         if self.stopping:
             raise Interrupted(self.stopping)
@@ -1617,7 +1623,16 @@ class Session:
             run.turn_whose = self.whose
             run.chat = _ExplainingChat(self.chat, self._record_error)
             run.host_tools = {"life": self._life_tools()}
-            run.send_message(prompt_text, files=file_paths)
+            try:
+                sig = inspect.signature(run.send_message).parameters
+            except (TypeError, ValueError):
+                sig = {}
+            send_kw: dict = {"files": file_paths}
+            if "sender" in sig:
+                send_kw["sender"] = sender
+            if prefill and "prefill" in sig:
+                send_kw["prefill"] = prefill
+            run.send_message(prompt_text, **send_kw)
             self._turn_event.wait()
         finally:
             self._in_turn = False
@@ -1725,10 +1740,70 @@ class Session:
             finally:
                 self._current_action = None
 
+    def _prefers_cjk(self) -> bool:
+        """Infer whether this identity/conversation currently thinks in Chinese (for natural
+        first-person prefill-thought language matching without forcing a fixed locale)."""
+        cjk_re = re.compile(r"[\u4e00-\u9fff]")
+        msgs = self.state.get("messages") or ()
+        for msg in reversed(msgs[-6:]):
+            if isinstance(msg, dict) and cjk_re.search(str(msg.get("content") or "")):
+                return True
+        persona = str(self.identity.persona() or "")
+        return bool(cjk_re.search(persona))
+
+    def _prefill_thought_stem(self, why, events, extra_context: dict | None) -> str:
+        """Build an explicit first-person (`我/我要` or `I/I want to`) Prefill-Thought stem
+        matched to the moment that just occurred — never an imperative command or alarm."""
+        if isinstance(extra_context, dict):
+            custom = str(extra_context.get("prefill_thought") or "").strip()
+            if custom:
+                return custom
+        zh = self._prefers_cjk()
+        ev_list = [e for e in (events or ()) if isinstance(e, dict)]
+        kinds = [str(e.get("kind") or "") for e in ev_list]
+        if "turn.settled" in kinds:
+            settled = next((e for e in reversed(ev_list) if e.get("kind") == "turn.settled"), {})
+            src = str((settled.get("data") or {}).get("source") or settled.get("source") or "")
+            if src in ("dialogue", "send"):
+                return (
+                    "我刚才把这段话发出去了，接下来我要想想之后要做什么，或者有没有什么我自己的念头想顺手琢磨一下……"
+                    if zh else
+                    "I just sent that out — now I want to think about what comes next, or whether there's anything on my own mind I want to look into..."
+                )
+            return (
+                "我前面的事情做完了，接下来我要想想之后要做什么……"
+                if zh else
+                "I just finished what I was doing, and now I want to think about what I'm going to do next..."
+            )
+        if "world.ready" in kinds:
+            return (
+                "我刚上线，我要看看周围有什么动静，想想接下来我要做什么……"
+                if zh else
+                "I'm online now — I want to look around and think about what I want to do next..."
+            )
+        if any(k in ("calendar.due", "intention.due") for k in kinds):
+            return (
+                "我之前记着这件事差不多到点了，我要接着往下想想……"
+                if zh else
+                "I had this on my mind for now, so I want to pick it back up..."
+            )
+        if any(k and k != "turn.settled" for k in kinds):
+            return (
+                "我看到那边刚来了新动静，我要先看看是怎么回事……"
+                if zh else
+                "I just noticed something new over there, so I want to take a look at what's going on..."
+            )
+        return (
+            "我安静待了一会儿了，现在我要随便看看周边有什么动静，或者想想接下来我要做什么……"
+            if zh else
+            "I've been quiet for a bit, and now I want to look around or think about what I want to do next..."
+        )
+
     def wake(self, why, events, *, summary=None, silent_only: bool = False, extra_context: dict | None = None):
-        """Autonomous wake turn for this chat: thinking is private/silent by default; explicit
-        communication uses `send(...)` / `react(...)` / `set_presence(...)`. When `silent_only=True`
-        (e.g. quiet learning review), outward sends and reactions are also refused."""
+        """Autonomous internal thought continuation for this chat: thinking is private by default;
+        explicit expression uses `send(...)` / `react(...)` / `set_presence(...)`. Uses explicit
+        first-person Prefill-Thought stems with `sender="internal"` (no `"Message from the user:"`
+        or mechanical trigger wrappers). When `silent_only=True`, sends and reactions are refused."""
         self._job_kind = "wake"
         self._silent_only = bool(silent_only)
         self._wake_restart_resume = bool(
@@ -1756,14 +1831,35 @@ class Session:
                         stamped_events.append({**ev, "at": _format_clock(ev["time"])})
                     else:
                         stamped_events.append(ev)
-                told = {"trigger": why, "now": _format_clock(now_ts), "events": stamped_events}
-                if summary:
-                    told["older_events_summary"] = summary
-                if isinstance(extra_context, dict) and extra_context:
-                    told.update(extra_context)
                 self._event("woken", why=why, events=len(stamped_events), **({"summarized": True} if summary else {}))
-                prompt = "[Self-triggered by my behavior tree]\n" + json.dumps(told, ensure_ascii=False)
-                result = self._execute_turn(prompt)
+
+                if self._wake_restart_resume:
+                    prompt = f"[{_format_clock(now_ts)}] " + (
+                        str(extra_context.get("resume_note") or "")
+                        if isinstance(extra_context, dict) and extra_context.get("resume_note")
+                        else "Resuming interrupted work seamlessly from where I left off."
+                    )
+                    result = self._execute_turn(prompt, sender="internal")
+                    return None if silent_only else result
+
+                stem = self._prefill_thought_stem(why, stamped_events, extra_context)
+                visible_events = [
+                    e for e in stamped_events
+                    if not (isinstance(e, dict) and e.get("kind") == "turn.settled")
+                ]
+                blocks = [f"[{_format_clock(now_ts)}]"]
+                if visible_events:
+                    blocks.append(json.dumps(visible_events, ensure_ascii=False))
+                if summary:
+                    blocks.append(str(summary))
+                if isinstance(extra_context, dict):
+                    if extra_context.get("reflex_miss") and extra_context.get("tree_outline"):
+                        blocks.append("Behavior tree outline (for optional adaptation):\n" + str(extra_context["tree_outline"]))
+                    elif extra_context.get("note"):
+                        blocks.append(str(extra_context["note"]))
+                blocks.append(stem)
+                prompt = "\n\n".join(b for b in blocks if b)
+                result = self._execute_turn(prompt, sender="internal", prefill=stem)
                 return None if silent_only else result
         finally:
             self._silent_only = False
