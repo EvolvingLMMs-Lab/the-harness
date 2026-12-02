@@ -21,13 +21,28 @@ the-harness mcp test files          # connects once and lists its tools
 the-harness mcp get files
 the-harness mcp disable files       # off without removing it; enable switches it on again
 the-harness mcp remove files
+the-harness mcp browse              # the directory; with words, the MCP Registry's that match too
+the-harness mcp install linear      # one of it; one that signs in opens your browser
+the-harness mcp install --value BRAVE_API_KEY=... brave-search
+the-harness mcp import claude_desktop_config.json   # the servers of the JSON other tools keep
+the-harness mcp edit --env API_KEY=new files        # change one; what is not given stays
+the-harness mcp tools --off delete_note notes       # turn tools off; --on turns them on
+the-harness mcp login notes         # sign in again, in your browser; logout forgets it
 ```
 
 A server is a name with a URL (streamable HTTP) or, after `--`, a command started on this
 computer (stdio). The values of `--env` and `--header` are kept with your credentials and
 never listed. A server you add may be called by the agent with all its tools; `--tools a,b`
 grants only those. `the-harness mcp test NAME` says why a server does not answer and what to do.
-The app's **Settings → Connectors** does the same, and so does Python:
+
+A server at an address that asks for a sign-in (OAuth, as most hosted servers do) is signed
+in to in your browser: The Harness registers itself with the server's authorization server,
+opens its consent page, and keeps the tokens with your credentials, renewing them as they
+expire. A server whose authorization server does not register clients itself, such as
+GitHub's, takes a token as a header instead.
+
+The app's **Customizations → MCP & Connectors** and the terminal's `/mcp` do the same, and so
+does Python:
 
 ```python
 from harness.sdk import connectors
@@ -86,18 +101,25 @@ already dispatched remote effect. Owned stdio processes close with the task.
 
 ## MCP servers in the app
 
-**Settings → Connectors** adds a server:
+**Customizations → MCP & Connectors** has two halves:
 
-- **From the list**: Fetch (web pages as text; needs [uv](https://docs.astral.sh/uv/)),
-  Filesystem (one folder; needs Node.js), GitHub (a personal access token), Brave
-  Search (an API key; needs Node.js), Playwright (a browser of its own; needs Node.js),
-  Notion (an integration token; needs Node.js).
-- **Your own server**: the command that starts it on this computer (stdio), or its URL
-  (HTTP), with its environment variables or headers. A command is added only after you
-  confirm it.
+- **Directory**: servers added in one click, such as Linear, Notion, Atlassian, Figma,
+  GitHub, Sentry, Playwright and Context7, by kind. **+** adds one. A server that needs
+  nothing is connected there and then. One that signs in opens your browser at its consent
+  page and is connected once you agree. One that needs a key (GitHub's token, Brave Search's
+  API key) asks for that, with a link to get one. A local one says when the program it runs
+  with (Node.js, [uv](https://docs.astral.sh/uv/)) is missing. A search also lists the
+  servers of the official [MCP Registry](https://registry.modelcontextprotocol.io) that
+  match; those are published by others.
+- **Installed**: each server with its state (its tools, sign-in needed, failed, off), a
+  switch, and a menu to test, edit, sign in or out, and remove. Each of its tools has a
+  switch: the agent neither sees nor calls a tool switched off.
 
-**Tools** starts the server and lists its tools; switch off the ones the agent should not
-use. Keys and tokens stay under `[keys]` in `~/.harness/config.toml`. The agent's programs reach
+**Add** also takes a server by hand: the command that starts it on this computer (stdio),
+its URL (HTTP), or the JSON other tools keep (`mcpServers` of Claude Desktop, Cursor and
+Claude Code, `servers` of VS Code). **Settings → Integrations** lists the same servers.
+
+Keys and tokens stay under `[keys]` in `~/.harness/config.toml`. The agent's programs reach
 the servers through The Harness, which adds the keys, and never see them.
 
 The app allows reviewed read tools from the Fetch, Filesystem and Brave Search catalog

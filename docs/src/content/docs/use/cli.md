@@ -40,7 +40,7 @@ another model of the model list for that chat. Ctrl+C stops the turn.
 | `the-harness logs [NAME] [-n N] [-f]` | the last lines of a log (default: the session host's); `the-harness logs list` shows the logs there are |
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | the session host: how it runs, start or stop it, start it at login |
 | `the-harness usage`, `the-harness calendar`, `the-harness agent`, `the-harness library` | an identity's spending, calendar, the identities themselves and what one learned ([Identities](/docs/use/identities/), [Spending](/docs/use/spending/)) |
-| `the-harness channels`, `the-harness mcp`, `the-harness agents`, `the-harness skills` | what it is connected to; each takes `list`, `add`, `remove` and `test` ([Connect MCP servers and Agent Skills](/docs/extend/mcp/)) |
+| `the-harness channels`, `the-harness mcp`, `the-harness agents`, `the-harness skills` | what it is connected to; each takes `list`, `add`, `remove` and `test`, and `mcp` also `browse`, `install`, `import`, `edit`, `tools`, `login` and `logout` ([Connect MCP servers and Agent Skills](/docs/extend/mcp/)) |
 | `the-harness update` | update The Harness and the installed packages |
 | `the-harness completion bash \| zsh \| fish` | print a completion script: `the-harness completion bash >> ~/.bashrc` |
 

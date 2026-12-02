@@ -30,7 +30,7 @@ the-harness -r "trip notes"              # go on with a chat, by its id or title
 | `the-harness logs [NAME] [-n N] [-f]` | 一个日志的最后几行（默认是会话宿主的）；`the-harness logs list` 列出有哪些日志 |
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | 会话宿主：它怎么运行、启动或停止它、登录时启动它 |
 | `the-harness usage`、`the-harness calendar`、`the-harness agent`、`the-harness library` | 一个身份的花费、日历、身份本身，以及它学到的东西（[身份](/docs/zh-cn/use/identities/)、[花费](/docs/zh-cn/use/spending/)） |
-| `the-harness channels`、`the-harness mcp`、`the-harness agents`、`the-harness skills` | 它接入的东西；每一类都有 `list`、`add`、`remove` 和 `test`（[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/)） |
+| `the-harness channels`、`the-harness mcp`、`the-harness agents`、`the-harness skills` | 它接入的东西；每一类都有 `list`、`add`、`remove` 和 `test`，`mcp` 另有 `browse`、`install`、`import`、`edit`、`tools`、`login` 和 `logout`（[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/)） |
 | `the-harness update` | 更新 The Harness 和已安装的扩展包 |
 | `the-harness completion bash \| zsh \| fish` | 打印补全脚本：`the-harness completion bash >> ~/.bashrc` |
 

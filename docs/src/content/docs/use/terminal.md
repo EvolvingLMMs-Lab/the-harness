@@ -120,7 +120,7 @@ The lists that open over the whole terminal (`/model`, `/resume`, `/config`, `/s
 | `/artifacts [name]` (`/artifact`) | browse and read this chat's Markdown artifacts (plans, specs) and **Approve & Proceed** on plans awaiting approval |
 | `/rewind [N]` (`/undo`) | rewind this chat to an earlier message (optionally restoring project files) |
 | `/skills [sources]` | the skills it has; each skill is also a command, `/name`; `sources`: where skills come from |
-| `/mcp`, `/acp` (`/external-agents`) | the MCP servers and the external agents: list, add, test, remove |
+| `/mcp`, `/acp` (`/external-agents`) | the MCP servers (each with its state; added from the directory or by hand; signed in to in the browser; their tools switched on and off) and the external agents: list, add, test, remove |
 | `/agent` (`/profile`) | the identities: use, new, rename, delete |
 | `/library` | what it learned: skills, its tree of reactions, memory |
 | `/agents [on]` | the sub-agents of this conversation: open one, stop one; `on` lets it start them |

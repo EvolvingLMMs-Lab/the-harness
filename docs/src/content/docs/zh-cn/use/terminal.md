@@ -120,7 +120,7 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 | `/artifacts [name]`（`/artifact`） | 浏览和阅读当前对话的 Markdown 产物（计划、规格），并对等待批准的计划执行 **Approve & Proceed** |
 | `/rewind [N]`（`/undo`） | 回退到当前对话中较早的某条消息（可选恢复项目文件） |
 | `/skills [sources]` | 它有的技能；每个技能也是一条命令 `/名字`；`sources`：技能从哪里来 |
-| `/mcp`、`/acp`（`/external-agents`） | MCP 服务和外部 agent：列出、添加、测试、删除 |
+| `/mcp`、`/acp`（`/external-agents`） | MCP 服务（显示各自的状态；从目录或手动添加；在浏览器里登录；逐个开关工具）和外部 agent：列出、添加、测试、删除 |
 | `/agent`（`/profile`） | 身份：切换、新建、改名、删除 |
 | `/library` | 它学到的东西：技能、反射树、记忆 |
 | `/agents [on]` | 这个对话的子 agent：打开其中一个、停掉其中一个；`on` 允许它启动子 agent |

@@ -199,8 +199,10 @@ added to what was spent.
   packages installed, then walks through what that package asks for: its fields, signing in,
   the groups to join, and binding you as the owner with a one-time code. With no channel
   package installed, the page says where to get one (**Settings › Packages**).
-- **MCP servers** are added as a command on this computer or as an address. A server is
-  connected once when added and its tools are listed; **Test** connects again.
+- **MCP servers** are added from a directory in one click (one that signs in opens your
+  browser), or by hand as a command, an address or JSON. Each shows its state and its tools,
+  each tool with a switch. **Customizations → MCP & Connectors** is the same list with the
+  directory beside it.
 - **External agents** are other agents on this computer that speak ACP. One that is signed in
   can be chosen as a model.
 - **Skill sources** are folders, repositories or addresses that hold skills. **Look first**

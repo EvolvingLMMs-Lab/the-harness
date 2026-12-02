@@ -19,9 +19,20 @@ the-harness mcp test files          # connects once and lists its tools
 the-harness mcp get files
 the-harness mcp disable files       # off without removing it; enable switches it on again
 the-harness mcp remove files
+the-harness mcp browse              # 目录；带上关键词时，也列出 MCP Registry 里匹配的
+the-harness mcp install linear      # 从目录添加；需要登录的会打开你的浏览器
+the-harness mcp install --value BRAVE_API_KEY=... brave-search
+the-harness mcp import claude_desktop_config.json   # 导入别的工具保存的 JSON 里的服务器
+the-harness mcp edit --env API_KEY=new files        # 修改一个；没给的保持不变
+the-harness mcp tools --off delete_note notes       # 关掉工具；--on 重新打开
+the-harness mcp login notes         # 在浏览器里重新登录；logout 忘掉登录
 ```
 
-一个服务器就是一个名字加一个 URL（streamable HTTP），或者在 `--` 之后给出一条在这台电脑上启动的命令（stdio）。`--env` 和 `--header` 的值和你的凭据存在一起，任何地方都不会列出。你添加的服务器，agent 可以调用它的全部工具；`--tools a,b` 只授权这几个。`the-harness mcp test NAME` 会说明服务器为什么没有应答、该怎么办。app 的 **Settings → Connectors** 做同样的事，Python 也一样：
+一个服务器就是一个名字加一个 URL（streamable HTTP），或者在 `--` 之后给出一条在这台电脑上启动的命令（stdio）。`--env` 和 `--header` 的值和你的凭据存在一起，任何地方都不会列出。你添加的服务器，agent 可以调用它的全部工具；`--tools a,b` 只授权这几个。`the-harness mcp test NAME` 会说明服务器为什么没有应答、该怎么办。
+
+按地址连接、需要登录的服务器（OAuth，大多数托管服务器都是这样）在你的浏览器里登录：The Harness 向服务器的授权服务器注册自己，打开它的授权页，把 token 和你的凭据存在一起，过期前自动续期。授权服务器不允许客户端自行注册的服务器（比如 GitHub 的）改用请求头里的 token。
+
+app 的 **自定义 → MCP 与连接器** 和终端的 `/mcp` 做同样的事，Python 也一样：
 
 ```python
 from harness.sdk import connectors
@@ -70,15 +81,14 @@ content 中的图像自动附加到下一次模型观察。检查原生错误和
 
 ## 在 app 中添加 MCP 服务器
 
-**Settings → Connectors** 用于添加服务器：
+**自定义 → MCP 与连接器** 分两部分：
 
-- **From the list**：Fetch（以文本形式获取网页；需要 [uv](https://docs.astral.sh/uv/)）、Filesystem（一个文件夹；需要
-  Node.js）、GitHub（一个个人访问 token）、Brave Search（一个 API key；需要 Node.js）、Playwright（一个独立的浏览器；需要
-  Node.js）、Notion（一个集成 token；需要 Node.js）。
-- **Your own server**：在这台电脑上启动它的命令（stdio），或它的 URL（HTTP），以及它的环境变量或请求头。命令要经你确认后才会添加。
+- **目录**：一键添加的服务器，比如 Linear、Notion、Atlassian、Figma、GitHub、Sentry、Playwright 和 Context7，按类别排列。点 **+** 添加：不需要登录的当场连上；需要登录的打开你的浏览器到它的授权页，你同意后就连上；需要密钥的（GitHub 的 token、Brave Search 的 API key）只问这一项，并附上获取的链接。在本机运行的服务器缺少它依赖的程序（Node.js、[uv](https://docs.astral.sh/uv/)）时会标出来。搜索时还会列出官方 [MCP Registry](https://registry.modelcontextprotocol.io) 里匹配的服务器，它们由其他人发布。
+- **已安装**：每个服务器显示它的状态（工具数、需要登录、连接失败、已关闭）、一个开关，以及测试、编辑、登录或退出登录、移除的菜单。它的每个工具都有开关：关掉的工具，agent 既看不到也调不了。
 
-**Tools** 会启动服务器并列出它的工具；关掉 agent 不应使用的那些。密钥和 token 保存在 `~/.harness/config.toml` 的
-`[keys]` 下。agent 的程序通过 The Harness 访问服务器，由 The Harness 附上密钥，程序本身永远看不到密钥。
+**添加** 也能手动添加：在这台电脑上启动它的命令（stdio）、它的 URL（HTTP），或别的工具保存的 JSON（Claude Desktop、Cursor 和 Claude Code 的 `mcpServers`，VS Code 的 `servers`）。**设置 → 连接与扩展** 列出的是同样的服务器。
+
+密钥和 token 保存在 `~/.harness/config.toml` 的 `[keys]` 下。agent 的程序通过 The Harness 访问服务器，由 The Harness 附上密钥，程序本身永远看不到密钥。
 
 App 允许调用目录中 Fetch、Filesystem 和 Brave Search 连接器经过审查的只读工具。Brave Search 支持网页搜索和本地搜索。
 自定义连接器和目录中的其他工具仍可列出，但列出的工具也可能在弹出审批提示前被拒绝。服务器提供的 `readOnlyHint` 等注解不能授予调用权限。 添加自定义连接器时，可信操作者可以通过 `read_only_tools` 指定已审查的工具名。
