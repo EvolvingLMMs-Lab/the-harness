@@ -726,6 +726,7 @@ function resetIdentitySessionState(nextIdentity = null) {
     clearTimeout(timer)
     closeChatStream()
     pulling = null
+    ticking = null
     for (const k of Object.keys(lastSseBusyAt)) delete lastSseBusyAt[k]
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
@@ -784,13 +785,14 @@ async function useIdentity(id) {
     const target = (app.identities || []).find((i) => i.id === id)
     const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '' })
     settings.follow()
-    await loadIdentity()
+    const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
+    if (preloaded) await loadIdentity(preloaded)
+    else await loadIdentity()
     if (identityEpoch !== epoch) return
-    await refreshList()
-    if (identityEpoch !== epoch) return
-    await slow()
-    if (identityEpoch !== epoch) return
-    openChat('main')
+    const listTask = refreshList()
+    const chatTask = openChat('main')
+    slow({ skipIdentities: true })
+    await Promise.all([listTask, chatTask])
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
@@ -822,7 +824,10 @@ app.newIdentity = newIdentity
 // ── following the life: the list, the life, the approvals ──
 let ticking = null
 function tick() {
-    if (!ticking) ticking = list().finally(() => { ticking = null })
+    if (!ticking) {
+        const p = list().finally(() => { if (ticking === p) ticking = null })
+        ticking = p
+    }
     return ticking
 }
 // the list as it is after what was just done (not a read that was already on its way)
@@ -851,13 +856,13 @@ async function list() {
     else sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
 }
-async function slow() {
+async function slow({ skipIdentities = false } = {}) {
     const id = app.identity.id
     if (!id) return
     const [usage, learned, idRows] = await Promise.all([
         get('/api/agent/usage', { identity: id }),
         get('/api/agent/learned', { identity: id }),
-        get('/api/agent/identities'),
+        skipIdentities ? null : get('/api/agent/identities'),
         composer.loadSources(),
     ])
     if (app.identity.id !== id) return

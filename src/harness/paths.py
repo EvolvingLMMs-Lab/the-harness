@@ -73,6 +73,17 @@ def data() -> Path:
 
 
 _PACKAGES: dict = {}
+_PACKAGES_VERSION: int = 0
+
+
+def packages_cache_key() -> tuple[str | None, str | None, int]:
+    """Current cache key for package discovery (changes on env or packages_changed())."""
+    return (os.environ.get(PACKAGES_ENV), os.environ.get(DATA_ENV), _PACKAGES_VERSION)
+
+
+def packages_ready() -> bool:
+    """Whether packages() has cached the current environment's full package list."""
+    return (os.environ.get(PACKAGES_ENV), os.environ.get(DATA_ENV)) in _PACKAGES
 
 
 def packages() -> list:
@@ -114,7 +125,9 @@ def packages() -> list:
 def packages_changed() -> None:
     """Read the packages again on the next packages(): one was installed, removed, enabled
     or disabled (harness.packages.activate)."""
+    global _PACKAGES_VERSION
     _PACKAGES.clear()
+    _PACKAGES_VERSION += 1
 
 
 def package_roots() -> list[Path]:

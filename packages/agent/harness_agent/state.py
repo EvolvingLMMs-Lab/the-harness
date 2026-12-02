@@ -1108,16 +1108,9 @@ class Identity:
     def invalidate_workspace_usage(self) -> None:
         self._ws_usage_cache = None
 
-    def workspace_usage_bytes(self, *, force: bool = False) -> int:
-        """Recursive byte count inside `workspace_dir` (skipping symlinks; 5s TTL cache)."""
-        ws = self.workspace_dir(create=False)
-        key = str(ws)
-        now = time.monotonic()
-        cached = getattr(self, "_ws_usage_cache", None)
-        if not force and cached is not None and cached[0] == key and (now - cached[1]) < 5.0:
-            return cached[2]
+    @staticmethod
+    def _scan_workspace_bytes(ws: Path) -> int:
         if not ws.is_dir():
-            self._ws_usage_cache = (key, now, 0)
             return 0
         total = 0
         stack = [ws]
@@ -1137,6 +1130,33 @@ class Identity:
                             continue
             except OSError:
                 continue
+        return total
+
+    def workspace_usage_bytes(self, *, force: bool = False) -> int:
+        """Recursive byte count inside `workspace_dir` (skipping symlinks; 30s TTL with
+        non-blocking stale-while-revalidate refresh once primed)."""
+        ws = self.workspace_dir(create=False)
+        key = str(ws)
+        now = time.monotonic()
+        cached = getattr(self, "_ws_usage_cache", None)
+        if not force and cached is not None and cached[0] == key:
+            if (now - cached[1]) < 30.0:
+                return cached[2]
+            if not getattr(self, "_ws_usage_refreshing", False):
+                import threading
+
+                self._ws_usage_refreshing = True
+
+                def _refresh() -> None:
+                    try:
+                        total = self._scan_workspace_bytes(ws)
+                        self._ws_usage_cache = (key, time.monotonic(), total)
+                    finally:
+                        self._ws_usage_refreshing = False
+
+                threading.Thread(target=_refresh, name=f"ws-usage-{self.id}", daemon=True).start()
+            return cached[2]
+        total = self._scan_workspace_bytes(ws)
         self._ws_usage_cache = (key, now, total)
         return total
 

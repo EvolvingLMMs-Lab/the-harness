@@ -321,6 +321,7 @@ class _Schema(Mapping):
     def __init__(self, core):
         self._core = core
         self._cache = (None, core)
+        self._root_key = None
         self._checks = {}
 
     @staticmethod
@@ -335,9 +336,12 @@ class _Schema(Mapping):
                        row.get("shown", True) is not False, row.get("advanced") is True)
 
     def _sections(self) -> dict:
-        from .paths import find
+        from . import paths
 
-        files = tuple(find("settings.toml"))
+        cache_key = paths.packages_cache_key()
+        if self._root_key is not None and cache_key == self._root_key:
+            return self._cache[1]
+        files = tuple(paths.find("settings.toml"))
         if files != self._cache[0]:
             sections = dict(self._core)
             checks = {}
@@ -351,6 +355,7 @@ class _Schema(Mapping):
                         checks.update({(section, key): row["check"] for key, row in keys.items()
                                        if isinstance(row, dict) and row.get("check")})
             self._cache, self._checks = (files, sections), checks
+        self._root_key = cache_key if paths.packages_ready() else None
         return self._cache[1]
 
     def __getitem__(self, section):

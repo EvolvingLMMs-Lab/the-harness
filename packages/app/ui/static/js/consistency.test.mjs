@@ -189,6 +189,18 @@ test('useIdentity invalidates in-flight pulls/streams with an epoch and updates 
     assert.match(appJs, /if \(!pulling \|\| pulling\.epoch !== epoch\)/, 'pull() must not reuse an in-flight pull from a previous identity epoch')
 })
 
+test('useIdentity avoids serial waterfall and redundant identity list fetches', () => {
+    const appJs = read('js/app.js')
+    const resetFn = appJs.slice(appJs.indexOf('function resetIdentitySessionState('), appJs.indexOf('async function loadIdentity('))
+    assert.match(resetFn, /ticking = null/, 'resetIdentitySessionState must drop any in-flight poll from the previous identity')
+
+    const useFn = appJs.slice(appJs.indexOf('async function useIdentity('), appJs.indexOf('app.switchIdentity = useIdentity'))
+    assert.match(useFn, /loadIdentity\(preloaded\)/, 'useIdentity must reuse identities returned by POST /api/agent/identity')
+    assert.doesNotMatch(useFn, /await\s+slow\(/, 'useIdentity must not block switching to main chat on slow()')
+    assert.match(useFn, /slow\(\{\s*skipIdentities:\s*true\s*\}\)/, 'useIdentity must skip redundant /api/agent/identities in background slow()')
+    assert.match(useFn, /const listTask = refreshList\(\)[\s\S]*const chatTask = openChat\('main'\)/, 'useIdentity must start refreshList and openChat in parallel')
+})
+
 test('native browser occlusion and approval focus share ui.js overlay catalog and avoid recreating ResizeObserver', () => {
     const panelJs = read('js/panel.js')
     assert.match(panelJs, /hasOverlayOccluding\(stageRect\)/, 'panel.js must delegate occlusion check with stageRect to ui.js hasOverlayOccluding')
