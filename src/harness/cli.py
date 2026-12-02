@@ -682,15 +682,16 @@ def _usage(command, message):
     return 2
 
 
-MCP_COMMANDS = ("list", "ls", "add", "import", "edit", "tools", "login", "logout", "get", "remove", "rm", "enable",
-                "disable", "test")
+MCP_COMMANDS = ("list", "ls", "browse", "install", "add", "import", "edit", "tools", "login", "logout", "get", "remove",
+                "rm", "enable", "disable", "test")
 
 
 def _mcp(words) -> int:
-    """harness mcp list | add | import | edit | tools | login | logout | get | remove | enable |
-    disable | test: the MCP servers the agent may use (host/connectors.py), in the forms of
-    `claude mcp` (import takes the JSON other tools keep them in; login signs in to a server
-    that asks for it, in a browser). harness mcp serve, and
+    """harness mcp list | browse | install | add | import | edit | tools | login | logout | get |
+    remove | enable | disable | test: the MCP servers the agent may use (host/connectors.py),
+    in the forms of `claude mcp` (browse and install: the directory, host/mcp_directory.py;
+    import takes the JSON other tools keep them in; login signs in to a server that asks for
+    it, in a browser). harness mcp serve, and
     harness mcp with no command, are the mcp-server package's: The Harness as an MCP server."""
     from .host import connectors
 
@@ -711,6 +712,16 @@ def _mcp(words) -> int:
     add.add_argument("--tools", metavar="A,B", help="only these of its tools may be called (default: all)")
     add.add_argument("name")
     add.add_argument("target", nargs=argparse.REMAINDER, help="its URL, or after -- its command and arguments")
+    browse = commands.add_parser("browse", help="the servers to add in one step; with words, the official MCP "
+                                 "Registry's that match too")
+    browse.add_argument("query", nargs="*")
+    install = commands.add_parser("install", help="add a server of the directory, and sign in to it when it asks",
+                                  epilog="the-harness mcp install linear; the-harness mcp install --value "
+                                         "BRAVE_API_KEY=... brave-search")
+    install.add_argument("--value", action="append", default=[], metavar="INPUT=VALUE",
+                         help="what it asks for (the-harness mcp browse shows it; repeat)")
+    install.add_argument("--no-browser", action="store_true", help="only print the address to sign in at")
+    install.add_argument("name")
     imports = commands.add_parser("import", help="add the servers of a JSON configuration (mcpServers of Claude "
                                   "Desktop, Cursor or Claude Code, servers of VS Code, or one server)",
                                   epilog="the-harness mcp import ~/Library/Application\\ Support/Claude/"
@@ -792,8 +803,42 @@ def _mcp(words) -> int:
         else:
             print(f"  the-harness mcp test {row['name']} connects to it and lists its tools")
         return 0
-    if args.action == "login":
-        begun = connectors.mcp_sign_in(args.name)
+    if args.action == "browse":
+        from .host import mcp_directory
+
+        query = " ".join(args.query)
+        found = mcp_directory.search(query) if query else {"chosen": mcp_directory.entries(), "registry": [], "problem": ""}
+
+        def shown(entry):
+            reach = entry.get("url") or " ".join([entry.get("command") or "", *(entry.get("args") or [])])
+            asks = ", ".join(f"{item['name']}" for item in entry.get("inputs") or [])
+            state = (f"  (added as {entry['installed']})" if entry.get("installed") else
+                     f"  (needs {entry['runs']})" if entry.get("missing") else "")
+            return (f"  {entry['name']:<18} {entry.get('about') or ''}\n  {'':<18} {reach}"
+                    + (f" · sign-in" if entry.get("auth") == "oauth" else "") + (f" · asks {asks}" if asks else "") + state)
+
+        if found["chosen"]:
+            print("\n".join(shown(entry) for entry in found["chosen"]))
+        if found["registry"]:
+            print("From the MCP Registry:\n" + "\n".join(shown(entry) for entry in found["registry"]))
+        if found["problem"]:
+            print(found["problem"], file=sys.stderr)
+        if not found["chosen"] and not found["registry"]:
+            print(f"nothing matches {query!r}: the-harness mcp add NAME URL adds a server by hand")
+        print("  the-harness mcp install NAME adds one")
+        return 0
+    begun = None
+    if args.action == "install":
+        from .host import mcp_directory
+
+        row = mcp_directory.install(args.name, values=pairs(args.value, "=", "input"))
+        print(f"Added {row['transport']} MCP server {row['name']}: {row['target']}")
+        if not row.get("sign_in"):
+            print(f"  the-harness mcp test {row['name']} connects to it and lists its tools")
+            return 0
+        args.name, begun = row["name"], {"url": row["sign_in"]}   # it asks for a sign-in: on to it
+    if args.action in ("login", "install"):
+        begun = begun or connectors.mcp_sign_in(args.name)
         print(f"Sign in to {args.name} in your browser:\n  {begun['url']}", flush=True)
         if not args.no_browser:
             import webbrowser

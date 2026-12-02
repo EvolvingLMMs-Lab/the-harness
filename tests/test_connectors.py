@@ -42,6 +42,9 @@ class Base(TestCase):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
         self.env.start()
+        # An address added without headers is asked whether it wants a sign-in: not on the
+        # network here (test_mcp_oauth asks a server of its own).
+        mock.patch.object(connectors, "_wants_sign_in", return_value=False).start()
 
     def tearDown(self):
         mock.patch.stopall()

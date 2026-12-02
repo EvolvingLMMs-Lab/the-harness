@@ -1,0 +1,406 @@
+# The MCP servers offered in the app's directory, the terminal's /mcp and `the-harness mcp
+# browse` (host/mcp_directory.py reads it). Each is checked: a remote one answered at its
+# address (auth = "oauth": it registers clients itself and is signed in to in a browser;
+# "none": it needs no sign-in; "token": a header it is given), a local one's package is on
+# npm or PyPI. `icon` names a file of packages/app/ui/static/mcp/ (the service's own
+# favicon). An input is asked when it is added: to an environment variable ("env"), a
+# header ("header", after `prefix`) or the command's last argument ("arg").
+
+# -- work ------------------------------------------------------------------------------------
+
+[[server]]
+name = "linear"
+title = "Linear"
+by = "Linear"
+category = "work"
+about = "Issues, projects and comments"
+about_zh = "Issue、项目和评论"
+url = "https://mcp.linear.app/mcp"
+auth = "oauth"
+site = "https://linear.app"
+icon = "linear.png"
+featured = true
+
+[[server]]
+name = "notion"
+title = "Notion"
+by = "Notion"
+category = "work"
+about = "Search, read and edit your pages and databases"
+about_zh = "搜索、阅读和编辑你的页面和数据库"
+url = "https://mcp.notion.com/mcp"
+auth = "oauth"
+site = "https://www.notion.com"
+icon = "notion.png"
+featured = true
+
+[[server]]
+name = "atlassian"
+title = "Atlassian"
+by = "Atlassian"
+category = "work"
+about = "Jira issues and Confluence pages"
+about_zh = "Jira 工单和 Confluence 页面"
+url = "https://mcp.atlassian.com/v1/mcp"
+auth = "oauth"
+site = "https://www.atlassian.com"
+icon = "atlassian.png"
+featured = true
+
+[[server]]
+name = "figma"
+title = "Figma"
+by = "Figma"
+category = "work"
+about = "The designs, components and variables of your files"
+about_zh = "你文件里的设计、组件和变量"
+url = "https://mcp.figma.com/mcp"
+auth = "oauth"
+site = "https://www.figma.com"
+icon = "figma.png"
+featured = true
+
+[[server]]
+name = "canva"
+title = "Canva"
+by = "Canva"
+category = "work"
+about = "Find, create and edit designs"
+about_zh = "查找、创建和编辑设计"
+url = "https://mcp.canva.com/mcp"
+auth = "oauth"
+site = "https://www.canva.com"
+icon = "canva.png"
+
+[[server]]
+name = "monday"
+title = "monday.com"
+by = "monday.com"
+category = "work"
+about = "Boards, items and updates"
+about_zh = "看板、条目和更新"
+url = "https://mcp.monday.com/mcp"
+auth = "oauth"
+site = "https://monday.com"
+icon = "monday.png"
+
+[[server]]
+name = "zapier"
+title = "Zapier"
+by = "Zapier"
+category = "work"
+about = "Actions in the apps connected to your Zapier"
+about_zh = "你在 Zapier 里连接的各个应用的操作"
+url = "https://mcp.zapier.com/api/mcp/mcp"
+auth = "oauth"
+site = "https://zapier.com"
+icon = "zapier.png"
+
+[[server]]
+name = "webflow"
+title = "Webflow"
+by = "Webflow"
+category = "work"
+about = "Sites, pages and CMS collections"
+about_zh = "站点、页面和 CMS 集合"
+url = "https://mcp.webflow.com/mcp"
+auth = "oauth"
+site = "https://webflow.com"
+icon = "webflow.png"
+
+# -- development -------------------------------------------------------------------------------
+
+[[server]]
+name = "github"
+title = "GitHub"
+by = "GitHub"
+category = "dev"
+about = "Repositories, issues, pull requests and code"
+about_zh = "仓库、issue、pull request 和代码"
+url = "https://api.githubcopilot.com/mcp/"
+auth = "token"
+site = "https://github.com"
+icon = "github.png"
+featured = true
+
+[[server.input]]
+name = "Authorization"
+to = "header"
+prefix = "Bearer "
+secret = true
+label = "Personal access token"
+label_zh = "个人访问令牌"
+get = "https://github.com/settings/personal-access-tokens/new"
+
+[[server]]
+name = "sentry"
+title = "Sentry"
+by = "Sentry"
+category = "dev"
+about = "Errors, issues and their traces"
+about_zh = "错误、问题和它们的调用链"
+url = "https://mcp.sentry.dev/mcp"
+auth = "oauth"
+site = "https://sentry.io"
+icon = "sentry.png"
+featured = true
+
+[[server]]
+name = "vercel"
+title = "Vercel"
+by = "Vercel"
+category = "dev"
+about = "Projects, deployments and their logs"
+about_zh = "项目、部署和日志"
+url = "https://mcp.vercel.com"
+auth = "oauth"
+site = "https://vercel.com"
+icon = "vercel.png"
+
+[[server]]
+name = "supabase"
+title = "Supabase"
+by = "Supabase"
+category = "dev"
+about = "Projects, databases and SQL"
+about_zh = "项目、数据库和 SQL"
+url = "https://mcp.supabase.com/mcp"
+auth = "oauth"
+site = "https://supabase.com"
+
+[[server]]
+name = "neon"
+title = "Neon"
+by = "Neon"
+category = "dev"
+about = "Postgres projects, branches and queries"
+about_zh = "Postgres 项目、分支和查询"
+url = "https://mcp.neon.tech/mcp"
+auth = "oauth"
+site = "https://neon.com"
+icon = "neon.png"
+
+[[server]]
+name = "prisma"
+title = "Prisma"
+by = "Prisma"
+category = "dev"
+about = "Prisma Postgres databases and migrations"
+about_zh = "Prisma Postgres 数据库和迁移"
+url = "https://mcp.prisma.io/mcp"
+auth = "oauth"
+site = "https://www.prisma.io"
+icon = "prisma.png"
+
+[[server]]
+name = "playwright"
+title = "Playwright"
+by = "Microsoft"
+category = "dev"
+about = "A browser it drives: open pages, click, type, take screenshots"
+about_zh = "它能操作的浏览器：打开网页、点击、输入、截图"
+command = "npx"
+args = ["-y", "@playwright/mcp@latest"]
+site = "https://github.com/microsoft/playwright-mcp"
+icon = "playwright.svg"
+featured = true
+
+[[server]]
+name = "chrome-devtools"
+title = "Chrome DevTools"
+by = "Google"
+category = "dev"
+about = "Debug pages in Chrome and measure their performance"
+about_zh = "在 Chrome 里调试网页、测量性能"
+command = "npx"
+args = ["-y", "chrome-devtools-mcp@latest"]
+site = "https://github.com/ChromeDevTools/chrome-devtools-mcp"
+icon = "chrome-devtools.png"
+
+[[server]]
+name = "git"
+title = "Git"
+by = "Model Context Protocol"
+category = "dev"
+about = "Read and change the git repositories on this computer"
+about_zh = "读取和修改这台电脑上的 git 仓库"
+command = "uvx"
+args = ["mcp-server-git"]
+site = "https://github.com/modelcontextprotocol/servers/tree/main/src/git"
+icon = "mcp.svg"
+
+# -- docs and search ---------------------------------------------------------------------------
+
+[[server]]
+name = "context7"
+title = "Context7"
+by = "Upstash"
+category = "docs"
+about = "Current documentation and code examples of libraries"
+about_zh = "各种库的最新文档和代码示例"
+url = "https://mcp.context7.com/mcp"
+auth = "none"
+site = "https://context7.com"
+icon = "context7.png"
+featured = true
+
+[[server]]
+name = "deepwiki"
+title = "DeepWiki"
+by = "Cognition"
+category = "docs"
+about = "Questions about public GitHub repositories"
+about_zh = "回答关于公开 GitHub 仓库的问题"
+url = "https://mcp.deepwiki.com/mcp"
+auth = "none"
+site = "https://deepwiki.com"
+
+[[server]]
+name = "huggingface"
+title = "Hugging Face"
+by = "Hugging Face"
+category = "docs"
+about = "Models, datasets, Spaces and papers"
+about_zh = "模型、数据集、Spaces 和论文"
+url = "https://huggingface.co/mcp"
+auth = "none"
+site = "https://huggingface.co"
+icon = "huggingface.png"
+
+[[server]]
+name = "cloudflare-docs"
+title = "Cloudflare Docs"
+by = "Cloudflare"
+category = "docs"
+about = "Search Cloudflare's documentation"
+about_zh = "搜索 Cloudflare 的文档"
+url = "https://docs.mcp.cloudflare.com/mcp"
+auth = "none"
+site = "https://developers.cloudflare.com"
+icon = "cloudflare.png"
+
+[[server]]
+name = "exa"
+title = "Exa"
+by = "Exa"
+category = "docs"
+about = "Web search and the contents of pages"
+about_zh = "网页搜索和网页内容"
+url = "https://mcp.exa.ai/mcp"
+auth = "none"
+site = "https://exa.ai"
+icon = "exa.png"
+
+[[server]]
+name = "brave-search"
+title = "Brave Search"
+by = "Brave"
+category = "docs"
+about = "Web, news and image search"
+about_zh = "网页、新闻和图片搜索"
+command = "npx"
+args = ["-y", "@brave/brave-search-mcp-server"]
+site = "https://github.com/brave/brave-search-mcp-server"
+icon = "brave-search.png"
+
+[[server.input]]
+name = "BRAVE_API_KEY"
+to = "env"
+secret = true
+label = "API key"
+label_zh = "API 密钥"
+get = "https://brave.com/search/api/"
+
+[[server]]
+name = "fetch"
+title = "Fetch"
+by = "Model Context Protocol"
+category = "docs"
+about = "Read a web page as text"
+about_zh = "把网页读成文本"
+command = "uvx"
+args = ["mcp-server-fetch"]
+site = "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch"
+icon = "mcp.svg"
+
+# -- payments and support ----------------------------------------------------------------------
+
+[[server]]
+name = "stripe"
+title = "Stripe"
+by = "Stripe"
+category = "business"
+about = "Customers, payments and invoices"
+about_zh = "客户、付款和发票"
+url = "https://mcp.stripe.com"
+auth = "oauth"
+site = "https://stripe.com"
+icon = "stripe.png"
+
+[[server]]
+name = "paypal"
+title = "PayPal"
+by = "PayPal"
+category = "business"
+about = "Invoices, orders and transactions"
+about_zh = "发票、订单和交易"
+url = "https://mcp.paypal.com/mcp"
+auth = "oauth"
+site = "https://www.paypal.com"
+icon = "paypal.png"
+
+[[server]]
+name = "square"
+title = "Square"
+by = "Square"
+category = "business"
+about = "Payments, orders and the catalog"
+about_zh = "付款、订单和商品目录"
+url = "https://mcp.squareup.com/mcp"
+auth = "oauth"
+site = "https://squareup.com"
+icon = "square.png"
+
+[[server]]
+name = "intercom"
+title = "Intercom"
+by = "Intercom"
+category = "business"
+about = "Conversations and contacts"
+about_zh = "对话和联系人"
+url = "https://mcp.intercom.com/mcp"
+auth = "oauth"
+site = "https://www.intercom.com"
+
+# -- on this computer --------------------------------------------------------------------------
+
+[[server]]
+name = "filesystem"
+title = "Filesystem"
+by = "Model Context Protocol"
+category = "local"
+about = "Read and write the files of one folder"
+about_zh = "读写一个文件夹里的文件"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem"]
+site = "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem"
+icon = "mcp.svg"
+
+[[server.input]]
+name = "folder"
+to = "arg"
+label = "Folder"
+label_zh = "文件夹"
+placeholder = "~/Documents"
+
+[[server]]
+name = "time"
+title = "Time"
+by = "Model Context Protocol"
+category = "local"
+about = "The time, and between time zones"
+about_zh = "当前时间和时区换算"
+command = "uvx"
+args = ["mcp-server-time"]
+site = "https://github.com/modelcontextprotocol/servers/tree/main/src/time"
+icon = "mcp.svg"

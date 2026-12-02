@@ -1453,11 +1453,24 @@ class TaskHandler(Handler):
 
         self._json({"servers": connectors.mcp_servers(self.server.app.directory)})
 
+    def get_app_mcp_directory(self, query):
+        """The MCP servers to add in one step (host/mcp_directory.py): {categories, chosen},
+        and with `q`, what matches it, of the chosen ones and of the official MCP Registry."""
+        from . import mcp_directory
+
+        directory = self.server.app.directory
+        words = (query.get("q") or [""])[0]
+        found = mcp_directory.search(words, directory=directory) if words.strip() else \
+            {"chosen": mcp_directory.entries(directory), "registry": [], "problem": ""}
+        self._json({"categories": [{"id": key, "en": en, "zh": zh} for key, en, zh in mcp_directory.CATEGORIES],
+                    **found})
+
     def post_app_mcp(self, body):
         """{action: add | update | remove | enable | disable | tools | test | parse | signin |
         signout, name, ...}: the servers after it, and `result` (test: the server's tools;
-        parse: the servers of `json`, not added; signin: the address to open in a browser,
-        whose outcome the servers' `auth` says). add takes `command` (with `args`) or `url`,
+        parse: the servers of `json`, not added; install: a server of the directory (`name`,
+        or `entry` from its search) with its `values`, and `sign_in` when it asks for one;
+        signin: the address to open in a browser, whose outcome the servers' `auth` says). add takes `command` (with `args`) or `url`,
         and `env`, `headers`, `tools`, `title`, `auth` (without `name` it is named after what
         it is); update takes what changes of these; tools takes `off`, the tools turned off."""
         from . import connectors
@@ -1479,6 +1492,11 @@ class TaskHandler(Handler):
             result = connectors.mcp_tools(name, body.get("off") or (), directory)
         elif action == "parse":
             result = connectors.mcp_from_json(body.get("json"), directory)
+        elif action == "install":
+            from . import mcp_directory
+
+            result = mcp_directory.install(name, entry=body.get("entry"), values=body.get("values"),
+                                           title=body.get("title"), directory=directory)
         elif action == "signin":
             result = connectors.mcp_sign_in(name, directory)
         elif action == "signout":
@@ -1491,7 +1509,7 @@ class TaskHandler(Handler):
             result = connectors.mcp_test(name, directory)
         else:
             raise Problem(f"no action {action!r} for MCP servers", "the actions are add, update, remove, enable, "
-                          "disable, tools, test, parse, signin and signout", code="no_action")
+                          "disable, tools, test, parse, install, signin and signout", code="no_action")
         self._json({"servers": connectors.mcp_servers(directory), "result": result})
 
     def get_app_acp(self, query):
