@@ -52,9 +52,25 @@ def background(server):
 def _life(server, body):
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is None:
-        raise Problem("the agent's life does not run in this session host", "the-harness host restart starts it; "
+        problems = server.problems() if hasattr(server, "problems") else {}
+        reason = problems.get("agent") if isinstance(problems, dict) else None
+        what = (f"the agent's life does not run in this session host ({reason})"
+                if reason else "the agent's life does not run in this session host")
+        raise Problem(what, "the-harness host restart starts it; "
                       "the-harness doctor says what is missing", code="no_life")
     return service.life(_identity(body).id)
+
+
+def recover(server, body):
+    """POST {identity?, diagnose?}: deterministically self-heal corrupt runtime state and
+    restart the agent background service in-process; when `diagnose` is true and the
+    service is still down, run a bounded Life-free agent diagnosis/repair turn."""
+    from .recover import recover_host
+
+    ident = body.get("identity")
+    if isinstance(ident, list):
+        ident = ident[0] if ident else None
+    return recover_host(server, identity=ident, diagnose=bool(body.get("diagnose")))
 
 
 def dialogue(server, body):
@@ -1056,7 +1072,8 @@ def worktree(server, body):
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "take": take, "calendar": calendar, "summary": summary,
        "settings": settings, "approvals": approvals, "notifications": notifications, "life": life, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "opened": opened,
        "queue": queue, "stop": stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
-       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage}
+       "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
+       "recover": recover}
 
 
 def identity(name=None, ask=None) -> dict:

@@ -67,7 +67,7 @@ from .learning import Learning
 from .policy_compiler import PolicyCompiler
 from .scope import Scope, can_read_scope, can_write_folder, find_command_foreign_place, parent_scope_chat, scope_of
 from .session import Interrupted, Session
-from .state import Identity, IdentityError, first, identities, read, save, release
+from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
 
 # Seconds between the life's looks at time (what comes due, timeouts).
 TICK_SECONDS = 1.0
@@ -4874,6 +4874,7 @@ class Service:
     def __init__(self, server):
         self.server = server
         self.lives = {}
+        self.errors: dict[str, str] = {}
         self._lock = threading.Lock()
         self._name_locks: dict[str, threading.RLock] = {}
 
@@ -4973,15 +4974,33 @@ class Service:
                     orient_on_start=has_model)
 
     def start(self) -> None:
+        from .recover import heal_identity
+
         first()  # a new user has the identity `default` from the first start on
         for name in identities():
-            identity = Identity(name, create=False)
-            if (identity.directory / "retired.json").exists():
-                continue
             try:
+                identity = Identity(name, create=False)
+                if (identity.directory / "retired.json").exists():
+                    continue
                 self.life(name)
             except IdentityError as error:
+                self.errors[name] = str(error)
                 print(json.dumps({"agent": name, "not_started": str(error)}), flush=True)
+            except Exception as error:
+                # Isolate a single broken identity so it never brings down the whole agent
+                # background service, and attempt one safe deterministic self-heal first.
+                folder = agents_root() / name
+                healed = heal_identity(folder)
+                if healed:
+                    try:
+                        self.life(name)
+                        print(json.dumps({"agent": name, "healed": healed}), flush=True)
+                        continue
+                    except Exception as retry_error:
+                        error = retry_error
+                reason = f"{type(error).__name__}: {error}"
+                self.errors[name] = reason
+                print(json.dumps({"agent": name, "not_started": reason, "healed": healed}), flush=True)
 
     def life(self, name) -> Life:
         with self._lock_for(name):
@@ -5001,6 +5020,7 @@ class Service:
                     raise
                 with self._lock:
                     self.lives[name] = life
+                    self.errors.pop(name, None)
             return life
 
     def close_life(self, name) -> None:

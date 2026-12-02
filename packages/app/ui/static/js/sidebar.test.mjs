@@ -185,3 +185,50 @@ test('toggleSearch opens and closes cleanly even when focus moves to the search 
         globalThis.document = prevDoc
     }
 })
+
+test('sidebar renders Diagnose & fix button when /api/agent/chats fails with no_life', async () => {
+    const api = await import('./api.js')
+    assert.equal(typeof api.agent.recover, 'function')
+
+    const prevDoc = globalThis.document
+    const listEl = { innerHTML: '' }
+    const stubEl = () => ({ textContent: '', innerHTML: '', classList: { toggle() {} }, setAttribute() {}, removeAttribute() {} })
+    globalThis.document = {
+        querySelector: (sel) => (sel === '.pg-list' ? listEl : (sel === '.pg-me b' || sel === '.pg-me small' ? stubEl() : null)),
+        querySelectorAll: () => [],
+    }
+    const fakeApp = {
+        chats: [],
+        approvals: [],
+        life: { places: [], busy: [] },
+        identity: { id: 'default', name: 'Harness' },
+        chat: 'main',
+        view: 'chat',
+        section: '',
+    }
+    try {
+        api.failed.set('/api/agent/chats', {
+            status: 503,
+            code: 'no_life',
+            error: "the agent's life does not run in this session host (RuntimeError: boom)",
+            fix: 'the-harness host restart starts it',
+        })
+        sidebar.draw(fakeApp)
+        assert.match(listEl.innerHTML, /data-act="chats-retry"/)
+        assert.match(listEl.innerHTML, /data-act="chats-diagnose"/)
+        assert.match(listEl.innerHTML, /RuntimeError: boom/)
+
+        api.failed.set('/api/agent/chats', {
+            status: 500,
+            code: 'other_error',
+            error: 'temporary error',
+            fix: '',
+        })
+        sidebar.draw(fakeApp)
+        assert.match(listEl.innerHTML, /data-act="chats-retry"/)
+        assert.doesNotMatch(listEl.innerHTML, /data-act="chats-diagnose"/)
+    } finally {
+        api.failed.delete('/api/agent/chats')
+        globalThis.document = prevDoc
+    }
+})

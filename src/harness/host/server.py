@@ -30,6 +30,10 @@ class HostHandler(TaskHandler):
         self.server.stop(force=bool(body.get("force")))
         self._json({"ok": True})
 
+    def post_host_recover(self, body):
+        package = body.get("package")
+        self._json(self.server.restart_background(str(package) if package else None))
+
     def get_sessions(self, query):
         rows = self.server.conversations.sessions()
         if (query.get("all") or ["0"])[0] in ("1", "true"):
@@ -67,8 +71,37 @@ class HostServer(TaskServer):
         if set(self.loaded) <= set(now):
             self.loaded = now
 
+    def _start_background_package(self, package, module) -> bool:
+        from ..extensions import clear_problem, report
+
+        factory = getattr(module, "background", None)
+        if factory is None:
+            return False
+        old = self.background.pop(package.name, None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001 - best-effort teardown before restart
+                pass
+        service = None
+        try:
+            service = factory(self)
+            service.start()
+        except Exception as error:  # one package's service: it alone is left out, the host goes on
+            traceback.print_exc()
+            report(package, f"its background service did not start ({type(error).__name__}: {error})")
+            if service is not None:
+                try:
+                    service.close()
+                except Exception:  # noqa: BLE001 - it never started: nothing more to say
+                    pass
+            return False
+        self.background[package.name] = service
+        clear_problem(package.name)
+        return True
+
     def start_background(self):
-        from ..extensions import hosts, report
+        from ..extensions import hosts
 
         self.conversations.registered = self._registered
         # What takes a moment to find here (whether the agents' command lines are signed in, the
@@ -84,23 +117,30 @@ class HostServer(TaskServer):
             threading.Thread(target=lambda: onboarding.found(directory), name="found-here", daemon=True).start()
             login.warm()
         for package, module in hosts():
-            factory = getattr(module, "background", None)
-            if factory is None:
+            self._start_background_package(package, module)
+
+    def restart_background(self, package_name: str | None = None) -> dict:
+        """Re-attempt starting one or all failed background services in-process without
+        restarting the host process."""
+        from ..extensions import hosts
+
+        recovered = []
+        for package, module in hosts():
+            if getattr(module, "background", None) is None:
                 continue
-            service = None
-            try:
-                service = factory(self)
-                service.start()
-            except Exception as error:  # one package's service: it alone is left out, the host goes on
-                traceback.print_exc()
-                report(package, f"its background service did not start ({type(error).__name__}: {error})")
-                if service is not None:
-                    try:
-                        service.close()
-                    except Exception:  # noqa: BLE001 - it never started: nothing more to say
-                        pass
+            if package_name is not None and package.name != package_name:
                 continue
-            self.background[package.name] = service
+            if package_name is None and package.name in self.background:
+                continue
+            if self._start_background_package(package, module):
+                recovered.append(package.name)
+        ok = (package_name in self.background) if package_name else not self.problems()
+        return {
+            "ok": bool(ok),
+            "recovered": recovered,
+            "background": sorted(self.background),
+            "problems": self.problems(),
+        }
 
     def _registered(self, run, conversation):
         for service in self.background.values():

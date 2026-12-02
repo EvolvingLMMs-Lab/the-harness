@@ -253,7 +253,29 @@ export function actions(app) {
     on('chats-filter', (n) => filterMenu(app, n))
     on('chats-filter-reset', () => { archived = false; prefs.set('side.view', { ...DEFAULT_VIEW }); found = filtering() ? null : found; draw(app); return app.refreshList() })
     on('chat-menu', (n) => chatMenu(app, n.dataset.arg, n))
-    on('chats-retry', () => app.refreshList())
+    on('chats-retry', async () => {
+        const why = failed.get('/api/agent/chats')
+        if (why && why.code === 'no_life') {
+            await agent.recover(app.identity?.id, false)
+        }
+        await app.refreshList()
+    })
+    on('chats-diagnose', async () => {
+        const r = await agent.recover(app.identity?.id, true)
+        if (r.ok && r.data?.recovered) {
+            failed.delete('/api/agent/chats')
+            await app.refreshList()
+            if (typeof app.refreshLife === 'function') await app.refreshLife()
+            toast(tt('服务已恢复', 'Service recovered'))
+            return
+        }
+        const cur = failed.get('/api/agent/chats')
+        const diag = (r.data && r.data.diagnosis) || (!r.ok && r.error) || ''
+        if (cur && diag) {
+            failed.set('/api/agent/chats', { ...cur, fix: diag })
+        }
+        draw(app)
+    })
     on('project-toggle', (n) => { toggleProject(n.dataset.arg); draw(app) })
     on('project-more', (n) => {
         const pid = n.dataset.arg
@@ -661,7 +683,10 @@ export function draw(app) {
                     : empty(tt('没有已归档的对话', 'No archived conversations'), ''))
     } else if (!app.chats.length) {
         const why = failed.get('/api/agent/chats')
-        html = why ? problem(why, { title: tt('无法加载对话列表', 'Could not load conversations'), retry: 'chats-retry' }) : loading()
+        const more = why && why.code === 'no_life'
+            ? `<button type="button" class="b" data-act="chats-diagnose">${esc(tt('自动诊断修复', 'Diagnose & fix'))}</button>`
+            : ''
+        html = why ? problem(why, { title: tt('无法加载对话列表', 'Could not load conversations'), retry: 'chats-retry', more }) : loading()
     } else if (inboxOpen) {
         html = renderInboxHtml(inboxModel, {
             currentChat: app.chat,

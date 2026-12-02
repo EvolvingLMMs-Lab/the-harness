@@ -130,4 +130,6 @@ export const agent = {
     attach: (identity, chat, file) => post('/api/agent/attach', { identity, chat, ...file }),
     // Full context window usage & per-category breakdown for a chat.
     context: (identity, chat) => get('/api/agent/context', { identity, chat }),
+    // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
+    recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
 }

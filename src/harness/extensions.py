@@ -124,6 +124,11 @@ def report(package, why: str) -> None:
     _PROBLEMS[package.name] = f"{package.name} {package.version} was skipped: {why}: the-harness install --update"
 
 
+def clear_problem(package_name: str) -> None:
+    """Clear a previously recorded host problem once the package recovers."""
+    _PROBLEMS.pop(package_name, None)
+
+
 def host_problems() -> dict:
     """{package: why its host module was left out} of the last hosts()."""
     return dict(_PROBLEMS)
