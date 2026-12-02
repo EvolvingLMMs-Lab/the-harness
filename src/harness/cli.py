@@ -682,13 +682,15 @@ def _usage(command, message):
     return 2
 
 
-MCP_COMMANDS = ("list", "ls", "add", "import", "edit", "tools", "get", "remove", "rm", "enable", "disable", "test")
+MCP_COMMANDS = ("list", "ls", "add", "import", "edit", "tools", "login", "logout", "get", "remove", "rm", "enable",
+                "disable", "test")
 
 
 def _mcp(words) -> int:
-    """harness mcp list | add | import | edit | tools | get | remove | enable | disable | test:
-    the MCP servers the agent may use (host/connectors.py), in the forms of `claude mcp`
-    (import takes the JSON other tools keep them in). harness mcp serve, and
+    """harness mcp list | add | import | edit | tools | login | logout | get | remove | enable |
+    disable | test: the MCP servers the agent may use (host/connectors.py), in the forms of
+    `claude mcp` (import takes the JSON other tools keep them in; login signs in to a server
+    that asks for it, in a browser). harness mcp serve, and
     harness mcp with no command, are the mcp-server package's: The Harness as an MCP server."""
     from .host import connectors
 
@@ -729,6 +731,10 @@ def _mcp(words) -> int:
     tools.add_argument("--off", metavar="A,B", help="turn these tools off")
     tools.add_argument("--on", metavar="A,B", help="turn these tools on again")
     tools.add_argument("name")
+    login = commands.add_parser("login", help="sign in to a server that asks for it, in your browser")
+    login.add_argument("--no-browser", action="store_true", help="only print the address to open")
+    login.add_argument("name")
+    commands.add_parser("logout", help="forget the sign-in of a server").add_argument("name")
     for name, text in (("get", "one server: what it is"), ("remove", "disconnect a server"), ("rm", "disconnect a server"),
                        ("enable", "switch a server on again"), ("disable", "switch a server off without removing it"),
                        ("test", "connect to it once and list its tools")):
@@ -781,7 +787,27 @@ def _mcp(words) -> int:
                                  tools=[tool.strip() for tool in args.tools.split(",") if tool.strip()]
                                  if args.tools else None)
         print(f"Added {row['transport']} MCP server {row['name']}: {row['target']}")
-        print(f"  the-harness mcp test {row['name']} connects to it and lists its tools")
+        if row.get("auth"):
+            print(f"  it asks for a sign-in: the-harness mcp login {row['name']}")
+        else:
+            print(f"  the-harness mcp test {row['name']} connects to it and lists its tools")
+        return 0
+    if args.action == "login":
+        begun = connectors.mcp_sign_in(args.name)
+        print(f"Sign in to {args.name} in your browser:\n  {begun['url']}", flush=True)
+        if not args.no_browser:
+            import webbrowser
+
+            webbrowser.open(begun["url"])
+        if not connectors.mcp_signed_in(args.name, timeout=600):
+            raise UsageError(f"the sign-in to {args.name} was not finished in 10 minutes: the-harness mcp login "
+                             f"{args.name} again")
+        found = connectors.mcp_test(args.name)
+        print(f"Signed in to {args.name}: {len(found['tools'])} tool{'' if len(found['tools']) == 1 else 's'}")
+        return 0
+    if args.action == "logout":
+        connectors.mcp_sign_out(args.name)
+        print(f"Signed out of {args.name}")
         return 0
     if args.action == "import":
         text = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")

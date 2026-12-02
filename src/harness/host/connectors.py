@@ -88,9 +88,29 @@ def _keep_checked(name: str, entry, directory=None) -> None:
         atomic_write(path, json.dumps(found, ensure_ascii=False, indent=1))
 
 
-def mcp_row(record: dict, checked: dict | None = None) -> dict:
+# Sign-ins under way, by (data folder, server): the loopback that waits for the browser.
+_SIGNING = {}
+
+
+def _auth(record: dict, credentials=None, directory=None):
+    """How a server signs in, as a frontend shows it: None (it does not), or {kind: oauth,
+    signed_in, waiting, error} (no token in it)."""
+    if record.get("auth") != "oauth":
+        return None
+    from ..services import mcp_oauth
+
+    if credentials is None:
+        credentials = _settings(directory)[1]
+    found = {"kind": "oauth", **mcp_oauth.state(record.get("id"), credentials), "waiting": False, "error": ""}
+    pending = _SIGNING.get((str(credentials.directory), record.get("id")))
+    if pending is not None:
+        found.update(waiting=not pending.finished, error=pending.error if pending.finished else "")
+    return found
+
+
+def mcp_row(record: dict, checked: dict | None = None, auth: dict | None = None) -> dict:
     """An MCP server as a frontend lists it (no secret is in it). `checked`: its last test,
-    None before one."""
+    None before one; `auth`: how it signs in (_auth)."""
     stdio = record.get("transport") == "stdio"
     return {"name": record.get("id"), "title": record.get("name") or record.get("id"),
             "transport": record.get("transport"),
@@ -102,16 +122,16 @@ def mcp_row(record: dict, checked: dict | None = None) -> dict:
             "enabled": bool(record.get("enabled", True)), "env": sorted(record.get("env") or {}),
             "headers": sorted(record.get("headers") or {}), "tools": list(record.get("allowed_tools") or ()),
             "tools_off": list(record.get("tools_off") or ()), "from": "catalog" if record.get("catalog") else "added",
-            "checked": checked}
+            "checked": checked, "auth": auth}
 
 
 def mcp_servers(directory=None) -> list:
     """The MCP servers the user connected: [{name, title, transport, target, command, args,
     url, enabled, env, headers, tools, tools_off, from, checked}]."""
-    settings, _ = _settings(directory)
+    settings, credentials = _settings(directory)
     checked = _checked(directory)
-    return [mcp_row(record, checked.get(record.get("id"))) for record in settings.get().get("connectors", [])
-            if isinstance(record, dict)]
+    return [mcp_row(record, checked.get(record.get("id")), _auth(record, credentials))
+            for record in settings.get().get("connectors", []) if isinstance(record, dict)]
 
 
 def _record(settings, name: str) -> dict:
@@ -209,13 +229,28 @@ def _target(record: dict, command, args, url) -> None:
         record.update(transport="stdio", command=str(command), args=[str(arg) for arg in args or ()])
 
 
+def _wants_sign_in(url) -> bool:
+    """Whether the server at `url` answers a client without a token with a sign-in to do."""
+    from urllib.error import URLError
+
+    from ..services import mcp_oauth
+    from ..services.mcp import McpError
+
+    try:
+        return mcp_oauth.discover(url, timeout=10.0) is not None
+    except (McpError, URLError, OSError, ValueError):
+        return False
+
+
 def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=None, tools=None, title=None,
-            timeout=None, directory=None) -> dict:
+            timeout=None, auth=None, directory=None) -> dict:
     """Connect an MCP server: `command` (and `args`) for one started on this computer over
     stdio, or `url` for one over streamable HTTP. `env` and `headers` are kept as secrets.
     `tools`: the tools conversations may call (default: all of it; a list names them).
-    Without a name it is named after what it is (mcp_name). The server as listed. Nothing
-    is started until it is tested or a conversation uses it."""
+    Without a name it is named after what it is (mcp_name). `auth`: "oauth" for an address
+    the user signs in to (mcp_sign_in); not given, an address without headers is asked
+    whether it wants one. The server as listed. Nothing is started until it is tested, a
+    sign-in begins or a conversation uses it."""
     if bool(command) == bool(url):
         raise Problem("an MCP server is either a command or a URL", "give its command (after --) for one that runs "
                       "here, or its http(s) address", code="mcp_target")
@@ -241,8 +276,10 @@ def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=Non
         record["timeout_seconds"] = float(timeout)
     _target(record, command, args, url)
     _secrets(record, name, env or {}, headers or {}, credentials)
+    if url and (auth == "oauth" or (auth is None and not headers and _wants_sign_in(url))):
+        record["auth"] = "oauth"
     settings.put("connectors", [*records, record])
-    return mcp_row(record)
+    return mcp_row(record, None, _auth(record, credentials))
 
 
 def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=None, headers=None, timeout=None,
@@ -264,11 +301,18 @@ def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=
     elif args is not None and record.get("transport") == "stdio":
         record["args"] = [str(arg) for arg in args]
     _secrets(record, name, env, headers, credentials)
+    if record.get("url") != reached["url"] or record.get("transport") != "http":
+        from ..services import mcp_oauth
+
+        mcp_oauth.sign_out(name, credentials, everything=True)
+        record.pop("auth", None)
+        if record.get("transport") == "http" and not record.get("headers") and _wants_sign_in(record["url"]):
+            record["auth"] = "oauth"
     settings.put("connectors", [record if row.get("id") == name else row
                                 for row in settings.get().get("connectors", [])])
     if env is not None or headers is not None or reached != {key: record.get(key) for key in reached}:
         _keep_checked(name, None, directory)
-    return mcp_row(record, _checked(directory).get(name))
+    return mcp_row(record, _checked(directory).get(name), _auth(record, credentials))
 
 
 def mcp_remove(name: str, directory=None) -> dict:
@@ -277,6 +321,12 @@ def mcp_remove(name: str, directory=None) -> dict:
     record = _record(settings, name)
     for key in record.get("secrets") or ():
         credentials.keep(_secret_name(name, key), None)
+    from ..services import mcp_oauth
+
+    mcp_oauth.sign_out(name, credentials, everything=True)
+    pending = _SIGNING.pop((str(credentials.directory), name), None)
+    if pending is not None:
+        pending.cancel()
     settings.put("connectors", [row for row in settings.get().get("connectors", []) if row.get("id") != name])
     _keep_checked(name, None, directory)
     return {"removed": name}
@@ -289,7 +339,8 @@ def mcp_enable(name: str, on: bool = True, directory=None) -> dict:
     records = [{**row, "enabled": bool(on)} if row.get("id") == name else row
                for row in settings.get().get("connectors", [])]
     settings.put("connectors", records)
-    return mcp_row(next(row for row in records if row.get("id") == name), _checked(directory).get(name))
+    record = next(row for row in records if row.get("id") == name)
+    return mcp_row(record, _checked(directory).get(name), _auth(record, directory=directory))
 
 
 def mcp_tools(name: str, off=(), directory=None) -> dict:
@@ -306,7 +357,69 @@ def mcp_tools(name: str, off=(), directory=None) -> dict:
                 row["tools_off"] = off
         records.append(row)
     settings.put("connectors", records)
-    return mcp_row(next(row for row in records if row.get("id") == name), _checked(directory).get(name))
+    record = next(row for row in records if row.get("id") == name)
+    return mcp_row(record, _checked(directory).get(name), _auth(record, directory=directory))
+
+
+def mcp_sign_in(name: str, directory=None) -> dict:
+    """Begin signing in to a server that asks for it: {name, url}, the address to open in a
+    browser. A loopback address waits for the browser to come back with the code; the
+    server's rows then say whether it signed in (auth). One that was under way is dropped."""
+    from urllib.error import URLError
+
+    from ..services import mcp_oauth
+    from ..services.mcp import McpError
+
+    settings, credentials = _settings(directory)
+    record = _record(settings, name)
+    if record.get("transport") != "http":
+        raise Problem(f"{name} runs on this computer: there is nothing to sign in to", "only an address signs in",
+                      code="mcp_signin")
+    where = (str(credentials.directory), name)
+    pending = _SIGNING.pop(where, None)
+    if pending is not None:
+        pending.cancel()
+    try:
+        plan = mcp_oauth.discover(record["url"])
+        if plan is None:
+            raise Problem(f"{name} lets a client in without signing in", "test it: it needs no sign-in",
+                          code="mcp_signin")
+        sign_in = mcp_oauth.SignIn(name, record["url"], credentials, plan=plan)
+    except (McpError, URLError, OSError, ValueError) as error:
+        raise Problem(f"{name}: the sign-in could not begin: {' '.join(str(error).split())[:300]}",
+                      "check the address, or give it a token as a header instead", code="mcp_signin") from None
+    if record.get("auth") != "oauth":
+        settings.put("connectors", [{**row, "auth": "oauth"} if row.get("id") == name else row
+                                    for row in settings.get().get("connectors", [])])
+    _SIGNING[where] = sign_in
+    return {"name": name, "url": sign_in.url}
+
+
+def mcp_signed_in(name: str, timeout=None, directory=None) -> bool:
+    """Wait for the sign-in begun with mcp_sign_in (at most `timeout` seconds): whether it
+    signed in. A Problem says why it did not."""
+    settings, credentials = _settings(directory)
+    pending = _SIGNING.get((str(credentials.directory), name))
+    if pending is None:
+        raise Problem(f"no sign-in to {name} is under way", f"begin one: the-harness mcp login {name}",
+                      code="mcp_signin")
+    if pending.wait(timeout):
+        return True
+    if pending.finished:
+        raise Problem(f"{name}: the sign-in failed: {pending.error}", f"sign in again: the-harness mcp login {name}",
+                      code="mcp_signin")
+    return False
+
+
+def mcp_sign_out(name: str, directory=None) -> dict:
+    """Forget the sign-in of a server (its tokens, and the client registered for it)."""
+    from ..services import mcp_oauth
+
+    settings, credentials = _settings(directory)
+    record = _record(settings, name)
+    mcp_oauth.sign_out(name, credentials)
+    _keep_checked(name, None, directory)
+    return mcp_row(record, None, _auth(record, credentials))
 
 
 def mcp_test(name: str, directory=None) -> dict:
@@ -351,7 +464,13 @@ def _probe(name: str, directory=None) -> list:
             client = StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
                                  cwd=config.get("cwd"), timeout=seconds)
         else:
-            client = McpClient(config["url"], timeout=seconds, headers=config.get("headers"))
+            from ..services import mcp_oauth
+
+            if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
+                raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
+                              f"login {name}", code="mcp_signin")
+            client = McpClient(config["url"], timeout=seconds, headers=config.get("headers"),
+                               auth=mcp_oauth.Bearer(name, credentials) if record.get("auth") == "oauth" else None)
         return client.tools()
     except Problem:
         raise
@@ -360,8 +479,15 @@ def _probe(name: str, directory=None) -> list:
         low = text.lower()
         if "credential" in low or "is not set" in low:
             fix = "its secret is missing: give it a value again"
+        elif ("401" in low or "unauthorized" in low) and record.get("transport") == "http" and not record.get("headers") \
+                and record.get("auth") != "oauth" and _wants_sign_in(record["url"]):
+            settings.put("connectors", [{**row, "auth": "oauth"} if row.get("id") == name else row
+                                        for row in settings.get().get("connectors", [])])
+            raise Problem(f"{name} asks for a sign-in", f"sign in to it: Sign in in the app, or the-harness mcp "
+                          f"login {name}", code="mcp_signin") from None
         elif "401" in low or "403" in low or "unauthorized" in low:
-            fix = "it wants a token: give it a header \"Authorization: Bearer ...\""
+            fix = ("its sign-in was refused: sign in to it again" if record.get("auth") == "oauth"
+                   else "it wants a token: give it a header \"Authorization: Bearer ...\"")
         elif record.get("transport") == "stdio":
             fix = "run its command by itself to see what it prints"
         else:

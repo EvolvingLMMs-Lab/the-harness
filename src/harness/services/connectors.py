@@ -62,6 +62,9 @@ def configured_servers(settings, credentials):
             if not url.startswith(("http://", "https://")):
                 raise ValueError(f"{identifier}: HTTP connection requires an http(s) URL")
             config.update(url=url, headers={key: render(value) for key, value in record.get("headers", {}).items()})
+            if record.get("auth") == "oauth":
+                # where its sign-in is kept: the token itself is read, and renewed, as it is used
+                config["oauth"] = str(credentials.directory)
         else:
             raise ValueError(f"{identifier}: transport must be stdio or http")
         servers[identifier] = config

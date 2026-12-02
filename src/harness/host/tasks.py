@@ -1454,11 +1454,12 @@ class TaskHandler(Handler):
         self._json({"servers": connectors.mcp_servers(self.server.app.directory)})
 
     def post_app_mcp(self, body):
-        """{action: add | update | remove | enable | disable | tools | test | parse, name, ...}:
-        the servers after it, and `result` (test: the server's tools; parse: the servers of
-        `json`, not added). add takes `command` (with `args`) or `url`, and `env`, `headers`,
-        `tools`, `title` (without `name` it is named after what it is); update takes what
-        changes of these; tools takes `off`, the tools turned off."""
+        """{action: add | update | remove | enable | disable | tools | test | parse | signin |
+        signout, name, ...}: the servers after it, and `result` (test: the server's tools;
+        parse: the servers of `json`, not added; signin: the address to open in a browser,
+        whose outcome the servers' `auth` says). add takes `command` (with `args`) or `url`,
+        and `env`, `headers`, `tools`, `title`, `auth` (without `name` it is named after what
+        it is); update takes what changes of these; tools takes `off`, the tools turned off."""
         from . import connectors
 
         directory = self.server.app.directory
@@ -1467,7 +1468,8 @@ class TaskHandler(Handler):
             result = connectors.mcp_add(name, command=body.get("command"), args=body.get("args") or (),
                                         url=body.get("url"), env=body.get("env"), headers=body.get("headers"),
                                         tools=body.get("tools"), title=body.get("title"),
-                                        timeout=body.get("timeout_seconds"), directory=directory)
+                                        timeout=body.get("timeout_seconds"), auth=body.get("auth"),
+                                        directory=directory)
         elif action == "update":
             result = connectors.mcp_update(name, title=body.get("title"), command=body.get("command"),
                                            args=body.get("args"), url=body.get("url"), env=body.get("env"),
@@ -1477,6 +1479,10 @@ class TaskHandler(Handler):
             result = connectors.mcp_tools(name, body.get("off") or (), directory)
         elif action == "parse":
             result = connectors.mcp_from_json(body.get("json"), directory)
+        elif action == "signin":
+            result = connectors.mcp_sign_in(name, directory)
+        elif action == "signout":
+            result = connectors.mcp_sign_out(name, directory)
         elif action == "remove":
             result = connectors.mcp_remove(name, directory)
         elif action in ("enable", "disable"):
@@ -1485,7 +1491,7 @@ class TaskHandler(Handler):
             result = connectors.mcp_test(name, directory)
         else:
             raise Problem(f"no action {action!r} for MCP servers", "the actions are add, update, remove, enable, "
-                          "disable, tools, test and parse", code="no_action")
+                          "disable, tools, test, parse, signin and signout", code="no_action")
         self._json({"servers": connectors.mcp_servers(directory), "result": result})
 
     def get_app_acp(self, query):

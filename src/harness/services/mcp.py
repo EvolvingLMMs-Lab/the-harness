@@ -107,24 +107,27 @@ class McpClient(McpSession):
     """One MCP server over streamable HTTP; the server's Mcp-Session-Id goes back on every
     request after initialize."""
 
-    def __init__(self, url, timeout=60.0, on_demand=None, headers=None):
+    def __init__(self, url, timeout=60.0, on_demand=None, headers=None, auth=None):
         super().__init__()
         self.url = url
         # Sent with every request (a token the server wants).
         self.headers = dict(headers or {})
+        # The headers of a sign-in (mcp_oauth.Bearer): asked for every request, and once
+        # more with renew=True when the server refuses them.
+        self.auth = auth
         self.timeout = float(timeout)
         # A server placed on demand is started by the deploy's broker before a call.
         self.on_demand = on_demand
         self.session_id = None
 
-    def send(self, message):
+    def send(self, message, renew=False):
         from urllib.error import HTTPError
 
         from .broker import ensure
 
         ensure({"on_demand": self.on_demand})
-        headers = {**self.headers, "Accept": "application/json, text/event-stream",
-                   "MCP-Protocol-Version": PROTOCOL_VERSION}
+        headers = {**self.headers, **(self.auth(renew=renew) if self.auth else {}),
+                   "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": PROTOCOL_VERSION}
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
         try:
@@ -139,6 +142,8 @@ class McpClient(McpSession):
             if error.code == 404 and self.session_id:
                 self.session_id = None
                 raise SessionGone() from None
+            if error.code == 401 and self.auth and not renew:
+                return self.send(message, renew=True)
             raise McpError(f"HTTP {error.code} from {self.url}: {detail or error.reason}") from None
 
 
@@ -197,7 +202,7 @@ class ToolAccess:
                 else:
                     self._clients[server] = McpClient(config["url"],
                         timeout=float(config.get("timeout_seconds", 60)), on_demand=config.get("on_demand"),
-                        headers=config.get("headers"))
+                        headers=config.get("headers"), auth=_sign_in(server, config))
             if server not in self._tools:
                 try:
                     self._tools[server] = self._clients[server].tools()
@@ -273,6 +278,17 @@ class ToolAccess:
             clients = list(self._clients.values())
         for client in clients:
             client.stop()
+
+
+def _sign_in(server, config):
+    """The Bearer of a server the user signed in to (config["oauth"]: where its credentials
+    are kept), None for one without a sign-in."""
+    if not config.get("oauth"):
+        return None
+    from ..settings import Credentials
+    from .mcp_oauth import Bearer
+
+    return Bearer(config.get("connector_id") or server, Credentials(Path(config["oauth"])))
 
 
 def _text(result):
