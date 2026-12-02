@@ -508,6 +508,26 @@ PRACTICE_DUE_NODE: dict[str, Any] = {
     "do": {"wake": {"whose": "own", "mode": "wake"}},
 }
 
+NATURAL_VOICE_NODE: dict[str, Any] = {
+    "name": "natural_voice",
+    "parent": "root",
+    "order": 230.0,
+    "kind": "leaf",
+    "invariant": "soft",
+    "about": "speaking to people -> keep voice natural and keep internal mechanics out of replies",
+    "when": {"action": ["respond", "wake"]},
+    "do": {
+        "inject": {
+            "text": (
+                "Speak as one continuous person in natural language. "
+                "Keep internal mechanics (behavior tree node names, scope or session IDs, host tool names, "
+                "runtime symbols, wake or budget mechanics, and internal debugging monologues) out of "
+                "user-facing replies unless the user explicitly asks how you work underneath."
+            ),
+        },
+    },
+}
+
 T_MIN_HARD_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)
     for n in T_MIN_NODES
@@ -524,7 +544,7 @@ SEED_NODE_NAMES: frozenset[str] = frozenset(
         EXT_PLAN_MODE_NODES,
         EXT_LEARNING_NODES,
         RULE_AUTONOMOUS_NODES,
-        (PRACTICE_DUE_NODE,),
+        (PRACTICE_DUE_NODE, NATURAL_VOICE_NODE),
     )
     for n in group
 )
@@ -542,6 +562,7 @@ def _seed_signature() -> str:
             "ext_learning": EXT_LEARNING_NODES,
             "rule_autonomous": RULE_AUTONOMOUS_NODES,
             "practice_due": PRACTICE_DUE_NODE,
+            "natural_voice": NATURAL_VOICE_NODE,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -620,8 +641,9 @@ def _build_seed_template() -> Path:
             for ext_branch in ("ext/desktop", "ext/calendar", "ext/channels", "ext/plan-mode"):
                 _run_git(tmp, "merge", "-q", "--no-edit", ext_branch)
             write_node_file(tmp, PRACTICE_DUE_NODE)
+            write_node_file(tmp, NATURAL_VOICE_NODE)
             _run_git(tmp, "add", "nodes")
-            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due for learn_only fallback")
+            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include practice_due and natural_voice")
 
             # Default living branch `main` starts at `agent/ghost-bot`
             _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")

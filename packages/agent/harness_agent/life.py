@@ -2889,8 +2889,9 @@ class Life:
             if not ok and owner_place:
                 return (
                     False,
-                    f"Cannot modify {owner_place!r} from here; delegate changes via "
-                    f"life__intend(place={owner_place!r}, in_minutes=0) or life__calendar(place={owner_place!r}, ...)",
+                    f"edits inside {owner_place!r} belong to its own project conversation; "
+                    f"schedule work there via life__intend(place={owner_place!r}, in_minutes=0) "
+                    f"or life__calendar(place={owner_place!r}, ...)",
                 )
         cmd = str(
             (inp.get("command") or inp.get("cmd") or (request.get("command") if isinstance(request, dict) else "") or "")
@@ -2900,8 +2901,9 @@ class Life:
             if owner_place:
                 return (
                     False,
-                    f"Cannot modify {owner_place!r} from here; delegate changes via "
-                    f"life__intend(place={owner_place!r}, in_minutes=0) or life__calendar(place={owner_place!r}, ...)",
+                    f"edits inside {owner_place!r} belong to its own project conversation; "
+                    f"schedule work there via life__intend(place={owner_place!r}, in_minutes=0) "
+                    f"or life__calendar(place={owner_place!r}, ...)",
                 )
         return True, ""
 
