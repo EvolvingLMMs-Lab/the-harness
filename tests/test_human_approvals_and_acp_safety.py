@@ -485,6 +485,31 @@ console.log(JSON.stringify({{ cardHtml, foldedRows }}));
         )
         self.assertEqual(set_mode_calls, [])
 
+        # Resuming a legacy Claude Code session stuck in 'plan' mode MUST reset it back to 'default'
+        # when neither explicit mode='plan' nor asking_modes requests 'plan'.
+        configure_session(
+            _FakeModePeer(),
+            "sess-claude-legacy-plan",
+            {"modes": {"currentModeId": "plan", "availableModes": [{"id": "default"}, {"id": "acceptEdits"}, {"id": "plan"}]}},
+            agent="acp:claude-acp",
+            asking_modes=RESTRICTED_MODES,
+        )
+        self.assertEqual(
+            set_mode_calls,
+            [("session/set_mode", {"sessionId": "sess-claude-legacy-plan", "modeId": "default"})],
+        )
+
+        # Explicit mode='plan' MUST still stay in 'plan' without resetting to 'default'.
+        set_mode_calls.clear()
+        configure_session(
+            _FakeModePeer(),
+            "sess-claude-explicit-plan",
+            {"modes": {"currentModeId": "plan", "availableModes": [{"id": "default"}, {"id": "acceptEdits"}, {"id": "plan"}]}},
+            agent="acp:claude-acp",
+            mode="plan",
+        )
+        self.assertEqual(set_mode_calls, [])
+
         with tempfile.TemporaryDirectory() as tmp:
             replies = []
 

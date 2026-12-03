@@ -175,6 +175,11 @@ def configure_session(
         raise ValueError(f"{agent} offers no mode {mode!r}: choose one of {', '.join(map(str, offered_modes))}")
     chosen_mode = mode or next((name for name in asking_modes if name in offered_modes), None)
     current_mode = (mode_option or {}).get("currentValue") or (session.get("modes") or {}).get("currentModeId")
+    # If the caller did not request vendor plan mode (e.g. a resumed session that was
+    # previously placed in Claude Code's plan mode, or a chat switched out of plan mode),
+    # explicitly reset back to "default" so the resumed session does not stay stuck in plan mode.
+    if chosen_mode is None and current_mode == "plan" and "default" in offered_modes:
+        chosen_mode = "default"
     if chosen_mode and chosen_mode != current_mode:
         if mode_option is not None:
             answer = peer.request(
