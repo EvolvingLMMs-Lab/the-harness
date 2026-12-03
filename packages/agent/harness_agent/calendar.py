@@ -202,6 +202,8 @@ class Calendar:
             if note is not None and not (row.get("note") or "").strip():
                 row["note"] = str(note).strip()[:500]
             self._save()
+            if hasattr(self.life, "_mark_active"):
+                self.life._mark_active(ts)
             return dict(row)
 
     def slot_snapshot(self, now: float | None = None) -> dict:
@@ -222,7 +224,8 @@ class Calendar:
             entries = [dict(r) for r in self.entries]
         for row in entries:
             step = {"daily": 86400.0, "weekly": 7 * 86400.0}.get(row.get("repeat"))
-            lasts = row["until"] - row["at"] if row.get("until") and row["until"] > row["at"] else 1800.0
+            has_end = bool(row.get("until") and row["until"] > row["at"])
+            lasts = (row["until"] - row["at"]) if has_end else 0.0
             times = [row["at"]]
             if step:
                 first = row["at"] + max(0, int((window_start - lasts - row["at"]) // step)) * step
@@ -232,7 +235,7 @@ class Calendar:
             missed_at = row.get("missed")
             for at in times:
                 end = at + lasts
-                if end <= t or at >= window_end:
+                if (end <= t if has_end else at <= t) or at >= window_end:
                     continue
                 if missed_at and at <= missed_at:
                     continue
@@ -243,12 +246,12 @@ class Calendar:
                     "title": row["title"],
                     "start": at,
                     "end": end,
-                    "has_end": bool(row.get("until")),
+                    "has_end": has_end,
                     "kind": row["kind"],
                     "by": row["by"],
                     "note": row.get("note") or "",
                 }
-                if at <= t < end:
+                if has_end and at <= t < end:
                     if active_block is None or at < active_block["start"]:
                         active_block = occ
                 elif at > t:
