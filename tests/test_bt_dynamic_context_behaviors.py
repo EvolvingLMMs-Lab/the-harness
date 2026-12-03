@@ -614,6 +614,111 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_09_review_and_dream_see_scoped_memories_and_run_topology_last(self):
+        """Regression test: both `review(chat)` and `dream()`'s daily REVIEW must see existing
+        `scoped_memories` and `custom_tree` (respecting L4 isolation on shared chats), and
+        `dream()` must run daily REVIEW BEFORE `consolidate_topology()` so topology consolidation
+        is always the final authoritative pass."""
+        ident, life = self._make_life(review_replies=[])
+        try:
+            ident.remember("owner_blog_site", "Blog at https://example.me/",
+                           source="main", expected=ident.memory()["revision"], scope="private")
+            ident.remember("proj_alpha_chart_css", "Use direct child `.chart.ed > svg`.",
+                           source="main", expected=ident.memory()["revision"], scope="scoped")
+            life.learning.learn_skill("main", {"name": "write_blog", "description": "Write blog posts", "body": "Draft posts."})
+            life.levels["main"] = "owner"
+            life.tree_evolve("main", {
+                "op": "add", "name": "alpha_css_ctx", "parent": "root", "kind": "leaf",
+                "when": {"all": [{"action": "write_blog"}, {"fact": "chat_place", "is": "proj-alpha"}]},
+                "do": {"inject": {"memory": ["proj_alpha_chart_css"]}},
+            })
+            life.tree_evolve("main", {
+                "op": "add", "name": "beta_fmt_ctx", "parent": "root", "kind": "leaf",
+                "when": {"all": [{"action": "write_blog"}, {"fact": "chat_place", "is": "proj-beta"}]},
+                "do": {"inject": {"text": "Markdown only"}},
+            })
+
+            # 1. Private chat `review()` sees `scoped_memories` and `custom_tree`; shared chat does NOT (L4).
+            life.chats.ensure("priv-chat", kind="new", title="Private", place="proj-alpha")
+            life.chats.record("priv-chat", "said", text="remember css rule")
+            life.chats.ensure("shared-chat", kind="place", title="Team", place="proj-alpha", thing="slack:#general")
+            life.chats.record("shared-chat", "said", text="team message")
+
+            seen_reviews: list[tuple[str, dict]] = []
+
+            def _spy_ask(system, content, chat):
+                seen_reviews.append((system, json.loads(content)))
+                return {"propose": "nothing"}
+
+            with mock.patch.object(life.learning, "_ask", side_effect=_spy_ask):
+                life.learning.review("priv-chat")
+                life.learning.review("shared-chat")
+
+            self.assertEqual(len(seen_reviews), 2)
+            priv_known = seen_reviews[0][1]["you_know"]
+            shared_known = seen_reviews[1][1]["you_know"]
+            self.assertTrue(
+                any(m["key"] == "proj_alpha_chart_css" and ".chart.ed > svg" in m["text"]
+                    for m in priv_known.get("scoped_memories") or ()),
+                priv_known,
+            )
+            self.assertIn("alpha_css_ctx", priv_known.get("custom_tree") or "")
+            self.assertNotIn("scoped_memories", shared_known)
+            self.assertNotIn("custom_tree", shared_known)
+
+            # 2. `dream()` passes `memory`, `scoped_memories`, and `custom_tree` to daily REVIEW,
+            #    and runs daily REVIEW strictly BEFORE `consolidate_topology()`.
+            now = life.clock()
+            life.calendar.log(kind="turn", who="owner", title="Draft alpha blog", start=now - 120, end=now - 60, chat="priv-chat")
+            life.calendar.log(kind="turn", who="owner", title="Draft beta blog", start=now - 50, end=now - 10, chat="priv-chat")
+
+            dream_calls: list[tuple[str, dict]] = []
+
+            def _spy_dream_ask(system, content, chat):
+                tag = "topology" if "TOPOLOGY" in system.upper() or "auditing my learned behaviors" in system else "review"
+                dream_calls.append((tag, json.loads(content)))
+                return {"noop": True} if tag == "topology" else {"propose": "nothing"}
+
+            with mock.patch.object(life.learning, "_ask", side_effect=_spy_dream_ask):
+                life.learning.dream()
+
+            self.assertEqual([tag for tag, _ in dream_calls], ["review", "topology"], dream_calls)
+            daily_known = dream_calls[0][1]["you_know"]
+            self.assertTrue(any(m["key"] == "owner_blog_site" for m in daily_known.get("memory") or ()), daily_known)
+            self.assertTrue(
+                any(m["key"] == "proj_alpha_chart_css" and ".chart.ed > svg" in m["text"]
+                    for m in daily_known.get("scoped_memories") or ()),
+                daily_known,
+            )
+            self.assertIn("alpha_css_ctx", daily_known.get("custom_tree") or "")
+
+            # 3. ACP parity: quiet_learning_review wake event carries `scoped_memories` & `custom_tree`
+            #    on private chats and withholds them on shared chats.
+            from harness_agent.life import Job
+
+            captured_events: list[dict] = []
+
+            class _FakeSession:
+                def wake(self, why, events, silent_only=False):
+                    captured_events.extend(events)
+
+            with mock.patch.object(life, "_session", return_value=_FakeSession()):
+                life._run("priv-chat", Job("wake", "priv-chat", why=["quiet"], whose="own", node="quiet_review", review_only=True))
+                life._run("shared-chat", Job("wake", "shared-chat", why=["quiet"], whose="own", node="quiet_review", review_only=True))
+
+            self.assertEqual(len(captured_events), 2)
+            priv_ev_data = captured_events[0]["data"]
+            shared_ev_data = captured_events[1]["data"]
+            self.assertTrue(
+                any(m["key"] == "proj_alpha_chart_css" for m in priv_ev_data.get("scoped_memories") or ()),
+                priv_ev_data,
+            )
+            self.assertIn("alpha_css_ctx", priv_ev_data.get("custom_tree") or "")
+            self.assertNotIn("scoped_memories", shared_ev_data)
+            self.assertNotIn("custom_tree", shared_ev_data)
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()

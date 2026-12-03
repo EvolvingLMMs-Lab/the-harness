@@ -5090,8 +5090,9 @@ class Life:
                                 "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
                                 "layers, and refactor flat sibling `inject` leaves into clean nested `Parallel[collect]` + "
                                 "`Selector` subtrees via `life__tree_evolve(op='batch', ops=[...])`; "
-                                "(4) distill repeated manual workflows into reusable behaviors/skills or objective "
-                                "reactions, then end silently."
+                                "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
+                                "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
+                                "or BT links from truncated turn titles — then end silently."
                             ),
                             "hot_memories": list(job.data.get("hot_memories") or ())[:40],
                             "scoped_memories": list(job.data.get("scoped_memories") or ())[:30],
@@ -5103,6 +5104,15 @@ class Life:
                     }
                     session.wake(["quiet dreaming consolidation"], [dream_ev], silent_only=True)
                     return {"answer": None, "chat": chat, "review_only": True, "dream_only": True}
+                chat_meta = self.chats.meta(chat) if hasattr(self.chats, "meta") else {}
+                is_private_chat = not bool(
+                    isinstance(chat_meta, dict)
+                    and chat_meta.get("thing")
+                    and not str(chat_meta["thing"]).startswith("private:")
+                )
+                _, scoped_known = self.learning._known_memories(
+                    chat=chat, place=bound_place_id, private=is_private_chat
+                )
                 review_ev = {
                     "kind": "chat.quiet",
                     "scope": "internal",
@@ -5119,8 +5129,12 @@ class Life:
                             "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
                             "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
                             "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
-                            "recurring reactions and practice intentions, then end silently."
+                            "recurring reactions and practice intentions. Never recreate or replace exact "
+                            "existing `scoped_memories` or BT links from truncated log excerpts; then end silently."
                         ),
+                        **({"scoped_memories": scoped_known} if is_private_chat else {}),
+                        **({"custom_tree": self.tree.describe_custom_context()}
+                           if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
                         "observed_events": vocab.get("observed_events") or [],
                     },
                 }

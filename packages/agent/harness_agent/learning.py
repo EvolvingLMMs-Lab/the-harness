@@ -94,7 +94,12 @@ mounted) and attach them via `tree_evolve` `inject` leaves/subtrees (`do: {"inje
 `{"inject": {"text": "..."}}`), composing dimensions freely across `action` (learned behavior name), `chat_place`,
 `hour`/`weekday`, and `chat_others` using `Parallel` (superposition) and `Selector` (specific overrides general).
 Also use `tree_evolve` for objective recurring reactions using ONLY facts, places, event kinds, and skills from
-`you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing memory key to update."""
+`you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing memory key to update.
+`you_know.memory` lists existing hot memories, `you_know.scoped_memories` lists existing cold `scoped` memories,
+and `you_know.custom_tree` shows your custom Behavior Tree context branches. NEVER recreate, duplicate, or replace
+an existing `memory` or `scoped_memories` entry from truncated turn titles or log excerpts, and NEVER rewire an
+existing `inject` leaf to a lossy summary when an exact entry in `scoped_memories` already covers that topic. If
+nothing genuinely new and complete is missing, return {"propose":"nothing"}."""
 
 MEMORY_CONSOLIDATE = """I am consolidating my active memory entries during quiet maintenance.
 Given active entries grouped by scope/place, identify:
@@ -496,6 +501,55 @@ class Learning:
         account.charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
         return _extract_json_object(reply.text)
 
+    def _known_memories(self, *, chat: str | None = None, place: str | None = None, private: bool = True) -> tuple[list[dict], list[dict]]:
+        """Single source of truth for hot `memory` and cold `scoped_memories` visible to background
+        review/dreaming prompts, preserving strict L4 isolation for shared chats."""
+        hot_known: list[dict] = []
+        scoped_known: list[dict] = []
+        if not private:
+            if chat and hasattr(self.identity, "memory"):
+                visible = self.identity.memory(chat=chat, place=None, private=False).get("entries") or {}
+                for k, v in list(visible.items())[:40]:
+                    if v.get("scope") == "chat":
+                        hot_known.append({
+                            "key": k,
+                            "scope": "chat",
+                            "text": " ".join(str(v.get("text") or "").split())[:300],
+                        })
+            return hot_known, scoped_known
+        if chat is not None and hasattr(self.identity, "memory"):
+            visible = self.identity.memory(chat=chat, place=place, private=True).get("entries") or {}
+            for k, v in list(visible.items())[:60]:
+                sc = "project" if v.get("scope") == "project" else ("chat" if v.get("scope") == "chat" else "global")
+                row = {"key": k, "scope": sc, "text": " ".join(str(v.get("text") or "").split())[:300]}
+                if v.get("place"):
+                    row["place"] = v["place"]
+                hot_known.append(row)
+        elif hasattr(self.identity, "_all_entries"):
+            for r in self.identity._all_entries(archived=False):
+                sc_raw = r.get("scope", "private")
+                if sc_raw in ("private", "project"):
+                    row = {
+                        "key": r["key"],
+                        "scope": "global" if sc_raw == "private" else "project",
+                        "text": " ".join(str(r.get("text") or "").split())[:300],
+                    }
+                    if r.get("place"):
+                        row["place"] = r["place"]
+                    hot_known.append(row)
+                    if len(hot_known) >= 60:
+                        break
+        if hasattr(self.identity, "_all_entries"):
+            for r in self.identity._all_entries(archived=False):
+                if r.get("scope") == "scoped":
+                    scoped_known.append({
+                        "key": r["key"],
+                        "text": " ".join(str(r.get("text") or "").split())[:600],
+                    })
+                    if len(scoped_known) >= 40:
+                        break
+        return hot_known, scoped_known
+
     def review(self, chat) -> dict:
         """Look back at a chat's last turn and propose at most one new thing."""
         raw_rows = self.life.chats.read(chat, limit=120)
@@ -524,18 +578,16 @@ class Learning:
         meta = self.life.chats.meta(chat) if hasattr(self.life.chats, "meta") else {}
         bound_place = meta.get("place") if isinstance(meta, dict) else None
         is_private = not bool(isinstance(meta, dict) and meta.get("thing") and not str(meta["thing"]).startswith("private:"))
-        mem_known = []
-        if is_private and hasattr(self.identity, "memory"):
-            visible = self.identity.memory(chat=chat, place=bound_place, private=True).get("entries") or {}
-            for k, v in list(visible.items())[:60]:
-                sc = "project" if v.get("scope") == "project" else ("chat" if v.get("scope") == "chat" else "global")
-                mem_known.append({"key": k, "scope": sc, "preview": " ".join(str(v.get("text") or "").split())[:100]})
+        mem_known, scoped_known = self._known_memories(chat=chat, place=bound_place, private=is_private)
         vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
         known = {
             **vocab,
             "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
             "tree": self.life.tree.describe(),
             "memory": mem_known,
+            **({"scoped_memories": scoped_known} if is_private else {}),
+            **({"custom_tree": self.life.tree.describe_custom_context()}
+               if is_private and hasattr(self.life.tree, "describe_custom_context") else {}),
             **({"place": bound_place} if bound_place else {}),
         }
         payload = {"what_happened": records[-80:], "you_know": known}
@@ -1289,64 +1341,93 @@ class Learning:
         archived = self.archive(now)
         promoted = self.promote()
         compiled = self.life.compiler.distill() if hasattr(self.life, "compiler") else {"compiled": [], "rejected": []}
+        proposal_result = None
+        acp_dream_scheduled = False
+        # Phase 1: Distill genuinely missing repeated manual work BEFORE memory & topology consolidation
+        # so new items are seen by consolidation and daily REVIEW can never clobber consolidated topology.
+        if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
+            turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
+            if not self._uses_acp_backend() and len(turns) >= 2:
+                vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
+                mem_known, scoped_known = self._known_memories(private=True)
+                content = json.dumps({
+                    "what_happened": turns[-60:],
+                    "you_know": {
+                        **vocab,
+                        "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
+                        "tree": self.life.tree.describe(),
+                        "custom_tree": (
+                            self.life.tree.describe_custom_context()
+                            if hasattr(self.life.tree, "describe_custom_context")
+                            else ""
+                        ),
+                        "memory": mem_known,
+                        "scoped_memories": scoped_known,
+                    },
+                }, ensure_ascii=False)
+                proposal = self._ask(
+                    REVIEW
+                    + "\nLook for something genuinely missing that you did by hand several times today. "
+                    + "Do not recreate or replace existing `memory`/`scoped_memories` or BT links from truncated turn titles.",
+                    content,
+                    MAIN,
+                )
+                proposal_result = self.take(MAIN, proposal)
+        # Phase 2: Consolidate hot memories (dedup + extract mixed situational rules).
         mem_result = self.consolidate_memory(now)
+        # Phase 3: Authoritative topology consolidation (unify behaviors + factor scoped memories + nested BT subtrees).
         topo_result = self.consolidate_topology(now)
+        # ACP parity: schedule one silent consolidation wake on MAIN covering memory + topology + daily review.
+        if (
+            self._uses_acp_backend()
+            and self.mode() in ("on", "review_first", "replay_always")
+            and self.life.proactive_allows("learn")
+        ):
+            from .state import HOT_MEMORY_CHARS
+
+            turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
+            active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
+            hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
+            scoped_active = [r for r in active if r.get("scope") == "scoped"]
+            hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
+            has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
+            needs_mem = bool(
+                len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
+                or hot_chars > HOT_MEMORY_CHARS
+                or has_long_hot
+            )
+            custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
+            custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
+            active_behaviors = [s for s in self.skills() if not s.get("archived") and s.get("loaded", True)]
+            needs_topology = bool(len(active_behaviors) >= 2 or len(custom_lines) >= 2 or len(scoped_active) >= 2)
+            if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
+                hot_payload = [
+                    {
+                        "key": r["key"],
+                        "scope": r.get("scope", "private"),
+                        **({"place": r["place"]} if r.get("place") else {}),
+                        "text": (r.get("text") or "")[:1200],
+                    }
+                    for r in hot_active[:40]
+                ]
+                scoped_payload = [
+                    {"key": r["key"], "text": (r.get("text") or "")[:1200]}
+                    for r in scoped_active[:30]
+                ]
+                if self.life.submit_quiet_dream(
+                    hot_memories=hot_payload,
+                    scoped_memories=scoped_payload,
+                    recent_turns=turns[-40:],
+                ):
+                    acp_dream_scheduled = True
         result = {"merged": merged, "archived": archived, "promoted": promoted,
                   "tree_audit": self.life.tree.audit(), "memory": mem_result,
                   "topology": topo_result,
                   "compiled_nodes": compiled.get("compiled") or []}
-        # What it often did by hand today becomes a skill or reflex: one review over the day's turns.
-        if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
-            turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
-            if self._uses_acp_backend():
-                # Parity with HTTP dreaming: schedule a silent dreaming consolidation wake on MAIN
-                # so ACP agents also consolidate/split hot memories, refactor flat BT context
-                # branches into nested Parallel/Selector subtrees, and distill repeated manual work.
-                from .state import HOT_MEMORY_CHARS
-
-                active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
-                hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
-                scoped_active = [r for r in active if r.get("scope") == "scoped"]
-                hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
-                has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
-                needs_mem = bool(
-                    len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
-                    or hot_chars > HOT_MEMORY_CHARS
-                    or has_long_hot
-                )
-                custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
-                custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
-                active_behaviors = [s for s in self.skills() if not s.get("archived") and s.get("loaded", True)]
-                needs_topology = bool(len(active_behaviors) >= 2 or len(custom_lines) >= 2 or len(scoped_active) >= 2)
-                if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
-                    hot_payload = [
-                        {
-                            "key": r["key"],
-                            "scope": r.get("scope", "private"),
-                            **({"place": r["place"]} if r.get("place") else {}),
-                            "text": (r.get("text") or "")[:1200],
-                        }
-                        for r in hot_active[:40]
-                    ]
-                    scoped_payload = [
-                        {"key": r["key"], "text": (r.get("text") or "")[:1200]}
-                        for r in scoped_active[:30]
-                    ]
-                    if self.life.submit_quiet_dream(
-                        hot_memories=hot_payload,
-                        scoped_memories=scoped_payload,
-                        recent_turns=turns[-40:],
-                    ):
-                        result["acp_dream_scheduled"] = True
-            elif len(turns) >= 2:
-                vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
-                content = json.dumps({"what_happened": turns[-60:], "you_know": {
-                    **vocab,
-                    "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
-                    "tree": self.life.tree.describe()}},
-                    ensure_ascii=False)
-                proposal = self._ask(REVIEW + "\nLook for something you did by hand several times today.", content, MAIN)
-                result["proposal"] = self.take(MAIN, proposal)
+        if proposal_result is not None:
+            result["proposal"] = proposal_result
+        if acp_dream_scheduled:
+            result["acp_dream_scheduled"] = True
         summary = self.life.calendar.summary(now - 86400)
         dreams = self.identity.directory / "DREAMS.md"
         old = dreams.read_text(encoding="utf-8") if dreams.exists() else "# Dreams\n"
