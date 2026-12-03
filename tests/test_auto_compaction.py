@@ -337,6 +337,127 @@ class TaskRunCompactionAndRecoveryTests(unittest.TestCase):
             self.assertEqual(after_len, baseline_len)
             self.assertEqual(after_chars, baseline_chars)
 
+    def test_precomputed_compaction_succeeds_with_unlimited_wall_time(self):
+        from test_units import Episode, Recording, program, texts
+
+        big = "print('x' * 3000)"
+
+        class UnlimitedSummarizing(Recording):
+            def __init__(self):
+                super().__init__([program(big), program(big), program(big), program(big), "<finish>done</finish>"])
+                self.summaries = ["<summary>Compacted with no wall limit.</summary>"]
+
+            def complete(self, system, messages):
+                if "Please write a summary of the transcript." in texts(messages[-1]):
+                    return ChatReply(text=self.summaries.pop(0), usage=dict(USAGE))
+                return super().complete(system, messages)
+
+        chat = UnlimitedSummarizing()
+        with Episode([], runtime={"compact_arm_tokens": 1, "compact_at_tokens": 2400}) as episode:
+            # Interactive / resident conversations run with unlimited wall time (seconds_left() -> None).
+            episode.run.config.max_wall_seconds = None
+            episode.run.chat = episode.chat = chat
+            summary = episode.end()
+            compactions = episode.records("compaction")
+            errors = episode.records("error")
+        self.assertEqual(errors, [])
+        self.assertEqual(summary["status"], "finished")
+        self.assertEqual(
+            [(row["action"], row.get("how")) for row in compactions],
+            [("asked_ahead", None), ("done", "ahead")],
+        )
+
+    def test_cancel_unblocks_in_flight_precomputed_compaction_without_deadline(self):
+        import threading
+        from harness.config.agent import TaskConfig
+        from harness.runtime.execution.noenv import NoEnvironment
+
+        summary_started = threading.Event()
+        summary_release = threading.Event()
+
+        class BlockingSummaryChat:
+            model = "test-model"
+
+            def __init__(self):
+                self.main_calls = 0
+                self.summary_calls = 0
+
+            def complete(self, system, messages, **kw):
+                last = json.dumps(messages[-1], ensure_ascii=False)
+                if "Please write a summary of the transcript." in last:
+                    self.summary_calls += 1
+                    summary_started.set()
+                    summary_release.wait(10)
+                    return ChatReply(text="<summary>late</summary>", usage=dict(USAGE))
+                self.main_calls += 1
+                return ChatReply(text="reply " + ("x" * 200), usage=dict(USAGE))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "events.jsonl").write_text("", encoding="utf-8")
+            kept_messages = [{"role": "user", "content": "start"}]
+            for i in range(6):
+                kept_messages.append({"role": "assistant", "content": f"step {i} " + ("a" * 800)})
+                kept_messages.append({"role": "user", "content": [{"type": "input_text", "text": f"obs {i} " + ("b" * 800)}]})
+            restore = {
+                "schema_version": 1,
+                "messages": kept_messages,
+                "said": ["start"],
+                "facts": {},
+                "units": [],
+                "turns": 3,
+                "replied": None,
+                "summary": {},
+                "guides": {},
+            }
+            config = TaskConfig(
+                path=run_dir / "chat.toml", task="free", seeds=[0], embodiment="none",
+                system_prompt="sys", base_prompt="sys", main={"model": "test-model"}, verifier={},
+                runtime={"purpose": "optional", "reflex_method": "optional", "lazy_kernel": True,
+                         "verifier": False, "isolation": False, "skills": [],
+                         "compact_arm_tokens": 100, "compact_at_tokens": 2000},
+                environment={"endpoint": "http://127.0.0.1:1"}, max_model_calls=10, max_wall_seconds=0,
+            )
+            chat = BlockingSummaryChat()
+            run = TaskRun(
+                config, 0, run_dir, chat=chat, environment=NoEnvironment(),
+                interactive=True, instruction="", restore=restore,
+            )
+            ready_ev = threading.Event()
+            done_ev = threading.Event()
+            reasons = []
+
+            def on_trace(row):
+                if row.get("event") == "state" and row.get("status") == "IDLE" and row.get("reason") in ("ready", "resumed"):
+                    ready_ev.set()
+
+            run.trace.subscribe(on_trace)
+            run.on_turn_done = lambda reason, res: (reasons.append(reason), done_ev.set())
+            t = threading.Thread(target=run.run, daemon=True)
+            t.start()
+            try:
+                self.assertTrue(ready_ev.wait(5))
+                # Pre-arm a background compaction with deadline=None, then push context past the limit.
+                run._context_tokens = 500
+                run._precompute_if_due(2000)
+                self.assertTrue(summary_started.wait(5))
+                self.assertIsNone(run._precomputed["thought"].deadline)
+                run._context_tokens = 2500
+                run.tell("user", "go")
+                # Give _compact_if_due a moment to enter ahead["thought"].back(None), then cancel.
+                import time
+                time.sleep(0.15)
+                run.cancel()
+                self.assertTrue(done_ev.wait(3), "cancel() must unblock waiting on unlimited precomputed compaction")
+                self.assertEqual(reasons[-1], "interrupted")
+                self.assertEqual(chat.summary_calls, 1)
+                self.assertEqual(chat.main_calls, 0)
+            finally:
+                summary_release.set()
+                run.close()
+                t.join(5)
+
 
 class SessionCompactAndWakeBackoffTests(unittest.TestCase):
     def test_session_compact_preserves_tool_pairs_and_chunks_oversized_history(self):

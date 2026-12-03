@@ -610,6 +610,7 @@ class TaskRun:
             self._interrupt = True
             self._revision += 1
             self._preempt("interrupted")
+            self._cancel_precomputed("interrupted")
             self._cancel_managed_worker_approvals("interrupted")
             if self._host_tool is not None:
                 self._host_tool["decision"] = False
@@ -629,6 +630,7 @@ class TaskRun:
             self._closing = True
             if self._request is not None:
                 self._preempt("conversation closed")
+            self._cancel_precomputed("conversation closed")
             if self._managed_dispatcher is not None:
                 self._managed_dispatcher.stop()
             self._cancel_managed_worker_approvals("closed")
@@ -2438,10 +2440,22 @@ class TaskRun:
             return
         ahead, began = self.__dict__.get("_precomputed"), time.monotonic()
         if ahead is not None:
-            ahead["thought"].back(max(0.0, ahead["thought"].deadline - time.monotonic()))
+            deadline = ahead["thought"].deadline
+            wait_for = max(0.0, deadline - time.monotonic()) if deadline is not None else None
+            ahead["thought"].back(wait_for)
+            if getattr(self, "_closing", False) or getattr(self, "_interrupt", False):
+                self._cancel_precomputed("conversation closed" if getattr(self, "_closing", False) else "interrupted")
+                self._checkpoint()
+                return
             if self._put_precomputed(loop, waited=time.monotonic() - began):
                 return
         self._compact_now(loop)
+
+    def _cancel_precomputed(self, reason: str) -> None:
+        ahead = self.__dict__.get("_precomputed")
+        self._precomputed = None
+        if ahead is not None:
+            ahead["thought"].cancel(reason)
 
     def _estimate_context_tokens(self) -> int:
         """Approximate token occupancy of current system prompt + message history."""
