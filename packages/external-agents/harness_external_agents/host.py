@@ -331,11 +331,16 @@ def agent_sign_in(name, method=None, timeout=900.0):
 
 
 def import_session(directory, provider, filename, follow):
-    if provider not in ("claude-code", "codex"):
-        raise ValueError("transcript format is claude-code or codex")
+    from harness import providers
+
+    spec = providers.TRANSCRIPT_PROVIDERS.get(provider)
+    if spec is None:
+        supported = ", ".join(providers.TRANSCRIPT_PROVIDERS)
+        raise ValueError(f"transcript format must be one of: {supported}")
     path = Path(filename).expanduser().resolve(strict=True)
-    if path.suffix.lower() != ".jsonl" or not path.is_file():
-        raise ValueError("select one native JSONL transcript file")
+    if path.suffix.lower() not in spec.extensions or not path.is_file():
+        expected = ", ".join(spec.extensions)
+        raise ValueError(f"select one native transcript file ({expected})")
     external_id, cwd = identity(path, provider)
     return ObservedSession(directory, path, provider, follow, external_id, cwd)
 

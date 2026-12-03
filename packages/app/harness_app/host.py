@@ -759,6 +759,17 @@ def pick_folder(server, body):
     return dialogs.pick_folder(initial=initial, title=title)
 
 
+def pick_file(server, body):
+    """POST {initial?, title?, extensions?}: invoke native OS file dialog; returns {path, cancelled, supported}."""
+    from . import dialogs
+
+    initial = str(_one(body, "initial") or "").strip()
+    title = str(_one(body, "title") or "Select file").strip() or "Select file"
+    raw_ext = body.get("extensions") if isinstance(body, dict) else None
+    extensions = tuple(str(e) for e in raw_ext if isinstance(e, str)) if isinstance(raw_ext, (list, tuple)) else ()
+    return dialogs.pick_file(initial=initial, title=title, extensions=extensions)
+
+
 def rules(server, body):
     """GET/POST {identity, chat?, scope?, file?, text?, action?, mem_scope?, place?}:
     read or edit Global, Project, Persona, and Scoped Memory files."""
@@ -963,6 +974,7 @@ def artifact(server, body):
 api = {"elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
        "place_tree": place_tree, "place_file": place_file, "place_search": place_search,
        "place_changes": place_changes, "terminal": terminal, "open_path": open_path, "pick_folder": pick_folder,
+       "pick_file": pick_file,
        "ssh_hosts": ssh_hosts, "ssh_probe": ssh_probe, "ssh_browse": ssh_browse,
        "artifacts": artifacts, "artifact": artifact, "attachments": attachments,
        "overview": overview, "folders": folders, "about": about, "update": update,

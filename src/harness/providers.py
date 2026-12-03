@@ -99,6 +99,39 @@ AGENTS = {agent.id: agent for agent in (
 )}
 
 
+@dataclass(frozen=True)
+class TranscriptProvider:
+    """A native local chat transcript format that can be imported read-only."""
+    id: str
+    name: str
+    name_zh: str
+    extensions: tuple[str, ...] = (".jsonl",)
+    default_root: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "name_zh": self.name_zh,
+            "extensions": list(self.extensions),
+            "default_root": self.default_root,
+        }
+
+
+# Single source of truth for transcript-import providers across CLI, TUI, host gate, and desktop app.
+TRANSCRIPT_PROVIDERS = {provider.id: provider for provider in (
+    TranscriptProvider("claude-code", "Claude Code", "Claude Code", (".jsonl",), ".claude/projects"),
+    TranscriptProvider("codex", "Codex", "Codex", (".jsonl",), ".codex/sessions"),
+    TranscriptProvider("cursor", "Cursor", "Cursor", (".jsonl",), ".cursor/projects"),
+)}
+
+
+def transcript_provider_list() -> list[dict]:
+    """Serializable provider metadata for HTTP APIs and frontends."""
+    return [provider.to_dict() for provider in TRANSCRIPT_PROVIDERS.values()]
+
+
+
 def _agent_bin_dirs(executable: str) -> list[Path]:
     """Per-user bin directories where agent CLI installers place binaries."""
     home = Path.home()

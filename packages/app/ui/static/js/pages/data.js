@@ -5,7 +5,7 @@
 // say what goes and ask first.
 import { esc, tt, usd } from '../i18n.js'
 import { post, get } from '../api.js'
-import { on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
+import { $$, on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
 import { importDialog } from '../onboarding.js'
 
 export const identity = true
@@ -33,6 +33,9 @@ export function drawRetiredNotice(ctx) {
 export async function drawIdentityActions(ctx) {
     c = ctx
     const retired = isIdentityRetired(ctx)
+    const historyInfo = (await get('/api/sessions/import').catch(() => null)) || {}
+    const historyProviders = Array.isArray(historyInfo.providers) ? historyInfo.providers : []
+    const historySub = historyProviders.map((p) => tt(p.name_zh || p.name || p.id, p.name || p.id)).join(tt('、', ', '))
     return ``
         + `<div class="lg">${tt('导出与备份', 'Export & Backup')}</div>`
         + line(tt('分享', 'Share'), tt('人设、技能和反应', 'Persona, skills and reactions'), tt('分享…', 'Share…'), 'data-share')
@@ -40,6 +43,7 @@ export async function drawIdentityActions(ctx) {
         + line(tt('备份', 'Back up'), tt('口令加密', 'Encrypted with passphrase'), tt('备份…', 'Back up…'), 'data-backup')
         + line(tt('恢复', 'Restore'), '', tt('恢复…', 'Restore…'), 'data-restore')
         + line(tt('导入', 'Import'), tt('OpenClaw、Hermes 或分享包', 'OpenClaw, Hermes, or shared package'), tt('导入…', 'Import…'), 'data-import')
+        + line(tt('聊天记录', 'Chat history'), historySub, tt('导入…', 'Import…'), 'data-import-history')
         + `<div class="lg">${tt('停用与删除', 'Retire & Delete')}</div>`
         + (retired
             ? drawRetiredNotice(ctx)
@@ -202,12 +206,65 @@ async function remove() {
     })
 }
 
+async function importHistory(app) {
+    const info = (await get('/api/sessions/import').catch(() => null)) || {}
+    const providers = Array.isArray(info.providers) ? info.providers : []
+    let selected = providers.length ? providers[0] : null
+    const placeholderFor = (p) => {
+        if (!p) return '*.jsonl'
+        const ext = (p.extensions && p.extensions[0]) || '.jsonl'
+        return p.default_root ? `~/${p.default_root}/…${ext}` : `*${ext}`
+    }
+    const d = dialog(`<h5>${tt('导入聊天记录', 'Import chat history')}</h5>
+<div data-providers>${providers.map((p, i) => `<button type="button" class="opt${i === 0 ? ' on' : ''}" data-provider="${esc(p.id)}"><b>${esc(tt(p.name_zh || p.name || p.id, p.name || p.id))}</b>${p.default_root ? `<small>~/${esc(p.default_root)}</small>` : ''}</button>`).join('')}</div>
+<label><span>${tt('记录文件', 'Transcript file')}</span><div class="bw-path-row"><input class="field" data-file spellcheck="false" placeholder="${esc(placeholderFor(selected))}"><button type="button" class="btn quiet" data-pick>${tt('浏览', 'Browse')}</button></div></label>` + buttons(tt('导入', 'Import')))
+    const fileInput = d.querySelector('[data-file]')
+    const pickBtn = d.querySelector('[data-pick]')
+    $$('[data-provider]', d).forEach((btn) => {
+        btn.onclick = () => {
+            selected = providers.find((p) => p.id === btn.dataset.provider) || selected
+            $$('[data-provider]', d).forEach((other) => other.classList.toggle('on', other === btn))
+            fileInput.placeholder = placeholderFor(selected)
+        }
+    })
+    if (pickBtn) {
+        pickBtn.onclick = async () => {
+            const init = fileInput.value.trim() || (selected && selected.default_root ? `~/${selected.default_root}` : '')
+            const picked = await post('/api/app/pick_file', {
+                initial: init,
+                title: tt('选择聊天记录文件', 'Select transcript file'),
+                extensions: (selected && selected.extensions) || ['.jsonl'],
+            })
+            if (picked.ok && picked.data && picked.data.path) {
+                fileInput.value = picked.data.path
+            }
+        }
+    }
+    d.querySelector('[data-no]').onclick = closeDialog
+    press(d.querySelector('[data-default]'), async () => {
+        const file = fileInput.value.trim()
+        if (!selected) return failedIn(d, { error: tt('没有可用的导入格式。', 'No import providers available.') })
+        if (!file) return failedIn(d, { error: tt('请先选择记录文件。', 'Select a transcript file first.') })
+        d.querySelector('.res').innerHTML = `<span class="spin"></span>${tt('正在导入…', 'importing…')}`
+        const r = await post('/api/sessions/import', { provider: selected.id, file, follow: false })
+        if (!r.ok) return failedIn(d, r)
+        const got = r.data || {}
+        const label = got.id || got.run || ''
+        closeDialog()
+        toast(got.duplicate
+            ? tt(`已存在会话 ${label}`, `Already imported ${label}`)
+            : tt(`已导入会话 ${label}`, `Imported ${label}`))
+        if (app && app.refresh) app.refresh()
+    })
+}
+
 export function actions(app) {
     on('data-share', share)
     on('data-card', card)
     on('data-backup', backup)
     on('data-restore', restore)
     on('data-import', () => importDialog(app))
+    on('data-import-history', () => importHistory(app))
     on('data-retire', retire)
     on('data-unretire', (n) => unretire(n))
     on('data-delete', remove)

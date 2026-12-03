@@ -1816,6 +1816,15 @@ class TaskHandler(Handler):
                 body.get("isolation"), body.get("frontend"), None, None, handoff=source)
         self._json({"run": run})
 
+    def get_sessions_import(self, query):
+        from ..extensions import first
+        from ..providers import transcript_provider_list
+
+        self._json({
+            "available": first("import_session") is not None,
+            "providers": transcript_provider_list(),
+        })
+
     def post_sessions_import(self, body):
         from ..core import atomic_write
         from ..extensions import first
@@ -1838,13 +1847,13 @@ class TaskHandler(Handler):
                 # The new trace is still empty and belongs to this request.
                 (directory / "events.jsonl").unlink()
                 directory.rmdir()
-                return self._json({"run": duplicate["run"], "id": duplicate["id"]})
+                return self._json({"run": duplicate["run"], "id": duplicate["id"], "duplicate": True})
             name = session_title(f"{body['provider']} {adapter.session_metadata['external_id']}", 60)
             atomic_write(directory / "meta.json", json.dumps({"title": name, "created": time.time()}))
             run = directory.relative_to(self.server.root).as_posix()
             identifier = self.server.conversations.add(run, adapter, title=name, frontend="import")
             adapter.start("", ())
-        self._json({"run": run, "id": identifier})
+        self._json({"run": run, "id": identifier, "duplicate": False})
 
     def post_sessions_discover(self, body):
         from ..extensions import first

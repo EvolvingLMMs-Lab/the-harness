@@ -26,8 +26,9 @@ Registry 列表区分目录、平台发行件和本机安装状态。ACP 操作�
 `--share-mcp-tool project_info` 或 `--share-mcp-tool project_diff` 只把指定
 只读工具授予本次 ACP 会话，最长 30 分钟。worktree 用于隔离 Git 改动。
 
-用 `the-harness sessions import claude-code PATH.jsonl` 或
-`the-harness sessions import codex PATH.jsonl` 导入选定的日志，附加 `--follow`
+用 `the-harness sessions import claude-code PATH.jsonl`、
+`the-harness sessions import codex PATH.jsonl` 或
+`the-harness sessions import cursor PATH.jsonl` 导入选定的日志（桌面端可在 **设置 → 数据 → 聊天记录** 中导入），附加 `--follow`
 可跟进追加记录。旧控制者退出后，可用
 `the-harness sessions reconnect ID --agent ACP_ADAPTER --released` 尝试按原 ID
 恢复。适配器必须支持原会话及目录。用 `the-harness sessions handoff ID AGENT "交接上下文"`

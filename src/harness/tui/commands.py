@@ -526,7 +526,14 @@ class Commands:
         self._background(handoff)
 
     def do_import(self, words):
-        provider, _, file = words.partition(" ")
+        from ..providers import TRANSCRIPT_PROVIDERS
+
+        provider, _, file = words.strip().partition(" ")
+        file = file.strip()
+        if provider not in TRANSCRIPT_PROVIDERS or not file:
+            supported = "|".join(TRANSCRIPT_PROVIDERS)
+            self.note(f"Use /import <{supported}> <file>", "red")
+            return
         generation = self.generation
 
         def load():

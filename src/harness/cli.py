@@ -1585,6 +1585,8 @@ The sessions of tasks in the session host (the-harness run, coding agents):
 
 
 def _session_commands(parser):
+    from .providers import TRANSCRIPT_PROVIDERS
+
     actions = parser.add_subparsers(dest="action", required=True)
     listing = actions.add_parser("ls")
     listing.add_argument("--kind")
@@ -1592,7 +1594,7 @@ def _session_commands(parser):
     listing.add_argument("--all", action="store_true")
     listing.add_argument("--json", action="store_true")
     importing = actions.add_parser("import")
-    importing.add_argument("provider", choices=("claude-code", "codex"))
+    importing.add_argument("provider", choices=tuple(TRANSCRIPT_PROVIDERS))
     importing.add_argument("file", type=Path)
     importing.add_argument("--follow", action="store_true")
     discover = actions.add_parser("discover")

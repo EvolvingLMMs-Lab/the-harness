@@ -31,8 +31,9 @@ own authentication and process permissions apply. An optional `--share-mcp-tool 
 or `--share-mcp-tool project_diff` grants that read-only tool to one ACP session for up to
 30 minutes. A worktree separates changes in Git.
 
-Use `the-harness sessions import claude-code PATH.jsonl` or
-`the-harness sessions import codex PATH.jsonl` for a selected transcript. Add `--follow` to
+Use `the-harness sessions import claude-code PATH.jsonl`,
+`the-harness sessions import codex PATH.jsonl` or
+`the-harness sessions import cursor PATH.jsonl` for a selected transcript (or **Settings → Data → Chat history** in the desktop app). Add `--follow` to
 observe appended records. `the-harness sessions reconnect ID --agent ACP_ADAPTER --released`
 attempts to continue the original native ID after its previous controller exits. The
 adapter must support the original session and directory. `harness sessions handoff ID AGENT

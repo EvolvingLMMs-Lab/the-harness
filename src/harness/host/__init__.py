@@ -299,6 +299,10 @@ class Host:
         """The external agent adapters this host can discover or start."""
         return self.get("/api/app/agents")["agents"]
 
+    def import_providers(self) -> list[dict]:
+        """The transcript-import providers supported by the host."""
+        return self.get("/api/sessions/import")["providers"]
+
     def import_session(self, file, provider: str, *, follow: bool = False) -> RemoteConversation:
         """Observe one user-selected native JSONL transcript."""
         result = self.post("/api/sessions/import", {"file": str(file), "provider": provider, "follow": follow})
