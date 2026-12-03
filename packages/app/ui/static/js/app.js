@@ -378,11 +378,23 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
     let addedRecords = false
     if (fresh.length) {
         const lastSeq = app.last[chat] || 0
-        unseen = fresh.filter((r) => r.seq > lastSeq)
-        if (unseen.length) {
-            app.records[chat] = mergeChatRecords(app.records[chat], unseen)
-            app.last[chat] = unseen[unseen.length - 1].seq
-            addedRecords = true
+        if (lastSeq === 0 && !fromStream) {
+            const prev = app.records[chat] || []
+            const same = prev.length === fresh.length
+                && prev.every((r, i) => r && fresh[i] && r.seq === fresh[i].seq && r.event === fresh[i].event)
+            if (!same) {
+                app.records[chat] = mergeChatRecords([], fresh)
+                app.last[chat] = fresh.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), 0)
+                unseen = fresh
+                addedRecords = true
+            }
+        } else {
+            unseen = fresh.filter((r) => r.seq > lastSeq)
+            if (unseen.length) {
+                app.records[chat] = mergeChatRecords(app.records[chat], unseen)
+                app.last[chat] = unseen.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), lastSeq)
+                addedRecords = true
+            }
         }
     }
     app.live[chat] = got.live || null

@@ -468,6 +468,101 @@ def _step_sig(step):
     return str(step)
 
 
+def _merge_commons_room_history(found, name: str, records: list[dict], *, limit: int | None = None) -> list[dict]:
+    """Merge missing historical Commons room messages from the shared CommonsSpace SSOT
+    into a Commons room chat's initial record list (read-only, without mutating events.jsonl)."""
+    space = getattr(found, "commons_space", None)
+    room_of = getattr(found, "_commons_room_of", None)
+    if space is None or not callable(room_of):
+        return records
+    room = room_of(name)
+    if not room:
+        return records
+    try:
+        room_data = space.read_room(room, limit=0)
+    except Exception:
+        return records
+    messages = room_data.get("messages") or []
+    if not messages:
+        return records
+    seen_ids: set[str] = set()
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        cid = rec.get("commons_id")
+        if cid:
+            seen_ids.add(str(cid))
+        data = rec.get("data")
+        if isinstance(data, dict) and data.get("id"):
+            seen_ids.add(str(data["id"]))
+    # If `records` was tail-truncated by `limit`, avoid resurrecting Commons messages
+    # older than the earliest returned record.
+    min_time: float | None = None
+    if limit is not None and records and int(records[0].get("seq") or 0) > 1:
+        min_time = float(records[0].get("time") or 0.0)
+    missing_msgs = []
+    for msg in messages:
+        mid = str(msg.get("id") or "")
+        if not mid or mid in seen_ids:
+            continue
+        msg_time = float(msg.get("time") or 0.0)
+        if min_time is not None and msg_time < min_time:
+            continue
+        missing_msgs.append(msg)
+    if not missing_msgs:
+        return records
+    room_info = room_data.get("room") or {}
+    room_title = str(room_info.get("title") or room)
+    identity_id = str(getattr(getattr(found, "identity", None), "id", "") or "")
+    total_missing = len(missing_msgs)
+    synthetic: list[dict] = []
+    for offset, msg in enumerate(missing_msgs):
+        mid = str(msg.get("id") or "")
+        sender_id = str(msg.get("sender") or "")
+        sender_name = str(msg.get("name") or sender_id)
+        is_own = bool(identity_id and sender_id == identity_id)
+        synthetic.append({
+            "seq": -(total_missing - offset),
+            "event": "event",
+            "time": float(msg.get("time") or 0.0),
+            "kind": "commons.message",
+            "place": "commons",
+            "data": {
+                "chat": f"room:{room}",
+                "group_name": f"#{room_title}",
+                "room": room,
+                "id": mid,
+                "seq": msg.get("seq"),
+                "from": sender_id,
+                "sender": sender_id,
+                "name": sender_name,
+                "owner": bool(msg.get("from_owner")),
+                "others": True,
+                "text": str(msg.get("text") or ""),
+                "time": msg.get("time"),
+            },
+            "commons_history": True,
+            **({"own": True} if is_own else {}),
+        })
+    # Stable two-pointer chronological merge preserving exact order within `records`.
+    merged: list[dict] = []
+    i = j = 0
+    while i < len(synthetic) and j < len(records):
+        if float(synthetic[i].get("time") or 0.0) <= float(records[j].get("time") or 0.0):
+            merged.append(synthetic[i])
+            i += 1
+        else:
+            merged.append(records[j])
+            j += 1
+    if i < len(synthetic):
+        merged.extend(synthetic[i:])
+    if j < len(records):
+        merged.extend(records[j:])
+    if limit is not None and len(merged) > limit:
+        merged = merged[-limit:]
+    return merged
+
+
 def chat(server, body):
     """GET {chat, after, all?, limit?}: the chat's record after that number (every frontend polls
     the same), and `live`: the reply or active tool step there now ({job, text, reasoning, since,
@@ -494,6 +589,8 @@ def chat(server, body):
         # Together: a reply is either still being written or in the records, never both or neither.
         records = found.chats.read(name, after=after, limit=limit, slim=slim)
         live = _live_copy(found.live.get(name))
+    if after <= 0:
+        records = _merge_commons_room_history(found, name, records, limit=limit)
     complete = after <= 0 and limit is None
     return {"chat": name, "meta": found.chats.meta(name), "records": records, "live": live,
             "context": found.context(name), **({"complete": True} if complete else {})}

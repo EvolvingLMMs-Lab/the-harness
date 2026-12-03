@@ -255,10 +255,10 @@ class AgentChat:
         if self._sync_meta(initial.get("meta")):
             yield self._meta_record()
         rows = initial["records"]
-        after = rows[-1]["seq"] if rows else 0
+        after = max((int(row.get("seq") or 0) for row in rows), default=0)
         try:   # read through what is shown: what comes after it stays new
             # Nothing shown (all of it pruned for its age): plainly opened, as before.
-            self.client.post("opened", {"chat": self.chat, **({"through": after} if rows else {})})
+            self.client.post("opened", {"chat": self.chat, **({"through": after} if after > 0 else {})})
         except Exception:
             pass
         for row in rows:
@@ -266,8 +266,9 @@ class AgentChat:
                 self._approval(row)
         shown = [row for row in rows if row.get("event") not in QUIET][-HISTORY:]
         # With them, the bookkeeping between them (the model's calls): not printed, in the transcript.
-        first = shown[0]["seq"] if shown else 0
-        shown = [row for row in rows if row["seq"] >= first]
+        if shown:
+            first_idx = next((idx for idx, row in enumerate(rows) if row is shown[0]), 0)
+            shown = rows[first_idx:]
         # What still waits for the owner, however far back it was asked.
         shown = [row for row in self.pending.values() if row not in shown] + shown
         shown = fold_quiet_records(shown)
@@ -426,7 +427,7 @@ class AgentChat:
                 continue
             records = self.client.get("chat", chat=row["chat"], after=after or 0)["records"] if after is not None \
                 else self.client.get("chat", chat=row["chat"], after=0)["records"][-20:]
-            last = records[-1]["seq"] if records else after
+            last = max((int(r.get("seq") or 0) for r in records), default=(after or 0)) if records else after
             seen[row["chat"]] = (row.get("updated"), last)
             if after is None and updated is not None:
                 records = [r for r in records if r.get("time", 0) >= updated]

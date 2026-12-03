@@ -386,6 +386,126 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(life._resolve_context_provider("spaces_overview", "place-commons-room-lounge"), "")
         self.assertEqual(life._resolve_context_provider("spaces_overview", "place-commons"), "")
 
+    def test_08_commons_room_chat_merges_prior_and_gap_history_ssot(self):
+        import threading
+        from harness_agent import host as agent_host
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+        from harness.tui.agent import AgentChat
+
+        now = [1000.0]
+        def _tick(step=10.0):
+            now[0] += step
+            return now[0]
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_ssot", clock=lambda: now[0])
+        self.closables.append(commons)
+
+        # Older messages posted BEFORE the new agent existed.
+        _tick(10.0)
+        m1 = commons.post_message("lounge", "Early msg from Neon", sender_id="neon", sender_name="Neon")
+        _tick(10.0)
+        m2 = commons.post_message("lounge", "Early reply from Fable", sender_id="fable", sender_name="Fable")
+
+        # New agent joins later and only records m3 (seq=1) + m5 (seq=2) locally; m4 occurs during an offline gap.
+        ident = Identity("newbot")
+        ident.rename("NewBot")
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        self.closables.append(life)
+        chat_id = "place-commons-room-lounge"
+        life.chats.ensure(chat_id, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+
+        _tick(10.0)
+        m3 = commons.post_message("lounge", "NewBot says hi", sender_id="newbot", sender_name="NewBot")
+        rec_m3 = life.chats.record(
+            chat_id, "event", kind="commons.message", place="commons", own=True,
+            data={"chat": "room:lounge", "group_name": "#Lounge", "room": "lounge", "id": m3["id"],
+                  "sender": "newbot", "name": "NewBot", "text": m3["text"], "time": m3["time"]},
+        )
+        # Align recorded event timestamps with simulated clock so chronological merge is deterministic.
+        _tick(10.0)
+        m4 = commons.post_message("lounge", "Gap msg while NewBot offline", sender_id="neon", sender_name="Neon")
+        _tick(10.0)
+        m5 = commons.post_message("lounge", "NewBot back online", sender_id="newbot", sender_name="NewBot")
+        rec_m5 = life.chats.record(
+            chat_id, "reply", text=m5["text"], sender="NewBot", explicit=True, commons_id=m5["id"],
+        )
+        # Ensure m3/m5 on-disk timestamps reflect the simulated timeline (m1 < m2 < m3 < m4 < m5).
+        events_path = life.identity.directory / "sessions" / chat_id / "events.jsonl"
+        persisted_rows = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        persisted_rows[0]["time"] = m3["time"]
+        persisted_rows[1]["time"] = m5["time"]
+        events_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in persisted_rows) + "\n", encoding="utf-8")
+
+        fake_server = SimpleNamespace(
+            background={"agent": SimpleNamespace(life=lambda _id=None: life)},
+        )
+
+        # 1. Initial load (after=0, all=1) merges m1, m2, and gap m4 in chronological order without duplicating m3/m5.
+        res = agent_host.chat(fake_server, {"chat": chat_id, "after": 0, "all": True})
+        recs = res["records"]
+        texts = [(r.get("data") or {}).get("text") or r.get("text") for r in recs]
+        self.assertEqual(
+            texts,
+            [
+                "Early msg from Neon",
+                "Early reply from Fable",
+                "NewBot says hi",
+                "Gap msg while NewBot offline",
+                "NewBot back online",
+            ],
+        )
+        # Synthesized records use strictly increasing negative seqs; real records keep positive seqs.
+        self.assertEqual([r["seq"] for r in recs], [-3, -2, rec_m3["seq"], -1, rec_m5["seq"]])
+        self.assertTrue(recs[0].get("commons_history"))
+        self.assertTrue(recs[1].get("commons_history"))
+        self.assertTrue(recs[3].get("commons_history"))
+        self.assertNotIn("commons_history", recs[2])
+        self.assertNotIn("commons_history", recs[4])
+
+        # Disk events.jsonl was NOT mutated by the read-time SSOT merge.
+        disk_lines = [line for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(disk_lines), 2)
+
+        # 2. Incremental reads (after=rec_m3['seq']) never re-emit synthesized history.
+        inc = agent_host.chat(fake_server, {"chat": chat_id, "after": rec_m3["seq"]})
+        self.assertEqual([r["seq"] for r in inc["records"]], [rec_m5["seq"]])
+
+        # 3. Non-Commons chats are unaffected.
+        main_res = agent_host.chat(fake_server, {"chat": "main", "after": 0, "all": True})
+        self.assertEqual(main_res["records"], [])
+
+        # 4. TUI AgentChat.records() preserves synthesized history and sends real positive cursor to `opened`.
+        opened_calls = []
+        class _StubClient:
+            def get(self, path, **params):
+                if path == "chat":
+                    return agent_host.chat(fake_server, params)
+                return {}
+            def post(self, path, body):
+                if path == "opened":
+                    opened_calls.append(dict(body))
+                return {}
+
+        stop = threading.Event()
+        stop.set()
+        tui_chat = AgentChat(None, {"id": "newbot", "name": "NewBot"}, chat=chat_id)
+        tui_chat.client = _StubClient()
+        yielded = [r for r in tui_chat.records(stop) if r.get("event") in ("event", "reply")]
+        yielded_texts = [(r.get("data") or {}).get("text") or r.get("text") for r in yielded]
+        self.assertEqual(
+            yielded_texts,
+            [
+                "Early msg from Neon",
+                "Early reply from Fable",
+                "NewBot says hi",
+                "Gap msg while NewBot offline",
+                "NewBot back online",
+            ],
+        )
+        self.assertEqual(opened_calls, [{"chat": chat_id, "through": rec_m5["seq"]}])
+
 
 if __name__ == "__main__":
     import unittest

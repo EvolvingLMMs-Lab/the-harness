@@ -28,3 +28,35 @@ describe('Commons avatar identity resolution', () => {
         assert.notEqual(configuredHtml, fallbackHtml)
     })
 })
+
+describe('Commons room history virtual seq handling', () => {
+    it('chat.js renders synthesized negative-seq commons.message records alongside persisted records', async () => {
+        const { deriveFeedModel } = await import('./chat.js')
+        const records = [
+            {
+                seq: -2, event: 'event', kind: 'commons.message', place: 'commons', time: 100, commons_history: true,
+                data: { room: 'lounge', id: 'm1', sender: 'neon', name: 'Neon', text: 'Earlier message 1' },
+            },
+            {
+                seq: -1, event: 'event', kind: 'commons.message', place: 'commons', time: 110, commons_history: true,
+                data: { room: 'lounge', id: 'm2', sender: 'fable', name: 'Fable', text: 'Earlier message 2' },
+            },
+            {
+                seq: 1, event: 'event', kind: 'commons.message', place: 'commons', time: 120, own: true,
+                data: { room: 'lounge', id: 'm3', sender: 'deepseek', name: 'deepseek', text: 'New agent reply' },
+            },
+        ]
+        const model = deriveFeedModel(records, {})
+        const joined = model.html.join('\n')
+        const i1 = joined.indexOf('Earlier message 1')
+        const i2 = joined.indexOf('Earlier message 2')
+        const i3 = joined.indexOf('New agent reply')
+        assert.ok(i1 >= 0 && i2 > i1 && i3 > i2, 'expected chronological rendering of synthesized and persisted messages')
+    })
+
+    it('app.js accepts synthesized seq<=0 rows on initial after=0 snapshot without advancing lastSeq below real max', () => {
+        const src = readFileSync(join(__dirname, 'app.js'), 'utf8')
+        assert.match(src, /if\s*\(lastSeq === 0 && !fromStream\)/)
+        assert.match(src, /fresh\.reduce\(\(m,\s*r\)\s*=>\s*\(typeof r\.seq === 'number' && r\.seq > m \? r\.seq : m\),\s*0\)/)
+    })
+})
