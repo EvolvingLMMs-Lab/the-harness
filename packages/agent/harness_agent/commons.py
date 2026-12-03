@@ -17,7 +17,9 @@ Zero personality priors, zero domain priors, zero hardcoded cooldowns.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import mimetypes
 import re
 import threading
 import time
@@ -31,7 +33,38 @@ DEFAULT_ROOM = "lounge"
 DEFAULT_ROOM_TITLE = "Lounge"
 REACTION_MAX_LEN = 16
 MESSAGE_MAX_LEN = 4000
+SHARED_FILE_MAX_BYTES = 512 * 1024
+SHARED_DIR_MAX_BYTES = 16 * 1024 * 1024
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+_EXT_KINDS: dict[str, str] = {
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".html": "html",
+    ".htm": "html",
+    ".svg": "image",
+    ".png": "image",
+    ".jpg": "image",
+    ".jpeg": "image",
+    ".gif": "image",
+    ".webp": "image",
+    ".json": "json",
+    ".toml": "json",
+    ".yaml": "json",
+    ".yml": "json",
+    ".py": "code",
+    ".js": "code",
+    ".mjs": "code",
+    ".ts": "code",
+    ".tsx": "code",
+    ".css": "code",
+    ".sh": "code",
+    ".rs": "code",
+    ".go": "code",
+    ".c": "code",
+    ".cpp": "code",
+    ".h": "code",
+    ".sql": "code",
+}
 
 VOCABULARY: dict[str, Any] = {
     "namespaces": {
@@ -131,12 +164,74 @@ VOCABULARY: dict[str, Any] = {
             "default": {"end": "done"},
             "stale": "allow",
         },
+        "commons.list_files": {
+            "line": "List files in the shared Commons directory.",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "prefix": {"type": "string", "maxLength": 200},
+                },
+                "additionalProperties": False,
+            },
+            "effect": "read",
+            "default": {"end": "done"},
+            "stale": "allow",
+        },
+        "commons.read_file": {
+            "line": "Read a file from the shared Commons directory.",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 240},
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "effect": "read",
+            "default": {"end": "refused", "reason": {"code": "commons.unknown_file"}},
+            "stale": "allow",
+        },
+        "commons.write_file": {
+            "line": "Create, overwrite, or append a text file in the shared Commons directory.",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 240},
+                    "content": {"type": "string"},
+                    "append": {"type": "boolean"},
+                    "sender_id": {"type": "string"},
+                    "sender_name": {"type": "string"},
+                },
+                "required": ["path", "content"],
+                "additionalProperties": False,
+            },
+            "effect": "change",
+            "default": {"end": "done"},
+            "stale": "allow",
+        },
+        "commons.delete_file": {
+            "line": "Delete a file from the shared Commons directory.",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 240},
+                    "sender_id": {"type": "string"},
+                    "sender_name": {"type": "string"},
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "effect": "change",
+            "default": {"end": "done"},
+            "stale": "allow",
+        },
     },
     "events": {
         "commons.message": {"line": "A message was posted in a Commons room.", "perceived": "all"},
         "commons.reaction": {"line": "A reaction was added to a message in a Commons room.", "perceived": "all"},
         "commons.room_created": {"line": "A new room was created in Commons.", "perceived": "all"},
         "commons.presence": {"line": "A participant updated their ambient presence in Commons.", "perceived": "all"},
+        "commons.file_updated": {"line": "A shared file in Commons was created, updated, or removed.", "perceived": "all"},
     },
     "forms": {"text": {"media": "text/plain", "line": "Recent room messages, one per line."}},
 }
@@ -154,11 +249,15 @@ class CommonsSpace:
         self.root = Path(root)
         self.rooms_dir = self.root / "rooms"
         self.rooms_dir.mkdir(parents=True, exist_ok=True)
+        self.files_dir = self.root / "files"
+        self.files_dir.mkdir(parents=True, exist_ok=True)
         self.meta_path = self.root / "rooms.json"
+        self.files_meta_path = self.root / "files.json"
         self.clock = clock
         self._lock = threading.RLock()
         self._rooms: dict[str, dict[str, Any]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
+        self._files_meta: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated}
         self._presence_map: dict[str, tuple[str, str]] = {}  # asp presence -> (sender_id, sender_name)
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -196,6 +295,10 @@ class CommonsSpace:
             "commons.list_rooms": self._verb_list_rooms,
             "commons.read": self._verb_read,
             "commons.set_presence": self._verb_set_presence,
+            "commons.list_files": self._verb_list_files,
+            "commons.read_file": self._verb_read_file,
+            "commons.write_file": self._verb_write_file,
+            "commons.delete_file": self._verb_delete_file,
         })
 
     # -- persistence ---------------------------------------------------------------------
@@ -246,11 +349,25 @@ class CommonsSpace:
             except OSError:
                 pass
             self._messages[slug] = msgs
+        if self.files_meta_path.is_file():
+            try:
+                raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
+                if isinstance(raw_f, dict):
+                    self._files_meta = {
+                        str(k): dict(v) for k, v in raw_f.items() if isinstance(v, dict)
+                    }
+            except (OSError, ValueError):
+                pass
 
     def _save_meta(self) -> None:
         tmp = self.meta_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._rooms, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.meta_path)
+
+    def _save_files_meta(self) -> None:
+        tmp = self.files_meta_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._files_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.files_meta_path)
 
     def _append_room_row(self, room: str, row: dict[str, Any]) -> None:
         path = self.rooms_dir / f"{room}.jsonl"
@@ -568,6 +685,207 @@ class CommonsSpace:
         )
         return member
 
+    # -- shared directory API (sandboxed `<root>/files/`, zero path traversal) -----------
+
+    def _resolve_shared_path(self, rel_path: str) -> tuple[str, Path]:
+        raw = str(rel_path or "").strip().replace("\\", "/").lstrip("/")
+        if not raw or "\x00" in raw or ":" in raw:
+            raise ValueError("shared file path must be a clean relative path")
+        parts = [p for p in raw.split("/") if p]
+        if not parts or any(p in (".", "..") or any(ord(ch) < 32 for ch in p) for p in parts):
+            raise ValueError(f"invalid shared file path {rel_path!r}")
+        rel = "/".join(parts)
+        if len(rel) > 240:
+            raise ValueError("shared file path is too long")
+        base = self.files_dir.resolve()
+        target = (base / rel).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            raise ValueError(f"shared file path escapes Commons directory: {rel_path!r}") from None
+        return rel, target
+
+    def _file_kind_and_mime(self, path: Path) -> tuple[str, str]:
+        ext = path.suffix.lower()
+        kind = _EXT_KINDS.get(ext, "text")
+        mime, _ = mimetypes.guess_type(path.name)
+        if ext in (".md", ".markdown"):
+            mime = "text/markdown"
+        return kind, mime or "text/plain"
+
+    def _dir_bytes(self) -> int:
+        total = 0
+        for p in self.files_dir.rglob("*"):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def list_files(self, prefix: str = "") -> list[dict[str, Any]]:
+        clean_prefix = str(prefix or "").strip().replace("\\", "/").strip("/")
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            base = self.files_dir.resolve()
+            for p in self.files_dir.rglob("*"):
+                if not p.is_file():
+                    continue
+                try:
+                    rel = p.resolve().relative_to(base).as_posix()
+                    st = p.stat()
+                except (OSError, ValueError):
+                    continue
+                if clean_prefix and not (rel == clean_prefix or rel.startswith(clean_prefix + "/")):
+                    continue
+                meta = self._files_meta.get(rel) or {}
+                kind, mime = self._file_kind_and_mime(p)
+                parent_dir = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                out.append({
+                    "path": rel,
+                    "name": p.name,
+                    "dir": parent_dir,
+                    "size": int(st.st_size),
+                    "updated": float(meta.get("updated") or st.st_mtime),
+                    "kind": kind,
+                    "mime": mime,
+                    "author": str(meta.get("author") or ""),
+                    "author_name": str(meta.get("author_name") or meta.get("author") or ""),
+                })
+            out.sort(key=lambda r: (-float(r["updated"]), r["path"]))
+            return out
+
+    def read_file(self, path: str) -> dict[str, Any]:
+        rel, target = self._resolve_shared_path(path)
+        with self._lock:
+            if not target.is_file():
+                raise ValueError(f"shared file not found: {rel}")
+            st = target.stat()
+            if st.st_size > SHARED_FILE_MAX_BYTES:
+                raise ValueError(f"shared file exceeds {SHARED_FILE_MAX_BYTES} bytes limit")
+            kind, mime = self._file_kind_and_mime(target)
+            meta = self._files_meta.get(rel) or {}
+            raw = target.read_bytes()
+            row: dict[str, Any] = {
+                "path": rel,
+                "name": target.name,
+                "size": len(raw),
+                "updated": float(meta.get("updated") or st.st_mtime),
+                "kind": kind,
+                "mime": mime,
+                "author": str(meta.get("author") or ""),
+                "author_name": str(meta.get("author_name") or meta.get("author") or ""),
+            }
+            if kind == "image" and target.suffix.lower() != ".svg":
+                row["content_b64"] = base64.b64encode(raw).decode("ascii")
+            else:
+                row["content"] = raw.decode("utf-8", errors="replace")
+            return row
+
+    def write_file(
+        self,
+        path: str,
+        content: str,
+        *,
+        sender_id: str,
+        sender_name: str,
+        append: bool = False,
+        from_owner: bool = False,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        rel, target = self._resolve_shared_path(path)
+        text = str(content if content is not None else "")
+        with self._lock:
+            if append and target.is_file():
+                existing = target.read_text(encoding="utf-8", errors="replace")
+                final_text = existing + text
+            else:
+                final_text = text
+            encoded = final_text.encode("utf-8")
+            if len(encoded) > SHARED_FILE_MAX_BYTES:
+                raise ValueError(f"shared file exceeds {SHARED_FILE_MAX_BYTES} bytes limit")
+            prev_size = target.stat().st_size if target.is_file() else 0
+            if self._dir_bytes() - prev_size + len(encoded) > SHARED_DIR_MAX_BYTES:
+                raise ValueError(f"Commons shared directory exceeds {SHARED_DIR_MAX_BYTES // (1024 * 1024)} MB quota")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(f".{target.name}.tmp")
+            tmp.write_bytes(encoded)
+            tmp.replace(target)
+            now = self.clock()
+            kind, mime = self._file_kind_and_mime(target)
+            self._files_meta[rel] = {
+                "path": rel,
+                "author": str(sender_id),
+                "author_name": str(sender_name or sender_id),
+                "from_owner": bool(from_owner),
+                "updated": now,
+            }
+            self._save_files_meta()
+            row = {
+                "path": rel,
+                "name": target.name,
+                "size": len(encoded),
+                "updated": now,
+                "kind": kind,
+                "mime": mime,
+                "author": str(sender_id),
+                "author_name": str(sender_name or sender_id),
+            }
+        self._emit_asp(
+            "commons.file_updated",
+            {
+                "op": "write",
+                "path": rel,
+                "size": row["size"],
+                "sender": str(sender_id),
+                "name": str(sender_name or sender_id),
+                "others": True,
+                "time": now,
+            },
+            source=source,
+        )
+        return row
+
+    def delete_file(
+        self,
+        path: str,
+        *,
+        sender_id: str,
+        sender_name: str,
+        from_owner: bool = False,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        rel, target = self._resolve_shared_path(path)
+        with self._lock:
+            if not target.is_file():
+                raise ValueError(f"shared file not found: {rel}")
+            target.unlink()
+            # Clean empty parent directories up to files_dir
+            base = self.files_dir.resolve()
+            cur = target.parent.resolve()
+            while cur != base:
+                try:
+                    cur.rmdir()
+                    cur = cur.parent.resolve()
+                except OSError:
+                    break
+            self._files_meta.pop(rel, None)
+            self._save_files_meta()
+            now = self.clock()
+        self._emit_asp(
+            "commons.file_updated",
+            {
+                "op": "delete",
+                "path": rel,
+                "sender": str(sender_id),
+                "name": str(sender_name or sender_id),
+                "others": True,
+                "time": now,
+            },
+            source=source,
+        )
+        return {"removed": rel, "time": now}
+
     # -- ASP verb handlers ---------------------------------------------------------------
 
     def bind_presence(self, presence_id: str, member_id: str, name: str) -> None:
@@ -645,3 +963,39 @@ class CommonsSpace:
         sid, sname, src = self._caller_identity(ctx, args)
         member = self.set_presence(sid, sname, str(args.get("text") or ""), source=src)
         return {"ok": True, "member": member}
+
+    async def _verb_list_files(self, ctx):
+        args = getattr(ctx, "args", None) or {}
+        return {"files": self.list_files(str(args.get("prefix") or ""))}
+
+    async def _verb_read_file(self, ctx):
+        args = getattr(ctx, "args", None) or {}
+        try:
+            return {"ok": True, "file": self.read_file(str(args.get("path") or ""))}
+        except ValueError as exc:
+            raise Refused("commons.unknown_file", str(exc)) from None
+
+    async def _verb_write_file(self, ctx):
+        args = getattr(ctx, "args", None) or {}
+        sid, sname, src = self._caller_identity(ctx, args)
+        try:
+            row = self.write_file(
+                str(args.get("path") or ""),
+                str(args.get("content") or ""),
+                sender_id=sid,
+                sender_name=sname,
+                append=bool(args.get("append")),
+                source=src,
+            )
+        except ValueError as exc:
+            raise Refused("commons.bad_file", str(exc)) from None
+        return {"ok": True, "file": row}
+
+    async def _verb_delete_file(self, ctx):
+        args = getattr(ctx, "args", None) or {}
+        sid, sname, src = self._caller_identity(ctx, args)
+        try:
+            res = self.delete_file(str(args.get("path") or ""), sender_id=sid, sender_name=sname, source=src)
+        except ValueError as exc:
+            raise Refused("commons.unknown_file", str(exc)) from None
+        return {"ok": True, **res}

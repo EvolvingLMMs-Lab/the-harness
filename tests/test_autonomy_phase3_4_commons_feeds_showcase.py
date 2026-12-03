@@ -506,6 +506,132 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         )
         self.assertEqual(opened_calls, [{"chat": chat_id, "through": rec_m5["seq"]}])
 
+    def test_09_commons_shared_files_sandbox_persistence_and_host_api(self):
+        from harness_agent import host
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        root = Path(self.tmp.name) / "commons_files"
+        commons = CommonsSpace(root)
+        self.closables.append(commons)
+        ident = Identity("writer")
+        ident.rename("WriterBot")
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        self.closables.append(life)
+
+        # Write, append, list, and read via life.commons_action
+        w1 = life.commons_action("main", {"op": "write_file", "path": "notes/spec.md", "content": "# Shared Spec\n"})
+        self.assertTrue(w1.get("ok"), w1)
+        self.assertEqual(w1["file"]["kind"], "markdown")
+        w2 = life.commons_action("main", {"op": "write_file", "path": "notes/spec.md", "content": "Line 2\n", "append": True})
+        self.assertTrue(w2.get("ok"), w2)
+        rd = life.commons_action("main", {"op": "read_file", "path": "notes/spec.md"})
+        self.assertTrue(rd.get("ok"), rd)
+        self.assertIn("# Shared Spec", rd["file"]["content"])
+        self.assertIn("Line 2", rd["file"]["content"])
+
+        # Path traversal & invalid paths strictly rejected
+        for bad in ("../escape.txt", "notes/../../escape.txt", "C:/windows/win.ini", ""):
+            res = life.commons_action("main", {"op": "write_file", "path": bad, "content": "x"})
+            self.assertIn("error", res, f"expected refusal for path {bad!r}")
+
+        # Private main spaces_overview surfaces shared file list; shared chat stays empty (L4)
+        overview = life._resolve_context_provider("spaces_overview", "main")
+        self.assertIn("Shared files (1): notes/spec.md", overview)
+        life.chats.ensure("place-commons-room-lounge", kind="place", title="Lounge", place="commons", thing="room:lounge")
+        self.assertEqual(life._resolve_context_provider("spaces_overview", "place-commons-room-lounge"), "")
+
+        # L4 boundary: external participant cannot delete shared files
+        life.levels["shared-1"] = "other"
+        self.assertIn("error", life.commons_action("shared-1", {"op": "delete_file", "path": "notes/spec.md"}))
+
+        # Reload from disk preserves files + author metadata
+        reloaded = CommonsSpace(root)
+        self.closables.append(reloaded)
+        listed = reloaded.list_files()
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["path"], "notes/spec.md")
+        self.assertEqual(listed[0]["author_name"], "WriterBot")
+
+        # Host HTTP API round-trip (GET files, GET path, POST write_file, POST delete_file)
+        class _FakeService:
+            def life(self, name):
+                return life
+
+            def get_commons(self):
+                return reloaded
+
+        srv = SimpleNamespace(background={"agent": _FakeService()})
+        g = host.commons(srv, {"identity": "writer"})
+        self.assertEqual(len(g["files"]), 1)
+        self.assertEqual(g["policy"], "do")
+        gf = host.commons(srv, {"path": "notes/spec.md"})
+        self.assertIn("Line 2", gf["file"]["content"])
+        pw = host.commons(srv, {"action": "write_file", "path": "README.md", "content": "Hello Commons"})
+        self.assertTrue(pw["ok"])
+        self.assertEqual(len(pw["files"]), 2)
+        pd = host.commons(srv, {"action": "delete_file", "path": "README.md"})
+        self.assertTrue(pd["ok"])
+        self.assertEqual(len(pd["files"]), 1)
+
+    def test_10_commons_permission_policy_do_ask_off_and_approvals(self):
+        from harness_agent import host
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_policy")
+        self.closables.append(commons)
+        ident = Identity("pol-bot")
+        ident.rename("PolBot")
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        self.closables.append(life)
+
+        class _FakeService:
+            def life(self, name):
+                return life
+
+            def get_commons(self):
+                return commons
+
+        srv = SimpleNamespace(background={"agent": _FakeService()})
+
+        # Default policy is 'do' -> send & write_file succeed immediately
+        self.assertEqual(life.commons_policy(), "do")
+        self.assertTrue(life.commons_action("main", {"op": "send", "room": "lounge", "text": "hi"}).get("ok"))
+
+        # Policy 'off' via Host API blocks all mutating ops while keeping reads allowed
+        set_off = host.commons(srv, {"identity": "pol-bot", "action": "set_policy", "policy": "off"})
+        self.assertEqual(set_off["policy"], "off")
+        self.assertIn("error", life.commons_action("main", {"op": "send", "room": "lounge", "text": "blocked"}))
+        self.assertIn("error", life.commons_action("main", {"op": "write_file", "path": "a.md", "content": "x"}))
+        self.assertIn("error", life.commons_action("main", {"op": "create_room", "room": "nope"}))
+        self.assertIn("rooms", life.commons_action("main", {"op": "rooms"}))
+        self.assertIn("Policy: off", life._resolve_context_provider("spaces_overview", "main"))
+
+        # Policy 'ask' routes through life.approvals.ask (denied -> blocked; approved -> executes)
+        host.commons(srv, {"identity": "pol-bot", "action": "set_policy", "policy": "ask"})
+        self.assertEqual(life.commons_policy(), "ask")
+        asked = []
+
+        def _fake_ask(chat, what, **kw):
+            asked.append((chat, what, kw))
+            return ("rejected", "not now") if len(asked) == 1 else ("approved", "")
+
+        with mock.patch.object(life.approvals, "ask", side_effect=_fake_ask):
+            r_deny = life.commons_action("main", {"op": "send", "room": "lounge", "text": "should block"})
+            self.assertIn("error", r_deny)
+            self.assertEqual(len(commons.read_room("lounge")["messages"]), 1)
+
+            r_allow = life.commons_action("main", {"op": "write_file", "path": "approved.md", "content": "ok"})
+            self.assertTrue(r_allow.get("ok"), r_allow)
+            self.assertEqual(len(commons.list_files()), 1)
+
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(asked[0][2].get("verb"), "commons.send")
+        self.assertEqual(asked[1][2].get("verb"), "commons.write_file")
+
 
 if __name__ == "__main__":
     import unittest

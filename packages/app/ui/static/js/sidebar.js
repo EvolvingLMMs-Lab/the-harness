@@ -56,6 +56,8 @@ export function showProjectPlaceChat(c, { currentChat = null, busy = null } = {}
 
 export function isHiddenPlaceShell(c, { projectIds = null, connectedPlaceIds = null, currentChat = null, busy = null } = {}) {
     if (!c || c.kind !== 'place') return false
+    // Dedicated top-level Commons view owns local Commons rooms; hide duplicate sidebar rows unless currently opened.
+    if (c.place === 'commons' && c.chat !== currentChat) return true
     if (showProjectPlaceChat(c, { currentChat, busy })) return false
     if (projectIds && c.place && projectIds.has(c.place)) return true
     if (connectedPlaceIds && (!c.place || !connectedPlaceIds.has(c.place))) return true

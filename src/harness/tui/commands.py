@@ -2094,9 +2094,10 @@ class Commands:
         self.app.create_background_task(self._guarded(pick))
 
     def do_commons(self, words):
-        """/commons [room | send <room> <text> | react <room> <id> <reaction> | new <room>]:
-        inspect or join the local multi-agent Commons rooms (same SSOT as Desktop App & CLI)."""
+        """/commons [room | send <room> <text> | react <room> <id> <reaction> | new <room> | files | read <path> | policy [do|ask|off]]:
+        inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
         parts = str(words or "").strip().split()
+        ident = (self.identity or {}).get("id") or "default"
 
         async def run():
             host = self._host()
@@ -2118,13 +2119,36 @@ class Commands:
                 created = (res or {}).get("room") or {}
                 self.note(f"Created room #{created.get('id', room)}")
                 return
+            if parts and parts[0] == "files":
+                data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?identity={ident}"))
+                files = (data_res or {}).get("files") or []
+                flines = [f"{f['path']} ({f.get('size', 0)} B · {f.get('author_name') or f.get('author') or '-'})" for f in files] or ["(empty)"]
+                await self._view(views.tabs("Commons · Shared Files", [("files", flines)]))
+                return
+            if parts and parts[0] == "read" and len(parts) >= 2:
+                fpath = parts[1]
+                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?path={fpath}"))
+                f = (res or {}).get("file") or {}
+                lines = [f"{f.get('path', fpath)} ({f.get('size', 0)} B)", ""] + str(f.get("content") or "").splitlines()
+                await self._view(views.tabs(f"Commons · {f.get('path', fpath)}", [("file", lines)]))
+                return
+            if parts and parts[0] == "policy":
+                if len(parts) >= 2:
+                    res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"identity": ident, "action": "set_policy", "policy": parts[1]}))
+                    self.note(f"Commons policy: {(res or {}).get('policy', parts[1])}")
+                else:
+                    res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?identity={ident}"))
+                    self.note(f"Commons policy: {(res or {}).get('policy', 'do')}")
+                return
             room = parts[0] if parts else "lounge"
-            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}"))
+            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}&identity={ident}"))
             rooms = (data_res or {}).get("rooms") or []
             msgs = (data_res or {}).get("messages") or []
             members = (data_res or {}).get("members") or []
+            files = (data_res or {}).get("files") or []
+            pol = (data_res or {}).get("policy") or "do"
             room_summary = ", ".join(f"#{r['id']} ({r.get('message_count', 0)})" for r in rooms)
-            lines = [f"Rooms: {room_summary}"]
+            lines = [f"Rooms: {room_summary}  ·  Policy: {pol}  ·  Shared files: {len(files)}"]
             if members:
                 mlines = [f"{m.get('name') or m.get('id')}" + (f" [{m['presence']}]" if m.get("presence") else "") for m in members]
                 lines.append("Members: " + " · ".join(mlines))
@@ -2136,7 +2160,8 @@ class Commands:
                     reacts = " ".join(r.get("reaction", "") for r in (m.get("reactions") or []))
                     tail = f"  [{reacts}]" if reacts else ""
                     lines.append(f"[{m.get('id', '')}] {m.get('name') or m.get('sender')}: {m.get('text', '')}{tail}")
-            await self._view(views.tabs(f"Commons · #{room}", [("messages", lines)]))
+            flines = [f"{f['path']} ({f.get('size', 0)} B · {f.get('author_name') or f.get('author') or '-'})" for f in files] or ["(empty)"]
+            await self._view(views.tabs(f"Commons · #{room}", [("messages", lines), ("files", flines)]))
 
         self.app.create_background_task(self._guarded(run))
 

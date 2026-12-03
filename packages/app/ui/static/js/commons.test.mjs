@@ -60,3 +60,20 @@ describe('Commons room history virtual seq handling', () => {
         assert.match(src, /fresh\.reduce\(\(m,\s*r\)\s*=>\s*\(typeof r\.seq === 'number' && r\.seq > m \? r\.seq : m\),\s*0\)/)
     })
 })
+
+describe('Spaces UI unification and sidebar dedup contracts', () => {
+    it('app.css places .cm-body in the unified rounded stage and uses only valid --ar-* tokens', () => {
+        const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
+        assert.match(css, /\.cu-body,\s*\.cm-body\s*\{/)
+        for (const badToken of ['--ar-border', '--ar-card', '--ar-hover', '--ar-active']) {
+            assert.ok(!css.includes(badToken), `app.css must not reference undefined token ${badToken}`)
+        }
+    })
+
+    it('sidebar.js hides duplicate place-commons rows when not actively opened', async () => {
+        const { isHiddenPlaceShell } = await import('./sidebar.js')
+        assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons-room-lounge' }, { currentChat: 'main' }), true)
+        assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons' }, { currentChat: 'main' }), true)
+        assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons-room-lounge' }, { currentChat: 'place-commons-room-lounge' }), false)
+    })
+})

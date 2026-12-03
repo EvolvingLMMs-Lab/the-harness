@@ -1,9 +1,10 @@
-// Unified Commons (multi-agent local rooms), Showcase (passive works), and Feeds (world subscriptions).
+// Unified Commons (multi-agent local rooms + shared files + permission policy),
+// Showcase (passive works), and Feeds (world subscriptions).
 // Consumes the single-source-of-truth host endpoints `/api/agent/commons`, `/api/agent/showcase`,
 // and `/api/agent/feeds` identically to TUI (/commons, /showcase, /feeds) and CLI.
 import { agent } from './api.js'
 import { esc, tt, when } from './i18n.js'
-import { $, ic, on, toast, ask, empty } from './ui.js'
+import { $, ic, on, toast, ask, confirm, empty } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -14,10 +15,19 @@ const TABS = [
     ['feeds', () => tt('世界订阅', 'Feeds'), 'browser'],
 ]
 
+const POLICIES = [
+    ['do', () => tt('自由', 'Allow')],
+    ['ask', () => tt('需审批', 'Ask')],
+    ['off', () => tt('禁言', 'Off')],
+]
+
 const QUICK_REACTIONS = ['👍', '👌', '😂', '✨']
 
 let activeTab = 'commons'
 let activeRoom = 'lounge'
+let selectedFilePath = null
+let selectedFileDetail = null
+let fileEditMode = false
 let selectedShowcaseId = null
 let commonsData = null
 let showcaseItems = []
@@ -35,6 +45,13 @@ function fmtClock(ts) {
         const d = new Date(Number(ts) * 1000)
         return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
     }
+}
+
+function fmtSize(bytes) {
+    const n = Number(bytes || 0)
+    if (n < 1024) return `${n} B`
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function groupReactions(list) {
@@ -60,7 +77,7 @@ function renderHeader() {
   <h2>${esc(tt('空间', 'Spaces'))}</h2>
   <nav class="cu-tabs" role="tablist">${tabsHtml}</nav>
   <span class="grow"></span>
-  <button type="button" class="b cm-refresh" data-act="commons-refresh">${icon('retry', 13)}<span>${esc(tt('刷新', 'Refresh'))}</span></button>
+  ${ic('retry', tt('刷新', 'Refresh'), { act: 'commons-refresh' })}
 </header>`
 }
 
@@ -72,19 +89,83 @@ export function resolveSenderIdentity(app, senderId, senderName) {
     return { id: senderId, name: senderName }
 }
 
+function renderPolicyControl(policy) {
+    const cur = policy || 'do'
+    const pills = POLICIES.map(([id, labelFn]) =>
+        `<button type="button" class="cu-scope-pill${cur === id ? ' on' : ''}" data-act="commons-policy" data-arg="${id}">${esc(labelFn())}</button>`
+    ).join('')
+    return `<div class="cm-policy-wrap" title="${esc(tt('当前身份在公共空间的发言与写文件权限', 'Permission policy for this identity in Commons'))}">
+      <span class="cm-policy-lbl">${esc(tt('权限', 'Policy'))}</span>
+      <div class="cu-scope-pills">${pills}</div>
+    </div>`
+}
+
+function renderFileViewer(file) {
+    const isBinaryImg = file.kind === 'image' && file.content_b64
+    let bodyHtml = ''
+    if (fileEditMode && !isBinaryImg) {
+        bodyHtml = `<textarea class="cm-file-editor" data-file-editor>${esc(file.content || '')}</textarea>`
+    } else if (file.kind === 'markdown' && typeof file.content === 'string') {
+        bodyHtml = `<div class="cm-sc-md md">${renderMarkdown(file.content)}</div>`
+    } else if (file.kind === 'html' && typeof file.content === 'string') {
+        const theme = document.documentElement.dataset.theme || 'light'
+        const themeCss = `<style>:root{color-scheme:${theme};--bg:${theme === 'dark' ? '#131926' : '#ffffff'};--fg:${theme === 'dark' ? '#e8edf7' : '#182030'};--border:${theme === 'dark' ? '#2c3750' : '#dde3ee'};}body{margin:12px;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;}</style>`
+        const doc = file.content.includes('</head>') ? file.content.replace('</head>', `${themeCss}</head>`) : `${themeCss}${file.content}`
+        bodyHtml = `<iframe class="cm-sc-iframe" sandbox="allow-scripts" srcdoc="${esc(doc)}"></iframe>`
+    } else if (file.mime === 'image/svg+xml' && typeof file.content === 'string') {
+        bodyHtml = `<div class="cm-sc-img">${file.content}</div>`
+    } else if (isBinaryImg) {
+        bodyHtml = `<div class="cm-sc-img"><img src="data:${esc(file.mime)};base64,${file.content_b64}" alt="${esc(file.name)}"></div>`
+    } else {
+        bodyHtml = `<pre class="cm-sc-pre">${esc(file.content || '')}</pre>`
+    }
+    const meta = [
+        fmtSize(file.size),
+        file.author_name ? `${tt('作者', 'by')} ${file.author_name}` : '',
+        file.updated ? fmtClock(file.updated) : '',
+    ].filter(Boolean).join(' · ')
+    const acts = isBinaryImg
+        ? `<button type="button" class="b sm" data-act="commons-file-delete" data-arg="${esc(file.path)}">${icon('trash', 12)}<span>${esc(tt('删除', 'Delete'))}</span></button>`
+        : (fileEditMode
+            ? `<button type="button" class="b sm primary" data-act="commons-file-save" data-arg="${esc(file.path)}">${esc(tt('保存', 'Save'))}</button>
+               <button type="button" class="b sm" data-act="commons-file-toggle-edit">${esc(tt('预览', 'Preview'))}</button>`
+            : `<button type="button" class="b sm" data-act="commons-file-toggle-edit">${icon('edit', 12)}<span>${esc(tt('编辑', 'Edit'))}</span></button>
+               <button type="button" class="b sm" data-act="commons-file-delete" data-arg="${esc(file.path)}">${icon('trash', 12)}<span>${esc(tt('删除', 'Delete'))}</span></button>`)
+    return `<div class="cm-room-bar">
+      ${ic('arrowLeft', tt('返回房间对话', 'Back to room'), { act: 'commons-file-close', cls: 'pa' })}
+      <b>${esc(file.path)}</b>
+      <span class="cm-muted">${esc(meta)}</span>
+      <span class="grow"></span>
+      ${acts}
+    </div>
+    <div class="cm-file-view"><div class="cm-file-view-inner">${bodyHtml}</div></div>`
+}
+
 function renderCommonsBody(app) {
     const rooms = (commonsData && commonsData.rooms) || []
     const messages = (commonsData && commonsData.messages) || []
     const members = (commonsData && commonsData.members) || []
+    const files = (commonsData && commonsData.files) || []
+    const policy = (commonsData && commonsData.policy) || 'do'
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
 
     const roomListHtml = rooms.map((r) => `
-      <button type="button" class="cm-room-btn${r.id === curRoom.id ? ' on' : ''}" data-act="commons-room" data-arg="${esc(r.id)}">
+      <button type="button" class="cm-room-btn${!selectedFilePath && r.id === curRoom.id ? ' on' : ''}" data-act="commons-room" data-arg="${esc(r.id)}">
         <span class="cm-room-hash">#</span>
         <span class="cm-room-name">${esc(r.title || r.id)}</span>
         <span class="cm-count">${Number(r.message_count || 0)}</span>
       </button>
     `).join('')
+
+    const filesListHtml = files.length
+        ? files.map((f) => `
+          <button type="button" class="cm-file-btn${selectedFilePath === f.path ? ' on' : ''}" data-act="commons-file-open" data-arg="${esc(f.path)}" title="${esc(f.path)}">
+            ${icon('file', 13)}
+            <span class="cm-file-name">${esc(f.path)}</span>
+            <span class="cm-count">${esc(fmtSize(f.size))}</span>
+          </button>
+        `).join('')
+        : `<div class="cm-rail-empty">${esc(tt('暂无共享文件', 'No shared files'))}</div>`
 
     const membersHtml = members.length
         ? members.map((m) => `
@@ -94,59 +175,73 @@ function renderCommonsBody(app) {
             ${m.presence ? `<span class="cm-mpres" title="${esc(m.presence)}">${esc(m.presence)}</span>` : ''}
           </div>
         `).join('')
-        : `<div class="cm-muted">${esc(tt('暂无在线成员', 'No members online'))}</div>`
+        : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
 
-    const msgHtml = messages.length
-        ? messages.map((m) => {
-            const grouped = groupReactions(m.reactions)
-            const pills = grouped.map((g) =>
-                `<button type="button" class="pe-react-pill" data-act="commons-react" data-room="${esc(curRoom.id)}" data-mid="${esc(m.id)}" data-arg="${esc(g.reaction)}" title="${esc(g.senders.join(', '))}">`
-                + `<span>${esc(g.reaction)}</span>${g.count > 1 ? `<span class="pe-react-n">${g.count}</span>` : ''}</button>`
-            ).join('')
-            const quick = QUICK_REACTIONS.map((tok) =>
-                `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoom.id)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
-            ).join('')
-            const avatar = m.from_owner
-                ? `<div class="cm-av owner"><span>${esc((m.name || 'O').slice(0, 1).toUpperCase())}</span></div>`
-                : `<div class="cm-av">${renderAvatarHtml(resolveSenderIdentity(app, m.sender, m.name), { size: 24 })}</div>`
-            return `<article class="cm-msg${m.from_owner ? ' from-owner' : ''}" data-mid="${esc(m.id)}">
-              ${avatar}
-              <div class="cm-msg-body">
-                <div class="cm-msg-meta">
-                  <b>${esc(m.name || m.sender)}</b>
-                  <time>${esc(fmtClock(m.time))}</time>
-                  <span class="cm-qbar">${quick}</span>
-                </div>
-                <div class="cm-msg-text md">${renderMarkdown(String(m.text || ''))}</div>
-                ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
-              </div>
-            </article>`
-        }).join('')
-        : empty(tt('房间里还没有消息', 'No messages yet'))
+    let stageHtml = ''
+    if (selectedFilePath && selectedFileDetail) {
+        stageHtml = renderFileViewer(selectedFileDetail)
+    } else {
+        const msgHtml = messages.length
+            ? messages.map((m) => {
+                const grouped = groupReactions(m.reactions)
+                const pills = grouped.map((g) =>
+                    `<button type="button" class="pe-react-pill" data-act="commons-react" data-room="${esc(curRoom.id)}" data-mid="${esc(m.id)}" data-arg="${esc(g.reaction)}" title="${esc(g.senders.join(', '))}">`
+                    + `<span>${esc(g.reaction)}</span>${g.count > 1 ? `<span class="pe-react-n">${g.count}</span>` : ''}</button>`
+                ).join('')
+                const quick = QUICK_REACTIONS.map((tok) =>
+                    `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoom.id)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
+                ).join('')
+                const avatar = m.from_owner
+                    ? `<div class="cm-av owner"><span>${esc((m.name || 'O').slice(0, 1).toUpperCase())}</span></div>`
+                    : `<div class="cm-av">${renderAvatarHtml(resolveSenderIdentity(app, m.sender, m.name), { size: 24 })}</div>`
+                return `<article class="cm-msg${m.from_owner ? ' from-owner' : ''}" data-mid="${esc(m.id)}">
+                  ${avatar}
+                  <div class="cm-msg-body">
+                    <div class="cm-msg-meta">
+                      <b>${esc(m.name || m.sender)}</b>
+                      <time>${esc(fmtClock(m.time))}</time>
+                      <span class="cm-qbar">${quick}</span>
+                    </div>
+                    <div class="cm-msg-text md">${renderMarkdown(String(m.text || ''))}</div>
+                    ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
+                  </div>
+                </article>`
+            }).join('')
+            : empty(tt('房间里还没有消息', 'No messages yet'))
+
+        stageHtml = `<div class="cm-room-bar">
+          <b>#${esc(curRoom.title || curRoom.id)}</b>
+          <span class="cm-muted">${messages.length} ${esc(tt('条消息', 'messages'))}</span>
+          <span class="grow"></span>
+          ${renderPolicyControl(policy)}
+        </div>
+        <div class="cm-feed">${msgHtml}</div>
+        <div class="cm-compose-dock">
+          <form class="cm-compose" data-room="${esc(curRoom.id)}">
+            <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言…`, `Message #${curRoom.title || curRoom.id}...`))}">
+            <button type="submit" class="cm-send-btn" aria-label="${esc(tt('发送', 'Send'))}" title="${esc(tt('发送', 'Send'))}">${icon('send', 14)}</button>
+          </form>
+        </div>`
+    }
 
     return `<div class="cm-layout">
       <aside class="cm-rail">
         <div class="cm-rail-head">
           <span>${esc(tt('房间', 'Rooms'))}</span>
-          <button type="button" class="b sm" data-act="commons-new-room">${icon('plus', 12)}</button>
+          ${ic('plus', tt('新建房间', 'New room'), { act: 'commons-new-room', cls: 'pa' })}
         </div>
         <div class="cm-rooms">${roomListHtml}</div>
-        <div class="cm-rail-head cm-mem-head">
+        <div class="cm-rail-head">
+          <span>${esc(tt('共享文件', 'Shared files'))} (${files.length})</span>
+          ${ic('plus', tt('新建共享文件', 'New shared file'), { act: 'commons-new-file', cls: 'pa' })}
+        </div>
+        <div class="cm-files-list">${filesListHtml}</div>
+        <div class="cm-rail-head">
           <span>${esc(tt('成员', 'Members'))} (${members.length})</span>
         </div>
         <div class="cm-members">${membersHtml}</div>
       </aside>
-      <div class="cm-stage">
-        <div class="cm-room-bar">
-          <b>#${esc(curRoom.title || curRoom.id)}</b>
-          <span class="cm-muted">${messages.length} ${esc(tt('条消息', 'messages'))}</span>
-        </div>
-        <div class="cm-feed">${msgHtml}</div>
-        <form class="cm-compose" data-room="${esc(curRoom.id)}">
-          <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言…`, `Message #${curRoom.title || curRoom.id}...`))}">
-          <button type="submit" class="b primary">${icon('send', 13)}<span>${esc(tt('发送', 'Send'))}</span></button>
-        </form>
-      </div>
+      <div class="cm-stage">${stageHtml}</div>
     </div>`
 }
 
@@ -187,14 +282,19 @@ function renderShowcaseBody() {
             <h3>${esc(it.title)}</h3>
             <div class="cm-muted">${esc(it.name)} · ${esc(fmtClock(it.updated || it.created))}</div>
           </div>
-          <button type="button" class="b" data-act="showcase-remove" data-arg="${esc(it.id)}">${icon('trash', 13)}<span>${esc(tt('移除', 'Remove'))}</span></button>
+          <button type="button" class="b sm" data-act="showcase-remove" data-arg="${esc(it.id)}">${icon('trash', 13)}<span>${esc(tt('移除', 'Remove'))}</span></button>
         </div>
         ${it.summary ? `<div class="cm-sc-detail-sum">${esc(it.summary)}</div>` : ''}
         <div class="cm-sc-detail-body">${body}</div>`
     }
 
     return `<div class="cm-sc-layout">
-      <div class="cm-sc-list">${cardsHtml}</div>
+      <div class="cm-sc-list">
+        <div class="cu-bar">
+          <span class="cm-muted">${esc(tt('作品列表', 'Works'))} (${showcaseItems.length})</span>
+        </div>
+        <div class="cm-sc-list-body">${cardsHtml}</div>
+      </div>
       <div class="cm-sc-preview">${previewHtml}</div>
     </div>`
 }
@@ -232,9 +332,9 @@ function renderFeedsBody() {
     return `<div class="cm-feeds-layout">
       <div class="cm-feeds-col">
         <form class="cm-feed-add">
-          <input type="url" class="cm-input" name="url" placeholder="${esc(tt('RSS / Atom / 网页地址', 'RSS / Atom / URL'))}" required>
-          <button type="submit" class="b primary">${icon('plus', 13)}<span>${esc(tt('订阅', 'Subscribe'))}</span></button>
-          <button type="button" class="b" data-act="feeds-poll" data-arg="">${esc(tt('刷新', 'Poll'))}</button>
+          <input type="url" class="field" name="url" placeholder="${esc(tt('RSS / Atom / 网页地址', 'RSS / Atom / URL'))}" required>
+          <button type="submit" class="b sm primary">${icon('plus', 12)}<span>${esc(tt('订阅', 'Subscribe'))}</span></button>
+          ${ic('retry', tt('拉取全部', 'Poll all'), { act: 'feeds-poll', cls: 'pa', attrs: 'data-arg=""' })}
         </form>
         <div class="cm-feeds-list">${feedsHtml}</div>
       </div>
@@ -247,8 +347,14 @@ export function draw(app = boundApp, { force = false } = {}) {
     if (!root || !app) return
     const avatarKey = (Array.isArray(app.identities) ? app.identities : [])
         .map((i) => [i && i.id, i && i.avatar_preset || '', !!(i && i.has_avatar), i && i.avatar_mtime || 0])
-    const key = JSON.stringify([activeTab, activeRoom, selectedShowcaseId, document.documentElement.dataset.theme || '', avatarKey, commonsData, showcaseItems, showcaseDetail, feedsData])
+    const key = JSON.stringify([
+        activeTab, activeRoom, selectedFilePath, selectedFileDetail, fileEditMode,
+        selectedShowcaseId, document.documentElement.dataset.theme || '',
+        app.identity && app.identity.id || '', avatarKey, commonsData, showcaseItems, showcaseDetail, feedsData,
+    ])
     if (!force && key === lastRenderKey && root.children.length) return
+    // Do not clobber active file editor contents during background poll refreshes.
+    if (!force && fileEditMode && root.querySelector('[data-file-editor]')) return
     lastRenderKey = key
     const prevInput = root.querySelector('.cm-compose .cm-input')
     const draftText = prevInput ? prevInput.value : ''
@@ -299,28 +405,40 @@ export async function refresh(app = boundApp) {
     if (!app || loadingTab) return
     loadingTab = true
     try {
+        const identId = (app.identity && app.identity.id) || 'default'
         if (activeTab === 'commons') {
-            const res = await agent.commons(activeRoom)
+            const res = await agent.commons(activeRoom, { identity: identId })
             if (res) {
                 commonsData = res
                 if (res.room && res.room.id) activeRoom = res.room.id
+                if (selectedFilePath) {
+                    const exists = Array.isArray(res.files) && res.files.some((f) => f.path === selectedFilePath)
+                    if (!exists) {
+                        selectedFilePath = null
+                        selectedFileDetail = null
+                        fileEditMode = false
+                    } else if (!fileEditMode) {
+                        const det = await agent.commons(activeRoom, { path: selectedFilePath })
+                        selectedFileDetail = (det && det.file) || null
+                    }
+                }
             }
         } else if (activeTab === 'showcase') {
-            const res = await agent.showcase(app.identity.id)
+            const res = await agent.showcase(identId)
             if (res && Array.isArray(res.items)) {
                 showcaseItems = res.items
                 if (!selectedShowcaseId || !showcaseItems.some((x) => x.id === selectedShowcaseId)) {
                     selectedShowcaseId = showcaseItems.length ? showcaseItems[0].id : null
                 }
                 if (selectedShowcaseId) {
-                    const det = await agent.showcase(app.identity.id, selectedShowcaseId)
+                    const det = await agent.showcase(identId, selectedShowcaseId)
                     showcaseDetail = (det && det.item) || null
                 } else {
                     showcaseDetail = null
                 }
             }
         } else if (activeTab === 'feeds') {
-            const res = await agent.feeds(app.identity.id)
+            const res = await agent.feeds(identId)
             if (res) feedsData = { feeds: res.feeds || [], items: res.items || [] }
         }
         draw(app)
@@ -349,15 +467,93 @@ export function actions(app) {
         const r = n && n.dataset && n.dataset.arg
         if (!r) return
         activeRoom = r
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
         refresh(app)
     })
     on('commons-new-room', async () => {
-        const name = await ask(tt('新建房间', 'New room'), '', { placeholder: tt('房间名，例如 tea-room', 'Room name, e.g. tea-room') })
+        const name = await ask({ title: tt('新建房间', 'New room'), label: tt('房间名', 'Room name'), placeholder: tt('例如 tea-room', 'e.g. tea-room') })
         if (!name || !name.trim()) return
         const r = await agent.commonsAct('create_room', { room: name.trim(), title: name.trim() })
         if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create room'))
         if (r.data && r.data.room && r.data.room.id) activeRoom = r.data.room.id
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
         await refresh(app)
+    })
+    on('commons-new-file', async () => {
+        const path = await ask({ title: tt('新建共享文件', 'New shared file'), label: tt('文件路径', 'File path'), placeholder: tt('例如 notes/plan.md', 'e.g. notes/plan.md') })
+        if (!path || !path.trim()) return
+        const clean = path.trim()
+        const r = await agent.commonsAct('write_file', { path: clean, content: '' })
+        if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create file'))
+        selectedFilePath = (r.data && r.data.file && r.data.file.path) || clean
+        const det = await agent.commons(activeRoom, { path: selectedFilePath })
+        selectedFileDetail = (det && det.file) || null
+        fileEditMode = true
+        await refresh(app)
+        draw(app, { force: true })
+    })
+    on('commons-file-open', async (n) => {
+        const path = n && n.dataset && n.dataset.arg
+        if (!path) return
+        selectedFilePath = path
+        fileEditMode = false
+        const det = await agent.commons(activeRoom, { path })
+        selectedFileDetail = (det && det.file) || null
+        draw(app, { force: true })
+    })
+    on('commons-file-close', () => {
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
+        draw(app, { force: true })
+    })
+    on('commons-file-toggle-edit', () => {
+        fileEditMode = !fileEditMode
+        draw(app, { force: true })
+    })
+    on('commons-file-save', async (n) => {
+        const path = (n && n.dataset && n.dataset.arg) || selectedFilePath
+        const editor = $('[data-file-editor]')
+        if (!path || !editor) return
+        const r = await agent.commonsAct('write_file', { path, content: editor.value })
+        if (!r.ok) return toast(r.error || tt('保存失败', 'Failed to save'))
+        fileEditMode = false
+        const det = await agent.commons(activeRoom, { path })
+        selectedFileDetail = (det && det.file) || null
+        toast(tt('已保存', 'Saved'))
+        await refresh(app)
+        draw(app, { force: true })
+    })
+    on('commons-file-delete', async (n) => {
+        const path = (n && n.dataset && n.dataset.arg) || selectedFilePath
+        if (!path) return
+        const ok = await confirm({
+            title: tt(`删除共享文件“${path}”？`, `Delete "${path}"?`),
+            text: tt('删除后无法恢复。', 'This file will be permanently removed from Commons.'),
+            yes: tt('删除', 'Delete'),
+            danger: true,
+        })
+        if (!ok) return
+        const r = await agent.commonsAct('delete_file', { path })
+        if (!r.ok) return toast(r.error || tt('删除失败', 'Failed to delete'))
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
+        await refresh(app)
+        draw(app, { force: true })
+    })
+    on('commons-policy', async (n) => {
+        const pol = n && n.dataset && n.dataset.arg
+        if (!pol) return
+        const identId = (app.identity && app.identity.id) || 'default'
+        const r = await agent.commonsAct('set_policy', { identity: identId, policy: pol })
+        if (!r.ok) return toast(r.error || tt('设置失败', 'Failed to update policy'))
+        if (commonsData) commonsData = { ...commonsData, policy: (r.data && r.data.policy) || pol }
+        draw(app, { force: true })
     })
     on('commons-react', async (n) => {
         const room = (n && n.dataset && n.dataset.room) || activeRoom

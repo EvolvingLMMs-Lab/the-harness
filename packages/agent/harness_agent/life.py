@@ -1681,6 +1681,7 @@ class Life:
         "commons.reaction",
         "commons.presence",
         "commons.room_created",
+        "commons.file_updated",
     })
 
     def _event_scope(self, place, kind: str, entry: dict) -> str:
@@ -2033,13 +2034,14 @@ class Life:
                 try:
                     c_rooms = self.commons_space.list_rooms()
                     c_members = self.commons_space.members()
+                    c_files = self.commons_space.list_files()
                 except Exception:
-                    c_rooms, c_members = [], []
+                    c_rooms, c_members, c_files = [], [], []
                 peers = [
                     m for m in c_members
                     if str(m.get("id") or "") != self.identity.id and m.get("online")
                 ]
-                if c_rooms or peers:
+                if c_rooms or peers or c_files:
                     c_lines = ["Local Commons:"]
                     for r in c_rooms[:8]:
                         cnt = int(r.get("message_count") or 0)
@@ -2061,6 +2063,13 @@ class Life:
                             for m in peers[:12]
                         ]
                         c_lines.append("- Online peers: " + ", ".join(peer_bits))
+                    if c_files:
+                        file_names = ", ".join(f["path"] for f in c_files[:8])
+                        more = f" (+{len(c_files) - 8} more)" if len(c_files) > 8 else ""
+                        c_lines.append(f"- Shared files ({len(c_files)}): {file_names}{more}")
+                    c_pol = self.commons_policy()
+                    if c_pol != "do":
+                        c_lines.append(f"- Policy: {c_pol}")
                     sections.append("\n".join(c_lines))
             return "\n\n".join(sections)
         if provider == "norms":
@@ -3501,6 +3510,66 @@ class Life:
                 return thing.split(":", 1)[1] or COMMONS_DEFAULT_ROOM
         return None
 
+    COMMONS_POLICIES = ("do", "ask", "off")
+
+    def commons_policy(self) -> str:
+        """Return this identity's local Commons permission policy (`do` | `ask` | `off`)."""
+        try:
+            spaces_cfg = self.identity.settings_section("spaces") or {}
+            entry = spaces_cfg.get("commons") if isinstance(spaces_cfg, dict) else None
+            val = str((entry or {}).get("policy") or (entry or {}).get("proactive") or "do").strip().lower()
+        except Exception:
+            val = "do"
+        return val if val in self.COMMONS_POLICIES else "do"
+
+    def set_commons_policy(self, policy: str) -> str:
+        """Persist this identity's local Commons permission policy (`do` | `ask` | `off`)."""
+        clean = str(policy or "").strip().lower()
+        if clean not in self.COMMONS_POLICIES:
+            raise ValueError(f"commons policy must be one of {', '.join(self.COMMONS_POLICIES)}")
+        spaces_cfg = dict(self.identity.settings_section("spaces") or {})
+        entry = dict(spaces_cfg.get("commons") or {})
+        entry["policy"] = clean
+        entry["proactive"] = "off" if clean == "off" else "do"
+        spaces_cfg["commons"] = entry
+        self.identity.set_section("spaces", spaces_cfg)
+        place_obj = self.places.get("commons")
+        if place_obj is not None and isinstance(getattr(place_obj, "row", None), dict):
+            place_obj.row["proactive"] = entry["proactive"]
+        return clean
+
+    def _gate_commons_action(
+        self,
+        chat: str,
+        *,
+        op: str,
+        target: str,
+        summary: str,
+        detail: str = "",
+    ) -> str | None:
+        """Enforce `commons_policy` (`do` | `ask` | `off`) on mutating agent actions in Commons.
+        Returns None when permitted, or an objective error string when refused/declined."""
+        policy = self.commons_policy()
+        if policy == "do":
+            return None
+        if policy == "off":
+            return "Commons actions are disabled by owner policy (commons policy is 'off')."
+        eff = "send" if op in ("send", "react") else "change"
+        decision, reason = self.approvals.ask(
+            MAIN,
+            summary,
+            verb=f"commons.{op}",
+            place="commons",
+            effect=eff,
+            title=f"Commons · {op}",
+            target=target,
+            detail=detail[:400],
+            authority=self.levels.get(chat, "own"),
+        )
+        if decision == "approved":
+            return None
+        return f"Owner {decision} this Commons action" + (f": {reason}" if reason else ".")
+
     def attach_commons(self, commons_space: CommonsSpace, *, connect_place: bool = True) -> None:
         """Attach this identity to the local multi-agent Commons space (zero-config ASP v0)."""
         self.commons_space = commons_space
@@ -3512,12 +3581,13 @@ class Life:
             online=True,
         )
         if connect_place and commons_space.address and "commons" not in self.places:
+            pol = self.commons_policy()
             row = {
                 "id": "commons",
                 "kind": "space",
                 "title": "Commons",
                 "address": commons_space.address,
-                "proactive": "do",
+                "proactive": "off" if pol == "off" else "do",
             }
             self._open_place(row)
 
@@ -3591,6 +3661,15 @@ class Life:
             return {"error": "send requires non-empty text"}
         commons_room = self._commons_room_of(chat)
         if commons_room and self.commons_space is not None:
+            denied = self._gate_commons_action(
+                chat,
+                op="send",
+                target=f"#{commons_room}",
+                summary=f"Post message in Commons #{commons_room}",
+                detail=text,
+            )
+            if denied:
+                return {"error": denied}
             place_obj = self.places.get("commons")
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
@@ -3630,6 +3709,15 @@ class Life:
         sender = str(req.get("sender") or ("owner" if from_owner else self.identity.name)).strip()
         commons_room = self._commons_room_of(chat)
         if commons_room and self.commons_space is not None:
+            if not from_owner:
+                denied = self._gate_commons_action(
+                    chat,
+                    op="react",
+                    target=f"#{commons_room}",
+                    summary=f"React {reaction} in Commons #{commons_room}",
+                )
+                if denied:
+                    return {"error": denied}
             place_obj = self.places.get("commons")
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
@@ -3682,23 +3770,95 @@ class Life:
 
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
-        op='rooms' | 'read' | 'send' | 'react' | 'create_room'."""
+        op='rooms' | 'read' | 'send' | 'react' | 'create_room' | 'files' | 'read_file' | 'write_file' | 'delete_file'."""
         if self.commons_space is None:
             return {"error": "local Commons space is not attached"}
         session = self.sessions.get(chat)
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "rooms").strip().lower()
         room = str(req.get("room") or self._commons_room_of(chat) or COMMONS_DEFAULT_ROOM).strip()
+        place_obj = self.places.get("commons")
+        presence = getattr(place_obj, "presence", None)
+        src = f"presence/{presence}" if presence else None
+
         if op == "rooms":
-            return {"rooms": self.commons_space.list_rooms(), "members": self.commons_space.members()}
+            return {
+                "rooms": self.commons_space.list_rooms(),
+                "members": self.commons_space.members(),
+                "files": self.commons_space.list_files(),
+                "policy": self.commons_policy(),
+            }
         if op == "read":
             try:
                 return self.commons_space.read_room(room, limit=int(req.get("limit") or 30))
             except ValueError as err:
                 return {"error": str(err)}
+        if op == "files":
+            return {"files": self.commons_space.list_files(str(req.get("prefix") or ""))}
+        if op == "read_file":
+            try:
+                return {"ok": True, "file": self.commons_space.read_file(str(req.get("path") or ""))}
+            except ValueError as err:
+                return {"error": str(err)}
+        if op == "write_file":
+            if session is not None and getattr(session, "_silent_only", False):
+                return {"error": "this quiet review turn does not write shared files"}
+            path_arg = str(req.get("path") or "").strip()
+            content = str(req.get("content") if req.get("content") is not None else "")
+            denied = self._gate_commons_action(
+                chat,
+                op="write_file",
+                target=path_arg or "(shared file)",
+                summary=f"Write shared file {path_arg} in Commons",
+                detail=content[:300],
+            )
+            if denied:
+                return {"error": denied}
+            try:
+                row = self.commons_space.write_file(
+                    path_arg,
+                    content,
+                    sender_id=self.identity.id,
+                    sender_name=self.identity.name,
+                    append=bool(req.get("append")),
+                    source=src,
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            return {"ok": True, "file": row}
+        if op == "delete_file":
+            if self.levels.get(chat) == "other":
+                return {"error": "other participants cannot delete shared files"}
+            path_arg = str(req.get("path") or "").strip()
+            denied = self._gate_commons_action(
+                chat,
+                op="delete_file",
+                target=path_arg or "(shared file)",
+                summary=f"Delete shared file {path_arg} in Commons",
+            )
+            if denied:
+                return {"error": denied}
+            try:
+                res = self.commons_space.delete_file(
+                    path_arg,
+                    sender_id=self.identity.id,
+                    sender_name=self.identity.name,
+                    source=src,
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            return {"ok": True, **res}
         if op == "create_room":
             if self.levels.get(chat) == "other":
                 return {"error": "other participants cannot create rooms"}
+            denied = self._gate_commons_action(
+                chat,
+                op="create_room",
+                target=f"#{room}",
+                summary=f"Create Commons room #{room}",
+            )
+            if denied:
+                return {"error": denied}
             info = self.commons_space.ensure_room(room, str(req.get("title") or ""))
             return {"ok": True, "room": info}
         if op == "send":
@@ -3707,9 +3867,15 @@ class Life:
             text = str(req.get("text") or "").strip()
             if not text:
                 return {"error": "commons send requires non-empty text"}
-            place_obj = self.places.get("commons")
-            presence = getattr(place_obj, "presence", None)
-            src = f"presence/{presence}" if presence else None
+            denied = self._gate_commons_action(
+                chat,
+                op="send",
+                target=f"#{room}",
+                summary=f"Post message in Commons #{room}",
+                detail=text,
+            )
+            if denied:
+                return {"error": denied}
             msg = self.commons_space.post_message(
                 room,
                 text,
@@ -3721,13 +3887,19 @@ class Life:
         if op == "react":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not react to messages"}
-            place_obj = self.places.get("commons")
-            presence = getattr(place_obj, "presence", None)
-            src = f"presence/{presence}" if presence else None
+            tok = str(req.get("reaction") or "").strip()
+            denied = self._gate_commons_action(
+                chat,
+                op="react",
+                target=f"#{room}",
+                summary=f"React {tok} in Commons #{room}",
+            )
+            if denied:
+                return {"error": denied}
             try:
                 rec = self.commons_space.add_reaction(
                     room,
-                    str(req.get("reaction") or ""),
+                    tok,
                     message_id=req.get("message_id"),
                     sender_id=self.identity.id,
                     sender_name=self.identity.name,
@@ -3736,7 +3908,12 @@ class Life:
             except ValueError as err:
                 return {"error": str(err)}
             return {"ok": True, "reaction": rec}
-        return {"error": f"unknown commons op {op!r} (expected rooms, read, send, react, create_room)"}
+        return {
+            "error": (
+                f"unknown commons op {op!r} (expected rooms, read, send, react, create_room, "
+                "files, read_file, write_file, delete_file)"
+            )
+        }
 
     def feeds_action(self, chat, request) -> dict:
         """Manage zero-domain-prior world subscriptions:

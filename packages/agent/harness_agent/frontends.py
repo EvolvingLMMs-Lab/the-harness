@@ -911,6 +911,14 @@ def commons_main(arguments=None) -> int:
     cr = sub.add_parser("create", parents=[common], help="create a room")
     cr.add_argument("room")
     cr.add_argument("--title", default="")
+    sub.add_parser("files", parents=[common], help="list files in the shared Commons directory")
+    rf = sub.add_parser("read-file", parents=[common], help="read a shared Commons file")
+    rf.add_argument("path")
+    wf = sub.add_parser("write-file", parents=[common], help="write a shared Commons file")
+    wf.add_argument("path")
+    wf.add_argument("content", nargs="+")
+    pl = sub.add_parser("policy", parents=[common], help="show or set Commons permission policy (do|ask|off)")
+    pl.add_argument("value", nargs="?", choices=("do", "ask", "off"), default=None)
     args = parser.parse_args(arguments)
 
     def run():
@@ -933,6 +941,25 @@ def commons_main(arguments=None) -> int:
         elif what == "create":
             res = client.post("commons", {"action": "create_room", "room": args.room, "title": args.title or args.room})
             _print(args, res, [f"created #{res['room']['id']}"])
+        elif what == "files":
+            data_res = client.get("commons")
+            files = data_res.get("files") or []
+            lines = [f"{f['path']} ({f.get('size', 0)} B · {f.get('author_name') or f.get('author') or '-'})" for f in files]
+            _print(args, data_res, lines or ["(no shared files)"])
+        elif what == "read-file":
+            res = client.get("commons", path=args.path)
+            f = res.get("file") or {}
+            _print(args, res, str(f.get("content") or "").splitlines() or ["(empty)"])
+        elif what == "write-file":
+            res = client.post("commons", {"action": "write_file", "path": args.path, "content": " ".join(args.content)})
+            _print(args, res, [f"wrote {res['file']['path']} ({res['file']['size']} B)"])
+        elif what == "policy":
+            if args.value:
+                res = client.post("commons", {"action": "set_policy", "policy": args.value})
+                _print(args, res, [f"commons policy: {res['policy']}"])
+            else:
+                res = client.get("commons")
+                _print(args, res, [f"commons policy: {res.get('policy', 'do')}"])
         return 0
 
     return _guard("commons", run)

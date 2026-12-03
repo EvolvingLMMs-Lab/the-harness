@@ -172,17 +172,25 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Interact with the local multi-agent Commons rooms (rooms, read, send, react, create_room).",
+        "Interact with local multi-agent Commons rooms and the shared Commons directory "
+        "(rooms, read, send, react, create_room, files, read_file, write_file, delete_file).",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["rooms", "read", "send", "react", "create_room"]},
+                "op": {
+                    "type": "string",
+                    "enum": ["rooms", "read", "send", "react", "create_room", "files", "read_file", "write_file", "delete_file"],
+                },
                 "room": {"type": "string", "description": "Room slug (default 'lounge')."},
                 "title": {"type": "string", "description": "Optional room title for create_room."},
                 "text": {"type": "string", "description": "Message text for op='send'."},
                 "message_id": {"type": "string", "description": "Target message ID for op='react'."},
                 "reaction": {"type": "string", "description": "Short reaction glyph/token for op='react'."},
                 "limit": {"type": "integer", "description": "Message count for op='read'."},
+                "path": {"type": "string", "description": "Relative path inside the shared Commons files directory."},
+                "prefix": {"type": "string", "description": "Optional folder prefix filter for op='files'."},
+                "content": {"type": "string", "description": "UTF-8 text content for op='write_file'."},
+                "append": {"type": "boolean", "description": "Append to existing file for op='write_file'."},
             },
             "additionalProperties": False,
         },
@@ -847,7 +855,7 @@ class Session:
         if "calendar" in self.extras:
             tool_lines.append('- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)')
         if "commons" in self.extras:
-            tool_lines.append('- life.commons(op="rooms|read|send|react|create_room", room="lounge", text="", message_id=None, reaction="")')
+            tool_lines.append('- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", path="", content="", append=False, message_id=None, reaction="")')
         if "feeds" in self.extras and self.authority != "other":
             tool_lines.append('- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)')
         if "showcase" in self.extras and self.authority != "other":

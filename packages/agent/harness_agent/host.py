@@ -1190,17 +1190,39 @@ def _commons_space(server):
 
 
 def commons(server, body):
-    """GET {room?, limit?, after?}: list rooms, members/presence, and selected room messages.
-    POST {action: send | react | create_room, room?, text?, message_id?, reaction?, title?, owner_name?}:
-    let the owner speak, react, or create rooms in the shared local multi-agent Commons."""
+    """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
+    active identity Commons policy, and selected room messages (or read one shared file when `path` is set).
+    POST {action: send | react | create_room | read_file | write_file | delete_file | set_policy, ...}:
+    owner actions in the shared local multi-agent Commons."""
     space = _commons_space(server)
     action = str(_one(body.get("action")) or "").strip().lower()
     room = str(_one(body.get("room")) or "lounge").strip()
+    life_obj = None
+    try:
+        life_obj = _life(server, body)
+    except Exception:
+        life_obj = None
+    policy = life_obj.commons_policy() if life_obj is not None and hasattr(life_obj, "commons_policy") else "do"
+
     if not action:
+        file_path = str(_one(body.get("path")) or "").strip()
+        if file_path:
+            try:
+                return {"file": space.read_file(file_path), "files_dir": str(space.files_dir)}
+            except ValueError as err:
+                raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
         rooms = space.list_rooms()
         target = room if any(r["id"] == room for r in rooms) else (rooms[0]["id"] if rooms else "lounge")
         detail = space.read_room(target, limit=int(_one(body.get("limit")) or 60), after_seq=int(_one(body.get("after")) or 0))
-        return {"rooms": rooms, "room": detail["room"], "messages": detail["messages"], "members": detail["members"]}
+        return {
+            "rooms": rooms,
+            "room": detail["room"],
+            "messages": detail["messages"],
+            "members": detail["members"],
+            "files": space.list_files(),
+            "files_dir": str(space.files_dir),
+            "policy": policy,
+        }
     if action == "create_room":
         info = space.ensure_room(room or str(body.get("title") or "room"), str(body.get("title") or ""))
         return {"ok": True, "room": info, "rooms": space.list_rooms()}
@@ -1225,7 +1247,49 @@ def commons(server, body):
         except ValueError as err:
             raise Problem(str(err), "provide a short reaction and valid message", code="bad_reaction") from None
         return {"ok": True, "reaction": rec}
-    raise Problem(f"unknown commons action {action!r}", "use send, react, or create_room", code="no_action")
+    if action == "read_file":
+        try:
+            return {"ok": True, "file": space.read_file(str(body.get("path") or ""))}
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing file in Commons", code="no_file") from None
+    if action == "write_file":
+        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+        try:
+            row = space.write_file(
+                str(body.get("path") or ""),
+                str(body.get("content") if body.get("content") is not None else ""),
+                sender_id="owner",
+                sender_name=owner_name,
+                append=bool(body.get("append")),
+                from_owner=True,
+            )
+        except ValueError as err:
+            raise Problem(str(err), "provide a valid relative path and text content", code="bad_file") from None
+        return {"ok": True, "file": row, "files": space.list_files()}
+    if action == "delete_file":
+        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+        try:
+            res = space.delete_file(
+                str(body.get("path") or ""),
+                sender_id="owner",
+                sender_name=owner_name,
+                from_owner=True,
+            )
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing file to delete", code="no_file") from None
+        return {"ok": True, **res, "files": space.list_files()}
+    if action == "set_policy":
+        found = _life(server, body)
+        try:
+            pol = found.set_commons_policy(str(body.get("policy") or ""))
+        except ValueError as err:
+            raise Problem(str(err), "use one of: do, ask, off", code="bad_policy") from None
+        return {"ok": True, "policy": pol, "identity": found.identity.id}
+    raise Problem(
+        f"unknown commons action {action!r}",
+        "use send, react, create_room, read_file, write_file, delete_file, or set_policy",
+        code="no_action",
+    )
 
 
 def showcase(server, body):
