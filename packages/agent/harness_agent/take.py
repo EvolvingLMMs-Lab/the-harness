@@ -709,24 +709,58 @@ def refusal(error) -> Problem:
     return Problem(text, "choose a file that the-harness agent backup made (ID.harness-backup)", code="not_backup")
 
 
-def retire(identity) -> dict:
+def retire(identity, *, notify_host: bool = True) -> dict:
     """Stop `identity` on this computer after it moved: retired.json in its folder (the
     resident service no longer starts it, and opening it says it has moved); a host running
-    its life here is asked to pause it."""
+    its life here is asked to stop it."""
     save(identity.directory / state.RETIRED, {"time": time.time(), "why": "moved to another computer"})
     state.release(identity)
     paused = False
-    try:
-        from harness.host import _reachable, read_address
-        from harness.host.client import _call
+    if notify_host:
+        try:
+            from harness.host import _reachable, read_address
+            from harness.host.client import _call
 
-        host = _reachable(read_address())
-        if host is not None:
-            _call(host.url, host.token, "/api/agent/pause", {"identity": identity.id}, 10.0)
-            paused = True
-    except Exception:
-        paused = False
+            host = _reachable(read_address())
+            if host is not None:
+                _call(host.url, host.token, "/api/agent/take",
+                      {"identity": identity.id, "action": "retire"}, 10.0)
+                paused = True
+        except Exception:
+            paused = False
     return {"retired": identity.id, "name": identity.name, "paused_in_host": paused}
+
+
+def unretire(identity, *, notify_host: bool = True) -> dict:
+    """Re-enable a retired `identity` on this computer: remove retired.json, clear any
+    persisted paused flag from retirement, and ask a running host to start/resume its life."""
+    retired_path = identity.directory / state.RETIRED
+    was_retired = retired_path.exists()
+    if was_retired:
+        try:
+            retired_path.unlink()
+        except FileNotFoundError:
+            was_retired = False
+    life_state_path = identity.directory / "life-state.json"
+    saved_life = read(life_state_path, None)
+    if isinstance(saved_life, dict) and saved_life.get("paused"):
+        saved_life["paused"] = False
+        saved_life["paused_since"] = None
+        save(life_state_path, saved_life)
+    resumed = False
+    if notify_host:
+        try:
+            from harness.host import _reachable, read_address
+            from harness.host.client import _call
+
+            host = _reachable(read_address())
+            if host is not None:
+                _call(host.url, host.token, "/api/agent/take",
+                      {"identity": identity.id, "action": "unretire"}, 10.0)
+                resumed = True
+        except Exception:
+            resumed = False
+    return {"unretired": identity.id, "name": identity.name, "was_retired": was_retired, "resumed_in_host": resumed}
 
 
 # -- bringing one over from OpenClaw or Hermes ------------------------------------------

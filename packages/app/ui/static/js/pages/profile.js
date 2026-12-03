@@ -62,8 +62,9 @@ export async function draw(ctx) {
                 ? p.files.map((f) => `<div class="file" data-file="${esc(f.name)}"><div class="fn"><span>${esc(f.name)}</span><span class="fs" role="status"></span><button type="button" data-act="persona-edit" data-arg="${esc(f.name)}">${tt('编辑', 'Edit')}</button></div><pre>${esc(f.text || tt('（空）', '(empty)'))}</pre></div>`).join('')
                 : empty(tt('暂无人设文件', 'No persona files')))
 
+    const retiredNotice = dataPage.drawRetiredNotice(ctx)
     const dataActions = await dataPage.drawIdentityActions(ctx)
-    return overview + filesHtml + dataActions
+    return retiredNotice + overview + filesHtml + dataActions
 }
 
 export function wire(ctx, pane) {

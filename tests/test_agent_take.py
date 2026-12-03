@@ -214,6 +214,99 @@ class Take(TestCase):
         from harness_agent import cli
         self.assertEqual(cli.main(["about", "--identity", "yu"]), 2)
 
+    def test_unretire_restores_retired_identity_and_clears_paused(self):
+        from harness_agent import state, take
+        from harness_agent.sdk import Agent
+        from harness_agent.state import IdentityError
+
+        identity, _ = self.identity()
+        state.save(identity.directory / "life-state.json", {"paused": True, "paused_since": 123.0})
+        take.retire(identity, notify_host=False)
+        self.assertTrue((identity.directory / state.RETIRED).exists())
+        self.assertTrue(identity.to_dict().get("moved"))
+        with self.assertRaisesRegex(IdentityError, "unretire yu"):
+            Agent("yu")
+
+        res = take.unretire(identity, notify_host=False)
+        self.assertEqual(res["unretired"], "yu")
+        self.assertTrue(res["was_retired"])
+        self.assertFalse((identity.directory / state.RETIRED).exists())
+        self.assertFalse(identity.to_dict().get("moved", False))
+        life_state = state.read(identity.directory / "life-state.json", {})
+        self.assertFalse(life_state.get("paused"))
+        self.assertIsNone(life_state.get("paused_since"))
+        self.assertEqual(Agent("yu").id, "yu")
+        identity.live()
+
+        again = take.unretire(identity, notify_host=False)
+        self.assertFalse(again["was_retired"])
+
+    def test_cli_and_sdk_unretire(self):
+        from harness_agent import cli, take
+        from harness_agent.sdk import Agent
+
+        identity, _ = self.identity()
+        take.retire(identity, notify_host=False)
+        self.assertEqual(cli.main(["unretire", "yu"]), 0)
+        self.assertEqual(Agent("yu").id, "yu")
+
+        take.retire(identity, notify_host=False)
+        res = Agent.unretire("yu")
+        self.assertTrue(res["was_retired"])
+        self.assertEqual(Agent("yu").id, "yu")
+
+    def test_host_take_retire_and_unretire_lifecycle(self):
+        from types import SimpleNamespace
+        from harness_agent import host, state
+        from harness_agent.state import IdentityError
+
+        identity, _ = self.identity()
+        closed = []
+        resumed = []
+
+        class _FakeLife:
+            def __init__(self, ident):
+                self.identity = ident
+                self.paused = True
+                self.alive = True
+            def resume(self):
+                self.paused = False
+                resumed.append(self.identity.id)
+
+        class _FakeService:
+            def __init__(self):
+                self.lives = {"yu": _FakeLife(identity)}
+            def close_life(self, ident_id):
+                closed.append(ident_id)
+                self.lives.pop(ident_id, None)
+            def life(self, ident_id):
+                state.check_here(identity.directory)
+                live = _FakeLife(identity)
+                self.lives[ident_id] = live
+                return live
+
+        server = SimpleNamespace(background={"agent": _FakeService()})
+
+        retired = host.take(server, {"identity": "yu", "action": "retire"})
+        self.assertEqual(retired["retired"], "yu")
+        self.assertTrue(retired["paused_in_host"])
+        self.assertEqual(closed, ["yu"])
+        self.assertTrue((identity.directory / state.RETIRED).exists())
+
+        # Read-only settings GET works for retired identities so Settings UI renders cleanly; writes stay blocked.
+        got = host.settings(server, {"identity": "yu"})
+        self.assertEqual(got["identity"], "yu")
+        self.assertIn("values", got)
+        with self.assertRaises(IdentityError):
+            host.settings(server, {"identity": "yu", "key": "agent.proactive", "value": "on"})
+
+        re_enabled = host.take(server, {"identity": "yu", "action": "unretire"})
+        self.assertEqual(re_enabled["unretired"], "yu")
+        self.assertTrue(re_enabled["was_retired"])
+        self.assertTrue(re_enabled["resumed_in_host"])
+        self.assertEqual(resumed, ["yu"])
+        self.assertFalse((identity.directory / state.RETIRED).exists())
+
     def test_openclaw_comes_over_without_tokens(self):
         from harness_agent import take
         from harness_agent.state import Identity

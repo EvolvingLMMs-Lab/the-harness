@@ -19,6 +19,7 @@
     harness agent adopt SOURCE         a new identity from a shared one or a character card
     harness agent backup ID            encrypted with a passphrase; restore FILE on another computer
     harness agent retire ID            stop it here after it moved
+    harness agent unretire ID          re-enable a retired identity on this computer
     harness agent import openclaw|hermes   bring one over: persona, memory, skills
     harness usage [--week]             what an identity spent today (and this week)
 
@@ -40,7 +41,7 @@ from .session import Session
 
 COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact")
 # Taking it with you (take.py).
-TAKE = ("share", "adopt", "backup", "restore", "retire", "import")
+TAKE = ("share", "adopt", "backup", "restore", "retire", "unretire", "import")
 COMMANDS += TAKE
 
 
@@ -535,6 +536,8 @@ def _take_parsers(commands, common):
     retire = commands.add_parser("retire", parents=[common], help="stop it on this computer after it moved")
     retire.add_argument("id")
     retire.add_argument("--yes", action="store_true", help="do not ask")
+    unretire = commands.add_parser("unretire", parents=[common], help="re-enable a retired identity on this computer")
+    unretire.add_argument("id")
     bring = commands.add_parser("import", parents=[common], help="bring an OpenClaw or Hermes agent over: persona, "
                                 "memory and skills, never its channel tokens")
     bring.add_argument("kind", choices=("openclaw", "hermes"))
@@ -650,6 +653,14 @@ def _take_run(args, take):
                 return 1
         result = take.retire(identity)
         _print(args, result, "✓ stopped · opening it here says it has moved")
+        return 0
+    if command == "unretire":
+        identity = Identity(state.resolve(args.id, allow_retired=True), create=False)
+        result = take.unretire(identity)
+        label = (f"✓ {identity.id} ({identity.name}) re-enabled on this computer"
+                 if result["was_retired"]
+                 else f"✓ {identity.id} ({identity.name}) is already active")
+        _print(args, result, label)
         return 0
     result = take.import_from(args.kind, args.folder, id=args.new_id)
     _print(args, result, f"✓ new identity {result['identity']} ({result['name']}) from {args.kind}: "

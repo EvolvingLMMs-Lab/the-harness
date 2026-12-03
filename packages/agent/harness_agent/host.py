@@ -23,10 +23,13 @@ from .session import Session
 api_aliases = ("ghost",)
 
 
-def _identity(body):
+def _identity(body, *, allow_retired: bool = False):
     # Nobody to ask over HTTP: with several identities a frontend names one.
     name = body.get("identity")
-    return Identity(state.resolve(name[0] if isinstance(name, list) else name), create=False)
+    return Identity(
+        state.resolve(name[0] if isinstance(name, list) else name, allow_retired=allow_retired),
+        create=False,
+    )
 
 
 def elsewhere() -> list:
@@ -167,8 +170,8 @@ def avatar(server, body):
     from http import HTTPStatus
     import json as _json
 
-    target = _identity(body)
     is_write = any(k in body for k in ("avatar_preset", "avatar_png_b64", "clear"))
+    target = _identity(body, allow_retired=not is_write)
     if is_write:
         if body.get("clear"):
             target.clear_avatar()
@@ -965,9 +968,21 @@ def settings(server, body):
     from harness.sdk import describe_setting, settings_schema
     from . import places as places_module
 
+    is_write = bool(_one(body.get("key")))
+    if not is_write:
+        peek = _identity(body, allow_retired=True)
+        if (peek.directory / state.RETIRED).exists():
+            values = peek.effective()
+            learning_sec = peek.settings_section("learning")
+            mode = values.get("learning.mode") or learning_sec.get("mode") or "off"
+            schema = {f"{section}.{key}": describe_setting(section, key, spec) for section, keys in settings_schema.items()
+                      for key, spec in keys.items() if spec.scope == "identity"}
+            return {"identity": peek.id, "values": values, "own": peek.own(), "schema": schema,
+                    "agent": peek.settings(), "learning": {"mode": mode, **learning_sec},
+                    "spaces": {row["id"]: places_module.proactive(peek, row) for row in places_module.load(peek)}}
     found = _life(server, body)
     identity = found.identity
-    if _one(body.get("key")):
+    if is_write:
         section, key = setting_name(body)
         value = body.get("value")
         if section == "spaces":
@@ -1054,10 +1069,11 @@ def learned(server, body):
 
 
 def take(server, body):
-    """POST {action: share | card | backup | restore | adopt | retire, ...}: taking it along, as
-    harness agent share / adopt / backup / restore / retire do (a frontend shows share's preview
-    first: preview true). restore takes the backup's file as the page read it ({name, data: its
-    content in base64, passphrase, replace}), as harness agent restore FILE takes the file."""
+    """POST {action: share | card | backup | restore | adopt | retire | unretire, ...}: taking
+    it along, as harness agent share / adopt / backup / restore / retire / unretire do (a
+    frontend shows share's preview first: preview true). restore takes the backup's file as the
+    page read it ({name, data: its content in base64, passphrase, replace}), as harness agent
+    restore FILE takes the file."""
     from . import take as taking
 
     action = _one(body.get("action"))
@@ -1065,6 +1081,25 @@ def take(server, body):
         return taking.adopt(body["source"], id=body.get("id"), log=lambda *a, **k: None)
     if action == "restore":
         return _restore(server, body, taking)
+    if action == "retire":
+        identity = _identity(body, allow_retired=True)
+        result = taking.retire(identity, notify_host=False)
+        _close_life(server, identity.id)
+        return {**result, "paused_in_host": True}
+    if action == "unretire":
+        identity = _identity(body, allow_retired=True)
+        result = taking.unretire(identity, notify_host=False)
+        service = (getattr(server, "background", None) or {}).get("agent")
+        resumed = False
+        if service is not None:
+            try:
+                life_obj = service.life(identity.id)
+                if getattr(life_obj, "paused", False):
+                    life_obj.resume()
+                resumed = True
+            except Exception:
+                resumed = False
+        return {**result, "resumed_in_host": resumed}
     found = _life(server, body)
     identity = found.identity
     if action == "share":
@@ -1075,10 +1110,8 @@ def take(server, body):
         return taking.share_card(identity, body["path"], confirm=lambda *_: True)
     if action == "backup":
         return taking.backup(identity, body["path"], body["passphrase"], with_keys=bool(body.get("with_keys")))
-    if action == "retire":
-        return taking.retire(identity)
     raise Problem(f"no action {action!r} for taking an identity along", "the actions are share, card, backup, "
-                  "restore, adopt and retire", code="no_action")
+                  "restore, adopt, retire and unretire", code="no_action")
 
 
 def _restore(server, body, taking):

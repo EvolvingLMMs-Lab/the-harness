@@ -266,7 +266,16 @@ function drawBar() {
 }
 function drawChat() {
     if (app.view !== 'chat') return
-    drawBar(); drawDiffBar(); thread.draw(app); composer.draw(app); statusbar.draw(app)
+    drawBar(); drawDiffBar()
+    if (app.identity && app.identity.moved) {
+        const feed = $('.pg-feed')
+        if (feed) {
+            feed.innerHTML = `<div class="st-problem"><h3>${esc(app.identity.name || app.identity.id)}</h3><p>${tt('已在此设备停用', 'Retired on this device')}</p><div class="btns"><button type="button" class="b" data-act="identity-unretire">${tt('重新启用', 'Re-enable')}</button></div></div>`
+        }
+        composer.draw(app); statusbar.draw(app)
+        return
+    }
+    thread.draw(app); composer.draw(app); statusbar.draw(app)
 }
 app.drawChat = drawChat
 app.addPending = (chat, entry) => {
@@ -527,6 +536,7 @@ async function openChat(chat) {
     composer.show(app)
     const myEpoch = identityEpoch
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
+    if (app.identity && app.identity.moved) return
     if (pulling && pulling.epoch === myEpoch) await pulling.promise
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     await pull({ initial: true })
@@ -541,6 +551,7 @@ app.newChat = () => newChat()
 app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section) => { settings.open(app, section); panel.syncNativeBrowser(app) }
+app.openSettingsFor = (section, identityId) => { settings.openFor(app, section, identityId); panel.syncNativeBrowser(app) }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
 app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
@@ -771,7 +782,7 @@ function resetIdentitySessionState(nextIdentity = null) {
 async function loadIdentity(preloaded) {
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
     const raw = Array.isArray(rows) ? rows : rows.identities || []
-    const current = raw.find((i) => i.current) || raw[0]
+    const current = raw.find((i) => i.current && !i.moved) || raw.find((i) => !i.moved) || raw.find((i) => i.current) || raw[0]
     if (current) {
         const prevId = app.identity && app.identity.id
         const next = {
@@ -781,6 +792,7 @@ async function loadIdentity(preloaded) {
             avatar_preset: current.avatar_preset,
             has_avatar: !!current.has_avatar,
             avatar_mtime: current.avatar_mtime || 0,
+            moved: !!current.moved,
         }
         if (prevId && prevId !== current.id) resetIdentitySessionState(next)
         else app.identity = next
@@ -795,8 +807,12 @@ function idMenu(anchor) {
         { head: tt('Ghost Bot', 'Ghost Bots') },
         ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
             avatarHtml: renderAvatarHtml(i, { size: 22 }),
+            right: i.moved ? tt('已停用', 'Retired') : '',
             sub: identitySubtitle(i, { lang }),
-            run: () => { if (i.id !== app.identity.id) useIdentity(i.id) } })),
+            run: () => {
+                if (i.moved) { app.openSettingsFor('profile', i.id); return }
+                if (i.id !== app.identity.id) useIdentity(i.id)
+            } })),
     ], {
         side: 'top',
         label: tt('Ghost Bot', 'Ghost Bots'),
@@ -829,6 +845,29 @@ async function useIdentity(id) {
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
 app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app); if (app.view === 'chat') composer.draw(app) }
+app.afterRetire = async (id) => {
+    const wasActive = app.identity.id === id
+    await loadIdentity()
+    if (wasActive && app.identity.id && app.identity.id !== id && !app.identity.moved) {
+        await post('/api/agent/identity', { action: 'use', id: app.identity.id })
+    }
+    sidebar.draw(app)
+    if (app.view === 'chat') drawChat()
+    await settings.openFor(app, 'profile', id)
+    panel.syncNativeBrowser(app)
+    if (!app.identity.moved) app.refresh()
+}
+app.afterUnretire = async (id) => {
+    await loadIdentity()
+    sidebar.draw(app)
+    settings.syncIdentityChrome(app)
+    if (app.section) {
+        await settings.openFor(app, app.section, id)
+    } else if (app.identity.id === id) {
+        await openChat('main')
+    }
+    if (!app.identity.moved) app.refresh()
+}
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
     settings.follow()
@@ -867,6 +906,11 @@ async function refreshList() { if (ticking) await ticking; return tick() }
 async function list() {
     const id = app.identity.id
     if (!id) return
+    if (app.identity.moved) {
+        sidebar.draw(app)
+        if (app.view === 'chat') drawChat()
+        return
+    }
     const more = sidebar.query() // a search, or the archived chats, beside the list itself
     const [life, chats, approvals, extra] = await Promise.all([get('/api/agent/life', { identity: id }), agent.chats(id), agent.approvals(id), more ? agent.chats(id, more) : null])
     if (app.identity.id !== id) return
@@ -892,6 +936,19 @@ async function list() {
 async function slow({ skipIdentities = false } = {}) {
     const id = app.identity.id
     if (!id) return
+    if (app.identity.moved) {
+        if (!skipIdentities) {
+            const idRows = await get('/api/agent/identities')
+            if (idRows && app.identity.id === id) {
+                const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
+                app.identities = sortIdentities(raw, app.identity.id)
+                const cur = app.identities.find((x) => x.id === id)
+                if (cur) app.identity.moved = !!cur.moved
+            }
+        }
+        sidebar.draw(app)
+        return
+    }
     const [usage, learned, idRows] = await Promise.all([
         get('/api/agent/usage', { identity: id }),
         get('/api/agent/learned', { identity: id }),
@@ -1104,7 +1161,9 @@ function commands() {
         ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
-        ...app.identities.filter((i) => i.id !== app.identity.id).map((i) => ({ title: tt(`切换到身份 ${i.name || i.id}`, `Switch to identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => useIdentity(i.id) })),
+        ...app.identities.filter((i) => i.id !== app.identity.id).map((i) => (i.moved
+            ? { title: tt(`重新启用身份 ${i.name || i.id}`, `Re-enable identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
+            : { title: tt(`切换到身份 ${i.name || i.id}`, `Switch to identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => useIdentity(i.id) })),
         ...app.chats.map((c) => ({ title: sidebar.title(c), group: tt('对话', 'Chat'), also: c.chat, run: () => openChat(c.chat) })),
     ]
 }
@@ -1125,6 +1184,14 @@ function actions() {
     commons.actions(app)
     on('copy-text', (n) => copy(n.dataset.arg))
     on('identity-menu', (n) => idMenu(n))
+    on('identity-unretire', async () => {
+        const id = app.identity && app.identity.id
+        if (!id) return
+        const r = await post('/api/agent/take', { identity: id, action: 'unretire' })
+        if (!r.ok) return said(r)
+        toast(tt('已重新启用', 'Re-enabled'))
+        await app.afterUnretire(id)
+    })
     on('approvals-next', () => sidebar.openInbox(app))
     on('approval-jump', (n) => thread.focusApproval((n && n.dataset && n.dataset.arg) || null))
     on('side-toggle', sideToggle)

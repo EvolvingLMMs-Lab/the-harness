@@ -120,13 +120,15 @@ def use(name, root=None) -> None:
     atomic_write(agents_root(root) / ".current", name + "\n")
 
 
-def resolve(name=None, *, root=None, ask=None) -> str:
+def resolve(name=None, *, root=None, ask=None, allow_retired=False) -> str:
     """The id a command acts on: `name` (--identity); else the current identity; else the
     only one. With several and none chosen, `ask(ids)` picks one (a terminal) or, without
     it, IdentityError (a script): nothing is guessed. With none at all, `default` is created.
-    One that was retired here (it moved to another computer) is refused, saying so."""
+    One that was retired here (it moved to another computer) is refused, saying so, unless
+    `allow_retired` is true."""
     chosen = _resolve(name, root=root, ask=ask)
-    check_here(agents_root(root) / chosen)
+    if not allow_retired:
+        check_here(agents_root(root) / chosen)
     return chosen
 
 
@@ -138,10 +140,12 @@ def check_here(directory) -> None:
     (harness agent retire): it has moved and lives elsewhere now."""
     gone = read(Path(directory) / RETIRED, None)
     if gone is not None:
+        ident = Path(directory).name
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(gone.get("time") or 0))
-        raise IdentityError(f"identity {Path(directory).name} has moved to another computer (retired here {when}); "
-                            "it no longer lives on this one. To bring it back here, restore a backup of it "
-                            "(the-harness agent restore FILE)")
+        raise IdentityError(f"identity {ident} has moved to another computer (retired here {when}); "
+                            f"it no longer lives on this one. To re-enable it here, run "
+                            f"the-harness agent unretire {ident} (or restore a backup with "
+                            f"the-harness agent restore FILE)")
 
 
 def _resolve(name=None, *, root=None, ask=None) -> str:

@@ -431,6 +431,13 @@ class Ghost:
         return take.retire(self._identity)
 
     @classmethod
+    def unretire(cls, id) -> dict:
+        """Re-enable a retired identity on this computer."""
+        from . import take
+
+        return take.unretire(Identity(state.resolve(id, allow_retired=True), create=False))
+
+    @classmethod
     def import_from(cls, kind, folder=None, *, id=None) -> "Ghost":
         """A new Ghost Bot from an OpenClaw workspace or a Hermes profile: persona, memory and
         skills, never channel tokens or keys."""

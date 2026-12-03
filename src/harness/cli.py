@@ -2742,9 +2742,9 @@ def _completion(words) -> int:
               "sessions": ("list", "rename", "archive", "unarchive", "pin", "unpin", "delete", "ls", "show", "stop",
                            "resume", "attach"),
               "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
-                        "memory", "share", "adopt", "backup", "restore", "retire", "import"),
+                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
               "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
-                        "memory", "share", "adopt", "backup", "restore", "retire", "import"),
+                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
               "library": ("ls", "show", "skills", "tree", "memory", "undo"), "logs": ("list", "host"),
               "usage": ("--range", "--week", "--raise-today")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})

@@ -127,7 +127,7 @@ function openIdentityPicker(app, anchor) {
         ...rows.map((i) => ({
             label: i.name || i.id,
             avatarHtml: renderAvatarHtml(i, { size: 22 }),
-            right: i.id === app.identity.id ? tt('当前', 'Active') : '',
+            right: i.moved ? tt('已停用', 'Retired') : (i.id === app.identity.id ? tt('当前', 'Active') : ''),
             sub: identitySubtitle(i, { lang }),
             checked: i.id === who.id,
             run: () => {
@@ -323,6 +323,12 @@ export function syncIdentityChrome(app) {
     if (pillAv) pillAv.innerHTML = renderAvatarHtml(who, { size: 18 })
     const pillName = s.querySelector('.pane .id-pill .id-pill-name')
     if (pillName) pillName.textContent = label
+}
+
+export function openFor(app, rawId, identityId) {
+    target = identityId && identityId !== app.identity.id ? identityId : null
+    seen.clear()
+    return open(app, rawId)
 }
 
 export function follow() { target = null; seen.clear() }

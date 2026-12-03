@@ -5,7 +5,7 @@
 // say what goes and ask first.
 import { esc, tt, usd } from '../i18n.js'
 import { post, get } from '../api.js'
-import { on, dialog, closeDialog, press, toast, row } from '../ui.js'
+import { on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
 import { importDialog } from '../onboarding.js'
 
 export const identity = true
@@ -15,8 +15,24 @@ const line = (title, sub, label, action, danger = false) => row({ title: esc(tit
 const failedIn = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
 const buttons = (yes, danger = false) => `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn${danger ? ' danger' : ''}" data-default>${esc(yes)}</button></div>`
 
+export function isIdentityRetired(ctx) {
+    const entry = ((ctx && ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    return !!(entry && entry.moved)
+}
+
+export function drawRetiredNotice(ctx) {
+    if (!isIdentityRetired(ctx)) return ''
+    return row({
+        title: esc(tt('已在此设备停用', 'Retired on this device')),
+        sub: esc(tt('本地数据已保留', 'Local data preserved')),
+        marks: mark(tt('已停用', 'off'), 'off'),
+        actions: `<button type="button" class="lb" data-act="data-unretire">${esc(tt('重新启用', 'Re-enable'))}</button>`,
+    })
+}
+
 export async function drawIdentityActions(ctx) {
     c = ctx
+    const retired = isIdentityRetired(ctx)
     return ``
         + `<div class="lg">${tt('导出与备份', 'Export & Backup')}</div>`
         + line(tt('分享', 'Share'), tt('人设、技能和反应', 'Persona, skills and reactions'), tt('分享…', 'Share…'), 'data-share')
@@ -25,7 +41,9 @@ export async function drawIdentityActions(ctx) {
         + line(tt('恢复', 'Restore'), '', tt('恢复…', 'Restore…'), 'data-restore')
         + line(tt('导入', 'Import'), tt('OpenClaw、Hermes 或分享包', 'OpenClaw, Hermes, or shared package'), tt('导入…', 'Import…'), 'data-import')
         + `<div class="lg">${tt('停用与删除', 'Retire & Delete')}</div>`
-        + line(tt('在此设备停用', 'Retire on this device'), tt('保留本地数据', 'Keep local data'), tt('停用…', 'Retire…'), 'data-retire', true)
+        + (retired
+            ? drawRetiredNotice(ctx)
+            : line(tt('在此设备停用', 'Retire on this device'), tt('保留本地数据', 'Keep local data'), tt('停用…', 'Retire…'), 'data-retire', true))
         + line(tt('删除此身份', 'Delete identity'), tt('不可恢复', 'Cannot be undone'), tt('删除…', 'Delete…'), 'data-delete', true)
 }
 
@@ -136,13 +154,28 @@ function restore() {
 }
 
 function retire() {
+    const retiredId = c.id
     const d = dialog(`<h5>${tt('在此设备停用', 'Retire on this device')} · ${esc(c.name)}</h5><p class="note warn">${tt('将停止在此设备运行，本地数据会保留。', 'Stops running on this device; local data is preserved.')}</p>` + buttons(tt('停用', 'Retire'), true))
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
-        const r = await post('/api/agent/take', { identity: c.id, action: 'retire' })
+        const r = await post('/api/agent/take', { identity: retiredId, action: 'retire' })
         if (!r.ok) return failedIn(d, r)
-        closeDialog(); toast(tt('已停用', 'Retired')); c.app.refresh()
+        closeDialog(); toast(tt('已停用', 'Retired'))
+        if (c.app.afterRetire) await c.app.afterRetire(retiredId)
+        else { await c.app.reloadIdentities(); c.reload(); c.app.refresh() }
     })
+}
+
+function unretire(btn) {
+    if (!c) return
+    const id = c.id
+    const run = post('/api/agent/take', { identity: id, action: 'unretire' }).then(async (r) => {
+        if (!r.ok) { toast(r.error || tt('重新启用失败', 'Failed to re-enable')); return }
+        toast(tt('已重新启用', 'Re-enabled'))
+        if (c.app.afterUnretire) await c.app.afterUnretire(id)
+        else { await c.app.reloadIdentities(); await c.reload(); c.app.refresh() }
+    })
+    return btn ? lock(btn, run) : run
 }
 
 // Deleting says what goes with it first: its chats, its channels and what it spent.
@@ -176,5 +209,6 @@ export function actions(app) {
     on('data-restore', restore)
     on('data-import', () => importDialog(app))
     on('data-retire', retire)
+    on('data-unretire', (n) => unretire(n))
     on('data-delete', remove)
 }

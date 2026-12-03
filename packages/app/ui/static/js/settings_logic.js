@@ -25,13 +25,16 @@ export function isIdentityPage(id) {
     return IDENTITY_PAGES.includes(resolveSection(id))
 }
 
-// Sort identities: active/current first, then most recently active, then display name / id.
+// Sort identities: active/current first, then non-retired before retired, then most recently active, then display name / id.
 export function sortIdentities(identities, currentId = '') {
     const list = Array.isArray(identities) ? [...identities] : []
     return list.sort((a, b) => {
         const aCur = (a.id === currentId || !!a.current) ? 1 : 0
         const bCur = (b.id === currentId || !!b.current) ? 1 : 0
         if (aCur !== bCur) return bCur - aCur
+        const aMoved = a.moved ? 1 : 0
+        const bMoved = b.moved ? 1 : 0
+        if (aMoved !== bMoved) return aMoved - bMoved
         const aTime = Number(a.last_active) || 0
         const bTime = Number(b.last_active) || 0
         if (aTime !== bTime) return bTime - aTime
@@ -62,6 +65,9 @@ function formatUsd(v) {
 export function identitySubtitle(identity, { lang = 'en', placesCount, todayCostUsd } = {}) {
     const row = identity || {}
     const id = String(row.id || '')
+    if (row.moved) {
+        return [id, lang === 'zh' ? '已停用' : 'Retired'].filter(Boolean).join(' · ')
+    }
     const places = placesCount != null ? Number(placesCount) || 0 : Number(row.places_count) || 0
     const placesText = lang === 'zh' ? `${places} 个环境` : `${places} place${places === 1 ? '' : 's'}`
     const budgetOk = row.budget_available !== false && !(todayCostUsd == null && row.today_cost_usd === null)

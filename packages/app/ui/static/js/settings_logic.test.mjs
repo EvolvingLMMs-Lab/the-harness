@@ -140,6 +140,19 @@ test('identitySubtitle unifies places count and today cost for every identity wi
     assert.equal(identitySubtitle(acp, { lang: 'zh' }), 'gemini · 4 个环境')
     assert.equal(identitySubtitle(acp, { lang: 'en' }), 'gemini · 4 places')
     assert.equal(identitySubtitle({ id: 'acp2', places_count: 1, today_cost_usd: null }, { lang: 'en' }), 'acp2 · 1 place')
+
+    const retired = { id: 'deepseek', name: 'DeepSeek', moved: true, places_count: 2, today_cost_usd: 0.42 }
+    assert.equal(identitySubtitle(retired, { lang: 'zh' }), 'deepseek · 已停用')
+    assert.equal(identitySubtitle(retired, { lang: 'en' }), 'deepseek · Retired')
+})
+
+test('sortIdentities places active non-retired identities ahead of retired ones', () => {
+    const ids = [
+        { id: 'deepseek', name: 'DeepSeek', moved: true, last_active: 999 },
+        { id: 'alpha', name: 'Alpha', last_active: 10 },
+        { id: 'neon', name: 'Neon', last_active: 50, current: true },
+    ]
+    assert.deepEqual(sortIdentities(ids, 'neon').map((x) => x.id), ['neon', 'alpha', 'deepseek'])
 })
 
 test('filterIdentities matches resolved model_name in addition to id and name', () => {
