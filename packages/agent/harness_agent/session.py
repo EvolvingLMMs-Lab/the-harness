@@ -380,20 +380,26 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "tree_evolve": (
-        "Add, edit, move, wrap, enable, disable, or remove a node in the single-root Standard "
-        "Behavior Tree (or run git_* branch/merge/log ops). Compose multi-dimensional dynamic "
-        "context across action, chat_place, hour/weekday, and audience using Parallel (orthogonal "
-        "superposition), Selector (specific overrides general), Sequence, and inject leaves.",
+        "Add, edit, move, wrap, enable, disable, remove, or atomically batch-refactor (`op='batch', ops=[...]`) "
+        "nodes in the single-root Standard Behavior Tree (or run git_* branch/merge/log ops). "
+        "Factor multi-dimensional dynamic context across action, chat_place, hour/weekday, and audience using "
+        "Parallel (orthogonal superposition of universal + place/time layers), Selector (specific overrides general), "
+        "Sequence, and inject leaves. Prefer `op='batch'` to atomically wrap/split a flat leaf into a nested subtree.",
         {
             "type": "object",
             "properties": {
                 "op": {
                     "type": "string",
                     "enum": [
-                        "add", "edit", "move", "wrap", "enable", "disable", "remove",
+                        "add", "edit", "move", "wrap", "enable", "disable", "remove", "batch",
                         "git_status", "git_branches", "git_log", "git_diff",
                         "git_branch", "git_checkout", "git_merge", "git_rebase", "git_cherry_pick", "git_revert",
                     ],
+                },
+                "ops": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "For op='batch': ordered list of standard tree_evolve op objects applied atomically in one Git commit (wrap supports optional `target_when` to refine the wrapped node's condition).",
                 },
                 "name": {"type": "string", "description": "Short node or branch name."},
                 "target": {"type": "string", "description": "Existing soft node name to wrap in-place (for op='wrap')."},
@@ -442,17 +448,23 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
     ),
     "learn_skill": (
         "Learn and admit either a reusable general behavior (`SKILL.md`, no code required) or a "
-        "self-tested executable skill (`SKILL.md`, `program.py`, `test.py`). Invoking a learned "
-        "behavior via `life__run_skill` emits it as a first-class `action` so Behavior Tree context "
-        "branches activate automatically.",
+        "self-tested executable skill (`SKILL.md`, `program.py`, `test.py`). Name behaviors by their "
+        "stable, project-agnostic intent (keep project/format/time/audience variations in scoped memory "
+        "+ nested Behavior Tree Parallel/Selector branches, not baked into narrow per-project behavior names). "
+        "Pass `supersedes` when generalizing or merging narrower behaviors into one cleaner general behavior.",
         {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Short snake_case behavior or skill name."},
-                "description": {"type": "string", "description": "One-line summary of when to use this behavior or skill."},
+                "name": {"type": "string", "description": "Short project-agnostic snake_case behavior or skill name."},
+                "description": {"type": "string", "description": "One-line summary of when to use this general behavior or skill."},
                 "body": {"type": "string", "description": "General cross-project instructions/playbook for SKILL.md (project-specific rules belong in scoped memory + Behavior Tree inject branches)."},
                 "code": {"type": "string", "description": "Optional Python module defining main(event=None, **args) (stdlib only)."},
                 "test": {"type": "string", "description": "Optional Python stdlib self-test (required only when `code` is provided)."},
+                "supersedes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of narrower old behavior/skill names retired and replaced by this generalized behavior.",
+                },
             },
             "required": ["name", "description"],
             "additionalProperties": False,

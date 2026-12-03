@@ -1638,16 +1638,30 @@ class Tree:
         do: dict | None,
         authority: str,
         exclude: str | None = None,
+        nodes_map: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[str, float]:
+        def _lookup(nm: str | None) -> dict[str, Any] | None:
+            if nm is None:
+                return None
+            return nodes_map.get(nm) if nodes_map is not None else self.node(nm)
+
+        def _kids(pname: str) -> list[dict[str, Any]]:
+            if nodes_map is None:
+                return [s for s in self._children.get(pname, ()) if s["name"] != exclude]
+            return sorted(
+                [n for n in nodes_map.values() if n.get("parent") == pname and n["name"] != exclude],
+                key=lambda n: (float(n.get("order") or 0.0), n["name"]),
+            )
+
         # Infer parent from `before` or `after` sibling when omitted
         if parent is None:
             if before is not None:
-                ref = self.node(before)
+                ref = _lookup(before)
                 if ref is None:
                     raise ValueError(f"before={before!r} names no node in the tree")
                 parent = ref.get("parent")
             elif after is not None:
-                ref = self.node(after)
+                ref = _lookup(after)
                 if ref is None:
                     raise ValueError(f"after={after!r} names no node in the tree")
                 parent = ref.get("parent")
@@ -1658,14 +1672,14 @@ class Tree:
 
         if parent is None:
             raise ValueError("cannot attach another root node; specify parent='root' or a composite node")
-        pnode = self.node(parent)
+        pnode = _lookup(parent)
         if pnode is None:
             raise ValueError(f"no node {parent!r} to hang it under")
-        pkind = _infer_kind(pnode, bool(self._children.get(parent)))
+        sibs = _kids(parent)
+        pkind = _infer_kind(pnode, bool(sibs))
         if pkind == "leaf" and not is_situation(pnode["when"]):
             raise ValueError(f"{parent!r} is an event leaf; wrap it first or hang under a composite/situation node")
 
-        sibs = [s for s in self._children.get(parent, ()) if s["name"] != exclude]
         if order is not None:
             return parent, float(order)
         if before is not None:
@@ -1690,8 +1704,13 @@ class Tree:
             return parent, mid if (target_order < mid < next_order) else (target_order + 1e-4)
 
         # Smart semantic defaults when neither before/after/order is given:
-        # 1. `inject` directly under `root` sits right before `dispatch` (between safety=100 and dispatch=300)
-        if parent == "root" and isinstance(do, dict) and "inject" in do and any(s["name"] == "dispatch" for s in sibs):
+        # 1. `inject` or context composite directly under `root` sits right before `dispatch`
+        is_ctx_under_root = (
+            parent == "root"
+            and ((isinstance(do, dict) and "inject" in do) or do is None)
+            and any(s["name"] == "dispatch" for s in sibs)
+        )
+        if is_ctx_under_root:
             disp_idx = next(i for i, s in enumerate(sibs) if s["name"] == "dispatch")
             disp_order = float(sibs[disp_idx]["order"])
             prev_order = float(sibs[disp_idx - 1]["order"]) if disp_idx > 0 else 200.0
@@ -1723,6 +1742,252 @@ class Tree:
                 if EVIDENCE_RANK.get(ev_level, 0) < EVIDENCE_RANK["own_test"]:
                     raise ValueError(f"skill {sname!r} has not passed own_test")
 
+    def _evolve_batch(
+        self,
+        ops: list[dict[str, Any]],
+        *,
+        authority: str,
+        skills=None,
+        origin=None,
+    ) -> dict[str, Any]:
+        """Atomically apply an ordered sequence of Standard BT ops (`add`, `wrap`, `edit`,
+        `move`, `enable`, `disable`, `remove`), validate all invariants once on the final
+        topology, and land everything in a single native Git commit."""
+        if not isinstance(ops, list) or not ops:
+            raise ValueError("batch requires a non-empty `ops` list")
+        if len(ops) > 24:
+            raise ValueError("batch supports at most 24 operations at once")
+        proposed = self._raw_nodes_map()
+        changed_names: set[str] = set()
+        removed_names: set[str] = set()
+        applied: list[str] = []
+
+        def _guard_existing(node: dict[str, Any], op_name: str) -> None:
+            if authority == "own":
+                if node.get("invariant") == "hard":
+                    raise ValueError(f"cannot {op_name} hard invariant node {node['name']!r}")
+                if (node.get("origin") or {}).get("by") == "owner":
+                    raise ValueError(f"cannot {op_name} owner-authored node {node['name']!r}")
+
+        for idx, spec in enumerate(ops):
+            if not isinstance(spec, dict):
+                raise ValueError(f"batch ops[{idx}] must be an object")
+            sub_op = str(spec.get("op") or "add").strip().lower()
+            sub_name = str(spec.get("name") or "").strip()
+            sub_parent = spec.get("parent") if spec.get("parent") is not None else spec.get("under")
+            node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
+
+            if sub_op == "add":
+                if not sub_name or len(sub_name) > 80:
+                    raise ValueError(f"batch ops[{idx}]: node name must be 1-80 characters")
+                if sub_name in proposed:
+                    raise ValueError(f"batch ops[{idx}]: a node {sub_name!r} is in the tree already")
+                checked_when = check_condition(spec["when"] if spec.get("when") else {"always": True})
+                checked_do = check_answer(spec.get("do"))
+                checked_dec = check_decorator(spec.get("decorator"))
+                if spec.get("kind") is not None:
+                    eff_kind = str(spec["kind"]).strip().lower()
+                elif checked_do is not None:
+                    eff_kind = "leaf"
+                else:
+                    eff_kind = "selector" if is_situation(checked_when) else "leaf"
+                if eff_kind not in NODE_KINDS:
+                    raise ValueError(f"batch ops[{idx}]: node kind must be one of {', '.join(NODE_KINDS)}")
+                eff_policy = None
+                if eff_kind == "parallel":
+                    eff_policy = str(spec.get("policy") or "collect").strip().lower()
+                    if eff_policy not in PARALLEL_POLICIES:
+                        raise ValueError(f"batch ops[{idx}]: parallel policy must be one of {', '.join(PARALLEL_POLICIES)}")
+                if authority == "own":
+                    self._check_own_skill_and_leaf(checked_when, checked_do, kind=eff_kind, skills=skills)
+                eff_parent, eff_order = self._resolve_parent_and_order(
+                    parent=sub_parent,
+                    before=spec.get("before"),
+                    after=spec.get("after"),
+                    order=spec.get("order"),
+                    do=checked_do,
+                    authority=authority,
+                    nodes_map=proposed,
+                )
+                proposed[sub_name] = _canonical_node_payload({
+                    "name": sub_name,
+                    "parent": eff_parent,
+                    "order": eff_order,
+                    "kind": eff_kind,
+                    **({"policy": eff_policy} if eff_policy else {}),
+                    **({"decorator": checked_dec} if checked_dec else {}),
+                    "invariant": "soft",
+                    "enabled": True,
+                    "about": str(spec.get("about") or "").strip() or sub_name,
+                    "when": checked_when,
+                    "do": checked_do,
+                    **({"origin": node_origin} if node_origin else {}),
+                })
+                changed_names.add(sub_name)
+                removed_names.discard(sub_name)
+                applied.append(f"add:{sub_name}")
+
+            elif sub_op == "wrap":
+                tgt_name = str(spec.get("target") or "").strip()
+                if not tgt_name or not sub_name:
+                    raise ValueError(f"batch ops[{idx}]: wrap requires `target` and `name`")
+                tgt = proposed.get(tgt_name)
+                if tgt is None:
+                    raise ValueError(f"batch ops[{idx}]: no node {tgt_name!r} to wrap")
+                if tgt_name == "root":
+                    raise ValueError(f"batch ops[{idx}]: cannot wrap 'root'")
+                _guard_existing(tgt, "wrap")
+                if sub_name in proposed:
+                    raise ValueError(f"batch ops[{idx}]: a node {sub_name!r} is in the tree already")
+                eff_kind = str(spec.get("kind") or "selector").strip().lower()
+                if eff_kind not in ("selector", "sequence", "parallel"):
+                    raise ValueError(f"batch ops[{idx}]: wrap kind must be selector, sequence, or parallel")
+                eff_policy = None
+                if eff_kind == "parallel":
+                    eff_policy = str(spec.get("policy") or "collect").strip().lower()
+                    if eff_policy not in PARALLEL_POLICIES:
+                        raise ValueError(f"batch ops[{idx}]: parallel policy must be one of {', '.join(PARALLEL_POLICIES)}")
+                checked_when = check_condition(spec["when"] if spec.get("when") else {"always": True})
+                proposed[sub_name] = _canonical_node_payload({
+                    "name": sub_name,
+                    "parent": tgt["parent"],
+                    "order": float(tgt["order"]),
+                    "kind": eff_kind,
+                    **({"policy": eff_policy} if eff_policy else {}),
+                    "invariant": "soft",
+                    "enabled": True,
+                    "about": str(spec.get("about") or "").strip() or sub_name,
+                    "when": checked_when,
+                    "do": None,
+                    **({"origin": node_origin} if node_origin else {}),
+                })
+                updated_tgt = _canonical_node_payload(tgt)
+                updated_tgt["parent"] = sub_name
+                updated_tgt["order"] = 100.0
+                if spec.get("target_when") is not None:
+                    updated_tgt["when"] = check_condition(spec["target_when"])
+                proposed[tgt_name] = updated_tgt
+                changed_names.update({sub_name, tgt_name})
+                removed_names.discard(sub_name)
+                applied.append(f"wrap:{tgt_name}->{sub_name}")
+
+            elif sub_op == "edit":
+                node = proposed.get(sub_name)
+                if node is None:
+                    raise ValueError(f"batch ops[{idx}]: no node {sub_name!r}")
+                _guard_existing(node, "edit")
+                updated = _canonical_node_payload(node)
+                if spec.get("about") is not None:
+                    updated["about"] = str(spec["about"]).strip() or sub_name
+                if spec.get("kind") is not None:
+                    k = str(spec["kind"]).strip().lower()
+                    if k not in NODE_KINDS:
+                        raise ValueError(f"batch ops[{idx}]: node kind must be one of {', '.join(NODE_KINDS)}")
+                    updated["kind"] = k
+                    if k == "parallel" and "policy" not in updated:
+                        updated["policy"] = "collect"
+                    elif k != "parallel":
+                        updated.pop("policy", None)
+                if spec.get("policy") is not None:
+                    p = str(spec["policy"]).strip().lower()
+                    if p not in PARALLEL_POLICIES:
+                        raise ValueError(f"batch ops[{idx}]: parallel policy must be one of {', '.join(PARALLEL_POLICIES)}")
+                    updated["policy"] = p
+                if spec.get("decorator") is not None:
+                    dec = check_decorator(spec["decorator"])
+                    if dec:
+                        updated["decorator"] = dec
+                    else:
+                        updated.pop("decorator", None)
+                if spec.get("when") is not None:
+                    updated["when"] = check_condition(spec["when"])
+                if "do" in spec:
+                    updated["do"] = check_answer(spec["do"])
+                if authority == "own":
+                    self._check_own_skill_and_leaf(updated["when"], updated.get("do"), kind=updated["kind"], skills=skills)
+                proposed[sub_name] = updated
+                changed_names.add(sub_name)
+                applied.append(f"edit:{sub_name}")
+
+            elif sub_op == "move":
+                node = proposed.get(sub_name)
+                if node is None:
+                    raise ValueError(f"batch ops[{idx}]: no node {sub_name!r}")
+                _guard_existing(node, "move")
+                eff_parent, eff_order = self._resolve_parent_and_order(
+                    parent=sub_parent if sub_parent is not None else node.get("parent"),
+                    before=spec.get("before"),
+                    after=spec.get("after"),
+                    order=spec.get("order"),
+                    do=node.get("do"),
+                    authority=authority,
+                    exclude=sub_name,
+                    nodes_map=proposed,
+                )
+                updated = _canonical_node_payload(node)
+                updated["parent"] = eff_parent
+                updated["order"] = eff_order
+                proposed[sub_name] = updated
+                changed_names.add(sub_name)
+                applied.append(f"move:{sub_name}->{eff_parent}")
+
+            elif sub_op in ("enable", "disable"):
+                node = proposed.get(sub_name)
+                if node is None:
+                    raise ValueError(f"batch ops[{idx}]: no node {sub_name!r}")
+                _guard_existing(node, sub_op)
+                updated = _canonical_node_payload(node)
+                updated["enabled"] = (sub_op == "enable")
+                proposed[sub_name] = updated
+                changed_names.add(sub_name)
+                applied.append(f"{sub_op}:{sub_name}")
+
+            elif sub_op == "remove":
+                node = proposed.get(sub_name)
+                if node is None:
+                    raise ValueError(f"batch ops[{idx}]: no node {sub_name!r}")
+                _guard_existing(node, "remove")
+                if node.get("invariant") == "hard":
+                    raise ValueError(f"batch ops[{idx}]: cannot remove hard invariant node {sub_name!r}")
+                # Remove node and its subtree
+                stack = [sub_name]
+                to_drop: set[str] = set()
+                while stack:
+                    cur = stack.pop()
+                    if cur in to_drop:
+                        continue
+                    cur_node = proposed.get(cur)
+                    if cur_node is not None:
+                        _guard_existing(cur_node, "remove")
+                        if cur_node.get("invariant") == "hard":
+                            raise ValueError(f"batch ops[{idx}]: cannot remove hard descendant {cur!r}")
+                        to_drop.add(cur)
+                        for ch_name, ch_node in proposed.items():
+                            if ch_node.get("parent") == cur:
+                                stack.append(ch_name)
+                for dn in to_drop:
+                    proposed.pop(dn, None)
+                    changed_names.discard(dn)
+                    removed_names.add(dn)
+                applied.append(f"remove:{sub_name}")
+            else:
+                raise ValueError(f"batch ops[{idx}]: unsupported op {sub_op!r}")
+
+        validate_tree_invariants(proposed, authority=authority)
+        changed_payloads = [proposed[n] for n in sorted(changed_names) if n in proposed]
+        self._commit_nodes(
+            f"batch evolve ({len(ops)} ops): {', '.join(applied[:6])}",
+            author=authority,
+            changed=changed_payloads,
+            removed=sorted(removed_names),
+        )
+        self._reload_from_disk()
+        return {
+            "batch": len(ops),
+            "applied": applied,
+            "nodes": [self.node(n) for n in sorted(changed_names) if self.node(n) is not None],
+        }
+
     def evolve(
         self,
         *,
@@ -1741,19 +2006,22 @@ class Tree:
         kind: str | None = None,
         policy: str | None = None,
         decorator: dict | None = None,
+        ops: list[dict[str, Any]] | None = None,
         skills=None,
         places=None,
         origin=None,
     ) -> dict[str, Any]:
         """Governed tree evolution supporting arbitrary-depth Standard BT growth
-        (`add`, `edit`, `move`, `wrap`, `enable`, `disable`, `remove`) backed by atomic Git commits."""
+        (`add`, `edit`, `move`, `wrap`, `enable`, `disable`, `remove`, `batch`) backed by atomic Git commits."""
         if authority not in ("owner", "own"):
             raise ValueError("only the owner or the agent's own initiative may evolve the behavior tree")
-        if op not in ("add", "edit", "move", "wrap", "enable", "disable", "remove"):
+        if op not in ("add", "edit", "move", "wrap", "enable", "disable", "remove", "batch"):
             raise ValueError(f"unknown tree_evolve op {op!r}")
         eff_parent = parent if parent is not None else under
 
         with self._lock:
+            if op == "batch":
+                return self._evolve_batch(ops or [], authority=authority, skills=skills, origin=origin)
             if op == "wrap":
                 tgt_name = str(target or name or "").strip()
                 wrapper_name = str(name if target else (about or f"{tgt_name}_group")).strip()
@@ -2292,3 +2560,61 @@ class Tree:
                 + ("" if node.get("enabled", True) else " (disabled)")
             )
         return "\n".join(lines)
+
+    def describe_custom_context(self) -> str:
+        """Compact outline of ONLY non-seed Behavior Tree context subtrees (custom `inject`
+        leaves and their non-seed composite containers). Returns empty string when none exist."""
+        with self._lock:
+            nodes_in_order = self._in_order()
+            keep: set[str] = set()
+            for node in nodes_in_order:
+                nname = node["name"]
+                if nname in SEED_NODE_NAMES:
+                    continue
+                ans = node.get("do") or {}
+                is_custom_inject = isinstance(ans, dict) and "inject" in ans
+                is_custom_composite = ans == {} and _infer_kind(node, bool(self._children.get(nname))) in ("parallel", "selector", "sequence")
+                if is_custom_inject:
+                    keep.add(nname)
+                    cur = node.get("parent")
+                    while cur and cur not in SEED_NODE_NAMES and cur in self._by_name:
+                        keep.add(cur)
+                        cur = self._by_name[cur].get("parent")
+                elif is_custom_composite and "action" in json.dumps(node.get("when") or {}):
+                    keep.add(nname)
+            if not keep:
+                return ""
+            lines: list[str] = []
+            for node in nodes_in_order:
+                nname = node["name"]
+                if nname not in keep:
+                    continue
+                path = [p for p in self.path_of(nname) if p in keep]
+                depth = max(0, len(path) - 1)
+                kids = self._children.get(nname, ())
+                kind = _infer_kind(node, bool(kids))
+                badge = {"selector": "?", "sequence": "->", "parallel": "=>", "leaf": "•"}.get(kind, "•")
+                pol = f"[{node.get('policy') or 'collect'}]" if kind == "parallel" else ""
+                ans = node.get("do") or {}
+                if isinstance(ans, dict) and "inject" in ans:
+                    inj = ans["inject"]
+                    parts: list[str] = []
+                    if isinstance(inj, dict):
+                        if inj.get("memory"):
+                            parts.append(f"memory={inj['memory']}")
+                        if inj.get("skills"):
+                            parts.append(f"skills={inj['skills']}")
+                        if inj.get("providers"):
+                            parts.append(f"providers={inj['providers']}")
+                        if inj.get("text"):
+                            parts.append(f"text={str(inj['text'])[:60]!r}")
+                    does = "inject(" + ", ".join(parts) + ")"
+                else:
+                    does = f"({kind}{pol})"
+                parent_hint = f" (under {node.get('parent')})" if depth == 0 and node.get("parent") not in (None, "root") else ""
+                lines.append(
+                    "  " * depth
+                    + f"- [{badge}] {nname}{parent_hint}: {json.dumps(node['when'], ensure_ascii=False)} → {does}"
+                    + ("" if node.get("enabled", True) else " (disabled)")
+                )
+            return "\n".join(lines)

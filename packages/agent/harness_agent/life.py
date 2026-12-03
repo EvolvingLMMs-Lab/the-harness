@@ -4225,8 +4225,8 @@ class Life:
         return {"ok": True, "place": place_id, "before": current, "proactive": wanted}
 
     def owner_reaction(self, chat, request) -> dict:
-        """What the owner said, when it fits the tree: a node added under governed authority."""
-        return self.tree_evolve(chat, {**request, "op": "add"})
+        """What the owner explicitly asked to add as a protected reaction rule."""
+        return self.tree_evolve(chat, {**request, "op": "add", "_owner_authored": True})
 
     def tree_evolve(self, chat, request) -> dict:
         """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
@@ -4272,6 +4272,7 @@ class Life:
             except (ValueError, TypeError, RuntimeError) as error:
                 return {"error": str(error)}
 
+        origin_by = "owner" if request.get("_owner_authored") else "agent"
         skills_map = {r["name"]: r for r in self.learning.skills()}
         places_map = {pid: {"kind": p.kind} for pid, p in self.places.items()}
         try:
@@ -4291,9 +4292,10 @@ class Life:
                 kind=request.get("kind"),
                 policy=request.get("policy"),
                 decorator=request.get("decorator"),
+                ops=request.get("ops"),
                 skills=skills_map,
                 places=places_map,
-                origin={"chat": chat, "time": self.clock()},
+                origin={"chat": chat, "time": self.clock(), "by": origin_by},
             )
         except (ValueError, TypeError) as error:
             return {
@@ -4305,13 +4307,15 @@ class Life:
                     "{'wake': True}, or {'nothing': True})"
                 )
             }
+        ctx_tree = self.tree.describe_custom_context()
+        ctx_extra = {"custom_context_tree": ctx_tree} if ctx_tree else {}
         if isinstance(row, dict) and row.get("name"):
             self.chats.record(chat, "learned", kind="reaction", name=row["name"],
                               evidence=row.get("evidence", authority), under=row.get("parent"), op=op)
-            return {"added": row} if op == "add" else {"evolved": row, "op": op}
-        self.chats.record(chat, "learned", kind="reaction", name=str(request.get("name") or ""),
+            return ({**({"added": row} if op == "add" else {"evolved": row, "op": op}), **ctx_extra})
+        self.chats.record(chat, "learned", kind="reaction", name=str(request.get("name") or op),
                           evidence=authority, op=op)
-        return {"evolved": row, "op": op}
+        return {"evolved": row, "op": op, **ctx_extra}
 
     def _live(self, chat, text, reasoning) -> None:
         """What the model has written of its reply in `chat` so far (None: nothing is being
@@ -4869,9 +4873,10 @@ class Life:
         job = Job("wake", chat, why=["quiet learning review"], whose="own", node="quiet_review", review_only=True)
         self._submit(job, persist=False)
 
-    def submit_quiet_dream(self, *, hot_memories=(), recent_turns=()) -> bool:
+    def submit_quiet_dream(self, *, hot_memories=(), scoped_memories=(), recent_turns=()) -> bool:
         """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
-        `consolidate_memory` + daily review when no separate HTTP `learning.review_model` is set)."""
+        `consolidate_memory` + `consolidate_topology` + daily review when no separate HTTP
+        `learning.review_model` is set)."""
         if self.closing.is_set() or self.paused or self.asleep_since:
             return False
         if MAIN in self.busy:
@@ -4892,6 +4897,7 @@ class Life:
             review_only=True,
             dream_only=True,
             hot_memories=list(hot_memories or ()),
+            scoped_memories=list(scoped_memories or ()),
             recent_turns=list(recent_turns or ()),
         )
         self._submit(job, persist=False)
@@ -5073,17 +5079,23 @@ class Life:
                             "learning_mode": self.learning.mode(),
                             "instructions": (
                                 "Silent background dreaming consolidation. Do not send a user-facing reply. "
-                                "Review your active hot memories (`hot_memories`) and today's turns (`recent_turns`): "
+                                "Review your active hot memories (`hot_memories`), cold `scoped_memories`, custom "
+                                "Behavior Tree context branches (`custom_tree`), and today's turns (`recent_turns`): "
                                 "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
                                 "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
                                 "(2) split any long hot memory mixing facts with situational rules, style guides, or "
                                 "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
-                                "cold `scope='scoped'` memory + Behavior Tree `inject` branches (`life__tree_evolve` "
-                                "across `action`, `chat_place`, `hour`/`weekday`, `chat_others` via Parallel/Selector); "
-                                "(3) distill repeated manual workflows into reusable behaviors/skills or objective "
+                                "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
+                                "(3) unify narrow per-project behaviors into one general behavior (`life__learn_skill` "
+                                "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
+                                "layers, and refactor flat sibling `inject` leaves into clean nested `Parallel[collect]` + "
+                                "`Selector` subtrees via `life__tree_evolve(op='batch', ops=[...])`; "
+                                "(4) distill repeated manual workflows into reusable behaviors/skills or objective "
                                 "reactions, then end silently."
                             ),
                             "hot_memories": list(job.data.get("hot_memories") or ())[:40],
+                            "scoped_memories": list(job.data.get("scoped_memories") or ())[:30],
+                            "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
                             "tree": self.tree.describe(),
                             "observed_events": vocab.get("observed_events") or [],

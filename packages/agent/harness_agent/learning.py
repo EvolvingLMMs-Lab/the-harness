@@ -115,6 +115,39 @@ Return one JSON object:
 Only merge entries within the SAME scope and place. Never invent facts or drop distinct useful information.
 If nothing needs consolidation, return {"merge":[],"archive":[],"extract_context":[]}."""
 
+TOPOLOGY_CONSOLIDATE = """I am auditing my learned behaviors, `scoped` memories, and custom Behavior Tree context branches
+during quiet consolidation.
+Check whether my context topology can be factored more cleanly WITHOUT inventing any new facts or rules:
+1. **Unify narrow behaviors**: If multiple learned behaviors are really project-specific variants of the same
+   general task/intent, merge them into one stable project-agnostic behavior (`skills`: `[{name, description, body, supersedes:[...]}]`).
+2. **Factor orthogonal dimensions**: If a `scoped` memory mixes universal cross-project rules with
+   place-specific, time-specific, or audience-specific rules, split it into clean `scoped_memories` (`[{key, text}]`)
+   so universal rules apply across all projects while place/time overrides stay isolated (`archive_scoped` lists replaced keys).
+3. **Refactor flat sibling leaves into nested Standard BT subtrees**: Use `tree_ops` (applied atomically as one
+   `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to compose:
+   - `Parallel` (`kind:"parallel", policy:"collect"`) for orthogonal dimensions that stack simultaneously
+     (e.g. a general `action` subtree combining universal rules + place specialization + time/audience overlays);
+   - `Selector` (`kind:"selector"`) for mutually exclusive specializations where specific (`chat_place == X`)
+     overrides a fallback (`always: true`);
+   - Leaf nodes (`kind:"leaf"`) with `do: {"inject": {"memory": ["<scoped_key>"]}}` or `{"inject": {"text": "..."}}`.
+   Remember: a parent node's `when` already gates its children, so children under a `when: {"action": "<behavior>"}`
+   composite only need their own local dimension guard (`{"always": true}`, `{"fact": "chat_place", "is": "..."}`, etc.).
+Return ONE JSON object:
+{"noop": false,
+ "skills": [{"name":"general_behavior","description":"...","body":"...","supersedes":["old_narrow_1","old_narrow_2"]}],
+ "scoped_memories": [{"key":"universal_rules","text":"..."},{"key":"place_a_rules","text":"..."}],
+ "archive_scoped": ["old_mixed_key"],
+ "tree_ops": [
+   {"op":"remove","name":"old_flat_leaf_1"},
+   {"op":"remove","name":"old_flat_leaf_2"},
+   {"op":"add","name":"ctx_subtree","kind":"parallel","policy":"collect","parent":"root","when":{"action":"general_behavior"},"about":"..."},
+   {"op":"add","name":"universal_leaf","kind":"leaf","parent":"ctx_subtree","when":{"always":true},"do":{"inject":{"memory":["universal_rules"]}},"about":"..."},
+   {"op":"add","name":"place_overrides","kind":"selector","parent":"ctx_subtree","when":{"always":true},"about":"..."},
+   {"op":"add","name":"place_a_leaf","kind":"leaf","parent":"place_overrides","when":{"fact":"chat_place","is":"place-a"},"do":{"inject":{"memory":["place_a_rules"]}},"about":"..."}
+ ]}
+If behaviors, scoped memories, and custom context branches are ALREADY cleanly factored with no flat duplication
+or mixed dimensions, return {"noop": true}."""
+
 
 def _slug(name) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", str(name).lower()).strip("_")[:60] or "skill"
@@ -637,6 +670,20 @@ class Learning:
         has_code, has_test = bool(code.strip()), bool(test.strip())
         if has_code != has_test:
             return {"propose": "nothing", "why": "an executable skill needs both its program (`code`) and its stdlib `test`"}
+        raw_supersedes = proposal.get("supersedes") or []
+        supersedes = [_slug(s) for s in raw_supersedes if str(s or "").strip()] if isinstance(raw_supersedes, list) else []
+
+        def _retire_superseded(new_name: str) -> list[str]:
+            retired: list[str] = []
+            for old_name in supersedes:
+                if old_name and old_name != new_name:
+                    try:
+                        self.delete(old_name)
+                        retired.append(old_name)
+                    except Exception:
+                        pass
+            return retired
+
         if not has_code:
             if not desc and not body:
                 return {"propose": "nothing", "why": "a behavior skill needs a description or body"}
@@ -654,10 +701,16 @@ class Learning:
                 "uses": int(existing_origin.get("uses") or 0),
                 "last_used": existing_origin.get("last_used"),
             })
+            retired = _retire_superseded(name)
             level = "behavior" if evidence == "provisional" else "proposed (waits for review)"
             self.life.chats.record(chat, "learned", kind="skill", name=name, evidence=level,
                                    note=(desc or body)[:200])
-            return {"learned": name, "kind": "behavior", "evidence": evidence}
+            return {
+                "learned": name,
+                "kind": "behavior",
+                "evidence": evidence,
+                **({"superseded": retired} if retired else {}),
+            }
         try:
             item = candidate("skill", name, code, test, summary=desc[:300],
                              source="passive", origin="model")
@@ -683,10 +736,16 @@ class Learning:
         atomic_write(folder / "program.py", code.strip() + "\n")
         atomic_write(folder / "test.py", test.strip() + "\n")
         save(folder / "origin.json", {"chat": chat, "time": self.life.clock(), "source": "learned", "kind": "program"})
+        retired = _retire_superseded(name)
         level = "own test passed" if evidence == "provisional" else "proposed (waits for review)"
         self.life.chats.record(chat, "learned", kind="skill", name=name, evidence=level,
                                note=desc[:200])
-        return {"learned": name, "kind": "program", "evidence": evidence}
+        return {
+            "learned": name,
+            "kind": "program",
+            "evidence": evidence,
+            **({"superseded": retired} if retired else {}),
+        }
 
     # Outside skills.
 
@@ -760,22 +819,32 @@ class Learning:
         return sorted(rows.values(), key=lambda row: row["name"])
 
     def notes(self, chat, *, native_agent=False) -> str:
-        """Names and descriptions of learned behaviors & skills (invoking one via run_skill
-        activates it and triggers any matching Behavior Tree context branches)."""
+        """Names and descriptions of learned behaviors & skills, plus any custom Behavior Tree
+        context subtrees so the agent always sees its own live context topology (never flies blind)."""
         if self.mode() == "off":
             return ""
+        parts: list[str] = []
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
-        if not rows:
-            return ""
-        runner = "life__run_skill(name=..., args=...)" if native_agent else "life.run_skill(name, args)"
-        return (
-            f"Your learned behaviors & skills (invoke with {runner} before doing a matching task "
-            f"so its Behavior Tree context branches activate automatically):\n"
-            + "\n".join(
-                f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}]"
-                for row in rows[:60]
+        if rows:
+            runner = "life__run_skill(name=..., args=...)" if native_agent else "life.run_skill(name, args)"
+            parts.append(
+                f"Your learned behaviors & skills (invoke with {runner} before doing a matching task "
+                f"so its Behavior Tree context branches activate automatically):\n"
+                + "\n".join(
+                    f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}]"
+                    for row in rows[:60]
+                )
             )
-        )
+        tree = getattr(self.life, "tree", None)
+        if tree is not None and hasattr(tree, "describe_custom_context"):
+            custom_ctx = tree.describe_custom_context()
+            if custom_ctx:
+                parts.append(
+                    "Your custom Behavior Tree context branches (extend or wrap existing subtrees with "
+                    "Parallel/Selector instead of duplicating flat sibling leaves):\n"
+                    + custom_ctx
+                )
+        return "\n\n".join(parts)
 
     def undo(self, name) -> dict:
         """Back to the previous version, or, with none, no longer loaded."""
@@ -1081,29 +1150,163 @@ class Learning:
                             extracted.append(from_key)
         return {"merged": merged, "archived": archived, "extracted": extracted}
 
+    def consolidate_topology(self, now) -> dict:
+        """Refactor flat sibling `inject` leaves, overlapping narrow behaviors, and mixed `scoped`
+        memories into clean nested Standard BT subtrees (`Parallel[collect]` + `Selector`) via
+        one atomic `tree_evolve(op='batch')` commit. Zero domain priors."""
+        empty = {"refactored": False, "skills": [], "scoped_updated": [], "scoped_archived": [], "tree_ops": []}
+        if self.mode() not in ("on", "review_first", "replay_always") or not self.life.proactive_allows("learn"):
+            return empty
+        if self._uses_acp_backend():
+            return empty
+        behaviors = [
+            {
+                "name": s["name"],
+                "description": s.get("description") or "",
+                "kind": s.get("kind") or ("behavior" if s.get("instructions_only") else "program"),
+                "uses": int(s.get("uses") or 0),
+            }
+            for s in self.skills()
+            if not s.get("archived") and s.get("loaded", True)
+        ]
+        scoped = (
+            [
+                {"key": r["key"], "text": r.get("text") or ""}
+                for r in self.identity._all_entries(archived=False)
+                if r.get("scope") == "scoped"
+            ]
+            if hasattr(self.identity, "_all_entries")
+            else []
+        )
+        custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
+        custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
+        if len(behaviors) < 2 and len(custom_lines) < 2 and len(scoped) < 2:
+            return empty
+        places = [
+            {"id": p.id, "kind": p.kind, "title": p.row.get("title") or p.id}
+            for p in self.life.places.values()
+        ]
+        payload = {
+            "places": places,
+            "behaviors": behaviors[:30],
+            "scoped_memories": scoped[:30],
+            "custom_tree": custom_tree,
+        }
+        try:
+            plan = self._ask(TOPOLOGY_CONSOLIDATE, json.dumps(payload, ensure_ascii=False), MAIN)
+        except Exception:
+            return empty
+        if not isinstance(plan, dict) or plan.get("noop"):
+            return empty
+        tree_ops = [op for op in (plan.get("tree_ops") or []) if isinstance(op, dict)]
+        skill_specs = [s for s in (plan.get("skills") or []) if isinstance(s, dict) and s.get("name")]
+        scoped_specs = [m for m in (plan.get("scoped_memories") or []) if isinstance(m, dict) and m.get("key") and m.get("text")]
+        archive_scoped = [str(k).strip() for k in (plan.get("archive_scoped") or []) if str(k or "").strip()]
+        if not tree_ops and not skill_specs and not scoped_specs:
+            return empty
+
+        learned_skills: list[str] = []
+        updated_scoped: list[str] = []
+        archived_scoped: list[str] = []
+        applied_ops: list[str] = []
+
+        # 1. Admit generalized behaviors first (retiring superseded narrow behaviors).
+        for spec in skill_specs[:6]:
+            try:
+                res = self.learn_skill(MAIN, spec)
+                if res.get("learned"):
+                    learned_skills.append(str(res["learned"]))
+            except Exception:
+                pass
+
+        # 2. Write split/factored `scoped` memories BEFORE tree ops reference them.
+        for sm in scoped_specs[:12]:
+            key = str(sm["key"]).strip()[:160]
+            text = str(sm["text"]).strip()[:1200]
+            try:
+                self.identity.remember(
+                    key,
+                    text,
+                    source="dream",
+                    expected=self.identity.memory()["revision"],
+                    scope="scoped",
+                )
+                updated_scoped.append(key)
+            except ValueError:
+                pass
+
+        # 3. Atomically refactor the Behavior Tree in one Git commit.
+        tree_ok = True
+        if tree_ops:
+            skills_map = {r["name"]: r for r in self.skills()}
+            places_map = {pid: {"kind": p.kind} for pid, p in self.life.places.items()}
+            try:
+                batch_res = self.life.tree.evolve(
+                    authority="own",
+                    op="batch",
+                    ops=tree_ops,
+                    skills=skills_map,
+                    places=places_map,
+                    origin={"chat": MAIN, "time": now, "by": "agent", "source": "dream_topology"},
+                )
+                applied_ops = list(batch_res.get("applied") or ())
+            except (ValueError, TypeError) as error:
+                tree_ok = False
+                self._record_diagnostic("topology_consolidate", "batch", str(error))
+
+        # 4. Archive superseded scoped memories only if tree refactoring succeeded cleanly.
+        if tree_ok:
+            keep_keys = set(updated_scoped)
+            for akey in archive_scoped[:12]:
+                if akey in keep_keys:
+                    continue
+                try:
+                    self.identity.archive_memory(
+                        akey,
+                        expected=self.identity.memory()["revision"],
+                        scope="scoped",
+                        reason="refactored into factored scoped memories + nested BT subtree",
+                    )
+                    archived_scoped.append(akey)
+                except ValueError:
+                    pass
+
+        return {
+            "refactored": bool(learned_skills or updated_scoped or applied_ops),
+            "skills": learned_skills,
+            "scoped_updated": updated_scoped,
+            "scoped_archived": archived_scoped,
+            "tree_ops": applied_ops,
+        }
+
     def dream(self) -> dict:
         if self.mode() in ("frozen", "off"):
             return {"frozen": True, "merged": [], "archived": [], "promoted": [],
-                    "tree_audit": {"promoted": [], "demoted": []}, "memory": {"merged": [], "archived": []}}
+                    "tree_audit": {"promoted": [], "demoted": []}, "memory": {"merged": [], "archived": []},
+                    "topology": {"refactored": False, "skills": [], "scoped_updated": [], "scoped_archived": [], "tree_ops": []}}
         now = self.life.clock()
         merged = self.merge()
         archived = self.archive(now)
         promoted = self.promote()
         compiled = self.life.compiler.distill() if hasattr(self.life, "compiler") else {"compiled": [], "rejected": []}
+        mem_result = self.consolidate_memory(now)
+        topo_result = self.consolidate_topology(now)
         result = {"merged": merged, "archived": archived, "promoted": promoted,
-                  "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now),
+                  "tree_audit": self.life.tree.audit(), "memory": mem_result,
+                  "topology": topo_result,
                   "compiled_nodes": compiled.get("compiled") or []}
         # What it often did by hand today becomes a skill or reflex: one review over the day's turns.
         if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             if self._uses_acp_backend():
                 # Parity with HTTP dreaming: schedule a silent dreaming consolidation wake on MAIN
-                # so ACP agents also consolidate/split hot memories into scoped + Behavior Tree
-                # branches and distill repeated manual work into behaviors/skills.
+                # so ACP agents also consolidate/split hot memories, refactor flat BT context
+                # branches into nested Parallel/Selector subtrees, and distill repeated manual work.
                 from .state import HOT_MEMORY_CHARS
 
                 active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
                 hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
+                scoped_active = [r for r in active if r.get("scope") == "scoped"]
                 hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
                 has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
                 needs_mem = bool(
@@ -1111,7 +1314,11 @@ class Learning:
                     or hot_chars > HOT_MEMORY_CHARS
                     or has_long_hot
                 )
-                if (needs_mem or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
+                custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
+                custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
+                active_behaviors = [s for s in self.skills() if not s.get("archived") and s.get("loaded", True)]
+                needs_topology = bool(len(active_behaviors) >= 2 or len(custom_lines) >= 2 or len(scoped_active) >= 2)
+                if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                     hot_payload = [
                         {
                             "key": r["key"],
@@ -1121,7 +1328,15 @@ class Learning:
                         }
                         for r in hot_active[:40]
                     ]
-                    if self.life.submit_quiet_dream(hot_memories=hot_payload, recent_turns=turns[-40:]):
+                    scoped_payload = [
+                        {"key": r["key"], "text": (r.get("text") or "")[:1200]}
+                        for r in scoped_active[:30]
+                    ]
+                    if self.life.submit_quiet_dream(
+                        hot_memories=hot_payload,
+                        scoped_memories=scoped_payload,
+                        recent_turns=turns[-40:],
+                    ):
                         result["acp_dream_scheduled"] = True
             elif len(turns) >= 2:
                 vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
@@ -1147,6 +1362,11 @@ class Learning:
             lines.append(f"- Memory archived: {', '.join(mem_res['archived'])}")
         if mem_res.get("extracted"):
             lines.append(f"- Context extracted to Behavior Tree: {', '.join(mem_res['extracted'])}")
+        if topo_result.get("refactored"):
+            lines.append(
+                f"- Topology consolidated: ops={', '.join(topo_result.get('tree_ops') or ()) or 'none'}"
+                + (f"; skills={', '.join(topo_result['skills'])}" if topo_result.get("skills") else "")
+            )
         if result.get("acp_dream_scheduled"):
             lines.append("- Scheduled silent ACP dreaming consolidation wake on main")
         audit = result.get("tree_audit") or {}
