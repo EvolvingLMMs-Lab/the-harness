@@ -36,6 +36,7 @@ MESSAGE_MAX_LEN = 4000
 SHARED_FILE_MAX_BYTES = 512 * 1024
 SHARED_DIR_MAX_BYTES = 16 * 1024 * 1024
 _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+_MENTION_RE = re.compile(r"(?:^|(?<=[\s(\[「（，、。！？:：]))@([A-Za-z0-9_\-\u4e00-\u9fff]{1,48})")
 _EXT_KINDS: dict[str, str] = {
     ".md": "markdown",
     ".markdown": "markdown",
@@ -545,6 +546,32 @@ class CommonsSpace:
                 "members": self.members(),
             }
 
+    def parse_mentions(self, text: str) -> list[str]:
+        """Extract `@mention` targets from message text, resolving known members by id or display name."""
+        raw_tokens = _MENTION_RE.findall(str(text or ""))
+        if not raw_tokens:
+            return []
+        with self._lock:
+            by_key: dict[str, str] = {}
+            for mid, info in self._members.items():
+                by_key[str(mid).casefold()] = str(mid)
+                nm = str(info.get("name") or "").strip()
+                if nm:
+                    by_key[nm.casefold()] = str(mid)
+        out: list[str] = []
+        seen: set[str] = set()
+        for tok in raw_tokens:
+            cf = tok.casefold()
+            if cf in ("all", "everyone", "所有人"):
+                resolved = "all"
+            else:
+                resolved = by_key.get(cf, tok)
+            key = resolved.casefold()
+            if key not in seen:
+                seen.add(key)
+                out.append(resolved)
+        return out
+
     def post_message(
         self,
         room: str,
@@ -561,6 +588,7 @@ class CommonsSpace:
             raise ValueError("message text must be non-empty")
         if len(body) > MESSAGE_MAX_LEN:
             body = body[:MESSAGE_MAX_LEN]
+        mentions = self.parse_mentions(body)
         with self._lock:
             if slug not in self._rooms:
                 self.ensure_room(slug)
@@ -578,12 +606,15 @@ class CommonsSpace:
                 "name": str(sender_name or sender_id),
                 "from_owner": bool(from_owner),
                 "text": body,
+                "mentions": mentions,
                 "reactions": [],
             }
             msgs.append(row)
             self._append_room_row(slug, row)
             self.register_member(sender_id, sender_name or sender_id, online=True)
         # Broadcast over ASP v0 so every connected identity's SpacePlace perceives it immediately.
+        # Keep `addressed: False` on the broadcast envelope; each receiving Life sets `addressed: True`
+        # strictly when its own id/name or `@all` is in `mentions`.
         ev_data = {
             "chat": f"room:{slug}",
             "group_name": f"#{self._rooms[slug]['title']}",
@@ -595,7 +626,8 @@ class CommonsSpace:
             "name": str(sender_name or sender_id),
             "owner": bool(from_owner),
             "others": True,
-            "addressed": "@" in body,
+            "addressed": False,
+            "mentions": mentions,
             "text": body,
             "time": row["time"],
         }
@@ -916,7 +948,7 @@ class CommonsSpace:
             raise Refused("commons.empty", "message text is required")
         sid, sname, src = self._caller_identity(ctx, args)
         msg = self.post_message(room, text, sender_id=sid, sender_name=sname, source=src)
-        return {"ok": True, "id": msg["id"], "seq": msg["seq"], "room": msg["room"], "time": asp_now()}
+        return {"result": {"ok": True, "id": msg["id"], "seq": msg["seq"], "room": msg["room"], "mentions": msg.get("mentions") or [], "time": asp_now()}}
 
     async def _verb_react(self, ctx):
         args = getattr(ctx, "args", None) or {}
@@ -936,15 +968,15 @@ class CommonsSpace:
             )
         except ValueError as exc:
             raise Refused("commons.bad_reaction", str(exc)) from None
-        return {"ok": True, **rec}
+        return {"result": {"ok": True, **rec}}
 
     async def _verb_create_room(self, ctx):
         args = getattr(ctx, "args", None) or {}
         info = self.ensure_room(str(args.get("room") or DEFAULT_ROOM), str(args.get("title") or ""))
-        return {"ok": True, "room": info}
+        return {"result": {"ok": True, "room": info}}
 
     async def _verb_list_rooms(self, ctx):
-        return {"rooms": self.list_rooms(), "members": self.members()}
+        return {"result": {"rooms": self.list_rooms(), "members": self.members()}}
 
     async def _verb_read(self, ctx):
         args = getattr(ctx, "args", None) or {}
@@ -954,7 +986,7 @@ class CommonsSpace:
             room = room.split(":", 1)[1]
         limit = int(args.get("limit") or 30)
         try:
-            return self.read_room(room, limit=limit)
+            return {"result": self.read_room(room, limit=limit)}
         except ValueError as exc:
             raise Refused("commons.unknown_room", str(exc)) from None
 
@@ -962,26 +994,36 @@ class CommonsSpace:
         args = getattr(ctx, "args", None) or {}
         sid, sname, src = self._caller_identity(ctx, args)
         member = self.set_presence(sid, sname, str(args.get("text") or ""), source=src)
-        return {"ok": True, "member": member}
+        return {"result": {"ok": True, "member": member}}
 
     async def _verb_list_files(self, ctx):
         args = getattr(ctx, "args", None) or {}
-        return {"files": self.list_files(str(args.get("prefix") or ""))}
+        return {"result": {"files": self.list_files(str(args.get("prefix") or ""))}}
 
     async def _verb_read_file(self, ctx):
         args = getattr(ctx, "args", None) or {}
         try:
-            return {"ok": True, "file": self.read_file(str(args.get("path") or ""))}
+            return {"result": {"ok": True, "file": self.read_file(str(args.get("path") or ""))}}
         except ValueError as exc:
             raise Refused("commons.unknown_file", str(exc)) from None
 
     async def _verb_write_file(self, ctx):
         args = getattr(ctx, "args", None) or {}
+        if "content" not in args or args.get("content") is None:
+            if "text" in args and args.get("text") is not None:
+                raise Refused(
+                    "commons.missing_content",
+                    "write_file requires 'content' (received 'text' instead); pass content='...'",
+                )
+            raise Refused(
+                "commons.missing_content",
+                "write_file requires explicit 'content' parameter (omitted content is refused to prevent accidental empty files)",
+            )
         sid, sname, src = self._caller_identity(ctx, args)
         try:
             row = self.write_file(
                 str(args.get("path") or ""),
-                str(args.get("content") or ""),
+                str(args["content"]),
                 sender_id=sid,
                 sender_name=sname,
                 append=bool(args.get("append")),
@@ -989,13 +1031,24 @@ class CommonsSpace:
             )
         except ValueError as exc:
             raise Refused("commons.bad_file", str(exc)) from None
-        return {"ok": True, "file": row}
+        return {"result": {"ok": True, "file": row}}
 
     async def _verb_delete_file(self, ctx):
         args = getattr(ctx, "args", None) or {}
         sid, sname, src = self._caller_identity(ctx, args)
+        path = str(args.get("path") or "")
         try:
-            res = self.delete_file(str(args.get("path") or ""), sender_id=sid, sender_name=sname, source=src)
+            existing = self.read_file(path)
         except ValueError as exc:
             raise Refused("commons.unknown_file", str(exc)) from None
-        return {"ok": True, **res}
+        author = str(existing.get("author") or "")
+        if sid != "owner" and author and author != sid:
+            raise Refused(
+                "commons.not_author",
+                f"you can only delete shared files you authored yourself ({existing['path']!r} was authored by {existing.get('author_name') or author})",
+            )
+        try:
+            res = self.delete_file(path, sender_id=sid, sender_name=sname, source=src)
+        except ValueError as exc:
+            raise Refused("commons.unknown_file", str(exc)) from None
+        return {"result": {"ok": True, **res}}

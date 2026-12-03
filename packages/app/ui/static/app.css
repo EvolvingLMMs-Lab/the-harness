@@ -2070,8 +2070,13 @@ details.act[open] + .task-live { display: none; }
 .cm-room-hash { color: var(--ar-dim); font: 500 13px var(--ar-mono); }
 .cm-room-name, .cm-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-count { font: 400 11px var(--ar-mono); color: var(--ar-dim); flex: none; }
-.cm-members { display: flex; flex-direction: column; gap: 4px; padding: 2px 8px; }
-.cm-member { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 0; font-size: 12.5px; color: var(--ar-fg); }
+.cm-members { display: flex; flex-direction: column; gap: 2px; padding: 2px 2px; }
+.cm-member {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; border: 0;
+	background: transparent; text-align: left; cursor: pointer;
+	padding: 5px 8px; border-radius: var(--r-sm, 6px); font-size: 12.5px; color: var(--ar-fg);
+}
+.cm-member:hover { background: color-mix(in srgb, var(--ar-raise) 70%, transparent); }
 .cm-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ar-dim); opacity: .45; flex: none; }
 .cm-member.online .cm-dot { background: var(--ar-outcome-done, #22c55e); opacity: 1; }
 .cm-mname { font-weight: 500; }
@@ -2111,10 +2116,15 @@ details.act[open] + .task-live { display: none; }
 .cm-qreact { border: 1px solid var(--ar-line); background: var(--ar-bg); color: var(--ar-fg); border-radius: 999px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
 .cm-qreact:hover { background: var(--ar-raise); }
 .cm-msg-text { font-size: 14px; line-height: 1.62; word-break: break-word; color: var(--ar-fg); }
+.cm-mention {
+	display: inline-block; padding: 0 5px; border-radius: 5px; font-weight: 500;
+	color: var(--ar-accent); background: color-mix(in srgb, var(--ar-accent) 14%, transparent);
+}
 
 /* Composer dock matching Main Chat .pg-compose */
 .cm-compose-dock { flex: none; width: 100%; padding: 8px 24px 14px; box-sizing: border-box; }
 .cm-compose {
+	position: relative;
 	width: 100%; max-width: var(--chat-max-width, 820px); margin-inline: auto; box-sizing: border-box;
 	display: flex; align-items: center; gap: 8px;
 	padding: 8px 10px 8px 14px; border-radius: 12px;
@@ -2127,6 +2137,20 @@ details.act[open] + .task-live { display: none; }
 	color: var(--ar-fg); font-size: 14px; padding: 4px 0;
 }
 .cm-compose .cm-input::placeholder { color: var(--ar-dim); }
+.cm-mention-pop {
+	position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); max-height: 260px; overflow-y: auto;
+	background: var(--ar-bg); border: 1px solid var(--ar-line); border-radius: var(--r-md, 10px);
+	box-shadow: 0 -6px 20px rgba(0, 0, 0, .24); z-index: var(--z-popover, 60);
+	display: flex; flex-direction: column; padding: 5px; gap: 1px;
+}
+.cm-mention-pop[hidden] { display: none; }
+.cm-mention-item {
+	display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent;
+	padding: 6px 10px; border-radius: 7px; font-size: 13px; color: var(--ar-fg); cursor: pointer; text-align: left;
+}
+.cm-mention-item:hover, .cm-mention-item.on { background: var(--ar-raise); }
+.cm-mention-handle { font: 500 13px var(--ar-body); color: var(--ar-fg); }
+.cm-mention-sub { margin-left: auto; font-size: 11.5px; color: var(--ar-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
 .cm-send-btn {
 	width: 30px; height: 30px; border-radius: 50%; border: 0; flex: none;
 	display: inline-grid; place-items: center; cursor: pointer;

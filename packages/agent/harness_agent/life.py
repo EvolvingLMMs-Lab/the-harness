@@ -1603,8 +1603,18 @@ class Life:
             body_cf = str(data.get("text") or "").casefold()
             id_cf = self.identity.id.casefold()
             name_cf = self.identity.name.casefold()
-            if (f"@{id_cf}" in body_cf) or (name_cf and f"@{name_cf}" in body_cf):
-                data = {**data, "addressed": True}
+            mentions_cf = {str(m).casefold() for m in (data.get("mentions") or []) if m}
+            addressed = bool(
+                "all" in mentions_cf
+                or "所有人" in mentions_cf
+                or id_cf in mentions_cf
+                or (name_cf and name_cf in mentions_cf)
+                or f"@{id_cf}" in body_cf
+                or (name_cf and f"@{name_cf}" in body_cf)
+                or "@all" in body_cf
+                or "@所有人" in body_cf
+            )
+            data = {**data, "addressed": addressed}
         if not own and kind == "folder.changed" and place:
             own = self._is_folder_self_echo(place, data)
         channel = self.channel_kinds.get(place) or {}
@@ -3806,11 +3816,27 @@ class Life:
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not write shared files"}
             path_arg = str(req.get("path") or "").strip()
-            content = str(req.get("content") if req.get("content") is not None else "")
+            if not path_arg:
+                return {"error": "write_file requires a non-empty 'path'"}
+            if "content" not in req or req.get("content") is None:
+                if "text" in req and req.get("text") is not None:
+                    return {
+                        "error": (
+                            "write_file requires 'content' (received 'text' instead); "
+                            "pass content='...' to write a shared file"
+                        )
+                    }
+                return {
+                    "error": (
+                        "write_file requires explicit 'content' parameter "
+                        "(omitted content is refused to prevent accidental empty files)"
+                    )
+                }
+            content = str(req["content"])
             denied = self._gate_commons_action(
                 chat,
                 op="write_file",
-                target=path_arg or "(shared file)",
+                target=path_arg,
                 summary=f"Write shared file {path_arg} in Commons",
                 detail=content[:300],
             )
@@ -3829,13 +3855,27 @@ class Life:
                 return {"error": str(err)}
             return {"ok": True, "file": row}
         if op == "delete_file":
-            if self.levels.get(chat) == "other":
-                return {"error": "other participants cannot delete shared files"}
             path_arg = str(req.get("path") or "").strip()
+            if not path_arg:
+                return {"error": "delete_file requires a non-empty 'path'"}
+            if self.levels.get(chat) == "other":
+                try:
+                    existing = self.commons_space.read_file(path_arg)
+                except ValueError as err:
+                    return {"error": str(err)}
+                author = str(existing.get("author") or "")
+                if not author or author != self.identity.id:
+                    owner_lbl = existing.get("author_name") or author or "someone else"
+                    return {
+                        "error": (
+                            f"in a shared room you can only delete shared files you authored yourself "
+                            f"({existing['path']!r} was authored by {owner_lbl})"
+                        )
+                    }
             denied = self._gate_commons_action(
                 chat,
                 op="delete_file",
-                target=path_arg or "(shared file)",
+                target=path_arg,
                 summary=f"Delete shared file {path_arg} in Commons",
             )
             if denied:

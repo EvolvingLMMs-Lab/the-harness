@@ -76,6 +76,25 @@ describe('Spaces UI unification and sidebar dedup contracts', () => {
         assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons' }, { currentChat: 'main' }), true)
         assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons-room-lounge' }, { currentChat: 'place-commons-room-lounge' }), false)
     })
+
+    it('commons.js supports @ mention trigger matching, candidate filtering, and inline highlighting outside code', async () => {
+        const { matchMentionTrigger, mentionCandidates, highlightMentionsHtml } = await import('./commons.js')
+        assert.deepEqual(matchMentionTrigger('你好 @de', 6), { start: 3, end: 6, query: 'de' })
+        assert.deepEqual(matchMentionTrigger('@', 1), { start: 0, end: 1, query: '' })
+        assert.equal(matchMentionTrigger('foo@bar.com', 11), null)
+
+        const app = { identities: [{ id: 'opus', name: 'opus' }, { id: 'default', name: 'Neon' }] }
+        const data = { members: [{ id: 'deepseek', name: 'deepseek', online: true, presence: 'reading' }, { id: 'owner', name: 'Owner', online: true }] }
+        const allCands = mentionCandidates(app, data, '')
+        assert.deepEqual(allCands.map((c) => c.id), ['all', 'deepseek', 'opus', 'default'])
+        const filtered = mentionCandidates(app, data, 'de')
+        assert.deepEqual(filtered.map((c) => c.id), ['deepseek'])
+
+        const rendered = highlightMentionsHtml('<p>@deepseek 请看 <code>@ignored</code> 和 @all</p>')
+        assert.ok(rendered.includes('<span class="cm-mention">@deepseek</span>'))
+        assert.ok(rendered.includes('<span class="cm-mention">@all</span>'))
+        assert.ok(rendered.includes('<code>@ignored</code>'))
+    })
 })
 
 describe('Commons scroll persistence and Jump-to-latest state machine', () => {

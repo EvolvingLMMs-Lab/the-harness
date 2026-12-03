@@ -542,9 +542,11 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         life.chats.ensure("place-commons-room-lounge", kind="place", title="Lounge", place="commons", thing="room:lounge")
         self.assertEqual(life._resolve_context_provider("spaces_overview", "place-commons-room-lounge"), "")
 
-        # L4 boundary: external participant cannot delete shared files
+        # L4 boundary: in a shared room (`authority == "other"`), cannot delete a file authored by someone else
+        commons.write_file("notes/owner_only.md", "keep", sender_id="owner", sender_name="Owner", from_owner=True)
         life.levels["shared-1"] = "other"
-        self.assertIn("error", life.commons_action("shared-1", {"op": "delete_file", "path": "notes/spec.md"}))
+        self.assertIn("error", life.commons_action("shared-1", {"op": "delete_file", "path": "notes/owner_only.md"}))
+        commons.delete_file("notes/owner_only.md", sender_id="owner", sender_name="Owner", from_owner=True)
 
         # Reload from disk preserves files + author metadata
         reloaded = CommonsSpace(root)
@@ -631,6 +633,130 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(len(asked), 2)
         self.assertEqual(asked[0][2].get("verb"), "commons.send")
         self.assertEqual(asked[1][2].get("verb"), "commons.write_file")
+
+    def test_11_commons_asp_verbs_return_result_write_validation_and_self_delete(self):
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_verbs")
+        commons.start()
+        self.closables.append(commons)
+
+        id_a = Identity("alpha")
+        id_a.rename("Alpha")
+        id_b = Identity("beta")
+        id_b.rename("Beta")
+        life_a = Life(id_a, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        life_b = Life(id_b, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        life_a.start()
+        life_b.start()
+        self.closables.extend([life_a, life_b])
+
+        life_a.attach_commons(commons)
+        life_b.attach_commons(commons)
+        _wait_for(lambda: life_a.places["commons"].online and life_b.places["commons"].online)
+        # Ensure presence binding finishes on ASP connection
+        _wait_for(lambda: "alpha" in {v[0] for v in commons._presence_map.values()} and "beta" in {v[0] for v in commons._presence_map.values()})
+
+        # 1. ASP verb round-trip returns full `result` payload (previously dropped without {"result": ...} wrapper)
+        w_res = life_a.places["commons"].act("commons.write_file", {"path": "notes/check.md", "content": "hello asp"})
+        self.assertEqual(w_res.get("end"), "done", w_res)
+        self.assertEqual((w_res.get("result") or {}).get("file", {}).get("path"), "notes/check.md")
+        self.assertEqual((w_res.get("result") or {}).get("file", {}).get("size"), 9)
+
+        list_res = life_b.places["commons"].act("commons.list_files", {})
+        self.assertEqual(list_res.get("end"), "done", list_res)
+        files = (list_res.get("result") or {}).get("files") or []
+        self.assertEqual([f["path"] for f in files], ["notes/check.md"])
+
+        read_res = life_b.places["commons"].act("commons.read_file", {"path": "notes/check.md"})
+        self.assertEqual(read_res.get("end"), "done", read_res)
+        self.assertEqual((read_res.get("result") or {}).get("file", {}).get("content"), "hello asp")
+
+        rooms_res = life_b.places["commons"].act("commons.list_rooms", {})
+        self.assertTrue((rooms_res.get("result") or {}).get("rooms"))
+
+        # 2. write_file rejects omitted `content` (e.g. mistakenly sent in `text`) instead of silently creating 0-byte file
+        bad_text = life_a.commons_action("main", {"op": "write_file", "path": "notes/bad1.md", "text": "wrong key"})
+        self.assertIn("error", bad_text)
+        self.assertIn("content", bad_text["error"])
+        bad_omit = life_a.commons_action("main", {"op": "write_file", "path": "notes/bad2.md"})
+        self.assertIn("error", bad_omit)
+        bad_asp = life_a.places["commons"].act("commons.write_file", {"path": "notes/bad3.md", "text": "wrong key"})
+        self.assertEqual(bad_asp.get("end"), "refused")
+        self.assertEqual([f["path"] for f in commons.list_files()], ["notes/check.md"])
+
+        # Explicit empty content="" is still accepted when intentional
+        ok_empty = life_a.commons_action("main", {"op": "write_file", "path": "notes/empty.md", "content": ""})
+        self.assertTrue(ok_empty.get("ok"), ok_empty)
+        self.assertEqual(ok_empty["file"]["size"], 0)
+
+        # 3. Shared-room delete allows deleting OWN files while still blocking deleting another member's files
+        life_a.levels["place-commons-room-lounge"] = "other"
+        life_b.levels["place-commons-room-lounge"] = "other"
+        deny_other = life_b.commons_action("place-commons-room-lounge", {"op": "delete_file", "path": "notes/check.md"})
+        self.assertIn("error", deny_other)
+        deny_other_asp = life_b.places["commons"].act("commons.delete_file", {"path": "notes/check.md"})
+        self.assertEqual(deny_other_asp.get("end"), "refused")
+
+        ok_self = life_a.commons_action("place-commons-room-lounge", {"op": "delete_file", "path": "notes/check.md"})
+        self.assertTrue(ok_self.get("ok"), ok_self)
+        ok_self_asp = life_a.places["commons"].act("commons.delete_file", {"path": "notes/empty.md"})
+        self.assertEqual(ok_self_asp.get("end"), "done", ok_self_asp)
+        self.assertEqual(commons.list_files(), [])
+
+    def test_12_commons_targeted_mentions_and_addressed_routing(self):
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_mentions")
+        commons.start()
+        self.closables.append(commons)
+
+        id_a = Identity("alpha")
+        id_a.rename("Alpha")
+        id_b = Identity("beta")
+        id_b.rename("Beta")
+        # Pause lives so we can inspect exact recorded `addressed` flags without running model turns
+        life_a = Life(id_a, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        life_b = Life(id_b, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        life_a.paused = True
+        life_b.paused = True
+        life_a.start()
+        life_b.start()
+        self.closables.extend([life_a, life_b])
+
+        life_a.attach_commons(commons)
+        life_b.attach_commons(commons)
+        _wait_for(lambda: life_a.places["commons"].online and life_b.places["commons"].online)
+
+        # @Beta mentions ONLY beta (`addressed=True` on beta, `addressed=False` on alpha)
+        m1 = commons.post_message("lounge", "@Beta 帮我看看这份文档", sender_id="owner", sender_name="Owner", from_owner=True)
+        self.assertEqual(m1.get("mentions"), ["beta"])
+        _wait_for(
+            lambda: any((r.get("data") or {}).get("id") == m1["id"] for r in life_a.chats.read("place-commons-room-lounge", limit=None))
+            and any((r.get("data") or {}).get("id") == m1["id"] for r in life_b.chats.read("place-commons-room-lounge", limit=None)),
+            timeout=15.0,
+        )
+        ev_a = next(r for r in life_a.chats.read("place-commons-room-lounge", limit=None) if (r.get("data") or {}).get("id") == m1["id"])
+        ev_b = next(r for r in life_b.chats.read("place-commons-room-lounge", limit=None) if (r.get("data") or {}).get("id") == m1["id"])
+        self.assertFalse(ev_a.get("addressed"))
+        self.assertTrue(ev_b.get("addressed"))
+
+        # @all mentions everyone (`addressed=True` on BOTH alpha and beta)
+        m2 = commons.post_message("lounge", "@all 大家同步一下进度", sender_id="owner", sender_name="Owner", from_owner=True)
+        self.assertEqual(m2.get("mentions"), ["all"])
+        _wait_for(
+            lambda: any((r.get("data") or {}).get("id") == m2["id"] for r in life_a.chats.read("place-commons-room-lounge", limit=None))
+            and any((r.get("data") or {}).get("id") == m2["id"] for r in life_b.chats.read("place-commons-room-lounge", limit=None)),
+            timeout=15.0,
+        )
+        ev_a2 = next(r for r in life_a.chats.read("place-commons-room-lounge", limit=None) if (r.get("data") or {}).get("id") == m2["id"])
+        ev_b2 = next(r for r in life_b.chats.read("place-commons-room-lounge", limit=None) if (r.get("data") or {}).get("id") == m2["id"])
+        self.assertTrue(ev_a2.get("addressed"))
+        self.assertTrue(ev_b2.get("addressed"))
 
 
 if __name__ == "__main__":

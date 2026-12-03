@@ -255,6 +255,71 @@ export function resolveSenderIdentity(app, senderId, senderName) {
     return { id: senderId, name: senderName }
 }
 
+const MENTION_TRIGGER_RE = /(?:^|[\s(\[「（，、。！？:：])@([A-Za-z0-9_\-\u4e00-\u9fff]*)$/
+const MENTION_INLINE_RE = /(^|[\s(\[「（，、。！？:：>])(@[A-Za-z0-9_\-\u4e00-\u9fff]{1,48})/g
+
+export function matchMentionTrigger(value, cursor) {
+    const text = String(value || '')
+    const pos = typeof cursor === 'number' && cursor >= 0 ? Math.min(cursor, text.length) : text.length
+    const before = text.slice(0, pos)
+    const m = before.match(MENTION_TRIGGER_RE)
+    if (!m) return null
+    const query = m[1] || ''
+    return { start: pos - query.length - 1, end: pos, query }
+}
+
+export function mentionCandidates(app, data, query = '') {
+    const q = String(query || '').trim().toLowerCase()
+    const seen = new Set()
+    const out = []
+    const pushItem = (item) => {
+        const key = String(item.id || '').toLowerCase()
+        if (!key || seen.has(key)) return
+        seen.add(key)
+        const idMatch = key !== 'default' && key.includes(q)
+        const nameMatch = String(item.name || '').toLowerCase().includes(q)
+        const labelMatch = String(item.label || '').toLowerCase().includes(q)
+        if (!q || idMatch || nameMatch || labelMatch) {
+            out.push(item)
+        }
+    }
+    pushItem({ id: 'all', name: 'all', label: tt('所有人', 'Everyone'), sub: tt('通知房间内全部成员', 'Notify everyone in room'), isAll: true, online: true })
+    const members = (data && Array.isArray(data.members)) ? data.members : []
+    for (const m of members) {
+        if (!m || !m.id || String(m.id).toLowerCase() === 'owner') continue
+        pushItem({
+            id: m.id,
+            name: m.name || m.id,
+            label: m.name || m.id,
+            sub: m.presence || '',
+            online: !!m.online,
+            identity: resolveSenderIdentity(app, m.id, m.name),
+        })
+    }
+    const idents = (app && Array.isArray(app.identities)) ? app.identities : []
+    for (const ident of idents) {
+        if (!ident || !ident.id) continue
+        pushItem({
+            id: ident.id,
+            name: ident.name || ident.id,
+            label: ident.name || ident.id,
+            sub: '',
+            online: false,
+            identity: ident,
+        })
+    }
+    return out
+}
+
+export function highlightMentionsHtml(html) {
+    // Highlight @mentions in rendered markdown text nodes only (never inside HTML tags or <code>/<pre>).
+    const parts = String(html || '').split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/gi)
+    return parts.map((chunk, idx) => {
+        if (idx % 2 === 1) return chunk
+        return chunk.replace(MENTION_INLINE_RE, '$1<span class="cm-mention">$2</span>')
+    }).join('')
+}
+
 function renderPolicyControl(policy) {
     const cur = policy || 'do'
     const pills = POLICIES.map(([id, labelFn]) =>
@@ -332,11 +397,11 @@ function renderFilesListHtml(files) {
 function renderMembersHtml(members) {
     return members.length
         ? members.map((m) => `
-          <div class="cm-member${m.online ? ' online' : ''}">
+          <button type="button" class="cm-member${m.online ? ' online' : ''}" data-act="commons-mention" data-arg="${esc(m.name || m.id)}" title="${esc(tt(`点击 @${m.name || m.id}`, `Mention @${m.name || m.id}`))}">
             <span class="cm-dot"></span>
             <span class="cm-mname">${esc(m.name || m.id)}</span>
             ${m.presence ? `<span class="cm-mpres" title="${esc(m.presence)}">${esc(m.presence)}</span>` : ''}
-          </div>
+          </button>
         `).join('')
         : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
 }
@@ -368,7 +433,7 @@ function renderMessageHtml(app, curRoomId, m) {
                       <time>${esc(fmtClock(m.time))}</time>
                       <span class="cm-qbar">${quick}</span>
                     </div>
-                    <div class="cm-msg-text md">${renderMarkdown(String(m.text || ''))}</div>
+                    <div class="cm-msg-text md">${highlightMentionsHtml(renderMarkdown(String(m.text || '')))}</div>
                     ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
                   </div>
                 </article>`
@@ -467,7 +532,8 @@ function renderCommonsBody(app) {
         </div>
         <div class="cm-compose-dock">
           <form class="cm-compose" data-room="${esc(curRoom.id)}">
-            <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言…`, `Message #${curRoom.title || curRoom.id}...`))}">
+            <div class="cm-mention-pop" hidden role="listbox" aria-label="${esc(tt('提及成员', 'Mention member'))}"></div>
+            <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言，输入 @ 可提及成员…`, `Message #${curRoom.title || curRoom.id}, type @ to mention...`))}">
             <button type="submit" class="cm-send-btn" aria-label="${esc(tt('发送', 'Send'))}" title="${esc(tt('发送', 'Send'))}">${icon('send', 14)}</button>
           </form>
         </div>`
@@ -688,6 +754,7 @@ export function draw(app = boundApp, { force = false } = {}) {
     const form = root.querySelector('.cm-compose')
     if (form) {
         const inp = form.querySelector('.cm-input')
+        const pop = form.querySelector('.cm-mention-pop')
         if (inp && draftText) inp.value = draftText
         if (inp && hadFocus) {
             inp.focus()
@@ -695,8 +762,106 @@ export function draw(app = boundApp, { force = false } = {}) {
                 inp.setSelectionRange(selStart, selEnd)
             }
         }
+
+        let acItems = []
+        let acIndex = 0
+        let acRange = null
+        let lastMentionPickAt = 0
+
+        const hidePop = () => {
+            acItems = []
+            acRange = null
+            acIndex = 0
+            if (pop) {
+                pop.hidden = true
+                pop.innerHTML = ''
+            }
+        }
+
+        const insertMention = (handle) => {
+            if (!inp || !acRange) return
+            const val = inp.value
+            const token = `@${handle} `
+            const nextVal = val.slice(0, acRange.start) + token + val.slice(acRange.end)
+            const nextPos = acRange.start + token.length
+            lastMentionPickAt = Date.now()
+            inp.value = nextVal
+            inp.focus()
+            try { inp.setSelectionRange(nextPos, nextPos) } catch {}
+            hidePop()
+        }
+
+        const drawPop = () => {
+            if (!pop || !acItems.length) return hidePop()
+            if (acIndex >= acItems.length) acIndex = 0
+            if (acIndex < 0) acIndex = acItems.length - 1
+            const head = `<div class="ac-head">${esc(tt('提及成员', 'Mention'))}</div>`
+            const rows = acItems.map((it, idx) => {
+                const av = it.isAll
+                    ? `<span class="cm-dot" style="background:var(--ar-accent);opacity:1"></span>`
+                    : `<span class="cm-dot" style="${it.online ? 'background:var(--ar-outcome-done,#22c55e);opacity:1' : ''}"></span>`
+                return `<button type="button" class="cm-mention-item${idx === acIndex ? ' on' : ''}" data-ac-idx="${idx}" role="option" aria-selected="${idx === acIndex}">
+                  ${av}
+                  <span class="cm-mention-handle">@${esc(it.name)}</span>
+                  ${it.sub ? `<span class="cm-mention-sub">${esc(it.sub)}</span>` : ''}
+                </button>`
+            }).join('')
+            pop.innerHTML = head + rows
+            pop.hidden = false
+        }
+
+        const updatePop = () => {
+            if (!inp) return
+            const hit = matchMentionTrigger(inp.value, inp.selectionStart)
+            if (!hit) return hidePop()
+            const list = mentionCandidates(app, commonsData, hit.query)
+            if (!list.length) return hidePop()
+            acRange = hit
+            acItems = list
+            if (acIndex >= acItems.length) acIndex = 0
+            drawPop()
+        }
+
+        if (pop) {
+            pop.onmousedown = (e) => {
+                const btn = e.target && e.target.closest && e.target.closest('[data-ac-idx]')
+                if (!btn) return
+                e.preventDefault()
+                const idx = Number(btn.dataset.acIdx)
+                if (acItems[idx]) insertMention(acItems[idx].name)
+            }
+        }
+        if (inp) {
+            inp.oninput = updatePop
+            inp.onclick = updatePop
+            inp.onblur = () => setTimeout(hidePop, 120)
+            inp.onkeydown = (e) => {
+                if (!pop || pop.hidden || !acItems.length) return
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    acIndex = (acIndex + 1) % acItems.length
+                    drawPop()
+                } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    acIndex = (acIndex - 1 + acItems.length) % acItems.length
+                    drawPop()
+                } else if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    const picked = acItems[acIndex]
+                    if (picked) insertMention(picked.name)
+                } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    hidePop()
+                }
+            }
+        }
+
         form.onsubmit = async (e) => {
             e.preventDefault()
+            if (Date.now() - lastMentionPickAt < 250) return
+            hidePop()
             const text = String((inp && inp.value) || '').trim()
             if (!text) return
             if (inp) inp.value = ''
@@ -905,6 +1070,24 @@ export function actions(app) {
         if (!r.ok) return toast(r.error || tt('设置失败', 'Failed to update policy'))
         if (commonsData) commonsData = { ...commonsData, policy: (r.data && r.data.policy) || pol }
         draw(app, { force: true })
+    })
+    on('commons-mention', (n) => {
+        const handle = n && n.dataset && n.dataset.arg
+        if (!handle) return
+        if (selectedFilePath) {
+            selectedFilePath = null
+            selectedFileDetail = null
+            fileEditMode = false
+            draw(app, { force: true })
+        }
+        const inp = $('.pg-commons .cm-compose .cm-input')
+        if (!inp) return
+        const cur = inp.value || ''
+        const sep = cur && !/\s$/.test(cur) ? ' ' : ''
+        inp.value = `${cur}${sep}@${handle} `
+        inp.focus()
+        const end = inp.value.length
+        try { inp.setSelectionRange(end, end) } catch {}
     })
     on('commons-react', async (n) => {
         const room = (n && n.dataset && n.dataset.room) || activeRoom
