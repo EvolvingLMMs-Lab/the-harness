@@ -641,7 +641,7 @@ export function deriveFeedModel(records, ctx = {}) {
     } else if (phase === 'standalone_live') {
         html.splice(insertAt, 0, liveRow(live, ctx, now))
     } else if (phase === 'standalone_working') {
-        html.splice(insertAt, 0, working())
+        html.splice(insertAt, 0, working(ctx))
     }
 
     return { phase, recordHtml, html, insertAt }
@@ -1327,7 +1327,7 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
                 : (openActionStep
                     ? clipSingleLine(openActionStep.call || openActionStep.verb || '', 72)
                     : (liveReasoning ? tt('思考中', 'Thinking') : ''))
-            const labelText = liveLabel || tt('工作中', 'Working')
+            const labelText = ctx && ctx.stopping ? tt('正在停止…', 'Stopping…') : (liveLabel || tt('工作中', 'Working'))
             const startNum = a.start != null && Number.isFinite(Number(a.start)) ? Number(a.start) : null
             let liveElapsedHtml = ''
             if (startNum != null) {
@@ -1543,6 +1543,9 @@ export function liveRow(live, ctx, now = null) {
         : null
     const stepHtml = stepObj ? renderLiveStep(stepObj, now) : ''
     if (!live.text) {
+        if (ctx && ctx.stopping) {
+            return `<div class="pe think stopping" role="status">${spin}<span class="t ts-sum">${esc(tt('正在停止…', 'Stopping…'))}</span></div>`
+        }
         if (stepHtml) {
             return `<div class="pe think task-live" role="status">${stepHtml}</div>`
         }
@@ -1560,4 +1563,4 @@ export function liveRow(live, ctx, now = null) {
         : ''
     return `<div class="pe say live"><small>${esc(ctx.name)}</small>${thinking}<div class="md">${markdown(live.text)}</div></div>`
 }
-export const working = () => `<div class="pe think" role="status"><span class="spin"></span><span class="t ts-sum">${esc(tt('工作中', 'Working'))}</span></div>`
+export const working = (ctx = null) => `<div class="pe think${ctx && ctx.stopping ? ' stopping' : ''}" role="status"><span class="spin"></span><span class="t ts-sum">${esc(ctx && ctx.stopping ? tt('正在停止…', 'Stopping…') : tt('工作中', 'Working'))}</span></div>`

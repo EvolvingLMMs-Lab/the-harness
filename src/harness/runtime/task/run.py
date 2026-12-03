@@ -597,16 +597,31 @@ class TaskRun:
     # What a frontend may ask of it besides messages (the host's /api/conversations/cancel).
     capabilities = {"cancel_turn": True}
 
-    def cancel(self) -> None:
+    def cancel(self, *, force: bool = False) -> None:
         """End the turn that runs: the call in flight is set aside, the model's units are
-        cancelled, and the conversation waits for the next message (nothing between turns)."""
+        cancelled immediately, and the conversation waits for the next message (nothing between
+        turns). With `force=True`, kills a wedged kernel process so a stuck tool cannot hold
+        the turn."""
         with self._condition:
-            if self.status in (FINISHED, ERROR, IDLE) or self._interrupt:
+            if self.status in (FINISHED, ERROR, IDLE):
+                return
+            if self._interrupt and not force:
                 return
             self._interrupt = True
             self._revision += 1
             self._preempt("interrupted")
+            self._cancel_managed_worker_approvals("interrupted")
+            if self._host_tool is not None:
+                self._host_tool["decision"] = False
+                self._host_tool["reason"] = "interrupted"
+            kernel = self.kernel
             self._condition.notify_all()
+        self._drop_physical("interrupted")
+        if kernel is not None:
+            if force:
+                kernel.kill()
+            else:
+                kernel.cancel()
 
     def close(self) -> None:
         """End the conversation: at once while it waits, else at the next step boundary."""
@@ -3205,6 +3220,15 @@ class TaskRun:
             reason = "interrupted"
         except Closed:
             raise
+        except KernelDied as error:
+            if self._interrupt:
+                self.kernel = None
+                trace.emit("interrupted")
+                reason = "interrupted"
+            else:
+                summary["error"] = f"{type(error).__name__}: {error}"
+                trace.emit("error", message=summary["error"])
+                reason = "error"
         except Exception as error:
             summary["error"] = f"{type(error).__name__}: {error}"
             trace.emit("error", message=summary["error"])
@@ -3798,6 +3822,11 @@ class TaskRun:
             call_id = str(tc.get("id") or "call_0")
             fn = tc.get("function") or {}
             name = str(fn.get("name") or "").strip()
+            with self._condition:
+                interrupted_now = self._interrupt
+            if interrupted_now:
+                _append_tool_result(call_id, name or "tool", json.dumps({"interrupted": True}))
+                continue
             raw_args = fn.get("arguments") or "{}"
             try:
                 args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
@@ -3903,6 +3932,9 @@ class TaskRun:
                     trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
                     trace.emit("kernel_died", message=str(error))
                     _append_tool_result(call_id, name, f"KernelDied: {error}")
+                    if self._interrupt:
+                        self.kernel = None
+                        continue
                     if not time_expired(self.seconds_left()):
                         raise
                     turn_end = "wall_time"
@@ -4027,6 +4059,9 @@ class TaskRun:
             self.result = None
             trace.emit("done", note=silent_done_note)
             return "done"
+        with self._condition:
+            if self._interrupt:
+                raise Interrupted()
         return turn_end
 
     def _out_program(self, reply, parsed, loop):
@@ -4079,6 +4114,9 @@ class TaskRun:
         except KernelDied as error:
             trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
             trace.emit("kernel_died", message=str(error))
+            if self._interrupt:
+                self.kernel = None
+                raise Interrupted()
             if not time_expired(self.seconds_left()):
                 raise
             return "wall_time"

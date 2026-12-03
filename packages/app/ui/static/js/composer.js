@@ -1127,15 +1127,69 @@ export async function queueClear(app) {
     return queueDo(app, 'clear')
 }
 
-// Stop the turn at work in this chat (the button, or Esc). With messages waiting, the queue
-// is held and shown, to resume, send, edit or delete from there.
+// Stop the turn at work in this chat (the button, or Esc). Immediately enters the local
+// `stopping` state so feedback is instant, prevents duplicate clicks during the grace window,
+// and escalates to a clickable Force Stop after FORCE_STOP_MS if teardown has not finished.
+export const FORCE_STOP_MS = 3000
+let stopEscalateTimer = null
+
+export function stopButtonState(app, now = Date.now()) {
+    const chat = app && app.chat
+    if (!chat || !app.busy || !app.busy(chat)) return { phase: 'hidden' }
+    const stopping = typeof app.isStopping === 'function'
+        ? app.isStopping(chat)
+        : Boolean((app.stopping && app.stopping[chat]) || ((app.life && app.life.stopping) || []).includes(chat))
+    if (!stopping) return { phase: 'ready' }
+    const rec = (app.stopping && app.stopping[chat]) || null
+    const since = rec && typeof rec.since === 'number' ? rec.since : now
+    const forced = Boolean(rec && rec.forced)
+    if (!forced && (now - since) >= FORCE_STOP_MS) return { phase: 'force', since }
+    return { phase: 'stopping', since, forced }
+}
+
+function scheduleStopEscalate(app) {
+    clearTimeout(stopEscalateTimer)
+    stopEscalateTimer = null
+    const st = stopButtonState(app)
+    if (st.phase !== 'stopping' || st.forced) return
+    const wait = Math.max(50, FORCE_STOP_MS - (Date.now() - st.since) + 20)
+    stopEscalateTimer = setTimeout(() => {
+        stopEscalateTimer = null
+        if (app && app.view === 'chat' && app.busy && app.busy(app.chat)) {
+            if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
+        }
+    }, wait)
+    stopEscalateTimer?.unref?.()
+}
+
 export async function stop(app) {
     if (!app.busy(app.chat)) return false
-    const chat = app.chat, held = queueOf(app).queued.length > 0
-    const r = await agent.stop(app.identity.id, chat, held)
-    if (!r.ok) { said(r, tt('停止失败', 'Failed to stop')); return true }
+    const chat = app.chat
+    const st = stopButtonState(app)
+    if (st.phase === 'stopping') return true
+    const force = st.phase === 'force'
+    const held = queueOf(app).queued.length > 0
+    if (typeof app.setStopping === 'function') app.setStopping(chat, true, { forced: force })
+    else if (app.stopping) app.stopping[chat] = { since: (app.stopping[chat] && app.stopping[chat].since) || Date.now(), forced: force }
+    scheduleStopEscalate(app)
+    if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
+    const r = await agent.stop(app.identity.id, chat, held, force)
+    if (!r.ok) {
+        if (!force) {
+            if (typeof app.setStopping === 'function') app.setStopping(chat, false)
+            else if (app.stopping) delete app.stopping[chat]
+        }
+        if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
+        said(r, tt('停止失败', 'Failed to stop'))
+        return true
+    }
     if (r.data && r.data.held) queueOpen = true
-    if (r.data && r.data.stopped === false) toast(tt('当前没有运行中的任务。', 'No task is currently running.'))
+    if (r.data && r.data.stopped === false) {
+        if (typeof app.setStopping === 'function') app.setStopping(chat, false)
+        else if (app.stopping) delete app.stopping[chat]
+        if (typeof app.drawChat === 'function') app.drawChat(); else draw(app)
+        toast(tt('当前没有运行中的任务。', 'No task is currently running.'))
+    }
     app.kick()
     return true
 }
@@ -2358,7 +2412,28 @@ export function draw(app) {
     }
     a.disabled = row.kind === 'earlier'
     a.placeholder = row.kind === 'earlier' ? tt('只读对话', 'Read-only') : busy ? tt('继续补充…', 'Add a follow-up…') : tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')
-    $('.pg-compose .stop').hidden = !busy
+    const stopBtn = $('.pg-compose .stop')
+    const stopSt = stopButtonState(app)
+    stopBtn.hidden = stopSt.phase === 'hidden'
+    stopBtn.classList.toggle('is-stopping', stopSt.phase === 'stopping')
+    stopBtn.classList.toggle('is-force', stopSt.phase === 'force')
+    stopBtn.disabled = stopSt.phase === 'stopping'
+    if (stopBtn._phase !== stopSt.phase) {
+        stopBtn._phase = stopSt.phase
+        stopBtn.innerHTML = stopSt.phase === 'stopping'
+            ? '<span class="spin" aria-hidden="true"></span>'
+            : icon('stop')
+    }
+    const stopTip = stopSt.phase === 'stopping'
+        ? tt('正在停止…', 'Stopping…')
+        : stopSt.phase === 'force'
+            ? tt('强制停止', 'Force stop')
+            : tt('停止', 'Stop')
+    stopBtn.dataset.tip = stopTip
+    stopBtn.setAttribute('aria-label', stopTip)
+    stopBtn.dataset.keys = stopSt.phase === 'stopping' ? '' : 'Esc'
+    if (stopSt.phase === 'stopping' && !stopSt.forced) scheduleStopEscalate(app)
+    else if (stopSt.phase === 'hidden' || stopSt.phase === 'ready') { clearTimeout(stopEscalateTimer); stopEscalateTimer = null }
     const sendButton = $('.pg-compose .send')
     sendButton.dataset.tip = busy ? tt('排队发送', 'Queue message') : tt('发送', 'Send')
     sendButton.setAttribute('aria-label', sendButton.dataset.tip)

@@ -925,7 +925,18 @@ def _serve(bootstrap: str, options: dict, *, forward_workspace_requests: bool = 
                 control.resume()
                 continue
             if request["op"] == "cancel":
-                threading.Thread(target=cancel_units, args=(request.get("unit"),), name="cancel", daemon=True).start()
+                target_unit = request.get("unit")
+                with replying:
+                    if target_unit is None:
+                        for w in replies.values():
+                            if not w["detached"]:
+                                w["done"].set()
+                    else:
+                        entry = tree.entries.get(str(target_unit))
+                        w = replies.get(entry.cell) if (entry is not None and entry.cell is not None) else None
+                        if w is not None and not w["detached"]:
+                            w["done"].set()
+                threading.Thread(target=cancel_units, args=(target_unit,), name="cancel", daemon=True).start()
                 continue
             if request["op"] == "answer":
                 control.answer(request["id"], request.get("value"))

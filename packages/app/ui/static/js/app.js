@@ -55,9 +55,10 @@ const EXPECT_MS = 4000
 const DRAFT_CHAT = '__draft__'
 
 const app = window.harnessApp = {
-    identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [] }, chats: [], chat: 'main',
+    identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [] }, chats: [], chat: 'main',
     draft: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
+    stopping: {},
     usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
     showTimeline: false, expect: 0, hasQueue: true,
     workspaceStats: {},
@@ -96,7 +97,7 @@ app.forgetChat = (chat) => {
     navHistory.length = 0
     navHistory.push(...pruned.history)
     navIndex = pruned.index
-    for (const bag of [app.records, app.pending, app.handoff, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.workspaceStats]) {
+    for (const bag of [app.records, app.pending, app.handoff, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.stopping, app.workspaceStats]) {
         if (bag && chat in bag) delete bag[chat]
     }
     delete lastSseBusyAt[chat]
@@ -104,6 +105,19 @@ app.forgetChat = (chat) => {
 // A turn is at work in the chat: a reply is being written, a message of the owner is being
 // answered, or the life says so (its own turns).
 app.busy = (chat) => !app.isDraft(chat) && (!!app.live[chat] || !!(app.queue[chat] && app.queue[chat].running) || (app.life.busy || []).includes(chat))
+app.isStopping = (chat = app.chat) => !app.isDraft(chat) && app.busy(chat) && (Boolean(app.stopping[chat]) || (app.life.stopping || []).includes(chat))
+app.setStopping = (chat, on, { forced = false } = {}) => {
+    if (!chat || app.isDraft(chat)) return
+    if (on) {
+        const prev = app.stopping[chat]
+        app.stopping[chat] = {
+            since: (prev && prev.since) || Date.now(),
+            forced: Boolean(forced || (prev && prev.forced)),
+        }
+    } else {
+        delete app.stopping[chat]
+    }
+}
 app.titles = () => Object.fromEntries(app.chats.map((c) => [c.chat, sidebar.title(c)]))
 // The list's row of a chat (the open one by default); a chat that is not in the list (an
 // archived one that is open) is known from the archive's listing or from its own record.
@@ -258,10 +272,11 @@ function drawBar() {
     }
     if (titleEl) titleEl.textContent = sidebar.title(c)
     const s = $('.pg-bar .state'), busy = app.busy(app.chat) || c.busy
+    const stopping = app.isStopping(app.chat)
     const wait = app.approvals.some((a) => a.chat === app.chat)
     const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
-    s.className = 'state' + (wait ? ' wait' : busy ? ' busy' : presence ? ' presence' : '')
-    s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : busy ? tt('● 运行中', '● running') : presence
+    s.className = 'state' + (wait ? ' wait' : stopping ? ' stopping' : busy ? ' busy' : presence ? ' presence' : '')
+    s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : stopping ? tt('● 正在停止…', '● stopping…') : busy ? tt('● 运行中', '● running') : presence
     s.title = (!app.life.paused && !wait && !busy && presence) ? presence : ''
 }
 function drawChat() {
@@ -414,6 +429,16 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         else if (!got.busy && curBusy.includes(chat)) app.life.busy = curBusy.filter((c) => c !== chat)
     }
     const nowBusy = app.busy(chat)
+    if (!nowBusy) {
+        delete app.stopping[chat]
+        if (Array.isArray(app.life.stopping) && app.life.stopping.includes(chat)) {
+            app.life.stopping = app.life.stopping.filter((c) => c !== chat)
+        }
+    } else if (got.stopping === true) {
+        app.setStopping(chat, true)
+        const curStop = Array.isArray(app.life.stopping) ? app.life.stopping : []
+        if (!curStop.includes(chat)) app.life.stopping = [...curStop, chat]
+    }
     const curCtx = app.context[chat] || {}
     const ctxChanged = prevCtx.context_tokens !== curCtx.context_tokens
         || prevCtx.input_tokens !== curCtx.input_tokens
@@ -763,7 +788,7 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, stopping: {}, chats: [], approvals: [], chat: 'main' })
     navHistory.length = 0; navIndex = -1
     return identityEpoch
 }
@@ -877,8 +902,18 @@ async function list() {
             const nextBusy = Array.isArray(life.busy) ? life.busy.filter((c) => c !== app.chat) : []
             if (wasBusyInLife) nextBusy.push(app.chat)
             life.busy = nextBusy
+            const wasStopInLife = (app.life.stopping || []).includes(app.chat)
+            const nextStop = Array.isArray(life.stopping) ? life.stopping.filter((c) => c !== app.chat) : []
+            if (wasStopInLife && wasBusyInLife) nextStop.push(app.chat)
+            life.stopping = nextStop
         }
         app.life = life
+        for (const c of Object.keys(app.stopping)) {
+            if (!app.busy(c)) delete app.stopping[c]
+        }
+        for (const c of (life.stopping || [])) {
+            if (app.busy(c)) app.setStopping(c, true)
+        }
         const cur = app.identities.find((x) => x.id === id)
         if (cur && Array.isArray(life.places)) cur.places_count = life.places.length
     }

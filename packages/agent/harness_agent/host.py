@@ -593,6 +593,7 @@ def chat(server, body):
         records = _merge_commons_room_history(found, name, records, limit=limit)
     complete = after <= 0 and limit is None
     return {"chat": name, "meta": found.chats.meta(name), "records": records, "live": live,
+            "busy": name in found.busy, "stopping": bool(found.stopping(name)),
             "context": found.context(name), **({"complete": True} if complete else {})}
 
 
@@ -628,10 +629,11 @@ def stream(server, body):
                     meta = found.chats.meta(name)
                 q = found.queue(name)
                 is_busy = name in found.busy
+                is_stopping = bool(found.stopping(name))
                 ctx_sum = found.context_summary(name)
                 live_sig = (live.get("text"), live.get("reasoning"), live.get("job"), _step_sig(live.get("step"))) if live else None
                 meta_sig = (meta.get("title"), meta.get("title_source"), meta.get("mode"), meta.get("model"))
-                queue_sig = (is_busy, (q.get("running") or {}).get("id"), len(q.get("queued") or ()), bool(q.get("held")))
+                queue_sig = (is_busy, is_stopping, (q.get("running") or {}).get("id"), len(q.get("queued") or ()), bool(q.get("held")))
                 ctx_sig = (ctx_sum.get("context_tokens"), ctx_sum.get("window"))
                 if records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or ctx_sig != last_ctx or seen < 0:
                     if records:
@@ -641,7 +643,7 @@ def stream(server, body):
                     last_queue = queue_sig
                     last_ctx = ctx_sig
                     payload = {"chat": name, "meta": meta, "records": records, "busy": is_busy,
-                               "live": live, "context": found.context(name), "queue": q}
+                               "stopping": is_stopping, "live": live, "context": found.context(name), "queue": q}
                     handler.wfile.write(f"event: chat\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
                     handler.wfile.flush()
                     last_ping = time.monotonic()
@@ -677,10 +679,15 @@ def queue(server, body):
 
 
 def stop(server, body):
-    """POST {chat, hold}: stop the turn in progress there ({stopped, queued, held}); with
-    `hold` the messages that wait stay until the queue is resumed."""
+    """POST {chat, hold, force}: stop the turn in progress there ({stopped, stopping, forced,
+    queued, held}); with `hold` the messages that wait stay until the queue is resumed; with
+    `force` escalates to force-stopping a wedged kernel or ACP session."""
     found = _life(server, body)
-    return found.stop(_one(body.get("chat")) or "main", hold=body.get("hold") is True or _flag(body.get("hold")))
+    return found.stop(
+        _one(body.get("chat")) or "main",
+        hold=body.get("hold") is True or _flag(body.get("hold")),
+        force=body.get("force") is True or _flag(body.get("force")),
+    )
 
 
 def say(server, body):

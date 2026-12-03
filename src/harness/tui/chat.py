@@ -149,6 +149,8 @@ class Chat(Commands):
         self.ask = None
         self.echoed = []  # FIFO queue of messages printed when sent: their records are not printed again
         self.interrupted = False  # asked to stop, not stopped yet
+        self.stopping_since = None
+        self.force_stopped = False
         self.starting = None  # what starting the first message's conversation says now
         self.armed = {}  # key: when it was last pressed (twice to leave, Esc Esc)
         self.model, self.workspace = None, None
@@ -243,6 +245,15 @@ class Chat(Commands):
         frame = SPINNER[int(now * 8) % len(SPINNER)]
         if self.status == "starting":
             words, stop = (self.starting or "Starting") + "…", ""
+        elif self.interrupted:
+            words = "Stopping…"
+            key = self.keymap.key("chat:cancel")
+            can_force = (
+                not self.force_stopped
+                and self.stopping_since is not None
+                and (time.monotonic() - self.stopping_since) >= 3.0
+            )
+            stop = f" · {key} to force stop" if (key and can_force) else ""
         else:
             step = (self.live or {}).get("step")
             step_label = ""
@@ -1095,7 +1106,14 @@ class Chat(Commands):
                 self._state(record["status"])
             if record["status"] != "RUNNING" or still_busy:
                 self.answered = False
+            if record.get("stopping") and still_busy:
+                if not self.interrupted:
+                    self.interrupted = True
+                    self.stopping_since = time.monotonic()
             if record.get("status") != "RUNNING":
+                self.interrupted = False
+                self.stopping_since = None
+                self.force_stopped = False
                 self.task_step = None
                 self._last_task_step = None
                 flushed = self._flush_artifacts()
@@ -1103,17 +1121,24 @@ class Chat(Commands):
                     self._print(*flushed)
         elif kind == "turn_started" and live:
             self._state("RUNNING")
+            self.interrupted = False
+            self.stopping_since = None
+            self.force_stopped = False
             self.answered = False
             self.task_step = None
             self._last_task_step = None
         elif kind == "reply" and live:
             self._state("IDLE")
             self.interrupted = False
+            self.stopping_since = None
+            self.force_stopped = False
             self.task_step = None
             self._last_task_step = None
         elif kind in ("done", "error", "asleep", "spending_limit", "deferred", "interrupted") and live:
             self._state("IDLE")
             self.interrupted, self.answered = False, True
+            self.stopping_since = None
+            self.force_stopped = False
             self.task_step = None
             self._last_task_step = None
         if kind == "artifact":
@@ -1412,6 +1437,7 @@ class Chat(Commands):
         self.learning, self.workspace, self.parked = None, None, False
         self.live, self.queue, self.context, self.since = None, {"held": False, "running": None, "queued": []}, None, None
         self.seen, self.answers, self.interrupted, self.last_sent = [], [], False, None
+        self.stopping_since, self.force_stopped = None, False
         self.instruction_files = []  # (label, path) of each instruction file the conversation read
         self.status = getattr(conversation, "status", None)
         self._reset()
@@ -1449,6 +1475,7 @@ class Chat(Commands):
         self.problem(error, lead)
         if self.status not in ENDED:
             self.status, self.interrupted, self.live = LOST, False, None
+            self.stopping_since, self.force_stopped = None, False
             self._asked(None)
 
     def show(self, record: dict, generation=None):
@@ -1465,6 +1492,7 @@ class Chat(Commands):
         if kind == "state":
             self._state(record["status"])
             self.interrupted = False
+            self.stopping_since, self.force_stopped = None, False
             if self.status in ("IDLE", "PAUSED", *ENDED):
                 self._asked(None)
         if kind in ("physical_answer", "confirmation"):
@@ -1896,24 +1924,49 @@ class Chat(Commands):
 
     def interrupt(self):
         """Esc or Ctrl+C while it works: the turn stops, what it did is kept, and what is
-        queued goes next (Claude Code's Esc)."""
+        queued goes next (Claude Code's Esc). A second Esc after 3s escalates to force-stop."""
         conversation = self.conversation
-        if conversation is None or self.interrupted:
+        if conversation is None:
             return
         if isinstance(conversation, life.AgentChat):
-            self.interrupted = True
+            force = False
+            if self.interrupted:
+                if (
+                    self.force_stopped
+                    or self.stopping_since is None
+                    or (time.monotonic() - self.stopping_since) < 3.0
+                ):
+                    return
+                force = True
+                self.force_stopped = True
+            else:
+                self.interrupted = True
+                self.stopping_since = time.monotonic()
+                self.force_stopped = False
             generation = self.generation
+            self.app.invalidate()
 
             def stop():
+                res = None
                 try:
-                    self._controlled(lambda: control.stop(conversation.client, conversation.chat), generation)
+                    res = self._controlled(
+                        lambda: control.stop(conversation.client, conversation.chat, force=force),
+                        generation,
+                    )
                 finally:
-                    self._later(lambda: generation == self.generation and setattr(self, "interrupted", False))
+                    if res is not None and res.get("stopped") is False:
+                        def _clear():
+                            if generation == self.generation:
+                                self.interrupted = False
+                                self.stopping_since = None
+                                self.force_stopped = False
+                        self._later(_clear)
                     conversation.nudge()
 
             self._background(stop)
-        elif self.status == "RUNNING":
+        elif self.status == "RUNNING" and not self.interrupted:
             self.interrupted = True
+            self.stopping_since = time.monotonic()
             self._background(conversation.pause)
             self.note("⎿  Interrupted: it stops at its next step. What should it do instead?")
 

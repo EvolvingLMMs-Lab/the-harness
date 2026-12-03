@@ -364,6 +364,9 @@ class AcpConversationRun:
         self._cost: float = float((self._backend_session or {}).get("cost") or 0.0)
         self._in_turn = False
         self._cancelling = False
+        self._cancel_started: float | None = None
+        self._force_cancel = False
+        self.cancel_timeout: float = 8.0
         self._silent_note: str | None = None
         self._active_tools: dict[str, dict[str, Any]] = {}
         self._suppressed_tools: set[str] = set()
@@ -985,7 +988,10 @@ class AcpConversationRun:
         while True:
             self._turns += 1
             self._in_turn = True
-            self._cancelling = False
+            with self._lock:
+                self._cancelling = False
+                self._cancel_started = None
+                self._force_cancel = False
             self._silent_note = None
             self.status = "RUNNING"
 
@@ -1000,6 +1006,17 @@ class AcpConversationRun:
                 model=self.model or self.agent,
                 new_messages=[{"role": "user", "content": text}],
             )
+
+            if (self._shared_peer is None or not self._session_id) and not self._closing:
+                try:
+                    self._open_session()
+                except Exception as exc:
+                    self._in_turn = False
+                    self.status = "ERROR"
+                    self.summary["error"] = str(exc) or type(exc).__name__
+                    if callable(self.on_turn_done):
+                        self.on_turn_done("error", exc)
+                    return
 
             shared = self._shared_peer
             if shared is None or not self._session_id:
@@ -1074,12 +1091,28 @@ class AcpConversationRun:
                 if callable(self.on_live):
                     self.on_live("text_clear", "")
 
+            forced_abort = False
             try:
                 while not turn_future.done() or not self._updates.empty():
+                    with self._lock:
+                        force_now = self._force_cancel
+                        cancel_at = self._cancel_started
+                        cancelling_now = self._cancelling
+                    if force_now or (
+                        cancelling_now
+                        and cancel_at is not None
+                        and self.cancel_timeout > 0
+                        and (time.monotonic() - cancel_at) >= float(self.cancel_timeout)
+                    ):
+                        forced_abort = True
+                        break
                     try:
                         update = self._updates.get(timeout=0.05)
                     except Empty:
                         continue
+                    if "_force_cancel" in update:
+                        forced_abort = True
+                        break
                     if "_lost" in update:
                         lost_error = str(update["_lost"])
                         break
@@ -1117,11 +1150,21 @@ class AcpConversationRun:
                     elif ukind == "usage_update":
                         self._apply_usage_update(update, emit=True)
 
+                if forced_abort:
+                    self._flush_active_tools("interrupted")
+                    self._abort_wedged_session()
+                    self._in_turn = False
+                    self.status = "IDLE" if not self._closing else "FINISHED"
+                    if callable(self.on_turn_done):
+                        self.on_turn_done("interrupted", None)
+                    return
+
                 if lost_error is not None:
                     raise OSError(f"{self.agent} ended: {lost_error}")
 
                 answer = turn_future.result() or {}
-                self._flush_active_tools("completed")
+                cancelled_end = bool(self._cancelling or self._closing or answer.get("stopReason") == "cancelled")
+                self._flush_active_tools("interrupted" if cancelled_end else "completed")
 
                 # Steered mid-turn: immediately start the queued follow-up without emitting a terminal reply.
                 with self._lock:
@@ -1298,11 +1341,42 @@ class AcpConversationRun:
             self._reply_permission(pid, None)
         self._pending_permissions.clear()
 
-    def cancel(self) -> None:
+    def _abort_wedged_session(self) -> None:
+        """Detach a wedged ACP session after cancel timeout or explicit force-stop so
+        the conversation recovers cleanly on the next turn without hanging."""
+        with self._lock:
+            shared, sid = self._shared_peer, self._session_id
+            self._session_id = None
+            self._backend_session = None
+            self._context_used = None
+            self._resumed_remote = False
+            self._history_seeded = False
+            self._context_sent = ""
+            self._turn_context_sent = ""
+            for pid in list(self._pending_permissions):
+                self._reply_permission(pid, None)
+            self._pending_permissions.clear()
+        if shared is not None and sid:
+            try:
+                shared.unregister(sid, close_remote=True)
+            except Exception:
+                pass
+        try:
+            self._save()
+        except Exception:
+            pass
+
+    def cancel(self, *, force: bool = False) -> None:
         with self._lock:
             self._cancelling = True
+            if self._cancel_started is None:
+                self._cancel_started = time.monotonic()
+            if force:
+                self._force_cancel = True
             self._next_prompt = None
             self._send_cancel_locked()
+        if force:
+            self._updates.put({"_force_cancel": True})
 
     def _prompt_plain(self, prompt_text: str) -> str:
         """Run one quiet internal prompt on the active ACP session (e.g. native `/compact`)

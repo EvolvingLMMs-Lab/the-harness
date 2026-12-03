@@ -106,9 +106,11 @@ export const agent = {
     queue: (identity, chat) => get('/api/agent/queue', { identity, chat }),
     // action: edit {id, text} | remove {id} | clear | send_now {id} | resume → the queue after it.
     queueAct: (identity, chat, action, more = {}) => post('/api/agent/queue', { identity, chat, action, ...more }),
-    // Stop the turn at work in the chat; hold keeps what is queued from starting:
-    // {stopped, queued, held}.
-    stop: (identity, chat, hold) => post('/api/agent/stop', { identity, chat, hold: !!hold }),
+    // Stop the turn at work in the chat; hold keeps what is queued from starting, force escalates:
+    // {stopped, stopping, forced, queued, held}.
+    stop: (identity, chat, hold, force = false) => post('/api/agent/stop', {
+        identity, chat, hold: !!hold, ...(force ? { force: true } : {}),
+    }),
     // The list: [{chat, kind, title, updated, unread, waiting, busy, pinned, archived, model, effort}],
     // without the archived ones unless asked for; q finds by title and content.
     chats: (identity, { archived = false, q = '' } = {}) => get('/api/agent/chats', { identity, archived: archived ? 1 : 0, q }),

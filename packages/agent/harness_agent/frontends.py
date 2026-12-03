@@ -127,8 +127,11 @@ class Client:
         return self.post("queue", {"chat": chat, "action": action, **({"id": id} if id is not None else {}),
                                    **({"text": text} if text is not None else {})})
 
-    def stop(self, chat="main", hold=False) -> dict:
-        return self.post("stop", {"chat": chat, "hold": bool(hold)})
+    def stop(self, chat="main", hold=False, force=False) -> dict:
+        body = {"chat": chat, "hold": bool(hold)}
+        if force:
+            body["force"] = True
+        return self.post("stop", body)
 
     def memory(self) -> dict:
         return self.get("memory")

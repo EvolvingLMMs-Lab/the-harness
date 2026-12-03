@@ -87,12 +87,15 @@ def _queue(answer: dict, chat: str) -> dict:
                        for row in answer.get("queued") or ()]}
 
 
-def stop(client, chat: str) -> dict:
+def stop(client, chat: str, *, force: bool = False) -> dict:
     """Stop the turn that runs in `chat`, keeping what it did; what waits goes on after it
-    (hold false, as Esc does in Claude Code). {stopped, queued, held}."""
-    answer = client.post("stop", {"chat": chat, "hold": False})
+    (hold false, as Esc does in Claude Code). {stopped, stopping, forced, queued, held}."""
+    body = {"chat": chat, "hold": False}
+    if force:
+        body["force"] = True
+    answer = client.post("stop", body)
     return {"stopped": bool(answer.get("stopped")), "queued": int(answer.get("queued") or 0),
-            "held": bool(answer.get("held"))}
+            "held": bool(answer.get("held")), **({"forced": True} if answer.get("forced") else {})}
 
 
 def chats(client, archived: bool = False, q: str = "") -> list:

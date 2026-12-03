@@ -992,7 +992,9 @@ class Life:
             workspace = None
         return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused,
                 "paused_own": self.paused_own, "asleep": bool(self.asleep_since),
-                "busy": sorted(self.busy), "places": [place.describe() for place in self.places.values()],
+                "busy": sorted(self.busy),
+                "stopping": sorted(c for c in list(self.current) if self.stopping(c)),
+                "places": [place.describe() for place in self.places.values()],
                 "workspace": workspace,
                 "presence": self.identity.presence(),
                 "queued": len(self._queued), "held": sorted(self.holding),
@@ -1232,12 +1234,13 @@ class Life:
             self._stop(chat, stop, "the owner sent another message now")
         return self.queue(chat)
 
-    def stop(self, chat, why="the owner stopped it", *, hold=False) -> dict:
+    def stop(self, chat, why="the owner stopped it", *, hold=False, force=False) -> dict:
         """Stop the turn in progress in `chat`: the model call is cut off, a running task
         cancelled, an approval it waits for ends as cancelled; what was done stands and the
         record says "interrupted". With `hold`, the owner's messages that wait there stay
         until the queue is resumed (or one is sent now); without, the next one starts.
-        {stopped: whether a turn was running, queued, held}."""
+        With `force`, escalates to force-stopping a wedged kernel or ACP session.
+        {stopped, stopping, forced, queued, held}."""
         self._chat(chat)
         with self._ready:
             job = self.current.get(chat)
@@ -1248,10 +1251,15 @@ class Life:
         if hold and waiting:
             self._persist()
         if job is not None:
-            self._stop(chat, job, why)
-        return {"stopped": job is not None, "queued": waiting, "held": held}
+            self._stop(chat, job, why, force=bool(force))
+        return {
+            "stopped": job is not None,
+            "queued": waiting,
+            "held": held,
+            **({"forced": True} if force and job is not None else {}),
+        }
 
-    def _stop(self, chat, job, why) -> None:
+    def _stop(self, chat, job, why, *, force=False) -> None:
         """Stop `job` if it is still the one that runs in `chat`."""
         with self._ready:
             if self.current.get(chat) is not job:
@@ -1259,12 +1267,20 @@ class Life:
             job.stopped = why   # a turn whose session is not this job's yet stops as it begins
             session = self.sessions.get(chat)
             mine = getattr(session, "job", None) is job
+        # Notify SSE / observers immediately so the UI transitions to `stopping` without waiting for teardown.
+        self.chats.notify()
         if mine:
-            session.interrupt(why)
+            try:
+                session.interrupt(why, force=bool(force))
+            except TypeError:
+                session.interrupt(why)
 
     def stopping(self, chat):
         """Why the turn in `chat` is being stopped, or None."""
-        return getattr(self.sessions.get(chat), "stopping", None) if chat in self.current else None
+        job = self.current.get(chat)
+        if job is None:
+            return None
+        return getattr(job, "stopped", None) or getattr(self.sessions.get(chat), "stopping", None)
 
     def _chat(self, chat) -> str:
         if chat not in self.chats.ids():

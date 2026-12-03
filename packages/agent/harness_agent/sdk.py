@@ -234,11 +234,12 @@ class Ghost:
         """Let a held queue go on, in order."""
         return self._client().queue_change("resume", chat)
 
-    def stop(self, chat="main", *, hold=False) -> dict:
+    def stop(self, chat="main", *, hold=False, force=False) -> dict:
         """Stop the turn in progress in a chat: its model call is cut off and its task
-        cancelled, what was done stands, the record says "interrupted". {stopped, queued,
-        held}. `hold`: the messages that wait stay until queue_resume() or send_now()."""
-        return self._client().stop(chat, hold)
+        cancelled, what was done stands, the record says "interrupted". {stopped, stopping,
+        forced, queued, held}. `hold`: the messages that wait stay until queue_resume() or
+        send_now(). `force`: escalate to force-stopping a wedged kernel or ACP session."""
+        return self._client().stop(chat, hold, force=force)
 
     # Over the session host, one to one with harness library, calendar and channels.
 

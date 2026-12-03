@@ -82,6 +82,7 @@ class AgentChat:
         self.model_options = None
         self.meta = {}
         self.status = "IDLE"
+        self.stopping = False
         self.life = {}
         self.pending = {}  # code: the approval card that waits
         self.agent = {}
@@ -191,12 +192,15 @@ class AgentChat:
             if found != self.queue:
                 self.queue = found
                 yield {"event": "queue_now", "queue": found, "agent_chat": self.chat}
-        if "busy" in payload or isinstance(raw_queue, dict):
+        if "busy" in payload or "stopping" in payload or isinstance(raw_queue, dict):
             is_busy = bool(payload.get("busy")) or bool(self.queue.get("running"))
+            is_stopping = bool(payload.get("stopping")) and is_busy
             status = "RUNNING" if is_busy else "IDLE"
-            if status != self.status or (saw_turn_end and is_busy):
+            if status != self.status or is_stopping != self.stopping or (saw_turn_end and is_busy):
                 self.status = status
-                yield {"event": "agent_state", "status": status, "agent_chat": self.chat, "busy": is_busy}
+                self.stopping = is_stopping
+                yield {"event": "agent_state", "status": status, "agent_chat": self.chat,
+                       "busy": is_busy, "stopping": is_stopping}
 
     def _sse_reader(self, cursor: list, events, stop, sse_stop, cancel_holder: list):
         delay = RETRY_SECONDS

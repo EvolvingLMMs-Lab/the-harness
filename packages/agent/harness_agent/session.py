@@ -1283,6 +1283,8 @@ class Session:
             raise RuntimeError("timed out starting chat brain")
         if callable(self.on_live_step):
             self.on_live_step(None)
+        if self.stopping:
+            raise Interrupted(self.stopping)
         if self._task_run is None or self._task_run.status in ("FINISHED", "ERROR"):
             err = self._last_error
             if err is not None:
@@ -2056,13 +2058,26 @@ class Session:
         run.send_message(stamped + file_notes, files=file_paths)
         return True
 
-    def interrupt(self, why="stopped") -> None:
+    def interrupt(self, why="stopped", *, force: bool = False) -> None:
         """Stop the turn in progress immediately: cuts off in-flight model streaming and
-        cancels running kernel units while keeping completed progress."""
+        cancels running kernel units while keeping completed progress. With `force=True`,
+        escalates to force-stopping a wedged kernel or ACP session."""
         self.stopping = str(why or "stopped")
         run = self._task_run
         if run is not None:
-            run.cancel()
+            if not self._ready_event.is_set():
+                try:
+                    run.close()
+                except Exception:
+                    pass
+                self._ready_event.set()
+                return
+            try:
+                run.cancel(force=force)
+            except TypeError:
+                run.cancel()
+        elif not self._ready_event.is_set():
+            self._ready_event.set()
 
     def compact(self, instructions="") -> dict:
         """Compact the conversation history into a summary (on-demand /compact).

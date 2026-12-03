@@ -206,6 +206,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-bar .state { font: 400 11.5px var(--ar-mono); color: var(--ar-dim); white-space: nowrap; flex: none; }
 .pg-bar .state:empty { display: none; }
 .pg-bar .state.busy { color: var(--ar-accent); }
+.pg-bar .state.stopping { color: var(--ar-outcome-refused); }
 .pg-bar .state.wait { color: var(--ar-outcome-refused); }
 .pg-bar .state.presence { font: 400 11.5px var(--ar-body); color: var(--ar-dim); max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .pg-bar .grow { flex: 1; min-width: 4px; }
@@ -543,8 +544,14 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .pg-tools button.pick::after { content: ' ▾'; color: var(--ar-dim); }
 .pg-tools .send, .pg-tools .stop { width: 28px; height: 28px; display: grid; place-items: center; flex: none; }
 .pg-tools .send { background: var(--ar-fg); color: var(--ar-bg); }
-.pg-tools .stop { border: 1px solid var(--ar-fg); color: var(--ar-fg); }
-.pg-tools .stop:hover { background: var(--ar-raise); }
+.pg-tools .stop { border: 1px solid var(--ar-fg); color: var(--ar-fg); transition: transform .08s ease, background .12s ease, border-color .12s ease, color .12s ease, opacity .12s ease; }
+.pg-tools .stop:hover:not(:disabled) { background: var(--ar-raise); }
+.pg-tools .stop:active:not(:disabled) { transform: scale(.93); background: var(--ar-raise); }
+.pg-tools .stop.is-stopping { border-color: var(--ar-line); color: var(--ar-muted); cursor: progress; opacity: .85; }
+.pg-tools .stop.is-stopping::after { display: none; }
+.pg-tools .stop.is-stopping .spin { width: 13px; height: 13px; border-width: 1.75px; margin: 0; vertical-align: 0; display: block; }
+.pg-tools .stop.is-force { border-color: var(--ar-outcome-failed); color: var(--ar-outcome-failed); background: color-mix(in srgb, var(--ar-outcome-failed) 12%, transparent); }
+.pg-tools .stop.is-force:hover { background: color-mix(in srgb, var(--ar-outcome-failed) 20%, transparent); }
 .pg-tools .send:disabled { opacity: .4; }
 /* files dragged over the chat */
 .pg-drop { position: absolute; inset: 46px 0 0; z-index: 5; display: none; place-items: center; background: color-mix(in srgb, var(--ar-bg) 82%, transparent); border: 2px dashed var(--ar-accent); pointer-events: none; }
