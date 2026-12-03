@@ -1535,6 +1535,7 @@ class Session:
             # Autonomous wakes keep internal thinking private by default: plain-text wrap-up
             # is never broadcast as a chat reply unless the agent explicitly called `send(...)`.
             if self._is_silent_by_default_wake():
+                thought_fallback = (self._thought or self._step_thought or "").strip()
                 self._thought = ""
                 self._step_thought = ""
                 self._thought_started = None
@@ -1543,7 +1544,15 @@ class Session:
                     with self.chats.together():
                         self._live(None, None)
                 else:
-                    note = silent_note if silent_note is not None else (raw_text or "quiet")
+                    generic_silent = {"", "quiet", "no reply needed"}
+                    clean_silent = str(silent_note).strip() if silent_note is not None else ""
+                    clean_raw = raw_text.strip()
+                    if clean_silent and clean_silent.lower() not in generic_silent:
+                        note = clean_silent
+                    elif clean_raw and clean_raw.lower() not in generic_silent:
+                        note = clean_raw
+                    else:
+                        note = thought_fallback or clean_silent or clean_raw or "quiet"
                     with self.chats.together():
                         self._event("done", note=str(note)[:500])
                         self._live(None, None)
@@ -1607,12 +1616,19 @@ class Session:
             self._save()
             return
         if ev == "done":
+            thought_fallback = (self._thought or self._step_thought or "").strip()
             self._thought = ""
             self._step_thought = ""
             self._thought_started = None
             self._thought_ended = None
+            raw_note = str(row.get("note") or "").strip()
+            if raw_note.lower() in ("", "quiet", "no reply needed") and thought_fallback:
+                final_note = thought_fallback
+            else:
+                final_note = raw_note or thought_fallback or "quiet"
             with self.chats.together():
-                self._event("done", note=str(row.get("note") or "")[:500])
+                if not self._wake_sent_texts:
+                    self._event("done", note=str(final_note)[:500])
                 self._live(None, None)
             self._sync_state_messages()
             self._save()

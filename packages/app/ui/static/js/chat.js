@@ -487,12 +487,13 @@ export function deriveFeedModel(records, ctx = {}) {
             push({ kind: 'html', html: line('event', L('calendar'), esc([e.title, e.at ? when(e.at) : ''].filter(Boolean).join(' · '))) })
         } else if (ev === 'reaction') {
             if (r.node === 'approval_waiting' || r.about === 'needs approval -> remind the owner') continue
-            const t = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
+            const rawT = r.about || [r.node, typeof r.answer === 'string' ? r.answer : ''].filter(Boolean).join(' → ')
+            const t = formatBgText(rawT)
             push({ kind: 'html', html: line('reaction', L('reaction'), esc(t)), quietBg: { kind: 'reaction', label: r.node || 'reaction', seq: r.seq } })
         } else if (ev === 'woken') {
             const rawWhys = (r.why || []).map((w) => (typeof w === 'string' ? w : (w.why || w.kind || JSON.stringify(w))))
             const isRestartResume = rawWhys.includes('resumed_after_restart')
-            const why = rawWhys.map((raw) => (raw === 'resumed_after_restart' ? tt('重启后自动恢复工作', 'resumed after restart') : raw)).join(', ')
+            const why = rawWhys.map((raw) => (raw === 'resumed_after_restart' ? tt('重启后自动恢复工作', 'resumed after restart') : formatBgText(raw))).join(', ')
             inBackgroundWake = !isRestartResume
             push({ kind: 'html', html: line('quiet', tt('唤醒', 'woken'), esc(why) + (r.summarized ? ` <span class="w">— ${tt('早期事件已合并摘要', 'earlier events summarized')}</span>` : ''), 'quiet'), ...(isRestartResume ? {} : { quietBg: { kind: 'woken', label: 'woken', seq: r.seq } }) })
         } else if (ev === 'learned') {
@@ -536,7 +537,7 @@ export function deriveFeedModel(records, ctx = {}) {
             lastLimit = out.length
             push({ kind: 'html', html: limitCard(r.fix) })
         } else if (ev === 'done') {
-            if (r.note) push({ kind: 'html', html: line('quiet', tt('完成', 'done'), esc(r.note), 'quiet'), quietBg: { kind: 'done', label: 'done', seq: r.seq } })
+            if (r.note) push({ kind: 'html', html: line('quiet', tt('完成', 'done'), esc(formatBgText(r.note)), 'quiet'), quietBg: { kind: 'done', label: 'done', seq: r.seq } })
             else { settleSynthetic(); group = null }
             inBackgroundWake = false
         } else if (ev === 'error') {
@@ -656,6 +657,31 @@ export function renderFeed(records, ctx) {
     return deriveFeedModel(records, ctx).html
 }
 
+const BG_TEXT_MAP = {
+    'open quiet time': ['空闲漫想', 'open quiet time'],
+    'open quiet time within my waking pace -> endogenous wandering thought': ['空闲漫想', 'open quiet time'],
+    'open quiet time within my waking pace → endogenous wandering thought': ['空闲漫想', 'open quiet time'],
+    'active_idle': ['空闲漫想', 'open quiet time'],
+    'continuing my train of thought': ['延续思绪', 'continuing thought'],
+    'a substantive turn or action settled -> continue my own train of thought': ['延续思绪', 'continuing thought'],
+    'a substantive turn or action settled → continue my own train of thought': ['延续思绪', 'continuing thought'],
+    'thought_momentum': ['延续思绪', 'continuing thought'],
+    'saved thread or intention due (time or event) -> pick it back up': ['到期想法跟进', 'due intention'],
+    'saved thread or intention due (time or event) → pick it back up': ['到期想法跟进', 'due intention'],
+    'what piled up while i was asleep': ['醒来查看积压事项', 'what piled up while asleep'],
+    'initial world observation': ['初始环境观察', 'initial observation'],
+    'quiet': ['静默', 'quiet'],
+    'no reply needed': ['无需回复', 'no reply needed'],
+    'quiet review done': ['静默复盘完成', 'quiet review done'],
+}
+
+function formatBgText(raw) {
+    const s = String(raw || '').trim()
+    if (!s) return ''
+    const hit = BG_TEXT_MAP[s.toLowerCase()]
+    return hit ? tt(hit[0], hit[1]) : s
+}
+
 function foldQuietBackground(out) {
     const res = []
     let run = []
@@ -695,7 +721,12 @@ function foldQuietBackground(out) {
         if (durText) parts.push(durText)
         const label = wakes || dones || steps ? tt('后台观察', 'Background') : evo && !events ? tt('后台记录', 'Internal') : tt('后台事件', 'Events')
         const dk = `bg:${run[0].quietBg.seq ?? res.length}`
-        const inner = run.map((item) => item.html).join('')
+        // Omit redundant `reaction` rows immediately preceding their own `woken` row so each wake
+        // renders once instead of duplicating the trigger description verbatim.
+        const inner = run
+            .filter((item, idx) => !(item.quietBg.kind === 'reaction' && run[idx + 1]?.quietBg?.kind === 'woken'))
+            .map((item) => item.html)
+            .join('')
         res.push({
             html: `<details class="pe quiet-run" data-dk="${esc(dk)}"><summary><span class="k quiet">${esc(label)}</span><span class="t">${esc(parts.join(' · ') || tt(`${run.length} 条记录`, `${run.length} items`))}</span></summary><div class="qr-list">${inner}</div></details>`,
         })

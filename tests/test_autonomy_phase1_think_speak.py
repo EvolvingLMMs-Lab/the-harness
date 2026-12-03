@@ -297,6 +297,28 @@ class AutonomyPhase1ThinkSpeakTests(TestCase):
         self.assertEqual(len(replies), 1)
         self.assertEqual(replies[0]["text"], "Resumed and finished your task.")
 
+    def test_09_silent_wake_preserves_internal_thought_instead_of_dropping_to_quiet(self):
+        from harness.runtime.decision.model import USAGE, ChatReply
+
+        class _ReasoningQuietChat:
+            model = "stub-reasoning"
+
+            def complete(self, system, messages, **_kw):
+                return ChatReply(
+                    text="<done>quiet</done>",
+                    reasoning="主人刚聊完手机猜谜，现在没必要追问，先安静待着。",
+                    usage=dict(USAGE),
+                )
+
+        lf = self._life(_ReasoningQuietChat(), "p1_thought_keep")
+        sess = lf._session(MAIN)
+        ans = sess.wake(["open quiet time"], [])
+        self.assertIsNone(ans)
+        dones = [r for r in lf.chats.read(MAIN) if r.get("event") == "done"]
+        self.assertEqual(len(dones), 1)
+        self.assertIn("没必要追问", dones[0]["note"])
+        self.assertNotEqual(dones[0]["note"], "quiet")
+
 
 if __name__ == "__main__":
     import unittest

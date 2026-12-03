@@ -210,6 +210,60 @@ console.log(JSON.stringify(mod.rows({json.dumps(records)}, {{ name: 'Neon', titl
             self.assertIn('class="pe quiet-run"', web_rows[1])
             self.assertIn("1 update", web_rows[1])
 
+    def test_background_wake_deduplicates_reaction_and_localizes_quiet_labels(self):
+        from harness.tui import agent as tui_agent
+
+        records = [
+            {"seq": 1, "event": "user", "text": "？你怎么猜到的", "time": 100.0},
+            {"seq": 2, "event": "reply", "text": "哈哈，真猜中了？", "time": 102.0},
+            {
+                "seq": 3,
+                "event": "reaction",
+                "node": "active_idle",
+                "about": "open quiet time within my waking pace -> endogenous wandering thought",
+                "time": 280.0,
+            },
+            {"seq": 4, "event": "woken", "why": ["open quiet time"], "time": 280.1},
+            {"seq": 5, "event": "done", "note": "quiet", "time": 282.0},
+        ]
+        tui_folded = tui_agent.fold_quiet_records(records)
+        self.assertEqual(len(tui_folded), 3)
+        self.assertEqual(tui_folded[2]["event"], "quiet_cluster")
+        self.assertEqual(tui_folded[2]["wakes"], 1)
+        self.assertEqual(tui_folded[2]["reactions"], 0)
+
+        if shutil.which("node") is not None:
+            static_js = Path(__file__).resolve().parents[1] / "packages" / "app" / "ui" / "static" / "js"
+            chat_js = (static_js / "chat.js").as_uri()
+            i18n_js = (static_js / "i18n.js").as_uri()
+            script = f"""
+globalThis.location = {{ origin: 'http://127.0.0.1', search: '' }};
+globalThis.window = {{ location: globalThis.location }};
+globalThis.document = {{ documentElement: {{ lang: 'zh' }} }};
+const i18n = await import({json.dumps(i18n_js)});
+const mod = await import({json.dumps(chat_js)});
+i18n.setLanguage('zh');
+const zh = mod.rows({json.dumps(records)}, {{ name: 'astra', titles: {{}}, thinking: false, busy: false }});
+i18n.setLanguage('en');
+const en = mod.rows({json.dumps(records)}, {{ name: 'astra', titles: {{}}, thinking: false, busy: false }});
+console.log(JSON.stringify({{ zh, en }}));
+"""
+            done = subprocess.run(
+                ["node", "--input-type=module", "-e", script],
+                capture_output=True, text=True, encoding="utf-8", check=True, timeout=15,
+            )
+            data = json.loads(done.stdout)
+            zh_bg = data["zh"][2]
+            en_bg = data["en"][2]
+            # Redundant reaction line immediately before woken must be omitted in both zh and en
+            self.assertNotIn('<span class="k reaction">', zh_bg)
+            self.assertNotIn('<span class="k reaction">', en_bg)
+            # Chinese UI renders clean localized wake/done labels with zero raw English BT arrows
+            self.assertIn("空闲漫想", zh_bg)
+            self.assertIn("静默", zh_bg)
+            self.assertNotIn("endogenous wandering thought", zh_bg)
+            self.assertIn("open quiet time", en_bg)
+
 
 if __name__ == "__main__":
     unittest.main()

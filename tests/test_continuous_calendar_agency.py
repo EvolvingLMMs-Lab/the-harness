@@ -145,10 +145,45 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             lf._tick()
             _wait(lambda: len(chat.calls) >= 3 and not lf.busy)
 
-            # Turn 2 was a true zero-action empty spin -> circuit breaker activates briefly.
+            # Turn 2 was a true zero-action empty spin -> backoff pauses further idle pokes for 3 min.
             self.assertEqual(lf._empty_wake_streak, 1)
             self.assertFalse(lf._view(now=now[0])["facts"]["idle_backoff_ok"])
-            self.assertTrue(lf._view(now=now[0] + 20.0)["facts"]["idle_backoff_ok"])
+            self.assertFalse(lf._view(now=now[0] + 60.0)["facts"]["idle_backoff_ok"])
+            self.assertTrue(lf._view(now=now[0] + 185.0)["facts"]["idle_backoff_ok"])
+        finally:
+            lf.close()
+
+    def test_quiet_thought_momentum_triggers_idle_backoff_and_prevents_spin(self):
+        base = time.mktime((2026, 12, 1, 14, 0, 0, 0, 0, -1))
+        now = [base]
+        chat = _ScriptedChat([
+            "哈哈，真猜中了！",
+            "<done>quiet</done>",
+            "<done>quiet</done>",
+        ])
+        lf = self._make_life(chat, now_ref=now)
+        try:
+            # Owner turn settles -> thought_momentum wakes once and exits quietly with no work.
+            lf.say("main", "？你怎么猜到的", wait=True)
+            _wait(lambda: len(chat.calls) >= 2 and not lf.busy)
+            self.assertEqual(lf._empty_wake_streak, 1)
+            self.assertFalse(lf._view(now=now[0] + 15.0)["facts"]["idle_backoff_ok"])
+            self.assertFalse(lf._view(now=now[0] + 120.0)["facts"]["idle_backoff_ok"])
+
+            # Ticking repeatedly over the next 2 minutes must NOT burn extra active_idle LLM calls!
+            for dt in (15.0, 30.0, 60.0, 120.0):
+                now[0] = base + dt
+                lf._tick()
+            time.sleep(0.2)
+            self.assertEqual(len(chat.calls), 2)
+
+            # After 3+ minutes, active_idle may check in once; if still quiet, backoff doubles to 6 min.
+            now[0] = base + 190.0
+            lf._tick()
+            _wait(lambda: len(chat.calls) >= 3 and not lf.busy)
+            self.assertEqual(lf._empty_wake_streak, 2)
+            self.assertFalse(lf._view(now=now[0] + 240.0)["facts"]["idle_backoff_ok"])
+            self.assertTrue(lf._view(now=now[0] + 365.0)["facts"]["idle_backoff_ok"])
         finally:
             lf.close()
 

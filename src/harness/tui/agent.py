@@ -769,6 +769,10 @@ def fold_quiet_records(records: list) -> list:
             continue
         if ev == "woken" and _is_quiet_bg_record(row):
             _commit_wake()
+            # Drop the immediately preceding reaction trigger for this wake so expanded/unfolded
+            # output never duplicates the same wake trigger twice (parity with Web GUI).
+            if run and run[-1].get("event") == "reaction":
+                run.pop()
             wake_buf = [row]
             continue
         if wake_buf is not None:
@@ -850,7 +854,7 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         parts = []
         if events:
             suffix = f" ({last_ev})" if last_ev and events == count else ""
-            parts.append((f"1 event" if events == 1 else f"{events} events") + suffix)
+            parts.append(("1 event" if events == 1 else f"{events} events") + suffix)
         if wakes:
             parts.append("1 wake" if wakes == 1 else f"{wakes} wakes")
         elif reactions and not events:

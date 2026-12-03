@@ -2305,6 +2305,8 @@ class Life:
             return f"{data.get('name') or 'someone'} spoke in #{data.get('room') or COMMONS_DEFAULT_ROOM}"
         if kind == "turn.settled":
             return "continuing my train of thought"
+        if taken.get("node") in ("active_idle", "idle_recheck"):
+            return "open quiet time"
         return taken.get("about") or taken["node"]
 
     def _maybe_notify(self, answer, chat, event) -> None:
@@ -4568,20 +4570,20 @@ class Life:
                     if existing_blk is not None and not existing_blk.get("completed_at"):
                         self.calendar.record_outcome(cid, fallback_outcome, completed_at=self.clock())
             # Distinguish silent substantive work (tools, files, calendar, memory, intentions, tree,
-            # explicit reactions/presence) from an abnormal zero-action empty spin.
+            # explicit reactions/presence/showcase) from an abnormal zero-action empty spin.
             has_substantive_work = bool(
                 answer
                 or decision != "silent_done"
                 or (is_folder_turn and before_snap is not None and bound_place_obj._snapshot() != before_snap)
                 or any(
-                    r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction")
+                    r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase", "presence")
                     or (r.get("event") == "task_step" and r.get("kind") in ("skill", "cell"))
                     or (r.get("event") == "action" and r.get("verb") not in ("end_turn_silent", "state"))
                     for r in turn_rows
                 )
             )
             idle_quiet = bool(
-                job.data.get("node") in ("idle_recheck", "active_idle")
+                job.data.get("node") in ("idle_recheck", "active_idle", "thought_momentum")
                 and not has_substantive_work
             )
             if has_substantive_work:
@@ -4589,7 +4591,7 @@ class Life:
                 self._empty_wake_until = 0.0
             elif idle_quiet:
                 self._empty_wake_streak = int(getattr(self, "_empty_wake_streak", 0)) + 1
-                backoff = min(300.0, 15.0 * (2 ** (self._empty_wake_streak - 1)))
+                backoff = min(1800.0, 180.0 * (2 ** (self._empty_wake_streak - 1)))
                 self._empty_wake_until = self.clock() + backoff
             self._last_activity_at = self.clock()
             settled_extra = (
