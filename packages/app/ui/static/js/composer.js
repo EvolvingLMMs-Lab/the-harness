@@ -736,15 +736,32 @@ export function mount(app) {
     // files dropped anywhere on the chat
     const zone = $('.pg-chatarea')
     let depth = 0
-    const carries = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files')
+    const carries = (e) => {
+        const dt = e && e.dataTransfer
+        if (!dt) return false
+        if (dt.types && [...dt.types].includes('Files')) return true
+        return Boolean(dt.files && dt.files.length > 0)
+    }
     zone.addEventListener('dragenter', (e) => { if (!carries(e)) return; e.preventDefault(); depth++; zone.classList.add('dropping') })
     zone.addEventListener('dragover', (e) => { if (carries(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } })
     zone.addEventListener('dragleave', (e) => { if (!carries(e)) return; depth = Math.max(0, depth - 1); if (!depth) zone.classList.remove('dropping') })
     zone.addEventListener('drop', (e) => {
         if (!carries(e)) return
         e.preventDefault(); depth = 0; zone.classList.remove('dropping')
-        attach(app, [...e.dataTransfer.files]); focus()
+        const files = [...((e.dataTransfer && e.dataTransfer.files) || [])]
+        if (files.length) attach(app, files)
+        focus()
     })
+    // Prevent the browser/WebView from navigating to a local file dropped outside the chat area.
+    const preventFileNav = (e) => {
+        if (!carries(e) || e.defaultPrevented) return
+        e.preventDefault()
+        if (e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('dragover', preventFileNav)
+        window.addEventListener('drop', preventFileNav)
+    }
     // a queued message being edited: Enter saves it
     $('.pg-queue').addEventListener('keydown', (e) => {
         if (e.target.tagName !== 'TEXTAREA' || e.isComposing || e.keyCode === 229) return

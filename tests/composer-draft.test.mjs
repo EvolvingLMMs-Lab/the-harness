@@ -27,6 +27,12 @@ class MockElement {
         this.parentElement = null
         this.listeners = new Map()
         this.focused = false
+        this._classes = new Set()
+        this.classList = {
+            add: (...names) => { for (const n of names) this._classes.add(n) },
+            remove: (...names) => { for (const n of names) this._classes.delete(n) },
+            contains: (n) => this._classes.has(n),
+        }
     }
     setAttribute(k, v) { this.attrs.set(k, String(v)) }
     getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null }
@@ -74,6 +80,16 @@ function toastsBox() {
 
 globalThis.location = { search: '' }
 globalThis.localStorage = storage
+const windowListeners = new Map()
+globalThis.window = {
+    addEventListener(type, fn) {
+        if (!windowListeners.has(type)) windowListeners.set(type, [])
+        windowListeners.get(type).push(fn)
+    },
+    dispatch(type, event = {}) {
+        for (const fn of windowListeners.get(type) || []) fn(event)
+    },
+}
 globalThis.document = {
     activeElement: null,
     body,
@@ -246,6 +262,8 @@ function resetHarness() {
     form.listeners.clear()
     fileInput.listeners.clear()
     chatArea.listeners.clear()
+    chatArea._classes.clear()
+    windowListeners.clear()
     body.children = []
 }
 
@@ -571,4 +589,58 @@ test('draft chat partial multi-attachment upload failure deletes temp chat and r
     assert.deepStrictEqual(pendingSays[0].payload.files, ['att-retry-3', 'att-retry-4'])
     pendingSays[0].succeed()
     await retrySend
+})
+
+test('dropping files onto the chat area attaches them and drops outside the chat area do not navigate', async () => {
+    resetHarness()
+    const app = makeApp({ identity: 'id1', chat: 'chat-drop' })
+    composer.mount(app)
+    composer.show(app)
+
+    const makeDragEvent = (type, files = [], types = ['Files']) => {
+        const ev = {
+            type,
+            defaultPrevented: false,
+            dataTransfer: { types, files, dropEffect: '' },
+            preventDefault() { this.defaultPrevented = true },
+        }
+        return ev
+    }
+
+    // Dragging a non-file selection does not show drop overlay or prevent default.
+    const textEnter = makeDragEvent('dragenter', [], ['text/plain'])
+    chatArea.dispatch('dragenter', textEnter)
+    assert.equal(textEnter.defaultPrevented, false)
+    assert.equal(chatArea.classList.contains('dropping'), false)
+
+    // Dragging a file into chatArea highlights drop overlay and sets copy dropEffect.
+    const file = { name: 'notes.txt', size: 12, type: 'text/plain' }
+    const enterEv = makeDragEvent('dragenter', [file])
+    chatArea.dispatch('dragenter', enterEv)
+    assert.equal(enterEv.defaultPrevented, true)
+    assert.equal(chatArea.classList.contains('dropping'), true)
+
+    const overEv = makeDragEvent('dragover', [file])
+    chatArea.dispatch('dragover', overEv)
+    assert.equal(overEv.defaultPrevented, true)
+    assert.equal(overEv.dataTransfer.dropEffect, 'copy')
+
+    // Dropping attaches the file and clears the overlay.
+    const dropEv = makeDragEvent('drop', [file])
+    chatArea.dispatch('drop', dropEv)
+    assert.equal(dropEv.defaultPrevented, true)
+    assert.equal(chatArea.classList.contains('dropping'), false)
+    for (let i = 0; i < 20 && attachCalls.length === 0; i++) await new Promise((r) => setTimeout(r, 1))
+    assert.equal(attachCalls.length, 1)
+    assert.equal(attachCalls[0].name, 'notes.txt')
+
+    // Dragging/dropping a file outside chatArea is prevented at window level so WebView does not navigate.
+    const outsideOver = makeDragEvent('dragover', [file])
+    globalThis.window.dispatch('dragover', outsideOver)
+    assert.equal(outsideOver.defaultPrevented, true)
+    assert.equal(outsideOver.dataTransfer.dropEffect, 'none')
+
+    const outsideDrop = makeDragEvent('drop', [file])
+    globalThis.window.dispatch('drop', outsideDrop)
+    assert.equal(outsideDrop.defaultPrevented, true)
 })

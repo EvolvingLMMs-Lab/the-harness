@@ -763,6 +763,7 @@ async fn browser_open(
         let fallback_label = label.clone();
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(target.clone()))
             .focused(false)
+            .disable_drag_drop_handler()
             .on_navigation(move |next_url| {
                 let allowed = matches!(next_url.scheme(), "http" | "https" | "about");
                 if allowed && matches!(next_url.scheme(), "http" | "https") {
@@ -1082,6 +1083,7 @@ fn main_window(app: &AppHandle) -> Window {
         .title(product())
         .inner_size(1200.0, 800.0)
         .min_inner_size(380.0, 480.0)
+        .disable_drag_drop_handler()
         .on_new_window(|url, _features| {
             open_external_url(&url);
             NewWindowResponse::Deny
