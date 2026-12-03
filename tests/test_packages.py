@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -148,6 +149,18 @@ class VersionTests(unittest.TestCase):
         for bad in ("one", ">=x", "1..2"):
             with self.assertRaises(ValueError):
                 versions.check_range(bad)
+
+
+class ReleasedTogetherTests(unittest.TestCase):
+    def test_the_packages_of_this_repository_fit_each_other(self):
+        """A release that moves a package's version out of another's range leaves the two uninstallable."""
+        folder = Path(__file__).resolve().parents[1] / "packages"
+        packages = {row["package"]["name"]: row["package"] for row in
+                    (tomllib.loads(path.read_text(encoding="utf-8")) for path in folder.glob("*/package.toml"))}
+        misfits = [f"{name} needs {needed} {text}, which is {packages[needed]['version']}"
+                   for name, package in packages.items() for needed, text in (package.get("depends") or {}).items()
+                   if needed in packages and not versions.satisfies(packages[needed]["version"], text)]
+        self.assertEqual(misfits, [])
 
 
 class ManifestTests(unittest.TestCase):

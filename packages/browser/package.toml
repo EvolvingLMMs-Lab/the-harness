@@ -3,4 +3,4 @@ name = "browser"
 version = "0.6.0"
 summary = "Search and browse the web in a background browser"
 harness = ">=0.88.0,<2"
-depends = { computer = "^0.9" }
+depends = { computer = "^0.10" }
