@@ -14,7 +14,7 @@ from test_agent_life import QQ, Recorder, wait_for
 
 class RulesTests(TestCase):
     def test_the_fixed_rules(self):
-        from harness.runtime.safety.authority import check, turn_level
+        from harness.runtime.safety.authority import check, in_mode, turn_level
 
         self.assertEqual(check(level="owner", effect="change")[0], "allow")
         self.assertEqual(check(level="owner", effect="send")[0], "approve")
@@ -29,6 +29,16 @@ class RulesTests(TestCase):
         self.assertEqual(check(level="owner", effect="delete", place_kind="folder", proactive="learn")[0], "approve")
         self.assertEqual(check(level="owner", effect="send", place_kind="browser")[0], "approve")
         self.assertEqual(check(level="owner", effect="login")[0], "refuse")
+        # Credential access asks for explicit owner approval on owner turns (never auto-allowed,
+        # never bypassed by Full Access), and is refused on autonomous or non-owner turns.
+        self.assertEqual(check(level="owner", effect="credentials")[0], "approve")
+        self.assertEqual(check(level="owner", effect="credentials", place_kind="folder", proactive="do")[0], "approve")
+        self.assertEqual(check(level="own", effect="credentials", place_kind="folder", proactive="do")[0], "refuse")
+        self.assertEqual(check(level="other", effect="credentials", place_kind="space")[0], "refuse")
+        self.assertEqual(in_mode("approve", "creds", mode="full", effect="credentials")[0], "approve")
+        self.assertEqual(in_mode("approve", "creds", mode="auto", effect="credentials")[0], "approve")
+        self.assertEqual(in_mode("approve", "creds", mode="ask", effect="credentials")[0], "approve")
+        self.assertEqual(in_mode("approve", "creds", mode="plan", effect="credentials")[0], "refuse")
         self.assertEqual(check(level="owner", effect="change", place_kind="desktop", owner_active=True)[0], "refuse")
         # Someone else: only within their chat; never the owner's files; never an approval.
         self.assertEqual(check(level="other", effect="change", place_kind="space")[0], "allow")

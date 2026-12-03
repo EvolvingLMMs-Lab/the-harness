@@ -466,8 +466,10 @@ def present(request: dict, *, place_name: str | None = None) -> dict:
         title = {"en": "Delete files or data", "zh": "删除文件或数据"}
     elif effect == "pay":
         title = {"en": "Make a payment", "zh": "发起支付"}
-    elif effect in ("login", "credentials"):
-        title = {"en": "Sign in or access credentials", "zh": "登录或访问凭证"}
+    elif effect == "credentials":
+        title = {"en": "Access credentials", "zh": "访问凭证"}
+    elif effect == "login":
+        title = {"en": "Sign in", "zh": "登录"}
     elif verb == "environment":
         title = {"en": "Attach environment", "zh": "挂载环境"}
     elif verb == "agents":

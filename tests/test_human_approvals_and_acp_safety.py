@@ -385,6 +385,83 @@ class LifeSafetyMediationTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_owner_credentials_access_prompts_for_approval_even_in_full_mode_and_refuses_own(self):
+        """Regression test: commands touching ~/.ssh/config or other credential paths must ask
+        the owner for one-time approval on owner-directed turns (even in Full Access mode)
+        instead of silently hard-refusing as 'logging in is left to the owner', while
+        autonomous ('own') and external ('other') turns remain hard-refused."""
+        from unittest import mock
+
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            with mock.patch.dict(os.environ, {"HARNESS_DATA": tmp, "HARNESS_HOME": tmp}):
+                life = Life(Identity("default"))
+                try:
+                    chat = life.chats.new("SSH check")
+                    life.chat_change(chat, "mode", mode="full")
+                    ssh_req = {
+                        "kind": "execute",
+                        "title": "Run shell command",
+                        "input": {
+                            "command": r"Get-Command ssh; Test-Path $HOME\.ssh\config",
+                            "toolSummary": "Check local ssh binary and SSH config",
+                        },
+                    }
+
+                    # 1. Owner turn in Full Access mode MUST prompt for approval (never hard-refuse,
+                    #    never silently auto-allow, and never cache across calls even with 'session').
+                    life.levels[chat] = "owner"
+                    seen_codes: set[str] = set()
+                    for attempt in range(2):
+                        result: dict[str, object] = {}
+
+                        def _run():
+                            result["out"] = life._mediate_approval(chat, None, ssh_req)
+
+                        t = threading.Thread(target=_run, daemon=True)
+                        t.start()
+                        waiting = _wait_for(
+                            lambda: [
+                                r for r in life.chats.read(chat)
+                                if r.get("event") == "approval"
+                                and r.get("state") == "waiting"
+                                and r.get("code") not in seen_codes
+                            ],
+                            timeout=1.5,
+                        )
+                        self.assertEqual(len(waiting), 1, f"attempt {attempt} must emit a fresh approval card")
+                        card = waiting[0]
+                        seen_codes.add(card["code"])
+                        self.assertEqual(card["effect"], "credentials")
+                        self.assertEqual(card["title"], {"en": "Access credentials", "zh": "访问凭证"})
+                        life.approvals.answer(card["code"], True, scope="session")
+                        t.join(timeout=3.0)
+                        self.assertFalse(t.is_alive())
+                        self.assertEqual(result["out"][0], True)
+
+                    # 2. Autonomous ('own') turn MUST hard-refuse with 0 new approval cards.
+                    life.levels[chat] = "own"
+                    allowed, reason = life._mediate_approval(chat, None, ssh_req)
+                    self.assertFalse(allowed)
+                    self.assertEqual(
+                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
+                        [],
+                    )
+                    self.assertIn("credentials", reason.lower())
+
+                    # 3. External ('other') turn MUST hard-refuse with 0 new approval cards.
+                    life.levels[chat] = "other"
+                    allowed, _ = life._mediate_approval(chat, None, ssh_req)
+                    self.assertFalse(allowed)
+                    self.assertEqual(
+                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
+                        [],
+                    )
+                finally:
+                    life.close()
+
 
 class GuiChatJsApprovalAndQuietFoldingTests(unittest.TestCase):
     def test_chat_js_renders_structured_approval_and_folds_quiet_background_runs(self):

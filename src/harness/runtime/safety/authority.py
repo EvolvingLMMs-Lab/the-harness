@@ -8,7 +8,9 @@ judgement (a refusal reaches it as the outcome "refused" with the reason).
     approval        sending, publishing, paying, deleting and steps that cannot be undone
                     run only with the owner's approval, except sending (a push) and deleting
                     in a project folder or SSH workspace the owner connected for it to act in;
-                    logging in is always left to the owner (refused)
+                    accessing credentials requires one-time owner approval on owner-directed
+                    turns (refused autonomously and for others); logging in is always left
+                    to the owner (refused)
     authority       anything beyond the authority of the turn is refused
 
 Authority comes from where a turn came from, never from the prompt. There are two kinds of
@@ -28,7 +30,7 @@ pushing and publishing are."""
 
 LEVELS = {"other": 0, "own": 1, "owner": 2}
 APPROVE = ("send", "publish", "pay", "delete", "irreversible")
-LOGIN = ("login", "credentials")
+LOGIN = ("login",)
 # The effects someone other than the owner may cause, in the chat they are in.
 OTHERS_MAY = ("read", "change", "reply")
 # How long the owner's own input keeps the desktop theirs.
@@ -49,6 +51,13 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
         return "refuse", "the owner is using the desktop: its input is refused until they leave it"
     if effect in LOGIN:
         return "refuse", "logging in is left to the owner"
+    if effect == "credentials":
+        if level == "owner":
+            return "approve", f"{verb or 'this action'} accesses credentials: it runs only with the owner's approval"
+        if level == "other":
+            return "refuse", ("beyond its authority: someone other than the owner asked, and only the owner "
+                              "can approve credential access")
+        return "refuse", "accessing credentials requires an owner request"
     if level == "other":
         if verb == "task":
             return "refuse", ("beyond its authority: someone other than the owner asked, and work on the owner's "
@@ -83,9 +92,9 @@ def in_mode(verdict, reason, *, mode, effect, verb="") -> tuple:
         return verdict, reason
     if mode == "plan" and effect != "read" and verb != "reply":
         return "refuse", "Plan mode is read-only; switch to Ask, Auto, or Full Access to make changes"
-    if mode == "ask" and effect != "read" and verb != "reply":
+    if mode == "ask" and verdict == "allow" and effect != "read" and verb != "reply":
         return "approve", f"Ask mode: approve {verb or 'this action'}"
-    if mode == "full" and verdict == "approve":
+    if mode == "full" and verdict == "approve" and effect != "credentials":
         return "allow", ""
     return verdict, reason
 

@@ -87,12 +87,16 @@ class DefaultsAndApprovalsTests(TestCase):
             self.assertEqual(life.check(chat, "files.write", effect="change")[0], "allow")
             self.assertEqual(life.check(chat, "git.push", effect="send")[0], "approve")
 
-            # 4. Full Access allows owner sends without prompt, NEVER bypasses login/credentials or non-owner
+            # 4. Full Access allows owner sends without prompt, NEVER bypasses login, credentials approval, or non-owner
             life.chat_change(chat, "mode", mode="full")
             self.assertEqual(life.check(chat, "git.push", effect="send")[0], "allow")
-            self.assertEqual(life.check(chat, "auth.login", effect="credentials")[0], "refuse")
+            self.assertEqual(life.check(chat, "auth.login", effect="login")[0], "refuse")
+            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "approve")
+            life.levels[chat] = "own"
+            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "refuse")
             life.levels[chat] = "other"
             self.assertEqual(life.check(chat, "git.push", effect="send")[0], "refuse")
+            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "refuse")
 
     def test_default_permission_mode_inherited_in_listing_and_plan_notes(self):
         from harness.sdk import Settings, data
