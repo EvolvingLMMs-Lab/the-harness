@@ -217,7 +217,7 @@ html, body { height: 100%; width: 100%; margin: 0; overflow: hidden; background:
 }
 .dm-note code { font-size: 11.5px; }
 
-/* Calendar blocks & short-code approval card */
+/* Calendar blocks */
 .dm-cal { display: flex; flex-direction: column; padding: 8px 10px; gap: 7px; }
 .dm-cal-row {
   display: grid;
@@ -236,40 +236,6 @@ html, body { height: 100%; width: 100%; margin: 0; overflow: hidden; background:
 .dm-cal-row .tm { font: 500 11px var(--ar-mono); color: var(--ar-dim); padding-top: 1px; }
 .dm-cal-row small { display: block; font: 400 11px var(--ar-body); color: var(--ar-muted); margin-top: 1px; }
 
-.dm-approve {
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.dm-approve-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 500 12px var(--ar-body); color: var(--ar-fg); }
-.dm-code-pill {
-  font: 600 11.5px var(--ar-mono);
-  padding: 2px 8px;
-  border-radius: var(--r-sm);
-  border: 1px solid color-mix(in srgb, var(--ar-outcome-refused) 45%, transparent);
-  background: color-mix(in srgb, var(--ar-outcome-refused) 14%, transparent);
-  color: var(--ar-outcome-refused);
-}
-.dm-approve-sub { font: 400 11.5px/1.5 var(--ar-body); color: var(--ar-muted); margin: 0; }
-.dm-approve-btns { display: flex; gap: 6px; margin-top: 2px; }
-.dm-btn {
-  flex: 1;
-  height: 26px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--ar-line);
-  background: var(--ar-surface);
-  color: var(--ar-muted);
-  font: 500 11.5px var(--ar-body);
-  display: grid;
-  place-items: center;
-}
-.dm-btn.primary {
-  border-color: color-mix(in srgb, var(--ar-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--ar-accent) 16%, transparent);
-  color: var(--ar-accent);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .pg-feed > * { animation: none; }
   .pg-diffbar, .ts-row, .demo-panel-body { transition: none; }
@@ -277,7 +243,7 @@ html, body { height: 100%; width: 100%; margin: 0; overflow: hidden; background:
 }
 </style>
 <script src="icons.js"></script>
-<script src="demo.js" defer></script>
+<script src="demo.js?v=2" defer></script>
 </head>
 <body></body>
 </html>

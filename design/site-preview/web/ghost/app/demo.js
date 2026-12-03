@@ -20,6 +20,9 @@ const say = (paragraphs, time) => `<div class="pe say"><small>${NAME}</small><di
 const action = (title, rows, dur) => `<div class="pe acts one" data-action-block><details class="act" open><summary><span class="k action">${L('action', '操作')}</span><span class="t">${title}</span><span class="tk ts-sum">${L(`${rows.length} steps`, `${rows.length} 步`)}</span><span class="tk" data-act-dur>${dur}</span><span class="oc done" data-act-oc>${L('done', '完成')}</span></summary><div class="ad"><div class="ts-list">${rows.map(([verb, what, d]) => `<div class="ts-row ts-skill" data-step-row data-dur="${esc(d)}"><span class="ts-ok">✓</span><span class="ts-verb">${verb}</span><span class="ts-file">${what}</span><span class="ts-dur">${d}</span></div>`).join('')}</div></div></details></div>`;
 const quiet = (title, inner) => `<details class="pe quiet-run" open><summary><span class="k quiet">${L('in the background', '后台运行')}</span><span class="t">${title}</span></summary><div class="qr-list">${inner.join('')}</div></details>`;
 
+// The app's approval card (approvalCard in packages/app/ui/static/js/chat.js).
+const ask = (id, title, target) => `<div class="pe card ask waiting"><div class="ah"><b>${title}</b><span class="code">${id}</span></div><div class="ap-target"><code>${esc(target)}</code></div><p class="aq">${L('Allow?', '允许继续？')}</p><div class="opts">${[['1', L('Allow once', '允许一次')], ['2', L('Allow for this session', '本会话始终允许')], ['3', L('Deny and explain', '拒绝并说明')]].map(([key, text]) => `<button type="button" class="ao" tabindex="-1"><kbd>${key}</kbd><span>${text}</span></button>`).join('')}</div></div>`;
+
 const codeLines = rows => `<div class="dm-code">${rows.map(([ln, sg, text, cls = '']) => `<div class="dm-line ${cls}"><span class="ln">${ln}</span><span class="sg">${sg}</span><span>${esc(text)}</span></div>`).join('')}</div>`;
 
 /* ── Five unmistakable Autonomous Agent scenes across 24 hours ── */
@@ -69,7 +72,7 @@ const scenes = {
     chat: 'billing-api',
     crumb: 'billing-api',
     crumbParent: 'billing-api',
-    state: L('waiting · A7', '等待审批 · A7'),
+    state: L('waiting for approval', '等待批准'),
     branch: 'fix/iso-timestamps',
     time: '11:30',
     inbox: {
@@ -92,12 +95,13 @@ const scenes = {
       action(L('fix & verify', '修复并验证'), [
         [L('edited', '编辑'), 'billing/parse.py, tests/test_parse_date.py', '1.8s'],
         [L('ran', '运行'), 'pytest tests/ · 128 passed', '2.1s'],
-        [L('paused', '挂起'), L('send update from your email → waiting A7', '用你的邮箱发通知 → 等待短码 A7'), '—'],
+        [L('paused', '挂起'), L('send update from your email → needs approval', '用你的邮箱发通知 → 等你批准'), '—'],
       ], L('3.9 s', '3.9 秒')),
       say([
         L(`Fixed ${code('parse_date()')} for ISO offsets—all 128 tests pass and the diff is ready in the worktree.`, `修好了 ${code('parse_date()')} 对带时区 ISO 时间戳的解析，128 个测试全过，改动留在工作区等你审。`),
-        L(`Drafted a short update email to the finance list, but sending from your mailbox uses your authority—approve ${code('A7')} in your Inbox or reply ${code('A7')} to send.`, `另外起草了一封给财务组的更新邮件，因为要用你的邮箱发，我已挂到左侧优先事项等你确认——回复 ${code('A7')} 我再发。`),
+        L(`Drafted a short update email to the finance list, but sending from your mailbox uses your authority, so it needs your approval.`, `另外起草了一封给财务组的更新邮件，因为要用你的邮箱发，等你批准后再发。`),
       ], '11:31'),
+      ask('A7', L('Send or push externally', '对外发送或推送'), 'finance@acme.dev'),
     ],
     panel: `
       <div class="dm-card">
@@ -315,6 +319,12 @@ let timers = [];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const clearTimers = () => { timers.forEach(clearTimeout); timers = []; };
 
+// Like the app, the chat stays at its newest message, also while the bars below it open.
+const follow = () => {
+  const feed = document.querySelector('[data-feed]');
+  feed.scrollTop = feed.scrollHeight;
+};
+
 const applyScene = (name, animate = true) => {
   clearTimers();
   const scene = scenes[name] || scenes.first;
@@ -376,6 +386,7 @@ const applyScene = (name, animate = true) => {
   if (!shouldAnimate) {
     if (scene.diff) diffbar.classList.remove('is-hidden');
     if (scene.approval) abar.hidden = false;
+    follow();
     return;
   }
 
@@ -396,7 +407,7 @@ const applyScene = (name, animate = true) => {
       if (oc) { oc.className = 'oc pending'; oc.textContent = L('running', '运行中'); }
       if (durEl) durEl.textContent = '';
 
-      timers.push(setTimeout(() => item.classList.remove('later'), at));
+      timers.push(setTimeout(() => { item.classList.remove('later'); follow(); }, at));
       let stepAt = at + 180;
       rows.forEach(r => {
         timers.push(setTimeout(() => {
@@ -420,13 +431,14 @@ const applyScene = (name, animate = true) => {
       }, stepAt));
       at = stepAt + 280;
     } else {
-      timers.push(setTimeout(() => item.classList.remove('later'), at));
+      timers.push(setTimeout(() => { item.classList.remove('later'); follow(); }, at));
       at += item.classList.contains('say') ? 520 : 340;
     }
   });
 };
 
 mountShell();
+new ResizeObserver(follow).observe(document.querySelector('[data-feed]'));
 applyScene(params.get('scene') || 'first', params.get('static') !== '1');
 
 addEventListener('message', e => {

@@ -57,7 +57,7 @@ const scenarios = [
 ];
 const authority = [
   [L('Autonomous in its workspace', '工作区自主执行'), L('In its own workspace, branches, and accounts, Ghost Bot edits files, runs tests, and tracks its calendar directly.', '在自己的工作区、分支和账号下，Ghost Bot 直接读代码、改文件、跑测试、记日历。')],
-  [L('Explicit approval for your authority', '敏感操作短码审批'), L('Actions under your authority—sending from your email, deleting your local files, or publishing externally—pause until you confirm with a short code like A7.', '发邮件、删本地文件、对外发布等涉及你权限的操作，会挂起等待你输入短码（如 A7）确认。')],
+  [L('Explicit approval for your authority', '动用你的权限先问你'), L('Actions under your authority—sending from your email, deleting your local files, or publishing externally—pause until you click Allow or Deny.', '发邮件、删本地文件、对外发布等涉及你权限的操作，会停下来，等你点“允许”或“拒绝”。')],
   [L('Respects shared spaces', '共享环境先看再动'), L('Leaves files you are actively editing untouched, and in team channels only replies when addressed or assigned.', '不碰你本地正在修改的文件；在群聊里只在被点名或明确分工后介入。')],
   [L('Per-place autonomy controls', '按目录与频道单独设权限'), L('Each connected folder or channel has its own policy (off, read-only, or writable), adjustable at any time.', '每个接入的文件夹和频道都可以单独设成关闭、只读或可写，随时调整。')],
   [L('Auditable actions', '操作可查可追溯'), L('Every tool run, diff, memory update, and tree change is recorded locally so you can inspect or roll it back.', '每一次工具执行、代码改动、记忆合并和规则变更都有本地记录，随时可查可回滚。')],
@@ -84,7 +84,7 @@ const compare = [
   [L('Operating model', '运行方式'), L('Waits for prompts or fixed cron schedules', '等待指令或按固定定时任务触发'), L('Runs a continuous local reaction tree and calendar', '常驻本地反应树与日程，按事件和空档自主推进')],
   [L('Between tasks', '无外部任务时'), L('Idle until the next prompt', '原地待命直到下一次提问'), L('Consolidates memory, writes missing skills, follows open threads', '整理记忆、补齐缺失技能、推进未完事项')],
   [L('What accumulates', '经验沉淀'), L('Chat logs and flat memory notes', '聊天记录与零散笔记'), L('Tested skills and Git-tracked reaction rules', '带自测的技能库与可回滚的反应树规则')],
-  [L('Authority boundary', '权限边界'), L('Prompts for confirmation on most actions', '多数操作都需要反复弹窗确认'), L('Autonomous in own workspace; short-code approval for your authority', '自有工作区直接执行；涉及你的权限用短码审批')],
+  [L('Authority boundary', '权限边界'), L('Prompts for confirmation on most actions', '多数操作都需要反复弹窗确认'), L('Autonomous in own workspace; asks before using your authority', '自有工作区直接执行；动用你的权限前先问你')],
   [L('Identity & state', '状态归属'), L('Tied to one vendor or session', '绑定单一厂商或会话'), L('Local files on your machine, portable across models', '全部存在本地目录，可自由切换模型')],
 ];
 const posts = [
@@ -99,7 +99,7 @@ const faq = [
   [L('What is Ghost Bot?', 'Ghost Bot 是什么？'), L('An open-source autonomous agent that runs locally on your computer. It watches connected repos, channels, and apps through a local reaction tree and wakes a language model only when judgment is needed.', '一个运行在你本地电脑上的开源自主 Agent。它通过本地反应树持续监听接入的项目、频道和应用，只在需要思考和决策时才唤醒语言模型。')],
   [L('Is it free?', '收费吗？'), L('Yes, Ghost Bot is open source and free. You only pay for the model API you connect—or run local models via Ollama, or reuse an existing Claude Code or Codex subscription.', 'Ghost Bot 本身开源免费。你只需自行连接模型 API，也可以用 Ollama 跑本地模型，或直接复用已有的 Claude Code / Codex 订阅。')],
   [L('Which models does it work with?', '支持哪些模型？'), L('Claude Code, Codex, OpenRouter, OpenAI, Anthropic, DeepSeek, Qwen, and local models through Ollama.', '支持 Claude Code、Codex、OpenRouter、OpenAI、Anthropic、DeepSeek、Qwen 以及通过 Ollama 运行的本地模型。')],
-  [L('What can it do without asking me?', '哪些事它会自动执行？'), L('Inside its own workspace and writable project folders, it reads files, edits code on working branches, and runs tests. Anything using your authority—sending email, deleting your files, or external actions—pauses for short-code approval.', '在自己的工作区和授权可写的项目目录里，它可以读代码、建分支修改并跑测试。涉及你个人权限的操作（发邮件、删本地文件、对外发布）会暂停并等待你输入短码确认。')],
+  [L('What can it do without asking me?', '哪些事它会自动执行？'), L('Inside its own workspace and writable project folders, it reads files, edits code on working branches, and runs tests. Anything using your authority—sending email, deleting your files, or external actions—pauses until you click Allow or Deny.', '在自己的工作区和授权可写的项目目录里，它可以读代码、建分支修改并跑测试。涉及你个人权限的操作（发邮件、删本地文件、对外发布）会停下来，等你点“允许”或“拒绝”。')],
   [L('How much does it cost to run?', '运行成本高吗？'), L('The local reaction tree costs nothing to run; the model is called only when an event needs reasoning. You can set a daily spend cap so autonomous wakes pause automatically once the budget is reached.', '本地反应树不消耗 token，只有遇到需要推理的情况才调用模型。你可以在设置里指定每日预算上限，达到后自动暂停自主唤醒。')],
   [L('Does it run when my computer is off?', '电脑关机或休眠后还在跑吗？'), L('No. Ghost Bot runs as a local background service when you are signed in and pauses whenever your machine sleeps or shuts down.', '不会。它作为本地后台服务随系统登录启动，电脑休眠或关机时同步暂停。')],
   [L('Where does my data live?', '数据存在哪里？'), L('All memories, skills, logs, and reaction rules stay on your local disk under Ghost Bot\'s data directory. Private workspace data is never leaked into shared channels.', '记忆、技能、日志和反应规则全部保存在你本机目录里；私有工作区内容不会暴露到共享群聊中。')],
@@ -165,7 +165,7 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
     // One day of Ghost Bot: a single full-width desktop window with a 24-hour rail underneath.
     const day = [
       {at: 8.5, time: '08:30', scene: 'first', win: 'Ghost Bot — Main', title: L('Says hello first', '它先开口'), line: L("Before you type a single word, Ghost Bot introduces itself, scans connected folders, and plans its own morning.", '你一个字都没打，Ghost Bot 先向你打招呼、扫清接入的目录，并给自己排好了上午日程。')},
-      {at: 11.5, time: '11:30', scene: 'project', win: 'Ghost Bot — billing-api', title: L("While you're away", '你在开会'), line: L('Fixes two failing tests without being asked, leaves your edits alone, and pauses for code A7 before sending email as you.', '没人派活就自己修好测试、避开你正在改的文件；只有要用你邮箱发信时才停下来等短码 A7。')},
+      {at: 11.5, time: '11:30', scene: 'project', win: 'Ghost Bot — billing-api', title: L("While you're away", '你在开会'), line: L('Fixes two failing tests without being asked, leaves your edits alone, and asks before sending email as you.', '没人派活就自己修好测试、避开你正在改的文件；只有要用你邮箱发信时才停下来等你批准。')},
       {at: 15, time: '15:00', scene: 'called', win: 'Ghost Bot — #eng-ops', title: L('In a group chat', '在群聊里'), line: L('Answers when addressed; lets 41 casual messages pass locally at zero model cost.', '被点名时直接答复；群里 41 条闲聊全由本地反应树过滤，零模型调用。')},
       {at: 20, time: '20:00', scene: 'own', win: 'Ghost Bot — Commons', title: L('Its own free time', '没人找它'), line: L('No prompt, no cron: writes and self-tests a missing skill, and shares a short note in its Showcase.', '无指令、无定时：趁空自己写好并测通缺的技能脚本，还顺手在 Showcase 发了一篇小记。')},
       {at: 2, time: '02:00', scene: 'night', win: 'Ghost Bot — DREAMS.md', title: L('Dreaming & growing', '夜间整理'), line: L('Merges the day\'s memories into DREAMS.md and grows a new local reflex so tomorrow wakes the model less.', '合并当天记忆写下 DREAMS.md，并长出一条新的本地反应规则，明天少醒模型、反应更快。')},
