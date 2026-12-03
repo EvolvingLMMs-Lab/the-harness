@@ -331,11 +331,12 @@ async function renderMemory(app, body) {
     const archivedEntries = memFiles.filter((f) => f.scope === 'memory_archive')
     const projectEntries = placeId ? activeEntries.filter((f) => f.mem_scope === 'project' && f.place === placeId) : []
     const globalEntries = activeEntries.filter((f) => (f.mem_scope || 'private') === 'private')
+    const scopedEntries = activeEntries.filter((f) => f.mem_scope === 'scoped')
     const indexFile = memFiles.find((f) => f.name === 'MEMORY.md') || null
 
     if (memoryFilter === 'project' && !placeId) memoryFilter = 'all'
     if (!selectedMemory || !memFiles.some((f) => keyOf(f) === selectedMemory)) {
-        const first = projectEntries[0] || globalEntries[0] || activeEntries[0] || archivedEntries[0] || indexFile
+        const first = projectEntries[0] || globalEntries[0] || scopedEntries[0] || activeEntries[0] || archivedEntries[0] || indexFile
         selectedMemory = first ? keyOf(first) : null
     }
 
@@ -348,6 +349,7 @@ async function renderMemory(app, body) {
             if (placeId && f.place === placeId) return tt('当前项目', 'Project')
             return f.place_title || f.place || tt('项目', 'Project')
         }
+        if (f.mem_scope === 'scoped') return tt('按需挂载', 'Scoped')
         if (f.mem_scope === 'chat') return tt('对话', 'Chat')
         return tt('全局', 'Global')
     }
@@ -355,6 +357,7 @@ async function renderMemory(app, body) {
     const filterBtns = [
         ...(placeId ? [['project', `${tt('项目', 'Project')} ${projectEntries.length}`]] : []),
         ['global', `${tt('全局', 'Global')} ${globalEntries.length}`],
+        ['scoped', `${tt('按需', 'Scoped')} ${scopedEntries.length}`],
         ['archive', `${tt('归档', 'Archive')} ${archivedEntries.length}`],
         ['all', `${tt('全部', 'All')}`],
     ]
@@ -383,6 +386,7 @@ async function renderMemory(app, body) {
     const poolForFilter = () => {
         if (memoryFilter === 'project') return projectEntries
         if (memoryFilter === 'global') return globalEntries
+        if (memoryFilter === 'scoped') return scopedEntries
         if (memoryFilter === 'archive') return archivedEntries
         return activeEntries
     }
@@ -402,9 +406,11 @@ async function renderMemory(app, body) {
             ? `${placeTitle || tt('当前项目', 'Project')} (${filtered.length})`
             : memoryFilter === 'global'
                 ? `${tt('全局', 'Global')} (${filtered.length})`
-                : memoryFilter === 'archive'
-                    ? `${tt('已归档', 'Archived')} (${filtered.length})`
-                    : `${tt('记忆', 'Memory')} (${filtered.length})`
+                : memoryFilter === 'scoped'
+                    ? `${tt('按需挂载', 'Scoped')} (${filtered.length})`
+                    : memoryFilter === 'archive'
+                        ? `${tt('已归档', 'Archived')} (${filtered.length})`
+                        : `${tt('记忆', 'Memory')} (${filtered.length})`
         const entHtml = `<div class="cu-sec">${esc(secLabel)}</div>`
             + (filtered.length
                 ? filtered.map((f) => `<button type="button" class="cu-item${f.scope === 'memory_archive' ? ' dim' : ''}${keyOf(f) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(f))}">`
@@ -423,11 +429,16 @@ async function renderMemory(app, body) {
         const ro = !!cur.readonly
         const isArch = cur.scope === 'memory_archive'
         const isMem = cur.scope === 'memory'
-        const curScopeVal = cur.mem_scope === 'project' ? 'project' : 'private'
-        const scopeSelect = (isMem && placeId && cur.mem_scope !== 'chat')
+        const curScopeVal = cur.mem_scope === 'project'
+            ? 'project'
+            : cur.mem_scope === 'scoped'
+                ? 'scoped'
+                : 'private'
+        const scopeSelect = (isMem && cur.mem_scope !== 'chat')
             ? `<select class="cu-scope-sel" data-mem-scope aria-label="${tt('作用域', 'Scope')}">
-                <option value="project"${curScopeVal === 'project' ? ' selected' : ''}>${esc(tt('当前项目', 'Project'))}</option>
+                ${placeId ? `<option value="project"${curScopeVal === 'project' ? ' selected' : ''}>${esc(tt('当前项目', 'Project'))}</option>` : ''}
                 <option value="private"${curScopeVal === 'private' ? ' selected' : ''}>${esc(tt('全局', 'Global'))}</option>
+                <option value="scoped"${curScopeVal === 'scoped' ? ' selected' : ''}>${esc(tt('按需挂载', 'Scoped'))}</option>
               </select>`
             : ''
         const subLine = [scopeLabel(cur), cur.archive_reason || '', cur.path].filter(Boolean).join(' · ')
@@ -457,13 +468,14 @@ async function renderMemory(app, body) {
     }
 
     const openNewMemoryDialog = () => {
-        const defaultScope = (memoryFilter === 'global' || !placeId) ? 'private' : 'project'
-        const scopeRow = placeId
-            ? `<label><span>${tt('作用域', 'Scope')}</span><select class="field" data-m-scope>
-                <option value="project"${defaultScope === 'project' ? ' selected' : ''}>${esc(`${tt('当前项目', 'Project')} · ${placeTitle}`)}</option>
+        const defaultScope = memoryFilter === 'scoped'
+            ? 'scoped'
+            : ((memoryFilter === 'global' || !placeId) ? 'private' : 'project')
+        const scopeRow = `<label><span>${tt('作用域', 'Scope')}</span><select class="field" data-m-scope>
+                ${placeId ? `<option value="project"${defaultScope === 'project' ? ' selected' : ''}>${esc(`${tt('当前项目', 'Project')} · ${placeTitle}`)}</option>` : ''}
                 <option value="private"${defaultScope === 'private' ? ' selected' : ''}>${tt('全局', 'Global')}</option>
+                <option value="scoped"${defaultScope === 'scoped' ? ' selected' : ''}>${tt('按需挂载', 'Scoped')}</option>
               </select></label>`
-            : ''
         const d = dialog(`<h5>${tt('新建记忆', 'New Memory')}</h5>
             <label><span>${tt('标题', 'Title')}</span><input class="field" data-m-title placeholder="${tt('例如：测试命令', 'e.g. Test command')}" autofocus></label>
             ${scopeRow}
@@ -499,7 +511,7 @@ async function renderMemory(app, body) {
             if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>`; return }
             closeDialog()
             selectedMemory = `memory:${file}`
-            if (memoryFilter === 'archive') memoryFilter = chosenScope === 'project' ? 'project' : 'global'
+            if (memoryFilter === 'archive') memoryFilter = chosenScope === 'project' ? 'project' : (chosenScope === 'scoped' ? 'scoped' : 'global')
             toast(tt(`已创建 ${keyVal}`, `Created ${keyVal}`))
             renderMemory(app, body)
         }

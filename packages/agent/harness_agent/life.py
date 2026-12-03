@@ -240,7 +240,7 @@ class Life:
         self.compiler = PolicyCompiler(self)
         self.hooks["tick:learning"] = self.learning.tick
         self.hooks["notes:learning"] = self.learning.notes
-        self.hooks["action:read_skill"] = lambda chat, request: {"skill": self.learning.read_skill(request.get("name"))}
+        self.hooks["action:read_skill"] = self._read_skill_action
         self.hooks["action:learn_skill"] = self._learn_skill_action
         self.hooks["action:run_skill"] = self._run_skill_action
         self.hooks["skill"] = self.run_skill
@@ -1901,6 +1901,8 @@ class Life:
             "proactive_mode": proactive_mode,
             "learning_mode": self.learning.mode(),
             "hour": lt.tm_hour,
+            "weekday": lt.tm_wday,
+            "is_weekend": lt.tm_wday >= 5,
             "hours_left_today": hours_left_today,
             "daily_budget": daily_budget,
             "own_left_usd": own_left_usd,
@@ -2266,13 +2268,14 @@ class Life:
         *,
         native_agent: bool = False,
         job_kind: str = "owner",
+        record_use: bool = False,
+        exclude_nodes: set[str] | frozenset[str] | None = None,
     ) -> dict:
-        """Evaluate the Behavior Tree's `context_assembly` branch (Parallel merge + Selector
-        override) for any cognitive entry or open atomic action, returning stateless provider
-        blocks plus ephemeral working context (micro-prompts, memories, skills) valid ONLY
-        for this entry/action."""
+        """Evaluate the Behavior Tree's `inject` subtrees (Parallel merge + Selector
+        override + Sequence) for any cognitive entry or action, returning stateless provider
+        blocks plus ephemeral working context (micro-prompts, scoped/hot memories, skills)."""
         bb = self._view(chat=chat, action=action)
-        assembled = self.tree.assemble_context(bb)
+        assembled = self.tree.assemble_context(bb, record_use=record_use, exclude_nodes=exclude_nodes)
         is_shared = self._is_shared_chat(chat)
         provider_blocks: list[str] = []
         for prov in assembled.get("providers") or ():
@@ -2284,17 +2287,26 @@ class Life:
             blocks.append(f"- {txt}")
         if assembled["memory"]:
             try:
+                from .state import _entry_visible
+
                 place_id = self.chats.meta(chat).get("place")
-                mem = self.identity.memory(private=not is_shared, place=place_id, chat=chat) or {}
-                lookup: dict[str, str] = {}
-                for bucket in ("global", "project", "chat"):
-                    bdict = mem.get(bucket)
-                    if isinstance(bdict, dict):
-                        for k, v in bdict.items():
-                            lookup[str(k)] = v.get("text", str(v)) if isinstance(v, dict) else str(v)
+                # Resolve across scoped (on-demand) + project + private + chat while strictly
+                # enforcing L4 privacy (`private=not is_shared`). Prefer `scoped` when explicitly
+                # requested by an `inject.memory` leaf.
+                rows = [
+                    r for r in self.identity._all_entries(archived=False)
+                    if _entry_visible(r, chat=chat, place=place_id, private=not is_shared)
+                ]
+                prio = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
+                lookup: dict[str, tuple[int, str]] = {}
+                for r in rows:
+                    k = str(r.get("key") or "")
+                    p = prio.get(r.get("scope", "private"), 0)
+                    if k and (k not in lookup or p >= lookup[k][0]):
+                        lookup[k] = (p, str(r.get("text") or ""))
                 for key in assembled["memory"]:
-                    if key in lookup:
-                        blocks.append(f"- [{key}] {lookup[key]}")
+                    if key in lookup and lookup[key][1]:
+                        blocks.append(f"- [{key}] {lookup[key][1]}")
             except Exception:
                 pass
         if assembled["skills"]:
@@ -3268,7 +3280,7 @@ class Life:
             session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
                 chat, job_kind=job_kind, native_agent=native_agent
             )
-            session.assemble_context = lambda action, chat=chat: self.assemble_context(chat, action)
+            session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
@@ -3461,7 +3473,11 @@ class Life:
             {"name": entry_verb, "verb": entry_verb, "job_kind": effective_kind},
             native_agent=native_agent,
             job_kind=effective_kind,
+            record_use=True,
         )
+        sess = self.sessions.get(chat)
+        if sess is not None and hasattr(sess, "_turn_injected_nodes"):
+            sess._turn_injected_nodes.update(assembled.get("nodes") or ())
         lines: list[str] = list(assembled.get("provider_blocks") or ())
         if assembled.get("rendered"):
             lines.append(assembled["rendered"])
@@ -4207,8 +4223,15 @@ class Life:
                 origin={"chat": chat, "time": self.clock()},
             )
         except (ValueError, TypeError) as error:
-            return {"error": f"{error}; if it is not an objective reaction needed even when you are passive, "
-                             "remember it as a preference instead"}
+            return {
+                "error": (
+                    f"{error}. Check `when` (e.g. {{'action': '<behavior>'}}, "
+                    "{{'fact': 'chat_place', 'is': '<id>'}}, {{'fact': 'hour', 'gte': 22}}, "
+                    "or {'all'/'any'/'not': [...]}) and `do` (e.g. "
+                    "{'inject': {'memory': ['<scoped_key>']}}, {'skill': '<name>'}, "
+                    "{'wake': True}, or {'nothing': True})"
+                )
+            }
         if isinstance(row, dict) and row.get("name"):
             self.chats.record(chat, "learned", kind="reaction", name=row["name"],
                               evidence=row.get("evidence", authority), under=row.get("parent"), op=op)
@@ -4472,11 +4495,42 @@ class Life:
         place = self.chats.meta(chat).get("place")
         return self.bodies.get(place)
 
+    def _assemble_action_reflex(self, chat: str, act_desc: dict) -> tuple[dict | None, dict]:
+        """Run canonical 0-LLM Behavior Tree action-scoped `stop` guardrails and incremental
+        `inject` context assembly (deduplicated per active turn on `Session._turn_injected_nodes`)."""
+        guard_res = self.tree.tick(
+            self._view(chat=chat, action=act_desc),
+            accept=lambda n: (
+                isinstance(n.get("do"), dict)
+                and "stop" in n["do"]
+                and '"action"' in json.dumps(n["when"])
+            ),
+            record_use=False,
+        )
+        if guard_res.primary and "stop" in (guard_res.primary.get("answer") or {}):
+            note = (
+                (guard_res.primary.get("answer") or {}).get("remind")
+                or guard_res.primary.get("about")
+                or guard_res.primary["node"]
+            )
+            return {"end": "refused", "reason": f"blocked by Behavior Tree node {guard_res.primary['node']}: {note}"}, {}
+        sess = self.sessions.get(chat)
+        excluded = set(getattr(sess, "_turn_injected_nodes", ()) or ()) if sess is not None else None
+        assembled = self.assemble_context(
+            chat,
+            act_desc,
+            record_use=True,
+            exclude_nodes=excluded,
+        )
+        if sess is not None and hasattr(sess, "_turn_injected_nodes"):
+            sess._turn_injected_nodes.update(assembled.get("nodes") or ())
+        return None, assembled
+
     def run_skill(self, chat, name, args, event, taken) -> dict:
-        """The tree calls a builtin lifecycle skill or a verified learned skill's program.py
-        without the model. Enforces place proactive policy, supports flexible entrypoints
-        (`main` or `<skill_name>`), records real uses for promotion/demotion, and supports
-        cooldown-gated `{"escalate": "reason"}` wakes to System 2."""
+        """Execute a builtin lifecycle skill, a verified learned program skill, or activate a
+        learned non-code behavior (`SKILL.md`). Always runs 0-LLM Behavior Tree reflection on
+        `action == name` so multidimensional context branches (Action / Place / Time / Selector
+        overrides) inject incrementally with per-turn deduplication."""
         if name in ("builtin.summary", "builtin.morning_brief"):
             self.calendar.record_summary(self.clock())
             return {"end": "done"}
@@ -4492,7 +4546,37 @@ class Life:
         kind = place.kind if place is not None else None
         place_policy = places_module.proactive(self.identity, place.row) if place is not None else "do"
         row = next((r for r in self.learning.skills() if r["name"] == name), None)
-        program_path = self.learning.skills_root / name / "program.py"
+        skill_dir = self.learning.skills_root / name
+        program_path = skill_dir / "program.py"
+        skill_md_path = skill_dir / "SKILL.md"
+        is_manual = bool((taken or {}).get("manual"))
+        act_desc = {
+            "name": name,
+            "verb": name,
+            "place": place.id if place is not None else None,
+            "args": args if isinstance(args, dict) else {},
+        }
+        blocked, assembled = self._assemble_action_reflex(chat, act_desc) if is_manual else (None, {})
+        if blocked is not None:
+            self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), **blocked)
+            return blocked
+        # Learned non-code behavior (`SKILL.md` without `program.py`): activating it loads its
+        # universal instructions, records real usage, and returns Behavior Tree situated context.
+        if is_manual and row is not None and not row.get("archived") and not program_path.exists() and skill_md_path.exists():
+            instructions = self.learning.read_skill(name)
+            try:
+                self.learning.record_skill_use(name, True)
+            except Exception:
+                pass
+            outcome = {
+                "end": "done",
+                "behavior": name,
+                "instructions": instructions,
+                **({"situated_context": assembled["rendered"]} if assembled.get("rendered") else {}),
+                **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
+            }
+            self.chats.record(chat, "outcome", verb=f"skill {name}", node=(taken or {}).get("node"), end="done")
+            return outcome
         executed = False
         elapsed = 0.0
         escalate_reason = None
@@ -4508,7 +4592,7 @@ class Life:
                 outcome = {"end": "refused", "reason": f"place {place.id!r} is read-only ('learn'): {ro_reason}"}
             else:
                 outcome = None
-        elif kind not in ("folder", None) and row["evidence"] != "effective" and not (taken or {}).get("manual"):
+        elif kind not in ("folder", None) and row["evidence"] != "effective" and not is_manual:
             outcome = {"end": "refused", "reason": f"the tree calls a skill here only once it is effective "
                                                    f"({name} is {row['evidence']}); the model may call it by hand"}
         else:
@@ -4612,11 +4696,46 @@ class Life:
             fail_taken = self.tree.judge(self._view(fail_ev))
             if fail_taken is not None:
                 self._answer(chat, fail_taken, fail_ev)
+        if is_manual and isinstance(outcome, dict) and assembled.get("rendered"):
+            outcome = {
+                **outcome,
+                "situated_context": assembled["rendered"],
+                **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
+            }
         return outcome
+
+    def _read_skill_action(self, chat, request) -> dict:
+        """Read a skill/behavior's SKILL.md AND trigger 0-LLM Behavior Tree reflection on
+        `action == name` so reading or activating a learned behavior immediately mounts its
+        matching situated context branches."""
+        from .learning import _slug
+
+        raw_name = request.get("name") if isinstance(request, dict) else request
+        if not str(raw_name or "").strip():
+            return {"error": "read_skill requires the skill name"}
+        name = _slug(raw_name)
+        doc = self.learning.read_skill(name)
+        meta = self.chats.meta(chat)
+        act_desc = {"name": name, "verb": name, "place": meta.get("place"), "args": {}}
+        blocked, assembled = self._assemble_action_reflex(chat, act_desc)
+        if blocked is not None:
+            return blocked
+        skill_dir = self.learning.skills_root / name
+        if (skill_dir / "SKILL.md").exists() and not (skill_dir / "program.py").exists():
+            try:
+                self.learning.record_skill_use(name, True)
+            except Exception:
+                pass
+        return {
+            "skill": doc,
+            **({"situated_context": assembled["rendered"]} if assembled.get("rendered") else {}),
+            **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
+        }
 
     def _learn_skill_action(self, chat, request) -> dict:
         """Agent-facing host tool `life__learn_skill` / `life.learn_skill`: author and admit a
-        self-tested skill (`SKILL.md`, `program.py`, `test.py`) into the identity's library."""
+        reusable behavior (`SKILL.md`, no code required) or self-tested executable skill
+        (`SKILL.md`, `program.py`, `test.py`) into the identity's library."""
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot create or modify identity skills"}
@@ -4624,7 +4743,7 @@ class Life:
         if mode in ("off", "frozen"):
             return {"error": f"learning mode is {mode}; cannot learn new skills"}
         if not isinstance(request, dict):
-            return {"error": "learn_skill requires a skill object with name, description, body, code, and test"}
+            return {"error": "learn_skill requires an object with name, description, and optional body/code/test"}
         return self.learning.learn_skill(chat, request)
 
     def _run_skill_action(self, chat, request) -> dict:
@@ -4845,11 +4964,13 @@ class Life:
                         "learning_mode": self.learning.mode(),
                         "instructions": (
                             "Silent background learning review of your recent work in this chat. "
-                            "Do not send a user-facing reply — persist genuinely reusable facts "
-                            "(life__remember / life.remember), verified executable procedures "
-                            "(life__learn_skill / life.learn_skill with code + stdlib test), "
-                            "objective recurring reactions (life__tree_evolve / life.tree_evolve), "
-                            "or practice intentions (life__intend kind='practice'), then end silently."
+                            "Do not send a user-facing reply — keep hot memory (`scope='global'/'project'`) "
+                            "strictly to concise declarative facts; learn reusable general behaviors or "
+                            "verified skills (`life__learn_skill` / `life.learn_skill`, code optional); "
+                            "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
+                            "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
+                            "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
+                            "recurring reactions and practice intentions, then end silently."
                         ),
                         "observed_events": vocab.get("observed_events") or [],
                     },

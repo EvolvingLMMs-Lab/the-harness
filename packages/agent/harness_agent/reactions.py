@@ -1346,25 +1346,54 @@ class Tree:
                 self._save_stats()
             return res
 
-    def assemble_context(self, view: dict) -> dict[str, Any]:
+    def assemble_context(
+        self,
+        view: dict,
+        *,
+        record_use: bool = False,
+        exclude_nodes: set[str] | frozenset[str] | None = None,
+    ) -> dict[str, Any]:
         """Run one zero-LLM canonical tick from `root` collecting all active `inject` leaves
-        (across Parallel, Selector, and Sequence subtrees) into deduplicated working context."""
+        (across Parallel, Selector, and Sequence subtrees) into deduplicated working context.
+        When `exclude_nodes` is provided, the full tree still evaluates cleanly (preserving
+        Selector override semantics), while already-injected leaves are skipped from output
+        and usage recording."""
         res = self.tick(
             view,
             accept=lambda n: isinstance(n.get("do"), dict) and "inject" in n["do"],
             record_use=False,
         )
+        excluded = set(exclude_nodes or ())
         providers: list[str] = []
         texts: list[str] = []
         memories: list[str] = []
         skills: list[str] = []
         matched_nodes: list[str] = []
+        all_matched_nodes: list[str] = []
+        applied_items: list[dict[str, Any]] = []
         seen_prov: set[str] = set()
         seen_text: set[str] = set()
         seen_mem: set[str] = set()
         seen_skill: set[str] = set()
+        now = float(view.get("now") if view.get("now") is not None else time.time())
+        recorded_any = False
         for item in res.contexts:
-            matched_nodes.append(item["node"])
+            nname = item["node"]
+            all_matched_nodes.append(nname)
+            if nname in excluded:
+                continue
+            matched_nodes.append(nname)
+            applied_items.append(item)
+            if record_use:
+                with self._lock:
+                    st = self._node_stats(nname)
+                    st["uses"] = int(st.get("uses") or 0) + 1
+                    st["last"] = now
+                    node_obj = self._by_name.get(nname)
+                    if node_obj is not None:
+                        node_obj["uses"] = st["uses"]
+                        node_obj["last"] = now
+                    recorded_any = True
             for p in item.get("providers") or ():
                 if p not in seen_prov:
                     seen_prov.add(p)
@@ -1381,13 +1410,17 @@ class Tree:
                 if s not in seen_skill:
                     seen_skill.add(s)
                     skills.append(s)
+        if recorded_any:
+            with self._lock:
+                self._save_stats()
         return {
             "providers": providers,
             "texts": texts,
             "memory": memories,
             "skills": skills,
             "nodes": matched_nodes,
-            "items": res.contexts,
+            "all_nodes": all_matched_nodes,
+            "items": applied_items,
         }
 
     def judge(self, view: dict) -> dict[str, Any] | None:

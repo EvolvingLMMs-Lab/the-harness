@@ -50,7 +50,7 @@ ENTRY_CHARS, MEMORY_CHARS = 1200, 64000
 HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
-MEMORY_SCOPES = ("private", "project", "chat")
+MEMORY_SCOPES = ("private", "project", "chat", "scoped")
 RECALL_HALF_LIFE_DAYS = 30.0
 TEMPLATES = {
     "SOUL.md": "# Soul\n\n<!-- Personality, tone and limits. Read at the start of every turn; edit freely. -->\n",
@@ -218,7 +218,7 @@ def _norm_memory_scope(scope) -> str:
     if value == "global":
         return "private"
     if value not in MEMORY_SCOPES:
-        raise ValueError("a memory's scope is private (global), project, or chat")
+        raise ValueError("a memory's scope is private (global), project, chat, or scoped")
     return value
 
 
@@ -299,6 +299,8 @@ def _entry_visible(entry, *, chat=None, place=None, private=True) -> bool:
         return True
     scope = entry.get("scope", "private")
     if scope == "private":
+        return bool(private)
+    if scope == "scoped":
         return bool(private)
     if scope == "project":
         return bool(private) and place is not None and entry.get("place") == place
@@ -603,6 +605,8 @@ class Identity:
                 bucket = (0, "Global")
             elif scope == "project":
                 bucket = (1, f"Project: {row.get('place') or 'unknown'}")
+            elif scope == "scoped":
+                bucket = (3, "Scoped (on-demand)")
             else:
                 bucket = (2, f"Chat: {row.get('chat') or 'unknown'}")
             by_group.setdefault(bucket, []).append(row)
@@ -647,7 +651,7 @@ class Identity:
             rows.extend(self._all_entries(archived=True))
         entries = {}
         # Prefer active over archived and project over private if keys ever collide in a project view.
-        rank = {"private": 1, "chat": 2, "project": 3}
+        rank = {"scoped": 0, "private": 1, "chat": 2, "project": 3}
         scored = []
         for row in rows:
             if not _entry_visible(row, chat=chat, place=place, private=private):
@@ -672,8 +676,16 @@ class Identity:
         current project) plus compact 1-line index stubs for overflow and an archive count."""
         state = read(self.directory / "memory" / ".state.json", {"revision": 0})
         rev = int(state.get("revision") or 0)
-        visible_active = [r for r in self._all_entries(archived=False)
-                          if _entry_visible(r, chat=chat, place=place, private=private)]
+        visible_active = [
+            r for r in self._all_entries(archived=False)
+            if r.get("scope") != "scoped"
+            and _entry_visible(r, chat=chat, place=place, private=private)
+        ]
+        scoped_count = sum(
+            1 for r in self._all_entries(archived=False)
+            if r.get("scope") == "scoped"
+            and _entry_visible(r, chat=chat, place=place, private=private)
+        )
         archived_count = sum(1 for r in self._all_entries(archived=True)
                              if _entry_visible(r, chat=chat, place=place, private=private))
 
@@ -742,6 +754,7 @@ class Identity:
                 "hot_limit": hot_limit,
                 "index_chars": used_idx,
                 "total_active": len(visible_active),
+                "scoped": scoped_count,
                 "overflow": len(overflow),
                 "archived": archived_count,
             },

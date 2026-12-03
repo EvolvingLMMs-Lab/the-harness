@@ -89,12 +89,14 @@ TEST_SECONDS = 120
 
 REVIEW = """You review a stretch of your own work in the background, governed by your SOUL.md and the live
 vocabulary in `you_know`. You may return EITHER a single-item legacy object (`{"propose": ...}`) OR a
-multi-axis object combining independent axes worth keeping:
+multi-axis object combining independent axes worth keeping (any of `memory`, `skill`, or `tree_evolve`
+may be a single object or a list of objects):
 {
-  "memory": {"key":"specific fact","text":"what to remember","scope":"project|global"},
-  "skill": {"name":"snake_case_name","description":"one line: when to use it","body":"how to do it, for SKILL.md",
-            "code":"Python defining main(event=None, **args) or a function named like the skill",
-            "test":"Python using stdlib only that calls the function and raises when it does not work"},
+  "memory": {"key":"short_key","text":"concise declarative fact (global/project) or situated rules (scoped)","scope":"project|global|scoped"},
+  "skill": {"name":"snake_case_name","description":"one line: when to use this general behavior or skill",
+            "body":"general cross-project guidance for SKILL.md",
+            "code":"optional Python defining main(event=None, **args) (omit for non-code behaviors)",
+            "test":"optional stdlib Python test (required only when `code` is provided)"},
   "tree_evolve": {"op":"add|edit|move|wrap|enable|disable|remove","name":"short","about":"condition -> answer",
                   "kind":"leaf|selector|sequence|parallel","policy":"collect|all|any","decorator":null,
                   "when":CONDITION,"do":ANSWER,"parent":"root|dispatch|awake_own|paced_own|<composite>",
@@ -102,20 +104,33 @@ multi-axis object combining independent axes worth keeping:
   "practice": {"what":"what you did badly and want to practise","minutes":20}
 }
 Omit any axis that has nothing genuinely reusable (or return {"propose":"nothing","why":"..."}).
-Capture exact reusable domain specifications, formulas, rules, or lessons learned in `memory` (use `scope:"global"`
-when useful across chats, `scope:"project"` when specific to one place). A skill records a reusable verified
-procedure, not a one-off change. A reaction is for an objective recurring condition (such as filtering repeated
-zero-action noise events with `{"nothing": true}` or automating a verified skill) using ONLY facts, places, event
-kinds, and skills from `you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing
-memory key to update outdated facts."""
+Keep `memory` with `scope:"global"` or `scope:"project"` STRICTLY to concise declarative facts (who/where/what).
+When you learned a reusable task/workflow, author a general cross-project behavior in `skill` (code optional).
+Put situation-specific style rules, playbooks, or gotchas in `memory` with `scope:"scoped"` (0 tokens until
+mounted) and attach them via `tree_evolve` `inject` leaves/subtrees (`do: {"inject": {"memory": ["<key>"]}}` or
+`{"inject": {"text": "..."}}`), composing dimensions freely across `action` (learned behavior name), `chat_place`,
+`hour`/`weekday`, and `chat_others` using `Parallel` (superposition) and `Selector` (specific overrides general).
+Also use `tree_evolve` for objective recurring reactions using ONLY facts, places, event kinds, and skills from
+`you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing memory key to update."""
 
 MEMORY_CONSOLIDATE = """I am consolidating my active memory entries during quiet maintenance.
-Given active entries grouped by scope/place, identify exact/semantic duplicates or superseded/obsolete facts.
+Given active entries grouped by scope/place, identify:
+1. Exact/semantic duplicates to merge (`merge`);
+2. Superseded/obsolete entries to archive (`archive`);
+3. Hot entries (`private`/`project`) that mix declarative facts with long situational rules, style guides,
+   checklists, or gotchas (`extract_context`) — split each into:
+   - a concise declarative fact kept in hot memory (`fact_key`, `fact_text`),
+   - an optional general reusable behavior (`skill`: `{name, description, body}`),
+   - one or more cold `scoped` memory entries (`scoped_memories`: `[{key, text}]`, 0 tokens until mounted),
+   - one or more Behavior Tree `tree_evolve` nodes (`tree_nodes`: `[{op:"add", name, about, kind, policy?, parent?, when, do}]`)
+     that mount those `scoped` memories on the right dimension(s) (`action`, `chat_place`, `hour`/`weekday`, etc.).
 Return one JSON object:
 {"merge":[{"into":"surviving key","scope":"private|project","place":null,"from":["old key"],"text":"concise merged fact (<= 1200 chars)"}],
- "archive":[{"key":"stale key","scope":"private|project","place":null,"reason":"brief reason"}]}
+ "archive":[{"key":"stale key","scope":"private|project","place":null,"reason":"brief reason"}],
+ "extract_context":[{"from_key":"mixed key","scope":"private|project","place":null,"fact_key":"short_fact_key","fact_text":"concise declarative fact",
+                     "skill":null,"scoped_memories":[{"key":"scoped_key","text":"situational rules"}],"tree_nodes":[...]}]}
 Only merge entries within the SAME scope and place. Never invent facts or drop distinct useful information.
-If nothing needs consolidation, return {"merge":[],"archive":[]}."""
+If nothing needs consolidation, return {"merge":[],"archive":[],"extract_context":[]}."""
 
 
 def _slug(name) -> str:
@@ -485,6 +500,8 @@ class Learning:
         if not isinstance(proposal, dict):
             return {"propose": "nothing"}
         # Multi-axis decoupled output: evaluate each axis independently when `propose` is omitted.
+        # Support either a single dict or a list of dicts per axis (e.g. fact + scoped memory, or
+        # composite subtree + inject leaves) executed in order: memory -> skill -> tree_evolve -> practice.
         if "propose" not in proposal and any(k in proposal for k in ("memory", "skill", "tree_evolve", "reaction", "practice")):
             results = {}
             for axis, kind in (("memory", "memory"), ("skill", "skill"), ("tree_evolve", "tree_evolve"),
@@ -492,6 +509,14 @@ class Learning:
                 sub = proposal.get(axis)
                 if isinstance(sub, dict) and sub:
                     results[axis] = self.take(chat, {"propose": kind, **sub}, place=place, private=private)
+                elif isinstance(sub, list) and sub:
+                    items = [
+                        self.take(chat, {"propose": kind, **entry}, place=place, private=private)
+                        for entry in sub[:12]
+                        if isinstance(entry, dict) and entry
+                    ]
+                    if items:
+                        results[axis] = items
             return results or {"propose": "nothing"}
         kind = proposal.get("propose")
         if kind == "skill":
@@ -558,6 +583,8 @@ class Learning:
             raw_scope = str(proposal.get("scope") or "").strip().lower()
             if not private:
                 eff_scope, eff_place = "chat", None
+            elif raw_scope == "scoped":
+                eff_scope, eff_place = "scoped", None
             elif raw_scope in ("global", "private"):
                 eff_scope, eff_place = "private", None
             elif place:
@@ -578,16 +605,45 @@ class Learning:
         return {"propose": "nothing"}
 
     def learn_skill(self, chat, proposal) -> dict:
-        """A skill with its program and test: its own test runs first; passed, it takes effect
-        at once (or waits for the owner with review_first)."""
+        """Admit either:
+        - an executable skill (`SKILL.md` + `program.py` + `test.py`, self-tested in a fresh stdlib interpreter), or
+        - a reusable non-code behavior (`SKILL.md` only, e.g. `write_blog`, `review_pr`) that becomes a first-class
+          action in the agent's growing repertoire and triggers Behavior Tree context branches when invoked."""
         from harness.runtime.learning.learner import candidate
 
-        name = _slug(proposal.get("name"))
+        raw_name = str(proposal.get("name") or "").strip()
+        if not raw_name:
+            return {"propose": "nothing", "why": "a skill/behavior needs a name"}
+        name = _slug(raw_name)
+        desc = str(proposal.get("description") or "").strip()
+        body = str(proposal.get("body") or "").strip()
         code, test = str(proposal.get("code") or ""), str(proposal.get("test") or "")
-        if not code.strip() or not test.strip():
-            return {"propose": "nothing", "why": "a skill needs its program and its test"}
+        has_code, has_test = bool(code.strip()), bool(test.strip())
+        if has_code != has_test:
+            return {"propose": "nothing", "why": "an executable skill needs both its program (`code`) and its stdlib `test`"}
+        if not has_code:
+            if not desc and not body:
+                return {"propose": "nothing", "why": "a behavior skill needs a description or body"}
+            evidence = "proposed" if self.mode() == "review_first" else "provisional"
+            folder = self.skills_root / name
+            folder.mkdir(parents=True, exist_ok=True)
+            atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body or desc))
+            existing_origin = read(folder / "origin.json", {}, recover=True)
+            save(folder / "origin.json", {
+                "chat": chat,
+                "time": self.life.clock(),
+                "source": "learned",
+                "kind": "behavior",
+                "evidence": evidence,
+                "uses": int(existing_origin.get("uses") or 0),
+                "last_used": existing_origin.get("last_used"),
+            })
+            level = "behavior" if evidence == "provisional" else "proposed (waits for review)"
+            self.life.chats.record(chat, "learned", kind="skill", name=name, evidence=level,
+                                   note=(desc or body)[:200])
+            return {"learned": name, "kind": "behavior", "evidence": evidence}
         try:
-            item = candidate("skill", name, code, test, summary=str(proposal.get("description") or "")[:300],
+            item = candidate("skill", name, code, test, summary=desc[:300],
                              source="passive", origin="model")
         except ValueError as error:
             return {"propose": "nothing", "why": str(error)}
@@ -607,14 +663,14 @@ class Learning:
                       why="its own test passed", pending=evidence == "proposed")
         folder = self.skills_root / name
         folder.mkdir(parents=True, exist_ok=True)
-        atomic_write(folder / "SKILL.md", skill_md(name, proposal.get("description") or name, proposal.get("body") or ""))
+        atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body))
         atomic_write(folder / "program.py", code.strip() + "\n")
         atomic_write(folder / "test.py", test.strip() + "\n")
-        save(folder / "origin.json", {"chat": chat, "time": self.life.clock(), "source": "learned"})
+        save(folder / "origin.json", {"chat": chat, "time": self.life.clock(), "source": "learned", "kind": "program"})
         level = "own test passed" if evidence == "provisional" else "proposed (waits for review)"
         self.life.chats.record(chat, "learned", kind="skill", name=name, evidence=level,
-                               note=str(proposal.get("description") or "")[:200])
-        return {"learned": name, "evidence": evidence}
+                               note=desc[:200])
+        return {"learned": name, "kind": "program", "evidence": evidence}
 
     # Outside skills.
 
@@ -669,10 +725,18 @@ class Learning:
             except ValueError:
                 continue
             origin = read(folder / "origin.json", {}, recover=True)
-            rows[folder.name] = {"name": folder.name, "description": parsed["description"],
-                                 "evidence": origin.get("evidence", "proposed"), "uses": 0, "success_rate": None,
-                                 "loaded": self.mode() != "off", "instructions_only": not (folder / "program.py").exists(),
-                                 "source": origin, "archived": False}
+            rows[folder.name] = {
+                "name": folder.name,
+                "description": parsed["description"],
+                "evidence": origin.get("evidence", "proposed"),
+                "uses": int(origin.get("uses") or 0),
+                "success_rate": None,
+                "loaded": self.mode() != "off",
+                "instructions_only": not (folder / "program.py").exists(),
+                "kind": origin.get("kind") or ("behavior" if not (folder / "program.py").exists() else "program"),
+                "source": origin,
+                "archived": False,
+            }
         for path in sorted((self.identity.library / "archive" / "skills").glob("*.py")) \
                 if (self.identity.library / "archive" / "skills").is_dir() else ():
             rows.setdefault(path.stem, {"name": path.stem, "evidence": "archived", "archived": True, "uses": 0,
@@ -680,15 +744,22 @@ class Learning:
         return sorted(rows.values(), key=lambda row: row["name"])
 
     def notes(self, chat, *, native_agent=False) -> str:
-        """Names and descriptions of its skills, for the model (the full text when used)."""
+        """Names and descriptions of learned behaviors & skills (invoking one via run_skill
+        activates it and triggers any matching Behavior Tree context branches)."""
         if self.mode() == "off":
             return ""
         rows = [row for row in self.skills() if not row.get("archived") and row.get("loaded", True)]
         if not rows:
             return ""
-        reader = "life__read_skill(name=...) / life__run_skill(name=..., args=...)" if native_agent else "life.read_skill(name) / life.run_skill(name, args)"
-        return f"Your skills (inspect or execute with {reader}):\n" + "\n".join(
-            f"- {row['name']}: {row.get('description') or ''} [{row['evidence']}]" for row in rows[:60])
+        runner = "life__run_skill(name=..., args=...)" if native_agent else "life.run_skill(name, args)"
+        return (
+            f"Your learned behaviors & skills (invoke with {runner} before doing a matching task "
+            f"so its Behavior Tree context branches activate automatically):\n"
+            + "\n".join(
+                f"- {row['name']}: {row.get('description') or ''} [{row.get('kind') or row['evidence']}]"
+                for row in rows[:60]
+            )
+        )
 
     def undo(self, name) -> dict:
         """Back to the previous version, or, with none, no longer loaded."""
@@ -757,19 +828,30 @@ class Learning:
         return {"approved": name}
 
     def record_skill_use(self, name: str, ok: bool, reason: str = "", seconds: float = 0.0) -> int:
-        """Record a real runtime skill execution in the learning library and check promotion."""
+        """Record a real runtime skill or behavior activation and check promotion."""
         if self.mode() in ("frozen", "off"):
             return 0
-        key = f"skills/{_slug(name)}.py"
+        slug = _slug(name)
+        key = f"skills/{slug}.py"
         learner = self.learner()
         row = learner.index().get(key)
-        if not row:
-            return 0
-        count = learner.record_uses(key, [(bool(ok), str(reason or ""), float(seconds or 0.0))],
-                                    revision=row.get("revision"))
-        if ok:
-            self.promote()
-        return count
+        if row:
+            count = learner.record_uses(key, [(bool(ok), str(reason or ""), float(seconds or 0.0))],
+                                        revision=row.get("revision"))
+            if ok:
+                self.promote()
+            return count
+        folder = self.skills_root / slug
+        if (folder / "SKILL.md").exists():
+            origin = read(folder / "origin.json", {}, recover=True)
+            uses = int(origin.get("uses") or 0) + 1
+            origin["uses"] = uses
+            origin["last_used"] = self.life.clock()
+            if ok and uses >= PROMOTE_USES and origin.get("evidence") in ("provisional", "proposed"):
+                origin["evidence"] = "effective"
+            save(folder / "origin.json", origin)
+            return uses
+        return 0
 
     def restore(self, name) -> dict:
         archive = self.identity.library / "archive"
@@ -836,8 +918,9 @@ class Learning:
 
         merged: list[str] = []
         archived: list[str] = []
+        extracted: list[str] = []
         if not hasattr(self.identity, "_all_entries") or not hasattr(self.identity, "archive_memory"):
-            return {"merged": merged, "archived": archived}
+            return {"merged": merged, "archived": archived, "extracted": extracted}
 
         # 1a. Exact-text duplicate dedup within same (scope, place, chat): keep newest, archive older.
         active = self.identity._all_entries(archived=False)
@@ -873,14 +956,16 @@ class Learning:
                     except ValueError:
                         pass
 
-        # 2. Bounded LLM consolidation only when active entries are numerous or exceed hot budget.
+        # 2. Bounded LLM consolidation when hot memory grows large or contains long mixed rule entries.
         active = self.identity._all_entries(archived=False)
-        total_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in active)
+        hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
+        hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
+        has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
         if (
             self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
             and not self._uses_acp_backend()
-            and (len(active) >= MEMORY_CONSOLIDATE_MIN_COUNT or total_chars > HOT_MEMORY_CHARS)
+            and (len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT or hot_chars > HOT_MEMORY_CHARS or has_long_hot)
         ):
             payload = [
                 {
@@ -890,11 +975,20 @@ class Learning:
                     "updated": r.get("updated"),
                     "text": r.get("text") or "",
                 }
-                for r in active if r.get("scope", "private") in ("private", "project")
+                for r in hot_active
             ]
-            if len(payload) >= 2:
+            if len(payload) >= 2 or has_long_hot:
                 try:
-                    plan = self._ask(MEMORY_CONSOLIDATE, json.dumps({"entries": payload}, ensure_ascii=False)[-48000:], MAIN)
+                    vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
+                    req = {
+                        "entries": payload,
+                        "you_know": {
+                            "places": vocab.get("places") or [],
+                            "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
+                            "tree": self.life.tree.describe(),
+                        },
+                    }
+                    plan = self._ask(MEMORY_CONSOLIDATE, json.dumps(req, ensure_ascii=False)[-48000:], MAIN)
                 except Exception:
                     plan = {}
                 if isinstance(plan, dict):
@@ -936,7 +1030,66 @@ class Learning:
                             archived.append(akey)
                         except ValueError:
                             pass
-        return {"merged": merged, "archived": archived}
+                    for item in (plan.get("extract_context") or [])[:6]:
+                        if not isinstance(item, dict):
+                            continue
+                        from_key = str(item.get("from_key") or "").strip()[:160]
+                        raw_sc = str(item.get("scope") or "private").strip().lower()
+                        sc = "private" if raw_sc == "global" else raw_sc
+                        pl = item.get("place") if sc == "project" else None
+                        fact_key = str(item.get("fact_key") or from_key).strip()[:160]
+                        fact_text = str(item.get("fact_text") or "").strip()[:1200]
+                        scoped_items = [s for s in (item.get("scoped_memories") or []) if isinstance(s, dict) and s.get("key") and s.get("text")]
+                        tree_nodes = [n for n in (item.get("tree_nodes") or []) if isinstance(n, dict) and n.get("name")]
+                        if not from_key or sc not in ("private", "project") or (sc == "project" and not pl) or not tree_nodes:
+                            continue
+                        if isinstance(item.get("skill"), dict) and item["skill"].get("name"):
+                            try:
+                                self.learn_skill(MAIN, item["skill"])
+                            except Exception:
+                                pass
+                        for sm in scoped_items[:8]:
+                            try:
+                                self.identity.remember(
+                                    str(sm["key"]).strip()[:160],
+                                    str(sm["text"]).strip()[:1200],
+                                    source="dream",
+                                    expected=self.identity.memory()["revision"],
+                                    scope="scoped",
+                                )
+                            except ValueError:
+                                pass
+                        admitted_any = False
+                        for node_spec in tree_nodes[:8]:
+                            res = self.take(MAIN, {"propose": "tree_evolve", **node_spec}, place=pl, private=True)
+                            if res.get("learned") or res.get("evolved"):
+                                admitted_any = True
+                        if admitted_any:
+                            if fact_key and fact_text:
+                                try:
+                                    self.identity.remember(
+                                        fact_key,
+                                        fact_text,
+                                        source="dream",
+                                        expected=self.identity.memory()["revision"],
+                                        scope=sc,
+                                        place=pl,
+                                    )
+                                except ValueError:
+                                    pass
+                            if fact_key != from_key:
+                                try:
+                                    self.identity.archive_memory(
+                                        from_key,
+                                        expected=self.identity.memory()["revision"],
+                                        scope=sc,
+                                        place=pl,
+                                        reason="split into declarative fact + Behavior Tree context",
+                                    )
+                                except ValueError:
+                                    pass
+                            extracted.append(from_key)
+        return {"merged": merged, "archived": archived, "extracted": extracted}
 
     def dream(self) -> dict:
         if self.mode() in ("frozen", "off"):
@@ -975,6 +1128,8 @@ class Learning:
             lines.append(f"- Memory merged: {', '.join(mem_res['merged'])}")
         if mem_res.get("archived"):
             lines.append(f"- Memory archived: {', '.join(mem_res['archived'])}")
+        if mem_res.get("extracted"):
+            lines.append(f"- Context extracted to Behavior Tree: {', '.join(mem_res['extracted'])}")
         audit = result.get("tree_audit") or {}
         if audit.get("promoted"):
             lines.append(f"- Tree nodes promoted: {', '.join(audit['promoted'])}")

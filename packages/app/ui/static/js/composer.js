@@ -509,7 +509,7 @@ async function loadScopedMention(app, scope, q, mySeq) {
             .filter((f) => !ql || `${f.title || ''} ${f.name} ${f.text || ''}`.toLowerCase().includes(ql))
         rows = files.slice(0, 14).map((f) => {
             const isArch = f.scope === 'memory_archive'
-            const tag = f.name === 'MEMORY.md' ? '' : (isArch ? tt('归档', 'Archive') : (f.mem_scope === 'project' ? tt('项目', 'Project') : tt('全局', 'Global')))
+            const tag = f.name === 'MEMORY.md' ? '' : (isArch ? tt('归档', 'Archive') : (f.mem_scope === 'project' ? tt('项目', 'Project') : (f.mem_scope === 'scoped' ? tt('按需', 'Scoped') : tt('全局', 'Global'))))
             const snip = memorySnippet(f.text) || f.name
             return {
                 icon: 'context',

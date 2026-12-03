@@ -99,13 +99,19 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "remember": (
-        "Store or update a persistent memory (reuse an existing key to update; never store secrets).",
+        "Store or update a persistent memory (reuse an existing key to update; never store secrets). "
+        "Keep global/project hot memories strictly to concise declarative facts (who/where/what). "
+        "Store situation-specific rules, style guides, or gotchas with scope='scoped' (0 tokens until mounted by a Behavior Tree inject node).",
         {
             "type": "object",
             "properties": {
                 "key": {"type": "string", "description": "Short unique memory key."},
-                "text": {"type": "string", "description": "Fact or preference text to remember."},
-                "scope": {"type": "string", "enum": ["global", "project", "chat"], "description": "Memory scope."},
+                "text": {"type": "string", "description": "Concise fact (global/project) or situated context text (scoped)."},
+                "scope": {
+                    "type": "string",
+                    "enum": ["global", "project", "chat", "scoped"],
+                    "description": "Memory scope: global/project/chat (hot facts) or scoped (cold on-demand, loaded only by Behavior Tree inject).",
+                },
             },
             "required": ["key", "text"],
             "additionalProperties": False,
@@ -117,7 +123,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "type": "object",
             "properties": {
                 "key": {"type": "string", "description": "Memory key to remove."},
-                "scope": {"type": "string", "enum": ["global", "project", "chat"], "description": "Optional scope."},
+                "scope": {"type": "string", "enum": ["global", "project", "chat", "scoped"], "description": "Optional scope."},
             },
             "required": ["key"],
             "additionalProperties": False,
@@ -375,8 +381,9 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
     ),
     "tree_evolve": (
         "Add, edit, move, wrap, enable, disable, or remove a node in the single-root Standard "
-        "Behavior Tree (or run git_* branch/merge/log ops). Supports selector/sequence/parallel "
-        "composites, decorators, inject context leaves, and skill leaves.",
+        "Behavior Tree (or run git_* branch/merge/log ops). Compose multi-dimensional dynamic "
+        "context across action, chat_place, hour/weekday, and audience using Parallel (orthogonal "
+        "superposition), Selector (specific overrides general), Sequence, and inject leaves.",
         {
             "type": "object",
             "properties": {
@@ -394,8 +401,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "kind": {"type": "string", "enum": ["selector", "sequence", "parallel", "leaf"], "description": "Standard BT node kind."},
                 "policy": {"type": "string", "enum": ["collect", "all", "any"], "description": "Parallel merge policy."},
                 "decorator": {"type": "object", "description": "Optional decorator: {inverter?, cooldown?, retry?, force_success?, subtree?}."},
-                "when": {"type": "object", "description": "Blackboard/event/action/outcome condition object."},
-                "do": {"type": "object", "description": "Action leaf: {skill, args?} | {inject: {providers?, text?, memory?, skills?}} | {wake} | {stop} | {remind} | {nothing}."},
+                "when": {"type": "object", "description": "Condition: {action: '<behavior>'} | {fact: 'chat_place'|'hour'|'weekday'|'chat_others'|..., is|gte|lte|in: ...} | {event: ...} | {all/any/not: [...]}."},
+                "do": {"type": "object", "description": "Action leaf: {inject: {memory?, text?, skills?, providers?}} | {skill, args?} | {wake} | {stop} | {remind} | {nothing}."},
                 "parent": {"type": "string", "description": "Parent composite node ('root', 'dispatch', 'awake_own', 'paced_own', or any nested composite)."},
                 "under": {"type": "string", "description": "Alias for parent."},
                 "before": {"type": "string", "description": "Optional sibling node name to insert before (higher priority)."},
@@ -423,41 +430,44 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "read_skill": (
-        "Read the full SKILL.md instructions for a named identity skill.",
+        "Read a learned skill/behavior's SKILL.md and trigger any matching Behavior Tree context branches for that action.",
         {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Skill name."},
+                "name": {"type": "string", "description": "Skill or behavior name."},
             },
             "required": ["name"],
             "additionalProperties": False,
         },
     ),
     "learn_skill": (
-        "Author and admit a reusable executable skill into your library (`SKILL.md`, `program.py`, `test.py`). "
-        "The host runs `test` in a fresh stdlib interpreter before admitting; failing tests are rejected.",
+        "Learn and admit either a reusable general behavior (`SKILL.md`, no code required) or a "
+        "self-tested executable skill (`SKILL.md`, `program.py`, `test.py`). Invoking a learned "
+        "behavior via `life__run_skill` emits it as a first-class `action` so Behavior Tree context "
+        "branches activate automatically.",
         {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Short snake_case skill name."},
-                "description": {"type": "string", "description": "One-line summary of when to use the skill."},
-                "body": {"type": "string", "description": "Concise SKILL.md usage documentation."},
-                "code": {"type": "string", "description": "Python module defining main(event=None, **args) (stdlib only)."},
-                "test": {"type": "string", "description": "Python stdlib self-test calling main(...) and raising on failure."},
+                "name": {"type": "string", "description": "Short snake_case behavior or skill name."},
+                "description": {"type": "string", "description": "One-line summary of when to use this behavior or skill."},
+                "body": {"type": "string", "description": "General cross-project instructions/playbook for SKILL.md (project-specific rules belong in scoped memory + Behavior Tree inject branches)."},
+                "code": {"type": "string", "description": "Optional Python module defining main(event=None, **args) (stdlib only)."},
+                "test": {"type": "string", "description": "Optional Python stdlib self-test (required only when `code` is provided)."},
             },
-            "required": ["name", "description", "code", "test"],
+            "required": ["name", "description"],
             "additionalProperties": False,
         },
     ),
     "run_skill": (
-        "Execute a verified learned skill in this chat's bound place, recording real usage and success rate "
-        "toward skill promotion (`effective`) and automatic Behavior Tree compilation.",
+        "Activate a learned behavior or execute a learned program skill in this chat's bound place. "
+        "Always runs 0-LLM Behavior Tree reflection on `action == name` so matching situated context "
+        "branches (action, place, time, selector overrides) inject automatically.",
         {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "Learned skill name to execute."},
-                "args": {"type": "object", "description": "Optional keyword arguments passed to the skill entrypoint."},
-                "event": {"type": "object", "description": "Optional triggering event payload passed to main(event, **args)."},
+                "name": {"type": "string", "description": "Learned behavior or skill name to invoke."},
+                "args": {"type": "object", "description": "Optional keyword arguments."},
+                "event": {"type": "object", "description": "Optional triggering event payload."},
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -552,6 +562,7 @@ class Session:
         self.notes = None
         self.assemble_context = None
         self._current_action: dict | None = None
+        self._turn_injected_nodes: set[str] = set()
         self.extras = {}
         self.tasks_for = None
         self.on_live = None
@@ -781,6 +792,7 @@ class Session:
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
             "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), calendar, norms, skills, artifacts, passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent Commons (`life__commons`), tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
+            "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what). When learning a reusable task, author a general behavior via `life__learn_skill` (code optional) and mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + `life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with Parallel/Selector); invoke learned behaviors with `life__run_skill` before doing matching work.",
             "- On internal thought continuations (not a direct message from someone), plain text stays private by default; call `life__send(text=...)` only when you choose to message this conversation, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status (`end_turn_silent` is also supported for an immediate silent exit).",
         ])
 
@@ -797,9 +809,14 @@ class Session:
                 "  behavior tree), memory, scoped per-place collaboration norms (`life__norm`), persistent open",
                 "  threads/ideas/intentions (`life__intend`), calendar, persona, place policy, artifacts,",
                 "  passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent",
-                "  Commons (`life__commons`), executable skills (`life__learn_skill`, `life__run_skill`,",
+                "  Commons (`life__commons`), behaviors & skills (`life__learn_skill`, `life__run_skill`,",
                 "  `life__read_skill`), tree evolution (`life__tree_evolve`), and explicit expression",
                 "  (`life__send`, `life__react`, `life__set_presence`).",
+                "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what).",
+                "  When learning a reusable task, author a general behavior via `life__learn_skill` (code optional)",
+                "  and mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + `life__tree_evolve`",
+                "  `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with",
+                "  Parallel/Selector); invoke learned behaviors with `life__run_skill` before doing matching work.",
             ]
             if not in_shared:
                 lines.extend([
@@ -841,9 +858,9 @@ class Session:
             '- life.react(reaction="👌", target_seq=None) -> attach a lightweight reaction onto a message here',
             '- life.set_presence(text="...") -> update or clear your peripheral ambient status (never posts to chat)',
             '- life.end_turn_silent(reason="") -> end an autonomous turn silently without sending a visible reply',
-            "- life.remember(key, text, scope=None) -> memory dict (store stable preferences/facts, never secrets;",
-            '  in a project chat scope defaults to "project", use scope="global" for cross-project preferences;',
-            "  reuse an existing key to update outdated facts instead of duplicating)",
+            "- life.remember(key, text, scope=None) -> memory dict (keep global/project strictly to concise",
+            '  declarative facts; use scope="scoped" for situation-specific rules/gotchas mounted by Behavior Tree',
+            "  inject branches so they cost 0 tokens when inactive; reuse existing keys to update)",
             "- life.forget(key, scope=None) -> memory dict",
             '- life.recall(query, limit=8, include_archive=True) -> {"matches": [...]} (search all visible active,',
             "  overflow, and archived memories scoped to this chat/project)",
@@ -875,9 +892,9 @@ class Session:
         if "read_skill" in self.extras and self._has_identity_skills():
             tool_lines.append('- life.read_skill(name) -> {"skill": text}')
         if "learn_skill" in self.extras and self.authority != "other":
-            tool_lines.append('- life.learn_skill(name, description, body="", code="", test="") -> self-test & admit a reusable skill')
+            tool_lines.append('- life.learn_skill(name, description, body="", code="", test="") -> learn a general behavior (code optional) or self-tested executable skill')
         if "run_skill" in self.extras and self.authority != "other":
-            tool_lines.append('- life.run_skill(name, args=None, event=None) -> run a learned skill and record usage toward promotion')
+            tool_lines.append('- life.run_skill(name, args=None, event=None) -> activate a learned behavior (triggering its Behavior Tree context branches) or run a program skill')
         if self.place is not None and bool(self.place.get("verbs")):
             tool_lines.append("- life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space")
         return "\n".join([
@@ -948,7 +965,13 @@ class Session:
                          + json.dumps(mem_payload, ensure_ascii=False))
         if callable(self.assemble_context) and isinstance(self._current_action, dict):
             try:
-                assembled = self.assemble_context(self._current_action) or {}
+                sig = inspect.signature(self.assemble_context)
+                kw = {}
+                if "record_use" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                    kw["record_use"] = True
+                    kw["exclude_nodes"] = set(self._turn_injected_nodes)
+                assembled = self.assemble_context(self._current_action, **kw) or {}
+                self._turn_injected_nodes.update(assembled.get("nodes") or ())
                 rendered = str(assembled.get("rendered") or "").strip()
                 if rendered and rendered not in note_text_str:
                     parts.append(rendered)
@@ -978,8 +1001,8 @@ class Session:
             else:
                 norm = str(scope).strip().lower()
                 eff_scope = "private" if norm == "global" else norm
-            if eff_scope not in ("private", "project", "chat"):
-                raise ValueError("scope is global (private), project, or chat")
+            if eff_scope not in ("private", "project", "chat", "scoped"):
+                raise ValueError("scope is global (private), project, chat, or scoped")
             if in_shared and eff_scope != "chat":
                 raise ValueError("what other people say here can only be remembered for this chat")
             if eff_scope == "project" and not self.bound_place:
@@ -1765,6 +1788,7 @@ class Session:
         if self.stopping:
             raise Interrupted(self.stopping)
         run = self._ensure_run()
+        self._turn_injected_nodes.clear()
         self._turn_event.clear()
         self._turn_outcome = None
         self._last_error = None
