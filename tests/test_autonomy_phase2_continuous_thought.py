@@ -146,6 +146,15 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         self.assertIn("I just finished what I was doing", msgs[-1]["content"])
         self.assertNotIn("Message from the user:", _flat_messages(en_model.recorded[0]))
 
+        # Default active_idle prefill stem must frame pure endogenous free time (zero patrol bias)
+        zh_idle = sess_zh._prefill_thought_stem(["open quiet time"], [], None)
+        en_idle = sess_en._prefill_thought_stem(["open quiet time"], [], None)
+        self.assertIn("归我自己", zh_idle)
+        self.assertNotIn("动静", zh_idle)
+        self.assertNotIn("看看周边", zh_idle)
+        self.assertIn("entirely mine", en_idle)
+        self.assertNotIn("look around", en_idle.lower())
+
     def test_02_pure_causal_turn_settled_fires_once_and_saturates_without_loop(self):
         """After a Ghost Bot finishes an owner turn, pure causal turn.settled immediately
         triggers thought_momentum once; when it settles quietly, zero extra wakes occur."""

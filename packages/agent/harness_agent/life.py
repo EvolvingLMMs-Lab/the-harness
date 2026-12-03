@@ -216,6 +216,7 @@ class Life:
         self._oriented = bool(saved.get("oriented"))
         self._started_at = self.clock()
         self._last_activity_at = float(saved.get("last_activity_at") or self._started_at)
+        self._idle_settled = bool(saved.get("idle_settled"))
         self._empty_wake_streak = 0
         self._empty_wake_until = 0.0
         self._skill_escalate_cooldowns = {}    # node_name -> last skill escalation timestamp
@@ -981,7 +982,16 @@ class Life:
                                    "asleep_since": self.asleep_since,
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
+                                   "idle_settled": self._idle_settled,
                                    **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {})})
+
+    def _mark_active(self, now: float | None = None) -> None:
+        """Record real substantive activity: clear the rising-edge idle-settled latch
+        and any backoff window, and advance `_last_activity_at`."""
+        self._idle_settled = False
+        self._empty_wake_streak = 0
+        self._empty_wake_until = 0.0
+        self._last_activity_at = self.clock() if now is None else float(now)
 
     def status(self) -> dict:
         budget_ok = self.identity.budget_available()
@@ -1107,9 +1117,7 @@ class Life:
         if meta.get("kind") == "new" and not meta.get("workspace_locked"):
             self.chats.update(chat, workspace_locked=True)
         if not self.paused:
-            self._last_activity_at = self.clock()
-            self._empty_wake_streak = 0
-            self._empty_wake_until = 0.0
+            self._mark_active()
             self.record_owner_active(True)
             self.tree.judge(self._view({"kind": "owner.message", "scope": "internal",
                                         "data": {"text": text, "channel": channel}}))
@@ -1136,6 +1144,7 @@ class Life:
         cid = str(client_id).strip() if client_id else None
         session = self.sessions.get(chat)
         if session is not None and chat in self.busy and session.steer(text, files=attached, client_id=cid):
+            self._mark_active()
             return {"steered": True, "chat": chat}
         return self.say(chat, text, wait=False, files=files, client_id=cid)
 
@@ -1469,7 +1478,11 @@ class Life:
         if chat is None:
             chat = f"place-{place}" + (f"-{str(thing).replace(':', '-')}" if thing else "")
             self.chats.ensure(chat, kind="place", title=title, place=place, thing=thing)
-        return chat, {"others": bool(thing and not str(thing).startswith("private:")) or bool(data.get("others"))}
+        return chat, {
+            "others": bool(thing and not str(thing).startswith("private:"))
+            or bool(data.get("others"))
+            or row.get("kind") == "commons"
+        }
 
     def _own(self, place, entry) -> bool:
         """Its own messages and what its own actions caused never trigger its reactions."""
@@ -1667,10 +1680,17 @@ class Life:
                  "own": own, "others": how.get("others")}
         if not (scope == "internal" and kind in ("place.online", "place.offline")):
             self.waiting.setdefault(chat, []).append(event)
-        if scope == "world" and not own:
-            self._last_activity_at = self.clock()
-            self._empty_wake_streak = 0
-            self._empty_wake_until = 0.0
+        # Only genuinely relevant world events (main-chat events, direct @mentions/addressed
+        # messages, or personal non-shared places) reset the idle-settled latch. Unaddressed
+        # background chatter between other participants in shared rooms must never disturb
+        # a settled idle state in `main`.
+        relevant_world = bool(
+            scope == "world"
+            and not own
+            and (chat == MAIN or event.get("addressed") or not how.get("others"))
+        )
+        if relevant_world:
+            self._mark_active()
         self._persist()
         if not self.paused:
             self._route(chat, event)
@@ -1870,7 +1890,10 @@ class Life:
             "calendar_active_block": bool(cal_slot.get("calendar_active_block")),
             "upcoming_blocks_today": int(cal_slot.get("upcoming_blocks_today") or 0),
             "free_slot_minutes": int(cal_slot.get("free_slot_minutes") or 0),
-            "idle_backoff_ok": bool(t >= float(getattr(self, "_empty_wake_until", 0.0))),
+            "idle_backoff_ok": bool(
+                not bool(getattr(self, "_idle_settled", False))
+                and t >= float(getattr(self, "_empty_wake_until", 0.0))
+            ),
             "working_in": sorted({self.places[p].kind for p in busy_places if p in self.places}),
             "has_pending_work": has_pending_work,
             "idle_seconds": idle_seconds,
@@ -2505,9 +2528,7 @@ class Life:
         # Evaluate rising-edge situation leaves directly from the Behavior Tree (`desktop_yield`,
         # `sleep_entered`, `dreaming`, `active_idle`, and any user/agent-created fact nodes).
         for taken in self.tree.judge_situations(self._view(now=now), self.held):
-            if taken["node"] == "active_idle":
-                self._last_activity_at = now
-            elif taken["node"] == "sleep_entered":
+            if taken["node"] == "sleep_entered":
                 self._sleep_notified = True
             self._answer(MAIN, taken)
 
@@ -2890,6 +2911,7 @@ class Life:
             }
             taken = self.tree.judge(self._view(ev))
             if taken is not None:
+                self._mark_active(now)
                 if row.get("status") == "incubating" or row.get("kind") == "idea":
                     row["status"] = "active"
                     row["last_dispatched"] = now
@@ -3653,9 +3675,7 @@ class Life:
                 "others": False,
             }
             self.waiting.setdefault(MAIN, []).append(ev)
-            self._last_activity_at = self.clock()
-            self._empty_wake_streak = 0
-            self._empty_wake_until = 0.0
+            self._mark_active()
             self._persist()
             if not self.paused:
                 self._route(MAIN, ev)
@@ -4583,8 +4603,7 @@ class Life:
                   "data": {"id": row["id"], "by": row["by"], "kind": row["kind"], "title": row["title"]}}
             taken = self.tree.judge(self._view(ev))
             if taken is not None:
-                self._empty_wake_streak = 0
-                self._empty_wake_until = 0.0
+                self._mark_active(now)
                 self.calendar.mark_due(row["id"], now)
                 target_chat = self._autonomous_target_chat(target_place, fallback_chat=row.get("chat"))
                 self.waiting.setdefault(target_chat, []).append(ev)
@@ -4729,7 +4748,7 @@ class Life:
         is_review_only = bool(job.data.get("review_only"))
         try:
             if job.kind == "owner":
-                self._last_activity_at = self.clock()
+                self._mark_active()
                 answer = session.turn(job.data["text"], channel=job.data.get("channel"),
                                       **({"expanded_text": job.data["expanded_text"]} if job.data.get("expanded_text") else {}),
                                       **({"command": job.data["command"]} if job.data.get("command") else {}),
@@ -4767,7 +4786,6 @@ class Life:
                 + list(job.data.get("trigger_events") or ())
                 + self.waiting.pop(chat, [])
             )
-            self._last_activity_at = self.clock()
             self._persist()
             recent, summary = self._split(events)
             wake_meta = {}
@@ -4817,13 +4835,13 @@ class Life:
                 and not has_substantive_work
             )
             if has_substantive_work:
-                self._empty_wake_streak = 0
-                self._empty_wake_until = 0.0
+                self._mark_active()
             elif idle_quiet:
-                self._empty_wake_streak = int(getattr(self, "_empty_wake_streak", 0)) + 1
-                backoff = min(1800.0, 180.0 * (2 ** (self._empty_wake_streak - 1)))
-                self._empty_wake_until = self.clock() + backoff
-            self._last_activity_at = self.clock()
+                # Rising-edge idle invariant: once an idle/momentum wake concludes with zero
+                # substantive work, latch settled so `active_idle` stays completely quiet (0
+                # polling, 0 token burn) until real new activity arrives.
+                self._idle_settled = True
+                self._persist()
             settled_extra = (
                 {"_settled_source": "send" if answer else "action"}
                 if (has_substantive_work and job.data.get("node") != "thought_momentum")

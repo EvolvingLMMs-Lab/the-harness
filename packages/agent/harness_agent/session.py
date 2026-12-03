@@ -1963,9 +1963,9 @@ class Session:
                 "I just noticed something new over there, so I want to take a look at what's going on..."
             )
         return (
-            "我安静待了一会儿了，现在我要随便看看周边有什么动静，或者想想接下来我要做什么……"
+            "现在没什么外事找我，这段时间完全归我自己——要是我心里正好有什么想琢磨、想写或想聊的就去做，没有就安心歇着……"
             if zh else
-            "I've been quiet for a bit, and now I want to look around or think about what I want to do next..."
+            "Nobody is waiting on me right now — this time is entirely mine. If there's something on my own mind I want to explore, make, or talk about, I can go for it; otherwise I can simply rest..."
         )
 
     def wake(self, why, events, *, summary=None, silent_only: bool = False, extra_context: dict | None = None):

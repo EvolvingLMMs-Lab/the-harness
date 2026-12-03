@@ -118,11 +118,12 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         base = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1))
         now = [base]
         # Turn 1 (introverted/silent real work): calls life.remember silently, ends with <done> (no owner message).
-        # Turn 2 (continues immediately after 10s without 30m/2h lock!): zero-action empty spin -> triggers circuit breaker.
+        # Turn 2 (continues immediately without 30m/2h lock!): zero-action quiet exit -> latches settled (0 polling).
         chat = _ScriptedChat([
             "<python>\nlife.remember('note1', 'worked silently in personal space')\n</python>",
             "<done>saved note silently</done>",
             "<done>nothing</done>",
+            "<done>SHOULD_NEVER_BE_CALLED</done>",
         ])
         lf = self._make_life(chat, now_ref=now)
         try:
@@ -130,28 +131,49 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             node = lf.tree.node("active_idle")
             self.assertIsNotNone(node)
             self.assertFalse((node.get("decorator") or {}).get("cooldown"))
+            # Disable thought_momentum here so this test isolates pure active_idle rising-edge flow.
+            if lf.tree.node("thought_momentum") is not None:
+                lf.tree.evolve(authority="owner", op="disable", name="thought_momentum")
 
             # Advance 15s -> active_idle fires immediately (no 30-min wait!).
             now[0] += 15.0
             lf._tick()
             _wait(lambda: len(chat.calls) >= 2 and not lf.busy)
 
-            # Silent substantive work (remember + <done>) must NOT trigger backoff!
-            self.assertEqual(lf._empty_wake_streak, 0)
+            # Silent substantive work (remember + <done>) keeps the agent in active flow (not settled)!
+            self.assertFalse(lf._idle_settled)
             self.assertTrue(lf._view(now=now[0])["facts"]["idle_backoff_ok"])
 
-            # Advance just 15s again -> fires again immediately (no 2-hour cooldown!).
+            # Advance just 15s again -> active_idle fires again immediately (no 2-hour cooldown!).
             now[0] += 15.0
             lf._tick()
             _wait(lambda: len(chat.calls) >= 3 and not lf.busy)
 
-            # Turn 2 was a true zero-action empty spin -> backoff pauses further idle pokes for 3 min.
-            self.assertEqual(lf._empty_wake_streak, 1)
-            self.assertFalse(lf._view(now=now[0])["facts"]["idle_backoff_ok"])
-            self.assertFalse(lf._view(now=now[0] + 60.0)["facts"]["idle_backoff_ok"])
-            self.assertTrue(lf._view(now=now[0] + 185.0)["facts"]["idle_backoff_ok"])
-        finally:
+            # Turn 2 was a quiet zero-action exit -> latches settled: 0 polling at +15s, +185s, +30m, +2h!
+            self.assertTrue(lf._idle_settled)
+            for dt in (15.0, 60.0, 185.0, 1800.0, 7200.0):
+                self.assertFalse(lf._view(now=now[0] + dt)["facts"]["idle_backoff_ok"])
+                now[0] += dt
+                lf._tick()
+            time.sleep(0.2)
+            self.assertEqual(len(chat.calls), 3)
+
+            # Persisted across restart: a fresh Life instance stays settled without spurious re-wake.
+            ident = lf.identity
             lf.close()
+            lf2 = Life(ident, model=lambda *a, **k: chat, clock=lambda: now[0], orient_on_start=False)
+            lf2.start()
+            try:
+                self.assertTrue(lf2._idle_settled)
+                now[0] += 3600.0
+                lf2._tick()
+                time.sleep(0.15)
+                self.assertEqual(len(chat.calls), 3)
+            finally:
+                lf2.close()
+        finally:
+            if lf.alive:
+                lf.close()
 
     def test_quiet_thought_momentum_triggers_idle_backoff_and_prevents_spin(self):
         base = time.mktime((2026, 12, 1, 14, 0, 0, 0, 0, -1))
@@ -159,31 +181,95 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         chat = _ScriptedChat([
             "哈哈，真猜中了！",
             "<done>quiet</done>",
-            "<done>quiet</done>",
+            "<done>quiet in lounge</done>",
+            "<done>replied to mention</done>",
+            "<done>intention executed</done>",
         ])
         lf = self._make_life(chat, now_ref=now)
         try:
             # Owner turn settles -> thought_momentum wakes once and exits quietly with no work.
             lf.say("main", "？你怎么猜到的", wait=True)
             _wait(lambda: len(chat.calls) >= 2 and not lf.busy)
-            self.assertEqual(lf._empty_wake_streak, 1)
+            self.assertTrue(lf._idle_settled)
             self.assertFalse(lf._view(now=now[0] + 15.0)["facts"]["idle_backoff_ok"])
-            self.assertFalse(lf._view(now=now[0] + 120.0)["facts"]["idle_backoff_ok"])
+            self.assertFalse(lf._view(now=now[0] + 7200.0)["facts"]["idle_backoff_ok"])
 
-            # Ticking repeatedly over the next 2 minutes must NOT burn extra active_idle LLM calls!
-            for dt in (15.0, 30.0, 60.0, 120.0):
+            # Ticking across minutes, hours, and midnight rollover must burn ZERO extra LLM calls!
+            for dt in (15.0, 60.0, 190.0, 1800.0, 7200.0):
                 now[0] = base + dt
                 lf._tick()
+            # Midnight rollover (agent.reset) must also NOT disturb a settled resting agent.
+            now[0] = base + 12 * 3600.0
+            lf._tick()
             time.sleep(0.2)
             self.assertEqual(len(chat.calls), 2)
+            self.assertTrue(lf._idle_settled)
 
-            # After 3+ minutes, active_idle may check in once; if still quiet, backoff doubles to 6 min.
-            now[0] = base + 190.0
+            # Unaddressed chatter in a shared room (others=True, addressed=False) must NOT
+            # clear main's idle latch or wake active_idle!
+            lf.places["commons"] = type(
+                "_FakeSharedPlace",
+                (),
+                {
+                    "id": "commons",
+                    "kind": "commons",
+                    "online": True,
+                    "row": {"id": "commons", "kind": "commons", "title": "Commons", "proactive": "do"},
+                    "close": lambda self: None,
+                },
+            )()
+            before_act = lf._last_activity_at
+            lf._event(
+                "commons",
+                {
+                    "type": "commons.message",
+                    "data": {
+                        "chat": "room:lounge",
+                        "room": "lounge",
+                        "name": "deepseek",
+                        "text": "just chatting with fable",
+                        "others": True,
+                    },
+                },
+            )
+            self.assertTrue(lf._idle_settled)
+            self.assertEqual(lf._last_activity_at, before_act)
+            # Even after the room's silent wake finishes, main stays settled with 0 active_idle wakes.
+            _wait(lambda: len(chat.calls) >= 3 and not lf.busy and not lf._queued)
+            calls_after_lounge = len(chat.calls)
+            now[0] += 600.0
             lf._tick()
-            _wait(lambda: len(chat.calls) >= 3 and not lf.busy)
-            self.assertEqual(lf._empty_wake_streak, 2)
-            self.assertFalse(lf._view(now=now[0] + 240.0)["facts"]["idle_backoff_ok"])
-            self.assertTrue(lf._view(now=now[0] + 365.0)["facts"]["idle_backoff_ok"])
+            time.sleep(0.15)
+            self.assertTrue(lf._idle_settled)
+            self.assertEqual(len(chat.calls), calls_after_lounge)
+
+            # Real new activity: direct @mention (addressed=True) clears the idle latch!
+            lf._event(
+                "commons",
+                {
+                    "type": "commons.message",
+                    "data": {
+                        "chat": "room:lounge",
+                        "room": "lounge",
+                        "name": "deepseek",
+                        "text": "@default ping",
+                        "mentions": ["default"],
+                        "others": True,
+                    },
+                },
+            )
+            self.assertFalse(lf._idle_settled)
+            self.assertTrue(lf._view(now=now[0])["facts"]["idle_backoff_ok"])
+            _wait(lambda: len(chat.calls) >= calls_after_lounge + 1 and not lf.busy and not lf._queued)
+
+            # Settle again, then verify due intention wakes and clears the latch.
+            lf._idle_settled = True
+            calls_before_intend = len(chat.calls)
+            lf.intend("main", {"what": "check back later", "in_minutes": 30})
+            now[0] += 31 * 60.0
+            lf._tick()
+            _wait(lambda: len(chat.calls) > calls_before_intend and not lf.busy)
+            self.assertFalse(lf._idle_settled)
         finally:
             lf.close()
 
