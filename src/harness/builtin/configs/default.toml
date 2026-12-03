@@ -13,6 +13,9 @@ cell_timeout_seconds = 600
 verifier = true
 # Programs run isolated where the machine allows user namespaces.
 isolation = "auto"
+compact_at_share = 0.80
+compact_at_tokens = 150000
+clear_results_after_minutes = 60
 
 [budget]
 max_model_calls = 60

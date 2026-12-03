@@ -287,9 +287,18 @@ def catalog(directory: Path, identifier: str, *, base_url: str | None = None, ke
             efforts = effort_levels(provider.backend, base, model_id)
         # Whether it reads images, where the provider says (OpenRouter's input modalities).
         modalities = (item.get("architecture") or {}).get("input_modalities")
+        raw_window = (
+            item.get("context_length")
+            or (item.get("top_provider") or {}).get("context_length")
+            or item.get("context_window")
+            or item.get("max_input_tokens")
+            or item.get("input_token_limit")
+        )
+        context_window = int(raw_window) if isinstance(raw_window, (int, float)) and not isinstance(raw_window, bool) and int(raw_window) > 0 else None
         models.append({"id": model_id, "name": item.get("display_name") or item.get("name") or model_id,
                        "efforts": efforts, "base_url": base if base != provider.base_url else None,
-                       **({"images": "image" in modalities} if isinstance(modalities, list) else {})})
+                       **({"images": "image" in modalities} if isinstance(modalities, list) else {}),
+                       **({"context_window": context_window} if context_window else {})})
     return models
 
 
@@ -371,6 +380,15 @@ def model_role(settings: dict, advanced: dict | None = None) -> dict:
     if settings.get("prices"):
         # The entry's prices (model_list.py), for this model only.
         role["prices"] = dict(settings["prices"])
+    raw_window = settings.get("context_window")
+    if isinstance(raw_window, (int, float)) and not isinstance(raw_window, bool) and int(raw_window) > 0:
+        role["context_window"] = int(raw_window)
+    elif provider is not None:
+        from .model_list import infer_context_window
+
+        inferred = infer_context_window(settings["model"])
+        if inferred:
+            role["context_window"] = inferred
     return role
 
 

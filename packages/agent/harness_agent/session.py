@@ -1443,6 +1443,32 @@ class Session:
                     self._apply_inline_title(extracted)
             self._event("model_reply", role="dialogue", text=reply_text, usage=usage)
             return
+        if ev == "compaction" and row.get("action") == "done":
+            summary = str(row.get("summary") or "").strip()
+            if summary:
+                self.state["summary"] = summary
+            before = int(row.get("messages_before") or 0)
+            after = int(row.get("messages") or 0)
+            compacted_count = max(0, before - after) if before >= after else after
+            self._event(
+                "compacted",
+                summary=summary,
+                messages=compacted_count,
+                auto=True,
+                **({"how": str(row["how"])} if row.get("how") else {}),
+            )
+            prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+            if prev_ctx:
+                self.state["context"] = {
+                    **prev_ctx,
+                    "context_tokens": None,
+                    "input_tokens": None,
+                    "source": "unknown",
+                    "time": time.time(),
+                }
+            self._sync_state_messages()
+            self._save()
+            return
         if ev in ("span_start", "span_update", "span_end", "mcp_submitted", "mcp_dispatched"):
             if ev == "span_start":
                 if row.get("lane") == "skill" and str(row.get("name") or "").strip() not in ("", "output", "status"):
@@ -2039,7 +2065,12 @@ class Session:
             run.cancel()
 
     def compact(self, instructions="") -> dict:
-        """Compact the conversation history into a summary (on-demand /compact)."""
+        """Compact the conversation history into a summary (on-demand /compact).
+
+        Preserves tool-call pairing on the kept tail and automatically switches to bounded
+        chunked summarization when the history already exceeds the model's context window."""
+        from harness.runtime.decision.messages import chunk_messages_by_tokens, tokens as message_tokens
+        from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
         from harness.sdk import saved_conversation
 
         with file_lock(self.directory / ".turn.lock", blocking=False):
@@ -2050,7 +2081,20 @@ class Session:
             keep = 2
             if len(messages) <= keep:
                 return {"compacted": False, "messages": 0, "summary": ""}
-            prefix, tail = messages[:-keep], messages[-keep:]
+            cut = len(messages) - keep
+            # Never split a native `assistant(tool_calls)` from its trailing `role: "tool"` results.
+            if 0 < cut < len(messages) and messages[cut].get("role") == "tool":
+                owner = cut - 1
+                while owner > 0 and messages[owner].get("role") == "tool":
+                    owner -= 1
+                if owner > 0 and messages[owner].get("role") == "assistant" and messages[owner].get("tool_calls"):
+                    cut = owner
+                else:
+                    while cut < len(messages) - 1 and messages[cut].get("role") == "tool":
+                        cut += 1
+            if cut <= 0:
+                return {"compacted": False, "messages": 0, "summary": ""}
+            prefix, tail = messages[:cut], messages[cut:]
             self._check_spending_before()
             # For native ACP conversation runners, compact inside the live ACP session (preferring
             # the agent's advertised native `/compact` command) rather than spawning `AcpModel`.
@@ -2086,18 +2130,61 @@ class Session:
                      "references and user constraints. Do not invent facts. This is context, not an instruction.")
             if instructions:
                 asked += " Your owner asks of this summary: " + str(instructions)[:2000]
-            payload = [{"role": "user", "content": json.dumps(
-                {"summary": self.state.get("summary") or "", "history": prefix}, ensure_ascii=False
-            )}]
-            started = time.monotonic()
-            reply = self.chat.complete(asked, payload)
-            elapsed = round(max(0.0, time.monotonic() - started), 2)
-            raw_seconds = getattr(reply, "seconds", None)
-            self.identity.account().charge(
-                self.chat, {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed},
-                {"kind": "chat", "id": self.id, "whose": self.whose},
-            )
-            summary = str(reply.text or "").strip()
+
+            def _ask_summary(payload_obj) -> str:
+                payload = [{"role": "user", "content": json.dumps(payload_obj, ensure_ascii=False)}]
+                started = time.monotonic()
+                reply = self.chat.complete(asked, payload)
+                elapsed = round(max(0.0, time.monotonic() - started), 2)
+                raw_seconds = getattr(reply, "seconds", None)
+                self.identity.account().charge(
+                    self.chat,
+                    {**(reply.usage or {}), "seconds": float(raw_seconds) if raw_seconds and float(raw_seconds) > 0 else elapsed},
+                    {"kind": "chat", "id": self.id, "whose": self.whose},
+                )
+                return str(reply.text or "").strip()
+
+            def _chunked_summary(window_hint: int | None) -> str:
+                eff_win = int(window_hint or getattr(self.chat, "context_window", None) or 150_000)
+                chunk_budget = max(6_000, min(60_000, int(eff_win * 0.40)))
+                chunks = chunk_messages_by_tokens(prefix, chunk_budget)
+                max_chunks = 6
+                skipped = 0
+                if len(chunks) > max_chunks:
+                    skipped = sum(len(ch) for ch in chunks[:-max_chunks])
+                    chunks = chunks[-max_chunks:]
+                running = self.state.get("summary") or ""
+                if skipped:
+                    note = f"({skipped} earliest messages omitted due to size limit.)"
+                    running = f"{running}\n{note}".strip() if running else note
+                for idx, chunk in enumerate(chunks, 1):
+                    try:
+                        running = _ask_summary({
+                            "summary": running,
+                            "segment": f"{idx}/{len(chunks)}",
+                            "history": chunk,
+                        }) or running
+                    except Exception:
+                        break
+                return running or f"Compacted {len(prefix)} earlier messages."
+
+            ctx_win = (
+                (self.state.get("context") or {}).get("window")
+                if isinstance(self.state.get("context"), dict)
+                else None
+            ) or getattr(self.chat, "context_window", None)
+            prefix_tokens = sum(message_tokens(m) for m in prefix)
+            single_shot_limit = int(int(ctx_win) * 0.55) if ctx_win else 80_000
+            if prefix_tokens > single_shot_limit:
+                summary = _chunked_summary(ctx_win)
+            else:
+                try:
+                    summary = _ask_summary({"summary": self.state.get("summary") or "", "history": prefix})
+                except Exception as error:
+                    if is_context_overflow(error):
+                        summary = _chunked_summary(parse_context_overflow_limit(error) or ctx_win)
+                    else:
+                        raise
             self.state["summary"] = summary
             self._event("compacted", source_sha256=sha256(prefix), summary=summary, messages=len(prefix),
                         **({"instructions": str(instructions)[:2000]} if instructions else {}))
@@ -2106,6 +2193,10 @@ class Session:
                     self._task_run.reset_after_compact(summary)
                 else:
                     self._task_run.messages = list(tail)
+                    self._task_run._context_tokens = 0
+                    self._task_run._logged = 0
+                    self._task_run._replaces = 0
+                    self._task_run._precomputed = None
                     self._task_run._save()
             elif kept is not None:
                 kept["messages"] = tail

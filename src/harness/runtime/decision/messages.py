@@ -444,19 +444,88 @@ def strip_prior_turn_reasoning(messages: list[dict], turn_start: int) -> list[di
 
 
 def clear_results(messages: list[dict], keep: int, cleared: str) -> int:
-    """Replace the results of programs in `messages` (the parts marked "result") by
-    `cleared`, but the last `keep`; how many were replaced."""
+    """Replace the results of programs and native tool calls in `messages` (user parts marked
+    "result" and `role: "tool"` messages) by `cleared`, keeping the last `keep` intact.
+    Preserves `tool_call_id` / `name` on tool messages so provider tool-call pairing stays valid.
+    Returns how many results were replaced."""
     seen = replaced = 0
     for message in reversed(messages):
+        role = message.get("role")
         content = message.get("content")
-        if message["role"] != "user" or not isinstance(content, list):
+        if role == "tool":
+            seen += 1
+            if seen > keep:
+                if isinstance(content, str):
+                    if content != cleared and len(content) > len(cleared):
+                        message["content"], replaced = cleared, replaced + 1
+                elif isinstance(content, list):
+                    raw_len = sum(len(part.get("text") or "") for part in content if isinstance(part, dict))
+                    if raw_len > len(cleared):
+                        message["content"], replaced = cleared, replaced + 1
+            continue
+        if role != "user" or not isinstance(content, list):
             continue
         for part in reversed(content):
             if part.get("result"):
                 seen += 1
-                if seen > keep and part["text"] != cleared:
+                if seen > keep and part.get("text") != cleared:
                     part["text"], replaced = cleared, replaced + 1
     return replaced
+
+
+def _clip_message_for_summary(message: dict, max_chars: int) -> dict:
+    """Return a text-safe shallow copy of `message` bounded to roughly `max_chars` characters
+    for emergency chunked summarization (never mutating the caller's message)."""
+    role = message.get("role", "user")
+    content = message.get("content")
+    text_parts: list[str] = []
+    if isinstance(content, str):
+        text_parts.append(content)
+    elif isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "input_image":
+                text_parts.append("[image omitted]")
+            elif isinstance(part.get("text"), str) and part["text"]:
+                text_parts.append(part["text"])
+    if message.get("tool_calls"):
+        try:
+            text_parts.append("tool_calls: " + json.dumps(message["tool_calls"], ensure_ascii=False))
+        except Exception:
+            pass
+    joined = "\n".join(text_parts).strip()
+    if len(joined) > max_chars:
+        head = max(200, int(max_chars * 0.7))
+        tail = max(100, max_chars - head - 80)
+        omitted = len(joined) - head - tail
+        joined = f"{joined[:head]}\n... [{omitted} characters omitted for compaction] ...\n{joined[-tail:]}"
+    out = {"role": role, "content": joined}
+    if role == "tool" and message.get("tool_call_id"):
+        out["tool_call_id"] = message["tool_call_id"]
+    return out
+
+
+def chunk_messages_by_tokens(messages: list[dict], max_tokens: int) -> list[list[dict]]:
+    """Partition `messages` into chronological chunks each estimated at <= `max_tokens`.
+    Any single oversized message is clipped into a text-safe summary copy so no chunk ever
+    exceeds the summarization budget."""
+    budget = max(4_000, int(max_tokens))
+    max_msg_chars = max(4_000, budget * 3)
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    used = 0
+    for msg in messages:
+        clipped = _clip_message_for_summary(msg, max_msg_chars)
+        est = max(1, tokens(clipped))
+        if current and used + est > budget:
+            chunks.append(current)
+            current, used = [], 0
+        current.append(clipped)
+        used += est
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def text_only(messages: list[dict]) -> list[dict]:

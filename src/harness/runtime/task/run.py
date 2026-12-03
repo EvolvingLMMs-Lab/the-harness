@@ -69,7 +69,9 @@ from harness.runtime.events import EVENTS
 from harness.runtime.status import ERROR, FINISHED, IDLE, PAUSED, RUNNING, STATUSES, WAITING_FOR_CONFIRMATION
 from harness.runtime.learning.active import sandbox_of
 from harness.runtime.reactive.tree import told as tree_told
-from harness.runtime.decision.messages import clear_results, latest, recent_start, strip_prior_turn_reasoning
+from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_results, latest, recent_start,
+                                               strip_prior_turn_reasoning, tokens as message_tokens)
+from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
                                                parse_reply, wait_check, wait_seconds)
 from harness.runtime.decision.tools import build_native_tools
@@ -241,6 +243,13 @@ class TaskRun:
         self.confirmation = confirmation
         self.instruction = instruction
         self.chat, self.verifier, self.env = chat, verifier, environment
+        raw_window = (config.main or {}).get("context_window") or getattr(chat, "context_window", None)
+        self._context_window = (
+            int(raw_window)
+            if isinstance(raw_window, (int, float)) and not isinstance(raw_window, bool) and int(raw_window) > 0
+            else None
+        )
+        self._turn_replies = 0
         self._owns_chat = chat is None
         self._owns_verifier = verifier is None
         self.trace = Trace(directory, EVENTS, append=restore is not None)
@@ -2407,8 +2416,10 @@ class TaskRun:
         limit, messages = self._compact_limit(), self.messages
         if not limit or len(messages) <= 3 or loop.malformed_from is not None:
             return
-        self._precompute_if_due(int(limit))
+        if not self._context_tokens and len(messages) > 3:
+            self._context_tokens = self._estimate_context_tokens()
         if self._context_tokens < int(limit):
+            self._precompute_if_due(int(limit))
             return
         ahead, began = self.__dict__.get("_precomputed"), time.monotonic()
         if ahead is not None:
@@ -2417,15 +2428,26 @@ class TaskRun:
                 return
         self._compact_now(loop)
 
+    def _estimate_context_tokens(self) -> int:
+        """Approximate token occupancy of current system prompt + message history."""
+        extra = getattr(self, "_frozen_system_extra", None) or ""
+        sys_chars = len(getattr(self.config, "system_prompt", "") or "") + len(extra)
+        return (sys_chars // 4) + sum(message_tokens(msg) for msg in self.messages)
+
     def _compact_limit(self):
         """The tokens of context at which the conversation is compacted: runtime.compact_at_share
-        of the tokens the model can read at most, where the model has said how many (an ACP agent
-        does in its usage updates), as other agents count it (Claude Code: about 83% of the
-        window); else runtime.compact_at_tokens."""
-        share, window = self.config.runtime.get("compact_at_share"), self.__dict__.get("_context_window")
+        of the model's window where known (default 0.80); else runtime.compact_at_tokens
+        (default 150000). Explicit compact_at_tokens = 0 disables automatic compaction."""
+        configured_tokens = self.config.runtime.get("compact_at_tokens")
+        if configured_tokens is not None and int(configured_tokens) == 0:
+            return 0
+        share = self.config.runtime.get("compact_at_share", decisions.DEFAULT_COMPACT_AT_SHARE)
+        window = self.__dict__.get("_context_window")
         if share and window:
-            return int(float(share) * window)
-        return self.config.runtime.get("compact_at_tokens")
+            return int(float(share) * int(window))
+        if configured_tokens is not None:
+            return int(configured_tokens)
+        return decisions.DEFAULT_COMPACT_AT_TOKENS
 
     def _summary_request(self, messages) -> list:
         """The conversation `messages` with the request for its summary after its last message."""
@@ -2517,10 +2539,24 @@ class TaskRun:
     def _compact_now(self, loop) -> None:
         """Write the summary now, as the conversation waits for it."""
         messages = self.messages
+        window = self.__dict__.get("_context_window")
+        if window and self._estimate_context_tokens() >= int(int(window) * 0.85):
+            self._emergency_compact(loop, window=int(window))
+            return
         start = recent_start(messages, decisions.KEEP_MIN_TOKENS, decisions.KEEP_MIN_MESSAGES,
                              decisions.KEEP_MAX_TOKENS)
         kept, tokens, began = messages[start], self._context_tokens, time.monotonic()
-        reply = self._ask_role("compaction", self.chat, self.config.system_prompt, self._summary_request(messages))
+        try:
+            reply = self._ask_role("compaction", self.chat, self.config.system_prompt, self._summary_request(messages))
+        except Exception as error:
+            if is_context_overflow(error):
+                reported = parse_context_overflow_limit(error)
+                if reported:
+                    existing = self.__dict__.get("_context_window")
+                    self._context_window = min(int(existing), reported) if existing else reported
+                self._emergency_compact(loop, window=reported or self.__dict__.get("_context_window"))
+                return
+            raise
         text = self._summary_of(reply)
         if not text:
             self._compact_failures += 1
@@ -2531,6 +2567,158 @@ class TaskRun:
         index = next((index for index, message in enumerate(messages) if message is kept), start)
         self._put_summary(loop, text, index, tokens=tokens, how="waited",
                           waited_seconds=round(time.monotonic() - began, 2))
+
+    def _summarize_bounded(self, middle: list[dict], chunk_budget: int) -> str:
+        """Summarize `middle` in bounded chunks that each fit comfortably inside `chunk_budget`
+        tokens, falling back gracefully to an archive-backed summary if the model cannot reply."""
+        chunks = chunk_messages_by_tokens(middle, chunk_budget)
+        max_chunks = 6
+        skipped = 0
+        if len(chunks) > max_chunks:
+            skipped = sum(len(ch) for ch in chunks[:-max_chunks])
+            chunks = chunks[-max_chunks:]
+        running = (
+            f"({skipped} earliest messages omitted from inline summarization; full verbatim record is in "
+            f"{self.directory / RECORD_FILE}.)"
+            if skipped else ""
+        )
+        for idx, chunk in enumerate(chunks, 1):
+            lines = []
+            if running:
+                lines.append(f"Earlier summary so far:\n{running}\n")
+            lines.append(f"Transcript segment {idx}/{len(chunks)} ({len(chunk)} messages):")
+            for msg in chunk:
+                lines.append(f"[{msg.get('role', 'user')}] {msg.get('content', '')}")
+            lines.append("\n" + decisions.COMPACT)
+            req = [{"role": "user", "content": [{"type": "input_text", "text": "\n".join(lines)}]}]
+            try:
+                reply = self._ask_role("compaction", self.chat, self.config.system_prompt, req)
+            except Exception:
+                break
+            text = self._summary_of(reply) or (str(getattr(reply, "text", "") or "").strip())
+            if text:
+                running = text
+        if running.strip():
+            return running.strip()
+        recent_user = [f"- {said[:240]}" for said in (self._said or ())[-5:] if said]
+        fallback = [
+            f"Emergency compaction archived {len(middle)} earlier messages after hitting the model's context limit.",
+        ]
+        if recent_user:
+            fallback.append("Recent user messages:\n" + "\n".join(recent_user))
+        return "\n\n".join(fallback)
+
+    def _trim_oversized_last_user(self, max_chars: int) -> bool:
+        """Trim bloated non-ambient parts of the trailing user message after archiving to
+        record.jsonl so emergency recovery can always fit within the model window."""
+        if not self.messages or self.messages[-1].get("role") != "user":
+            return False
+        last = self.messages[-1]
+        content = last.get("content")
+        if isinstance(content, str):
+            if len(content) <= max_chars:
+                return False
+            omitted = len(content) - max_chars
+            last["content"] = f"[Earlier {omitted} characters archived to {self.directory / RECORD_FILE}]\n{content[-max_chars:]}"
+            return True
+        if not isinstance(content, list):
+            return False
+        total_chars = sum(len(part.get("text") or "") for part in content if isinstance(part, dict))
+        if total_chars <= max_chars:
+            return False
+        ambient = [part for part in content if isinstance(part, dict) and part.get("ambient")]
+        body = [part for part in content if isinstance(part, dict) and not part.get("ambient")]
+        kept_body: list[dict] = []
+        used = sum(len(part.get("text") or "") for part in ambient)
+        for part in reversed(body):
+            txt = part.get("text") or ""
+            if part.get("type") == "input_image":
+                continue
+            if used + len(txt) <= max_chars:
+                kept_body.append(part)
+                used += len(txt)
+            elif not kept_body and max_chars > 400:
+                take = max(200, max_chars - used)
+                clipped = dict(part)
+                clipped["text"] = f"[Earlier {len(txt) - take} characters archived to {self.directory / RECORD_FILE}]\n{txt[-take:]}"
+                kept_body.append(clipped)
+                break
+            else:
+                break
+        kept_body.reverse()
+        note = {"type": "input_text", "text": f"[Older parts of this message were archived to {self.directory / RECORD_FILE} during emergency compaction]"}
+        last["content"] = [note, *kept_body, *ambient]
+        return True
+
+    def _emergency_compact(self, loop, *, window: int | None = None) -> None:
+        """Tier-3 overflow recovery: archive verbatim history, micro-prune old tool outputs and
+        images, summarize earlier history in bounded chunks that fit safely inside `window`, and
+        preserve valid recent exchanges."""
+        began = time.monotonic()
+        messages = self.messages
+        tokens_before = max(self._context_tokens, self._estimate_context_tokens())
+        effective_win = int(window or self.__dict__.get("_context_window") or decisions.DEFAULT_COMPACT_AT_TOKENS)
+        chunk_budget = max(6_000, min(60_000, int(effective_win * 0.40)))
+        tail_budget = max(3_000, min(decisions.KEEP_MAX_TOKENS, int(effective_win * 0.20)))
+        with self._condition:
+            self._precomputed = None
+            self._record()
+            cleared = clear_results(messages, 2, decisions.CLEARED)
+            if self._standing:
+                prune_images(messages, 0)
+            else:
+                prune_views(messages, 0, ())
+            trimmed_last = self._trim_oversized_last_user(max_chars=max(8_000, tail_budget * 3))
+        if len(messages) <= 2:
+            with self._condition:
+                self._replaces, self._logged = self._replaces + self._logged, 0
+                self._context_tokens, self._compact_failures = 0, 0
+            self._turn_compacted = True
+            self.trace.emit(
+                "compaction",
+                action="done",
+                how="overflow_recovery",
+                tokens=tokens_before,
+                messages_before=len(messages),
+                messages=len(messages),
+                cleared_results=cleared,
+                trimmed_last=trimmed_last,
+                waited_seconds=round(time.monotonic() - began, 2),
+            )
+            self._save()
+            return
+        start = recent_start(
+            messages,
+            min(decisions.KEEP_MIN_TOKENS, max(1_000, tail_budget // 2)),
+            min(decisions.KEEP_MIN_MESSAGES, 3),
+            tail_budget,
+        )
+        # Ensure kept tail fits well inside the target window without splitting tool-call pairs.
+        tail_cap = max(4_000, int(effective_win * 0.40))
+        while start < len(messages) - 1 and sum(message_tokens(m) for m in messages[start:]) > tail_cap:
+            nxt = start + 1
+            while nxt < len(messages) - 1 and messages[nxt].get("role") != "assistant":
+                nxt += 1
+            if nxt >= len(messages) - 1:
+                if messages[-1].get("role") == "user":
+                    start = len(messages) - 1
+                break
+            start = nxt
+        kept_ref = messages[start]
+        middle = list(messages[1:start])
+        summary_text = self._summarize_bounded(middle, chunk_budget) if middle else (
+            f"Emergency compaction trimmed oversized outputs (archived to {self.directory / RECORD_FILE})."
+        )
+        index = next((idx for idx, msg in enumerate(messages) if msg is kept_ref), start)
+        self._put_summary(
+            loop,
+            summary_text,
+            index,
+            tokens=tokens_before,
+            how="overflow_recovery",
+            cleared_results=cleared,
+            waited_seconds=round(time.monotonic() - began, 2),
+        )
 
     def _put_summary(self, loop, text, kept, *, tokens, how, **detail) -> None:
         """The summary `text` stands in the first message in place of the messages before
@@ -2558,6 +2746,7 @@ class TaskRun:
             # The next request's record replaces every message the trace has (rebuild_messages).
             self._replaces, self._logged = self._replaces + self._logged, 0
             self._context_tokens, self._compact_failures = 0, 0
+            self._turn_compacted = True
             self._reflex_told, self._learning_told = {}, None
             # Files below the folder are told again when a program touches them (the summary
             # does not carry them), as Claude Code reloads them on demand.
@@ -2957,6 +3146,7 @@ class TaskRun:
         units = [str(unit) for unit in kept.get("units") or ()]
         self._say([{"type": "input_text", "text": decisions.CONTINUED.format(
             units=": " + "; ".join(units) if units else "") + "\n" + state}])
+        self._context_tokens = self._estimate_context_tokens()
         self.trace.emit("resumed", messages=len(kept["messages"]), facts=sorted(self._facts), units=units)
 
     def _save(self) -> None:
@@ -2986,11 +3176,24 @@ class TaskRun:
         until the user says how to go on."""
         summary, trace = self.summary, self.trace
         summary.pop("error", None)
+        from copy import deepcopy
         with self._condition:
             self._turns += 1
             self._turn_told = False
             self._silent_done_note = None
             self._turn_msg_start = len(self.messages)
+            self._turn_replies = 0
+            self._turn_compacted = False
+            pre_len = len(self.messages)
+            pre_last_content = (
+                deepcopy(self.messages[-1]["content"])
+                if self.messages and self.messages[-1].get("role") == "user"
+                else None
+            )
+            pre_logged = self._logged
+            pre_replaces = self._replaces
+            pre_recorded = self._recorded
+            pre_recorded_last = self._recorded_last
             if self._turn_began is None:
                 self._turn_began, self._waited = time.perf_counter(), 0.0
                 self._calls_before = summary["model_calls"] + self.agents_usage["model_calls"]
@@ -3008,7 +3211,22 @@ class TaskRun:
             reason = "error"
         with self._condition:
             self._interrupt = False
-            if reason in decisions.TURN_STOPS:
+            if reason == "error" and self._turn_replies == 0 and not self._turn_compacted:
+                # Roll back unsent user/wake content appended for a failed first call so
+                # repeated provider errors (e.g. HTTP 400 / 5xx) never snowball messages[-1].
+                if pre_len < len(self.messages):
+                    del self.messages[pre_len:]
+                if pre_len > 0 and pre_last_content is not None and self.messages:
+                    self.messages[pre_len - 1]["content"] = pre_last_content
+                self._logged = min(pre_logged, len(self.messages))
+                self._replaces = pre_replaces
+                self._recorded = min(pre_recorded, len(self.messages))
+                self._recorded_last = pre_recorded_last
+                self._unanswered.clear()
+                self._told_events = []
+                self._told_sources.clear()
+                self._told_urgent = False
+            elif reason in decisions.TURN_STOPS:
                 # What reached the model in this turn and met no call of it is in its
                 # history: it starts no turn by itself, the user's next message does.
                 parts = [part for notice in self._notices.take(kinds=("message", "event", "note"))
@@ -3087,6 +3305,7 @@ class TaskRun:
         # What the first call of the turn is made for: the instruction, else what started
         # the turn (a message or an event it was told comes first: _think).
         self.reason = "start" if self._turns == 1 else "unit_end"
+        overflow_recoveries = 0
         with self._condition:
             self._upto = LATER
         while True:
@@ -3110,6 +3329,7 @@ class TaskRun:
             if ended := self._ended_by_unit(loop):
                 return ended
             self._compact_if_due(loop)
+            overflow_error = None
             with self._condition:
                 if config.max_model_calls and config.max_model_calls > 0 and self._iterations >= config.max_model_calls:
                     return "budget"
@@ -3137,22 +3357,46 @@ class TaskRun:
                         if isinstance(current.error, ThoughtCancelled) and "deadline" in str(current.error):
                             raise current.error
                         continue
-                    reply = current.wait()
-                    self._replied_at = time.time()
-                    self._reply_pace = (float(getattr(reply, "seconds", 0.0) or 0.0), max(0.0, self._still() - self._still_at_call))
-                    if reply.usage.get("context_window"):
-                        self._context_window = int(reply.usage["context_window"])
-                    self._context_tokens = (
-                        int(reply.usage.get("input_tokens") or 0) + int(reply.usage.get("output_tokens") or 0)
-                        or (sum(row["chars"] for row in context_summary(current.messages, current.system))
-                            + len(reply.text)) // 4)
-                    self._settle(current, "used")
-                    self._unanswered.clear()
-                    self._told_events = []
-                    self._told_sources.clear()
-                    self._told_urgent = False
-                    loop.revision, loop.urgent = current.revision, asked
-                    loop.call, loop.thought = current.call, current.id
+                    try:
+                        reply = current.wait()
+                    except Exception as error:
+                        if is_context_overflow(error) and overflow_recoveries < 2:
+                            overflow_error = error
+                            self._settle(current, "unused", "context window exceeded; compacting")
+                        else:
+                            raise
+                    if overflow_error is None:
+                        self._turn_replies += 1
+                        self._replied_at = time.time()
+                        self._reply_pace = (float(getattr(reply, "seconds", 0.0) or 0.0), max(0.0, self._still() - self._still_at_call))
+                        if reply.usage.get("context_window"):
+                            self._context_window = int(reply.usage["context_window"])
+                        self._context_tokens = (
+                            int(reply.usage.get("input_tokens") or 0) + int(reply.usage.get("output_tokens") or 0)
+                            or (sum(row["chars"] for row in context_summary(current.messages, current.system))
+                                + len(reply.text)) // 4)
+                        self._settle(current, "used")
+                        self._unanswered.clear()
+                        self._told_events = []
+                        self._told_sources.clear()
+                        self._told_urgent = False
+                        loop.revision, loop.urgent = current.revision, asked
+                        loop.call, loop.thought = current.call, current.id
+            if overflow_error is not None:
+                overflow_recoveries += 1
+                reported = parse_context_overflow_limit(overflow_error)
+                if reported:
+                    existing = self.__dict__.get("_context_window")
+                    self._context_window = min(int(existing), reported) if existing else reported
+                self.trace.emit(
+                    "compaction",
+                    action="overflow_detected",
+                    attempt=overflow_recoveries,
+                    reported_window=reported,
+                    error=str(overflow_error)[:300],
+                )
+                self._emergency_compact(loop, window=reported or self.__dict__.get("_context_window"))
+                continue
             if policy:
                 return self._policy_to_end()
             output, parsed = self._output(reply, loop)

@@ -1665,12 +1665,19 @@ class TaskHandler(Handler):
                 options = list(found.get("options") or ()) if is_ag else list(row.get("options") or ())
                 effort_labels = dict(found.get("effort_labels") or {}) if is_ag else dict(row.get("effort_labels") or {})
                 effort_default = found.get("effort_default") if is_ag else row.get("effort_default")
+                raw_win = known.get("context_window") if not is_ag else None
+                context_window = (
+                    int(raw_win)
+                    if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and int(raw_win) > 0
+                    else row.get("context_window")
+                )
                 # its own name where it had none of its own (kept under its bare id)
                 name = known.get("name") if known.get("name") and row["name"] in (row["model"], next_model) and row["model"] != "default" else row["name"]
                 if (efforts != row.get("efforts") or name != row["name"]
                         or options != (row.get("options") or [])
                         or effort_labels != (row.get("effort_labels") or {})
                         or effort_default != row.get("effort_default")
+                        or context_window != row.get("context_window")
                         or next_model != row["model"]):
                     updated = {
                         **row,
@@ -1680,6 +1687,7 @@ class TaskHandler(Handler):
                         **({"options": options} if options else {}),
                         **({"effort_labels": effort_labels} if effort_labels else {}),
                         **({"effort_default": effort_default} if effort_default else {}),
+                        **({"context_window": context_window} if context_window else {}),
                     }
                     if not options:
                         updated.pop("options", None)

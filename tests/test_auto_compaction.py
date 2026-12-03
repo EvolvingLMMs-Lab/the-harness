@@ -1,0 +1,432 @@
+"""Regression and contract tests for automatic context compaction, model context-window
+discovery, reactive HTTP 400 overflow recovery, failed-turn rollback, and autonomous wake
+error backoff."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from harness import model_list, onboarding, providers
+from harness.runtime.decision import loop as decisions
+from harness.runtime.decision.messages import chunk_messages_by_tokens, clear_results
+from harness.runtime.decision.model import (
+    ChatModel,
+    ChatReply,
+    USAGE,
+    is_context_overflow,
+    parse_context_overflow_limit,
+)
+from harness.runtime.task.run import TaskRun
+
+
+class ContextWindowDiscoveryTests(unittest.TestCase):
+    def test_catalog_and_model_list_and_chat_model_propagate_context_window(self):
+        payload = {
+            "data": [
+                {
+                    "id": "deepseek/deepseek-v4.1-flash",
+                    "name": "DeepSeek: DeepSeek V4.1 Flash",
+                    "context_length": 1048576,
+                    "architecture": {"input_modalities": ["text"]},
+                },
+                {
+                    "id": "custom/with-top-provider",
+                    "name": "Top Provider Window",
+                    "top_provider": {"context_length": 262144},
+                },
+            ]
+        }
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("harness.providers.open_url", return_value=FakeResp()):
+                rows = providers.catalog(root, "openrouter", key="sk-or-test")
+            by_id = {r["id"]: r for r in rows}
+            self.assertEqual(by_id["deepseek/deepseek-v4.1-flash"]["context_window"], 1048576)
+            self.assertEqual(by_id["custom/with-top-provider"]["context_window"], 262144)
+
+            entry = model_list.entry({
+                "provider": "openrouter",
+                "model": "deepseek/deepseek-v4.1-flash",
+                "context_window": 1048576,
+            })
+            self.assertEqual(entry["context_window"], 1048576)
+            with self.assertRaises(ValueError):
+                model_list.entry({"provider": "openrouter", "model": "x", "context_window": 0})
+            with self.assertRaises(ValueError):
+                model_list.entry({"provider": "openrouter", "model": "x", "context_window": True})
+
+            role = providers.model_role(entry)
+            self.assertEqual(role["context_window"], 1048576)
+
+            def fake_transport(url, payload, headers, timeout):
+                return {
+                    "id": "resp-1",
+                    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 10},
+                }
+
+            with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test"}):
+                chat = ChatModel(role, transport=fake_transport)
+            self.assertEqual(chat.context_window, 1048576)
+            reply = chat.complete("sys", [{"role": "user", "content": "hi"}])
+            self.assertEqual(reply.usage["context_window"], 1048576)
+
+    def test_infer_context_window_parses_explicit_suffix_only(self):
+        self.assertEqual(model_list.infer_context_window("claude-fable-5-2[1m]"), 1_000_000)
+        self.assertEqual(model_list.infer_context_window("grok-4.7[context=256k,fast=true]"), 256_000)
+        self.assertIsNone(model_list.infer_context_window("deepseek/deepseek-v4.1-flash"))
+
+
+class OverflowDetectionAndOnboardingTests(unittest.TestCase):
+    def test_parse_and_classify_context_overflow_errors(self):
+        openrouter_err = (
+            'Provider HTTP 400: {"error":{"message":"This endpoint\'s maximum context length is '
+            '1048576 tokens. However, you requested about 1140409 tokens (1126750 of text input, '
+            '5467 of tool input, 8192 in the output). Please reduce the length of the input"}}'
+        )
+        self.assertTrue(is_context_overflow(openrouter_err))
+        self.assertEqual(parse_context_overflow_limit(openrouter_err), 1048576)
+
+        anthropic_err = "Provider HTTP 400: prompt is too long: 215000 tokens > 200000 maximum"
+        self.assertTrue(is_context_overflow(anthropic_err))
+        self.assertEqual(parse_context_overflow_limit(anthropic_err), 200000)
+
+        self.assertFalse(is_context_overflow("Provider HTTP 400: invalid tool_call_id"))
+
+        prob = onboarding.refused(
+            {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"},
+            "OpenRouter",
+            RuntimeError(openrouter_err),
+        )
+        self.assertEqual(prob.code, "context_too_long")
+        self.assertIn("/compact", prob.fix)
+        self.assertNotIn("key", prob.fix.lower())
+
+
+class NativeToolPruningAndChunkingTests(unittest.TestCase):
+    def test_clear_results_prunes_native_tool_messages_preserving_tool_call_id(self):
+        big = "y" * 2000
+        msgs = [
+            {"role": "user", "content": "start"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "name": "read", "content": big},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c2", "name": "read", "content": big},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c3", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c3", "name": "read", "content": big},
+        ]
+        replaced = clear_results(msgs, keep=2, cleared=decisions.CLEARED)
+        self.assertEqual(replaced, 1)
+        self.assertEqual(msgs[2]["content"], decisions.CLEARED)
+        self.assertEqual(msgs[2]["tool_call_id"], "c1")
+        self.assertEqual(msgs[4]["content"], big)
+        self.assertEqual(msgs[6]["content"], big)
+
+    def test_chunk_messages_by_tokens_clips_huge_single_message(self):
+        huge = [{"role": "user", "content": "a" * 100_000}, {"role": "assistant", "content": "b" * 100_000}]
+        chunks = chunk_messages_by_tokens(huge, max_tokens=5_000)
+        self.assertGreaterEqual(len(chunks), 2)
+        for ch in chunks:
+            self.assertLessEqual(sum(len(m["content"]) for m in ch), 25_000)
+
+
+class TaskRunCompactionAndRecoveryTests(unittest.TestCase):
+    def test_default_compact_limit_share_fallback_and_zero_disable(self):
+        run = TaskRun.__new__(TaskRun)
+        run.config = SimpleNamespace(runtime={})
+        run._context_window = 1_048_576
+        self.assertEqual(run._compact_limit(), int(decisions.DEFAULT_COMPACT_AT_SHARE * 1_048_576))
+
+        run._context_window = None
+        self.assertEqual(run._compact_limit(), decisions.DEFAULT_COMPACT_AT_TOKENS)
+
+        run.config = SimpleNamespace(runtime={"compact_at_tokens": 0})
+        run._context_window = 1_048_576
+        self.assertEqual(run._compact_limit(), 0)
+
+    def test_overflow_http_400_recovers_transparently_and_learns_window(self):
+        from test_units import Episode, Recording, program
+
+        big = "print('z' * 4000)"
+
+        class OverflowOnce(Recording):
+            def __init__(self):
+                super().__init__([program(big), program(big), "<finish>recovered</finish>"])
+                self.overflowed = False
+
+            def complete(self, system, messages):
+                last_txt = str(messages[-1].get("content"))
+                if "Please write a summary of the transcript." in last_txt:
+                    return ChatReply(text="<summary>Compacted after overflow.</summary>", usage=dict(USAGE))
+                # Trigger HTTP 400 on the 3rd main call before recovery.
+                if not self.overflowed and len(self.requests) >= 2:
+                    self.overflowed = True
+                    self.requests.append(messages)
+                    raise RuntimeError(
+                        'Provider HTTP 400: {"error":{"message":"This endpoint\'s maximum context length '
+                        'is 65536 tokens. However, you requested about 72000 tokens."}}'
+                    )
+                return super().complete(system, messages)
+
+        chat = OverflowOnce()
+        with Episode([], runtime={"compact_at_tokens": 10 ** 9}) as episode:
+            episode.run.chat = episode.chat = chat
+            summary = episode.end()
+            compactions = episode.records("compaction")
+            learned_window = episode.run._context_window
+        self.assertEqual(summary["status"], "finished")
+        self.assertEqual(learned_window, 65536)
+        actions = [row["action"] for row in compactions]
+        self.assertIn("overflow_detected", actions)
+        self.assertIn("done", actions)
+        done = next(row for row in compactions if row["action"] == "done")
+        self.assertEqual(done["how"], "overflow_recovery")
+
+    def test_restored_oversized_session_seeds_tokens_and_compacts_before_first_call(self):
+        from harness.config.agent import TaskConfig
+        from harness.runtime.execution.noenv import NoEnvironment
+
+        class SummarizeThenFinish:
+            model = "test-model"
+
+            def __init__(self):
+                self.calls = []
+
+            def complete(self, system, messages, **kw):
+                self.calls.append(messages)
+                last = json.dumps(messages[-1], ensure_ascii=False)
+                if "Please write a summary of the transcript." in last:
+                    return ChatReply(text="<summary>Restored history compacted.</summary>", usage=dict(USAGE))
+                return ChatReply(text="<finish>ok</finish>", usage=dict(USAGE))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "events.jsonl").write_text("", encoding="utf-8")
+            kept_messages = [{"role": "user", "content": "start"}]
+            for i in range(12):
+                kept_messages.append({"role": "assistant", "content": f"step {i} " + ("a" * 2000)})
+                kept_messages.append({"role": "user", "content": [{"type": "input_text", "text": f"obs {i} " + ("b" * 2000)}]})
+            restore = {
+                "schema_version": 1,
+                "messages": kept_messages,
+                "said": ["start"],
+                "facts": {},
+                "units": [],
+                "turns": 6,
+                "replied": None,
+                "summary": {},
+                "guides": {},
+            }
+            config = TaskConfig(
+                path=run_dir / "chat.toml", task="free", seeds=[0], embodiment="none",
+                system_prompt="sys", base_prompt="sys", main={"model": "test-model"}, verifier={},
+                runtime={"purpose": "optional", "reflex_method": "optional", "lazy_kernel": True,
+                         "verifier": False, "isolation": False, "skills": [], "compact_at_tokens": 5000},
+                environment={"endpoint": "http://127.0.0.1:1"}, max_model_calls=10, max_wall_seconds=60,
+            )
+            chat = SummarizeThenFinish()
+            run = TaskRun(
+                config, 0, run_dir, chat=chat, environment=NoEnvironment(),
+                interactive=True, instruction="", restore=restore,
+            )
+            import threading
+
+            ready_ev = threading.Event()
+            done_ev = threading.Event()
+            done_reason = []
+
+            def on_trace(row):
+                if row.get("event") == "state" and row.get("status") == "IDLE" and row.get("reason") in ("ready", "resumed"):
+                    ready_ev.set()
+
+            run.trace.subscribe(on_trace)
+            run.on_turn_done = lambda reason, res: (done_reason.append(reason), done_ev.set())
+            t = threading.Thread(target=run.run, daemon=True)
+            t.start()
+            self.assertTrue(ready_ev.wait(5))
+            # _continue() must have seeded _context_tokens above compact_at_tokens before any call!
+            self.assertGreater(run._context_tokens, 5000)
+            run.tell("user", "continue please")
+            self.assertTrue(done_ev.wait(10))
+            run.close()
+            t.join(5)
+            self.assertEqual(done_reason[-1], "answer")
+            # The very first call made after restore must be the compaction summary, not the huge raw history!
+            self.assertIn("Please write a summary of the transcript.", json.dumps(chat.calls[0]))
+
+    def test_failed_first_call_rolls_back_unsent_turn_message_preventing_snowball(self):
+        from harness.config.agent import TaskConfig
+        from harness.runtime.execution.noenv import NoEnvironment
+
+        class AlwaysFail500:
+            model = "test-model"
+
+            def complete(self, system, messages, **kw):
+                raise RuntimeError("Provider HTTP 500: internal server error")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "events.jsonl").write_text("", encoding="utf-8")
+            config = TaskConfig(
+                path=run_dir / "chat.toml", task="free", seeds=[0], embodiment="none",
+                system_prompt="sys", base_prompt="sys", main={"model": "test-model"}, verifier={},
+                runtime={"purpose": "optional", "reflex_method": "optional", "lazy_kernel": True,
+                         "verifier": False, "isolation": False, "skills": []},
+                environment={"endpoint": "http://127.0.0.1:1"}, max_model_calls=10, max_wall_seconds=60,
+            )
+            restore = {
+                "schema_version": 1,
+                "messages": [
+                    {"role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+                    {"role": "assistant", "content": "hi there"},
+                ],
+                "said": ["hello"],
+                "facts": {},
+                "units": [],
+                "turns": 1,
+                "replied": None,
+                "summary": {},
+                "guides": {},
+            }
+            run = TaskRun(
+                config, 0, run_dir, chat=AlwaysFail500(), environment=NoEnvironment(),
+                interactive=True, instruction="", restore=restore,
+            )
+            # Simulate three consecutive failed wakes; messages must not grow on each failure.
+            import threading
+
+            done_ev = threading.Event()
+            ready_ev = threading.Event()
+
+            def on_trace(row):
+                if row.get("event") == "state" and row.get("status") == "IDLE" and row.get("reason") in ("ready", "resumed"):
+                    ready_ev.set()
+
+            run.trace.subscribe(on_trace)
+            run.on_turn_done = lambda reason, res: done_ev.set()
+            t = threading.Thread(target=run.run, daemon=True)
+            t.start()
+            self.assertTrue(ready_ev.wait(5))
+            baseline_len = len(run.messages)
+            baseline_chars = len(json.dumps(run.messages, ensure_ascii=False))
+            for idx in range(3):
+                done_ev.clear()
+                run.tell("internal", f"autonomous wake #{idx} " + ("x" * 1000))
+                self.assertTrue(done_ev.wait(5))
+            after_len = len(run.messages)
+            after_chars = len(json.dumps(run.messages, ensure_ascii=False))
+            run.close()
+            t.join(5)
+            self.assertEqual(after_len, baseline_len)
+            self.assertEqual(after_chars, baseline_chars)
+
+
+class SessionCompactAndWakeBackoffTests(unittest.TestCase):
+    def test_session_compact_preserves_tool_pairs_and_chunks_oversized_history(self):
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "agents"
+            identity = Identity("one", root=root)
+            calls = []
+
+            class ChunkingChat:
+                model = "test-model"
+                context_window = 20_000
+
+                def complete(self, system, messages, **options):
+                    calls.append(messages)
+                    return ChatReply(text=f"Chunk summary #{len(calls)}.", usage=dict(USAGE))
+
+            session = Session(identity, ChunkingChat())
+            try:
+                # Build oversized history ending in an assistant(tool_calls) + tool pair
+                msgs = [{"role": "user", "content": "goal"}]
+                for i in range(10):
+                    msgs.append({"role": "assistant", "content": f"work {i} " + ("a" * 8000)})
+                    msgs.append({"role": "user", "content": f"reply {i} " + ("b" * 8000)})
+                msgs.append({
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": "tc_last", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+                })
+                msgs.append({"role": "tool", "tool_call_id": "tc_last", "name": "read", "content": "file body"})
+                msgs.append({"role": "assistant", "content": "done reading"})
+
+                # Save as conversation.json and compact without live TaskRun
+                session.run_dir.mkdir(parents=True, exist_ok=True)
+                (session.run_dir / "conversation.json").write_text(
+                    json.dumps({"schema_version": 1, "messages": msgs}), encoding="utf-8"
+                )
+                done = session.compact("keep tool results")
+                self.assertTrue(done["compacted"])
+                # Oversized prefix (> 55% of 20k window) must have been summarized in multiple bounded chunks.
+                self.assertGreaterEqual(len(calls), 2)
+                kept = json.loads((session.run_dir / "conversation.json").read_text(encoding="utf-8"))
+                # Kept tail must NEVER begin on an orphaned role == "tool" message!
+                self.assertNotEqual(kept["messages"][0].get("role"), "tool")
+                self.assertEqual(kept["messages"][0].get("role"), "assistant")
+                self.assertTrue(kept["messages"][0].get("tool_calls"))
+            finally:
+                session.close()
+
+    def test_life_work_applies_exponential_backoff_on_failed_autonomous_wakes(self):
+        from harness_agent.life import Job, Life, MAIN
+        from harness_agent.state import Identity
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "agents"
+            identity = Identity("one", root=root)
+            now = [1_700_000_000.0]
+
+            class FailingChat:
+                model = "test-model"
+
+                def complete(self, system, messages, **kw):
+                    raise RuntimeError("Provider HTTP 400: maximum context length is 1000 tokens")
+
+            life = Life(identity, model=lambda name=None: FailingChat(), clock=lambda: now[0])
+            # Run _work deterministically for one job at a time without spawning threads
+            with mock.patch.object(life, "_run", side_effect=RuntimeError("boom")):
+                j1 = Job("wake", MAIN, id="w1", whose="own", why=["open quiet time"], node="active_idle")
+                with mock.patch.object(life, "_next", side_effect=[j1, None]):
+                    life._work(MAIN)
+                self.assertEqual(life._error_wake_streak, 1)
+                self.assertEqual(life._empty_wake_until, 1_700_000_060.0)
+                self.assertFalse(life._view(now=1_700_000_020.0)["facts"]["idle_backoff_ok"])
+
+                now[0] = 1_700_000_070.0
+                j2 = Job("wake", MAIN, id="w2", whose="own", why=["open quiet time"], node="active_idle")
+                with mock.patch.object(life, "_next", side_effect=[j2, None]):
+                    life._work(MAIN)
+                self.assertEqual(life._error_wake_streak, 2)
+                self.assertEqual(life._empty_wake_until, 1_700_000_190.0)
+
+            # A subsequent successful turn resets _error_wake_streak
+            with mock.patch.object(life, "_run", return_value={"answer": "ok", "chat": MAIN}):
+                j3 = Job("owner", MAIN, id="o1", text="hi")
+                with mock.patch.object(life, "_next", side_effect=[j3, None]):
+                    life._work(MAIN)
+                self.assertEqual(life._error_wake_streak, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

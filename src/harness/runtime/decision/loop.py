@@ -253,11 +253,13 @@ REQUESTS = {"verifier": "request", "observer": "request", "vlm": "request", "poi
 
 # Compaction (runtime/task/run.py _compact_if_due). When the context a call read reaches
 # runtime.compact_at_tokens (runtime.compact_at_share of the tokens the model can read, where
-# it says), the model is asked for a summary of the conversation (COMPACT,
+# known), the model is asked for a summary of the conversation (COMPACT,
 # after its last message), and the summary (COMPACTED) stands in the first message in
 # place of every message before the recent ones, which stay as they are: from the end
 # back until they hold KEEP_MIN_TOKENS and KEEP_MIN_MESSAGES, or KEEP_MAX_TOKENS
 # (messages.recent_start).
+DEFAULT_COMPACT_AT_SHARE = 0.80
+DEFAULT_COMPACT_AT_TOKENS = 150_000
 KEEP_MIN_TOKENS, KEEP_MIN_MESSAGES, KEEP_MAX_TOKENS = 10_000, 5, 40_000
 # The summary is asked for ahead, in the background, at this share of the limit
 # (runtime.compact_arm_tokens, when set, instead), and put in at the limit.

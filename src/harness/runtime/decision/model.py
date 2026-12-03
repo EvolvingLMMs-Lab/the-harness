@@ -80,6 +80,8 @@ MODEL_KEYS = {
     "images": "false for a model that reads no images: none is sent to it (default: it reads them)",
     "prices": "{input, output}: US dollars per million tokens, for a provider that reports no cost; a spending "
               "account estimates a call's cost from them (spending.py)",
+    "context_window": "maximum context window in tokens (from the provider catalog or model config), used for "
+                      "proportional compaction (runtime.compact_at_share) and context-meter reporting",
     "on_demand": "written by the resolution for an on-demand service: the broker starts it first",
     "tool_calling": 'tool calling wire format: "auto" (default: native JSON tools on OpenRouter/OpenAI-compatible APIs), '
                     '"native", or "text" (legacy <python>/<done> XML blocks)',
@@ -239,6 +241,12 @@ class ChatModel:
         self.on_demand = config.get("on_demand")
         # What a call is estimated to cost where the provider reports none (spending.py).
         self.prices = dict(config.get("prices") or {})
+        raw_win = config.get("context_window")
+        self.context_window = (
+            int(raw_win)
+            if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and int(raw_win) > 0
+            else None
+        )
         self.url = "" if self.packaged else chat_url(self.provider, self.base_url)
         self.timeout = float(config.get("timeout_seconds", 300.0))
         self.max_output_tokens = int(config.get("max_output_tokens", 8192))
@@ -425,6 +433,7 @@ class ChatModel:
             reasoning_text = message.get("reasoning") or message.get("reasoning_content") or ""
             raw_details = message.get("reasoning_details")
             reasoning_details = list(raw_details) if isinstance(raw_details, list) and raw_details else None
+            resolved_window = usage.get("context_window") or self.context_window
             return ChatReply(
                 text=text_out,
                 reasoning=reasoning_text,
@@ -443,11 +452,53 @@ class ChatModel:
                        **({"session": usage["session"]} if usage.get("session") else {}),
                        **({"context_tokens": int(usage["context_tokens"])}
                           if usage.get("context_tokens") is not None else {}),
-                       **({"context_window": int(usage["context_window"])} if usage.get("context_window") else {})},
+                       **({"context_window": int(resolved_window)} if resolved_window else {})},
                 response_id=body.get("id"),
                 seconds=time.perf_counter() - started,
                 session_state=body.get("session_state") if isinstance(body.get("session_state"), dict) else None,
             )
+
+
+# Context-window overflow error detection (SSOT across TaskRun, Session, and onboarding).
+_CONTEXT_OVERFLOW_PATTERNS = (
+    re.compile(r"maximum context length is\s+(\d[\d,]*)\s+tokens", re.IGNORECASE),
+    re.compile(r"context(?:_length_exceeded| length exceeded| window exceeded| limit exceeded)", re.IGNORECASE),
+    re.compile(r"prompt is too long(?::\s*[\d,]+\s+tokens\s*>\s*(\d[\d,]*)\s+maximum)?", re.IGNORECASE),
+    re.compile(r"exceeds the (?:model'?s )?(?:maximum )?(?:context|token|input) (?:length|window|limit)(?:[^0-9]{0,20}(\d[\d,]*))?", re.IGNORECASE),
+    re.compile(r"input token count(?:\s*\(\d[\d,]*\))?\s+exceeds the maximum number of tokens(?: allowed)?\s*\(?(\d[\d,]*)\)?", re.IGNORECASE),
+    re.compile(r"request too large.*?(?:limit|max(?:imum)?)\s*(?:is|of|:)?\s*(\d[\d,]*)\s*tokens", re.IGNORECASE),
+    re.compile(r"too many (?:input )?tokens", re.IGNORECASE),
+)
+_CONTEXT_LIMIT_FALLBACK_PATTERNS = (
+    re.compile(r"(?:maximum context length|context window|context limit|token limit)\s*(?:is|of|:)?\s*(\d[\d,]*)", re.IGNORECASE),
+    re.compile(r">\s*(\d[\d,]*)\s+maximum", re.IGNORECASE),
+)
+
+
+def parse_context_overflow_limit(error) -> int | None:
+    """If `error` (exception or string) reports a provider context-length limit, return
+    that maximum token count; otherwise None."""
+    text = " ".join(str(error or "").split())
+    if not text:
+        return None
+    for pat in (*_CONTEXT_OVERFLOW_PATTERNS, *_CONTEXT_LIMIT_FALLBACK_PATTERNS):
+        match = pat.search(text)
+        if match and match.lastindex:
+            raw = (match.group(1) or "").replace(",", "").strip()
+            if raw.isdigit():
+                val = int(raw)
+                if val >= 1024:
+                    return val
+    return None
+
+
+def is_context_overflow(error) -> bool:
+    """Whether `error` (exception or message) indicates the request exceeded the model's
+    context window (HTTP 400 / 413 prompt-too-long or context_length_exceeded)."""
+    text = " ".join(str(error or "").split())
+    if not text:
+        return False
+    return any(pat.search(text) for pat in _CONTEXT_OVERFLOW_PATTERNS)
 
 
 # DeepSeek models sometimes answer with a tool call of the provider's own where the text

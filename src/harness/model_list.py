@@ -18,10 +18,23 @@ from harness.runtime.decision.model import valid_effort
 
 _LEGACY_PARAM_MODEL = re.compile(r"^([^\[\]]+)\[([^\[\]]*=[^\[\]]*)\]$")
 _CONTEXT_BRACKET_SUFFIX = re.compile(r"\[\d+(?:\.\d+)?[km]\]$", re.IGNORECASE)
+_CONTEXT_WINDOW_TOKEN = re.compile(r"(?:\[|\bcontext=)(\d+(?:\.\d+)?)([km])(?:\]|,|\b)", re.IGNORECASE)
 _CONTEXT_LABEL_SUFFIX = re.compile(
     r"\s*(?:\(\s*\d+(?:\.\d+)?\s*[km](?:\s+context)?\s*\)|\[\d+(?:\.\d+)?[km]\]|\b\d+(?:\.\d+)?[km]\s+context\b)\s*$",
     re.IGNORECASE,
 )
+
+
+def infer_context_window(model: str) -> int | None:
+    """Parse an explicit context-window suffix from a model ID (e.g. ``[1m]``, ``[256k]``,
+    ``context=256k``). Returns None when no explicit size is encoded."""
+    match = _CONTEXT_WINDOW_TOKEN.search(str(model or "").strip())
+    if not match:
+        return None
+    amount = float(match.group(1))
+    unit = match.group(2).lower()
+    size = int(round(amount * (1_000_000 if unit == "m" else 1_000)))
+    return size if size >= 1000 else None
 _GATEWAY_PREFIX = re.compile(r"^(?:[^/]+/)+")
 _DATE_TOKEN = re.compile(r"^20\d{6}$")
 
@@ -227,6 +240,11 @@ def entry(raw):
         from .spending import check_prices
 
         prices = check_prices(prices)
+    context_window = raw.get("context_window")
+    if context_window is not None:
+        if isinstance(context_window, bool) or not isinstance(context_window, (int, float)) or int(context_window) <= 0:
+            raise ValueError("context_window must be a positive integer")
+        context_window = int(context_window)
     options = normalize_options(raw.get("options"))
     raw_labels = raw.get("effort_labels")
     effort_labels = (
@@ -242,7 +260,8 @@ def entry(raw):
             **({"effort_labels": effort_labels} if effort_labels else {}),
             **({"options": options} if options else {}),
             **({"images": images} if images is not None else {}),
-            **({"prices": prices} if prices is not None else {})}
+            **({"prices": prices} if prices is not None else {}),
+            **({"context_window": context_window} if context_window is not None else {})}
 
 
 def reads_images(directory, choice: dict) -> bool:

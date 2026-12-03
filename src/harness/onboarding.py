@@ -609,7 +609,11 @@ def _describe_from_found(entry: dict, found: dict) -> dict:
             **({"effort_default": effort_default} if effort_default else {}),
             **({"effort_labels": effort_labels} if effort_labels else {}),
             **({"options": options} if options else {}),
-            **({"images": row["images"]} if isinstance(row.get("images"), bool) else {})}
+            **({"images": row["images"]} if isinstance(row.get("images"), bool) else {}),
+            **({"context_window": int(row["context_window"])}
+               if isinstance(row.get("context_window"), (int, float))
+               and not isinstance(row.get("context_window"), bool)
+               and int(row["context_window"]) > 0 else {})}
 
 
 def cached_described(entry: dict) -> dict | None:
@@ -768,6 +772,14 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
                            "wait until it resets, or pick another source", code="plan_limit")
         return Problem(f"{name} did not answer: {text[:300]}",
                        "run it once by itself to see that it works, then try again", code="agent_failed")
+    from .runtime.decision.model import is_context_overflow
+
+    if is_context_overflow(text):
+        return Problem(
+            f"{name} rejected the request: context window exceeded ({text[:220]})",
+            "run /compact to summarize earlier history, or start a new chat",
+            code="context_too_long",
+        )
     if "http 401" in low or "http 403" in low or "unauthorized" in low or "invalid api key" in low:
         return Problem(f"{name} refused the key", "check that the key is complete and belongs to this provider",
                        code="key_refused")

@@ -4296,6 +4296,7 @@ class Life:
                         self._queued[job.id]["started"] = True
                 self._persist()
                 job.result = self._run(chat, job)
+                self._error_wake_streak = 0
                 if not (job.result or {}).get("asleep") and job.kind != "compact":
                     if not (job.result or {}).get("review_only"):
                         self._logged(chat, job, started, job.result)
@@ -4319,12 +4320,24 @@ class Life:
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
                                       **({"log": problem.log} if problem.log else {}))
                     job.result = {"error": str(error)}
+                    if job.kind == "wake":
+                        # Exponential backoff on failing autonomous wakes so provider errors
+                        # (e.g. HTTP 400/429/5xx) never spin active_idle in a tight loop.
+                        self._error_wake_streak = int(getattr(self, "_error_wake_streak", 0)) + 1
+                        err_backoff = min(1800.0, 60.0 * (2 ** (self._error_wake_streak - 1)))
+                        now_ts = self.clock()
+                        self._empty_wake_until = max(
+                            float(getattr(self, "_empty_wake_until", 0.0)),
+                            now_ts + err_backoff,
+                        )
+                        self._last_activity_at = now_ts
             finally:
                 settled_source = (
                     job.result.pop("_settled_source", None)
                     if isinstance(job.result, dict)
                     else None
                 )
+                had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
                 self._live(chat, None, None)
                 self.busy.discard(chat)
                 if body is not None and body.locked():
@@ -4332,7 +4345,7 @@ class Life:
                 self._over(chat, job)
                 # If fresh world events arrived while this chat was busy (coalesced),
                 # re-route them now instead of stranding them in self.waiting[chat].
-                if not self.closing.is_set() and not self.paused:
+                if not self.closing.is_set() and not self.paused and not had_error:
                     pending = list(self.waiting.get(chat) or ())
                     if any(e.get("scope") == "world" and not e.get("own") for e in pending):
                         for e in pending:
