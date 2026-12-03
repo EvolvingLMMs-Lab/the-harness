@@ -1,0 +1,115 @@
+/* The app's local tokens, beside the archive design's own (archive/archive.css, copied from
+   the archive design; values there are not changed here). These are the semantic colours and
+   symbols proposed for archive.css itself: actions, the five outcomes, events and records, with
+   the same names in every frontend. The GUI uses the colour and the symbol; the terminal (TUI)
+   prints the symbol in the same colour. Until the archive design's maintainer approves them,
+   the app keeps them here under these names. */
+
+:root {
+	/* the working version: solid surfaces, two steps of quiet text and raised rows */
+	--ar-dim: #8ea3b0;
+	--ar-raise: #17304a;
+	--ar-scrim: rgba(9, 18, 29, 0.35);
+
+	/* the five outcomes of an action: colour and symbol */
+	--ar-outcome-done: #3ddc97;
+	--ar-outcome-refused: #f5b14c;
+	--ar-outcome-failed: #ff5c7a;
+	--ar-outcome-cancelled: #9aabb8;
+	--ar-outcome-unknown: #b79cff;
+	--ar-outcome-pending: var(--ar-accent);
+	--ar-sym-done: "✓";
+	--ar-sym-refused: "⊘";
+	--ar-sym-failed: "✕";
+	--ar-sym-cancelled: "■";
+	--ar-sym-unknown: "?";
+
+	/* records of a chat: what was said, what happened there, what answered it, what it did */
+	--ar-record-said: var(--ar-fg);
+	--ar-record-event: var(--ar-event-message);
+	--ar-record-reaction: var(--ar-muted);
+	--ar-record-action: var(--ar-fg);
+	--ar-record-learned: var(--ar-event-learned);
+	--ar-record-review: var(--ar-event-learned);
+	--ar-record-quiet: var(--ar-dim);
+	--ar-sym-event: "◆";
+	--ar-sym-reaction: "↳";
+	--ar-sym-action: "▸";
+	--ar-sym-learned: "＋";
+
+	/* events by kind */
+	--ar-event-message: var(--ar-accent);
+	--ar-event-edit: var(--ar-pink);
+	--ar-event-learned: #7fb8ff;
+
+	/* charts: the series of a chart, in this order (spent and priced calls, calls without a
+	   price, calls under the owner's plan). Each mode's three pass the colour checks for
+	   neighbouring marks: told apart with full and with red-green-blind vision, 3:1 on the surface. */
+	--ar-chart-1: #25a5b6;
+	--ar-chart-2: #6c6fe6;
+	--ar-chart-3: #e0609f;
+
+	/* the calendar: who did it */
+	--ar-who-owner: var(--ar-accent);
+	--ar-who-own: var(--ar-accent);
+	--ar-who-tree: var(--ar-muted);
+	--ar-who-learn: var(--ar-event-learned);
+	--ar-asleep: color-mix(in srgb, var(--ar-muted) 22%, transparent);
+	--ar-now: var(--ar-outcome-failed);
+
+	/* shared shell geometry, reading column, radii, and monotonic z-index stack */
+	--side-width: 232px;
+	--side-pad-x: 8px;
+	--topbar-h: 40px;
+	--stage-gap: 8px;
+	--stage-radius: var(--r-lg);
+	--nav-item-h: 32px;
+	--control-h: 28px;
+	--chat-max-width: 760px;
+	--chat-pad-x: 24px;
+	--titlebar-h: 32px;
+	--overview-width: 284px;
+	--term-height: 240px;
+
+	--r-sm: 6px;
+	--r-md: 10px;
+	--r-lg: 12px;
+	--r-pill: 999px;
+
+	--z-base: 1;
+	--z-sticky: 5;
+	--z-titlebar: 15;
+	--z-settings: 20;
+	--z-drawer: 30;
+	--z-palette: 40;
+	--z-dialog: 50;
+	--z-popover: 60;
+	--z-tooltip: 70;
+	--z-toast: 80;
+
+	--code-inline-bg: color-mix(in srgb, var(--ar-fg) 8%, transparent);
+	--user-bubble-bg: var(--ar-raise);
+	--user-bubble-line: color-mix(in srgb, var(--ar-line) 75%, transparent);
+	--ov-card-bg: color-mix(in srgb, var(--ar-surface) 72%, var(--ar-raise));
+	--ov-card-shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
+}
+
+:root[data-theme="light"] {
+	--ar-dim: #6d7890;
+	--ar-raise: #d8e0e8;
+	--ar-outcome-done: #1f9a62;
+	--ar-outcome-refused: #b8741a;
+	--ar-outcome-failed: #c8324f;
+	--ar-outcome-cancelled: #6b7c8a;
+	--ar-outcome-unknown: #7a55d6;
+	--ar-event-learned: #2f6fc4;
+	--ar-chart-1: #0a8fae;
+	--ar-chart-2: #5b63d6;
+	--ar-chart-3: #c22a72;
+	--ar-asleep: color-mix(in srgb, var(--ar-muted) 20%, transparent);
+	--code-inline-bg: color-mix(in srgb, var(--ar-fg) 7%, transparent);
+	--user-bubble-bg: color-mix(in srgb, var(--ar-fg) 6%, var(--ar-surface));
+	--user-bubble-line: color-mix(in srgb, var(--ar-line) 80%, transparent);
+	--ov-card-bg: #ffffff;
+	--ov-card-shadow: 0 2px 12px rgba(15, 23, 42, 0.08);
+}

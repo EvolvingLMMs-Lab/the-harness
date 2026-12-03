@@ -1,0 +1,162 @@
+/* Option B layout. Colours, type, panels, cards, records and marks come from
+   archive.css and style.css. */
+
+.gb-b{text-align:left}
+.gb-b section{padding-block:68px}
+
+/* Hero: brand, tagline, download, then the single full-width 24-hour demo. */
+.gb-b .hero{padding-block:72px 20px;text-align:center}
+.gb-b .mark{width:124px;height:124px;margin:0 auto;color:var(--ar-accent)}
+.gb-b .mark svg{width:100%;height:100%;display:block}
+.gb-b .mark.small{width:84px;height:84px;margin-bottom:30px}
+.gb-b .hero h1{margin:28px auto 0;font-size:clamp(72px,10vw,148px);letter-spacing:-.035em;line-height:.95}
+.gb-b .hero .ar-tagline{margin:20px auto 0;font-size:clamp(22px,2.5vw,34px)}
+.gb-b .hero-cta{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:16px 28px;margin-top:36px}
+.gb-b .hero-cta .ar-btn--hero{gap:16px;min-width:0}
+.gb-b .ar-btn .os svg{width:18px;height:18px;display:block}
+.gb-b .others a{color:var(--ar-muted);text-decoration:underline;text-underline-offset:3px}
+.gb-b .others a:hover{color:var(--ar-accent)}
+.gb-b .alt{margin-top:16px}
+
+/* Single full-width 24-hour demo stage. */
+.gb-b .demo-wrap{margin-top:56px;text-align:left}
+.gb-b .app-frame{
+  margin:0 10px 0 0;
+  padding:28px 32px 32px;
+  background:
+    radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--ar-fg) 8%,transparent) 1px,transparent 0) 0 0/22px 22px,
+    radial-gradient(120% 90% at 50% 0%,rgba(20,56,92,.58),rgba(8,16,28,.96) 72%);
+}
+body.pearl .gb-b .app-frame{
+  background:
+    radial-gradient(circle at 1px 1px,rgba(15,23,42,.08) 1px,transparent 0) 0 0/22px 22px,
+    linear-gradient(155deg,#dbe3ee 0%,#cdd7e5 52%,#d6dfeb 100%);
+}
+.gb-b .win-chrome{
+  border-radius:12px;
+  overflow:hidden;
+  border:1px solid rgba(255,255,255,.12);
+  background:#0c1724;
+  box-shadow:0 28px 64px -16px rgba(0,0,0,.68),0 10px 24px -10px rgba(0,0,0,.45);
+}
+body.pearl .gb-b .win-chrome{
+  border-color:rgba(15,23,42,.16);
+  background:#eef2f7;
+  box-shadow:0 26px 56px -16px rgba(15,23,42,.26),0 8px 20px -8px rgba(15,23,42,.12),0 1px 0 rgba(255,255,255,.7) inset;
+}
+.gb-b .win-bar{
+  height:32px;
+  padding:0 12px;
+  display:grid;
+  grid-template-columns:56px 1fr 56px;
+  align-items:center;
+  background:#0f1d2e;
+  border-bottom:1px solid rgba(255,255,255,.07);
+  user-select:none;
+}
+body.pearl .gb-b .win-bar{
+  background:#e7ecf3;
+  border-bottom-color:rgba(15,23,42,.09);
+}
+.gb-b .win-dots{display:inline-flex;align-items:center;gap:6px}
+.gb-b .win-dots i{width:10px;height:10px;border-radius:50%;display:block;opacity:.82}
+.gb-b .win-dots i:nth-child(1){background:#ff5f57}
+.gb-b .win-dots i:nth-child(2){background:#febc2e}
+.gb-b .win-dots i:nth-child(3){background:#28c840}
+.gb-b .win-title{
+  text-align:center;
+  font:500 11.5px/1.4 var(--ar-mono);
+  letter-spacing:.01em;
+  color:rgba(218,230,242,.66);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+body.pearl .gb-b .win-title{color:rgba(15,23,42,.58)}
+/* Exact 1280/768 = 5/3 aspect ratio matches the native scaled canvas with zero clipping. */
+.gb-b .app-frame iframe{display:block;width:100%;aspect-ratio:5/3;border:0;background:var(--ar-bg)}
+
+/* Caption bar + 24-hour rail directly beneath the full-width demo. */
+.gb-b .day-bar{margin:26px 10px 0 0;min-height:54px}
+.gb-b .moment{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:6px 16px;text-align:center}
+.gb-b .moment .when{font:500 13px/1 var(--ar-mono);color:var(--ar-accent);margin:0}
+.gb-b .moment .ar-h3{font-size:18px;margin:0;color:var(--ar-fg)}
+.gb-b .moment .ar-copy{font-size:15px;margin:0;color:var(--ar-muted)}
+.gb-b .moment[hidden]{display:none}
+.gb-b .moment.on{animation:gb-in .35s ease both}
+@keyframes gb-in{from{opacity:0;transform:translateY(4px)}}
+
+.gb-b .rail{position:relative;margin:34px 10px 0 0;padding-top:58px}
+.gb-b .rail .track{position:relative;height:28px;background:var(--ar-surface);overflow:hidden}
+.gb-b .rail .band{position:absolute;top:0;bottom:0}
+.gb-b .rail .band.you{background:color-mix(in srgb,var(--ar-fg) 18%,transparent)}
+.gb-b .rail .band.own{background:color-mix(in srgb,var(--ar-magenta) 30%,transparent);border-left:2px solid var(--ar-magenta)}
+.gb-b .rail .tick{position:absolute;top:7px;bottom:7px;width:2px;background:var(--ar-accent)}
+.gb-b .rail .night{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--ar-fg) 8%,transparent) 5px 6px)}
+.gb-b .rail button{position:absolute;top:0;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:2px;padding:0 0 10px;border:0;background:none;color:var(--ar-muted);font:inherit;cursor:pointer;white-space:nowrap}
+.gb-b .rail button b{font:500 13.5px var(--ar-display);color:var(--ar-muted)}
+.gb-b .rail button:after{content:'';position:absolute;left:50%;bottom:-34px;width:1px;height:34px;background:var(--ar-line)}
+.gb-b .rail button[aria-selected=true] b{color:var(--ar-fg)}
+.gb-b .rail button[aria-selected=true]:after{width:2px;background:var(--ar-magenta)}
+.gb-b .rail .fill{position:absolute;left:0;bottom:3px;height:2px;width:0;background:var(--ar-accent)}
+.gb-b .rail .hours{display:flex;justify-content:space-between;margin-top:8px}
+.gb-b .legend{display:flex;justify-content:center;gap:26px;margin:20px 0 0}
+.gb-b .legend span{display:inline-flex;align-items:center;gap:8px}
+.gb-b .legend span:before{content:'';width:14px;height:10px}
+.gb-b .legend .you:before{background:color-mix(in srgb,var(--ar-fg) 18%,transparent)}
+.gb-b .legend .own:before{background:color-mix(in srgb,var(--ar-magenta) 30%,transparent);border-left:2px solid var(--ar-magenta)}
+.gb-b .legend .tick:before{width:2px;background:var(--ar-accent)}
+.gb-b .legend .night:before{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--ar-line) 3px 4px)}
+
+/* Models strip. */
+.gb-b .models{padding-block:48px 20px;text-align:center}
+.gb-b .models ul{list-style:none;margin:20px 0 0;padding:0;display:flex;justify-content:center;flex-wrap:wrap;gap:22px 28px;color:var(--ar-fg)}
+.gb-b .models li{display:flex;align-items:center;gap:9px;font:13px var(--ar-mono);color:var(--ar-muted)}
+.gb-b .models svg{width:22px;height:22px;color:var(--ar-fg)}
+
+/* Statement divider. */
+.gb-b .statement{padding-block:96px 76px;text-align:center}
+.gb-b .life-title{text-align:center;margin:0 auto 28px;font-size:clamp(36px,4.6vw,64px);line-height:1.12}
+.gb-b .life-title .muted{color:var(--ar-muted)}
+.gb-b .life-title em{font-style:normal;color:var(--ar-accent)}
+.gb-b .statement .ar-link{display:inline-flex;justify-content:center}
+
+/* Features: clean 2x3 grid. */
+.gb-b .features-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 36px}
+.gb-b .features-grid .ar-record{padding:22px 0 26px}
+.gb-b .features-grid .feat-num{font:500 11px var(--ar-mono);color:var(--ar-accent);margin:0 0 10px;letter-spacing:.06em}
+.gb-b .features-grid h3{margin:0 0 8px;font-size:21px;letter-spacing:-.015em}
+.gb-b .features-grid p{margin:0;font-size:14.5px;line-height:1.65}
+
+/* Downloads. */
+.gb-b .downloads .ar-card-body{align-items:flex-start;padding:28px 26px 34px}
+.gb-b .os-logo svg{width:34px;height:34px;color:var(--ar-fg)}
+.gb-b .downloads .ar-btn--hero{margin-top:24px;min-width:0;gap:24px}
+
+/* FAQ in a narrow centred column. */
+.gb-b .faq{max-width:760px;margin-inline:auto}
+.gb-b .faq h2{text-align:center;margin-bottom:34px}
+.gb-b .faq summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;gap:20px;padding:20px 0}
+.gb-b .faq summary::-webkit-details-marker{display:none}
+.gb-b .faq summary:after{content:'+';font:400 20px/1 var(--ar-mono);color:var(--ar-accent)}
+.gb-b .faq details[open] summary:after{content:'−';color:var(--ar-magenta)}
+.gb-b .faq details p{padding:0 0 22px}
+
+/* Closing. */
+.gb-b .close{text-align:center;padding-block:96px 86px}
+.gb-b .close h2{font-size:clamp(40px,4.6vw,68px)}
+
+.gb-b .head{display:flex;align-items:end;justify-content:space-between;gap:24px;margin-bottom:34px}
+.gb-b .head h2{margin:0}
+
+@media(max-width:960px){
+  .gb-b .features-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .gb-b .rail button b{display:none}
+  .gb-b .legend{flex-wrap:wrap;gap:14px}
+}
+@media(max-width:700px){
+  .gb-b .app-frame{padding:12px;margin-right:0}
+  .gb-b .day-bar,.gb-b .rail{margin-right:0}
+  .gb-b .features-grid{grid-template-columns:1fr}
+  .gb-b .head{flex-direction:column;align-items:start}
+}
