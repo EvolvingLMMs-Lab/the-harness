@@ -535,6 +535,7 @@ class Session:
                  idle_hibernate_seconds=DEFAULT_HIBERNATE_SECONDS):
         self.identity, self.chat = identity, chat
         self.tasks = tasks  # retained only as an optional legacy parameter (unused in single-brain mode)
+        self._owns_chats = chats is None
         self.chats = chats or Chats(identity)
         self.directory = identity.session(session)
         self.id = self.directory.name
@@ -1321,7 +1322,7 @@ class Session:
                 self._live("", "")
             self._event("model_request", role="dialogue", model=row.get("model"),
                         memory_revision=self.memory["revision"],
-                        messages=_strip_image_bytes(row.get("new_messages") or []))
+                        message_count=len(row.get("new_messages") or ()))
             return
         if ev == "commentary":
             seg_text = str(row.get("text") or "").strip()
@@ -2242,6 +2243,8 @@ class Session:
         self._task_run = None
         self._task_thread = None
         self._close_browser_bridge()
+        if getattr(self, "_owns_chats", False) and self.chats is not None:
+            self.chats.close()
 
 
 def _strip_image_bytes(messages) -> list:

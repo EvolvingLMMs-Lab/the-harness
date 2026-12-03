@@ -431,12 +431,16 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         rec_m5 = life.chats.record(
             chat_id, "reply", text=m5["text"], sender="NewBot", explicit=True, commons_id=m5["id"],
         )
-        # Ensure m3/m5 on-disk timestamps reflect the simulated timeline (m1 < m2 < m3 < m4 < m5).
-        events_path = life.identity.directory / "sessions" / chat_id / "events.jsonl"
-        persisted_rows = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        persisted_rows[0]["time"] = m3["time"]
-        persisted_rows[1]["time"] = m5["time"]
-        events_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in persisted_rows) + "\n", encoding="utf-8")
+        # Ensure m3/m5 persisted timestamps reflect the simulated timeline (m1 < m2 < m3 < m4 < m5).
+        with life.chats.together():
+            conn = life.chats._db()
+            for rec, target_time in ((rec_m3, m3["time"]), (rec_m5, m5["time"])):
+                updated = {**rec, "time": target_time}
+                conn.execute(
+                    "UPDATE records SET time = ?, payload = ? WHERE chat = ? AND seq = ?",
+                    (target_time, json.dumps(updated, ensure_ascii=False), chat_id, rec["seq"]),
+                )
+            conn.commit()
 
         fake_server = SimpleNamespace(
             background={"agent": SimpleNamespace(life=lambda _id=None: life)},
@@ -464,9 +468,8 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertNotIn("commons_history", recs[2])
         self.assertNotIn("commons_history", recs[4])
 
-        # Disk events.jsonl was NOT mutated by the read-time SSOT merge.
-        disk_lines = [line for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(disk_lines), 2)
+        # SQLite store was NOT mutated by the read-time SSOT merge.
+        self.assertEqual(len(life.chats.read(chat_id, limit=None)), 2)
 
         # 2. Incremental reads (after=rec_m3['seq']) never re-emit synthesized history.
         inc = agent_host.chat(fake_server, {"chat": chat_id, "after": rec_m3["seq"]})

@@ -211,3 +211,21 @@ test('native browser occlusion and approval focus share ui.js overlay catalog an
     assert.match(threadJs, /!hasOpenOverlay\(\)/, 'thread.js must use shared ui.js hasOpenOverlay() for approval focus guard')
     assert.doesNotMatch(threadJs, /querySelector\(['"]\.pg-layer\.open/, 'thread.js must not duplicate overlay selector list')
 })
+
+test('chat cursor pagination, scroll anchoring, and AbortController on identity switch', () => {
+    const apiJs = read('js/api.js')
+    assert.match(apiJs, /e && e\.name === 'AbortError'/, 'api.js must ignore AbortError without tripping unreachable state')
+
+    const appJs = read('js/app.js')
+    assert.match(appJs, /const INITIAL_CHAT_LIMIT = 200/, 'app.js must bound initial chat load instead of fetching all=1')
+    assert.match(appJs, /identityAbort\.abort\(\)/, 'resetIdentitySessionState must abort stale identity fetches')
+    assert.match(appJs, /limit:\s*INITIAL_CHAT_LIMIT,\s*slim:\s*1/, 'initial read() must use cursor page limit')
+    assert.match(appJs, /app\.loadOlder\s*=/, 'app.js must expose cursor-based loadOlder() pagination')
+    assert.match(appJs, /before,\s*limit:\s*INITIAL_CHAT_LIMIT/, 'loadOlder must paginate using standard before cursor')
+    assert.match(appJs, /composer\.hasSources\(\)/, 'background slow() on identity switch must skip redundant model source refetch when already loaded')
+
+    const threadJs = read('js/thread.js')
+    assert.match(threadJs, /anchorPrepend/, 'thread.draw must support scroll anchoring when prepending earlier history')
+    assert.match(threadJs, /feed-more-btn/, 'thread.draw must render Load earlier control when hasMore is true')
+    assert.match(threadJs, /prevScrollTop \+ \(feed\.scrollHeight - prevScrollHeight\)/, 'thread.draw must preserve scroll position on prepend')
+})

@@ -73,7 +73,7 @@ class PersistentAgentTests(TestCase):
             self.assertTrue(done["compacted"])
             self.assertEqual(session.state["summary"], "Earlier messages establish English PRs.")
             self.assertEqual(session.turn("What language?"), "English")
-            events = [json.loads(s) for s in (session.directory / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            events = session.chats.read(session.id, limit=None)
             self.assertEqual(len([r for r in events if r["event"] == "user"]), 5)
             self.assertGreaterEqual(len([r for r in events if r["event"] == "compacted"]), 1)
         finally:

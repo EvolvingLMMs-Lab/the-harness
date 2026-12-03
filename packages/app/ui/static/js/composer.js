@@ -1197,6 +1197,7 @@ export async function stop(app) {
 // ── the model of this chat ──
 // What can be the model: the model in use and the model list, and (found: true) what the host
 // finds on this computer, which takes it a moment (it looks for agents signed in here).
+export function hasSources() { return Boolean(sources.read) }
 export async function loadSources({ found = false } = {}) {
     const [status, list, here] = await Promise.all([get('/api/app'), get('/api/app/models'), found || !sources.found ? get('/api/app/found') : null])
     sources = { status: status || sources.status, models: list ? list.models || [] : sources.models, found: here || sources.found, read: sources.read || !!list }

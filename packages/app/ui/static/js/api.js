@@ -53,9 +53,11 @@ function reached(found) {
     for (const listener of listeners) listener(down)
 }
 
-export async function get(path, query) {
+export async function get(path, query, opts = {}) {
     try {
-        const r = await fetch(url(path, query), { headers: headers(false), credentials: 'same-origin' })
+        const init = { headers: headers(false), credentials: 'same-origin' }
+        if (opts && opts.signal) init.signal = opts.signal
+        const r = await fetch(url(path, query), init)
         reached(null)
         if (!r.ok) {
             let data = null
@@ -66,6 +68,7 @@ export async function get(path, query) {
         failed.delete(path)
         return await r.json()
     } catch (e) {
+        if (e && e.name === 'AbortError') return null
         const found = problem(0, null, String(e && e.message || e))
         failed.set(path, found)
         reached(found)
@@ -74,9 +77,11 @@ export async function get(path, query) {
 }
 
 // POST: {ok, data} or {ok: false, status, error, fix, log}; callers that only want the answer use `data`.
-export async function post(path, body) {
+export async function post(path, body, opts = {}) {
     try {
-        const r = await fetch(path, { method: 'POST', headers: headers(true), credentials: 'same-origin', body: JSON.stringify(body || {}) })
+        const init = { method: 'POST', headers: headers(true), credentials: 'same-origin', body: JSON.stringify(body || {}) }
+        if (opts && opts.signal) init.signal = opts.signal
+        const r = await fetch(path, init)
         reached(null)
         const text = await r.text()
         let data = null
@@ -84,6 +89,7 @@ export async function post(path, body) {
         if (!r.ok) return { ok: false, ...problem(r.status, data, text || r.statusText) }
         return { ok: true, data }
     } catch (e) {
+        if (e && e.name === 'AbortError') return { ok: false, aborted: true }
         const found = problem(0, null, String(e && e.message || e))
         reached(found)
         return { ok: false, ...found }
@@ -96,14 +102,14 @@ export const sessionKey = () => token
 // (the agent package's /api/agent/<name>; every one takes the identity).
 export const agent = {
     // The record after number `after`, and the reply being written:
-    // {chat, meta, records, live: null | {job, text, reasoning, since}}.
-    chat: (identity, chat, after, extra = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }),
+    // {chat, meta, records, has_more, oldest_seq, live: null | {job, text, reasoning, since}}.
+    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }, opts),
     // The owner's words into the chat's queue: {queued: id, chat}. `more`: {place, files}.
     say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
     // Live mid-turn steering into the active chat brain: {steered: true, chat} or queued fallback.
     steer: (identity, chat, text, more = {}) => post('/api/agent/steer', { identity, chat, text, ...more }),
     // What waits in the chat: {chat, held, running: null | {id, text, since}, queued: [{id, text, queued}]}.
-    queue: (identity, chat) => get('/api/agent/queue', { identity, chat }),
+    queue: (identity, chat, opts = {}) => get('/api/agent/queue', { identity, chat }, opts),
     // action: edit {id, text} | remove {id} | clear | send_now {id} | resume → the queue after it.
     queueAct: (identity, chat, action, more = {}) => post('/api/agent/queue', { identity, chat, action, ...more }),
     // Stop the turn at work in the chat; hold keeps what is queued from starting, force escalates:
@@ -113,7 +119,7 @@ export const agent = {
     }),
     // The list: [{chat, kind, title, updated, unread, waiting, busy, pinned, archived, model, effort}],
     // without the archived ones unless asked for; q finds by title and content.
-    chats: (identity, { archived = false, q = '' } = {}) => get('/api/agent/chats', { identity, archived: archived ? 1 : 0, q }),
+    chats: (identity, { archived = false, q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, archived: archived ? 1 : 0, q }, opts),
     // action: rename {title} | pin | unpin | archive | unarchive | delete | model {model, effort}
     // | place {place, isolation} (where a chat the owner started works) → the list after it.
     chatsAct: (identity, action, chat, more = {}) => post('/api/agent/chats', { identity, action, chat, ...more }),
@@ -125,7 +131,7 @@ export const agent = {
     commands: (identity, chat) => get('/api/agent/commands', { identity, chat }),
     worktree: (identity, chat, more = {}) => get('/api/agent/worktree', { identity, chat, ...more }),
     worktreeAct: (identity, chat, action, more = {}) => post('/api/agent/worktree', { identity, chat, action, ...more }),
-    approvals: (identity) => get('/api/agent/approvals', { identity }),
+    approvals: (identity, opts = {}) => get('/api/agent/approvals', { identity }, opts),
     // The owner's answer to an approval request; the first answer wins. `scope`: 'once' | 'session'.
     answer: (identity, code, accept, reason = '', scope = 'once') => post('/api/agent/approvals', { identity, code, accept, reason, scope }),
     // A file for the next message: {identity, chat, name, type, data (base64)} → {id, name, size}.

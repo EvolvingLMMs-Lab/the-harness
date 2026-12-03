@@ -949,6 +949,7 @@ class Life:
         self.alive = False
         self.chats.notify()
         self._persist()
+        self.chats.close()
         release(self.identity)
 
     def pause(self) -> None:
@@ -1129,6 +1130,7 @@ class Life:
                   **({"files": attached} if attached else {}),
                   **({"client_id": cid} if cid else {}))
         self._submit(job)
+        self.chats.notify(chat)
         if text.strip():
             self._maybe_auto_title(chat, text)
         if wait:
@@ -1277,7 +1279,7 @@ class Life:
             session = self.sessions.get(chat)
             mine = getattr(session, "job", None) is job
         # Notify SSE / observers immediately so the UI transitions to `stopping` without waiting for teardown.
-        self.chats.notify()
+        self.chats.notify(chat)
         if mine:
             try:
                 session.interrupt(why, force=bool(force))
@@ -1374,7 +1376,9 @@ class Life:
         elif action == "mode":
             if mode not in ("plan", "ask", "auto", "full"):
                 raise Problem(f"no chat mode {mode!r}", "mode is plan, ask, auto or full", code="no_mode")
-            self.chats.update(self._chat(chat), mode=mode)
+            target = self._chat(chat)
+            self.chats.update(target, mode=mode)
+            self.chats.notify(target)
         elif action == "rewind":
             if seq is None:
                 raise Problem("seq is required to rewind", "choose a message to rewind to", code="no_record")
@@ -1414,8 +1418,10 @@ class Life:
             except ValueError as error:
                 raise Problem(str(error), "choose one of the model's declared option values",
                               code="no_model_option") from None
-            self.chats.update(self._chat(chat), model=(entry["id"] if entry and model else None),
+            target = self._chat(chat)
+            self.chats.update(target, model=(entry["id"] if entry and model else None),
                               effort=effort or None, model_options=clean_options or None)
+            self.chats.notify(target)
         elif action in ("pin", "unpin"):
             self.chats.pin(chat, action == "pin")
         elif action in ("archive", "unarchive"):
@@ -4218,7 +4224,7 @@ class Life:
         with self.chats.together():
             if text is None:
                 self.live.pop(chat, None)
-                self.chats.notify()
+                self.chats.notify(chat)
                 return
             job = self.current.get(chat)
             row = self.live.get(chat)
@@ -4226,7 +4232,7 @@ class Life:
             if not text and not reasoning and chat not in self.busy and job is None:
                 if row is not None and not row.get("step"):
                     self.live.pop(chat, None)
-                    self.chats.notify()
+                    self.chats.notify(chat)
                 return
             if row is None:
                 row = self.live[chat] = {"job": job.id if job else None, "text": "", "reasoning": "",
@@ -4249,7 +4255,7 @@ class Life:
                     row["thinking_seconds"] = round(elapsed, 1)
             if text or reasoning:
                 row.pop("step", None)
-            self.chats.notify()
+            self.chats.notify(chat)
 
     def _set_live_step(self, chat, step) -> None:
         """Set or clear the active in-flight tool step on `self.live[chat]['step']`.
@@ -4262,7 +4268,7 @@ class Life:
                 row.pop("step", None)
                 if not row.get("text") and not row.get("reasoning"):
                     self.live.pop(chat, None)
-                self.chats.notify()
+                self.chats.notify(chat)
                 return
             job = self.current.get(chat)
             if row is None:
@@ -4272,7 +4278,7 @@ class Life:
             step_obj.setdefault("since", self.clock())
             row["step"] = step_obj
             row["reasoning"] = ""
-            self.chats.notify()
+            self.chats.notify(chat)
 
     def _next(self, chat):
         """The next job of `chat` that may start (waited for), or None when the life closes
@@ -4289,6 +4295,7 @@ class Life:
                     waiting.remove(job)
                     job.started = self.clock()
                     self.current[chat] = job
+                    self.chats.notify(chat)
                     return job
                 self._ready.wait(5)
         return None
@@ -4406,7 +4413,7 @@ class Life:
             if self.current.get(chat) is job:
                 del self.current[chat]
         self._forget(job)
-        self.chats.notify()
+        self.chats.notify(chat)
         job.done.set()
 
     def _body(self, chat):

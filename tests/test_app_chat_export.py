@@ -84,6 +84,7 @@ class AppChatExportTests(TestCase):
 
     def tearDown(self):
         self.patch_ident.stop()
+        self.chats.close()
         self.tmp.cleanup()
 
     def test_chats_read_complete_history_vs_default_tail(self):

@@ -51,6 +51,8 @@ import { syncWidgetThemes } from './widget.js'
 const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 10000
 // After something was sent or stopped, the chat is read at the fast pace this long whatever it says.
 const EXPECT_MS = 4000
+// Standard cursor pagination page size (initial load and scroll-up history fetch).
+const INITIAL_CHAT_LIMIT = 200
 
 const DRAFT_CHAT = '__draft__'
 
@@ -58,6 +60,7 @@ const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [] }, chats: [], chat: 'main',
     draft: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
+    hasMore: {}, loadingOlder: {},
     stopping: {},
     usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
     showTimeline: false, expect: 0, hasQueue: true,
@@ -97,7 +100,7 @@ app.forgetChat = (chat) => {
     navHistory.length = 0
     navHistory.push(...pruned.history)
     navIndex = pruned.index
-    for (const bag of [app.records, app.pending, app.handoff, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.stopping, app.workspaceStats]) {
+    for (const bag of [app.records, app.pending, app.handoff, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.hasMore, app.loadingOlder, app.stopping, app.workspaceStats]) {
         if (bag && chat in bag) delete bag[chat]
     }
     delete lastSseBusyAt[chat]
@@ -279,7 +282,7 @@ function drawBar() {
     s.textContent = app.life.paused ? tt('‖ 已暂停', '‖ paused') : wait ? tt('● 待批准', '● needs approval') : stopping ? tt('● 正在停止…', '● stopping…') : busy ? tt('● 运行中', '● running') : presence
     s.title = (!app.life.paused && !wait && !busy && presence) ? presence : ''
 }
-function drawChat() {
+function drawChat(opts = {}) {
     if (app.view !== 'chat') return
     drawBar(); drawDiffBar()
     if (app.identity && app.identity.moved) {
@@ -290,7 +293,7 @@ function drawChat() {
         composer.draw(app); statusbar.draw(app)
         return
     }
-    thread.draw(app); composer.draw(app); statusbar.draw(app)
+    thread.draw(app, opts); composer.draw(app); statusbar.draw(app)
 }
 app.drawChat = drawChat
 app.addPending = (chat, entry) => {
@@ -368,6 +371,8 @@ app.updatePendingFiles = (chat, clientId, files) => {
 
 // Read the open chat: its record after what is held, the reply being written, its queue.
 let identityEpoch = 0
+let identityAbort = typeof AbortController === 'function' ? new AbortController() : null
+const identitySignal = () => (identityAbort ? identityAbort.signal : undefined)
 let pulling = null // { epoch, promise }
 function pull(opts = {}) {
     const epoch = identityEpoch
@@ -412,6 +417,8 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
                 unseen = fresh
                 addedRecords = true
             }
+            if (typeof got.has_more === 'boolean') app.hasMore[chat] = got.has_more
+            else if (got.complete === true) app.hasMore[chat] = false
         } else {
             unseen = fresh.filter((r) => r.seq > lastSeq)
             if (unseen.length) {
@@ -420,6 +427,8 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
                 addedRecords = true
             }
         }
+    } else if (!fromStream && (app.last[chat] || 0) === 0 && typeof got.has_more === 'boolean') {
+        app.hasMore[chat] = got.has_more
     }
     app.live[chat] = got.live || null
     if (got.context) app.context[chat] = got.context
@@ -505,8 +514,9 @@ async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id || app.isDraft(chat)) return
     const after = app.last[chat] || 0
-    const query = after === 0 ? { all: 1, slim: 1 } : { limit: 0, slim: 1 }
-    const [got, queue] = await Promise.all([agent.chat(id, chat, after, query), app.hasQueue ? agent.queue(id, chat) : null])
+    const query = after === 0 ? { limit: INITIAL_CHAT_LIMIT, slim: 1 } : { limit: 0, slim: 1 }
+    const reqOpts = { signal: identitySignal() }
+    const [got, queue] = await Promise.all([agent.chat(id, chat, after, query, reqOpts), app.hasQueue ? agent.queue(id, chat, reqOpts) : null])
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     // a host without the queue is asked once, not four times a second
     if (app.hasQueue && queue === null && (failed.get('/api/agent/queue') || {}).status === 404) app.hasQueue = false
@@ -516,6 +526,36 @@ async function read({ initial = false, epoch = identityEpoch } = {}) {
         return drawChat()
     }
     applyChatPayload(id, chat, got, { initial, epoch })
+}
+app.loadOlder = async (chat = app.chat) => {
+    const id = app.identity && app.identity.id, epoch = identityEpoch
+    if (!id || !chat || app.isDraft(chat) || !app.hasMore[chat] || app.loadingOlder[chat]) return
+    let before = null
+    for (const r of (app.records[chat] || [])) {
+        if (r && typeof r.seq === 'number' && r.seq > 0 && (before === null || r.seq < before)) before = r.seq
+    }
+    if (before === null || before <= 1) {
+        app.hasMore[chat] = false
+        if (app.view === 'chat' && app.chat === chat) drawChat()
+        return
+    }
+    app.loadingOlder[chat] = true
+    if (app.view === 'chat' && app.chat === chat) drawChat()
+    let got = null
+    try {
+        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT, slim: 1 }, { signal: identitySignal() })
+    } finally {
+        if (epoch === identityEpoch && app.identity.id === id) delete app.loadingOlder[chat]
+    }
+    if (epoch !== identityEpoch || app.identity.id !== id) return
+    if (!got) {
+        if (app.view === 'chat' && app.chat === chat) drawChat()
+        return
+    }
+    const older = Array.isArray(got.records) ? got.records : []
+    if (older.length) app.records[chat] = mergeChatRecords(older, app.records[chat])
+    app.hasMore[chat] = Boolean(got.has_more) && older.length > 0
+    if (app.view === 'chat' && app.chat === chat) drawChat({ anchorPrepend: older.length > 0 })
 }
 const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect
     || !!(app.queue[app.chat] && app.queue[app.chat].queued.length && !app.queue[app.chat].held))
@@ -791,6 +831,8 @@ async function find() {
 // ── the identity ──
 function resetIdentitySessionState(nextIdentity = null) {
     identityEpoch += 1
+    if (identityAbort) { try { identityAbort.abort() } catch { /* ignore */ } }
+    identityAbort = typeof AbortController === 'function' ? new AbortController() : null
     clearTimeout(timer)
     closeChatStream()
     pulling = null
@@ -799,7 +841,7 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, stopping: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, hasMore: {}, loadingOlder: {}, stopping: {}, chats: [], approvals: [], chat: 'main' })
     navHistory.length = 0; navIndex = -1
     return identityEpoch
 }
@@ -937,7 +979,8 @@ async function list() {
         return
     }
     const more = sidebar.query() // a search, or the archived chats, beside the list itself
-    const [life, chats, approvals, extra] = await Promise.all([get('/api/agent/life', { identity: id }), agent.chats(id), agent.approvals(id), more ? agent.chats(id, more) : null])
+    const reqOpts = { signal: identitySignal() }
+    const [life, chats, approvals, extra] = await Promise.all([get('/api/agent/life', { identity: id }, reqOpts), agent.chats(id, {}, reqOpts), agent.approvals(id, reqOpts), more ? agent.chats(id, more, reqOpts) : null])
     if (app.identity.id !== id) return
     if (life) {
         // SSE precedence guard: never let a stale 1.5s poll snapshot bounce the open chat's busy state
@@ -984,11 +1027,12 @@ async function slow({ skipIdentities = false } = {}) {
         sidebar.draw(app)
         return
     }
+    const reqOpts = { signal: identitySignal() }
     const [usage, learned, idRows] = await Promise.all([
-        get('/api/agent/usage', { identity: id }),
-        get('/api/agent/learned', { identity: id }),
-        skipIdentities ? null : get('/api/agent/identities'),
-        composer.loadSources(),
+        get('/api/agent/usage', { identity: id }, reqOpts),
+        get('/api/agent/learned', { identity: id }, reqOpts),
+        skipIdentities ? null : get('/api/agent/identities', null, reqOpts),
+        skipIdentities && composer.hasSources() ? null : composer.loadSources(),
     ])
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
@@ -1236,6 +1280,7 @@ function actions() {
     on('find-prev', () => thread.step(-1))
     on('find-close', () => thread.closeFind())
     on('latest', () => thread.toLatest())
+    on('feed-older', () => app.loadOlder(app.chat))
     on('copy-code', (n) => copy(n.closest('.cb').querySelector('pre').textContent))
     on('open-file', (n) => panel.openFile(app, n.dataset.path || n.dataset.arg, n.dataset.line ? Number(n.dataset.line) : null))
     on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))

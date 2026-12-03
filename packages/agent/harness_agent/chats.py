@@ -1,6 +1,8 @@
 """An identity's chats: the main conversation, one chat per place it is connected to, and
-the chats started with "New chat". Each is a folder of sessions/ with the record of what
-happened there (events.jsonl, one JSON object a line, numbered) and meta.json:
+the chats started with "New chat". Each chat has a folder under sessions/<chat>/ for its
+metadata (meta.json), model context (state.json), and attachments (files/), while all
+chat records are stored in a single SQLite WAL database (sessions/chats.db) indexed by
+(chat, seq) for O(log N) cursor pagination and concurrent reads.
 
     kind      main (the owner's private chat with it, whatever the channel), place (one
               environment: a group of a chat channel, a project folder, a browser, ...), new
@@ -18,16 +20,19 @@ happened there (events.jsonl, one JSON object a line, numbered) and meta.json:
               back at them shows as expired
     archived  out of the list until it is taken back (it still records what happens)
 
-The record is the chat's whole history: what was said, events of its place, the tree's
-reactions, actions and their outcomes, model calls. Frontends read it by number
-(read(after=N)) and all see the same life."""
+Legacy per-chat events.jsonl files from earlier versions are imported automatically into
+sessions/chats.db on first access (streaming line-by-line, stripping oversized prompt
+dumps from model_request rows) without mutating the original files."""
+import atexit
 import json
 import mimetypes
 import re
 import shutil
+import sqlite3
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
 from urllib.parse import quote
 
@@ -50,6 +55,43 @@ _SYSTEM_EVENT_KINDS = frozenset({"agent.reset", "folder.changed"})
 _TURN_EVENTS = frozenset({"user", "reply", "done", "turn_started"})
 # The records a search of the chats reads: what was said.
 SAID = ("user", "reply")
+DB_FILENAME = "chats.db"
+
+_OPEN_LOCK = threading.Lock()
+_OPEN_CHATS: "weakref.WeakSet[Chats]" = weakref.WeakSet()
+
+
+def _close_all_open() -> None:
+    with _OPEN_LOCK:
+        instances = list(_OPEN_CHATS)
+    for inst in instances:
+        try:
+            inst.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_all_open)
+
+
+def close_chats_under(path: Path | str) -> None:
+    """Close any open Chats SQLite handles rooted inside `path` (Windows rmtree safety)."""
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        target = Path(path)
+    with _OPEN_LOCK:
+        instances = list(_OPEN_CHATS)
+    for inst in instances:
+        try:
+            root = inst.root.resolve()
+        except OSError:
+            root = inst.root
+        if root == target or target in root.parents:
+            try:
+                inst.close()
+            except Exception:
+                pass
 
 
 def outcome_fields(outcome: dict) -> dict:
@@ -140,6 +182,33 @@ def _preview_text(event: str, data: dict) -> str:
     return ""
 
 
+def _compact_record_for_store(row: dict) -> dict:
+    """Keep chat transcript storage compact: strip multi-MB prompt arrays from model_request rows."""
+    if row.get("event") == "model_request" and "messages" in row:
+        msgs = row.get("messages")
+        compact = {k: v for k, v in row.items() if k != "messages"}
+        if isinstance(msgs, list):
+            compact.setdefault("message_count", len(msgs))
+        return compact
+    return row
+
+
+def _slim_row(seq: int, event: str, time_val, payload: str, *, slim: bool) -> dict | None:
+    if slim and event in ("model_request", "model_reply"):
+        out = {"seq": seq, "event": event}
+        if time_val is not None:
+            out["time"] = time_val
+        return out
+    try:
+        row = json.loads(payload)
+    except ValueError:
+        return None
+    if not isinstance(row, dict):
+        return None
+    row.setdefault("seq", seq)
+    return row
+
+
 TITLE_LENGTH = 200
 # Maximum length for a lightweight non-turn-taking message reaction token (e.g. emoji / short glyph).
 REACTION_MAX_LEN = 16
@@ -148,33 +217,229 @@ ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 
 class Chats:
-    """The chats of one identity (its sessions/ folder)."""
+    """The chats of one identity (its sessions/ folder and sessions/chats.db SQLite WAL store)."""
 
     def __init__(self, identity):
         self.identity = identity
         self.root = identity.directory / "sessions"
         self.root.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.root / DB_FILENAME
         self._lock = threading.RLock()
         self._cond = threading.Condition()
         self._version = 0
-        self._seq = {}
-        self._legacy_updated = {}
-        self._legacy_preview = {}
+        self._global_version = 0
+        self._chat_versions: dict[str, int] = {}
+        self._seq: dict[str, int] = {}
+        self._migrated_cache: dict[str, tuple[int, int]] = {}
+        self._legacy_updated: dict[str, tuple[tuple[int, int], float]] = {}
+        self._legacy_preview: dict[str, tuple[tuple[int, int], str]] = {}
+        self._conn: sqlite3.Connection | None = None
+        with _OPEN_LOCK:
+            _OPEN_CHATS.add(self)
         self.ensure(MAIN, kind="main", title="Main conversation")
 
-    def notify(self) -> int:
-        """Wake SSE subscribers waiting on chat updates (records, live chunks, queue changes)."""
+    def _db(self) -> sqlite3.Connection:
+        with self._lock:
+            if self._conn is None:
+                self.root.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS records (
+                        chat    TEXT NOT NULL,
+                        seq     INTEGER NOT NULL,
+                        event   TEXT NOT NULL,
+                        time    REAL,
+                        payload TEXT NOT NULL,
+                        PRIMARY KEY (chat, seq)
+                    )"""
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_records_chat_event_seq "
+                    "ON records (chat, event, seq)"
+                )
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS migrated_legacy (
+                        chat     TEXT PRIMARY KEY,
+                        size     INTEGER NOT NULL,
+                        mtime_ns INTEGER NOT NULL
+                    )"""
+                )
+                conn.commit()
+                self._conn = conn
+            return self._conn
+
+    def close(self) -> None:
+        """Close the SQLite WAL connection cleanly (required before deleting identity on Windows)."""
+        with self._lock:
+            conn = self._conn
+            self._conn = None
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def backup_db(self, dest_path: Path | str) -> bool:
+        """Write a consistent SQLite snapshot of sessions/chats.db to `dest_path` using sqlite3 backup API."""
+        with self._lock:
+            if self._conn is None and not self.db_path.is_file():
+                return False
+            src = self._db()
+            dst = sqlite3.connect(str(dest_path))
+            try:
+                src.backup(dst)
+                dst.commit()
+            finally:
+                dst.close()
+            return True
+
+    def _ensure_migrated(self, chat: str) -> None:
+        """Import a legacy sessions/<chat>/events.jsonl once into SQLite WAL (streaming, low RAM)."""
+        events_path = self.folder(chat) / "events.jsonl"
+        try:
+            st = events_path.stat()
+        except OSError:
+            return
+        sig = (st.st_size, st.st_mtime_ns)
+        if self._migrated_cache.get(chat) == sig:
+            return
+        with self._lock:
+            if self._migrated_cache.get(chat) == sig:
+                return
+            conn = self._db()
+            row = conn.execute(
+                "SELECT size, mtime_ns FROM migrated_legacy WHERE chat = ?",
+                (chat,),
+            ).fetchone()
+            if row is not None and (int(row[0]), int(row[1])) == sig:
+                self._migrated_cache[chat] = sig
+                return
+            batch: list[tuple[str, int, str, float | None, str]] = []
+            try:
+                with events_path.open("rb") as fh:
+                    for number, raw in enumerate(fh, 1):
+                        if not raw.strip():
+                            continue
+                        try:
+                            rec = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if not isinstance(rec, dict):
+                            continue
+                        rec.setdefault("seq", number)
+                        try:
+                            seq_num = int(rec["seq"])
+                        except (TypeError, ValueError):
+                            seq_num = number
+                            rec["seq"] = seq_num
+                        rec = _compact_record_for_store(rec)
+                        ev = str(rec.get("event") or "")
+                        ts = rec.get("time")
+                        ts_val = float(ts) if isinstance(ts, (int, float)) else None
+                        batch.append((chat, seq_num, ev, ts_val, json.dumps(rec, ensure_ascii=False)))
+                        if len(batch) >= 500:
+                            conn.executemany(
+                                "INSERT OR IGNORE INTO records (chat, seq, event, time, payload) VALUES (?, ?, ?, ?, ?)",
+                                batch,
+                            )
+                            batch.clear()
+                if batch:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO records (chat, seq, event, time, payload) VALUES (?, ?, ?, ?, ?)",
+                        batch,
+                    )
+                conn.execute(
+                    "INSERT INTO migrated_legacy (chat, size, mtime_ns) VALUES (?, ?, ?) "
+                    "ON CONFLICT(chat) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns",
+                    (chat, sig[0], sig[1]),
+                )
+                conn.commit()
+            except OSError:
+                return
+            self._migrated_cache[chat] = sig
+            self._seq.pop(chat, None)
+            self._legacy_updated.pop(chat, None)
+            self._legacy_preview.pop(chat, None)
+
+    def _ensure_all_migrated(self) -> None:
+        for cid in self.ids():
+            self._ensure_migrated(cid)
+
+    def import_records(self, chat: str, records: list[dict]) -> int:
+        """Bulk-insert initial records for `chat` (e.g. earlier core chats) directly into SQLite."""
+        if not records:
+            return 0
+        with self._lock:
+            conn = self._db()
+            rows = []
+            max_seq = 0
+            for idx, raw in enumerate(records, 1):
+                if not isinstance(raw, dict):
+                    continue
+                rec = dict(raw)
+                rec.setdefault("seq", idx)
+                seq_num = int(rec["seq"])
+                max_seq = max(max_seq, seq_num)
+                rec = _compact_record_for_store(rec)
+                ev = str(rec.get("event") or "")
+                ts = rec.get("time")
+                ts_val = float(ts) if isinstance(ts, (int, float)) else None
+                rows.append((chat, seq_num, ev, ts_val, json.dumps(rec, ensure_ascii=False)))
+            if rows:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO records (chat, seq, event, time, payload) VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+                conn.commit()
+                self._seq[chat] = max(self._seq.get(chat, 0), max_seq)
+            return len(rows)
+
+    def notify(self, chat: str | None = None) -> int:
+        """Wake SSE subscribers waiting on updates. When `chat` is named, only that chat's
+        subscribers see a version bump; `chat=None` broadcasts to all chats."""
         with self._cond:
             self._version += 1
+            if chat:
+                self._chat_versions[chat] = self._chat_versions.get(chat, 0) + 1
+            else:
+                self._global_version += 1
             self._cond.notify_all()
             return self._version
 
     def wait_change(self, seen: int, timeout: float = 15.0) -> int:
-        """Block until the chat version advances beyond `seen`, or `timeout` elapses."""
+        """Block until the global chat version advances beyond `seen`, or `timeout` elapses."""
         with self._cond:
             if self._version == seen:
                 self._cond.wait(timeout=timeout)
             return self._version
+
+    def chat_version(self, chat: str) -> tuple[int, int]:
+        """Current `(global_version, chat_version)` token for `chat`."""
+        with self._cond:
+            return (self._global_version, self._chat_versions.get(chat, 0))
+
+    def wait_chat_change(self, chat: str, seen: tuple[int, int], timeout: float = 15.0) -> tuple[bool, tuple[int, int]]:
+        """Event-driven wait for `chat`: returns `(True, new_ver)` as soon as `chat` or a
+        global broadcast advances, or `(False, seen)` on timeout (ignoring other chats)."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            while True:
+                cur = (self._global_version, self._chat_versions.get(chat, 0))
+                if cur != seen:
+                    return True, cur
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False, cur
+                self._cond.wait(timeout=remaining)
 
     # Which chats there are.
 
@@ -190,28 +455,31 @@ class Chats:
     def _recover_meta(self, chat, folder: Path, *, kind=None, title=None, place=None, thing=None) -> dict:
         """Reconstruct usable metadata when meta.json is missing or was zero-filled/corrupted
         by a sudden crash, without losing the chat or breaking the conversation list."""
+        self._ensure_migrated(chat)
         first_text, first_time = "", None
-        events_path = folder / "events.jsonl"
-        if events_path.exists():
-            try:
-                for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if not line.strip():
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    if first_time is None and isinstance(row.get("time"), (int, float)):
-                        first_time = float(row["time"])
-                    if not first_text and row.get("event") == "user":
-                        text = " ".join(str(row.get("text") or "").split())
-                        if text:
-                            first_text = text[:60]
-                            break
-            except OSError:
-                pass
+        has_records = False
+        with self._lock:
+            conn = self._db()
+            first_row = conn.execute(
+                "SELECT time FROM records WHERE chat = ? ORDER BY seq ASC LIMIT 1",
+                (chat,),
+            ).fetchone()
+            if first_row is not None:
+                has_records = True
+                if isinstance(first_row[0], (int, float)):
+                    first_time = float(first_row[0])
+            for (payload,) in conn.execute(
+                "SELECT payload FROM records WHERE chat = ? AND event = 'user' ORDER BY seq ASC LIMIT 5",
+                (chat,),
+            ):
+                try:
+                    rec = json.loads(payload)
+                except ValueError:
+                    continue
+                text = " ".join(str(rec.get("text") or "").split())
+                if text:
+                    first_text = text[:60]
+                    break
         if not first_text and (folder / "state.json").exists():
             state = read(folder / "state.json", {}, recover=True)
             if isinstance(state, dict):
@@ -223,7 +491,7 @@ class Chats:
         except OSError:
             mtime = time.time()
         inferred_kind = kind or (
-            "main" if chat == MAIN else ("new" if events_path.exists() or str(chat).startswith("chat-") else "earlier")
+            "main" if chat == MAIN else ("new" if has_records or str(chat).startswith("chat-") else "earlier")
         )
         inferred_title = title or ("Main conversation" if chat == MAIN else (first_text or chat))
         return {"kind": inferred_kind, "title": inferred_title, "title_source": "auto" if first_text else "user",
@@ -295,24 +563,61 @@ class Chats:
             return False
         if meta.get("workspace_locked"):
             return True
-        path = self.folder(chat) / "events.jsonl"
-        if not path.exists():
-            return False
-        try:
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                if '"event": "user"' in line or '"event": "reply"' in line or '"event": "turn_started"' in line:
-                    return True
-                try:
-                    ev = json.loads(line).get("event")
-                except ValueError:
-                    continue
-                if ev in ("user", "reply", "turn_started", "action"):
-                    return True
-        except OSError:
-            return False
+        self._ensure_migrated(chat)
+        with self._lock:
+            row = self._db().execute(
+                "SELECT 1 FROM records WHERE chat = ? AND event IN ('user', 'reply', 'turn_started', 'action') LIMIT 1",
+                (chat,),
+            ).fetchone()
+            return row is not None
+
+    def has_any_activity(self) -> bool:
+        """True if any chat of this identity has recorded substantive user/reply/task/act activity."""
+        self._ensure_all_migrated()
+        with self._lock:
+            row = self._db().execute(
+                "SELECT 1 FROM records WHERE event IN ('user', 'reply', 'task', 'act') LIMIT 1"
+            ).fetchone()
+            return row is not None
+
+    def has_browser_activity(self, chat: str, *, limit: int = 50) -> bool:
+        """True if any of the latest `limit` records in `chat` invoked a `browser.*` verb."""
+        self._ensure_migrated(chat)
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT payload FROM records WHERE chat = ? ORDER BY seq DESC LIMIT ?",
+                (chat, max(1, int(limit))),
+            ).fetchall()
+        for (payload,) in rows:
+            if '"browser.' not in payload:
+                continue
+            try:
+                rec = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and str(rec.get("verb") or "").startswith("browser."):
+                return True
         return False
+
+    def search_history(self, query: str, limit: int = 8) -> list[dict]:
+        """Search user/reply messages across all chats (used by Identity.history)."""
+        needle = str(query).casefold()
+        cap = min(max(1, int(limit)), 20)
+        self._ensure_all_migrated()
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT chat, payload FROM records WHERE event IN ('user', 'reply') ORDER BY chat ASC, seq ASC"
+            ).fetchall()
+        found = []
+        for chat_name, payload in rows:
+            try:
+                rec = json.loads(payload)
+            except ValueError:
+                continue
+            text = str(rec.get("text") or "")
+            if needle in text.casefold():
+                found.append({"session": chat_name, "text": text, "time": rec.get("time")})
+        return found[-cap:]
 
     def listing(self, busy=(), *, pending_approvals=(), archived=False, q=None) -> list:
         """The list: the main conversation first, then the pinned, then by the last record,
@@ -370,31 +675,23 @@ class Chats:
         return rows
 
     def _last_message_info(self, chat: str) -> tuple[str | None, float | None, str]:
-        """Scan the tail of `chat`'s events.jsonl for the latest visible conversational
-        message (`user`, `reply`, or text-bearing `event`) and return
-        `(last_speaker, last_message_at, preview)`."""
-        events = self.folder(chat) / "events.jsonl"
-        if not events.exists():
-            return (None, None, "")
-        try:
-            st = events.stat()
-            with events.open("rb") as fh:
-                if st.st_size > 32768:
-                    fh.seek(st.st_size - 32768)
-                chunk = fh.read().decode("utf-8", errors="replace")
-        except OSError:
-            return (None, None, "")
-        for line in reversed(chunk.splitlines()):
-            if not line.strip():
-                continue
+        """Query the latest visible conversational message (`user`, `reply`, or text-bearing `event`)
+        in `chat` and return `(last_speaker, last_message_at, preview)`."""
+        self._ensure_migrated(chat)
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT event, time, payload FROM records "
+                "WHERE chat = ? AND event IN ('reply', 'user', 'event') "
+                "ORDER BY seq DESC LIMIT 30",
+                (chat,),
+            ).fetchall()
+        for ev, ts, payload in rows:
             try:
-                row = json.loads(line)
+                row = json.loads(payload)
             except ValueError:
                 continue
             if not isinstance(row, dict):
                 continue
-            ev = str(row.get("event") or "")
-            ts = row.get("time")
             ts_val = float(ts) if isinstance(ts, (int, float)) else None
             if ev == "reply":
                 text = _compact_preview(row.get("text"))
@@ -454,23 +751,25 @@ class Chats:
         title = str(meta.get("title") or chat)
         if wanted in title.casefold():
             return title
-        path = self.folder(chat) / "events.jsonl"
-        if not path.exists():
-            return None
-        found = None
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if wanted not in line.casefold():
-                continue  # most lines: not parsed at all
+        self._ensure_migrated(chat)
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT payload FROM records WHERE chat = ? AND event IN ('user', 'reply') ORDER BY seq DESC",
+                (chat,),
+            ).fetchall()
+        for (payload,) in rows:
+            if wanted not in payload.casefold():
+                continue
             try:
-                row = json.loads(line)
+                row = json.loads(payload)
             except ValueError:
                 continue
             text = str(row.get("text") or "")
             at = text.casefold().find(wanted)
-            if row.get("event") in SAID and at >= 0:
+            if at >= 0:
                 start = max(0, at - 40)
-                found = ("…" if start else "") + " ".join(text[start:at + len(wanted) + 80].split())
-        return found
+                return ("…" if start else "") + " ".join(text[start:at + len(wanted) + 80].split())
+        return None
 
     # What the owner does to a chat in the list.
 
@@ -478,8 +777,9 @@ class Chats:
         title = " ".join(str(title or "").split())
         if not title:
             raise Problem("a chat needs a title", "give the new title", code="no_title")
-        updated = self.update(self._known(chat), title=title[:TITLE_LENGTH], title_source="user", title_fallback=False)
-        self.notify()
+        target = self._known(chat)
+        updated = self.update(target, title=title[:TITLE_LENGTH], title_source="user", title_fallback=False)
+        self.notify(target)
         return updated
 
     def set_auto_title(self, chat, title, *, fallback: bool = False) -> bool:
@@ -508,7 +808,7 @@ class Chats:
             else:
                 meta.pop("title_fallback", None)
             save(self.folder(chat) / "meta.json", meta)
-            self.notify()
+            self.notify(chat)
             return True
 
     def pin(self, chat, on=True) -> dict:
@@ -522,12 +822,20 @@ class Chats:
 
     def delete(self, chat) -> None:
         """Remove the chat and its record. The caller knows that nothing runs in it."""
-        if self._known(chat) == MAIN:
+        target = self._known(chat)
+        if target == MAIN:
             raise Problem("the main conversation cannot be deleted", "it is where you and it talk; other chats "
                           "can be deleted", code="main_chat")
         with self._lock:
-            shutil.rmtree(self.folder(chat))
-            self._seq.pop(chat, None)
+            conn = self._db()
+            conn.execute("DELETE FROM records WHERE chat = ?", (target,))
+            conn.execute("DELETE FROM migrated_legacy WHERE chat = ?", (target,))
+            conn.commit()
+            shutil.rmtree(self.folder(target))
+            self._seq.pop(target, None)
+            self._migrated_cache.pop(target, None)
+            self._legacy_updated.pop(target, None)
+            self._legacy_preview.pop(target, None)
 
     def _known(self, chat) -> str:
         if not chat or chat not in self.ids():
@@ -555,19 +863,22 @@ class Chats:
         return self._seq[chat]
 
     def _last(self, chat) -> int:
-        """The number of the chat's last record (read from its file once)."""
-        if chat not in self._seq:
-            path = self.folder(chat) / "events.jsonl"
-            last = 0
-            if path.exists():
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    try:
-                        last = max(last, int(json.loads(line).get("seq") or 0))
-                    except ValueError:
-                        last += 1
-            # Numbers go on after records that were dropped for their age.
-            self._seq[chat] = max(last, int(self.meta(chat).get("seq") or 0))
-        return self._seq[chat]
+        """The number of the chat's last record (O(log N) via SQLite PRIMARY KEY)."""
+        self._ensure_migrated(chat)
+        with self._lock:
+            if chat not in self._seq:
+                row = self._db().execute(
+                    "SELECT MAX(seq) FROM records WHERE chat = ?",
+                    (chat,),
+                ).fetchone()
+                last = int(row[0]) if (row is not None and row[0] is not None) else 0
+                # Numbers go on after records that were dropped for their age.
+                self._seq[chat] = max(last, int(self.meta(chat).get("seq") or 0))
+            return self._seq[chat]
+
+    def last_seq(self, chat: str) -> int:
+        """Public O(1)/O(log N) accessor for the highest recorded `seq` in `chat`."""
+        return self._last(chat)
 
     def _activity_time(self, chat, meta: dict) -> float:
         """Last real conversation activity timestamp (never bumped by intermediate steps/bookkeeping)."""
@@ -575,87 +886,83 @@ class Chats:
         if isinstance(raw_updated, (int, float)) and raw_updated > 0:
             return float(raw_updated)
         fallback = float(meta.get("created") or 0)
-        events = self.folder(chat) / "events.jsonl"
-        if not events.exists():
-            return fallback
-        try:
-            st = events.stat()
-            cache_key = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return fallback
+        self._ensure_migrated(chat)
+        last_seq = self._last(chat)
+        cache_key = (last_seq, int(fallback))
         cached = self._legacy_updated.get(chat)
         if cached and cached[0] == cache_key:
             return cached[1]
         last = fallback
-        try:
-            for line in events.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                if _counts_as_activity(str(row.get("event") or ""), row, quiet=bool(row.get("quiet"))):
-                    t = row.get("time")
-                    if isinstance(t, (int, float)):
-                        last = float(t)
-        except OSError:
-            return fallback
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT event, time, payload FROM records "
+                "WHERE chat = ? AND event IN ('user', 'reply', 'reminder', 'channel', 'error', 'asleep', "
+                "'spending_limit', 'approval', 'artifact', 'outcome', 'event') "
+                "ORDER BY seq DESC LIMIT 100",
+                (chat,),
+            ).fetchall()
+        for ev, ts, payload in rows:
+            try:
+                row = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if _counts_as_activity(str(ev or ""), row, quiet=bool(row.get("quiet"))):
+                if isinstance(ts, (int, float)):
+                    last = float(ts)
+                    break
         self._legacy_updated[chat] = (cache_key, last)
         return last
 
     def _last_preview(self, chat, meta: dict) -> str:
-        """Latest compact preview snippet for Inbox rows (O(1) from meta, mtime-cached tail fallback)."""
+        """Latest compact preview snippet for Inbox rows (O(1) from meta, indexed SQLite fallback)."""
         saved = meta.get("preview")
         if isinstance(saved, str) and saved.strip():
             return saved
-        events = self.folder(chat) / "events.jsonl"
-        if not events.exists():
-            return ""
-        try:
-            st = events.stat()
-            cache_key = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return ""
+        self._ensure_migrated(chat)
+        last_seq = self._last(chat)
+        cache_key = (last_seq, 0)
         cached = self._legacy_preview.get(chat)
         if cached and cached[0] == cache_key:
             return cached[1]
         found = ""
-        try:
-            with events.open("rb") as fh:
-                size = st.st_size
-                if size > 32768:
-                    fh.seek(size - 32768)
-                chunk = fh.read().decode("utf-8", errors="replace")
-            for line in reversed(chunk.splitlines()):
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                snippet = _preview_text(str(row.get("event") or ""), row)
-                if snippet:
-                    found = snippet
-                    break
-        except OSError:
-            return ""
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT event, payload FROM records "
+                "WHERE chat = ? AND event IN ('reply', 'user', 'artifact', 'error', 'approval') "
+                "ORDER BY seq DESC LIMIT 50",
+                (chat,),
+            ).fetchall()
+        for ev, payload in rows:
+            try:
+                row = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            snippet = _preview_text(str(ev or ""), row)
+            if snippet:
+                found = snippet
+                break
         self._legacy_preview[chat] = (cache_key, found)
         return found
 
     def record(self, chat, event, *, quiet=False, **data) -> dict:
-        """Append one record to the chat (numbered) and mark it for the list."""
+        """Append one record to the chat (numbered) in SQLite WAL and mark it for the list."""
         with self._lock:
+            self._ensure_migrated(chat)
             now = time.time()
-            row = {"seq": self._next(chat), "event": event, "time": now, **data}
+            seq = self._next(chat)
+            row = _compact_record_for_store({"seq": seq, "event": event, "time": now, **data})
             folder = self.folder(chat)
             folder.mkdir(parents=True, exist_ok=True)
-            with (folder / "events.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+            conn = self._db()
+            conn.execute(
+                "INSERT INTO records (chat, seq, event, time, payload) VALUES (?, ?, ?, ?, ?)",
+                (chat, seq, str(event), now, json.dumps(row, ensure_ascii=False)),
+            )
+            conn.commit()
             inc_unread = _counts_as_unread(event, data, quiet=quiet)
             bump_updated = _counts_as_activity(event, data, quiet=quiet)
             mark_turns = event in _TURN_EVENTS
@@ -690,7 +997,7 @@ class Chats:
                     if need_err:
                         changed["last_error"] = err_val or None
                     save(folder / "meta.json", changed)
-            self.notify()
+            self.notify(chat)
             return row
 
     def react(self, chat, reaction: str, *, target_seq: int | None = None,
@@ -702,19 +1009,34 @@ class Chats:
             raise ValueError("reaction must be non-empty")
         if len(token) > REACTION_MAX_LEN:
             raise ValueError(f"reaction must be at most {REACTION_MAX_LEN} characters")
-        rows = self.read(chat, limit=None)
-        messages = [r for r in rows if r.get("event") in ("user", "reply")]
-        if not messages:
-            raise ValueError("no message in this conversation to react to")
-        if target_seq is None:
-            resolved_seq = int(messages[-1]["seq"])
-        else:
-            try:
-                resolved_seq = int(target_seq)
-            except (TypeError, ValueError):
-                raise ValueError("target_seq must be an integer message sequence number") from None
-            if not any(int(r.get("seq") or 0) == resolved_seq for r in messages):
-                raise ValueError(f"no message with seq {resolved_seq} in this conversation")
+        self._ensure_migrated(chat)
+        with self._lock:
+            conn = self._db()
+            if target_seq is None:
+                hit = conn.execute(
+                    "SELECT seq FROM records WHERE chat = ? AND event IN ('user', 'reply') ORDER BY seq DESC LIMIT 1",
+                    (chat,),
+                ).fetchone()
+                if hit is None:
+                    raise ValueError("no message in this conversation to react to")
+                resolved_seq = int(hit[0])
+            else:
+                try:
+                    resolved_seq = int(target_seq)
+                except (TypeError, ValueError):
+                    raise ValueError("target_seq must be an integer message sequence number") from None
+                exists_any = conn.execute(
+                    "SELECT 1 FROM records WHERE chat = ? AND event IN ('user', 'reply') LIMIT 1",
+                    (chat,),
+                ).fetchone()
+                if exists_any is None:
+                    raise ValueError("no message in this conversation to react to")
+                hit = conn.execute(
+                    "SELECT 1 FROM records WHERE chat = ? AND seq = ? AND event IN ('user', 'reply') LIMIT 1",
+                    (chat, resolved_seq),
+                ).fetchone()
+                if hit is None:
+                    raise ValueError(f"no message with seq {resolved_seq} in this conversation")
         who = str(sender or ("owner" if from_owner else "agent")).strip()[:80]
         return self.record(
             chat,
@@ -726,62 +1048,138 @@ class Chats:
             from_owner=bool(from_owner),
         )
 
-    def read(self, chat, after=0, limit=500, *, slim=False) -> list:
-        path = self.folder(chat) / "events.jsonl"
-        if not path.exists():
-            return []
-        rows = []
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue  # a line cut off by a crash
-            row.setdefault("seq", number)
-            if row["seq"] > after:
-                if slim and row.get("event") in ("model_request", "model_reply"):
-                    row = {"seq": row["seq"], "event": row["event"],
-                           **({"time": row["time"]} if "time" in row else {})}
-                rows.append(row)
-        result = rows if (limit is None or limit <= 0) else rows[-limit:]
-        # Attach separate checkpoint records onto matching user rows present in this window,
-        # and msg_reaction records onto matching user/reply message rows.
-        users_by_seq = {row["seq"]: row for row in result if row.get("event") == "user"}
-        msgs_by_seq = {row["seq"]: row for row in result if row.get("event") in ("user", "reply")}
-        for row in result:
-            ev = row.get("event")
-            if ev == "checkpoint" and row.get("target_seq") in users_by_seq and row.get("checkpoint"):
-                users_by_seq[row["target_seq"]]["checkpoint"] = row["checkpoint"]
-            elif ev == "msg_reaction" and row.get("target_seq") in msgs_by_seq and row.get("reaction"):
-                bucket = msgs_by_seq[row["target_seq"]].setdefault("reactions", [])
-                bucket.append({
-                    "seq": row["seq"],
-                    "reaction": row["reaction"],
-                    "sender": row.get("sender") or "",
-                    "from_owner": bool(row.get("from_owner")),
-                    "time": row.get("time"),
-                })
-        return result
+    def read_page(self, chat, *, after=0, before=None, limit=500, slim=False) -> dict:
+        """Standard cursor-paginated read from SQLite WAL:
+        - `before=<seq>`: fetch up to `limit` records strictly older than `before` (ascending)
+        - `after=<seq>`: fetch records strictly newer than `after` (ascending; tail-capped if `limit > 0`)
+        - `after=0, before=None`: fetch latest `limit` records (or all when `limit is None or limit <= 0`)
+        Returns `{records, has_more, oldest_seq, newest_seq}`."""
+        self._ensure_migrated(chat)
+        after_seq = int(after or 0)
+        before_seq = int(before) if before is not None else None
+        lim = None if (limit is None or int(limit) <= 0) else int(limit)
+
+        with self._lock:
+            conn = self._db()
+            has_more = False
+            if before_seq is not None:
+                if lim is None:
+                    raw_rows = conn.execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? AND seq < ? ORDER BY seq ASC",
+                        (chat, before_seq),
+                    ).fetchall()
+                else:
+                    raw_rows = conn.execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+                        (chat, before_seq, lim + 1),
+                    ).fetchall()
+                    has_more = len(raw_rows) > lim
+                    raw_rows = list(reversed(raw_rows[:lim]))
+            elif after_seq > 0:
+                if after_seq >= self._last(chat):
+                    return {"records": [], "has_more": False, "oldest_seq": None, "newest_seq": None}
+                if lim is None:
+                    raw_rows = conn.execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? AND seq > ? ORDER BY seq ASC",
+                        (chat, after_seq),
+                    ).fetchall()
+                else:
+                    raw_rows = conn.execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? AND seq > ? ORDER BY seq DESC LIMIT ?",
+                        (chat, after_seq, lim + 1),
+                    ).fetchall()
+                    has_more = len(raw_rows) > lim
+                    raw_rows = list(reversed(raw_rows[:lim]))
+            else:
+                if lim is None:
+                    raw_rows = conn.execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? ORDER BY seq ASC",
+                        (chat,),
+                    ).fetchall()
+                else:
+                    raw_rows = conn.execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? ORDER BY seq DESC LIMIT ?",
+                        (chat, lim + 1),
+                    ).fetchall()
+                    has_more = len(raw_rows) > lim
+                    raw_rows = list(reversed(raw_rows[:lim]))
+
+            result = []
+            for seq, ev, ts, payload in raw_rows:
+                rec = _slim_row(int(seq), str(ev), ts, payload, slim=slim)
+                if rec is not None:
+                    result.append(rec)
+
+            # Attach checkpoint and msg_reaction rows onto matching user/reply records in this page
+            # (including annotations recorded on later pages after a user/reply message).
+            users_by_seq = {row["seq"]: row for row in result if row.get("event") == "user"}
+            msgs_by_seq = {row["seq"]: row for row in result if row.get("event") in ("user", "reply")}
+            if msgs_by_seq:
+                min_seq = min(msgs_by_seq)
+                ann_rows = conn.execute(
+                    "SELECT seq, event, payload FROM records "
+                    "WHERE chat = ? AND event IN ('checkpoint', 'msg_reaction') AND seq >= ? "
+                    "ORDER BY seq ASC",
+                    (chat, min_seq),
+                ).fetchall()
+                for seq, ev, payload in ann_rows:
+                    try:
+                        ann = json.loads(payload)
+                    except ValueError:
+                        continue
+                    if not isinstance(ann, dict):
+                        continue
+                    target = ann.get("target_seq")
+                    if ev == "checkpoint" and target in users_by_seq and ann.get("checkpoint"):
+                        users_by_seq[target]["checkpoint"] = ann["checkpoint"]
+                    elif ev == "msg_reaction" and target in msgs_by_seq and ann.get("reaction"):
+                        bucket = msgs_by_seq[target].setdefault("reactions", [])
+                        bucket.append({
+                            "seq": int(ann.get("seq") or seq),
+                            "reaction": ann["reaction"],
+                            "sender": ann.get("sender") or "",
+                            "from_owner": bool(ann.get("from_owner")),
+                            "time": ann.get("time"),
+                        })
+
+        oldest_seq = result[0]["seq"] if result else None
+        newest_seq = result[-1]["seq"] if result else None
+        return {
+            "records": result,
+            "has_more": has_more,
+            "oldest_seq": oldest_seq,
+            "newest_seq": newest_seq,
+        }
+
+    def read(self, chat, after=0, limit=500, *, before=None, slim=False) -> list:
+        return self.read_page(chat, after=after, before=before, limit=limit, slim=slim)["records"]
 
     def prune(self, chat, before) -> int:
         """Drop the chat's records older than `before` (seconds): how many went. Their
         numbers are not given again, and the chat remembers up to when it was pruned."""
-        path = self.folder(chat) / "events.jsonl"
-        if not path.exists():
-            return 0
         with self._lock:
-            kept, dropped, last = [], 0, 0
-            for line in path.read_text(encoding="utf-8").splitlines():
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                last = max(last, int(row.get("seq") or 0))
-                if float(row.get("time") or 0) < before:
-                    dropped += 1
-                else:
-                    kept.append(line)
+            self._ensure_migrated(chat)
+            conn = self._db()
+            last = self._last(chat)
+            cur = conn.execute(
+                "DELETE FROM records WHERE chat = ? AND COALESCE(time, 0) < ?",
+                (chat, float(before)),
+            )
+            dropped = int(cur.rowcount or 0)
             if dropped:
-                atomic_write(path, "".join(line + "\n" for line in kept))
+                conn.execute("DELETE FROM migrated_legacy WHERE chat = ?", (chat,))
+                conn.commit()
+                self._migrated_cache.pop(chat, None)
+                try:
+                    (self.folder(chat) / "events.jsonl").unlink(missing_ok=True)
+                except OSError:
+                    pass
                 self.update(chat, pruned_before=before, seq=max(last, self._seq.get(chat, 0)))
             return dropped
 
@@ -831,22 +1229,18 @@ class Chats:
             return saved > through
         if self._last(chat) <= through:
             return False
-        path = self.folder(chat) / "events.jsonl"
-        if not path.exists():
-            return False
-        try:
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and int(row.get("seq") or 0) > through:
-                    if _counts_as_unread(str(row.get("event") or ""), row, quiet=bool(row.get("quiet"))):
-                        return True
-        except OSError:
-            return False
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT event, payload FROM records WHERE chat = ? AND seq > ? ORDER BY seq ASC",
+                (chat, int(through)),
+            ).fetchall()
+        for ev, payload in rows:
+            try:
+                row = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and _counts_as_unread(str(ev or ""), row, quiet=bool(row.get("quiet"))):
+                return True
         return False
 
     def opened(self, chat, through=None) -> None:
@@ -862,7 +1256,7 @@ class Chats:
             meta["unread"] = 0
             meta["last_error"] = None
             save(self.folder(chat) / "meta.json", meta)
-        self.notify()
+        self.notify(chat)
 
     def rewind(self, chat, seq: int) -> dict:
         """Truncate `chat`'s transcript and model context to strictly before record `seq`.
@@ -870,31 +1264,49 @@ class Chats:
         rewound message back in the composer and optionally restore its git checkpoint."""
         target_seq = int(seq)
         with self._lock:
-            folder = self.folder(self._known(chat))
-            path = folder / "events.jsonl"
-            if not path.exists():
-                raise Problem(f"no record #{target_seq} in this chat", "there is nothing to rewind", code="no_record")
-            kept_lines, kept_rows, target, checkpoint = [], [], None, None
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                row.setdefault("seq", number)
-                seq_num = int(row["seq"])
-                if target is None:
-                    if seq_num == target_seq:
-                        target = row
-                        checkpoint = row.get("checkpoint")
-                    elif seq_num < target_seq:
-                        kept_lines.append(line)
-                        kept_rows.append(row)
-                elif checkpoint is None and row.get("event") == "checkpoint" and row.get("target_seq") == target_seq:
-                    checkpoint = row.get("checkpoint")
-                    break
-            if target is None:
+            target_chat = self._known(chat)
+            self._ensure_migrated(target_chat)
+            conn = self._db()
+            folder = self.folder(target_chat)
+            hit = conn.execute(
+                "SELECT payload FROM records WHERE chat = ? AND seq = ?",
+                (target_chat, target_seq),
+            ).fetchone()
+            if hit is None:
                 raise Problem(f"no record #{target_seq} in this chat", "pick an earlier message to rewind to", code="no_record")
-            atomic_write(path, "".join(line + "\n" for line in kept_lines))
+            target = json.loads(hit[0])
+            checkpoint = target.get("checkpoint")
+            if checkpoint is None:
+                cp_rows = conn.execute(
+                    "SELECT payload FROM records WHERE chat = ? AND event = 'checkpoint' AND seq >= ? ORDER BY seq ASC",
+                    (target_chat, target_seq),
+                ).fetchall()
+                for (cp_payload,) in cp_rows:
+                    try:
+                        cp = json.loads(cp_payload)
+                    except ValueError:
+                        continue
+                    if cp.get("target_seq") == target_seq and cp.get("checkpoint"):
+                        checkpoint = cp["checkpoint"]
+                        break
+            conn.execute("DELETE FROM records WHERE chat = ? AND seq >= ?", (target_chat, target_seq))
+            conn.execute("DELETE FROM migrated_legacy WHERE chat = ?", (target_chat,))
+            conn.commit()
+            self._migrated_cache.pop(target_chat, None)
+            try:
+                (folder / "events.jsonl").unlink(missing_ok=True)
+            except OSError:
+                pass
+            kept_raw = conn.execute(
+                "SELECT seq, event, time, payload FROM records WHERE chat = ? ORDER BY seq ASC",
+                (target_chat,),
+            ).fetchall()
+            kept_rows = []
+            for rseq, rev, rts, rpayload in kept_raw:
+                rec = _slim_row(int(rseq), str(rev), rts, rpayload, slim=False)
+                if rec is not None:
+                    kept_rows.append(rec)
+            self._seq[target_chat] = kept_rows[-1]["seq"] if kept_rows else 0
             # Synchronize Session's state.json context so the model forgets everything from `seq` onwards
             state_path = folder / "state.json"
             if state_path.exists():
@@ -917,7 +1329,7 @@ class Chats:
                         state["messages"] = state["messages"][:cut]
                     state["pending"] = None
                     save(state_path, state)
-            last_updated = float(self.meta(chat).get("created") or 0)
+            last_updated = float(self.meta(target_chat).get("created") or 0)
             last_preview = ""
             needs_plan = False
             for row in kept_rows:
@@ -933,12 +1345,12 @@ class Chats:
                     needs_plan = True
                 elif ev in ("user", "approval_answer"):
                     needs_plan = False
-            self._legacy_updated.pop(chat, None)
-            self._legacy_preview.pop(chat, None)
-            self.update(chat, unread=0, updated=last_updated, preview=last_preview,
+            self._legacy_updated.pop(target_chat, None)
+            self._legacy_preview.pop(target_chat, None)
+            self.update(target_chat, unread=0, updated=last_updated, preview=last_preview,
                         last_error=None, needs_plan_approval=needs_plan)
-            self.notify()
-            return {"chat": chat, "rewound_to": target_seq, "text": target.get("text") or "",
+            self.notify(target_chat)
+            return {"chat": target_chat, "rewound_to": target_seq, "text": target.get("text") or "",
                     "checkpoint": checkpoint, "records": kept_rows}
 
 

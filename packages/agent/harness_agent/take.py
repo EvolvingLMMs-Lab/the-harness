@@ -622,14 +622,31 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
             tar.addfile(info, io.BytesIO(payload))
 
         count = 0
+        sessions_dir = identity.directory / "sessions"
+        db_rel_skip = {"sessions/chats.db", "sessions/chats.db-wal", "sessions/chats.db-shm"}
         for current, folders, names in os.walk(identity.directory):
             folders[:] = sorted(name for name in folders if name not in NOT_BACKED_UP)
             for name in sorted(names):
                 if name in NOT_BACKED_UP or name.endswith(".tmp"):
                     continue
                 file = Path(current) / name
-                add("identity/" + file.relative_to(identity.directory).as_posix(), file.read_bytes())
+                rel = file.relative_to(identity.directory).as_posix()
+                if rel in db_rel_skip:
+                    continue
+                add("identity/" + rel, file.read_bytes())
                 count += 1
+        if (sessions_dir / "chats.db").is_file():
+            from .chats import Chats
+
+            with tempfile.TemporaryDirectory(prefix="harness-db-backup-") as db_tmp:
+                snap = Path(db_tmp) / "chats.db"
+                chats = Chats(identity)
+                try:
+                    if chats.backup_db(snap):
+                        add("identity/sessions/chats.db", snap.read_bytes())
+                        count += 1
+                finally:
+                    chats.close()
         key = identity.root / ".keys" / f"{identity.id}.json"
         if key.is_file():
             add("key.json", key.read_bytes())

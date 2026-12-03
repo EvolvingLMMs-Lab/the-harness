@@ -345,13 +345,20 @@ def _browser_is_active(life, chat_id: str, meta: dict) -> bool:
     if any(getattr(pl, "kind", None) == "browser" for pl in places.values()):
         return True
     chats = getattr(life, "chats", None)
-    if chats is not None and callable(getattr(chats, "read", None)):
-        try:
-            recent = chats.read(chat_id, after=0, limit=50)
-        except (OSError, ValueError):
-            recent = ()
-        if any(str(r.get("verb") or "").startswith("browser.") for r in recent):
-            return True
+    if chats is not None:
+        if callable(getattr(chats, "has_browser_activity", None)):
+            try:
+                if chats.has_browser_activity(chat_id, limit=50):
+                    return True
+            except (OSError, ValueError):
+                pass
+        elif callable(getattr(chats, "read", None)):
+            try:
+                recent = chats.read(chat_id, after=0, limit=50, slim=True)
+            except (OSError, ValueError):
+                recent = ()
+            if any(str(r.get("verb") or "").startswith("browser.") for r in recent):
+                return True
     return False
 
 

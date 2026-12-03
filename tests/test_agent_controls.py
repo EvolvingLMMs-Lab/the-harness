@@ -207,8 +207,9 @@ class ControlTests(Base):
         parts = [part for msg in seen[0] if isinstance(msg.get("content"), list) for part in msg["content"]]
         self.assertTrue(any(p.get("type") == "input_image" and p["image_url"].startswith("data:image/png;base64,") for p in parts))
         self.assertTrue(any(p.get("type") == "input_text" and "notes.txt" in p.get("text", "") for p in parts))
-        # What is kept of the conversation names the files; it does not hold their bytes in events.jsonl.
-        self.assertNotIn(png, (life.chats.folder("main") / "events.jsonl").read_text(encoding="utf-8"))
+        # What is kept of the conversation names the files; it does not hold their bytes in chat storage.
+        self.assertNotIn(png, json.dumps(life.chats.read("main", limit=None)))
+        self.assertNotIn(png.encode("ascii"), life.chats.db_path.read_bytes())
         for body, code in (({"files": ["f-nothing"]}, "no_attachment"),):
             with self.assertRaises(Problem) as refused:
                 self.host.post("/api/agent/say", {"identity": "default", "chat": "main", "text": "x", **body})

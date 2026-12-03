@@ -13,6 +13,9 @@ class InboxStateTest(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def tearDown(self):
+        from harness_agent.chats import close_chats_under
+
+        close_chats_under(self._tmp.name)
         self._tmp.cleanup()
 
     def _make_identity(self):

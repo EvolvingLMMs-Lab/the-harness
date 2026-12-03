@@ -443,11 +443,18 @@ class Identity:
                     records.append({"seq": len(records) + 1, "event": kind, "time": record.get("time"),
                                     "text": record["text"]})
             folder.mkdir(parents=True)
-            atomic_write(folder / "events.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
             save(folder / "meta.json", {"kind": "earlier", "title": row.get("title") or f"core-{row['id']}",
                                         "created": row.get("created") or time.time(), "unread": 0, "waiting": None,
                                         "read_only": True, "from": {"frontend": row.get("frontend"),
                                                                     "session": row["id"], "record": str(directory)}})
+            if records:
+                from .chats import Chats
+
+                chats = Chats(self)
+                try:
+                    chats.import_records(folder.name, records)
+                finally:
+                    chats.close()
             count += 1
         config = read(self.directory / "identity.json", {})
         config["earlier_chats"] = {"time": time.time(), "listed": count}
@@ -982,14 +989,13 @@ class Identity:
         return sorted(rows, key=lambda row: -row["updated"])
 
     def history(self, query, limit=8):
-        query = str(query).casefold()
-        found = []
-        for path in sorted((self.directory / "sessions").glob("*/events.jsonl")):
-            for line in path.read_text(encoding="utf-8").splitlines():
-                row = json.loads(line)
-                if row.get("event") in ("user", "reply") and query in str(row.get("text", "")).casefold():
-                    found.append({"session": path.parent.name, "text": row["text"], "time": row["time"]})
-        return found[-min(int(limit), 20):]
+        from .chats import Chats
+
+        chats = Chats(self)
+        try:
+            return chats.search_history(query, limit=limit)
+        finally:
+            chats.close()
 
     # Settings that apply per identity, and its spending.
 
@@ -1486,6 +1492,12 @@ def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
     target = Path(path)
     if not target.exists():
         return
+    try:
+        from .chats import close_chats_under
+
+        close_chats_under(target)
+    except Exception:
+        pass
 
     def _make_writable(func, p, exc):
         try:

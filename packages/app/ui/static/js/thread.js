@@ -262,8 +262,9 @@ function patchActivityRow(cur, next) {
 
 // Reconcile rendered row HTML against the live feed DOM:
 // - Existing rows are patched in-place (for .pe.acts) or replaced with .still (never replaying rise animation).
+// - When `prepend` is true, matching trailing rows stay mounted in-place and only the prepended prefix is inserted.
 // - Only genuinely new trailing rows animate in.
-export function reconcileFeed(feed, html) {
+export function reconcileFeed(feed, html, { prepend = false } = {}) {
     const old = feed._rows || []
     let k = 0
     while (k < old.length && k < html.length && old[k] === html[k]) k++
@@ -272,6 +273,28 @@ export function reconcileFeed(feed, html) {
     const grew = html.length > old.length
     const prior = new Set(old.slice(k))
     const canPatch = typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof feed.replaceChild === 'function'
+    if (prepend && canPatch && old.length > 0 && html.length > old.length && feed.children.length === old.length) {
+        let tail = 0
+        while (tail < old.length && old[old.length - 1 - tail] === html[html.length - 1 - tail]) tail++
+        if (tail > 0) {
+            const oldPrefixLen = old.length - tail
+            const newPrefixLen = html.length - tail
+            // Remove changed old prefix nodes (e.g. previous .feed-more banner) without touching preserved suffix.
+            for (let i = 0; i < oldPrefixLen; i++) {
+                if (feed.firstElementChild) feed.firstElementChild.remove()
+            }
+            const anchor = feed.firstElementChild || null
+            for (let i = 0; i < newPrefixLen; i++) {
+                const next = parseFragment(html[i])
+                if (!next) continue
+                next.classList.add('still')
+                stampTree(next)
+                feed.insertBefore(next, anchor)
+            }
+            feed._rows = html
+            return { changed: true, grew }
+        }
+    }
     if (!canPatch) {
         const openState = new Map()
         for (let i = k; i < feed.children.length; i++) {
@@ -369,6 +392,11 @@ export function mount(app) {
         follow = distance(feed) < NEAR
         if (follow) unseen = false
         latest()
+        if (feed.scrollTop < 160 && app.view === 'chat' && app.loaded && app.loaded[app.chat]
+            && app.hasMore && app.hasMore[app.chat] && !(app.loadingOlder && app.loadingOlder[app.chat])
+            && typeof app.loadOlder === 'function') {
+            app.loadOlder(app.chat)
+        }
         clearTimeout(saving)
         saving = setTimeout(() => { if (feed.dataset.chat === key(app)) positions.set(app, follow ? null : Math.round(distance(feed))) }, 200)
     }, { passive: true })
@@ -414,7 +442,7 @@ const latestMessageSeq = (records) => {
 }
 
 // Draw the open chat from what the app holds of it (records, the live reply, whether a turn runs).
-export function draw(app) {
+export function draw(app, { anchorPrepend = false } = {}) {
     const feed = $('.pg-feed'), chat = app.chat, tl = $('.tl'), chatKey = key(app)
     const first = feed.dataset.chat !== chatKey
     activeChat = chatKey
@@ -443,13 +471,20 @@ export function draw(app) {
         const all = pending.length ? [...recs, ...pending] : recs
         html = renderFeed(all, ctx)
         if (!html.length) html.push(emptyState(app))
+        else if (app.hasMore && app.hasMore[chat]) {
+            const loadingMore = Boolean(app.loadingOlder && app.loadingOlder[chat])
+            const label = loadingMore
+                ? `<span class="spin"></span>${tt('加载中…', 'Loading…')}`
+                : tt('加载更早消息', 'Load earlier')
+            html.unshift(`<div class="feed-more"><button type="button" class="feed-more-btn" data-act="feed-older"${loadingMore ? ' disabled' : ''}>${label}</button></div>`)
+        }
     }
     // Preserve active text selection during streaming updates (avoid wiping user drag/selection)
     const old = feed._rows || []
     let k = 0
     while (k < old.length && k < html.length && old[k] === html[k]) k++
     if (k < old.length || k < html.length) {
-        if (!first && (draggingSelection || (selectionInTail(feed, k) && isLiveHtml(old[k]) && isLiveHtml(html[k])))) {
+        if (!first && !anchorPrepend && (draggingSelection || (selectionInTail(feed, k) && isLiveHtml(old[k]) && isLiveHtml(html[k])))) {
             deferredApp = app
             return
         }
@@ -460,14 +495,22 @@ export function draw(app) {
     const curMsgSeq = latestMessageSeq(allForMsg)
     const hasNewMessage = curMsgSeq > lastMsgSeq || Boolean(live && live.text)
     if (curMsgSeq > lastMsgSeq) lastMsgSeq = curMsgSeq
-    const { changed, grew } = reconcileFeed(feed, html)
+    const prevScrollHeight = anchorPrepend && !first ? feed.scrollHeight : 0
+    const prevScrollTop = anchorPrepend && !first ? feed.scrollTop : 0
+    if (!first && !anchorPrepend && feed.scrollHeight > feed.clientHeight && distance(feed) >= NEAR) {
+        follow = false
+    }
+    const { changed, grew } = reconcileFeed(feed, html, { prepend: anchorPrepend && !first })
     if (changed) {
-        if (!first && !follow && (hasNewMessage || (grew && pending.length > 0))) unseen = true
+        if (!first && !anchorPrepend && !follow && (hasNewMessage || (grew && pending.length > 0))) unseen = true
         if (findOpen()) refind()
     }
     syncTimers(feed)
     hydrateWidgets(feed, app)
-    if (restore !== null && app.loaded[chat]) {
+    if (anchorPrepend && !first) {
+        feed.scrollTop = prevScrollTop + (feed.scrollHeight - prevScrollHeight)
+        follow = distance(feed) < NEAR
+    } else if (restore !== null && app.loaded[chat]) {
         feed.scrollTop = feed.scrollHeight - feed.clientHeight - restore
         restore = null; follow = distance(feed) < NEAR
     } else if (follow) feed.scrollTop = feed.scrollHeight

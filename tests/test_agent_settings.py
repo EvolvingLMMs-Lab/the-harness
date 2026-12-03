@@ -287,18 +287,21 @@ class RetentionTests(Base):
     def test_records_older_than_keep_days_go_and_what_came_from_them_shows_expired(self):
         life = self.life()
         old = life.chats.record("main", "user", text="long ago")
-        path = life.chats.folder("main") / "events.jsonl"
-        lines = path.read_text(encoding="utf-8").splitlines()
-        rows = [json.loads(line) for line in lines]
-        for row in rows:
-            if row["seq"] == old["seq"]:
-                row["time"] -= 100 * 86400
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        old_time = old["time"] - 100 * 86400
+        rows = life.chats.read("main", limit=None)
+        with life.chats.together():
+            conn = life.chats._db()
+            aged = {**old, "time": old_time}
+            conn.execute(
+                "UPDATE records SET time = ?, payload = ? WHERE chat = ? AND seq = ?",
+                (old_time, json.dumps(aged, ensure_ascii=False), "main", old["seq"]),
+            )
+            conn.commit()
         life.identity.set_setting("keep_days", 90)
         life._prune()
         kept = life.chats.read("main")
         self.assertNotIn("long ago", [row.get("text") for row in kept])
-        self.assertTrue(life.chats.expired("main", old["time"] - 100 * 86400))
+        self.assertTrue(life.chats.expired("main", old_time))
         self.assertFalse(life.chats.expired("main", time.time()))
         self.assertTrue(life.chats.expired("a-chat-that-is-gone", time.time()))
         # Numbers go on where they were.

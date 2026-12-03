@@ -119,7 +119,7 @@ def _close_life(server, ident_id: str) -> None:
 
 
 def _is_untouched_default(ident_id: str) -> bool:
-    import json as _json
+    from .chats import Chats
 
     if ident_id != "default":
         return False
@@ -136,14 +136,15 @@ def _is_untouched_default(ident_id: str) -> bool:
         return False
     sessions_dir = folder / "sessions"
     if sessions_dir.is_dir():
-        for ev in sessions_dir.glob("*/events.jsonl"):
+        try:
+            chats = Chats(Identity("default", create=False))
             try:
-                for line in ev.read_text(encoding="utf-8", errors="replace").splitlines():
-                    row = _json.loads(line)
-                    if row.get("event") in ("user", "reply", "task", "act"):
-                        return False
-            except (OSError, ValueError):
-                continue
+                if chats.has_any_activity():
+                    return False
+            finally:
+                chats.close()
+        except Exception:
+            pass
     return True
 
 
@@ -567,14 +568,18 @@ def _merge_commons_room_history(found, name: str, records: list[dict], *, limit:
 
 
 def chat(server, body):
-    """GET {chat, after, all?, limit?}: the chat's record after that number (every frontend polls
-    the same), and `live`: the reply or active tool step there now ({job, text, reasoning, since,
-    step?}; null when none is active; text stays empty for a model that does not stream). With
-    `all=1` (or `limit=0`), returns every record after `after` without the 500-record tail cap;
-    when `after <= 0` and unbounded, `complete` is true."""
+    """GET {chat, after?, before?, all?, limit?, slim?}: cursor-paginated chat transcript and
+    live reply state.
+    - `before=<seq>`: fetch up to `limit` records strictly older than `before` (scroll-up history).
+    - `after=<seq>`: fetch records strictly newer than `after` (incremental catch-up).
+    - `all=1` (or `limit=0`): unbounded read (e.g. full export).
+    Returns `has_more` and `oldest_seq` for standard cursor pagination; `complete` is true when
+    no older records remain."""
     found = _life(server, body)
     name = _one(body.get("chat")) or "main"
     after = int(_one(body.get("after")) or 0)
+    raw_before = _one(body.get("before"))
+    before = int(raw_before) if (raw_before is not None and str(raw_before).strip() != "") else None
     full = body.get("all") is True or _flag(body.get("all"))
     slim = body.get("slim") is True or _flag(body.get("slim"))
     raw_limit = _one(body.get("limit"))
@@ -590,18 +595,34 @@ def chat(server, body):
         limit = 500
     with found.chats.together():
         # Together: a reply is either still being written or in the records, never both or neither.
-        records = found.chats.read(name, after=after, limit=limit, slim=slim)
+        page = found.chats.read_page(name, after=after, before=before, limit=limit, slim=slim)
         live = _live_copy(found.live.get(name))
-    if after <= 0:
+    records = page["records"]
+    has_more = bool(page["has_more"])
+    oldest_seq = page["oldest_seq"]
+    if after <= 0 and before is None:
         records = _merge_commons_room_history(found, name, records, limit=limit)
-    complete = after <= 0 and limit is None
-    return {"chat": name, "meta": found.chats.meta(name), "records": records, "live": live,
-            "busy": name in found.busy, "stopping": bool(found.stopping(name)),
-            "context": found.context(name), **({"complete": True} if complete else {})}
+    complete = after <= 0 and before is None and not has_more
+    resp = {
+        "chat": name,
+        "meta": found.chats.meta(name),
+        "records": records,
+        "live": live,
+        "busy": name in (getattr(found, "busy", None) or ()),
+        "stopping": bool(found.stopping(name)) if callable(getattr(found, "stopping", None)) else False,
+        "has_more": has_more,
+        **({"oldest_seq": oldest_seq} if oldest_seq is not None else {}),
+        **({"complete": True} if complete else {}),
+    }
+    if before is None:
+        resp["context"] = found.context(name)
+    return resp
 
 
 def stream(server, body):
-    """GET {identity, chat, after, slim?}: Server-Sent Events stream pushing chat records and live reply chunks."""
+    """GET {identity, chat, after, slim?}: event-driven Server-Sent Events stream pushing chat
+    records and live reply chunks. Idle timeouts emit keepalive comments without reading disk
+    or acquiring Chats._lock."""
     import json
     import time
 
@@ -622,12 +643,26 @@ def stream(server, body):
         last_meta = None
         last_queue = None
         last_ctx = None
+        last_ctx_payload = None
         last_ping = time.monotonic()
-        seen = -1
+        first = True
+        seen_ver = found.chats.chat_version(name)
         try:
             while found.alive:
+                if not first:
+                    changed, seen_ver = found.chats.wait_chat_change(name, seen_ver, timeout=15.0)
+                    if not found.alive:
+                        break
+                    if not changed:
+                        handler.wfile.write(b": keepalive\n\n")
+                        handler.wfile.flush()
+                        last_ping = time.monotonic()
+                        continue
                 with found.chats.together():
-                    records = found.chats.read(name, after=cursor, limit=0 if cursor > 0 else 500, slim=slim)
+                    if cursor <= 0 or found.chats.last_seq(name) > cursor:
+                        records = found.chats.read(name, after=cursor, limit=0 if cursor > 0 else 500, slim=slim)
+                    else:
+                        records = []
                     live = _live_copy(found.live.get(name))
                     meta = found.chats.meta(name)
                 q = found.queue(name)
@@ -638,20 +673,23 @@ def stream(server, body):
                 meta_sig = (meta.get("title"), meta.get("title_source"), meta.get("mode"), meta.get("model"))
                 queue_sig = (is_busy, is_stopping, (q.get("running") or {}).get("id"), len(q.get("queued") or ()), bool(q.get("held")))
                 ctx_sig = (ctx_sum.get("context_tokens"), ctx_sum.get("window"))
-                if records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or ctx_sig != last_ctx or seen < 0:
+                if first or records or live_sig != last_live or meta_sig != last_meta or queue_sig != last_queue or ctx_sig != last_ctx:
                     if records:
                         cursor = records[-1]["seq"]
+                    need_full_ctx = first or bool(records) or ctx_sig != last_ctx or last_ctx_payload is None
+                    if need_full_ctx:
+                        last_ctx_payload = found.context(name)
                     last_live = live_sig
                     last_meta = meta_sig
                     last_queue = queue_sig
                     last_ctx = ctx_sig
+                    first = False
                     payload = {"chat": name, "meta": meta, "records": records, "busy": is_busy,
-                               "stopping": is_stopping, "live": live, "context": found.context(name), "queue": q}
+                               "stopping": is_stopping, "live": live, "context": last_ctx_payload, "queue": q}
                     handler.wfile.write(f"event: chat\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
                     handler.wfile.flush()
                     last_ping = time.monotonic()
-                seen = found.chats.wait_change(max(0, seen), timeout=5.0)
-                if time.monotonic() - last_ping >= 15.0:
+                elif time.monotonic() - last_ping >= 15.0:
                     handler.wfile.write(b": keepalive\n\n")
                     handler.wfile.flush()
                     last_ping = time.monotonic()
