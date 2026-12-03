@@ -23,6 +23,9 @@ const POLICIES = [
 
 const QUICK_REACTIONS = ['👍', '👌', '😂', '✨']
 
+// Pixels from the bottom within which the room feed counts as "at the latest" (matches thread.js).
+export const NEAR = 48
+
 let activeTab = 'commons'
 let activeRoom = 'lounge'
 let selectedFilePath = null
@@ -35,7 +38,170 @@ let showcaseDetail = null
 let feedsData = { feeds: [], items: [] }
 let loadingTab = false
 let lastRenderKey = ''
+let lastMsgKey = ''
 let boundApp = null
+const roomScroll = new Map()
+const initializedRooms = new Set()
+
+export function createRoomScrollState() {
+    return { follow: true, scrollTop: 0, anchorId: null, anchorRelTop: 0, unseen: false, lastMsgId: '' }
+}
+
+function getScrollState(roomId = activeRoom) {
+    const k = String(roomId || 'lounge')
+    let st = roomScroll.get(k)
+    if (!st) {
+        st = createRoomScrollState()
+        roomScroll.set(k, st)
+    }
+    return st
+}
+
+export function feedDistance(feed) {
+    if (!feed) return 0
+    return Math.max(0, (feed.scrollHeight || 0) - (feed.scrollTop || 0) - (feed.clientHeight || 0))
+}
+
+export function isFeedVisible(feed) {
+    return Boolean(feed && (feed.clientHeight || 0) > 0)
+}
+
+export function captureScrollState(feed, state) {
+    if (!isFeedVisible(feed) || !state) return false
+    const dist = feedDistance(feed)
+    state.follow = dist < NEAR
+    state.scrollTop = feed.scrollTop || 0
+    if (state.follow) {
+        state.unseen = false
+        state.anchorId = null
+        state.anchorRelTop = 0
+        return true
+    }
+    state.anchorId = null
+    state.anchorRelTop = 0
+    if (typeof feed.getBoundingClientRect === 'function' && feed.children) {
+        const feedTop = feed.getBoundingClientRect().top
+        for (const el of feed.children) {
+            const mid = el && el.dataset && el.dataset.mid
+            if (!mid || typeof el.getBoundingClientRect !== 'function') continue
+            const rect = el.getBoundingClientRect()
+            if (rect.bottom > feedTop) {
+                state.anchorId = String(mid)
+                state.anchorRelTop = rect.top - feedTop
+                break
+            }
+        }
+    }
+    return true
+}
+
+export function reconcileRoomMessagesState(state, messages, { roomInitialized = false } = {}) {
+    if (!state) return state
+    const list = Array.isArray(messages) ? messages : []
+    const latestId = list.length ? String((list[list.length - 1] && list[list.length - 1].id) || '') : ''
+    if (roomInitialized && state.lastMsgId && latestId && latestId !== state.lastMsgId && !state.follow) {
+        state.unseen = true
+    }
+    if (latestId) state.lastMsgId = latestId
+    return state
+}
+
+export function applyScrollState(feed, state) {
+    if (!feed || !state) return false
+    if (state.follow) {
+        feed.scrollTop = feed.scrollHeight || 0
+        state.scrollTop = feed.scrollTop || 0
+        return true
+    }
+    if (state.anchorId && typeof feed.getBoundingClientRect === 'function' && feed.children) {
+        let anchorEl = null
+        for (const el of feed.children) {
+            if (el && el.dataset && String(el.dataset.mid) === state.anchorId) {
+                anchorEl = el
+                break
+            }
+        }
+        if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+            const curRelTop = anchorEl.getBoundingClientRect().top - feed.getBoundingClientRect().top
+            const delta = curRelTop - state.anchorRelTop
+            if (Math.abs(delta) > 0.5) {
+                feed.scrollTop = Math.max(0, (feed.scrollTop || 0) + delta)
+            }
+            state.scrollTop = feed.scrollTop || 0
+            return true
+        }
+    }
+    const maxTop = Math.max(0, (feed.scrollHeight || 0) - (feed.clientHeight || 0))
+    feed.scrollTop = Math.max(0, Math.min(state.scrollTop || 0, maxTop))
+    return true
+}
+
+function syncLatest(root, roomId = activeRoom) {
+    if (!root) return
+    const btn = root.querySelector('.cm-latest')
+    const feed = root.querySelector('.cm-feed')
+    if (!btn || !feed) return
+    const state = getScrollState(roomId)
+    const away = isFeedVisible(feed) ? (!state.follow && feedDistance(feed) >= NEAR) : !state.follow
+    btn.hidden = !away
+    btn.classList.toggle('new', Boolean(state.unseen))
+    const label = btn.querySelector('span')
+    if (label) label.textContent = state.unseen ? tt('有新消息', 'New messages') : tt('回到最新', 'Jump to latest')
+}
+
+function restoreVisibleScroll(root, roomId = activeRoom) {
+    if (!root) return
+    const feed = root.querySelector('.cm-feed')
+    if (!feed) return
+    const state = getScrollState(roomId)
+    if (isFeedVisible(feed)) {
+        applyScrollState(feed, state)
+        syncLatest(root, roomId)
+    }
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+            const curRoot = $('.pg-commons')
+            const curFeed = curRoot && curRoot.querySelector('.cm-feed')
+            if (!curFeed || curFeed.dataset.room !== String(roomId) || !isFeedVisible(curFeed)) return
+            const curState = getScrollState(roomId)
+            if (curState.follow && feedDistance(curFeed) >= 1) {
+                curFeed.scrollTop = curFeed.scrollHeight
+                curState.scrollTop = curFeed.scrollTop
+            } else if (!curState.follow && curFeed.scrollTop === 0 && (curState.scrollTop > 0 || curState.anchorId)) {
+                applyScrollState(curFeed, curState)
+            }
+            syncLatest(curRoot, roomId)
+        })
+    }
+}
+
+function bindFeedScroll(root, feed, roomId) {
+    if (!feed || feed._scrollBound) return
+    feed._scrollBound = true
+    feed.addEventListener('scroll', () => {
+        if (!isFeedVisible(feed)) return
+        const rid = feed.dataset.room || roomId
+        const state = getScrollState(rid)
+        captureScrollState(feed, state)
+        syncLatest(root, rid)
+    }, { passive: true })
+}
+
+export function toLatest(root = $('.pg-commons'), roomId = activeRoom) {
+    if (!root) return
+    const feed = root.querySelector('.cm-feed')
+    const rid = (feed && feed.dataset && feed.dataset.room) || roomId
+    const state = getScrollState(rid)
+    state.follow = true
+    state.unseen = false
+    state.anchorId = null
+    state.anchorRelTop = 0
+    if (feed) {
+        feed.scrollTop = feed.scrollHeight
+        state.scrollTop = feed.scrollTop
+    }
+    syncLatest(root, rid)
+}
 
 function fmtClock(ts) {
     if (!ts) return ''
@@ -141,23 +307,18 @@ function renderFileViewer(file) {
     <div class="cm-file-view"><div class="cm-file-view-inner">${bodyHtml}</div></div>`
 }
 
-function renderCommonsBody(app) {
-    const rooms = (commonsData && commonsData.rooms) || []
-    const messages = (commonsData && commonsData.messages) || []
-    const members = (commonsData && commonsData.members) || []
-    const files = (commonsData && commonsData.files) || []
-    const policy = (commonsData && commonsData.policy) || 'do'
-    const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
-
-    const roomListHtml = rooms.map((r) => `
-      <button type="button" class="cm-room-btn${!selectedFilePath && r.id === curRoom.id ? ' on' : ''}" data-act="commons-room" data-arg="${esc(r.id)}">
+function renderRoomListHtml(rooms, curRoomId) {
+    return rooms.map((r) => `
+      <button type="button" class="cm-room-btn${!selectedFilePath && r.id === curRoomId ? ' on' : ''}" data-act="commons-room" data-arg="${esc(r.id)}">
         <span class="cm-room-hash">#</span>
         <span class="cm-room-name">${esc(r.title || r.id)}</span>
         <span class="cm-count">${Number(r.message_count || 0)}</span>
       </button>
     `).join('')
+}
 
-    const filesListHtml = files.length
+function renderFilesListHtml(files) {
+    return files.length
         ? files.map((f) => `
           <button type="button" class="cm-file-btn${selectedFilePath === f.path ? ' on' : ''}" data-act="commons-file-open" data-arg="${esc(f.path)}" title="${esc(f.path)}">
             ${icon('file', 13)}
@@ -166,8 +327,10 @@ function renderCommonsBody(app) {
           </button>
         `).join('')
         : `<div class="cm-rail-empty">${esc(tt('暂无共享文件', 'No shared files'))}</div>`
+}
 
-    const membersHtml = members.length
+function renderMembersHtml(members) {
+    return members.length
         ? members.map((m) => `
           <div class="cm-member${m.online ? ' online' : ''}">
             <span class="cm-dot"></span>
@@ -176,25 +339,28 @@ function renderCommonsBody(app) {
           </div>
         `).join('')
         : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
+}
 
-    let stageHtml = ''
-    if (selectedFilePath && selectedFileDetail) {
-        stageHtml = renderFileViewer(selectedFileDetail)
-    } else {
-        const msgHtml = messages.length
-            ? messages.map((m) => {
-                const grouped = groupReactions(m.reactions)
-                const pills = grouped.map((g) =>
-                    `<button type="button" class="pe-react-pill" data-act="commons-react" data-room="${esc(curRoom.id)}" data-mid="${esc(m.id)}" data-arg="${esc(g.reaction)}" title="${esc(g.senders.join(', '))}">`
-                    + `<span>${esc(g.reaction)}</span>${g.count > 1 ? `<span class="pe-react-n">${g.count}</span>` : ''}</button>`
-                ).join('')
-                const quick = QUICK_REACTIONS.map((tok) =>
-                    `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoom.id)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
-                ).join('')
-                const avatar = m.from_owner
-                    ? `<div class="cm-av owner"><span>${esc((m.name || 'O').slice(0, 1).toUpperCase())}</span></div>`
-                    : `<div class="cm-av">${renderAvatarHtml(resolveSenderIdentity(app, m.sender, m.name), { size: 24 })}</div>`
-                return `<article class="cm-msg${m.from_owner ? ' from-owner' : ''}" data-mid="${esc(m.id)}">
+function renderRoomBarHtml(curRoom, msgCount, policy) {
+    return `<b>#${esc(curRoom.title || curRoom.id)}</b>
+          <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
+          <span class="grow"></span>
+          ${renderPolicyControl(policy)}`
+}
+
+function renderMessageHtml(app, curRoomId, m) {
+    const grouped = groupReactions(m.reactions)
+    const pills = grouped.map((g) =>
+        `<button type="button" class="pe-react-pill" data-act="commons-react" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" data-arg="${esc(g.reaction)}" title="${esc(g.senders.join(', '))}">`
+        + `<span>${esc(g.reaction)}</span>${g.count > 1 ? `<span class="pe-react-n">${g.count}</span>` : ''}</button>`
+    ).join('')
+    const quick = QUICK_REACTIONS.map((tok) =>
+        `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
+    ).join('')
+    const avatar = m.from_owner
+        ? `<div class="cm-av owner"><span>${esc((m.name || 'O').slice(0, 1).toUpperCase())}</span></div>`
+        : `<div class="cm-av">${renderAvatarHtml(resolveSenderIdentity(app, m.sender, m.name), { size: 24 })}</div>`
+    return `<article class="cm-msg${m.from_owner ? ' from-owner' : ''}" data-mid="${esc(m.id)}">
                   ${avatar}
                   <div class="cm-msg-body">
                     <div class="cm-msg-meta">
@@ -206,16 +372,99 @@ function renderCommonsBody(app) {
                     ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
                   </div>
                 </article>`
-            }).join('')
+}
+
+function parseSingleElement(html) {
+    const tpl = document.createElement('template')
+    tpl.innerHTML = html.trim()
+    return tpl.content.firstElementChild
+}
+
+function reconcileFeedMessages(feed, app, curRoomId, messages) {
+    if (!feed) return
+    if (!messages.length) {
+        if (!Array.isArray(feed._msgIds) || feed._msgIds.length > 0 || !feed.children.length) {
+            feed.innerHTML = empty(tt('房间里还没有消息', 'No messages yet'))
+        }
+        feed._msgIds = []
+        feed._msgHtml = []
+        return
+    }
+    const nextIds = messages.map((m) => String((m && m.id) || ''))
+    const nextHtml = messages.map((m) => renderMessageHtml(app, curRoomId, m))
+    const uniqueIds = nextIds.every(Boolean) && new Set(nextIds).size === nextIds.length
+    const prevIds = Array.isArray(feed._msgIds) ? feed._msgIds : []
+    const prevHtml = Array.isArray(feed._msgHtml) ? feed._msgHtml : []
+
+    if (uniqueIds && prevIds.length && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        const existingById = new Map()
+        for (const child of [...feed.children]) {
+            const mid = child && child.dataset && child.dataset.mid
+            if (mid) {
+                const idx = prevIds.indexOf(String(mid))
+                existingById.set(String(mid), { el: child, html: idx >= 0 ? prevHtml[idx] : '' })
+            }
+        }
+        const nextSet = new Set(nextIds)
+        for (const child of [...feed.children]) {
+            const mid = child && child.dataset && child.dataset.mid
+            if (!mid || !nextSet.has(String(mid))) child.remove()
+        }
+        for (let i = 0; i < nextIds.length; i++) {
+            const id = nextIds[i]
+            const html = nextHtml[i]
+            const existing = existingById.get(id)
+            let node = existing ? existing.el : null
+            if (node && existing.html !== html) {
+                const fresh = parseSingleElement(html)
+                if (fresh) {
+                    feed.replaceChild(fresh, node)
+                    node = fresh
+                }
+            } else if (!node) {
+                node = parseSingleElement(html)
+            }
+            if (node && feed.children[i] !== node) {
+                feed.insertBefore(node, feed.children[i] || null)
+            }
+        }
+        feed._msgIds = nextIds
+        feed._msgHtml = nextHtml
+        return
+    }
+
+    feed.innerHTML = nextHtml.join('')
+    feed._msgIds = nextIds
+    feed._msgHtml = nextHtml
+}
+
+function renderCommonsBody(app) {
+    const rooms = (commonsData && commonsData.rooms) || []
+    const messages = (commonsData && commonsData.messages) || []
+    const members = (commonsData && commonsData.members) || []
+    const files = (commonsData && commonsData.files) || []
+    const policy = (commonsData && commonsData.policy) || 'do'
+    const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
+
+    const roomListHtml = renderRoomListHtml(rooms, curRoom.id)
+    const filesListHtml = renderFilesListHtml(files)
+    const membersHtml = renderMembersHtml(members)
+
+    let stageHtml = ''
+    if (selectedFilePath && selectedFileDetail) {
+        stageHtml = renderFileViewer(selectedFileDetail)
+    } else {
+        const msgHtml = messages.length
+            ? messages.map((m) => renderMessageHtml(app, curRoom.id, m)).join('')
             : empty(tt('房间里还没有消息', 'No messages yet'))
 
         stageHtml = `<div class="cm-room-bar">
-          <b>#${esc(curRoom.title || curRoom.id)}</b>
-          <span class="cm-muted">${messages.length} ${esc(tt('条消息', 'messages'))}</span>
-          <span class="grow"></span>
-          ${renderPolicyControl(policy)}
+          ${renderRoomBarHtml(curRoom, messages.length, policy)}
         </div>
-        <div class="cm-feed">${msgHtml}</div>
+        <div class="cm-feed-wrap">
+          <div class="cm-feed" data-room="${esc(curRoom.id)}" tabindex="-1">${msgHtml}</div>
+          <button type="button" class="pg-latest cm-latest" data-act="commons-latest" hidden>${icon('latest', 14)}<span></span></button>
+        </div>
         <div class="cm-compose-dock">
           <form class="cm-compose" data-room="${esc(curRoom.id)}">
             <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言…`, `Message #${curRoom.title || curRoom.id}...`))}">
@@ -232,12 +481,12 @@ function renderCommonsBody(app) {
         </div>
         <div class="cm-rooms">${roomListHtml}</div>
         <div class="cm-rail-head">
-          <span>${esc(tt('共享文件', 'Shared files'))} (${files.length})</span>
+          <span data-cm-files-head>${esc(tt('共享文件', 'Shared files'))} (${files.length})</span>
           ${ic('plus', tt('新建共享文件', 'New shared file'), { act: 'commons-new-file', cls: 'pa' })}
         </div>
         <div class="cm-files-list">${filesListHtml}</div>
         <div class="cm-rail-head">
-          <span>${esc(tt('成员', 'Members'))} (${members.length})</span>
+          <span data-cm-members-head>${esc(tt('成员', 'Members'))} (${members.length})</span>
         </div>
         <div class="cm-members">${membersHtml}</div>
       </aside>
@@ -342,25 +591,92 @@ function renderFeedsBody() {
     </div>`
 }
 
+function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey) {
+    const roomsEl = root.querySelector('.cm-rooms')
+    if (roomsEl) roomsEl.innerHTML = renderRoomListHtml(rooms, curRoom.id)
+    const filesHead = root.querySelector('[data-cm-files-head]')
+    if (filesHead) filesHead.textContent = `${tt('共享文件', 'Shared files')} (${files.length})`
+    const filesEl = root.querySelector('.cm-files-list')
+    if (filesEl) filesEl.innerHTML = renderFilesListHtml(files)
+    const membersHead = root.querySelector('[data-cm-members-head]')
+    if (membersHead) membersHead.textContent = `${tt('成员', 'Members')} (${members.length})`
+    const membersEl = root.querySelector('.cm-members')
+    if (membersEl) membersEl.innerHTML = renderMembersHtml(members)
+    const barEl = root.querySelector('.cm-room-bar')
+    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length, policy)
+
+    const feed = root.querySelector('.cm-feed')
+    if (!feed) return
+    const state = getScrollState(curRoom.id)
+    const hasLoadedRoom = Boolean(commonsData && Array.isArray(commonsData.messages))
+
+    if (msgKey !== lastMsgKey) {
+        lastMsgKey = msgKey
+        const hiddenReset = feed.scrollTop === 0 && (state.scrollTop > 0 || state.follow)
+        if (!state.follow && isFeedVisible(feed) && !hiddenReset) {
+            captureScrollState(feed, state)
+        }
+        reconcileRoomMessagesState(state, messages, { roomInitialized: initializedRooms.has(curRoom.id) })
+        if (hasLoadedRoom) initializedRooms.add(curRoom.id)
+        reconcileFeedMessages(feed, app, curRoom.id, messages)
+        applyScrollState(feed, state)
+        if (state.follow) restoreVisibleScroll(root, curRoom.id)
+        else syncLatest(root, curRoom.id)
+    } else if (isFeedVisible(feed)) {
+        if (feed.scrollTop === 0 && ((state.follow && feedDistance(feed) >= NEAR) || (!state.follow && (state.scrollTop > 0 || state.anchorId)))) {
+            applyScrollState(feed, state)
+        }
+        syncLatest(root, curRoom.id)
+    }
+}
+
 export function draw(app = boundApp, { force = false } = {}) {
     const root = $('.pg-commons')
     if (!root || !app) return
+    const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
     const avatarKey = (Array.isArray(app.identities) ? app.identities : [])
         .map((i) => [i && i.id, i && i.avatar_preset || '', !!(i && i.has_avatar), i && i.avatar_mtime || 0])
+    const theme = document.documentElement.dataset.theme || ''
     const key = JSON.stringify([
         activeTab, activeRoom, selectedFilePath, selectedFileDetail, fileEditMode,
-        selectedShowcaseId, document.documentElement.dataset.theme || '',
+        selectedShowcaseId, theme,
         app.identity && app.identity.id || '', avatarKey, commonsData, showcaseItems, showcaseDetail, feedsData,
     ])
-    if (!force && key === lastRenderKey && root.children.length) return
+    if (!force && key === lastRenderKey && root.children.length) {
+        if (activeTab === 'commons' && !selectedFilePath) restoreVisibleScroll(root, curRoom.id)
+        return
+    }
     // Do not clobber active file editor contents during background poll refreshes.
     if (!force && fileEditMode && root.querySelector('[data-file-editor]')) return
     lastRenderKey = key
+
+    const rooms = (commonsData && commonsData.rooms) || []
+    const messages = (commonsData && commonsData.messages) || []
+    const members = (commonsData && commonsData.members) || []
+    const files = (commonsData && commonsData.files) || []
+    const policy = (commonsData && commonsData.policy) || 'do'
+    const msgKey = JSON.stringify([curRoom.id, messages, avatarKey, theme])
+
+    const existingFeed = root.querySelector('.cm-feed')
+    if (!force && activeTab === 'commons' && !selectedFilePath && existingFeed && existingFeed.dataset.room === String(curRoom.id)) {
+        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey)
+        return
+    }
+
     const prevInput = root.querySelector('.cm-compose .cm-input')
     const draftText = prevInput ? prevInput.value : ''
     const hadFocus = !!(prevInput && document.activeElement === prevInput)
-    const feedEl = root.querySelector('.cm-feed')
-    const atBottom = !feedEl || (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 60)
+    const selStart = prevInput ? prevInput.selectionStart : null
+    const selEnd = prevInput ? prevInput.selectionEnd : null
+
+    if (activeTab === 'commons' && !selectedFilePath) {
+        const state = getScrollState(curRoom.id)
+        reconcileRoomMessagesState(state, messages, { roomInitialized: initializedRooms.has(curRoom.id) })
+        if (commonsData && Array.isArray(commonsData.messages)) initializedRooms.add(curRoom.id)
+        lastMsgKey = msgKey
+    } else {
+        lastMsgKey = ''
+    }
 
     let body = ''
     if (activeTab === 'commons') body = renderCommonsBody(app)
@@ -373,14 +689,26 @@ export function draw(app = boundApp, { force = false } = {}) {
     if (form) {
         const inp = form.querySelector('.cm-input')
         if (inp && draftText) inp.value = draftText
-        if (inp && hadFocus) inp.focus()
+        if (inp && hadFocus) {
+            inp.focus()
+            if (selStart != null && selEnd != null && typeof inp.setSelectionRange === 'function') {
+                inp.setSelectionRange(selStart, selEnd)
+            }
+        }
         form.onsubmit = async (e) => {
             e.preventDefault()
             const text = String((inp && inp.value) || '').trim()
             if (!text) return
             if (inp) inp.value = ''
-            const r = await agent.commonsAct('send', { room: form.dataset.room || activeRoom, text })
+            const targetRoom = form.dataset.room || activeRoom
+            toLatest(root, targetRoom)
+            const r = await agent.commonsAct('send', { room: targetRoom, text })
             if (!r.ok) return toast(r.error || tt('发送失败', 'Failed to send'))
+            const st = getScrollState(targetRoom)
+            st.follow = true
+            st.unseen = false
+            st.anchorId = null
+            st.anchorRelTop = 0
             await refresh(app)
         }
     }
@@ -398,7 +726,12 @@ export function draw(app = boundApp, { force = false } = {}) {
         }
     }
     const newFeed = root.querySelector('.cm-feed')
-    if (newFeed && atBottom) newFeed.scrollTop = newFeed.scrollHeight
+    if (newFeed) {
+        newFeed._msgIds = messages.map((m) => String((m && m.id) || ''))
+        newFeed._msgHtml = messages.map((m) => renderMessageHtml(app, curRoom.id, m))
+        bindFeedScroll(root, newFeed, curRoom.id)
+        restoreVisibleScroll(root, curRoom.id)
+    }
 }
 
 export async function refresh(app = boundApp) {
@@ -451,7 +784,19 @@ export async function open(app, tab = null) {
     boundApp = app
     if (tab && TABS.some(([id]) => id === tab)) activeTab = tab
     draw(app)
+    const root = $('.pg-commons')
+    if (root && activeTab === 'commons' && !selectedFilePath) {
+        restoreVisibleScroll(root, activeRoom)
+    }
     await refresh(app)
+}
+
+function snapshotCurrentFeed() {
+    const root = $('.pg-commons')
+    const feed = root && root.querySelector('.cm-feed')
+    if (!feed || !isFeedVisible(feed)) return
+    const rid = (feed.dataset && feed.dataset.room) || activeRoom
+    captureScrollState(feed, getScrollState(rid))
 }
 
 export function actions(app) {
@@ -459,13 +804,16 @@ export function actions(app) {
     on('commons-tab', (n) => {
         const next = n && n.dataset && n.dataset.arg
         if (!next || next === activeTab) return
+        if (activeTab === 'commons') snapshotCurrentFeed()
         activeTab = next
         refresh(app)
     })
     on('commons-refresh', () => refresh(app))
+    on('commons-latest', () => toLatest($('.pg-commons'), activeRoom))
     on('commons-room', (n) => {
         const r = n && n.dataset && n.dataset.arg
         if (!r) return
+        snapshotCurrentFeed()
         activeRoom = r
         selectedFilePath = null
         selectedFileDetail = null
@@ -475,6 +823,7 @@ export function actions(app) {
     on('commons-new-room', async () => {
         const name = await ask({ title: tt('新建房间', 'New room'), label: tt('房间名', 'Room name'), placeholder: tt('例如 tea-room', 'e.g. tea-room') })
         if (!name || !name.trim()) return
+        snapshotCurrentFeed()
         const r = await agent.commonsAct('create_room', { room: name.trim(), title: name.trim() })
         if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create room'))
         if (r.data && r.data.room && r.data.room.id) activeRoom = r.data.room.id
@@ -486,6 +835,7 @@ export function actions(app) {
     on('commons-new-file', async () => {
         const path = await ask({ title: tt('新建共享文件', 'New shared file'), label: tt('文件路径', 'File path'), placeholder: tt('例如 notes/plan.md', 'e.g. notes/plan.md') })
         if (!path || !path.trim()) return
+        snapshotCurrentFeed()
         const clean = path.trim()
         const r = await agent.commonsAct('write_file', { path: clean, content: '' })
         if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create file'))
@@ -499,6 +849,7 @@ export function actions(app) {
     on('commons-file-open', async (n) => {
         const path = n && n.dataset && n.dataset.arg
         if (!path) return
+        snapshotCurrentFeed()
         selectedFilePath = path
         fileEditMode = false
         const det = await agent.commons(activeRoom, { path })

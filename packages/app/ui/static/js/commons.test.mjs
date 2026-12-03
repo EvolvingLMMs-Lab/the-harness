@@ -77,3 +77,113 @@ describe('Spaces UI unification and sidebar dedup contracts', () => {
         assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons-room-lounge' }, { currentChat: 'place-commons-room-lounge' }), false)
     })
 })
+
+describe('Commons scroll persistence and Jump-to-latest state machine', () => {
+    it('reuses shared .pg-latest floating button inside .cm-feed-wrap', () => {
+        const js = readFileSync(join(__dirname, 'commons.js'), 'utf8')
+        const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
+        assert.match(js, /class="cm-feed-wrap"/)
+        assert.match(js, /class="pg-latest cm-latest" data-act="commons-latest" hidden/)
+        assert.match(js, /on\('commons-latest'/)
+        assert.match(css, /\.cm-feed-wrap\s*\{[^}]*position:\s*relative/)
+    })
+
+    it('captureScrollState ignores hidden (display:none) feeds so view switches never clobber scroll state', async () => {
+        const { createRoomScrollState, captureScrollState } = await import('./commons.js')
+        const st = createRoomScrollState()
+        st.follow = false
+        st.scrollTop = 1420
+        st.anchorId = 'm18'
+        st.anchorRelTop = -14
+
+        // display:none sets clientHeight=0 and scrollTop=0 in Chromium
+        const hiddenFeed = { clientHeight: 0, scrollHeight: 0, scrollTop: 0, children: [] }
+        const ok = captureScrollState(hiddenFeed, st)
+        assert.equal(ok, false)
+        assert.equal(st.follow, false)
+        assert.equal(st.scrollTop, 1420)
+        assert.equal(st.anchorId, 'm18')
+    })
+
+    it('captureScrollState tracks reading anchor when scrolled up and resets unseen near bottom', async () => {
+        const { NEAR, createRoomScrollState, captureScrollState } = await import('./commons.js')
+        const st = createRoomScrollState()
+        const children = [
+            { dataset: { mid: 'm1' }, getBoundingClientRect: () => ({ top: -180, bottom: -40 }) },
+            { dataset: { mid: 'm2' }, getBoundingClientRect: () => ({ top: 86, bottom: 210 }) },
+            { dataset: { mid: 'm3' }, getBoundingClientRect: () => ({ top: 224, bottom: 350 }) },
+        ]
+        const feed = {
+            clientHeight: 500,
+            scrollHeight: 2000,
+            scrollTop: 900,
+            children,
+            getBoundingClientRect: () => ({ top: 100, bottom: 600 }),
+        }
+        assert.equal(captureScrollState(feed, st), true)
+        assert.equal(st.follow, false)
+        assert.equal(st.scrollTop, 900)
+        assert.equal(st.anchorId, 'm2')
+        assert.equal(st.anchorRelTop, -14)
+
+        // Scrolling back within NEAR of the bottom resumes follow and clears unseen
+        st.unseen = true
+        feed.scrollTop = 2000 - 500 - (NEAR - 10)
+        assert.equal(captureScrollState(feed, st), true)
+        assert.equal(st.follow, true)
+        assert.equal(st.unseen, false)
+        assert.equal(st.anchorId, null)
+    })
+
+    it('applyScrollState restores anchor across sliding-window top trims and pins bottom when following', async () => {
+        const { createRoomScrollState, applyScrollState } = await import('./commons.js')
+        // 1. Anchored restore after top message trimmed (anchor shifted up by 120px)
+        const st = createRoomScrollState()
+        st.follow = false
+        st.scrollTop = 900
+        st.anchorId = 'm2'
+        st.anchorRelTop = -14
+        const feed = {
+            clientHeight: 500,
+            scrollHeight: 2000,
+            scrollTop: 900,
+            children: [
+                { dataset: { mid: 'm2' }, getBoundingClientRect: () => ({ top: -34, bottom: 90 }) },
+            ],
+            getBoundingClientRect: () => ({ top: 100, bottom: 600 }),
+        }
+        assert.equal(applyScrollState(feed, st), true)
+        assert.equal(feed.scrollTop, 780)
+
+        // 2. Fallback to clamped scrollTop when anchor no longer exists
+        const fallbackState = { ...createRoomScrollState(), follow: false, scrollTop: 900, anchorId: 'missing', anchorRelTop: 0 }
+        const feedNoAnchor = { clientHeight: 500, scrollHeight: 1200, scrollTop: 0, children: [] }
+        assert.equal(applyScrollState(feedNoAnchor, fallbackState), true)
+        assert.equal(feedNoAnchor.scrollTop, 700)
+
+        // 3. Follow mode always scrolls to latest edge
+        const followState = createRoomScrollState()
+        const feedFollow = { clientHeight: 500, scrollHeight: 2400, scrollTop: 0, children: [] }
+        assert.equal(applyScrollState(feedFollow, followState), true)
+        assert.equal(feedFollow.scrollTop, 2400)
+    })
+
+    it('reconcileRoomMessagesState marks unseen only when new message arrives while scrolled up', async () => {
+        const { createRoomScrollState, reconcileRoomMessagesState } = await import('./commons.js')
+        const st = createRoomScrollState()
+        // Initial load does not mark unseen
+        reconcileRoomMessagesState(st, [{ id: 'm1' }, { id: 'm2' }], { roomInitialized: false })
+        assert.equal(st.lastMsgId, 'm2')
+        assert.equal(st.unseen, false)
+
+        // User scrolls up; same latest id (e.g. reaction or presence update) does not mark unseen
+        st.follow = false
+        reconcileRoomMessagesState(st, [{ id: 'm1' }, { id: 'm2' }], { roomInitialized: true })
+        assert.equal(st.unseen, false)
+
+        // New message arrives while scrolled up -> marks unseen
+        reconcileRoomMessagesState(st, [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }], { roomInitialized: true })
+        assert.equal(st.lastMsgId, 'm3')
+        assert.equal(st.unseen, true)
+    })
+})
