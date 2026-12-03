@@ -190,7 +190,7 @@ globalThis.document = {
 
 const { draw, drawTimeline } = await import('./thread.js')
 const timeline = await import('./timeline.js')
-const { rows, renderFeed, deriveFeedModel, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords, isMessageRecord } = await import('./chat.js')
+const { rows, renderFeed, deriveFeedModel, call, liveRow, working, reconcilePending, collectPreviewHandoff, mergeChatRecords, isMessageRecord } = await import('./chat.js')
 const { setLanguage, language } = await import('./i18n.js')
 
 function makeApp({ chat = 'c1', records = [], pending = {}, handoff = {}, live = null, busy = true, loaded = true, showTimeline = false, thinking = 'collapsed' } = {}) {
@@ -1769,6 +1769,107 @@ test('internal self-evolution records (learned + tree_evolve) fold cleanly witho
         assert.equal(userRows.length, 3, `expected user + 1 folded quiet-run + reply, got ${userRows.length}`)
         assert.match(userRows[1], /class="pe quiet-run"/)
         assert.match(userRows[1], /后台记录/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('interleaved task_step and action records unify chronologically inside one Working container without piling actions below', () => {
+    const prevLang = language()
+    setLanguage('en')
+    try {
+        const recs = [
+            { seq: 1, event: 'user', text: 'Add arena page', time: 100 },
+            { seq: 2, event: 'task_step', kind: 'thought', text: 'Inspect project structure first.', seconds: 1.5, time: 101 },
+            {
+                seq: 3, event: 'action', verb: 'python',
+                goal: 'root = r"C:\\Users\\chica\\Documents\\ai-compass"',
+                args: { code: 'import os\nroot = r"C:\\Users\\chica\\Documents\\ai-compass"\nfor base, dirs, files in os.walk(root):\n    print(base)\n' },
+                time: 102,
+            },
+            { seq: 4, event: 'outcome', verb: 'python', end: 'done', result: 'ok', time: 103 },
+            { seq: 5, event: 'task_step', kind: 'thought', text: 'Now start preview server.', seconds: 0.8, time: 104 },
+            { seq: 6, event: 'task_step', kind: 'skill', skill: 'start', ok: false, label: 'Run npx astro preview --port 4399', seconds: 0.4, time: 105 },
+            {
+                seq: 7, event: 'action', verb: 'python',
+                goal: 'root = r"C:\\Users\\chica\\Documents\\ai-compass"',
+                args: { code: 'import subprocess\nroot = r"C:\\Users\\chica\\Documents\\ai-compass"\nsubprocess.run(["npm", "run", "build"], cwd=root)\n' },
+                time: 106,
+            },
+            { seq: 8, event: 'outcome', verb: 'python', end: 'done', result: 'built', time: 108 },
+            { seq: 9, event: 'action', verb: 'open', args: { url: 'http://localhost:4399/arena/' }, time: 109 },
+        ]
+        const ctx = { name: 'DeepSeek', identity: 'deepseek', chat: 'c-ds', titles: {}, thinking: 'collapsed', busy: true, now: 112 }
+        const model = deriveFeedModel(recs, ctx)
+        assert.equal(model.phase, 'activity_group')
+
+        const host = new MockElement('div')
+        host.innerHTML = model.html.join('')
+
+        // Exactly ONE top-level activity disclosure (Working container), ZERO sibling action rows piling underneath.
+        const acts = host.querySelectorAll('.pe.acts details.act')
+        assert.equal(acts.length, 1, `expected 1 unified details.act, got ${acts.length}`)
+        assert.equal(host.querySelectorAll('.spin').length, 1, 'at most one spinner in feed')
+
+        // Summary counts ALL tool/action steps (2 python + 1 skill + 1 open = 4 steps).
+        const summaryText = acts[0].querySelector('summary').textContent
+        assert.match(summaryText, /4 steps/, `expected 4 steps in header, got: ${summaryText}`)
+        // In-flight action (open) surfaces cleanly in the single spinning header.
+        assert.match(summaryText, /open\(.*localhost:4399/, `expected in-flight action in header, got: ${summaryText}`)
+
+        // Steps inside .ts-list stay in strict chronological order: thought(2) -> python(3) -> thought(5) -> skill(6) -> python(7) -> open(9).
+        const stepEls = acts[0].querySelectorAll('.ts-list [data-step-key]')
+        const keys = stepEls.map((el) => el.getAttribute('data-step-key'))
+        assert.deepEqual(keys, ['s:2', 's:3', 's:5', 's:6', 's:7', 's:9'])
+
+        // Also verify when an action precedes the first task_step, it folds into the same unified container.
+        const actionFirst = [
+            { seq: 1, event: 'user', text: 'Check repo', time: 200 },
+            { seq: 2, event: 'action', verb: 'read_file', args: { path: 'README.md' }, time: 201 },
+            { seq: 3, event: 'outcome', verb: 'read_file', end: 'done', time: 202 },
+            { seq: 4, event: 'task_step', kind: 'thought', text: 'Looks good.', seconds: 0.5, time: 203 },
+            { seq: 5, event: 'reply', text: 'Done.', time: 205 },
+        ]
+        const settledHost = new MockElement('div')
+        settledHost.innerHTML = rows(actionFirst, { ...ctx, busy: false }).join('')
+        const settledActs = settledHost.querySelectorAll('.pe.acts details.act')
+        assert.equal(settledActs.length, 1, 'leading action + following task_step merge into one settled Worked block')
+        assert.match(settledActs[0].querySelector('summary').textContent, /Worked for/)
+        assert.deepEqual(
+            settledActs[0].querySelectorAll('.ts-list [data-step-key]').map((el) => el.getAttribute('data-step-key')),
+            ['s:2', 's:4'],
+        )
+    } finally {
+        setLanguage(prevLang)
+    }
+})
+
+test('python action preview skips boilerplate imports and path assignments to surface real intent', () => {
+    const prevLang = language()
+    setLanguage('en')
+    try {
+        const buildLabel = call({
+            verb: 'python',
+            goal: 'root = r"C:\\Users\\chica\\Documents\\ai-compass"',
+            args: { code: 'import subprocess, os\nroot = r"C:\\Users\\chica\\Documents\\ai-compass"\nr = subprocess.run(["npm", "run", "build"], cwd=root)\n' },
+        })
+        assert.match(buildLabel, /npm run build/, `expected npm run build, got: ${buildLabel}`)
+        assert.doesNotMatch(buildLabel, /root = r/, 'must not display boilerplate path assignment')
+
+        const commentLabel = call({
+            verb: 'python',
+            goal: 'root = r"C:\\Users\\chica\\Documents\\ai-compass"',
+            args: { code: 'import os, re\nroot = r"C:\\Users\\chica\\Documents\\ai-compass"\n# Update i18n keys for arena\np = "src/lib/i18n.js"\n' },
+        })
+        assert.match(commentLabel, /Update i18n keys for arena/, `expected comment intent, got: ${commentLabel}`)
+
+        const walkLabel = call({
+            verb: 'python',
+            goal: 'root = r"C:\\Users\\chica\\Documents\\ai-compass"',
+            args: { code: 'import os\nroot = r"C:\\Users\\chica\\Documents\\ai-compass"\nfor base, dirs, files in os.walk(root):\n    print(base)\n' },
+        })
+        assert.match(walkLabel, /os\.walk\(root\)/, `expected substantive statement, got: ${walkLabel}`)
+        assert.doesNotMatch(walkLabel, /root = r/)
     } finally {
         setLanguage(prevLang)
     }

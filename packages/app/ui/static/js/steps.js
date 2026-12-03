@@ -61,6 +61,42 @@ export function cleanRunPreview(cmdFull, fallback = '', limit = 84) {
     return clipSingleLine(simplified || raw, limit)
 }
 
+const PY_BOILERPLATE_ASSIGN_RE = /^[a-zA-Z_]\w*\s*=\s*(?:[rRbBuUfF]{0,2}["'][^"']*["']|(?:os\.path\.join|pathlib\.Path|Path)\([^)]*\))\s*$/
+
+export function summarizePythonCode(code, fallback = '', limit = 72) {
+    const src = String(code || '').trim()
+    if (!src) return clipSingleLine(String(fallback || '').split('\n')[0], limit)
+    const lines = src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    if (!lines.length) return clipSingleLine(String(fallback || '').split('\n')[0], limit)
+
+    // 1. Prefer a meaningful leading/inline section comment (e.g. "# Update i18n keys" or "# --- i18n.js ---").
+    for (let i = 0; i < Math.min(lines.length, 8); i++) {
+        const line = lines[i]
+        if (!line.startsWith('#')) continue
+        const cleaned = line.replace(/^#+\s*/, '').replace(/^[-=*#\s]+|[-=*#\s]+$/g, '').trim()
+        if (cleaned.length >= 3) return clipSingleLine(cleaned, limit)
+    }
+
+    // 2. Surface explicit subprocess command list (e.g. subprocess.run(["npm", "run", "build"])).
+    const subMatch = src.match(/subprocess\.(?:run|Popen|check_output|check_call|call)\(\s*\[([^\]]+)\]/)
+    if (subMatch && subMatch[1]) {
+        const parts = [...subMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].trim()).filter(Boolean)
+        if (parts.length) return clipSingleLine(parts.join(' '), limit)
+    }
+
+    // 3. Pick the first substantive statement, skipping imports and boilerplate path/string assignments.
+    let firstNonImport = ''
+    for (const line of lines) {
+        if (line.startsWith('#')) continue
+        if (/^(?:import|from)\s+/.test(line)) continue
+        if (!firstNonImport) firstNonImport = line
+        if (PY_BOILERPLATE_ASSIGN_RE.test(line)) continue
+        if (/^(?:def|class)\s+/.test(line)) continue
+        return clipSingleLine(line, limit)
+    }
+    return clipSingleLine(firstNonImport || String(fallback || '').split('\n')[0] || lines[0], limit)
+}
+
 export function fileExtOf(path) {
     const base = baseNameOf(path)
     const dot = base.lastIndexOf('.')

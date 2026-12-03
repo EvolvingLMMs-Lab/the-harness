@@ -23,6 +23,7 @@ import {
     readPathOf,
     readRangeInfo,
     skillCategory,
+    summarizePythonCode,
 } from './steps.js'
 
 const HIDDEN = new Set(['model_request', 'model_reply', 'queued', 'wake_queued', 'turn_started', 'compacted', 'opened',
@@ -56,8 +57,8 @@ export function call(r) {
         return g ? `${tt('任务', 'Task')} · ${g.length > 90 ? g.slice(0, 89) + '…' : g}` : tt('任务', 'Task')
     }
     if (verb === 'python') {
-        const g = String(r.goal || (a && a.code) || '').trim().split('\n')[0]
-        return g ? `${tt('运行', 'Run')} ${g.length > 72 ? g.slice(0, 71) + '…' : g}` : tt('运行代码', 'Run code')
+        const g = summarizePythonCode(a && a.code, r.goal, 72)
+        return g ? `${tt('运行', 'Run')} ${g}` : tt('运行代码', 'Run code')
     }
     if (verb === 'delegate') {
         const g = String(r.goal || (a && a.task) || '').trim()
@@ -282,7 +283,51 @@ export function deriveFeedModel(records, ctx = {}) {
             if (!row || !row.quietBg) break
         }
     }
-    const isStepFailed = (s) => Boolean(s && (s.ok === false || (s.kind === 'cell' && s.status && s.status !== 'ok' && s.status !== 'finished')))
+    const isStepFailed = (s) => Boolean(
+        s && (
+            s.ok === false
+            || (s.kind === 'cell' && s.status && s.status !== 'ok' && s.status !== 'finished')
+            || (s.kind === 'action' && s.end && s.end !== 'done')
+        ),
+    )
+    const toActionStep = (a) => ({
+        kind: 'action',
+        seq: a.seq,
+        verb: a.verb,
+        call: a.call,
+        args: a.args,
+        object: a.object,
+        start: a.start,
+        stop: a.stop,
+        end: a.end,
+        reason: a.reason,
+        result: a.result,
+        run: a.run,
+        time: a.start,
+        ...(a.stop && a.start && a.stop > a.start ? { seconds: a.stop - a.start } : {}),
+    })
+    const findOpenSynthetic = () => (group && [...group.actions].reverse().find((a) => a.synthetic && !a.end)) || null
+    const findOpenActionStep = (verb, run) => {
+        const searchGroup = (g) => {
+            if (!g || !Array.isArray(g.actions)) return null
+            for (let ai = g.actions.length - 1; ai >= 0; ai--) {
+                const act = g.actions[ai]
+                if (!act || !act.synthetic || !Array.isArray(act.steps)) continue
+                for (let si = act.steps.length - 1; si >= 0; si--) {
+                    const st = act.steps[si]
+                    if (st && st.kind === 'action' && !st.end && st.verb === verb && (!run || !st.run || st.run === run)) return st
+                }
+            }
+            return null
+        }
+        const local = searchGroup(group)
+        if (local) return local
+        for (let gi = out.length - 1; gi >= 0; gi--) {
+            const found = searchGroup(out[gi])
+            if (found) return found
+        }
+        return null
+    }
     const settleSynthetic = () => {
         if (!group) return
         for (const a of group.actions) {
@@ -290,11 +335,12 @@ export function deriveFeedModel(records, ctx = {}) {
                 const steps = Array.isArray(a.steps) ? a.steps : []
                 // Only mark the group failed when the latest substantive step failed (mid-turn probe
                 // failures that later recovered stay marked on their own rows).
-                const substantive = steps.filter((s) => s && (s.kind === 'skill' || s.kind === 'error' || (s.kind === 'cell' && isStepFailed(s))))
+                const substantive = steps.filter((s) => s && (s.kind === 'skill' || s.kind === 'action' || s.kind === 'error' || (s.kind === 'cell' && isStepFailed(s))))
                 const latest = substantive.length ? substantive[substantive.length - 1] : steps[steps.length - 1]
                 a.end = isStepFailed(latest) ? 'failed' : 'done'
                 const lastStep = steps[steps.length - 1]
-                if (lastStep && lastStep.time) a.stop = lastStep.time
+                const lastTime = lastStep && (lastStep.stop || lastStep.time)
+                if (lastTime) a.stop = lastTime
             }
         }
     }
@@ -312,20 +358,42 @@ export function deriveFeedModel(records, ctx = {}) {
         const ev = r.event
         if (HIDDEN.has(ev)) continue
         if (ev === 'action') {
-            if (!group) { group = { kind: 'activity', actions: [], bgWake: inBackgroundWake }; out.push(group) }
-            group.actions.push({ seq: r.seq, verb: r.verb, call: call(r), args: r.verb === 'task' ? { goal: r.goal, ...(r.send ? { send: r.send } : {}) } : r.args, object: r.object, start: r.time, steps: [] })
+            if (r.verb === 'task') {
+                settleSynthetic()
+                if (!group) { group = { kind: 'activity', actions: [], bgWake: inBackgroundWake }; out.push(group) }
+                group.actions.push({ seq: r.seq, verb: r.verb, call: call(r), args: { goal: r.goal, ...(r.send ? { send: r.send } : {}) }, object: r.object, start: r.time, steps: [] })
+            } else {
+                const syn = findOpenSynthetic()
+                if (syn) {
+                    syn.steps = syn.steps || []
+                    syn.steps.push({ kind: 'action', seq: r.seq, verb: r.verb, call: call(r), args: r.args, object: r.object, start: r.time, time: r.time })
+                } else {
+                    if (!group) { group = { kind: 'activity', actions: [], bgWake: inBackgroundWake }; out.push(group) }
+                    group.actions.push({ seq: r.seq, verb: r.verb, call: call(r), args: r.args, object: r.object, start: r.time, steps: [] })
+                }
+            }
         } else if (ev === 'task_step') {
             let open = group && [...group.actions].reverse().find((a) => a.verb === 'task' && !a.end)
             if (!open) {
                 if (!group) { group = { kind: 'activity', actions: [], bgWake: inBackgroundWake }; out.push(group) }
+                // Fold any preceding non-task actions in this same activity run into the unified chronological timeline.
+                const foldedSteps = []
+                let foldFrom = group.actions.length
+                while (foldFrom > 0 && group.actions[foldFrom - 1] && group.actions[foldFrom - 1].verb !== 'task') foldFrom--
+                if (foldFrom < group.actions.length) {
+                    const leading = group.actions.splice(foldFrom)
+                    for (const act of leading) foldedSteps.push(toActionStep(act))
+                }
+                const firstStart = foldedSteps.length && foldedSteps[0].start != null ? foldedSteps[0].start : r.time
+                const firstSeq = foldedSteps.length && foldedSteps[0].seq != null ? foldedSteps[0].seq : r.seq
                 open = {
-                    seq: r.seq,
+                    seq: firstSeq,
                     verb: 'task',
                     call: sawUser ? tt('工具执行', 'Tool steps') : tt('任务 ·（早期步骤）', 'Task · (earlier steps)'),
                     args: null,
                     object: null,
-                    start: r.time,
-                    steps: [],
+                    start: firstStart,
+                    steps: foldedSteps,
                     synthetic: true,
                     orphan: !sawUser,
                 }
@@ -334,25 +402,37 @@ export function deriveFeedModel(records, ctx = {}) {
             open.steps = open.steps || []
             open.steps.push(r)
         } else if (ev === 'outcome') {
-            let open = group && [...group.actions].reverse().find((a) => a.verb === r.verb && !a.end)
-            if (!open) {
-                for (let gi = out.length - 1; gi >= 0 && !open; gi--) {
-                    const candidate = out[gi]
-                    if (candidate && Array.isArray(candidate.actions)) {
-                        open = [...candidate.actions].reverse().find((a) => a.verb === r.verb && !a.end && (!r.run || !a.run || a.run === r.run))
+            const done = { end: r.end || 'unknown', reason: r.reason || r.summary || '', run: r.run, stop: r.time, ...(r.result !== undefined ? { result: r.result } : {}) }
+            const openStep = findOpenActionStep(r.verb, r.run)
+            if (openStep) {
+                Object.assign(openStep, done)
+                if (openStep.stop && openStep.start && openStep.stop > openStep.start) openStep.seconds = openStep.stop - openStep.start
+            } else {
+                let open = group && [...group.actions].reverse().find((a) => a.verb === r.verb && !a.end)
+                if (!open) {
+                    for (let gi = out.length - 1; gi >= 0 && !open; gi--) {
+                        const candidate = out[gi]
+                        if (candidate && Array.isArray(candidate.actions)) {
+                            open = [...candidate.actions].reverse().find((a) => a.verb === r.verb && !a.end && (!r.run || !a.run || a.run === r.run))
+                        }
                     }
                 }
-            }
-            const done = { end: r.end || 'unknown', reason: r.reason || r.summary || '', run: r.run, stop: r.time, ...(r.result !== undefined ? { result: r.result } : {}) }
-            if (open) Object.assign(open, done)
-            else {
-                // an outcome whose action was said elsewhere (a task that ended later, a skill the tree ran)
-                if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
-                group.actions.push({ seq: r.seq, verb: r.verb, call: `${r.verb || 'action'}()`, start: r.time, ...done })
+                if (open) Object.assign(open, done)
+                else {
+                    // an outcome whose action was said elsewhere (a task that ended later, a skill the tree ran)
+                    if (!group) { group = { kind: 'activity', actions: [] }; out.push(group) }
+                    group.actions.push({ seq: r.seq, verb: r.verb, call: `${r.verb || 'action'}()`, start: r.time, ...done })
+                }
             }
         } else if (ev === 'action_result') {
-            const last = group && group.actions[group.actions.length - 1]
-            if (last && last.result === undefined) last.result = r.result
+            const syn = findOpenSynthetic()
+            const lastSynStep = syn && Array.isArray(syn.steps) ? [...syn.steps].reverse().find((s) => s && s.kind === 'action') : null
+            if (lastSynStep && lastSynStep.result === undefined) {
+                lastSynStep.result = r.result
+            } else {
+                const last = group && group.actions[group.actions.length - 1]
+                if (last && last.result === undefined) last.result = r.result
+            }
         } else if (ev === 'user') {
             sawUser = true
             inBackgroundWake = false
@@ -1024,6 +1104,36 @@ function stepLine(s, isLastLive, { hasSkills = false, dk = '', thinking = true }
     if (k === 'skill') {
         return formatSkillStep(s, dk)
     }
+    if (k === 'action') {
+        const running = !s.end
+        const ok = running || s.end === 'done'
+        const mark = running
+            ? '<span class="ts-live-dot" aria-hidden="true">●</span>'
+            : `<span class="${ok ? 'ts-ok' : 'ts-err'}">${ok ? '✓' : '×'}</span>`
+        const dur = durSpan(s)
+        const label = s.call || s.verb || 'action'
+        const head = `${mark}<span class="ts-t">${esc(label)}</span>${dur}`
+        const bodyParts = []
+        const given = s.args && typeof s.args === 'object' && Object.keys(s.args).length ? s.args : s.object
+        if (given !== undefined && given !== null && given !== '') {
+            if (s.verb === 'python' && s.args && typeof s.args.code === 'string') {
+                bodyParts.push(`<pre class="ts-cmd">${esc(pretty(s.args.code))}</pre>`)
+            } else {
+                bodyParts.push(`<div class="dk">${esc(tt('输入', 'Input'))}</div><pre class="ts-out">${esc(pretty(given))}</pre>`)
+            }
+        }
+        if (s.reason) {
+            bodyParts.push(`<pre class="${ok ? 'ts-out' : 'ts-err-msg'}">${esc(pretty(s.reason))}</pre>`)
+        }
+        if (s.result !== undefined && s.result !== null && s.result !== '') {
+            bodyParts.push(`<pre class="ts-out">${esc(pretty(s.result))}</pre>`)
+        }
+        if (bodyParts.length) {
+            const dkAttr = dk ? ` data-dk="${esc(dk)}"` : ''
+            return `<details class="ts-det ts-act${ok ? '' : ' err'}"${dkAttr}><summary>${head}</summary><div class="ts-body">${bodyParts.join('')}</div></details>`
+        }
+        return `<div class="ts-row ts-skill${running ? ' live' : ''}${ok ? '' : ' err'}">${head}</div>`
+    }
     if (k === 'error') {
         return `<div class="ts-row err"><span class="ts-err">×</span><span class="ts-t">${esc(s.label || tt('出错', 'Error'))}</span></div>`
     }
@@ -1098,13 +1208,13 @@ function renderLiveThoughtRow(reasoning) {
 }
 
 function taskSummaryCount(steps) {
-    let skills = 0, cells = 0
+    let tools = 0, cells = 0
     for (const s of steps) {
         if (!s) continue
-        if (s.kind === 'skill') skills++
+        if (s.kind === 'skill' || s.kind === 'action') tools++
         else if (s.kind === 'cell') cells++
     }
-    return skills > 0 ? skills : cells
+    return tools > 0 ? tools : cells
 }
 
 function activityMetrics(actions) {
@@ -1179,10 +1289,13 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
     if (a.synthetic && !a.orphan) {
         const countText = taskSummaryText(steps)
         const countHtml = countText ? `<span class="tk">${esc(countText)}</span>` : ''
+        const openActionStep = !a.end ? [...steps].reverse().find((s) => s && s.kind === 'action' && !s.end) : null
         if (!a.end) {
             const liveLabel = liveStep
                 ? clipSingleLine(formatLiveLabel(liveStep), 72)
-                : (liveReasoning ? tt('思考中', 'Thinking') : '')
+                : (openActionStep
+                    ? clipSingleLine(openActionStep.call || openActionStep.verb || '', 72)
+                    : (liveReasoning ? tt('思考中', 'Thinking') : ''))
             const labelText = liveLabel || tt('工作中', 'Working')
             const startNum = a.start != null && Number.isFinite(Number(a.start)) ? Number(a.start) : null
             let liveElapsedHtml = ''
@@ -1208,9 +1321,12 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
         head = `<span class="k action">${L('action')}</span><span class="t">${esc(a.call)}</span>${stepBadge}${took}${badge(a.end)}`
     }
     // While running & collapsed, show recent completed steps (and calm live thought snippet when thinking).
-    // Do not repeat liveStep here since the running header above already surfaces it.
-    const recentGrouped = grouped.slice(-5)
-    const hiddenCount = Math.max(0, grouped.length - recentGrouped.length)
+    // Do not repeat liveStep or an in-flight action step already surfaced in the running header above.
+    const previewPool = (!a.end && a.synthetic && !a.orphan && !liveStep)
+        ? grouped.filter((it) => !(it.step && it.step.kind === 'action' && !it.step.end))
+        : grouped
+    const recentGrouped = previewPool.slice(-5)
+    const hiddenCount = Math.max(0, previewPool.length - recentGrouped.length)
     const previewThoughtHtml = !a.end && !liveStep && liveReasoning && showLiveThought ? renderLiveThoughtRow(liveReasoning) : ''
     const liveSteps = !a.end && (grouped.length || previewThoughtHtml)
         ? `<div class="task-live">${hiddenCount ? `<div class="ts-more">${esc(tt(`前面还有 ${hiddenCount} 步`, `+${hiddenCount} earlier steps`))}</div>` : ''}${recentGrouped.map((it, i, arr) => renderItem(it, !liveStep && !previewThoughtHtml && i === arr.length - 1)).join('')}${previewThoughtHtml}</div>`
