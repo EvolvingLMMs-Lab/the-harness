@@ -387,6 +387,233 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_05_agent_authored_nodes_in_owner_turn_remain_evolvable_by_own_authority(self):
+        """Nodes authored by the agent via `life.tree_evolve` during an owner chat must be tagged
+        `origin.by='agent'` (so background `own` dreaming/review can wrap/refactor them), while
+        explicit `owner_reaction` rules remain `origin.by='owner'` and protected."""
+        _ident, life = self._make_life()
+        try:
+            life.levels["main"] = "owner"
+            added = life.tree_evolve("main", {
+                "op": "add",
+                "name": "agent_ctx_leaf",
+                "parent": "root",
+                "kind": "leaf",
+                "when": {"action": "draft_doc"},
+                "do": {"inject": {"text": "keep concise"}},
+            })
+            self.assertIn("added", added)
+            self.assertEqual((added["added"].get("origin") or {}).get("by"), "agent")
+            self.assertIn("agent_ctx_leaf", added.get("custom_context_tree") or "")
+
+            # Background `own` authority MUST be allowed to wrap/refactor agent_ctx_leaf!
+            wrapped = life.tree.evolve(
+                authority="own",
+                op="wrap",
+                target="agent_ctx_leaf",
+                name="draft_doc_ctx",
+                kind="parallel",
+                policy="collect",
+                when={"action": "draft_doc"},
+            )
+            self.assertEqual(wrapped["name"], "draft_doc_ctx")
+            self.assertEqual(life.tree.node("agent_ctx_leaf")["parent"], "draft_doc_ctx")
+
+            # Explicit owner_reaction stays protected as `origin.by == "owner"`.
+            owner_added = life.owner_reaction("main", {
+                "name": "owner_hard_guard",
+                "parent": "dispatch",
+                "when": {"fact": "battery", "below": 10},
+                "do": {"remind": "low battery"},
+            })
+            self.assertEqual((owner_added["added"].get("origin") or {}).get("by"), "owner")
+            with self.assertRaises(ValueError):
+                life.tree.evolve(authority="own", op="remove", name="owner_hard_guard")
+        finally:
+            life.close()
+
+    def test_06_custom_context_tree_visible_in_notes_and_isolated_in_shared_spaces(self):
+        """Custom Behavior Tree context subtrees appear compactly in `notes()` for private chats
+        (0 lines when none exist) and NEVER leak into shared multi-participant spaces."""
+        _ident, life = self._make_life()
+        try:
+            self.assertEqual(life.tree.describe_custom_context(), "")
+            self.assertEqual(life.learning.notes("main"), "")
+
+            life.tree_evolve("main", {
+                "op": "add",
+                "name": "ctx_secret_workflow",
+                "parent": "root",
+                "kind": "leaf",
+                "when": {"action": "secret_workflow"},
+                "do": {"inject": {"memory": ["secret_rules"]}},
+            })
+            notes_main = life.notes("main")
+            self.assertIn("ctx_secret_workflow", notes_main)
+            self.assertIn("secret_rules", notes_main)
+
+            life.chats.ensure("place-commons-room-lounge", kind="place", title="Lounge", place="commons", thing="room:lounge")
+            notes_shared = life.notes("place-commons-room-lounge")
+            self.assertNotIn("ctx_secret_workflow", notes_shared)
+            self.assertNotIn("secret_rules", notes_shared)
+        finally:
+            life.close()
+
+    def test_07_atomic_batch_tree_evolve_and_learn_skill_supersedes(self):
+        """`tree_evolve(op='batch', ops=[...])` atomically refactors a flat leaf into a nested
+        Parallel + Selector subtree in one Git commit (and rolls back completely on invalid op);
+        `learn_skill(..., supersedes=[...])` cleanly retires narrower superseded behaviors."""
+        ident, life = self._make_life()
+        try:
+            life.learning.learn_skill("main", {"name": "narrow_a", "description": "Narrow A", "body": "A"})
+            life.learning.learn_skill("main", {"name": "narrow_b", "description": "Narrow B", "body": "B"})
+            gen = life.learning.learn_skill("main", {
+                "name": "general_task",
+                "description": "General task across projects",
+                "body": "Follow mounted context rules.",
+                "supersedes": ["narrow_a", "narrow_b"],
+            })
+            self.assertEqual(gen.get("learned"), "general_task")
+            self.assertEqual(set(gen.get("superseded") or ()), {"narrow_a", "narrow_b"})
+            skill_names = {s["name"] for s in life.learning.skills() if not s.get("archived")}
+            self.assertIn("general_task", skill_names)
+            self.assertNotIn("narrow_a", skill_names)
+            self.assertNotIn("narrow_b", skill_names)
+
+            for k, t in (
+                ("universal_style", "UNIVERSAL_RULE_X"),
+                ("alpha_override", "ALPHA_ONLY_Y"),
+                ("beta_override", "BETA_ONLY_Z"),
+            ):
+                ident.remember(k, t, source="main", expected=ident.memory()["revision"], scope="scoped")
+
+            # Seed one flat leaf, then refactor atomically into Parallel[collect] -> (universal + Selector(alpha, beta))
+            life.tree_evolve("main", {
+                "op": "add",
+                "name": "flat_alpha_leaf",
+                "parent": "root",
+                "kind": "leaf",
+                "when": {"action": "general_task"},
+                "do": {"inject": {"memory": ["alpha_override"]}},
+            })
+            commits_before = len(life.tree.git.log(limit=50))
+            res = life.tree_evolve("main", {
+                "op": "batch",
+                "ops": [
+                    {"op": "wrap", "target": "flat_alpha_leaf", "name": "ctx_general_task", "kind": "parallel",
+                     "policy": "collect", "when": {"action": "general_task"}, "target_when": {"fact": "chat_place", "is": "proj-a"}},
+                    {"op": "wrap", "target": "flat_alpha_leaf", "name": "general_place_sel", "kind": "selector",
+                     "when": {"always": True}},
+                    {"op": "add", "name": "general_universal_leaf", "parent": "ctx_general_task", "before": "general_place_sel",
+                     "kind": "leaf", "when": {"always": True}, "do": {"inject": {"memory": ["universal_style"]}}},
+                    {"op": "add", "name": "flat_beta_leaf", "parent": "general_place_sel", "kind": "leaf",
+                     "when": {"fact": "chat_place", "is": "proj-b"}, "do": {"inject": {"memory": ["beta_override"]}}},
+                ],
+            })
+            self.assertNotIn("error", res, res)
+            self.assertEqual(len(life.tree.git.log(limit=50)), commits_before + 1)
+
+            # Verify atomic rollback on invalid batch (zero partial mutations)
+            bad = life.tree_evolve("main", {
+                "op": "batch",
+                "ops": [
+                    {"op": "add", "name": "should_not_persist", "parent": "ctx_general_task", "kind": "leaf",
+                     "when": {"always": True}, "do": {"inject": {"text": "tmp"}}},
+                    {"op": "remove", "name": "nonexistent_node_boom"},
+                ],
+            })
+            self.assertIn("error", bad)
+            self.assertIsNone(life.tree.node("should_not_persist"))
+
+            # Verify superposition + place isolation on both places
+            life.chats.ensure("place-a", kind="place", title="A", place="proj-a")
+            life.chats.ensure("place-b", kind="place", title="B", place="proj-b")
+            ctx_a = life._run_skill_action("place-a", {"name": "general_task"}).get("situated_context") or ""
+            ctx_b = life._run_skill_action("place-b", {"name": "general_task"}).get("situated_context") or ""
+            self.assertIn("UNIVERSAL_RULE_X", ctx_a)
+            self.assertIn("ALPHA_ONLY_Y", ctx_a)
+            self.assertNotIn("BETA_ONLY_Z", ctx_a)
+            self.assertIn("UNIVERSAL_RULE_X", ctx_b)
+            self.assertIn("BETA_ONLY_Z", ctx_b)
+            self.assertNotIn("ALPHA_ONLY_Y", ctx_b)
+        finally:
+            life.close()
+
+    def test_08_dreaming_consolidate_topology_factors_flat_leaves_into_nested_subtree(self):
+        """`dream()` runs `consolidate_topology()` to unify overlapping narrow behaviors, split
+        mixed scoped memories, and atomically refactor flat sibling leaves into Parallel + Selector."""
+        topo_plan = json.dumps({
+            "noop": False,
+            "skills": [{
+                "name": "author_article",
+                "description": "Draft a technical article following mounted context rules.",
+                "body": "Invoke before drafting; follow all mounted universal and project-specific rules.",
+                "supersedes": ["author_alpha_article", "author_beta_article"],
+            }],
+            "scoped_memories": [
+                {"key": "article_universal_style", "text": "UNIVERSAL_NO_DASH_RULE"},
+                {"key": "article_alpha_format", "text": "ALPHA_HTML_RULE"},
+                {"key": "article_beta_format", "text": "BETA_MARKDOWN_RULE"},
+            ],
+            "archive_scoped": ["alpha_mixed_rules", "beta_rules"],
+            "tree_ops": [
+                {"op": "remove", "name": "alpha_flat_ctx"},
+                {"op": "remove", "name": "beta_flat_ctx"},
+                {"op": "add", "name": "ctx_author_article", "kind": "parallel", "policy": "collect",
+                 "parent": "root", "when": {"action": "author_article"}, "about": "author_article context"},
+                {"op": "add", "name": "article_universal_leaf", "kind": "leaf", "parent": "ctx_author_article",
+                 "when": {"always": True}, "do": {"inject": {"memory": ["article_universal_style"]}}},
+                {"op": "add", "name": "article_place_overrides", "kind": "selector", "parent": "ctx_author_article",
+                 "when": {"always": True}, "about": "project format overrides"},
+                {"op": "add", "name": "article_alpha_leaf", "kind": "leaf", "parent": "article_place_overrides",
+                 "when": {"fact": "chat_place", "is": "proj-alpha"}, "do": {"inject": {"memory": ["article_alpha_format"]}}},
+                {"op": "add", "name": "article_beta_leaf", "kind": "leaf", "parent": "article_place_overrides",
+                 "when": {"fact": "chat_place", "is": "proj-beta"}, "do": {"inject": {"memory": ["article_beta_format"]}}},
+            ],
+        })
+        ident, life = self._make_life(review_replies=[topo_plan])
+        try:
+            life.learning.learn_skill("main", {"name": "author_alpha_article", "description": "Alpha article", "body": "Alpha"})
+            life.learning.learn_skill("main", {"name": "author_beta_article", "description": "Beta article", "body": "Beta"})
+            ident.remember("alpha_mixed_rules", "UNIVERSAL_NO_DASH_RULE + ALPHA_HTML_RULE",
+                           source="main", expected=ident.memory()["revision"], scope="scoped")
+            ident.remember("beta_rules", "BETA_MARKDOWN_RULE",
+                           source="main", expected=ident.memory()["revision"], scope="scoped")
+            life.levels["main"] = "owner"
+            life.tree_evolve("main", {
+                "op": "add", "name": "alpha_flat_ctx", "parent": "root", "kind": "leaf",
+                "when": {"action": "author_alpha_article"}, "do": {"inject": {"memory": ["alpha_mixed_rules"]}},
+            })
+            life.tree_evolve("main", {
+                "op": "add", "name": "beta_flat_ctx", "parent": "root", "kind": "leaf",
+                "when": {"all": [{"action": "author_beta_article"}, {"fact": "chat_place", "is": "proj-beta"}]},
+                "do": {"inject": {"memory": ["beta_rules"]}},
+            })
+
+            dream_res = life.learning.dream()
+            topo = dream_res.get("topology") or {}
+            self.assertTrue(topo.get("refactored"), topo)
+            self.assertEqual(topo.get("skills"), ["author_article"])
+            self.assertIsNotNone(life.tree.node("ctx_author_article"))
+            self.assertEqual(life.tree.node("ctx_author_article")["kind"], "parallel")
+            self.assertEqual(life.tree.node("article_place_overrides")["kind"], "selector")
+            self.assertIsNone(life.tree.node("alpha_flat_ctx"))
+            self.assertIsNone(life.tree.node("beta_flat_ctx"))
+
+            # Verify unified behavior activates BOTH universal style AND exact project format on both places!
+            life.chats.ensure("place-alpha", kind="place", title="Alpha", place="proj-alpha")
+            life.chats.ensure("place-beta", kind="place", title="Beta", place="proj-beta")
+            out_a = life._run_skill_action("place-alpha", {"name": "author_article"}).get("situated_context") or ""
+            out_b = life._run_skill_action("place-beta", {"name": "author_article"}).get("situated_context") or ""
+            self.assertIn("UNIVERSAL_NO_DASH_RULE", out_a)
+            self.assertIn("ALPHA_HTML_RULE", out_a)
+            self.assertNotIn("BETA_MARKDOWN_RULE", out_a)
+            self.assertIn("UNIVERSAL_NO_DASH_RULE", out_b)
+            self.assertIn("BETA_MARKDOWN_RULE", out_b)
+            self.assertNotIn("ALPHA_HTML_RULE", out_b)
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()
