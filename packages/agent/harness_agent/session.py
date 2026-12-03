@@ -258,6 +258,19 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "open_preview": (
+        "Open an http(s) URL (such as a local dev server or web page) in this chat's in-app side-panel browser preview.",
+        {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Valid http:// or https:// URL to preview in-app."},
+                "title": {"type": "string", "description": "Optional short label for the preview strip."},
+                "new_tab": {"type": "boolean", "description": "Open in a new browser tab instead of reusing the current preview tab."},
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+    ),
     "intend": (
         "Manage persistent open loops, threads, ideas, and scheduled intentions (op='add'|'update'|'complete'|'drop'|'cancel'; status='incubating'|'active'|'deferred'; kind='thread'|'idea'|'act'|'practice'; optional place, note).",
         {
@@ -545,6 +558,7 @@ class Session:
         self._task_run = None
         self._task_thread: threading.Thread | None = None
         self._release_env = None
+        self._browser_bridge = None
         self._ready_event = threading.Event()
         self._turn_event = threading.Event()
         self._turn_outcome = None
@@ -846,6 +860,8 @@ class Session:
             tool_lines.append('- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)')
         if "write_artifact" in self.extras:
             tool_lines.append('- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)')
+        if "open_preview" in self.extras and self.authority != "other":
+            tool_lines.append('- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview')
         if "read_skill" in self.extras and self._has_identity_skills():
             tool_lines.append('- life.read_skill(name) -> {"skill": text}')
         if "learn_skill" in self.extras and self.authority != "other":
@@ -1027,6 +1043,8 @@ class Session:
         for name, fn in dict(self.extras or {}).items():
             if name == "approve_send":
                 continue
+            if name == "open_preview" and self.authority == "other":
+                continue
 
             if name == "send":
                 def _call_send(text="", _fn=fn):
@@ -1081,6 +1099,35 @@ class Session:
                 fn._mcp_schema = schema
         return tools
 
+    def _host_tools(self, run=None) -> dict:
+        """Assemble all host-owned tool namespaces (`life`, plus lazy `browser` when available)."""
+        out: dict = {"life": self._life_tools()}
+        target_run = run if run is not None else self._task_run
+        acquirer = getattr(target_run, "browser_acquirer", None) if target_run is not None else None
+        if self.authority != "other" and callable(acquirer):
+            from .browser_bridge import BrowserBridge
+
+            read_only = str(getattr(self, "mode", "") or "").lower() == "plan"
+            if self._browser_bridge is None or self._browser_bridge._read_only != read_only:
+                if self._browser_bridge is not None:
+                    self._browser_bridge.close()
+                self._browser_bridge = BrowserBridge(
+                    acquirer,
+                    on_preview=self.extras.get("open_preview"),
+                    read_only=read_only,
+                )
+            out["browser"] = self._browser_bridge.tools()
+        return out
+
+    def _close_browser_bridge(self) -> None:
+        bridge = self._browser_bridge
+        self._browser_bridge = None
+        if bridge is not None:
+            try:
+                bridge.close()
+            except Exception:
+                pass
+
     # -- TaskRun lifecycle & trace projection --------------------------------------------
 
     def _build_local_run(self, restore):
@@ -1132,13 +1179,14 @@ class Session:
                     and self._task_run.status not in ("FINISHED", "ERROR")):
                 self._task_run.chat = _ExplainingChat(self.chat, self._record_error)
                 self._task_run.turn_whose = self.whose
-                self._task_run.host_tools = {"life": self._life_tools()}
+                self._task_run.host_tools = self._host_tools(self._task_run)
                 return self._task_run
 
             # Clean up any previous exited handle.
             self._task_run = None
             self._task_thread = None
             self._release_env = None
+            self._close_browser_bridge()
 
             kept = saved_conversation(self.run_dir)
             if kept is None and self.run_dir.exists():
@@ -1178,7 +1226,7 @@ class Session:
             run.spending_source = {"kind": "chat", "id": self.id}
             run.system_extra = self._static_system
             run.turn_context = self._turn_context
-            run.host_tools = {"life": self._life_tools()}
+            run.host_tools = self._host_tools(run)
             run.on_live = self._on_live_chunk
             run.on_turn_done = self._on_turn_done
             run.approval_handler = self.approval_handler
@@ -1204,6 +1252,7 @@ class Session:
                         release_env()
                     except Exception:
                         pass
+                    self._close_browser_bridge()
 
             thread = threading.Thread(target=_driver, name=f"brain-{self.id}", daemon=True)
             self._task_thread = thread
@@ -1219,6 +1268,7 @@ class Session:
                 if self._task_run is run:
                     self._task_run = None
                     self._release_env = None
+                    self._close_browser_bridge()
             if callable(self.on_live_step):
                 self.on_live_step(None)
             raise RuntimeError("timed out starting chat brain")
@@ -1431,8 +1481,8 @@ class Session:
         if ev == "host_tool":
             name = str(row.get("name") or "tool")
             ok = bool(row.get("ok"))
-            if name in ("write_artifact", "end_turn_silent"):
-                return  # write_artifact emits its own card; end_turn_silent ends silently
+            if name in ("write_artifact", "open_preview", "end_turn_silent"):
+                return  # write_artifact/open_preview emit their own cards; end_turn_silent ends silently
             if ok and name in ("send", "react", "set_presence"):
                 return  # explicit send/react/set_presence emit their own native UI primitives
             self._flush_thought_step()
@@ -1678,7 +1728,7 @@ class Session:
         try:
             run.turn_whose = self.whose
             run.chat = _ExplainingChat(self.chat, self._record_error)
-            run.host_tools = {"life": self._life_tools()}
+            run.host_tools = self._host_tools(run)
             try:
                 sig = inspect.signature(run.send_message).parameters
             except (TypeError, ValueError):
@@ -2060,6 +2110,7 @@ class Session:
             thread.join(timeout=5.0)
         self._task_run = None
         self._task_thread = None
+        self._close_browser_bridge()
 
 
 def _strip_image_bytes(messages) -> list:

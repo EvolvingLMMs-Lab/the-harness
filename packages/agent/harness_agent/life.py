@@ -2107,14 +2107,18 @@ class Life:
                         'For long-form plans or specs, publish to this chat\'s Artifact panel with '
                         'life__write_artifact(name="...", title="...", summary="...", content="# ...", request_approval=True); '
                         'for inline interactive HTML widgets, publish a self-contained .html artifact '
-                        '(no external CDNs; use --bg/--surface/--card/--fg/--muted/--border/--accent and window.harness.draft/send).'
+                        '(no external CDNs; use --bg/--surface/--card/--fg/--muted/--border/--accent and window.harness.draft/send). '
+                        'To open a live web page or local dev server URL in the app\'s side-panel browser preview, '
+                        'call life__open_preview(url="http://...", title="...").'
                     )
                 else:
                     parts.append(
                         'For long-form plans or specs, publish to this chat\'s Artifact panel with '
                         'life.write_artifact(name="...", title="...", summary="...", content="# ...", request_approval=True); '
                         'for inline interactive HTML widgets, publish a self-contained .html artifact '
-                        '(no external CDNs; use --bg/--surface/--card/--fg/--muted/--border/--accent and window.harness.draft/send).'
+                        '(no external CDNs; use --bg/--surface/--card/--fg/--muted/--border/--accent and window.harness.draft/send). '
+                        'To open a live web page or local dev server URL in the app\'s side-panel browser preview, '
+                        'call life.open_preview(url="http://...", title="...").'
                     )
             bound = self.places.get(meta.get("place")) if meta.get("kind") in ("new", "place") else None
             if bound is not None:
@@ -3221,7 +3225,8 @@ class Life:
                               "place_policy": lambda request, chat=chat: self.place_policy(chat, request),
                               "reaction": lambda request, chat=chat: self.owner_reaction(chat, request),
                               "tree_evolve": lambda request, chat=chat: self.tree_evolve(chat, request),
-                              "write_artifact": lambda request, chat=chat: self.write_artifact(chat, request)}
+                              "write_artifact": lambda request, chat=chat: self.write_artifact(chat, request),
+                              "open_preview": lambda request, chat=chat: self.open_preview(chat, request)}
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
@@ -3458,6 +3463,34 @@ class Life:
                           path=str(target), size=size, request_approval=req_approval)
         return {"ok": True, "name": safe, "title": title, "mime": mime, "display": display,
                 "rev": rev, "path": str(target), "size": size}
+
+    def open_preview(self, chat, request) -> dict:
+        """Open an http(s) URL (such as a local dev server or web page) in this chat's in-app browser preview."""
+        from urllib.parse import urlsplit
+
+        raw_url = str((request or {}).get("url") or "").strip()
+        try:
+            target = urlsplit(raw_url) if 0 < len(raw_url) <= 8192 else None
+            valid = (
+                target is not None
+                and target.scheme in ("http", "https")
+                and bool(target.hostname)
+                and target.username is None
+                and target.password is None
+                and not any(ch.isspace() or ord(ch) < 32 for ch in raw_url)
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("open_preview requires a valid http(s) URL (at most 8192 characters, no credentials)")
+        title = str((request or {}).get("title") or "").strip()[:120]
+        if not title:
+            host = target.hostname or ""
+            port = f":{target.port}" if target.port else ""
+            title = f"{host}{port}" or raw_url[:80]
+        new_tab = bool((request or {}).get("new_tab"))
+        self.chats.record(chat, "preview", url=raw_url, title=title, new_tab=new_tab)
+        return {"ok": True, "url": raw_url, "title": title, "new_tab": new_tab}
 
     def _commons_room_of(self, chat: str) -> str | None:
         """If `chat` is a Commons room chat (`place == 'commons'`, `thing == 'room:<slug>'`), return `<slug>`."""

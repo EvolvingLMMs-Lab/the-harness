@@ -636,6 +636,13 @@ def artifact_lines(record: dict, *, awaiting_approval: bool | None = None) -> li
     return out
 
 
+def preview_lines(record: dict) -> list:
+    """Format one in-app browser preview record for the terminal UI."""
+    url = str(record.get("url") or "").strip()
+    title = str(record.get("title") or url).strip()
+    return [(f"🌐 preview  {title}", "cyan"), (f"  {url}", "dim")]
+
+
 _INTERNAL_META_VERBS = frozenset({
     "tree_evolve", "learn_skill", "remember", "forget", "intend", "norm", "persona", "place_policy", "note_parent", "reaction",
 })
@@ -964,6 +971,8 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         return [(first, "red"), *[(f"  {line}", "dim") for line in rest]]
     if kind == "artifact":
         return artifact_lines(record)
+    if kind == "preview":
+        return preview_lines(record)
     if kind == "task_step":
         step_kind = record.get("kind") or "status"
         sec = record.get("seconds")

@@ -23,7 +23,31 @@ from typing import Any, Callable
 DEFAULT_MAX_SCHEMA_BYTES = 24_000
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESULT_CHARS = 120_000
+MAX_IMAGE_B64_CHARS = 8_000_000
+_ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
+    """Validate and bound a host-tool `_mcp_content` list into standard MCP content blocks."""
+    if not isinstance(raw_blocks, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_blocks:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "").strip().lower()
+        if kind == "text":
+            text = str(item.get("text") or "")
+            if len(text) > MAX_RESULT_CHARS:
+                text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
+            out.append({"type": "text", "text": text})
+        elif kind == "image":
+            mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
+            data = item.get("data")
+            if mime in _ALLOWED_IMAGE_MIMES and isinstance(data, str) and 0 < len(data) <= MAX_IMAGE_B64_CHARS:
+                out.append({"type": "image", "data": data, "mimeType": mime})
+    return out
 
 
 def _safe_tool_name(namespace: str, name: str) -> str:
@@ -250,12 +274,21 @@ class HostToolServer:
         _, short_name, fn = entry
         try:
             output = fn(**arguments)
+            blocks = _normalize_mcp_content(output.get("_mcp_content")) if isinstance(output, dict) else []
+            trace_output = (
+                {k: v for k, v in output.items() if k != "_mcp_content"}
+                if isinstance(output, dict) and "_mcp_content" in output
+                else output
+            )
             if callable(self._on_call):
                 try:
-                    self._on_call(short_name, arguments, True, output, None)
+                    self._on_call(short_name, arguments, True, trace_output, None)
                 except Exception:
                     pass
-            text = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, default=str)
+            if blocks:
+                text = "\n".join(b["text"] for b in blocks if b.get("type") == "text")
+                return {"ok": True, "text": text, "content": blocks}
+            text = trace_output if isinstance(trace_output, str) else json.dumps(trace_output, ensure_ascii=False, default=str)
             if len(text) > MAX_RESULT_CHARS:
                 text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
             return {"ok": True, "text": text}

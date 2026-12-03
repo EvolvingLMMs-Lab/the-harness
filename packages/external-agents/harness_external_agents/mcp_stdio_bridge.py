@@ -112,11 +112,14 @@ def main() -> int:
             try:
                 ans = _rpc(url, token, {"action": "call", "name": name, "arguments": arguments})
                 if ans.get("ok"):
+                    content = ans.get("content")
+                    if not (isinstance(content, list) and content):
+                        content = [{"type": "text", "text": str(ans.get("text") or "")}]
                     _write({
                         "jsonrpc": "2.0",
                         "id": identifier,
                         "result": {
-                            "content": [{"type": "text", "text": str(ans.get("text") or "")}],
+                            "content": content,
                             "isError": False,
                         },
                     })

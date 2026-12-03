@@ -407,6 +407,13 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         || prevCtx.input_tokens !== curCtx.input_tokens
         || prevCtx.window !== curCtx.window
     drawChat()
+    if (!initial && addedRecords) {
+        for (const rec of unseen) {
+            if (rec && rec.event === 'preview' && rec.url) {
+                panel.openUrl(app, rec.url, { chat, newTab: !!rec.new_tab })
+            }
+        }
+    }
     if (!initial && (wasBusy !== nowBusy || addedRecords || ctxChanged)) {
         const turnFinished = wasBusy && !nowBusy
         panel.scheduleOverviewRefresh(app, turnFinished ? 300 : 600, { force: turnFinished })
@@ -1118,6 +1125,7 @@ function actions() {
     on('copy-code', (n) => copy(n.closest('.cb').querySelector('pre').textContent))
     on('open-file', (n) => panel.openFile(app, n.dataset.path || n.dataset.arg, n.dataset.line ? Number(n.dataset.line) : null))
     on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))
+    on('open-preview', (n) => panel.openUrl(app, n.dataset.arg))
     on('artifact-copy', () => panel.copyViewingArtifact(app))
     on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
     on('open-local-path', async (n) => { const r = await post('/api/app/open_path', { path: n.dataset.arg }); if (!r.ok) said(r) })

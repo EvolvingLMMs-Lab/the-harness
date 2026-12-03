@@ -1008,6 +1008,12 @@ class TaskHost:
                     acp_run.workspace_kind = kind
                     acp_run.workspace_options = options
                     acp_run.session_metadata = {"workspace": metadata} if metadata else {}
+                    if authority != "other" and self._has_browser_provider():
+                        browser_dir = Path(directory) / "environments" / "browser"
+                        acp_run.browser_acquirer = (
+                            lambda srv=server, lk=lease_key, bdir=browser_dir:
+                                self.acquire_browser_environment(srv, lk, bdir)
+                        )
                     return acp_run, (lambda: None), (lambda: None)
 
         models = {**self._models, **({"chat": chat} if chat is not None else {})}
@@ -1026,6 +1032,12 @@ class TaskHost:
             place.kind = kind
             conversation.environments = Environments(conversation, place)
         conversation.session_metadata = {"workspace": metadata} if metadata else {}
+        if authority != "other" and kind != "browser" and self._has_browser_provider():
+            browser_dir = Path(directory) / "environments" / "browser"
+            conversation.browser_acquirer = (
+                lambda srv=server, lk=lease_key, bdir=browser_dir:
+                    self.acquire_browser_environment(srv, lk, bdir)
+            )
         conversation.mcp_resources = self._mcp_resources
         conversation.mcp_authorize = self.authorize_mcp
         conversation.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
@@ -1055,6 +1067,40 @@ class TaskHost:
             self.workspaces.release(lease_key)
 
         return conversation, prepare_env, release_env
+
+    def _has_browser_provider(self) -> bool:
+        provider_fn = getattr(self.workspaces, "provider", None)
+        if not callable(provider_fn):
+            return False
+        try:
+            return provider_fn("browser") is not None
+        except (KeyError, ValueError):
+            return False
+
+    def acquire_browser_environment(self, server, run_name: str, directory: Path):
+        """Lazily acquire a background browser `SpaceEnvironment` from the host's workspace pool.
+
+        Returns `(env, release)` so resident & ACP conversations can share the exact same Chrome
+        pool, `BrowserShield`, and settings as native `browser` workspace conversations.
+        """
+        key = f"{run_name}+browser"
+        options, _metadata = self.workspaces.bind("browser", directory, {})
+        self.packages.ensure("benches", self.workspaces.bench("browser"), log=lambda message: None)
+        worker = self.workspaces.acquire(
+            key,
+            "browser",
+            log=lambda message: self._note(key, message),
+            evict=lambda runs: self._evict(server, runs, key),
+            **({"options": options} if options else {}),
+        )
+        self.starting.pop(key, None)
+        env = SpaceEnvironment.for_worker(
+            worker.endpoint,
+            timeout=600,
+            python=worker.python,
+            approval_key=getattr(worker, "approval_key", None),
+        )
+        return env, (lambda: self.workspaces.release(key))
 
     def resume(self, server, identifier=None) -> str:
         """Continue a session of the Harness agent in its own id: `identifier` (a session id,

@@ -251,6 +251,7 @@ export function isMessageRecord(r) {
     if (!r || typeof r !== 'object') return false
     const ev = r.event
     if (ev === 'user' || ev === 'reply' || ev === 'commentary' || ev === 'approval' || ev === 'artifact'
+        || ev === 'preview'
         || ev === 'reminder' || ev === 'channel' || ev === 'asleep' || ev === 'spending_limit') return true
     if (ev === 'error') return !r.quiet && Boolean(r.job || r.text || r.error)
     if (ev === 'outcome') return r.end === 'refused'
@@ -423,6 +424,10 @@ export function deriveFeedModel(records, ctx = {}) {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
             pendingArtifacts.set(String(r.name || 'implementation_plan.md'), { rec: r, idx: ri })
+        } else if (ev === 'preview' && r.url) {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
+            push({ kind: 'html', html: previewCard(r) })
         } else if (ev === 'channel' && r.owner_code) {
             // binding the owner in a channel: the words are the channel package's own (text: {en, zh})
             const how = (r.text && (typeof r.text === 'object' ? tt(r.text.zh || r.text.en, r.text.en || r.text.zh) : r.text))
@@ -1346,6 +1351,16 @@ export function artifactCard(r, awaiting) {
         + `<button type="button" data-act="artifact-open" data-arg="${esc(name)}">${icon('file', 13)}${openLabel}</button>`
         + (path ? `<button type="button" data-act="open-local-path" data-arg="${esc(path)}">${icon('external', 13)}${extLabel}</button>` : '')
         + (awaiting ? `<button type="button" class="pri" data-act="artifact-approve" data-arg="${esc(name)}">${tt('批准并执行', 'Approve & Proceed')}</button>` : '')
+        + `</div></div>`
+}
+
+export function previewCard(r) {
+    const url = String(r.url || '').trim()
+    const title = String(r.title || url).trim()
+    return `<div class="pe card artifact" data-preview-url="${esc(url)}">`
+        + `<div class="ah"><b>${icon('browser', 14)}<span>${esc(title)}</span></b><span class="code">${esc(url)}</span></div>`
+        + `<div class="na">`
+        + `<button type="button" data-act="open-preview" data-arg="${esc(url)}">${icon('browser', 13)}${tt('打开预览', 'Open preview')}</button>`
         + `</div></div>`
 }
 
