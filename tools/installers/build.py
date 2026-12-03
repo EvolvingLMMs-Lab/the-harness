@@ -17,6 +17,9 @@ TAURI_UPDATER_PUBKEY (or tools/installers/updater.pub) is put into the build, an
 TAURI_SIGNING_PRIVATE_KEY set the build also signs the update bundles. Without the private
 key the installers are built without update bundles. Never commit a private key.
 
+The runtime's bytecode is compiled here, so an installed app never writes into its own folder
+(which is read-only in a .deb or an AppImage, and which a signature would seal).
+
 A channel is decided here and nowhere else. The stable channel is the release: The Harness.
 The dev channel (--channel dev) is an app of its own beside it, as VS Code Insiders is beside
 VS Code: The Harness Dev, version CORE-dev.N (N: --build-number, the CI run's number), its
@@ -194,6 +197,22 @@ def stage(triple: str, packages, channel: str = STABLE, number: int | None = Non
         else:
             print(f"warning: packages/{name} has no package.toml; not bundled", flush=True)
     command(triple, channel)
+    precompile(python, library(triple))
+
+
+def library(triple: str) -> Path:
+    """The bundled Python's library: its standard library, with site-packages in it (the .py
+    files elsewhere, as in Windows' tcl/, are not Python's to import)."""
+    if "windows" in triple:
+        return RUNTIME / "python" / "Lib"
+    return RUNTIME / "python" / "lib" / f"python{PYTHON.rsplit('.', 1)[0]}"
+
+
+def precompile(python: Path, folder: Path) -> None:
+    """The bytecode of every module of `folder`, written now: a module without it would be
+    compiled at its first import into the installed app's folder. Checked against the source's
+    hash rather than its time, which copying the files may change."""
+    run([python, "-m", "compileall", "-q", "-f", "-j", "0", "--invalidation-mode", "checked-hash", folder])
 
 
 def public_key() -> str:
