@@ -26,6 +26,7 @@ import mimetypes
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import threading
 import time
 from typing import Any
@@ -37,7 +38,29 @@ from .tool_bridge import HostToolServer
 
 CONVERSATION_FILE = "conversation.json"
 MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
-RESTRICTED_MODES = ("read-only", "readonly", "ask", "plan")
+# Never map non-owner (`authority == "other"`) sessions into a vendor "plan" workflow mode
+# (e.g. Claude Code's plan mode), which forces the agent to write plan files and wait for
+# interactive plan approval instead of replying in shared spaces like Commons.
+RESTRICTED_MODES = ("read-only", "readonly", "ask")
+# Host bridge tools allowed during non-owner (`authority == "other"`) shared-space turns.
+# Each enforces its own non-owner / chat-scoped boundaries inside the host (e.g. chat-only
+# memory, no room creation, in-chat verbs only). Privileged host tools (place_policy,
+# tree_evolve, learn_skill, norm, persona, state, etc.) and all local/external tools remain
+# blocked at the ACP permission boundary.
+OTHER_AUTHORITY_HOST_TOOLS = frozenset({
+    "end_turn_silent",
+    "life__send",
+    "life__react",
+    "life__commons",
+    "life__act",
+    "life__remember",
+    "life__forget",
+    "life__recall",
+})
+_OTHER_AUTHORITY_HOST_TOOL_RE = re.compile(
+    r"(?:^|[^a-z0-9]|_)(" + "|".join(re.escape(n) for n in sorted(OTHER_AUTHORITY_HOST_TOOLS)) + r")(?:$|[^a-z0-9_])",
+    re.I,
+)
 
 
 def _parse_pos_int(value: Any) -> int | None:
@@ -527,9 +550,12 @@ class AcpConversationRun:
             tool = params.get("toolCall") or {}
             is_bridge = self._is_host_bridge_permission(tool)
             if self.authority == "other":
-                # Only allow the pure host silence control primitive for non-owner turns.
-                title_low = str(tool.get("title") or "").lower()
-                if is_bridge and "end_turn_silent" in title_low:
+                # For non-owner shared-space turns, only allow safe chat-scoped host bridge tools;
+                # all privileged host tools and local/external tools remain rejected.
+                candidates = " ".join(
+                    str(tool.get(k) or "") for k in ("title", "name", "tool") if tool.get(k)
+                )
+                if is_bridge and _OTHER_AUTHORITY_HOST_TOOL_RE.search(candidates):
                     self._reply_permission(identifier, allow_id)
                 else:
                     with self._lock:
@@ -627,11 +653,12 @@ class AcpConversationRun:
         if self._tool_server is None or "claude" not in str(self.agent or "").lower():
             return {}
         if self.authority == "other":
-            allowed = (
-                ["mcp__harness-host__end_turn_silent"]
-                if "end_turn_silent" in getattr(self._tool_server, "_tools", {})
-                else []
-            )
+            registered = getattr(self._tool_server, "_tools", {})
+            allowed = [
+                f"mcp__harness-host__{name}"
+                for name in sorted(registered.keys())
+                if name in OTHER_AUTHORITY_HOST_TOOLS
+            ]
         else:
             allowed = ["mcp__harness-host__*"]
         if not allowed:

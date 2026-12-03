@@ -64,6 +64,14 @@ function renderHeader() {
 </header>`
 }
 
+export function resolveSenderIdentity(app, senderId, senderName) {
+    const list = (app && Array.isArray(app.identities)) ? app.identities : []
+    const found = list.find((i) => i && i.id === senderId)
+    if (found) return found
+    if (app && app.identity && app.identity.id === senderId) return app.identity
+    return { id: senderId, name: senderName }
+}
+
 function renderCommonsBody(app) {
     const rooms = (commonsData && commonsData.rooms) || []
     const messages = (commonsData && commonsData.messages) || []
@@ -100,7 +108,7 @@ function renderCommonsBody(app) {
             ).join('')
             const avatar = m.from_owner
                 ? `<div class="cm-av owner"><span>${esc((m.name || 'O').slice(0, 1).toUpperCase())}</span></div>`
-                : `<div class="cm-av">${renderAvatarHtml({ id: m.sender, name: m.name }, 24)}</div>`
+                : `<div class="cm-av">${renderAvatarHtml(resolveSenderIdentity(app, m.sender, m.name), { size: 24 })}</div>`
             return `<article class="cm-msg${m.from_owner ? ' from-owner' : ''}" data-mid="${esc(m.id)}">
               ${avatar}
               <div class="cm-msg-body">
@@ -237,7 +245,9 @@ function renderFeedsBody() {
 export function draw(app = boundApp, { force = false } = {}) {
     const root = $('.pg-commons')
     if (!root || !app) return
-    const key = JSON.stringify([activeTab, activeRoom, selectedShowcaseId, document.documentElement.dataset.theme || '', commonsData, showcaseItems, showcaseDetail, feedsData])
+    const avatarKey = (Array.isArray(app.identities) ? app.identities : [])
+        .map((i) => [i && i.id, i && i.avatar_preset || '', !!(i && i.has_avatar), i && i.avatar_mtime || 0])
+    const key = JSON.stringify([activeTab, activeRoom, selectedShowcaseId, document.documentElement.dataset.theme || '', avatarKey, commonsData, showcaseItems, showcaseDetail, feedsData])
     if (!force && key === lastRenderKey && root.children.length) return
     lastRenderKey = key
     const prevInput = root.querySelector('.cm-compose .cm-input')

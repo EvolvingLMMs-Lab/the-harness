@@ -450,6 +450,110 @@ console.log(JSON.stringify({{ cardHtml, foldedRows }}));
         self.assertIn("hello", rows[1])
         self.assertIn("hi there", rows[2])
 
+    def test_other_authority_acp_allows_shared_space_host_tools_and_avoids_plan_mode(self):
+        """Regression test for Commons / multi-agent `authority == 'other'` ACP turns:
+        1. RESTRICTED_MODES must not select vendor 'plan' mode (Claude Code plan mode).
+        2. Shared-space safe host bridge tools (life__send, life__commons, life__react,
+           life__recall, end_turn_silent, etc.) are allowed at the ACP permission layer
+           and pre-allowed in Claude Code `_meta.allowedTools`.
+        3. Privileged host tools (place_policy, tree_evolve) and local/external tools
+           remain strictly rejected.
+        """
+        from types import SimpleNamespace
+
+        from harness_external_agents.acp_runtime import configure_session
+        from harness_external_agents.conversation import AcpConversationRun, RESTRICTED_MODES
+        from harness_external_agents.tool_bridge import HostToolServer
+
+        self.assertNotIn("plan", RESTRICTED_MODES)
+
+        # Verify Claude Code offered modes ['default', 'acceptEdits', 'plan'] are NOT switched to 'plan'.
+        set_mode_calls = []
+
+        class _FakeModePeer:
+            def request(self, method, params):
+                set_mode_calls.append((method, params))
+                fut = SimpleNamespace(result=lambda timeout=None: {})
+                return fut
+
+        configure_session(
+            _FakeModePeer(),
+            "sess-claude",
+            {"modes": {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "acceptEdits"}, {"id": "plan"}]}},
+            agent="acp:claude-acp",
+            asking_modes=RESTRICTED_MODES,
+        )
+        self.assertEqual(set_mode_calls, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            replies = []
+
+            class _FakePeer:
+                def reply(self, identifier, *, result=None, error=None):
+                    replies.append((identifier, result, error))
+
+            run = AcpConversationRun(
+                config=SimpleNamespace(main={"agent": "acp:claude-acp"}),
+                directory=Path(tmp) / "run",
+                cwd=Path(tmp),
+                argv=["fake-acp"],
+                authority="other",
+            )
+            run.host_tools = {
+                "life": {
+                    "send": lambda text="": {"ok": True},
+                    "react": lambda reaction="": {"ok": True},
+                    "commons": lambda op="read": {"ok": True},
+                    "recall": lambda query="": {"matches": []},
+                    "place_policy": lambda place="", proactive="": {"ok": True},
+                    "tree_evolve": lambda op="add": {"ok": True},
+                }
+            }
+            run._shared_peer = _FakePeer()
+            run._tool_server = HostToolServer(run._merged_tools())
+            try:
+                meta = run._session_meta()
+                allowed = meta["claudeCode"]["options"]["allowedTools"]
+                self.assertIn("mcp__harness-host__end_turn_silent", allowed)
+                self.assertIn("mcp__harness-host__life__send", allowed)
+                self.assertIn("mcp__harness-host__life__react", allowed)
+                self.assertIn("mcp__harness-host__life__commons", allowed)
+                self.assertIn("mcp__harness-host__life__recall", allowed)
+                self.assertNotIn("mcp__harness-host__life__place_policy", allowed)
+                self.assertNotIn("mcp__harness-host__life__tree_evolve", allowed)
+
+                options = [
+                    {"optionId": "allow-1", "kind": "allow_once"},
+                    {"optionId": "reject-1", "kind": "reject_once"},
+                ]
+                for idx, title in enumerate((
+                    "Run mcp_harness-host_32d1ff9c_life__send",
+                    "mcp__harness-host__life__commons",
+                    "mcp__harness-host__life__react",
+                    "mcp__harness-host__life__recall",
+                    "Run mcp_harness-host_32d1ff9c_end_turn_silent",
+                )):
+                    run._resolve_permission(
+                        f"req-ok-{idx}",
+                        {"options": options, "toolCall": {"toolCallId": f"tc-ok-{idx}", "kind": "other", "title": title}},
+                    )
+                    self.assertEqual(replies[-1][1]["outcome"]["optionId"], "allow-1", msg=f"expected allow for {title}")
+
+                for idx, title in enumerate((
+                    "mcp__harness-host__life__place_policy",
+                    "mcp__harness-host__life__tree_evolve",
+                    "mcp__harness-host__life__send_secret",
+                    "Run shell command",
+                    "Approve Plan",
+                )):
+                    run._resolve_permission(
+                        f"req-no-{idx}",
+                        {"options": options, "toolCall": {"toolCallId": f"tc-no-{idx}", "kind": "other", "title": title}},
+                    )
+                    self.assertEqual(replies[-1][1]["outcome"]["optionId"], "reject-1", msg=f"expected reject for {title}")
+            finally:
+                run._tool_server.close()
+
 
 if __name__ == "__main__":
     unittest.main()
