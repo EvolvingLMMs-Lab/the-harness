@@ -51,7 +51,6 @@ HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
 MEMORY_SCOPES = ("private", "project", "chat", "scoped")
-RECALL_HALF_LIFE_DAYS = 30.0
 TEMPLATES = {
     "SOUL.md": "# Soul\n\n<!-- Personality, tone and limits. Read at the start of every turn; edit freely. -->\n",
     "USER.md": "# User\n\n<!-- What it knows about you, its owner. Read at the start of every turn. -->\n",
@@ -768,7 +767,6 @@ class Identity:
             return []
         q_low = raw_q.casefold()
         q_tokens = _memory_tokens(raw_q)
-        clock_now = float(now if now is not None else time.time())
         def _recall_visible(row) -> bool:
             if _entry_visible(row, chat=chat, place=place, private=private):
                 return True
@@ -794,10 +792,8 @@ class Identity:
                 score += 2.5 * k_overlap + 1.5 * t_overlap
             if score <= 0.0:
                 continue
-            age_days = max(0.0, (clock_now - float(row.get("updated") or clock_now)) / 86400.0)
-            recency = 0.5 + 0.5 * (0.5 ** (age_days / RECALL_HALF_LIFE_DAYS))
             tier_mult = 1.0 if row.get("tier") != "archive" else 0.85
-            final_score = round(score * recency * tier_mult, 4)
+            final_score = round(score * tier_mult, 4)
             hits.append({
                 "key": row["key"],
                 "scope": "global" if row.get("scope") == "private" else row.get("scope"),

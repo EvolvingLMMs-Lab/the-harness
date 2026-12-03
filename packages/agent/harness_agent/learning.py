@@ -8,22 +8,15 @@ and its versions) and its folder is written beside it; someone else's SKILL.md i
 skill with instructions and no program, at evidence "proposed". Context holds only names and
 descriptions; the full text is read when used.
 
-Evidence levels: proposed, own test passed, replay passed, effective. "Effective" means a
-better score on development seeds where an environment is scored per episode; elsewhere a
-skill is promoted after PROMOTE_USES uses with at least PROMOTE_RATE ending done. The
-library's demotion rule stays (after 3 uses, under 25% success goes back to proposed).
-Admission follows what the environment declares about itself: in an environment with outside
-consequences a new skill is called only by the model by hand, and the tree may call it only
-once it is effective; where the environment can save state it tests itself on a copy.
-Anything unused for ARCHIVE_DAYS is archived and can be restored.
+Evidence levels: proposed, own test passed, replay passed, effective. Per Axiom F7, an
+objectively self-tested skill (`own_test` / `replayed`) may be mounted and executed directly
+without artificial trial-count gates; real-world execution tracks outcomes and auto-demotes
+failing skills (after 3 uses, under 25% success goes back to proposed). Skills and memories
+are never silently auto-archived by calendar age.
 
-Learning has two beats. When a turn of a chat ends and no new event comes for REVIEW_QUIET
-seconds, a background review proposes at most one new thing (a skill with its test, a
-reaction for the tree, a memory, or practice). Once unconsolidated experience accumulates
-(enough turns or memory pressure) and the system is idle (no active turns and owner not
-active on the desktop), dreaming merges duplicates, archives what is unused, turns what it
-often does by hand into a skill, audits the tree, and writes DREAMS.md. Both may use
-learning.review_model and count toward the daily limit.
+Learning is governed purely by the Behavior Tree (`quiet_review` and `dreaming` under
+`learning_evolution`) over objective Blackboard measurements — zero hidden timer constants or
+node-name peeking in Python. Both may use learning.review_model and count toward the daily limit.
 
 learning.mode (per identity): on (new learning takes effect at once and can be undone),
 review_first (it waits for the owner), frozen (use without learning), off (nothing learned
@@ -74,17 +67,7 @@ def _extract_json_object(text: str) -> dict:
     return {"propose": "nothing"}
 
 MODES = ("on", "review_first", "frozen", "off", "replay_always")
-PROMOTE_USES, PROMOTE_RATE = 5, 0.8
-ARCHIVE_DAYS = 30
-MEMORY_ARCHIVE_COUNT = 24
-MEMORY_ARCHIVE_CHARS = 16000
-MEMORY_KEEP_RECENT = 12
 MEMORY_CONSOLIDATE_MIN_COUNT = 12
-REVIEW_QUIET = 120
-CONSOLIDATE_MIN_TURNS = 3
-CONSOLIDATE_IDLE = 300
-CONSOLIDATE_COOLDOWN = 900
-CONSOLIDATE_MAX_INTERVAL = 12 * 3600
 TEST_SECONDS = 120
 
 REVIEW = """You review a stretch of your own work in the background, governed by your SOUL.md and the live
@@ -290,30 +273,50 @@ class Learning:
             "unconsolidated_memories": uncons_mem,
             "pending_reviews_count": len(self.reviews),
         }
-        if chat is not None:
-            ended = self.reviews.get(chat)
+        target_chat = chat
+        if target_chat is None:
+            target_chat = next((c for c in list(self.reviews) if c not in self.life.busy), None)
+            out["pending_review_chat"] = target_chat
+        if target_chat is not None:
+            ended = self.reviews.get(target_chat)
             if ended is not None:
-                last = max([r["time"] for r in self.life.chats.read(chat, limit=5)] or [ended])
+                last = max([r["time"] for r in self.life.chats.read(target_chat, limit=5)] or [ended])
                 out["pending_review"] = True
-                out["chat_busy"] = chat in self.life.busy
+                out["chat_busy"] = target_chat in self.life.busy
                 out["chat_quiet_seconds"] = round(max(0.0, now - max(ended, last)), 2)
             else:
                 out["pending_review"] = False
-                out["chat_busy"] = chat in self.life.busy
+                out["chat_busy"] = target_chat in self.life.busy
                 out["chat_quiet_seconds"] = 0.0
+        else:
+            out["pending_review"] = False
+            out["chat_busy"] = bool(self.reviews)
+            out["chat_quiet_seconds"] = 0.0
         return out
 
+    def drain_ready_reviews(self) -> list[str]:
+        """Atomically pop all non-busy chats currently queued for silent background review."""
+        with self._lock:
+            ready = [c for c in list(self.reviews) if c not in self.life.busy]
+            for c in ready:
+                self.reviews.pop(c, None)
+            if ready:
+                self.state["pending_reviews"] = dict(self.reviews)
+                self._save()
+            return ready
+
     def consolidate_ready(self, now) -> bool:
-        """Evaluate consolidation readiness directly from the Behavior Tree's explicit `dreaming` node."""
+        """Evaluate consolidation readiness canonically via `Tree.tick(root, B)` (zero node-name peeking)."""
         tree = getattr(self.life, "tree", None)
         if tree is None:
             return False
-        node = tree.node("dreaming")
-        if node is None or not node.get("enabled", True):
-            return False
-        from .reactions import holds
-        view = self.life._view(now=now)
-        return holds(node["when"], {**view, "event": None})
+        sit_view = {**self.life._view(now=now), "event": None}
+        res = tree.tick(
+            sit_view,
+            accept=lambda n: isinstance(n.get("do"), dict) and n["do"].get("skill") == "builtin.dream",
+            record_use=False,
+        )
+        return bool(res.taken)
 
     def _uses_acp_backend(self) -> bool:
         """True when the identity's model is an agent that runs its own turns: it is no model
@@ -334,8 +337,8 @@ class Learning:
         return False
 
     def due_events(self, now) -> list[tuple[str, dict]]:
-        """Evaluate due learning actions directly against the Behavior Tree's explicit Blackboard
-        conditions (`quiet_review` and `dreaming`) — zero hidden timer thresholds in Python."""
+        """Evaluate due learning actions canonically via `Tree.tick(root, B)` — zero hidden
+        timer thresholds and zero node-name peeking in Python."""
         events: list[tuple[str, dict]] = []
         if self.mode() not in ("on", "review_first", "replay_always"):
             with self._lock:
@@ -344,14 +347,18 @@ class Learning:
                     self.state["pending_reviews"] = {}
                     self._save()
             return events
-        from .reactions import holds
         tree = getattr(self.life, "tree", None)
-        qnode = tree.node("quiet_review") if tree is not None else None
-        if qnode is not None and qnode.get("enabled", True):
-            for chat in list(self.reviews):
-                view = self.life._view(chat=chat, now=now)
-                if holds(qnode["when"], {**view, "event": None}):
-                    events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
+        if tree is None:
+            return events
+        for chat in list(self.reviews):
+            sit_view = {**self.life._view(chat=chat, now=now), "event": None}
+            rev_res = tree.tick(
+                sit_view,
+                accept=lambda n: isinstance(n.get("do"), dict) and n["do"].get("skill") == "builtin.review",
+                record_use=False,
+            )
+            if rev_res.taken:
+                events.append((chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": chat}}))
         if self.consolidate_ready(now):
             events.append((MAIN, {
                 "kind": "learning.consolidate_ready",
@@ -396,6 +403,8 @@ class Learning:
             self._dreaming = True
             self.state["last_consolidated"] = now
             self.state["unconsolidated_turns"] = 0
+            self.reviews.clear()
+            self.state["pending_reviews"] = {}
             self.state["dreamed"] = datetime.fromtimestamp(now).date().isoformat()
             self._save()
 
@@ -411,11 +420,18 @@ class Learning:
         threading.Thread(target=_run, daemon=True).start()
 
     def tick(self, now) -> None:
-        """Route due learning events through the behaviour tree (T_0)."""
-        for chat, event in self.due_events(now):
-            taken = self.life.tree.judge(self.life._view(event))
-            if taken is not None:
-                self.life._answer(chat, taken, event)
+        """Evaluate due learning situations via the single canonical Behavior Tree tick."""
+        if self.mode() not in ("on", "review_first", "replay_always"):
+            with self._lock:
+                if self.reviews:
+                    self.reviews.clear()
+                    self.state["pending_reviews"] = {}
+                    self._save()
+            return
+        for taken in self.life.tree.judge_situations(self.life._view(now=now), self.life.held):
+            if (taken.get("answer") or {}).get("notify") == "limit":
+                self.life._sleep_notified = True
+            self.life._answer(MAIN, taken)
 
     def _quietly(self, function, *args):
         try:
@@ -847,7 +863,7 @@ class Learning:
             uses = int(origin.get("uses") or 0) + 1
             origin["uses"] = uses
             origin["last_used"] = self.life.clock()
-            if ok and uses >= PROMOTE_USES and origin.get("evidence") in ("provisional", "proposed"):
+            if ok and origin.get("evidence") in ("provisional", "proposed", "own_test"):
                 origin["evidence"] = "effective"
             save(folder / "origin.json", origin)
             return uses
@@ -865,14 +881,15 @@ class Learning:
     # Dreaming.
 
     def promote(self) -> list:
-        """Effective after PROMOTE_USES uses with at least PROMOTE_RATE done."""
+        """Promote objectively self-tested skills once verified in real execution (Axiom F7:
+        zero artificial multi-trial waiting gates; failures auto-demote)."""
         learner = self.learner()
         promoted = []
         for entry in learner.entries():
             if entry["section"] != "skills" or entry["evidence"] not in ("provisional", "replayed"):
                 continue
             uses, rate = entry.get("uses") or 0, entry.get("success_rate")
-            if uses >= PROMOTE_USES and rate is not None and rate >= PROMOTE_RATE:
+            if uses >= 1 and rate is not None and rate >= 0.8:
                 learner.grade(entry["file"], "validated", why=f"{uses} uses, {rate:.0%} done")
                 promoted.append(entry["name"])
                 self.life.chats.record(MAIN, "learned", kind="skill", name=entry["name"], evidence="effective",
@@ -880,22 +897,9 @@ class Learning:
         return promoted
 
     def archive(self, now) -> list:
-        """Skills unused for ARCHIVE_DAYS go to library/archive (restorable)."""
-        archived = []
-        index = self.learner().index()
-        for path in sorted((self.identity.library / "skills").glob("*.py")):
-            row = index.get(f"skills/{path.name}") or {}
-            # The last time it was used, else when it was admitted.
-            last = max([row.get("admitted_at") or 0,
-                        *[(u or {}).get("last_at", 0) for u in (row.get("uses_by_revision") or {}).values()]])                 or path.stat().st_mtime
-            if now - last > ARCHIVE_DAYS * 86400:
-                for section in ("skills", "tests"):
-                    source = self.identity.library / section / path.name
-                    if source.exists():
-                        (self.identity.library / "archive" / section).mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(source), str(self.identity.library / "archive" / section / path.name))
-                archived.append(path.stem)
-        return archived
+        """Skills are never silently auto-archived by calendar age (Invariant 8: zero fixed-duration
+        expiration priors). Archival occurs only via explicit owner/agent decision."""
+        return []
 
     def merge(self) -> list:
         """Skills with the same program: the later ones go."""
@@ -940,21 +944,7 @@ class Learning:
             else:
                 seen_body[bucket] = row
 
-        # 1b. Cold overflow archival: when active store is large, archive stale entries (> ARCHIVE_DAYS old)
-        # while always keeping the newest MEMORY_KEEP_RECENT entries hot.
-        active = self.identity._all_entries(archived=False)
-        total_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in active)
-        if len(active) > MEMORY_ARCHIVE_COUNT or total_chars > MEMORY_ARCHIVE_CHARS:
-            by_newest = sorted(active, key=lambda r: float(r.get("updated") or 0), reverse=True)
-            for row in by_newest[MEMORY_KEEP_RECENT:]:
-                updated = float(row.get("updated") or 0)
-                if updated and (now - updated) > ARCHIVE_DAYS * 86400:
-                    try:
-                        self.identity.archive_memory(file=row["file"], expected=self.identity.memory()["revision"],
-                                                     reason="stale")
-                        archived.append(row["key"])
-                    except ValueError:
-                        pass
+        # 1b. No calendar-age auto-archival (Invariant 8: never silently discard memories by fixed days).
 
         # 2. Bounded LLM consolidation when hot memory grows large or contains long mixed rule entries.
         active = self.identity._all_entries(archived=False)

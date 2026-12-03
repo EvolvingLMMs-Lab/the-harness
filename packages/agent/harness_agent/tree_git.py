@@ -265,10 +265,13 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 500.0,
         "kind": "leaf",
         "invariant": "soft",
-        "decorator": {"cooldown": 120.0},
         "about": "unhandled world observation -> review and adapt my reflexes",
-        "when": {"event": "*", "match": {"scope": "world"}},
-        "do": {"wake": {"whose": "own", "mode": "wake"}},
+        "when": {"all": [
+            {"event": "*", "match": {"scope": "world"}},
+            {"not": {"fact": "chat_busy", "is": True}},
+            {"not": {"fact": "place_thread_busy", "is": True}},
+        ]},
+        "do": {"wake": {"whose": "own", "mode": "wake", "reflex_miss": True}},
     },
 )
 
@@ -284,7 +287,10 @@ EXT_DESKTOP_NODES: tuple[dict[str, Any], ...] = (
         "about": "owner active on desktop -> halt desktop work immediately",
         "when": {"all": [
             {"fact": "working_in", "has": "desktop"},
-            {"fact": "owner_active", "is": True},
+            {"any": [
+                {"fact": "desktop_input_active", "is": True},
+                {"fact": "owner_active", "is": True},
+            ]},
         ]},
         "do": {"stop": {"place_kind": "desktop"}},
     },
@@ -386,24 +392,21 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
         "order": 100.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "idle with unconsolidated experience -> merge memory, audit tree & skills, write DREAMS.md",
+        "about": "unconsolidated experience accumulated while not busy -> merge memory, audit tree & skills, write DREAMS.md",
         "when": {"any": [
             {"all": [
-                {"fact": "owner_active", "is": False},
+                {"not": {"fact": "desktop_input_active", "is": True}},
+                {"not": {"fact": "owner_active", "is": True}},
                 {"event": "learning.consolidate_ready"},
             ]},
             {"all": [
-                {"fact": "owner_active", "is": False},
+                {"not": {"fact": "desktop_input_active", "is": True}},
+                {"not": {"fact": "owner_active", "is": True}},
                 {"fact": "busy", "is": False},
+                {"not": {"fact": "has_pending_work", "is": True}},
                 {"fact": "dreaming", "is": False},
-                {"fact": "idle_seconds", "gte": 300},
-                {"fact": "since_consolidated", "gte": 900},
                 {"any": [
                     {"fact": "unconsolidated_turns", "gte": 3},
-                    {"all": [
-                        {"fact": "unconsolidated_turns", "gte": 1},
-                        {"fact": "since_consolidated", "gte": 43200},
-                    ]},
                     {"fact": "unconsolidated_memories", "gte": 12},
                 ]},
             ]},
@@ -416,15 +419,15 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
         "order": 200.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "chat quiet after a turn (within pace) -> silent reflection review",
+        "about": "turn settled with no pending work (within pace) -> silent reflection review",
         "when": {"all": [
             {"fact": "pace_ok", "is": True},
             {"any": [
                 {"event": "chat.quiet"},
                 {"all": [
                     {"fact": "pending_review", "is": True},
-                    {"fact": "chat_busy", "is": False},
-                    {"fact": "chat_quiet_seconds", "gte": 120},
+                    {"not": {"fact": "chat_busy", "is": True}},
+                    {"not": {"fact": "has_pending_work", "is": True}},
                 ]},
             ]},
         ]},
@@ -477,16 +480,16 @@ RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
         "order": 400.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "open quiet time within my waking pace -> endogenous wandering thought",
+        "about": "open free time within my waking pace -> endogenous wandering thought",
         "when": {"all": [
             {"fact": "busy", "is": False},
             {"fact": "has_pending_work", "is": False},
             {"fact": "calendar_active_block", "is": False},
             {"fact": "free_slot_minutes", "above": 0},
-            {"fact": "idle_seconds", "gte": 10},
-            {"fact": "idle_backoff_ok", "is": True},
+            {"not": {"fact": "idle_settled", "is": True}},
+            {"not": {"fact": "fault_backoff_active", "is": True}},
         ]},
-        "do": {"wake": {"whose": "own", "mode": "wake"}},
+        "do": {"wake": {"whose": "own", "mode": "wake", "settle_on_quiet": True}},
     },
 )
 
@@ -502,7 +505,7 @@ THOUGHT_MOMENTUM_NODE: dict[str, Any] = {
         {"fact": "busy", "is": False},
         {"fact": "has_pending_work", "is": False},
     ]},
-    "do": {"wake": {"whose": "own", "mode": "wake"}},
+    "do": {"wake": {"whose": "own", "mode": "wake", "settle_on_quiet": True, "emit_settled": False}},
 }
 
 PRACTICE_DUE_NODE: dict[str, Any] = {

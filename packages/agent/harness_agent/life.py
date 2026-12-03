@@ -74,10 +74,6 @@ from .state import Identity, IdentityError, agents_root, first, identities, read
 
 # Seconds between the life's looks at time (what comes due, timeouts).
 TICK_SECONDS = 1.0
-# Per-node cooldown for 0-LLM skill escalation wakes.
-SKILL_ESCALATE_COOLDOWN = 300.0
-# Seconds of inactivity before `owner_active` decays back to False.
-OWNER_IDLE_SECONDS = 300.0
 # How many intentions and scoped norms it keeps.
 INTENTIONS = 50
 NORMS_MAX = 100
@@ -216,10 +212,9 @@ class Life:
         self._oriented = bool(saved.get("oriented"))
         self._started_at = self.clock()
         self._last_activity_at = float(saved.get("last_activity_at") or self._started_at)
-        self._idle_settled = bool(saved.get("idle_settled"))
-        self._empty_wake_streak = 0
-        self._empty_wake_until = 0.0
-        self._skill_escalate_cooldowns = {}    # node_name -> last skill escalation timestamp
+        self._idle_settled = bool(saved.get("idle_settled", True))
+        self._error_wake_streak = 0
+        self._fault_backoff_until = 0.0
         self._place_online_state = {}          # place -> last known online bool (dedup flips)
         self._place_own_writes = {}            # place -> (wrote_mtimes, deleted_paths, mono_ts) for exact self-echo guard
         self._turn_folder_snaps = {}           # chat -> (place_id, place_obj, last_snap) for realtime mid-turn echo sync
@@ -238,7 +233,6 @@ class Life:
         self._titling = set()                  # chats with an in-flight auto-title worker
         self.learning = Learning(self)
         self.compiler = PolicyCompiler(self)
-        self.hooks["tick:learning"] = self.learning.tick
         self.hooks["notes:learning"] = self.learning.notes
         self.hooks["action:read_skill"] = self._read_skill_action
         self.hooks["action:learn_skill"] = self._learn_skill_action
@@ -988,10 +982,10 @@ class Life:
 
     def _mark_active(self, now: float | None = None) -> None:
         """Record real substantive activity: clear the rising-edge idle-settled latch
-        and any backoff window, and advance `_last_activity_at`."""
+        and any fault circuit-breaker window, and advance `_last_activity_at`."""
         self._idle_settled = False
-        self._empty_wake_streak = 0
-        self._empty_wake_until = 0.0
+        self._error_wake_streak = 0
+        self._fault_backoff_until = 0.0
         self._last_activity_at = self.clock() if now is None else float(now)
 
     def status(self) -> dict:
@@ -1139,7 +1133,7 @@ class Life:
             self.chats.update(chat, workspace_locked=True)
         if not self.paused:
             self._mark_active()
-            self.record_owner_active(True)
+            self.record_owner_active(True, source="chat")
             self.tree.judge(self._view({"kind": "owner.message", "scope": "internal",
                                         "data": {"text": text, "channel": channel}}))
         cid = str(client_id).strip() if client_id else None
@@ -1824,11 +1818,9 @@ class Life:
 
     def trigger_initial_orientation(self) -> bool:
         """Idempotently schedule first-start `world.ready` orientation once setup & model are ready.
-        Fires only when `proactive == 'on'`, not paused, not yet oriented, and `main` has no
-        prior user/reply messages."""
+        The Behavior Tree itself decides whether `world.ready` wakes the model (zero Python
+        proactive-mode gating behind the tree)."""
         if not self.alive or self.paused or self._oriented:
-            return False
-        if self.identity.settings().get("proactive", "off") != "on":
             return False
         try:
             existing = self.chats.read(MAIN, limit=50)
@@ -1856,11 +1848,18 @@ class Life:
                           handled_elsewhere=result["handled_elsewhere"])
         return True
 
-    def record_owner_active(self, active: bool = True) -> None:
-        """Update owner activity presence fact with a decay timestamp."""
-        self.facts["owner_active"] = bool(active)
+    def record_owner_active(self, active: bool = True, *, source: str = "desktop") -> None:
+        """Record objective owner presence timestamp. Only physical desktop input events
+        (`source == "desktop"`) toggle the L4 desktop hardware signal `desktop_input_active`."""
+        now = self.clock()
         if active:
-            self.facts["owner_seen"] = self.clock()
+            self.facts["owner_seen"] = now
+        if source == "desktop":
+            self.facts["owner_active"] = bool(active)
+            if active:
+                self.facts["desktop_input_seen"] = now
+            else:
+                self.facts.pop("desktop_input_seen", None)
 
     def _has_pending_waiting(self) -> bool:
         """True iff any chat has an actionable pending event waiting for a wake
@@ -1879,8 +1878,17 @@ class Life:
         Contains pure objective measurements only (zero hidden threshold logic)."""
         t = self.clock() if now is None else float(now)
         seen = self.facts.get("owner_seen")
-        if self.facts.get("owner_active") and seen is not None and t - float(seen) > OWNER_IDLE_SECONDS:
-            self.facts["owner_active"] = False
+        desktop_seen = self.facts.get("desktop_input_seen")
+        owner_idle_seconds = round(max(0.0, t - float(seen)), 2) if seen is not None else 1e9
+        desktop_input_idle_seconds = round(max(0.0, t - float(desktop_seen)), 2) if desktop_seen is not None else 1e9
+        # L4 physical hardware desktop input signal (safety.OWNER_SECONDS = 2.0s), or explicit
+        # boolean override when no hardware timestamp was recorded.
+        if desktop_seen is not None:
+            desktop_input_active = bool(self.facts.get("owner_active")) and (t - float(desktop_seen) < safety.OWNER_SECONDS)
+            if not desktop_input_active:
+                self.facts["owner_active"] = False
+        else:
+            desktop_input_active = bool(self.facts.get("owner_active"))
         busy_places = {self.chats.meta(c).get("place") for c in list(self.busy)}
         if self.paused_own:
             proactive_mode = "off"
@@ -1906,7 +1914,11 @@ class Life:
         idle_seconds = round(max(0.0, t - last_act), 2)
         lt = time.localtime(t)
         hours_left_today = round(max(0.0, 24.0 - lt.tm_hour - lt.tm_min / 60.0), 2)
-        pace_ok, daily_budget, own_left_usd, own_budget_ratio = self._budget_snapshot(t, settings=own_settings)
+        budget_snap = self._budget_snapshot(t, settings=own_settings)
+        pace_ok = budget_snap["pace_ok"]
+        daily_budget = budget_snap["daily_budget"]
+        own_left_usd = budget_snap["own_left_usd"]
+        own_budget_ratio = budget_snap["own_budget_ratio"]
         try:
             ws_snap = self.identity.workspace_snapshot()
         except (OSError, ValueError):
@@ -1915,9 +1927,15 @@ class Life:
             cal_slot = self.calendar.slot_snapshot(t)
         except Exception:
             cal_slot = {"calendar_active_block": False, "upcoming_blocks_today": 0, "free_slot_minutes": 0}
+        idle_settled = bool(getattr(self, "_idle_settled", False))
+        fault_backoff_active = bool(t < float(getattr(self, "_fault_backoff_until", 0.0)))
         facts = {
             **self.facts,
             **learn_facts,
+            "owner_active": desktop_input_active,
+            "owner_idle_seconds": owner_idle_seconds,
+            "desktop_input_active": desktop_input_active,
+            "desktop_input_idle_seconds": desktop_input_idle_seconds,
             "asleep": bool(self.asleep_since),
             "sleep_notified": bool(getattr(self, "_sleep_notified", False)),
             "paused": self.paused,
@@ -1932,22 +1950,26 @@ class Life:
             "daily_budget": daily_budget,
             "own_left_usd": own_left_usd,
             "own_budget_ratio": own_budget_ratio,
+            "own_spent_1h_usd": budget_snap["own_spent_1h_usd"],
+            "own_hourly_allowance_usd": budget_snap["own_hourly_allowance_usd"],
+            "own_calls_1h": budget_snap["own_calls_1h"],
+            "own_hourly_calls_allowance": budget_snap["own_hourly_calls_allowance"],
             "workspace_used_mb": ws_snap["used_mb"],
             "workspace_quota_mb": ws_snap["quota_mb"],
             "workspace_usage_ratio": ws_snap["usage_ratio"],
             "calendar_active_block": bool(cal_slot.get("calendar_active_block")),
             "upcoming_blocks_today": int(cal_slot.get("upcoming_blocks_today") or 0),
             "free_slot_minutes": int(cal_slot.get("free_slot_minutes") or 0),
-            "idle_backoff_ok": bool(
-                not bool(getattr(self, "_idle_settled", False))
-                and t >= float(getattr(self, "_empty_wake_until", 0.0))
-            ),
+            "idle_settled": idle_settled,
+            "fault_backoff_active": fault_backoff_active,
+            "idle_backoff_ok": bool(not idle_settled and not fault_backoff_active),
             "working_in": sorted({self.places[p].kind for p in busy_places if p in self.places}),
             "has_pending_work": has_pending_work,
             "idle_seconds": idle_seconds,
             "chat_mode": "auto",
             "chat_kind": "main",
             "chat_others": False,
+            "chat_busy": bool(learn_facts.get("chat_busy", False)),
             "place_thread_busy": bool(
                 isinstance(event, dict) and event.get("place") and self._place_has_busy_thread(event.get("place"))
             ),
@@ -1959,6 +1981,7 @@ class Life:
             facts["chat_mode"] = self._chat_mode(chat)
             facts["chat_kind"] = self.scope(chat).kind
             facts["chat_others"] = self._is_shared_chat(chat)
+            facts["chat_busy"] = bool(chat in self.busy)
             if meta.get("place") and not facts["place_thread_busy"]:
                 facts["place_thread_busy"] = self._place_has_busy_thread(meta.get("place"))
         if isinstance(action, dict):
@@ -2351,20 +2374,14 @@ class Life:
         }
 
     def _route(self, chat, event) -> None:
-        """Evaluate the Behavior Tree from its root on `event`. Sensory fallback coalescing
-        lives explicitly on `unhandled_world`'s `cooldown` decorator on the tree itself."""
+        """Evaluate the Behavior Tree from its root on `event`. Busy coalescing and cooldowns
+        live explicitly on the Behavior Tree itself (zero envelope mutation in Python)."""
         if event.get("own"):
             return
         if event.get("scope") == "world" and not self.scope(chat).autonomous:
             return
         self._facts_from(event)
-        routed = event
-        ev_place = event.get("place") or self.chats.meta(chat).get("place")
-        if event.get("scope") == "world" and (chat in self.busy or self._place_has_busy_thread(ev_place)):
-            # While this chat (or a user-started non-worktree thread on the same folder) is busy,
-            # bypass `unhandled_world` while allowing all concrete learned 0-LLM reflexes & `named`.
-            routed = {**event, "scope": "world_coalesced"}
-        taken = self.tree.judge(self._view(routed, chat=chat))
+        taken = self.tree.judge(self._view(event, chat=chat))
         if taken is not None:
             self._answer(chat, taken, event)
 
@@ -2373,7 +2390,7 @@ class Life:
         data = event.get("data") or {}
         kind = event.get("kind") or ""
         if kind.endswith(("owner_input", "owner_active")):
-            self.record_owner_active(bool(data.get("active", True)))
+            self.record_owner_active(bool(data.get("active", True)), source="desktop")
         if isinstance(data.get("battery"), (int, float)):
             self.facts["battery"] = data["battery"]
 
@@ -2403,9 +2420,12 @@ class Life:
             return f"new item in {data.get('feed_title') or 'feed'}: {data.get('title') or ''}"
         if kind == "commons.message":
             return f"{data.get('name') or 'someone'} spoke in #{data.get('room') or COMMONS_DEFAULT_ROOM}"
+        if kind == "skill.escalated":
+            return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
         if kind == "turn.settled":
             return "continuing my train of thought"
-        if taken.get("node") in ("active_idle", "idle_recheck"):
+        wake_cfg = (taken.get("answer") or {}).get("wake")
+        if isinstance(wake_cfg, dict) and wake_cfg.get("settle_on_quiet") and event is None:
             return "open quiet time"
         return taken.get("about") or taken["node"]
 
@@ -2464,14 +2484,19 @@ class Life:
             else:
                 whose = "owner" if event and (event.get("data") or {}).get("owner") else "own"
             extra = {}
+            if isinstance(wake_cfg, dict):
+                if wake_cfg.get("reflex_miss"):
+                    extra["reflex_miss"] = True
+                if wake_cfg.get("settle_on_quiet"):
+                    extra["settle_on_quiet"] = True
+                if "emit_settled" in wake_cfg:
+                    extra["emit_settled"] = bool(wake_cfg["emit_settled"])
             data = (event.get("data") or {}) if isinstance(event, dict) else {}
             if event and event.get("kind") == "intention.due" and data.get("id"):
                 extra["intention"] = data["id"]
             if event and event.get("kind") == "calendar.due" and data.get("id"):
                 extra["entry"] = data["id"]
-            if taken["node"] == "deferred_wakeup":
-                extra["paced"] = False
-            if isinstance(event, dict) and event.get("kind") == "turn.settled":
+            if isinstance(event, dict) and event.get("kind") in ("turn.settled", "skill.escalated"):
                 extra["trigger_events"] = [event]
             self.wake(chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
         elif "stop" in answer:
@@ -2583,10 +2608,9 @@ class Life:
             if name.startswith("tick:"):
                 hook(now)
         self._intentions_due(now)
-        # Evaluate rising-edge situation leaves directly from the Behavior Tree (`desktop_yield`,
-        # `sleep_entered`, `dreaming`, `active_idle`, and any user/agent-created fact nodes).
+        # Evaluate rising-edge situation leaves directly from the Behavior Tree via canonical `tick(root, B)`.
         for taken in self.tree.judge_situations(self._view(now=now), self.held):
-            if taken["node"] == "sleep_entered":
+            if (taken.get("answer") or {}).get("notify") == "limit":
                 self._sleep_notified = True
             self._answer(MAIN, taken)
 
@@ -2606,8 +2630,10 @@ class Life:
         since = self.asleep_since
         self.asleep_since = None
         self._sleep_notified = False
-        self.held.discard("sleep_entered")
-        self.held.discard("sleep_notice")
+        for n in list(self.held):
+            node_obj = self.tree.node(n)
+            if node_obj is None or (node_obj.get("do") or {}).get("notify") == "limit":
+                self.held.discard(n)
         self.chats.record(MAIN, "awake", since=since, reason=reason)
         hook = self.hooks.get("asleep")
         if hook:
@@ -2679,9 +2705,19 @@ class Life:
         now: float | None = None,
         *,
         settings: dict | None = None,
-    ) -> tuple[bool, float, float | None, float | None]:
-        """Compute (pace_ok, daily_budget, own_left_usd, own_budget_ratio) in a single account
-        read, pacing both `daily_budget` and `daily_calls` smoothly across remaining hours today."""
+    ) -> dict:
+        """Compute pure objective budget & pacing telemetry in a single account read so the
+        Behavior Tree can govern pacing directly from Blackboard measurements."""
+        empty = {
+            "pace_ok": True,
+            "daily_budget": 0.0,
+            "own_left_usd": None,
+            "own_budget_ratio": None,
+            "own_spent_1h_usd": 0.0,
+            "own_hourly_allowance_usd": None,
+            "own_calls_1h": 0,
+            "own_hourly_calls_allowance": None,
+        }
         budget_ok = self._budget_available()
         try:
             if settings is not None:
@@ -2696,7 +2732,7 @@ class Life:
                 account = self.identity.account()
             spent = account.day()
         except (ValueError, OSError):
-            return (True, 0.0, None, None)
+            return empty
         t = self.clock() if now is None else float(now)
         midnight = datetime.combine(Date.fromtimestamp(t), datetime.min.time()).timestamp() + 86400
         hours_left = max(1.0, (midnight - t) / 3600.0)
@@ -2704,50 +2740,65 @@ class Life:
         daily_budget = float(spent.get("daily_budget") or 0.0) if budget_ok else 0.0
         own_left: float | None = None
         ratio: float | None = None
+        own_spent_1h = 0.0
+        own_hourly_allowance: float | None = None
+        own_calls_1h = 0
+        own_hourly_calls_allowance: float | None = None
         calls_cache: list | None = None
         if budget_ok and daily_budget > 0:
             left = daily_budget - float(spent.get("reserve") or 0.0) - float(spent.get("cost_usd") or 0.0)
             own_left = round(max(0.0, left), 6)
             ratio = round(own_left / daily_budget, 4)
+            own_hourly_allowance = round(max(0.0, left) / hours_left, 6)
             if left <= 0:
                 pace_ok = False
             else:
-                pace = left / hours_left
                 calls_cache = account.calls()
-                recent = sum(
+                own_spent_1h = round(sum(
                     float(row.get("cost_usd") or 0)
                     for row in calls_cache
                     if row.get("time", 0) >= t - 3600 and (row.get("source") or {}).get("whose") == "own"
-                )
-                if recent >= pace:
+                ), 6)
+                if own_spent_1h >= own_hourly_allowance:
                     pace_ok = False
         daily_calls = int(spent.get("daily_calls") or 0)
-        if daily_calls > 0 and pace_ok:
+        if daily_calls > 0:
             calls_left = daily_calls - int(spent.get("unpriced_calls") or 0)
+            own_hourly_calls_allowance = round(max(0.0, calls_left / hours_left), 4)
             if calls_left <= 0:
                 pace_ok = False
             else:
                 calls_pace = max(1.0, calls_left / hours_left)
                 if calls_cache is None:
                     calls_cache = account.calls()
-                recent_calls = sum(
+                own_calls_1h = sum(
                     1
                     for row in calls_cache
                     if row.get("time", 0) >= t - 3600
                     and not row.get("priced")
                     and (row.get("source") or {}).get("whose") == "own"
                 )
-                if recent_calls >= calls_pace:
+                if own_calls_1h >= calls_pace:
                     pace_ok = False
-        return (pace_ok, daily_budget, own_left, ratio)
+        return {
+            "pace_ok": pace_ok,
+            "daily_budget": daily_budget,
+            "own_left_usd": own_left,
+            "own_budget_ratio": ratio,
+            "own_spent_1h_usd": own_spent_1h,
+            "own_hourly_allowance_usd": own_hourly_allowance,
+            "own_calls_1h": own_calls_1h,
+            "own_hourly_calls_allowance": own_hourly_calls_allowance,
+        }
 
     def _pace_ok(self) -> bool:
         """Whether hourly own-budget / call pacing allows another own wake right now."""
-        return self._budget_snapshot()[0]
+        return bool(self._budget_snapshot()["pace_ok"])
 
-    def may_wake(self, whose, *, paced=True) -> str | None:
-        """Why a wake for `whose` may not run now (it waits), or None. The owner's: on the
-        reserve. Its own: not asleep, and (when `paced`) within hourly budget and call pace."""
+    def may_wake(self, whose, *, paced: bool = False) -> str | None:
+        """L4 hard budget guardrail ONLY: owner wakes run on reserve; own wakes are blocked
+        only when daily budget / daily calls are exhausted (`asleep`). Hourly pacing lives
+        solely on the Behavior Tree (never second-guessed behind the tree's back)."""
         if whose == "owner":
             return None
         spent = self.identity.account().day()
@@ -2758,9 +2809,6 @@ class Life:
                 return "asleep"
         if int(spent.get("daily_calls") or 0) > 0 and int(spent.get("unpriced_calls") or 0) >= int(spent["daily_calls"]):
             return "asleep"
-        if paced and ((budget_ok and spent["daily_budget"] > 0) or int(spent.get("daily_calls") or 0) > 0):
-            if not self._pace_ok():
-                return "pace"
         return None
 
     def proactive_allows(self, purpose="act") -> bool:
@@ -4356,8 +4404,7 @@ class Life:
                 # Paused: the model is not woken; the events wait and are handled on resuming.
                 self._over(chat, job)
                 continue
-            why = self.may_wake(job.data.get("whose", "own"), paced=bool(job.data.get("paced", True))) \
-                if job.kind == "wake" else None
+            why = self.may_wake(job.data.get("whose", "own")) if job.kind == "wake" else None
             if why:
                 # Its own matter while asleep or past its pace: it waits, its events kept.
                 for event in self.waiting.get(chat) or ():
@@ -4432,13 +4479,13 @@ class Life:
                                       **({"log": problem.log} if problem.log else {}))
                     job.result = {"error": str(error)}
                     if job.kind == "wake":
-                        # Exponential backoff on failing autonomous wakes so provider errors
-                        # (e.g. HTTP 400/429/5xx) never spin active_idle in a tight loop.
+                        # L4 fault circuit-breaker on provider exceptions (e.g. HTTP 400/429/5xx)
+                        # so broken endpoints never spin autonomous wakes in a tight loop.
                         self._error_wake_streak = int(getattr(self, "_error_wake_streak", 0)) + 1
                         err_backoff = min(1800.0, 60.0 * (2 ** (self._error_wake_streak - 1)))
                         now_ts = self.clock()
-                        self._empty_wake_until = max(
-                            float(getattr(self, "_empty_wake_until", 0.0)),
+                        self._fault_backoff_until = max(
+                            float(getattr(self, "_fault_backoff_until", 0.0)),
                             now_ts + err_backoff,
                         )
                         self._last_activity_at = now_ts
@@ -4465,9 +4512,6 @@ class Life:
                 if not self.closing.is_set() and not self.paused and not had_error:
                     pending = list(self.waiting.get(chat) or ())
                     if any(e.get("scope") == "world" and not e.get("own") for e in pending):
-                        for e in pending:
-                            if e.get("scope") == "world":
-                                self.tree.clear_cooldown("unhandled_world", f"{e.get('place') or ''}:{e.get('kind') or ''}")
                         self.inbox.put(("route_waiting", chat))
                     # When a user-started non-worktree `new` thread on a place finishes, release
                     # any world events coalesced on the canonical `place` chat while the thread ran.
@@ -4560,8 +4604,13 @@ class Life:
             self.calendar.record_summary(self.clock())
             return {"end": "done"}
         if name == "builtin.review":
-            target_chat = ((event.get("data") or {}).get("chat") if isinstance(event, dict) else None) or chat
-            self.learning.run_review_async(target_chat)
+            explicit_chat = (event.get("data") or {}).get("chat") if isinstance(event, dict) else None
+            if explicit_chat:
+                self.learning.run_review_async(explicit_chat)
+            else:
+                targets = self.learning.drain_ready_reviews()
+                for target_chat in targets or [chat]:
+                    self.learning.run_review_async(target_chat)
             return {"end": "done"}
         if name == "builtin.dream":
             self.learning.run_dream_async()
@@ -4617,8 +4666,8 @@ class Life:
                 outcome = {"end": "refused", "reason": f"place {place.id!r} is read-only ('learn'): {ro_reason}"}
             else:
                 outcome = None
-        elif kind not in ("folder", None) and row["evidence"] != "effective" and not is_manual:
-            outcome = {"end": "refused", "reason": f"the tree calls a skill here only once it is effective "
+        elif kind not in ("folder", None) and row.get("evidence", "proposed") == "proposed" and not is_manual:
+            outcome = {"end": "refused", "reason": f"the tree calls a skill here only once it passes self-test "
                                                    f"({name} is {row['evidence']}); the model may call it by hand"}
         else:
             outcome = None
@@ -4709,11 +4758,17 @@ class Life:
         self.chats.record(chat, "outcome", verb=f"skill {name}", node=taken.get("node"), **outcome)
         if escalate_reason:
             node_name = str(taken.get("node") or name)
-            now = self.clock()
-            last_esc = self._skill_escalate_cooldowns.get(node_name)
-            if last_esc is None or now - last_esc >= SKILL_ESCALATE_COOLDOWN:
-                self._skill_escalate_cooldowns[node_name] = now
-                self.wake(chat, f"skill {name} escalated: {escalate_reason}", whose="own", node=node_name)
+            esc_ev = {
+                "kind": "skill.escalated",
+                "scope": "world",
+                "place": getattr(place, "id", None),
+                "time": self.clock(),
+                "addressed": False,
+                "data": {"skill": name, "node": node_name, "reason": escalate_reason},
+            }
+            esc_taken = self.tree.judge(self._view(esc_ev, chat=chat))
+            if esc_taken is not None:
+                self._answer(chat, esc_taken, esc_ev)
         if outcome.get("end") in ("failed", "unknown"):
             fail_ev = {"kind": "asp.outcome", "scope": "internal", "end": outcome["end"], "verb": f"skill.{name}",
                        "place": getattr(place, "id", None), "origin_whose": "own",
@@ -5067,7 +5122,7 @@ class Life:
             self._persist()
             recent, summary = self._split(events)
             wake_meta = {}
-            if job.data.get("node") == "unhandled_world":
+            if job.data.get("reflex_miss"):
                 ev_kinds = {e.get("kind") for e in recent if isinstance(e, dict) and e.get("kind")}
                 if ev_kinds != {"world.ready"}:
                     native_agent = bool(getattr(getattr(session, "_task_run", None), "native_agent", False))
@@ -5109,20 +5164,20 @@ class Life:
                 )
             )
             idle_quiet = bool(
-                job.data.get("node") in ("idle_recheck", "active_idle", "thought_momentum")
+                job.data.get("settle_on_quiet")
                 and not has_substantive_work
             )
             if has_substantive_work:
                 self._mark_active()
             elif idle_quiet:
-                # Rising-edge idle invariant: once an idle/momentum wake concludes with zero
-                # substantive work, latch settled so `active_idle` stays completely quiet (0
-                # polling, 0 token burn) until real new activity arrives.
+                # Rising-edge idle invariant: once an autonomous wake marked `settle_on_quiet`
+                # concludes with zero substantive work, latch settled so free-time exploration
+                # stays quiet (0 polling, 0 token burn) until real new activity arrives.
                 self._idle_settled = True
                 self._persist()
             settled_extra = (
                 {"_settled_source": "send" if answer else "action"}
-                if (has_substantive_work and job.data.get("node") != "thought_momentum")
+                if (has_substantive_work and job.data.get("emit_settled", True))
                 else {}
             )
             return {
@@ -5215,8 +5270,11 @@ class Life:
         return decision
 
     def _split(self, events):
-        """Events older than agent.stale_hours become one summary text."""
-        hours = float(self.identity.settings().get("stale_hours", 6))
+        """Fold events older than explicitly configured `agent.stale_hours` (> 0) into one
+        summary text. When 0 (or unset), every event passes through with its real timestamp."""
+        hours = float(self.identity.settings().get("stale_hours") or 0)
+        if hours <= 0:
+            return list(events), None
         edge = self.clock() - hours * 3600
         old = [event for event in events if event["time"] < edge]
         recent = [event for event in events if event["time"] >= edge]
@@ -5492,7 +5550,11 @@ class Life:
                 effect = (verbs.get(verb) or {}).get("effect")
             except Exception:
                 effect = None
-        recent = self.clock() - float(self.facts.get("owner_seen") or 0) < safety.OWNER_SECONDS
+        desktop_seen = self.facts.get("desktop_input_seen")
+        recent_desktop = (
+            desktop_seen is not None
+            and (self.clock() - float(desktop_seen)) < safety.OWNER_SECONDS
+        )
         row = getattr(place, "row", {}) or {}
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
@@ -5514,7 +5576,7 @@ class Life:
                     )
         verdict, reason = safety.check(level=level, effect=eff, place_kind=row.get("kind"),
                                        proactive=proactive, own_place=own_place,
-                                       owner_active=bool(self.facts.get("owner_active")) and recent,
+                                       owner_active=bool(self.facts.get("owner_active")) and recent_desktop,
                                        verb=verb, in_chat=in_chat)
         if verdict == "refuse" or level != "owner":
             return verdict, reason

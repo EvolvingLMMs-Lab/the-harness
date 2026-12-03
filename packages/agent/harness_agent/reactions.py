@@ -97,27 +97,38 @@ PRIVATE_CONTEXT_PROVIDERS = frozenset({
 FACTS = (
     "battery",
     "owner_active",
+    "owner_idle_seconds",
+    "desktop_input_active",
+    "desktop_input_idle_seconds",
     "working_in",
     "asleep",
     "sleep_notified",
     "paused",
     "busy",
     "hour",
+    "weekday",
+    "is_weekend",
     "hours_left_today",
     "daily_budget",
     "own_left_usd",
     "own_budget_ratio",
+    "own_spent_1h_usd",
+    "own_hourly_allowance_usd",
+    "own_calls_1h",
+    "own_hourly_calls_allowance",
     "pace_ok",
     "proactive_mode",
     "learning_mode",
     "chat_mode",
     "chat_kind",
     "chat_others",
+    "chat_busy",
     "place_thread_busy",
     "has_pending_work",
     "idle_seconds",
     "chat_quiet_seconds",
     "pending_review",
+    "pending_review_chat",
     "unconsolidated_turns",
     "unconsolidated_memories",
     "since_consolidated",
@@ -127,6 +138,8 @@ FACTS = (
     "calendar_active_block",
     "upcoming_blocks_today",
     "free_slot_minutes",
+    "idle_settled",
+    "fault_backoff_active",
     "idle_backoff_ok",
 )
 
@@ -136,7 +149,7 @@ PROTECTED_EVENTS = frozenset({
     "channel.login_expired",
     "sleep.deferred_ready",
 })
-PROMOTE_USES, PROMOTE_RATE = 5, 0.8
+PROMOTE_USES, PROMOTE_RATE = 1, 0.8
 DEMOTE_USES, DEMOTE_RATE = 3, 0.25
 
 _FACT_OPS = frozenset({
@@ -338,10 +351,17 @@ def check_answer(answer):
             if not wake:
                 raise ValueError("wake must be true or {whose, mode?}")
         elif isinstance(wake, dict):
+            allowed_wake = {"whose", "mode", "reflex_miss", "settle_on_quiet", "emit_settled"}
+            unknown_wake = set(wake) - allowed_wake
+            if unknown_wake:
+                raise ValueError(f"unknown wake key(s): {', '.join(sorted(unknown_wake))}")
             if wake.get("whose") not in ("owner", "own", "from_event", "from_outcome"):
                 raise ValueError("wake.whose is owner, own, from_event or from_outcome")
             if wake.get("mode", "wake") not in ("turn", "wake"):
                 raise ValueError("wake.mode is turn or wake")
+            for bkey in ("reflex_miss", "settle_on_quiet", "emit_settled"):
+                if bkey in wake and not isinstance(wake[bkey], bool):
+                    raise ValueError(f"wake.{bkey} must be boolean")
         else:
             raise ValueError("wake must be true or {whose, mode?}")
     if "stop" in answer:
@@ -498,6 +518,22 @@ def holds(condition: dict, view: dict) -> bool:
             return have > condition["above"]
         if "gte" in condition:
             return have >= condition["gte"]
+    return False
+
+
+def _matches_event_or_outcome(condition: dict, view: dict) -> bool:
+    """True iff `condition` has an active event/outcome branch that genuinely matches `view['event']`
+    (ignoring pure-fact branches inside `any` so hybrid event|situation leaves match their own
+    explicit event without ever stealing unrelated events)."""
+    if not isinstance(condition, dict) or not view.get("event"):
+        return False
+    if "event" in condition or "outcome" in condition:
+        return holds(condition, view)
+    if "all" in condition:
+        parts = condition["all"]
+        return any(_matches_event_or_outcome(p, view) for p in parts) and all(holds(p, view) for p in parts)
+    if "any" in condition:
+        return any(_matches_event_or_outcome(p, view) for p in condition["any"])
     return False
 
 
@@ -1146,7 +1182,7 @@ class Tree:
                 )
             finally:
                 call_stack.discard(target_name)
-            return self._apply_post_decorators(name, status, dec, now, scope_key)
+            return self._apply_post_decorators(name, status, dec, now, scope_key, record_cooldown=record_use)
 
         kids = self._children.get(name, ())
         kind = _infer_kind(node, has_children=bool(kids))
@@ -1231,10 +1267,19 @@ class Tree:
             if status != FAILURE:
                 break
 
-        return self._apply_post_decorators(name, status, dec, now, scope_key)
+        return self._apply_post_decorators(name, status, dec, now, scope_key, record_cooldown=record_use)
 
-    def _apply_post_decorators(self, name: str, status: str, dec: dict, now: float, scope_key: str) -> str:
-        if status in (SUCCESS, RUNNING) and dec.get("cooldown"):
+    def _apply_post_decorators(
+        self,
+        name: str,
+        status: str,
+        dec: dict,
+        now: float,
+        scope_key: str,
+        *,
+        record_cooldown: bool = True,
+    ) -> str:
+        if record_cooldown and status in (SUCCESS, RUNNING) and dec.get("cooldown"):
             self._cooldowns[(name, scope_key)] = now
         if dec.get("inverter"):
             if status == SUCCESS:
@@ -1425,78 +1470,52 @@ class Tree:
 
     def judge(self, view: dict) -> dict[str, Any] | None:
         """Select the highest-priority event/outcome-driven control leaf via canonical `tick(root)`.
-        Pure-fact situation leaves (such as `dreaming` or `quiet_review`) never steal unrelated events."""
+        Pure-fact situation leaves never steal unrelated events, while hybrid (event | situation)
+        leaves still match when their explicit event arrives."""
         no_event = {**view, "event": None}
         res = self.tick(
             view,
             accept=lambda n: (
                 not (isinstance(n.get("do"), dict) and "inject" in n["do"])
                 and not is_situation(n["when"])
-                and not holds(n["when"], no_event)
+                and (not holds(n["when"], no_event) or _matches_event_or_outcome(n["when"], view))
             ),
         )
         return res.primary
 
     def judge_situations(self, view: dict, held: set) -> list[dict[str, Any]]:
-        """Rising-edge evaluation of state/situation control leaves from `root` in tree order."""
+        """Rising-edge evaluation of state/situation control leaves via the single canonical
+        `tick(root, B)` evaluator (zero custom traversal dialects)."""
         with self._lock:
             sit_view = {**view, "event": None}
             now = float(sit_view.get("now") if sit_view.get("now") is not None else time.time())
             scope_key = self._cooldown_scope(sit_view)
-            active: list[dict[str, Any]] = []
-
-            def walk(parent: str | None) -> bool:
-                parent_node = self._by_name.get(parent) if parent is not None else None
-                is_selector = bool(parent_node is not None and parent_node.get("kind") == "selector")
-                matched_any = False
-                for node in self._children.get(parent, ()):
-                    if not node.get("enabled", True):
-                        continue
-                    if not holds(node["when"], sit_view):
-                        continue
-                    dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
-                    if dec.get("cooldown"):
-                        last_at = self._cooldowns.get((node["name"], scope_key))
-                        if last_at is not None and (now - last_at) < float(dec["cooldown"]):
-                            continue
-                    child_matched = walk(node["name"])
-                    ans = node.get("do")
-                    leaf_matched = bool(ans is not None and "inject" not in ans)
-                    if leaf_matched:
-                        active.append(node)
-                    if child_matched or leaf_matched:
-                        matched_any = True
-                        if is_selector:
-                            break
-                return matched_any
-
-            walk(None)
-            active_names = {n["name"] for n in active}
-            newly = [n for n in active if n["name"] not in held]
+            res = self.tick(
+                sit_view,
+                accept=lambda n: not (isinstance(n.get("do"), dict) and "inject" in n["do"]),
+                record_use=False,
+            )
+            active = list(res.taken)
+            active_names = {item["node"] for item in active}
+            newly = [item for item in active if item["node"] not in held]
             held.clear()
             held.update(active_names)
-            out: list[dict[str, Any]] = []
-            for node in newly:
-                dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
-                if dec.get("cooldown"):
-                    self._cooldowns[(node["name"], scope_key)] = now
-                st = self._node_stats(node["name"])
-                st["uses"] = int(st.get("uses") or 0) + 1
-                st["last"] = now
-                node["uses"] = st["uses"]
-                node["last"] = now
-                path = self.path_of(node["name"])
-                self.lit = list(path)
-                out.append({
-                    "node": node["name"],
-                    "answer": deepcopy(node.get("do")),
-                    "path": path,
-                    "about": node.get("about"),
-                    "rank": self._rank(node["name"]),
-                })
-            if out:
+            for item in newly:
+                nname = item["node"]
+                node = self._by_name.get(nname)
+                if node is not None:
+                    dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+                    if dec.get("cooldown"):
+                        self._cooldowns[(nname, scope_key)] = now
+                    st = self._node_stats(nname)
+                    st["uses"] = int(st.get("uses") or 0) + 1
+                    st["last"] = now
+                    node["uses"] = st["uses"]
+                    node["last"] = now
+                self.lit = list(item["path"])
+            if newly:
                 self._save_stats()
-            return out
+            return newly
 
     def judge_situation(self, view: dict, held: set) -> dict[str, Any] | None:
         fired = self.judge_situations(view, held)
