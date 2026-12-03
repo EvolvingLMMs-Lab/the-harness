@@ -688,7 +688,7 @@ def agent_remove(identifier: str) -> dict:
 
 
 def agent_test(identifier: str, directory=None, log=None) -> dict:
-    """Start the agent and ask it for one word, as the first run does: {id, seconds, reply}.
+    """Start the agent and connect to it, as the first run does: {id, seconds, reply}.
     A Problem says why it did not answer (not installed, not signed in, its plan's limit)."""
     from .. import onboarding
     from ..paths import data

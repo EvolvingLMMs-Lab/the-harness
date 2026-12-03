@@ -31,7 +31,7 @@ sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness_agent import learning as learning_mod
 from harness_agent import places as places_mod
-from harness_agent import safety as safety_mod
+from harness.runtime.safety import authority as safety_mod
 from harness_agent.chats import MAIN
 from harness_agent.life import Life
 from harness_agent.reactions import FAILURE, FORMAT, RUNNING, SUCCESS, Tree

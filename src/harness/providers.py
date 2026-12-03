@@ -131,7 +131,7 @@ def which_agent(executable: str) -> str | None:
 
 
 def is_agent(provider) -> bool:
-    """Whether a model entry's provider is an ACP agent that answers as the model (acp:<id>)."""
+    """Whether a model entry's provider is an ACP agent, which does the work itself (acp:<id>)."""
     return isinstance(provider, str) and provider.startswith("acp:")
 # Every key variable a provider uses (the app loads them from its credentials).
 KEY_NAMES = sorted({provider.key_env for provider in PROVIDERS.values() if provider.key_env})
@@ -176,7 +176,7 @@ def save(directory: Path, settings: dict) -> None:
 def check(settings: dict) -> dict:
     """Whether the provider answers with the key: {settings} normalized, or ValueError."""
     if is_agent(settings.get("provider")):
-        # An agent that answers as the model: its own default model unless one is named.
+        # An agent: its own default model unless one is named.
         return {"provider": settings["provider"], "model": str(settings.get("model") or "").strip() or "default",
                 "base_url": None}
     provider = PROVIDERS.get(settings.get("provider"))
@@ -350,7 +350,7 @@ def model_role(settings: dict, advanced: dict | None = None) -> dict:
     role = {"model": settings["model"]}
     provider = None if is_agent(settings["provider"]) else PROVIDERS[settings["provider"]]
     if provider is None:
-        # An ACP agent answers as the model (the external-agents package's backend).
+        # An ACP agent runs its own turns (runtime/decision/model.py AgentChoice).
         role.update(backend="acp", agent=settings["provider"])
     elif provider.backend == "openrouter":
         # Streamed, as configs/models' OpenRouter files are: chunks keep coming while the

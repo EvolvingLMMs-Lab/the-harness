@@ -342,17 +342,21 @@ class LifeSafetyMediationTests(unittest.TestCase):
             if chat not in life.chats.ids():
                 chat = life.chats.new("repo", place=place_id)["id"]
             life.levels[chat] = "owner"
-            life.chats.update(chat, mode="auto")
             approve = life._session_approval(chat, row)
+            push = {"kind": "other", "title": "Run shell command",
+                    "input": {"command": "git push origin feat/ui", "cwd": str(work)}}
 
+            # In a project it was connected to act in, the owner is not asked again for what they asked for.
+            life.chats.update(chat, mode="auto")
+            self.assertTrue(approve(push)[0])
+            self.assertEqual([r for r in life.chats.read(chat) if r.get("event") == "approval"], [])
+
+            # Ask mode puts every step to them.
+            life.chats.update(chat, mode="ask")
             result = {}
             threading.Thread(
                 target=lambda: result.update(
-                    ans=approve({
-                        "kind": "other",
-                        "title": "Run shell command",
-                        "input": {"command": "git push origin feat/ui", "cwd": str(work)},
-                    })
+                    ans=approve(push)
                 ),
                 daemon=True,
             ).start()

@@ -1,7 +1,7 @@
 """Shared ACP v1 runtime primitives: peer lifecycle, session configuration, and resume negotiation.
 
-Single source of truth consumed by `AcpConversationRun` (native thin-client runner),
-`AcpSession` (external coding session), and `AcpModel` (pure-text model transport).
+Single source of truth consumed by `AcpConversationRun` (a chat's agent) and `AcpSession`
+(a task's agent).
 Standard library only.
 """
 

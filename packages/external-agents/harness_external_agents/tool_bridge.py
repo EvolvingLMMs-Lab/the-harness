@@ -152,6 +152,16 @@ def _flatten_tools(host_tools: dict | None) -> dict[str, tuple[str, str, Callabl
     return flat
 
 
+def session_meta(agent: str, names) -> dict[str, Any]:
+    """The `_meta` of a session that has host tools, for Claude Code's adapter: `names` (tools of
+    this bridge, or "*") are allowed there, since the host authorizes their calls itself and the
+    agent's own classifier would refuse some before they arrive. Nothing for other agents."""
+    allowed = [f"mcp__harness-host__{name}" for name in names]
+    if not allowed or "claude" not in str(agent or "").lower():
+        return {}
+    return {"claudeCode": {"options": {"allowedTools": allowed}}}
+
+
 class HostToolServer:
     """Loopback-only authenticated RPC server exposing live in-process `host_tools`
     to the thin `mcp_stdio_bridge.py` subprocess launched by an ACP agent."""

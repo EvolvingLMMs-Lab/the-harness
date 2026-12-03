@@ -22,19 +22,12 @@ by name and imports no package itself. A host module may define:
     session_adapter(name, directory, *, cwd, isolation, model, effort)
                                       a host-managed external conversation, or None for a name
                                       this package does not provide. Its trace lives in directory.
-    model_backend(config)             the transport of a model role (runtime/decision/model.py
-                                      MODEL_KEYS) whose `backend` this package provides, or None
-                                      for another backend: called like a Chat Completions request
-                                      (url, headers, payload, timeout), it answers in that shape.
-                                      `streams_text` true: it takes on_text; `cancellable` true:
-                                      it takes cancellation
     conversation_runner(config, directory, *, cwd, restore, authority, mode)
-                                      native thin-client interactive conversation runner for a
-                                      model role whose `backend` this package provides, or None
-                                      to fall back to TaskRun
+                                      the conversation of an agent that runs its own turns, for a
+                                      role whose `backend` is acp (runtime/decision/model.py)
     agents() -> list                  the external agents it knows ({id, name, kind, installed, ...})
-    agent_ready(name, log)            have the ACP agent "acp:<id>" installed so that it can be the
-                                      model (onboarding.py); a ValueError says what is missing
+    agent_ready(name, log)            have the ACP agent "acp:<id>" installed (onboarding.py); a
+                                      ValueError says what is missing
     pages                             the package's pages: {"/taptab": "taptab.html"}, files of its
                                       ui/static/ served at those paths (host/http.py); its other
                                       files are at /static/<package>/<file>

@@ -211,25 +211,6 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     return session
 
 
-def model_backend(config):
-    """The transport of a model role whose backend is "acp" (its `agent`: an installed or
-    configured ACP agent), or None for another backend."""
-    if config.get("backend") != "acp":
-        return None
-    name = config.get("agent")
-    if not isinstance(name, str) or not name.startswith("acp:"):
-        raise ValueError("an acp model role names its agent: agent = \"acp:<id>\"")
-    settings = _acp_settings(name)
-    if not isinstance(settings, dict):
-        raise ValueError(f"connect {name!r} first (the-harness agents add {name.removeprefix('acp:')}) "
-                         f"or configure it in {config_path()}")
-    from .model import AcpModel
-
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name.removeprefix("acp:")).strip("_") or "agent"
-    cwd = registry.root() / "model-cwd" / safe
-    return AcpModel(config, command(settings), environment(settings), settings.get("auth_method"), cwd=cwd)
-
-
 def conversation_runner(config, directory, *, cwd, restore=None, authority="owner", mode=None):
     """Native thin-client ACP conversation runner for interactive/resident chats whose
     model role uses `backend = "acp"`. Leaves the ACP agent unmodified (native auth,

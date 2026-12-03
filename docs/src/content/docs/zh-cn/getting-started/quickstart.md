@@ -3,7 +3,7 @@ title: "快速开始"
 description: "从安装到在你自己的电脑上完成一个任务：连接模型，给出任务，在它工作时补充消息，然后回放。"
 ---
 
-这一页带你从刚装好走到完成一个任务。agent 在它自己的后台浏览器里工作（对话开始时由你选择），从不碰你的鼠标、键盘或窗口。你需要 Python 3.11 或更新版本、Google Chrome，以及一个模型：这台电脑上已登录的 Claude Code、Codex、Gemini CLI、Grok 或别的 agent（用你自己的订阅，不用 key）、一个模型 provider 的 key，或者本机上的模型。示例使用 [OpenRouter](https://openrouter.ai/)，一个 key 就能用大多数模型；[模型和 provider](/docs/zh-cn/configure/models/) 里的任何 provider 用法都一样。
+这一页带你从刚装好走到完成一个任务。agent 在它自己的后台浏览器里工作（对话开始时由你选择），从不碰你的鼠标、键盘或窗口。你需要 Python 3.11 或更新版本、Google Chrome，以及下面任意一种：模型 provider 的 key、本机上的模型，或者这台电脑上已登录的 agent（Claude Code、Codex、Gemini CLI、Grok 等）。示例使用 [OpenRouter](https://openrouter.ai/)，一个 key 就能用大多数模型；[模型和 provider](/docs/zh-cn/configure/models/) 里的任何 provider 用法都一样。
 
 ## 1. 安装并连接模型
 
@@ -12,7 +12,7 @@ npm install -g @lmmslab/harness   # 或： pip install the-harness
 the-harness
 ```
 
-第一次运行会先看这台电脑上有什么，把能当模型用的列出来：
+第一次运行会先看这台电脑上有什么，并列出来：
 
 ```text
 The Harness

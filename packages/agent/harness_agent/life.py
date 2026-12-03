@@ -60,7 +60,7 @@ from . import channels as channels_module
 from . import places as places_module
 from .chats import MAIN, Chats, _format_elapsed, outcome_fields
 from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree
-from . import safety
+from harness.sdk import authority as safety
 from .approvals import Approvals, parse as parse_code
 from .calendar import Calendar, iso as calendar_iso
 from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
@@ -1081,13 +1081,6 @@ class Life:
         if isinstance(raw_acp, list) and raw_acp:
             acp_cmds = list(raw_acp)
             agent_label = str(getattr(run, "agent", "") or "").removeprefix("acp:")
-        else:
-            chat_model = getattr(session, "chat", None) if session is not None else None
-            transport = getattr(chat_model, "transport", None) or getattr(chat_model, "_transport", None) or chat_model
-            raw_acp = getattr(transport, "available_commands", None)
-            if isinstance(raw_acp, list) and raw_acp:
-                acp_cmds = list(raw_acp)
-                agent_label = str(getattr(transport, "agent", "") or "").removeprefix("acp:")
         rows = slash_commands.discover(
             self.identity,
             folder=self._chat_folder(chat),
@@ -5262,14 +5255,7 @@ class Life:
                                        verb=verb, in_chat=in_chat)
         if verdict == "refuse" or level != "owner":
             return verdict, reason
-        mode = self._chat_mode(chat)
-        if mode == "plan" and eff != "read" and verb != "reply":
-            return "refuse", "Plan mode is read-only; switch to Ask, Auto, or Full Access to make changes"
-        if mode == "ask" and eff != "read" and verb != "reply":
-            return "approve", f"Ask mode: approve {verb or 'this action'}"
-        if mode == "full" and verdict == "approve":
-            return "allow", ""
-        return verdict, reason
+        return safety.in_mode(verdict, reason, mode=self._chat_mode(chat), effect=eff, verb=verb)
 
     def approve_send(self, chat, request) -> tuple:
         """A command that sends (a push): the safety layer's rule for sending, then the owner."""
@@ -5727,8 +5713,8 @@ class Service:
         def chat_model(name=None, effort=None, model_options=None):
             """The model of the entry `name` (None: the identity's choice now), with the
             reasoning effort `effort` and `model_options` when given. One is kept for each
-            configuration, so an agent that answers as the model keeps its session."""
-            from harness.sdk import ChatModel
+            configuration. An agent that runs its own turns is only named (AgentChoice)."""
+            from harness.sdk import chat_model as named
 
             config = model_config(name or identity.model_entry())
             if effort:
@@ -5737,7 +5723,7 @@ class Service:
                 config = {**config, "model_options": dict(model_options)}
             key = json.dumps(config, sort_keys=True, default=str)
             if key not in models:
-                models[key] = ChatModel(config)
+                models[key] = named(config)
             return models[key]
 
         def runner_factory(chat_id, row, meta, run_dir, *, restore=None, chat=None, account=None,

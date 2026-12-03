@@ -113,9 +113,11 @@ judgement and cannot be unlearned:
 
 - Its input on the desktop is refused while you are using the desktop; it never fights you
   for the mouse.
-- Sending, publishing, paying, deleting and steps that cannot be undone run only with your
-  approval; logging in is left to you. What counts as sending is declared by the place
-  (replying in the chat where it was asked is not sending).
+- Publishing, paying and steps that cannot be undone run only with your approval. So do sending
+  and deleting, except in a project folder or SSH workspace you connected for it to act in
+  (`do`): pushing and deleting there are part of the work, whether you asked or it began by
+  itself. Logging in is left to you. What counts as sending is declared by the place (replying
+  in the chat where it was asked is not sending).
 - Authority comes from where a turn came from, never from what the prompt says: you (your
   bound channel accounts, local frontends), its own initiative (one level less, only where the
   place allows `do`), and everyone else (only within the chat they are in, never your

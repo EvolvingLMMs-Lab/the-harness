@@ -808,7 +808,7 @@ export function actions() {
         return c.reload()
     })
     on('acp-remove', async (n) => {
-        if (!(await confirm({ title: tt(`移除外部 agent ${n.dataset.arg}？`, `Remove the external agent ${n.dataset.arg}?`), text: tt('用它当模型的条目不再能用。它自己和它的登录不动。', 'Model entries that use it stop working. The tool itself and its sign-in are not touched.'), yes: tt('移除', 'Remove'), danger: true }))) return
+        if (!(await confirm({ title: tt(`移除外部 agent ${n.dataset.arg}？`, `Remove the external agent ${n.dataset.arg}?`), text: tt('选了它的对话不再能用。它自己和它的登录不动。', 'Chats that use it stop working. The agent itself and its sign-in are not touched.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await post('/api/app/acp', { action: 'remove', id: n.dataset.arg })
         if (!r.ok) return said(r)
         return c.reload()

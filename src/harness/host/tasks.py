@@ -42,6 +42,8 @@ CONVERSATION = ROOT / "configs" / "assistant.toml"
 # `account`: the folder of the spending account its model calls are charged to (spending.py).
 RUN_KEYS = ("physical", "privacy", "granted", "think_while_acting", "think_interval", "learn", "managed_workspace", "agents",
             "instructions", "identity", "account", "lazy_kernel")
+# Those of them that apply to an agent that works on its own (start_agent).
+AGENT_KEYS = ("physical", "privacy", "identity", "account", "lazy_kernel")
 # The keys of a conversation profile's file (profiles()).
 PROFILE_KEYS = {
     "description": "one line: what conversations of this profile are for",
@@ -656,9 +658,7 @@ class TaskHost:
                 raise ValueError("the selected model is no longer enabled")
             model = choice["model"] or None
             if providers.is_agent(choice["provider"]) and agent in (None, "harness"):
-                # An ACP agent's entry is a model like any other: the Harness agent decides with
-                # it. The agent's own session in a folder is asked for by name (agent).
-                agent = None
+                agent = None  # it works on its own, below
             elif choice["provider"] not in providers.PROVIDERS:
                 if agent and agent != choice["provider"]:
                     raise ValueError("the selected model uses a different agent")
@@ -680,6 +680,21 @@ class TaskHost:
                                        frontend, model, reasoning_effort or None, mcp_tools=mcp_tools)
         if isolation or mcp_tools:
             raise ValueError("isolation and mcp_tools are options for external agents")
+        chosen = choice or model_list.resolve_entry(self.directory)
+        if chosen is not None and providers.is_agent(chosen["provider"]):
+            if resume:
+                raise ValueError("this session was begun with another model, which is now an agent that works on its "
+                                 "own: start a new session")
+            refused = {"a learning library": library, "execution bounds": execution, "a budget": budget,
+                       "a profile": profile, **{f"the option {key}": value for key, value in (runtime or {}).items()
+                                                if key not in AGENT_KEYS}}
+            if asked := [name for name, value in refused.items() if value]:
+                raise ValueError(f"{chosen['name']} works on its own and takes no {' or '.join(asked)}: choose a model "
+                                 "with an API key or a local one (--model)")
+            return self.start_agent(server, chosen, str(text or "").strip(), files, model=model,
+                                    effort=reasoning_effort, model_options=clean_options, confirmation=confirmation,
+                                    workspace=workspace, folder=folder, space=space, ssh=ssh, runtime=runtime or {},
+                                    frontend=frontend, title=title)
         from harness.runtime.learning import active
         from harness.runtime.task.run import TaskRun
         from harness.runtime.safety.approval import confirmation_policy
@@ -691,9 +706,7 @@ class TaskHost:
         given = {"model": model, "confirmation": confirmation, "runtime": runtime, "reasoning_effort": reasoning_effort,
                  "profile": profile, "execution": execution, "budget": budget, "library": library,
                  "model_entry": model_entry, **({"model_options": clean_options} if clean_options else {})}
-        if choice and providers.is_agent(choice["provider"]):
-            pass  # it signs in for itself
-        elif choice:
+        if choice:
             provider = providers.PROVIDERS[choice["provider"]]
             if provider.key_env:
                 self.credentials.load()
@@ -747,14 +760,8 @@ class TaskHost:
             raise ValueError("identity is an identity id")
         account = runtime.pop("account", None)
         if account is not None:
-            from ..paths import home
-            from ..spending import Account
-
-            path = Path(str(account)).expanduser().resolve() if isinstance(account, str) and account else None
-            if path is None or not path.is_relative_to(home()):
-                raise ValueError("account is the folder of a spending account under HARNESS_HOME")
             # Checked before each model call: at the limit its turn ends without one.
-            account = Account(path)
+            account = self._account(account)
         managed = runtime.pop("managed_workspace", False)
         if type(managed) is not bool:
             raise ValueError("managed_workspace must be a boolean")
@@ -928,6 +935,17 @@ class TaskHost:
         threading.Thread(target=begin, name=f"start-{name}", daemon=True).start()
         return run
 
+    @staticmethod
+    def _account(path):
+        """The spending account whose folder is `path`, under HARNESS_HOME."""
+        from ..paths import home
+        from ..spending import Account
+
+        found = Path(str(path)).expanduser().resolve() if isinstance(path, str) and path else None
+        if found is None or not found.is_relative_to(home()):
+            raise ValueError("account is the folder of a spending account under HARNESS_HOME")
+        return Account(found)
+
     def build_conversation(self, server, directory: Path, *, workspace: str = "none", folder=None, ssh=None,
                            space=None, model_entry=None, reasoning_effort=None, model_options=None,
                            runtime: dict | None = None, library: dict | None = None,
@@ -937,8 +955,8 @@ class TaskHost:
         """Construct an interactive conversation runner bound to `directory` and its workspace,
         returning (conversation, prepare_env, release_env) without starting a thread. Used by
         resident chats so one brain drives the workspace directly without spawning nested
-        /api/tasks. ACP model backends on local/space workspaces use the native thin-client
-        `conversation_runner` extension when available."""
+        /api/tasks. An agent (ACP) that was chosen runs its own turns: the package's
+        `conversation_runner`, with the workspace as tools (agent_tools)."""
         from .. import model_list
         from ..extensions import first, hosts
         from harness.runtime.task.run import TaskRun
@@ -979,42 +997,28 @@ class TaskHost:
         options, metadata = self.workspaces.bind(kind, directory, request)
         lease_key = f"resident/{directory.parent.name}/{directory.name}-{secrets.token_hex(4)}"
 
-        # Native thin-client ACP conversation runner (orthogonal to caller orchestration):
-        # route local project / unbound / space chats directly to the unmodified ACP CLI
-        # when `backend == "acp"` and `acp_mode != "text_model"`. Remote SSH, desktop, and
-        # browser chats continue to run on TaskRun's workspace/environment worker kernel.
-        if (
-            config.main.get("backend") == "acp"
-            and config.main.get("acp_mode") != "text_model"
-            and kind in ("project", "none", "space")
-        ):
-            acp_factory = first("conversation_runner")
-            if callable(acp_factory):
-                acp_cwd = (
-                    Path(resolved_folder)
-                    if (kind == "project" and resolved_folder and authority != "other")
-                    else (directory / "workspace")
-                )
-                acp_run = acp_factory(
-                    config,
-                    directory,
-                    cwd=acp_cwd,
-                    restore=restore,
-                    authority=authority,
-                    mode=mode,
-                )
-                if acp_run is not None:
-                    acp_run.account = account
-                    acp_run.workspace_kind = kind
-                    acp_run.workspace_options = options
-                    acp_run.session_metadata = {"workspace": metadata} if metadata else {}
-                    if authority != "other" and self._has_browser_provider():
-                        browser_dir = Path(directory) / "environments" / "browser"
-                        acp_run.browser_acquirer = (
-                            lambda srv=server, lk=lease_key, bdir=browser_dir:
-                                self.acquire_browser_environment(srv, lk, bdir)
-                        )
-                    return acp_run, (lambda: None), (lambda: None)
+        if config.main.get("backend") == "acp":
+            factory = first("conversation_runner")
+            if factory is None:
+                raise ValueError("no installed package runs this agent: the-harness install external-agents")
+            own_folder = kind == "project" and resolved_folder and authority != "other"
+            run = factory(config, directory, cwd=Path(resolved_folder) if own_folder else directory / "workspace",
+                          restore=restore, authority=authority, mode=mode)
+            run.account = account
+            run.workspace_kind = kind
+            run.workspace_options = options
+            run.session_metadata = {"workspace": metadata} if metadata else {}
+            if authority == "other":
+                return run, (lambda: None), (lambda: None)
+            if self._has_browser_provider():
+                browser_dir = Path(directory) / "environments" / "browser"
+                run.browser_acquirer = lambda: self.acquire_environment(server, lease_key, "browser", browser_dir)
+            tools, run.workspace_note = self.agent_tools(
+                server, lease_key, kind, options, runtime=extra_rt, read_only=mode == "plan",
+                approve=lambda request: run.approval_handler(request) if callable(run.approval_handler)
+                else (False, "nobody is there to ask"))
+            run.workspace_tools = {tools.namespace: tools.tools()} if tools is not None else {}
+            return run, (lambda: None), (tools.close if tools is not None else lambda: None)
 
         models = {**self._models, **({"chat": chat} if chat is not None else {})}
         conversation = TaskRun(config, 0, directory, interactive=True, confirmation="never",
@@ -1036,7 +1040,7 @@ class TaskHost:
             browser_dir = Path(directory) / "environments" / "browser"
             conversation.browser_acquirer = (
                 lambda srv=server, lk=lease_key, bdir=browser_dir:
-                    self.acquire_browser_environment(srv, lk, bdir)
+                    self.acquire_environment(srv, lk, "browser", bdir)
             )
         conversation.mcp_resources = self._mcp_resources
         conversation.mcp_authorize = self.authorize_mcp
@@ -1077,18 +1081,19 @@ class TaskHost:
         except (KeyError, ValueError):
             return False
 
-    def acquire_browser_environment(self, server, run_name: str, directory: Path):
-        """Lazily acquire a background browser `SpaceEnvironment` from the host's workspace pool.
-
-        Returns `(env, release)` so resident & ACP conversations can share the exact same Chrome
-        pool, `BrowserShield`, and settings as native `browser` workspace conversations.
-        """
-        key = f"{run_name}+browser"
-        options, _metadata = self.workspaces.bind("browser", directory, {})
-        self.packages.ensure("benches", self.workspaces.bench("browser"), log=lambda message: None)
+    def acquire_environment(self, server, run_name: str, kind: str, directory: Path | None = None, options=None):
+        """Take an environment of `kind` from the host's pools, under the same settings and limits
+        as a conversation of that kind: (env, release)."""
+        key = f"{run_name}+{kind}"
+        if options is None:
+            options, _metadata = self.workspaces.bind(kind, directory, {})
+        local = self.workspaces.environment(kind, options)
+        if local is not None:
+            return local, (lambda: None)
+        self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
         worker = self.workspaces.acquire(
             key,
-            "browser",
+            kind,
             log=lambda message: self._note(key, message),
             evict=lambda runs: self._evict(server, runs, key),
             **({"options": options} if options else {}),
@@ -1102,8 +1107,101 @@ class TaskHost:
         )
         return env, (lambda: self.workspaces.release(key))
 
+    def agent_tools(self, server, run_name: str, kind: str, options, *, approve, runtime=None, read_only=False):
+        """The workspace of an agent that works on its own, as its tools (environment_tools) and
+        the line that tells it where it works: (tools or None, text). It works in a project
+        folder with tools of its own, and every conversation may open a browser."""
+        from ..bench import bench_specs
+        from . import environment_tools as tools
+
+        if kind in ("none", "project", "browser"):
+            return None, ""
+        if kind == "space":
+            made, where = tools.SpaceTools, f"the space {options['space']}"
+        elif kind == "ssh":
+            spec = options["ssh"]
+            made, where = tools.RemoteTools, f"{spec['folder']} on {spec['target']}"
+        elif bench_specs()[self.workspaces.bench(kind)].kind == "desktop":
+            made, where = tools.DesktopTools, "this computer's desktop" if kind == "desktop" else f"the {kind} workspace"
+        else:
+            raise ValueError(f"an agent that works on its own has no tools for {kind}: choose a model with an API key "
+                             "or a local one")
+        physical, privacy = dict((runtime or {}).get("physical") or {}), dict((runtime or {}).get("privacy") or {})
+        identify = {"session": run_name, "agent": None, "level": physical.get("level"),
+                    "rules": physical.get("rules") or [], "interactive": True, **({"privacy": privacy} if privacy else {})}
+        given = made(lambda: self.acquire_environment(server, run_name, kind, options=options),
+                     approve=approve, read_only=read_only, identify=identify if made is tools.DesktopTools else None)
+        return given, f"This conversation works in {where}, through the {given.namespace}__ tools."
+
+    def start_agent(self, server, choice, text, files, *, model=None, effort=None, model_options=None, confirmation=None,
+                    workspace=None, folder=None, space=None, ssh=None, runtime=None, frontend=None, title=None) -> str:
+        """A task for an agent that works on its own (start): its session, with the workspace
+        as tools. Its run."""
+        from ..runtime.safety import approval
+
+        if not text:
+            raise ValueError("say what to do")
+        if space and workspace in (None, "auto"):
+            workspace = "space"
+        if ssh and workspace in (None, "auto"):
+            workspace = "ssh"
+        kind, folder = self.environment(workspace, folder, last=frontend == "taptab", model_entry=choice.get("id"))
+        self.workspaces.require_choices(kind, runtime)
+        request = {**({"folder": str(folder)} if folder is not None else {}), **({"space": space} if space else {}),
+                   **({"ssh": ssh} if ssh else {})}
+        asks = approval.confirmation_policy(confirmation) == "always"
+        run = self.start_external(server, choice["provider"], text, files, folder if kind == "project" else None, None,
+                                  frontend, {"default": None}.get(model or choice["model"], model or choice["model"]),
+                                  effort or None, title=title,
+                                  place={"kind": kind, "request": request, "asks": asks, "runtime": dict(runtime or {}),
+                                         "options": dict(model_options or {})})
+        self.settings.remember("session", "last_environment", kind)
+        if kind == "project":
+            self.settings.remember("session", "last_folder", str(folder))
+        return run
+
+    def _place_agent(self, server, adapter, run: str, place: dict) -> None:
+        """Give an agent's session the workspace `place` of start_agent as its tools."""
+        from ..runtime.safety import approval, authority
+        from . import environment_tools
+
+        runtime, kind = place.get("runtime") or {}, place["kind"]
+        options, metadata = self.workspaces.bind(kind, adapter.directory, place.get("request") or {})
+
+        def approve(request):
+            # The rules of every agent (authority): this one does what its user asked for.
+            presented = approval.present(request)
+            effect, verb = presented["effect"], presented["verb"]
+            verdict, reason = authority.check(level="owner", effect=effect, verb=verb,
+                                              place_kind={"project": "folder"}.get(kind, kind))
+            mode = "ask" if place.get("asks") else self.settings.get()["approvals"]["mode"]
+            verdict, reason = authority.in_mode(verdict, reason, mode=mode, effect=effect, verb=verb)
+            # A step its worker holds for the user is theirs to allow (the real mouse and keyboard).
+            held = request.get("sensitive") or request.get("actions")
+            if verdict == "allow" and not (held and mode != "full"):
+                return True, reason
+            return (False, reason) if verdict == "refuse" else adapter.ask(request)
+
+        closing = []
+        if self._has_browser_provider():
+            browser = environment_tools.BrowserTools(
+                lambda: self.acquire_environment(server, run, "browser", adapter.directory / "environments" / "browser"),
+                approve=approve)
+            adapter.host_tools[browser.namespace] = browser.tools()
+            closing.append(browser)
+        tools, adapter.workspace_note = self.agent_tools(server, run, kind, options, approve=approve, runtime=runtime)
+        if tools is not None:
+            adapter.host_tools[tools.namespace] = tools.tools()
+            closing.append(tools)
+        adapter.release_tools = lambda: [given.close() for given in closing]
+        adapter.model_options = dict(place.get("options") or {})
+        adapter.workspace_kind = kind
+        adapter.session_metadata.update(place=place, **({"workspace": metadata} if metadata else {}))
+        if runtime.get("account"):
+            adapter.account = self._account(runtime["account"])
+
     def resume(self, server, identifier=None) -> str:
-        """Continue a session of the Harness agent in its own id: `identifier` (a session id,
+        """Continue a session of the Harness agent, or of an agent that works on its own, in its own id: `identifier` (a session id,
         the start of one, or a run; None: the most recent session). One that still runs is
         given as it is. One that ended (its host stopped, it was closed, its workspace was
         taken for another) starts again from what it kept (runtime/task/run.py saved()): the
@@ -1115,7 +1213,7 @@ class TaskHost:
         active = server.conversations.sessions()
         index = server.conversations.index
         rows = [row for row in active + (history(index, skip={row["id"] for row in active}) if index else [])
-                if row.get("kind", "harness") == "harness" and row.get("directory")]
+                if row.get("kind", "harness") in ("harness", "acp") and row.get("directory")]
         if identifier is None:
             found = sorted(rows, key=lambda row: (row.get("last_interaction") or row["created"] or 0,
                                                    row["created"] or 0))[-1:]
@@ -1144,6 +1242,12 @@ class TaskHost:
             server.conversations.interact(row["run"])
             return row["run"]
         directory = Path(row["directory"])
+        if row.get("kind") == "acp":
+            metadata = row["metadata"]
+            if not metadata.get("external_id"):
+                raise ValueError(f"session {row['id'] or row['run']} never reached its agent: start a new one")
+            return self.start_external(server, metadata["adapter_id"], "", (), metadata.get("cwd"), None,
+                                       row["frontend"], None, None, reconnect=row)
         kept = saved(directory)
         if kept is None:
             raise ValueError(f"session {row['id'] or row['run']} kept no conversation to continue")
@@ -1157,7 +1261,7 @@ class TaskHost:
         return self.start(server, meta.get("text") or row["title"], **given, resume={**row, "kept": kept})
 
     def start_external(self, server, agent, text, files, folder, isolation, frontend, model, effort, *,
-                       handoff=None, reconnect=None, observe=None, mcp_tools=()):
+                       handoff=None, reconnect=None, observe=None, mcp_tools=(), place=None, title=None):
         from ..core import atomic_write
         from ..extensions import modules
 
@@ -1165,6 +1269,9 @@ class TaskHost:
         if cwd is not None and not cwd.is_dir():
             raise ValueError("the project directory does not exist")
         directory = Path(reconnect["directory"]) if reconnect else self.conversations_dir / runs.new_name()
+        place = place or (reconnect or {}).get("metadata", {}).get("place")
+        if cwd is None and place is not None:
+            cwd = directory / "workspace"  # it works elsewhere, through its tools
         if mcp_tools and (not isinstance(mcp_tools, (list, tuple))
                           or not isinstance(agent, str) or not agent.startswith("acp:")
                           or any(name not in ("project_info", "project_diff") for name in mcp_tools)):
@@ -1193,6 +1300,9 @@ class TaskHost:
                     return row["run"]
         run = directory.relative_to(server.root).as_posix()
         adapter.instruction = text
+        if place is not None:
+            cwd.mkdir(parents=True, exist_ok=True)
+            self._place_agent(server, adapter, run, place)
         if mcp_tools:
             adapter.mcp_tools = tuple(mcp_tools)
         if handoff:
@@ -1200,9 +1310,12 @@ class TaskHost:
         if reconnect:
             server.conversations.reconnect(reconnect, adapter)
         else:
-            atomic_write(directory / "meta.json", json.dumps({"title": session_title(text or agent, 60),
-                                                              "created": time.time()}))
-            server.conversations.add(run, adapter, title=session_title(text or agent, 60), frontend=frontend)
+            atomic_write(directory / "meta.json", json.dumps({"title": session_title(title or text or agent, 60),
+                                                              "created": time.time(),
+                                                              **({"identity": place["runtime"]["identity"]}
+                                                                 if ((place or {}).get("runtime") or {}).get("identity")
+                                                                 else {})}))
+            server.conversations.add(run, adapter, title=session_title(title or text or agent, 60), frontend=frontend)
         adapter.identity_changed = lambda: server.conversations.save_metadata(run)
         adapter.start(text, files)
         return run

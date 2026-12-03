@@ -3,7 +3,7 @@ title: "模型和 provider"
 description: "接入任意 provider 的托管模型，或你自己运行的模型，并选择由哪个模型做什么。"
 ---
 
-模型有三种来源，任何一种单独就够用：这台电脑上已登录的 agent 命令行工具（Claude Code、Codex、Gemini CLI、Grok 等：用你自己的订阅，不用 key）、provider 的 API key，或者本机上运行的模型。
+对话可以用模型，也可以用 agent，有一种就够：provider 的 API key、本机上运行的模型，或者这台电脑上已登录的 agent（Claude Code、Codex、Gemini CLI、Grok 等），由它[自己干活](#自己干活的-agent)。
 
 各处都把三样东西分开：**来源**（谁的账号）、**模型**（这个来源提供的某一个）、**思考强度**（这个模型自己有的档位）。选一个来源时保存的是它的某个模型，用模型自己的名字：agent 来源保存的是它自己当前设的那个。来源的其它模型都只差一步（app 的模型选择器和 设置 › 模型 里的 **某来源的其它模型…**，终端聊天里的 `/model`），agent 的模型就是它通过 ACP 声明的那些。思考强度的选项是当前模型有的档位，所以会跟着模型变；模型没有档位时就不显示。agent 自己声明各模型的档位；网关的目录（OpenRouter）给出每个模型的档位；直连提供商时用它的 API 能区分的那几档（OpenAI、Gemini：低、中、高；Anthropic、Qwen：不思考、低、中、高；DeepSeek：不思考、低、高；xAI：低、高）。
 
@@ -26,7 +26,7 @@ OpenRouter 会报告每次调用花了多少钱。其他 provider 可在条目�
 
 ## 设置和更换模型
 
-第一次运行 `the-harness`（以及 app）时，它会列出这台电脑上能当模型用的东西：已登录的 agent、环境变量或凭据里已有的密钥、本机模型，以及手动添加一个 provider。你选的那个会被要求回答一个词，答得出来才保存。`the-harness setup` 重新走一遍首次引导，`the-harness model` 只换模型，`the-harness model --list` 以 JSON 打印发现的来源。provider 和它的密钥保存在 `~/.harness/config.toml` 中：
+第一次运行 `the-harness`（以及 app）时，它会列出这台电脑上已有的：已登录的 agent、环境变量或凭据里的密钥、本机模型，以及手动添加一个 provider。选了模型会让它回答一个词，选了 agent 会连接它，成功才保存。`the-harness setup` 重新走一遍首次引导，`the-harness model` 只换模型，`the-harness model --list` 以 JSON 打印发现的来源。provider 和它的密钥保存在 `~/.harness/config.toml` 中：
 
 ```toml
 [model]
@@ -139,11 +139,13 @@ max_output_tokens = 2048
 
 [服务](/docs/zh-cn/configure/services/)介绍了服务如何启动和停止。
 
-## 把 coding agent 当作模型
+## 自己干活的 agent
 
-支持 Agent Client Protocol 的 agent（Claude Code、Codex 以及 ACP Registry 里的其他 agent）可以当作模型用。这时由 Harness 的 agent 用它来做决策，和用其他模型一样：程序、工作区、学习和 library 都照常。agent 用它自己的方式登录，所以订阅账号不需要 provider 密钥。
+Claude Code、Codex 和其他支持 Agent Client Protocol（ACP）的 agent，可以在选模型的地方选。选了以后由它自己干活，提示词、工具、登录和模型调用都是它自己的。The Harness 启动你已登录的那个 agent，把你的消息发给它，并显示它做了什么；从不读取或保存它的登录信息，也从不把它当模型调用。
 
-The Harness 启动你已登录的那个 agent 并和它对话，从不读取或保存它的登录信息。
+agent 缺的是对话所在的环境，所以环境会作为工具交给它：后台浏览器、这台电脑的桌面、另一台机器上的项目（SSH），或一个空间。这些工具的每一步都经过和其他 agent 相同的[安全层](/docs/zh-cn/concepts/resident-agent/#谁能指挥它安全层)。在项目文件夹里，它用自己的工具。
+
+边想边执行的程序、反应规则、学习库和预算属于 The Harness 自己的 agent。要用到它们的任务（`--library`、`--learn`、预算）需要带 API key 的模型或本机模型。
 
 首次引导、`the-harness model` 和 **Settings → Model** 固定列出 Claude Code、Codex、Gemini CLI 和 Grok，各带一个状态；同一个列表里的 **More agents…** 列出 ACP Registry 里其余所有 agent。选中一个 agent 后会自动装好连接它所需的东西（`external-agents` 扩展包，桌面 app 自带；以及 ACP Registry 里这个 agent 的适配器）。Gemini CLI、Grok 和 Registry 里的 agent 不需要先在这台电脑上装它们的命令行：适配器就是 agent 本身，没登录时用它自己提供的方式登录（`the-harness agents login 名字` 列出这些方式；app 和终端会在它说“没登录”的地方直接给出）。Claude Code 和 Codex 走它们自己的命令行和登录（`claude`、`codex`）。它的调用计入身份的每日调用次数，不计入美元额度。
 
@@ -170,11 +172,11 @@ the-harness agents test ACP_REGISTRY_ID
 the-harness run "按日期重命名照片" --folder ./photos --model MODEL
 ```
 
-每次调用是 agent 一个会话里的一轮，它输出的文本就是回复。agent 自己不做任何事：它拿到的是一个空目录，没有客户端能力，在它接受的情况下也没有内置工具；它的权限请求一律拒绝，如果某一轮它启动了自己的工具，这一轮算失败。延续对话的调用只把新消息发给 agent 的会话。历史被缩短或改写的调用，以及同时发出的第二个调用，各用一个新会话并发送完整对话。
+`the-harness run --continue` 会接着 agent 自己的会话往下做。
 
-agent 上报的费用是这次调用按标价折算的金额，在你的订阅下并不是实际扣费：花费账户把这次调用计入当天的调用次数，把上报的金额记在旁边。图片只发给声明能读图的 agent。
+agent 上报的费用是按标价折算的金额，不是实际扣费：花费账户把这一轮计入当天的调用次数，把上报的金额记在旁边。
 
-`--agent acp:ACP_REGISTRY_ID` 是另一回事：那是 agent 自己在一个目录里的对话，用它自己的工具（[外部 coding 会话](/docs/zh-cn/use/sessions/#外部-coding-会话)）。
+`--agent acp:ACP_REGISTRY_ID` 按名字启动同样的会话，在一个目录里工作（[外部 coding 会话](/docs/zh-cn/use/sessions/#外部-coding-会话)）。
 
 ## 不能读图的模型
 

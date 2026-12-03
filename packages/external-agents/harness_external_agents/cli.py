@@ -5,7 +5,7 @@
     harness agents add NAME -- COMMAND ARGS  connect a command of your own that speaks ACP
     harness agents get NAME                  one agent
     harness agents remove NAME
-    harness agents test NAME                 start it and ask it for one word
+    harness agents test NAME                 start it and connect to it
 
     harness agents update                    read the ACP Registry again
     harness agents import-editor | configure-cloud | hooks    as before
@@ -68,7 +68,7 @@ def main(arguments=None):
     for name in ("remove", "rm"):
         remove = commands.add_parser(name, help="disconnect an agent")
         remove.add_argument("id")
-    test = commands.add_parser("test", help="start the agent and ask it for one word")
+    test = commands.add_parser("test", help="start the agent and connect to it")
     test.add_argument("id")
     test.add_argument("--json", action="store_true")
     login = commands.add_parser("login", help="sign in to an agent through the agent itself: the ways it offers, or "
@@ -136,7 +136,7 @@ def main(arguments=None):
                 answer = connectors.agent_sign_in(args.id, args.method, log=said)
                 print(json.dumps(answer, ensure_ascii=False) if args.json else f"✓ signed in to {args.id}")
         elif action == "test":
-            print(f"asking {args.id} for one word …", file=sys.stderr, flush=True)
+            print(f"connecting to {args.id} …", file=sys.stderr, flush=True)
             answer = connectors.agent_test(args.id, log=lambda message: print(f"  {message}", file=sys.stderr, flush=True))
             print(json.dumps(answer, ensure_ascii=False) if args.json else
                   f"✓ {answer['id']} answered in {answer['seconds']} s: {answer['reply']}")

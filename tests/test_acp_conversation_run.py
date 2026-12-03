@@ -662,7 +662,7 @@ class AcpConversationRunTests(unittest.TestCase):
             self.assertEqual(runner.mode, "plan")
 
         # 2. TaskHost.build_conversation routes local project/none ACP chats to conversation_runner
-        #    and preserves TaskRun fallback when acp_mode=="text_model" or workspace=="ssh".
+        #    and gives one that works elsewhere its workspace as tools.
         fake_host = object.__new__(host_tasks.TaskHost)
         fake_host.models = lambda: []
         fake_host._models = {}
@@ -707,16 +707,18 @@ class AcpConversationRunTests(unittest.TestCase):
             self.assertIsInstance(conv_other, AcpConversationRun)
             self.assertEqual(captured[-1][1], self.root / "bc-other" / "workspace")
 
-            # Explicit acp_mode="text_model" or remote SSH must NOT route to AcpConversationRun.
-            fake_host.config = lambda *a, **k: type("Cfg", (), {"main": {"backend": "acp", "agent": "acp:antigravity", "acp_mode": "text_model"}, "runtime": {}, "environment": {}})()
-            with mock.patch("harness.runtime.task.run.TaskRun", return_value=mock.MagicMock()) as task_run_cls:
-                fake_host.build_conversation(None, self.root / "bc-text", workspace="project", folder=str(project_dir))
-                self.assertTrue(task_run_cls.called)
-
-            fake_host.config = lambda *a, **k: type("Cfg", (), {"main": {"backend": "acp", "agent": "acp:antigravity"}, "runtime": {}, "environment": {}})()
-            with mock.patch("harness.runtime.task.run.TaskRun", return_value=mock.MagicMock()) as task_run_cls:
-                fake_host.build_conversation(None, self.root / "bc-ssh", workspace="ssh", ssh={"host": "devbox"})
-                self.assertTrue(task_run_cls.called)
+            # A remote project is the agent's too: its own folder is empty, the project is its tools.
+            remote_project = {"ssh": {"target": "devbox", "folder": "/srv/app"}}
+            with (
+                mock.patch.object(_FakeWorkspaces, "bind", lambda self, kind, directory, request: (remote_project, {})),
+                mock.patch("harness.runtime.task.run.TaskRun", side_effect=AssertionError("no model to call")),
+            ):
+                remote, _, release = fake_host.build_conversation(
+                    None, self.root / "bc-ssh", workspace="ssh", ssh={"host": "devbox"})
+            self.assertEqual(captured[-1][1], self.root / "bc-ssh" / "workspace")
+            self.assertEqual(set(remote._merged_tools()["remote"]), {"read", "run", "process", "write"})
+            self.assertIn("/srv/app on devbox", remote.workspace_note)
+            release()
 
     def test_onboarding_tryout_uses_acp_protocol_probe_without_chat_model(self):
         from harness import onboarding

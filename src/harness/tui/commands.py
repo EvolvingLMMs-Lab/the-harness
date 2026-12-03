@@ -1609,7 +1609,7 @@ class Commands:
                 await views.failed(f"{name} did not answer; nothing was kept",
                                    Problem.of(tried, str(tried.get("detail") or "it did not answer")))
                 return
-            if not await views.confirm(f"{name} answered in {tried.get('seconds')} s. Use it as the model?",
+            if not await views.confirm(f"{name} answered in {tried.get('seconds')} s. Use it?",
                                        yes="Yes, use it", no="No, keep things as they are"):
                 return
             kept = await views._load(f"Keeping {name}", lambda: host.post("/api/app/onboard", body, timeout=300))

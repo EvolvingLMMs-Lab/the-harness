@@ -34,7 +34,7 @@ from typing import Any
 from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done
 
 from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
-from .tool_bridge import HostToolServer
+from .tool_bridge import HostToolServer, session_meta
 
 CONVERSATION_FILE = "conversation.json"
 MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
@@ -373,6 +373,9 @@ class AcpConversationRun:
         self._pending_permissions: set[Any] = set()
         self._turn_refusals: list[dict[str, str]] = []
         self._host_tools: dict[str, Any] = {}
+        # The workspace it works in, where that is no folder: its tools, and the line that says so.
+        self.workspace_tools: dict[str, Any] = {}
+        self.workspace_note = ""
         self._tool_server: HostToolServer | None = None
         self._replaying = False
         self._replay_buffer: list[dict[str, Any]] = []
@@ -402,7 +405,7 @@ class AcpConversationRun:
         return {"ok": True, "silent": True}
 
     def _merged_tools(self) -> dict[str, Any]:
-        merged = dict(self._host_tools)
+        merged = {**self._host_tools, **self.workspace_tools}
         if isinstance(merged.get("life"), dict) and "end_turn_silent" in merged["life"]:
             merged["life"] = {k: v for k, v in merged["life"].items() if k != "end_turn_silent"}
         # Generic host-control primitive (orthogonal to any caller orchestration model).
@@ -653,20 +656,12 @@ class AcpConversationRun:
         (`other`) turns only pre-allow the pure silence control primitive `end_turn_silent`.
         Non-Claude ACP agents receive no vendor `_meta`.
         """
-        if self._tool_server is None or "claude" not in str(self.agent or "").lower():
+        if self._tool_server is None:
             return {}
         if self.authority == "other":
             registered = getattr(self._tool_server, "_tools", {})
-            allowed = [
-                f"mcp__harness-host__{name}"
-                for name in sorted(registered.keys())
-                if name in OTHER_AUTHORITY_HOST_TOOLS
-            ]
-        else:
-            allowed = ["mcp__harness-host__*"]
-        if not allowed:
-            return {}
-        return {"claudeCode": {"options": {"allowedTools": allowed}}}
+            return session_meta(self.agent, sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()))
+        return session_meta(self.agent, ("*",))
 
     def _open_session(self) -> tuple[bool, Any]:
         self._tool_server = HostToolServer(self._merged_tools(), on_call=self._on_host_tool_call)
@@ -834,14 +829,16 @@ class AcpConversationRun:
             lines = [f"[{m.get('role', 'user')}] {str(m.get('content') or '')[:1500]}" for m in recent]
             prefix_parts.append("[Earlier conversation reference]\n" + "\n".join(lines))
 
+        ctx = ""
         if callable(self.system_extra):
             try:
                 ctx = str(self.system_extra() or "").strip()
             except Exception:
                 ctx = ""
-            if ctx and ctx != self._context_sent:
-                self._context_sent = ctx
-                prefix_parts.append("[Reference context]\n" + ctx)
+        ctx = "\n\n".join(part for part in (self.workspace_note, ctx) if part)
+        if ctx and ctx != self._context_sent:
+            self._context_sent = ctx
+            prefix_parts.append("[Reference context]\n" + ctx)
 
         if callable(self.turn_context):
             try:
@@ -1416,7 +1413,7 @@ class AcpConversationRun:
     def _handle_compact(self, instructions: str = "") -> dict[str, Any]:
         """Compact conversation context using the ACP agent's native `/compact` command when
         advertised, otherwise summarize on the same live ACP session and roll to a clean
-        successor `session/new` carrying the summary — never spawning `AcpModel`."""
+        successor `session/new` carrying the summary."""
         self.status = "RUNNING"
         try:
             advertised = {

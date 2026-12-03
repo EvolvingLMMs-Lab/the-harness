@@ -14,11 +14,20 @@ from test_agent_life import QQ, Recorder, wait_for
 
 class RulesTests(TestCase):
     def test_the_fixed_rules(self):
-        from harness_agent.safety import check, turn_level
+        from harness.runtime.safety.authority import check, turn_level
 
         self.assertEqual(check(level="owner", effect="change")[0], "allow")
         self.assertEqual(check(level="owner", effect="send")[0], "approve")
         self.assertEqual(check(level="owner", effect="pay")[0], "approve")
+        # What the owner asks for is no narrower than what it may do by itself there.
+        for level in ("owner", "own"):
+            for kind in ("folder", "ssh"):
+                given = {effect: check(level=level, effect=effect, place_kind=kind)[0]
+                         for effect in ("send", "delete", "publish", "pay", "irreversible")}
+                self.assertEqual(given, {"send": "allow", "delete": "allow", "publish": "approve", "pay": "approve",
+                                         "irreversible": "approve"})
+        self.assertEqual(check(level="owner", effect="delete", place_kind="folder", proactive="learn")[0], "approve")
+        self.assertEqual(check(level="owner", effect="send", place_kind="browser")[0], "approve")
         self.assertEqual(check(level="owner", effect="login")[0], "refuse")
         self.assertEqual(check(level="owner", effect="change", place_kind="desktop", owner_active=True)[0], "refuse")
         # Someone else: only within their chat; never the owner's files; never an approval.

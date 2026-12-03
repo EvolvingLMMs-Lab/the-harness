@@ -985,7 +985,7 @@ def _first_run(*, only_model: bool = False) -> bool:
     from .packages import activate
     from .paths import data
 
-    activate()  # the packages' parts of it: an agent as the model, an agent to bring over
+    activate()  # the packages' parts of it: the agents on this computer, an agent to bring over
     tui.load(log=_note)
     from .tui.first import run
 

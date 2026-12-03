@@ -124,7 +124,7 @@ class SourcesTests(Fresh):
             return {"signed_in": True, "method": method} if method else [
                 {"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]
 
-        hooks = {"model_backend": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
+        hooks = {"conversation_runner": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
                  "agent_sign_in": sign_in}
         with mock.patch("shutil.which", return_value=None), mock.patch("harness.extensions.require"), \
                 mock.patch("harness.extensions.first", side_effect=hooks.get):
@@ -160,8 +160,7 @@ class SourcesTests(Fresh):
     def test_an_agent_of_the_registry_goes_by_the_name_the_registry_gives_it(self):
         choice = {"provider": "acp:opencode", "model": "default", "name": "OpenCode"}
         with mock.patch("harness.onboarding.prepare_agent"), \
-                mock.patch("harness.runtime.decision.model.package_transport", return_value=object()), \
-                self.answering("ok"):
+                mock.patch("harness.onboarding._declared", return_value={"models": []}):
             onboarding.tryout(self.directory, choice)
         onboarding.choose(self.directory, choice)
         # once connected, its package lists it under that name: the source's name, never the model's
@@ -201,8 +200,7 @@ class TryAndKeepTests(Fresh):
     def test_an_agent_signed_in_here_is_tried_and_kept_without_any_key(self):
         choice = {"provider": "acp:claude-acp", "model": "default"}
         with mock.patch("harness.onboarding.prepare_agent") as prepare, \
-                mock.patch("harness.runtime.decision.model.package_transport", return_value=object()), \
-                self.answering("ok"):
+                mock.patch("harness.onboarding._declared", return_value={"models": []}):
             onboarding.tryout(self.directory, choice)
         prepare.assert_called_once()
         # what is kept is a model of that source, by the model's own name with its effort levels

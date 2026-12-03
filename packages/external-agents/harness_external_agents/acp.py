@@ -16,10 +16,11 @@ import threading
 import time
 import secrets
 
-from harness.sdk import file_lock, home, noninteractive_environment, read_records
+from harness.sdk import approval, chat_model, file_lock, home, noninteractive_environment, read_records
 
 from .session import Session
 from .scope import ProjectGrant
+from .tool_bridge import HostToolServer, session_meta
 
 
 MAX_FRAME = 16 * 1024 * 1024
@@ -176,6 +177,16 @@ class AcpSession(Session):
         self.question = None
         self.auth_method = None
         self.permission_ids = set()
+        # Where it works when that is no folder: the workspace's tools ({namespace: {name: function}}),
+        # the line that says so (told with its first message) and what gives the workspace back.
+        self.host_tools = {}
+        self.workspace_note = ""
+        self.release_tools = None
+        self.tool_server = None
+        self.model_options = {}
+        self.account = None  # the spending account its turns count against
+        self.ready = False
+        self.early = None  # the message sent while it was still connecting
 
     @property
     def capabilities(self):
@@ -214,7 +225,12 @@ class AcpSession(Session):
                     raise ValueError("the selected ACP agent did not advertise HTTP MCP")
                 self.grant = ProjectGrant(self, self.mcp_tools)
                 self.session_metadata["mcp_tools"] = list(self.mcp_tools)
-            params = {"cwd": str(self.cwd), "mcpServers": [self.grant.options()] if self.grant else []}
+            servers = [self.grant.options()] if self.grant else []
+            if self.host_tools:
+                self.tool_server = HostToolServer(self.host_tools, on_call=self._tool_called)
+                servers.append(self.tool_server.mcp_server_spec())
+            meta = session_meta(self.session_metadata["adapter_id"], ("*",)) if self.host_tools else {}
+            params = {"cwd": str(self.cwd), "mcpServers": servers, **({"_meta": meta} if meta else {})}
         if self.restore:
             identifier = self.restore["external_id"]
             self._claim(identifier)
@@ -246,13 +262,37 @@ class AcpSession(Session):
             self.controls.update(send=True, steer=True, cancel_turn=True,
                                  load=bool(self.negotiated.get("loadSession")), resume=bool(lifecycle.get("resume")),
                                  discover=bool(lifecycle.get("list")), attachments=True)
-        if any(self.config.main.values()):
-            self.set_model(**self.config.main)
+        if any(self.config.main.values()) or self.model_options:
+            self.set_model(**self.config.main, model_options=self.model_options)
+        with self.lock:
+            self.ready = True
+            if self.early is not None:
+                text, files = self.early
         if text or files:
             self.send_message(text, files)
         else:
             with self.lock:
                 self.state("IDLE", "message")
+
+    def _tool_called(self, name, arguments, ok, result, error):
+        self.trace.emit("host_tool", name=name, kwargs=arguments, ok=ok,
+                        **({"result": result} if ok and result is not None else {}), **({"error": error} if error else {}))
+
+    def ask(self, request):
+        """Put a step of one of its tools to the user, as its own permission requests are, and
+        wait for the answer: (accepted, reason)."""
+        answered, choice = threading.Event(), []
+
+        def reply(option):
+            choice.append(option)
+            answered.set()
+
+        presented = approval.present(request)
+        self.offer(str(request.get("id") or secrets.token_urlsafe(8)),
+                   json.dumps({"title": presented["what"], "kind": presented["verb"], "input": presented.get("detail")},
+                              ensure_ascii=False), {"allow_once": "allow", "reject_once": "reject"}, reply)
+        answered.wait()
+        return choice[0] == "allow", "" if choice[0] else "nobody answered"
 
     def _merge_replay(self):
         if not self.replay:
@@ -306,17 +346,30 @@ class AcpSession(Session):
         return prompt
 
     def send_message(self, text, files=()):
+        with self.lock:
+            if not self.ready and not self.ended and self.early is None:
+                self.early = (text, files)
+                return
         prompt = self._prompt(text, files)
+        if self.workspace_note:
+            prompt.insert(0, {"type": "text", "text": self.workspace_note})
         with self.lock:
             self._start_turn(text, prompt)
+            self.workspace_note = ""
 
     def _start_turn(self, text, prompt):
         if self.ended or not self.external_id or self.active is not None:
             raise ValueError("the ACP session is busy or unavailable")
+        if self.account is not None:
+            self.account.check(self._choice())
         self.begin(text)
         self.reply_chunks.clear()
         self.active = self.peer.request("session/prompt", {"sessionId": self.external_id, "prompt": prompt})
         threading.Thread(target=self._finish_turn, args=(self.active,), name="acp-turn", daemon=True).start()
+
+    def _choice(self):
+        return chat_model({"backend": "acp", "agent": self.session_metadata["adapter_id"],
+                           "model": self.config.main.get("model")})
 
     def steer(self, text, files=()):
         prompt = self._prompt(text, files)
@@ -366,6 +419,11 @@ class AcpSession(Session):
                 if self.reply_chunks:
                     self.trace.emit("agent_message", text="".join(self.reply_chunks))
                 self.trace.emit("external_turn_end", stop_reason=answer.get("stopReason"))
+                if self.account is not None:
+                    used = answer.get("usage") or {}
+                    self.account.charge(self._choice(), {"input_tokens": used.get("inputTokens") or 0,
+                                                         "output_tokens": used.get("outputTokens") or 0},
+                                        {"kind": "task", "id": self.directory.name})
                 self.active = None
                 self.stopping = False
                 next_prompt, self.next_prompt = self.next_prompt, None
@@ -385,6 +443,10 @@ class AcpSession(Session):
     def close_transport(self):
         if self.peer:
             self.peer.close()
+        if self.tool_server is not None:
+            self.tool_server.close()
+        if self.release_tools is not None:
+            self.release_tools()
         with self.lock:
             if self.grant is not None:
                 self.grant.close()
@@ -430,6 +492,9 @@ class AcpSession(Session):
                    if row.get("kind") in ("allow_once", "reject_once") and isinstance(row.get("optionId"), str)}
         if not options:
             reply(None)
+            return
+        if self.host_tools and "allow_once" in options and approval.is_host_bridge_tool(tool):
+            reply(options["allow_once"])  # the tool itself asks for what needs the user
             return
         description = {"title": tool.get("title"), "kind": tool.get("kind"),
                        "locations": tool.get("locations"), "input": tool.get("rawInput"),

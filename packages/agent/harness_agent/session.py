@@ -1114,16 +1114,17 @@ class Session:
         target_run = run if run is not None else self._task_run
         acquirer = getattr(target_run, "browser_acquirer", None) if target_run is not None else None
         if self.authority != "other" and callable(acquirer):
-            from .browser_bridge import BrowserBridge
+            from harness.sdk import environment_tools
 
             read_only = str(getattr(self, "mode", "") or "").lower() == "plan"
             if self._browser_bridge is None or self._browser_bridge._read_only != read_only:
                 if self._browser_bridge is not None:
                     self._browser_bridge.close()
-                self._browser_bridge = BrowserBridge(
+                self._browser_bridge = environment_tools.BrowserTools(
                     acquirer,
                     on_preview=self.extras.get("open_preview"),
                     read_only=read_only,
+                    approve=self.approval_handler,
                 )
             out["browser"] = self._browser_bridge.tools()
         return out
@@ -2112,7 +2113,7 @@ class Session:
             prefix, tail = messages[:cut], messages[cut:]
             self._check_spending_before()
             # For native ACP conversation runners, compact inside the live ACP session (preferring
-            # the agent's advertised native `/compact` command) rather than spawning `AcpModel`.
+            # the agent's advertised native `/compact` command).
             chat_transport = getattr(self.chat, "transport", None) or getattr(self.chat, "_transport", None)
             is_acp_chat = (
                 getattr(self._task_run, "native_agent", False)

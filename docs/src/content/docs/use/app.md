@@ -10,11 +10,10 @@ the terminal chat (`harness`) shows the same chats.
 
 ## First open
 
-The first time, a welcome lies over the window. It lists what on this computer can be the
-model: an agent signed in here (it runs under your own plan, no key needed), a provider's
-key found in the environment, a model on this computer, or a key you type. Choose one with
-the mouse or the arrow keys and press **Try it** (or Enter): it is asked for one word and
-kept only when it answers. **Choose a model later** lets you look around first; the composer
+The first time, a welcome lies over the window. It lists what there is
+on this computer: an agent signed in here, a provider's key found in the environment, a model on
+this computer, or a key you type. Choose one with the mouse or the arrow keys and press
+**Try it** (or Enter): it is kept only when it answers. **Choose a model later** lets you look around first; the composer
 then says that a model is still to be chosen.
 
 An empty chat offers a few things to say. Click one, or type your own.
@@ -107,8 +106,8 @@ messages.
 
 ## The model of a chat
 
-Three things are kept apart: the **source** is whose account it runs under (an agent signed
-in on this computer runs under your own plan; a provider under its key; or this computer),
+Three things are kept apart: the **source** is whose account it runs under (an agent's
+own sign-in, a provider's key, or this computer),
 the **model** is one of those the source offers, and the **reasoning effort** is one of the
 levels that model has.
 
@@ -204,7 +203,7 @@ added to what was spent.
   each tool with a switch. **Customizations → MCP & Connectors** is the same list with the
   directory beside it.
 - **External agents** are other agents on this computer that speak ACP. One that is signed in
-  can be chosen as a model.
+  can be chosen for a chat and then does its work itself.
 - **Skill sources** are folders, repositories or addresses that hold skills. **Look first**
   reads a source without installing anything.
 

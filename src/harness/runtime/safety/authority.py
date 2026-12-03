@@ -6,8 +6,9 @@ judgement (a refusal reaches it as the outcome "refused" with the reason).
                     package tells the owner's own input from the agent's; the rule is on for
                     every desktop task of an identity and cannot be turned off there)
     approval        sending, publishing, paying, deleting and steps that cannot be undone
-                    run only with the owner's approval; logging in is always left to the
-                    owner (refused)
+                    run only with the owner's approval, except sending (a push) and deleting
+                    in a project folder or SSH workspace the owner connected for it to act in;
+                    logging in is always left to the owner (refused)
     authority       anything beyond the authority of the turn is refused
 
 Authority comes from where a turn came from, never from the prompt. There are two kinds of
@@ -67,11 +68,26 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
             return "refuse", "beyond its authority: only the owner can approve this, and the owner did not ask"
         # Inside an explicitly connected full-autonomy workspace (proactive == "do"),
         # workspace-scoped push/send and file cleanup run directly under the environment's
-        # own hard capability boundaries (e.g. remote branch protection) without nanny popups.
-        if level == "own" and proactive == "do" and own_place and place_kind in ("folder", "ssh") and effect in ("send", "delete"):
+        # own hard capability boundaries (e.g. remote branch protection) without nanny popups,
+        # whether the owner asked for them or it set out to do them itself.
+        if proactive == "do" and own_place and place_kind in ("folder", "ssh") and effect in ("send", "delete"):
             return "allow", ""
         return "approve", f"{verb or 'this action'} is {effect}: it runs only with the owner's approval"
     return "allow", ""
+
+
+def in_mode(verdict, reason, *, mode, effect, verb="") -> tuple:
+    """The verdict on something the owner asked for, in the execution mode they chose
+    (approvals.mode: plan, ask, auto or full)."""
+    if verdict == "refuse":
+        return verdict, reason
+    if mode == "plan" and effect != "read" and verb != "reply":
+        return "refuse", "Plan mode is read-only; switch to Ask, Auto, or Full Access to make changes"
+    if mode == "ask" and effect != "read" and verb != "reply":
+        return "approve", f"Ask mode: approve {verb or 'this action'}"
+    if mode == "full" and verdict == "approve":
+        return "allow", ""
+    return verdict, reason
 
 
 def turn_level(sources) -> str:

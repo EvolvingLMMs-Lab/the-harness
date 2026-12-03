@@ -539,8 +539,8 @@ def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = No
                 cfg = adapter.capabilities.get("config_options") or []
                 option, rows = values(cfg, "model")
                 current = option.get("currentValue") if isinstance(option.get("currentValue"), str) else None
-                # "default" is how a model entry says "what the agent is set to" (AcpModel sets
-                # nothing then): an agent's own option of that value is one of its other models
+                # "default" is how a model entry says "what the agent is set to" (nothing is set
+                # then): an agent's own option of that value is one of its other models
                 # under another name, and is left out.
                 models = [{"id": row["value"], "name": _strip_zw(str(row.get("name") or row["value"])) or row["value"],
                            **({"description": _strip_zw(str(row["description"]))} if row.get("description") else {})}
@@ -657,7 +657,8 @@ def entry_of(choice: dict) -> dict:
 
 
 def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> dict:
-    """Ask the chosen model for one word, as a conversation would: {"seconds", "reply"}.
+    """Ask the chosen model for one word, as a conversation would, or connect to the chosen
+    agent: {"seconds", "reply"}.
     A Problem says why it did not answer and what to do. `key` is one just typed; else
     the one found for the provider is used. Nothing is kept (choose keeps)."""
     from .runtime.decision.model import ChatModel
@@ -669,28 +670,28 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
     provider = providers.PROVIDERS.get(entry["provider"])
     previous = None
     if providers.is_agent(entry["provider"]):
+        # An agent is connected to, not asked: a session of its own says it is ready.
         prepare_agent(entry["provider"], log)
-        if _acp_adapter_factory(entry["provider"]) is not None:
-            log(f"connecting to {name}")
-            started = time.monotonic()
-            try:
-                found = _declared(entry["provider"], entry["model"])
-                wanted = entry["model"]
-                if wanted and wanted != "default" and found.get("models"):
-                    from . import model_list
+        log(f"connecting to {name}")
+        started = time.monotonic()
+        try:
+            found = _declared(entry["provider"], entry["model"])
+            wanted = entry["model"]
+            if wanted and wanted != "default" and found.get("models"):
+                from . import model_list
 
-                    ids = {row["id"] for row in found["models"]}
-                    parsed = model_list.parse_legacy_cursor_model(wanted)
-                    base = parsed[0] if parsed else wanted
-                    if base not in ids and model_list.resolve_acp_model_choice(base, found["models"]) is None:
-                        raise ValueError(f"{name} offers no model {wanted!r}: choose one of {', '.join(sorted(ids))}")
-                _cache_offered(entry["provider"], wanted, found)
-            except Problem:
-                raise
-            except Exception as error:  # noqa: BLE001 - whatever the probe raised is explained
-                raise refused(entry, name, error) from None
-            return {"seconds": round(time.monotonic() - started, 1), "reply": "ok"}
-    elif provider is not None and provider.key_env:
+                ids = {row["id"] for row in found["models"]}
+                parsed = model_list.parse_legacy_cursor_model(wanted)
+                base = parsed[0] if parsed else wanted
+                if base not in ids and model_list.resolve_acp_model_choice(base, found["models"]) is None:
+                    raise ValueError(f"{name} offers no model {wanted!r}: choose one of {', '.join(sorted(ids))}")
+            _cache_offered(entry["provider"], wanted, found)
+        except Problem:
+            raise
+        except Exception as error:  # noqa: BLE001 - whatever the probe raised is explained
+            raise refused(entry, name, error) from None
+        return {"seconds": round(time.monotonic() - started, 1), "reply": "ok"}
+    if provider is not None and provider.key_env:
         Credentials(Path(directory), [provider.key_env]).load()
         key = (key or "").strip() or os.environ.get(provider.key_env) or ""
         if providers.requires_key(provider.id) and not key:
@@ -725,7 +726,7 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
 
 
 def prepare_agent(provider: str, log) -> None:
-    """Have what an ACP agent as the model needs: the package that speaks ACP (installed on
+    """Have what an ACP agent needs: the package that speaks ACP (installed on
     first use, as packages.auto_install says) and the agent's adapter from the ACP Registry."""
     from .extensions import first, require
 
@@ -734,14 +735,14 @@ def prepare_agent(provider: str, log) -> None:
     if known is not None and not known.standalone and providers.which_agent(known.executable) is None:
         # its adapter goes through the agent's own command line and sign-in on this computer
         raise Problem(f"{known.name} is not installed on this computer", known.setup, code="agent_missing")
-    if first("model_backend") is None:
+    if first("conversation_runner") is None:
         log("installing the package that connects agents (external-agents)")
     try:
-        require("model_backend", "commands", "agents")
+        require("conversation_runner", "commands", "agents")
         ready = first("agent_ready")
         if ready is None:
-            # The package is one from before an agent could be the model: it would be started
-            # without its adapter, and say something of its own that helps nobody.
+            # The package is one from before agents were installed on first use: it would be
+            # started without its adapter, and say something of its own that helps nobody.
             raise Problem("the package that connects agents (external-agents) is older than this version of "
                           "The Harness", "the-harness install --update external-agents, then start The Harness again",
                           code="package_old")

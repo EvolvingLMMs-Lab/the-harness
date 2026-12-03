@@ -32,7 +32,7 @@ from pathlib import Path
 import sys
 from harness.sdk import providers, model_list
 from harness.sdk import data
-from harness.sdk import ChatModel
+from harness.sdk import chat_model
 from harness.sdk import Credentials, Settings
 from harness.sdk import SpendingLimit, spending
 from . import state
@@ -46,12 +46,12 @@ COMMANDS += TAKE
 
 
 def model_config(identifier=None) -> dict:
-    """The model role (ChatModel's configuration) of the model list's entry `identifier`
+    """The model role (chat_model's configuration) of the model list's entry `identifier`
     (None: the default model), as the settings stand now."""
     directory = data()
     Credentials(directory).load()
     chosen = model_list.select(directory, identifier, native=True) or providers.load(directory)
-    # A provider's model, or an agent signed in here that answers as the model (acp:<id>).
+    # A provider's model, or an agent signed in here that runs its own turns (acp:<id>).
     if chosen.get("provider") not in providers.PROVIDERS and not providers.is_agent(chosen.get("provider")):
         raise ValueError("the persistent agent requires an enabled language model")
     advanced = dict(Settings(directory).get()["model"])
@@ -65,7 +65,7 @@ def model_config(identifier=None) -> dict:
 
 
 def model(identifier=None):
-    return ChatModel(model_config(identifier))
+    return chat_model(model_config(identifier))
 
 
 def interactive() -> bool:

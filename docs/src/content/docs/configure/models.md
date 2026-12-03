@@ -3,9 +3,9 @@ title: "Models and providers"
 description: "Connect a hosted model from any provider, or a model you run yourself, and choose which model does what."
 ---
 
-A model comes from one of three kinds of source, and any of them alone is enough: an agent's
-command line that is signed in on this computer (Claude Code, Codex, Gemini CLI, Grok and others: it runs under your own
-plan, no key), a provider's API key, or a model that runs on this computer.
+A conversation works with a model or with an agent, and either alone is enough: a provider's
+API key, a model that runs on this computer, or an agent that is signed in here (Claude Code,
+Codex, Gemini CLI, Grok and others), which [does the work itself](#an-agent-that-works-on-its-own).
 
 Three things are kept apart everywhere: the **source** (whose account it runs under), the
 **model** (one of those the source offers) and the **reasoning effort** (one of the levels
@@ -42,10 +42,10 @@ count that model's calls; without prices they count against its daily calls inst
 
 ## Set up and change the model
 
-The first run of `harness` (and of the app) lists what on this computer can be the model:
+The first run of `harness` (and of the app) lists what there is on this computer:
 agents that are signed in here, keys found in the environment or kept before, local
-models, and a provider to add by hand. The one you choose is asked for one word and kept
-only when it answers. `the-harness setup` runs the first run again, `the-harness model` changes the
+models, and a provider to add by hand. A model you choose is asked for one word and an agent
+is connected to; it is kept only when that works. `the-harness setup` runs the first run again, `the-harness model` changes the
 model only, and `the-harness model --list` prints what was found as JSON. A provider and its
 key are kept in `~/.harness/config.toml`:
 
@@ -166,13 +166,21 @@ max_output_tokens = 2048
 
 [Services](/docs/configure/services/) describes how services start and stop.
 
-## A coding agent as the model
+## An agent that works on its own
 
-An agent that speaks the Agent Client Protocol (Claude Code, Codex and the others of the
-ACP Registry) can be the model. The Harness agent then decides with it like with any
-other model: the same programs, workspaces, learning and libraries. The agent signs in
-its own way, so a subscription works without a provider key. The Harness starts the agent
-you are signed in to and talks to it; it never reads or keeps the agent's sign-in.
+Claude Code, Codex and every other agent that speaks the Agent Client Protocol (ACP) can be
+chosen where a model is. It then does the work itself, with its own prompt, tools, sign-in and
+model calls. The Harness starts the agent you are signed in to, sends it your messages and shows
+what it does; it never reads or keeps the agent's sign-in, and never calls it as a model.
+
+What the agent lacks is the environment a conversation works in, so it gets that as tools: a
+background browser, this computer's desktop, a project on another machine over SSH, or a space.
+Their steps pass the same [safety layer](/docs/concepts/resident-agent/#who-can-direct-it-the-safety-layer)
+as everyone's. In a project folder it uses its own tools.
+
+Programs that keep running while the model thinks, reactive rules, learning libraries and budgets
+belong to The Harness's own agent. A task that asks for them (`--library`, `--learn`, a budget)
+needs a model with an API key or a local one.
 
 Claude Code, Codex, Gemini CLI and Grok are always listed by the first run, `the-harness model`
 and **Settings → Model**, each with its state, and **More agents…** in the same list offers
@@ -209,20 +217,13 @@ offers for its model and reasoning options:
 the-harness run "Rename the photos by date" --folder ./photos --model MODEL
 ```
 
-Each call is one turn of a session of the agent, and its text is the reply. The agent
-does nothing itself: it gets an empty directory, no client capabilities and, where it
-accepts that, no built-in tools; its requests for permission are refused, and a turn in
-which it starts a tool of its own fails. A call that continues the conversation sends
-only the new messages to the agent's session. A call with a shortened or rewritten
-history, or a second call at the same time, takes a session of its own with the whole
-conversation.
+`the-harness run --continue` goes on with the agent's own session.
 
-What an agent reports as cost is the list price of the call under your plan, not a charge:
-a spending account counts the call against the day's calls and keeps the reported amount
-beside it. Images go to agents that say they read them.
+What an agent reports as cost is a list price, not a charge: a spending account counts the
+turn against the day's calls and keeps the reported amount beside it.
 
-`--agent acp:ACP_REGISTRY_ID` is a different thing: the agent's own conversation in a
-folder, with its own tools ([external coding sessions](/docs/use/sessions/#external-coding-sessions)).
+`--agent acp:ACP_REGISTRY_ID` starts the same kind of session by the agent's name, in a folder
+([external coding sessions](/docs/use/sessions/#external-coding-sessions)).
 
 ## Models that read no images
 

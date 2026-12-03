@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -17,7 +16,6 @@ from harness_agent.life import Life
 from harness_agent.state import Identity
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
-from harness_external_agents.model import AcpModel
 
 
 # Real stdio ACP v1 stub mirroring Cursor's parameterizedModelPicker + Claude's speed/model_config options.
@@ -127,7 +125,7 @@ for line in sys.stdin:
 """
 
 
-class AcpModelConfigOptionsTests(unittest.TestCase):
+class AgentConfigOptionsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.tmp.name)
@@ -137,66 +135,6 @@ class AcpModelConfigOptionsTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def test_acp_model_negotiates_parameterized_options_switches_models_and_migrates_legacy_brackets(self):
-        # 1. Switch from default grok-4.7 -> claude-opus-5, then apply its model-specific options
-        #    (thinking=false, context=1m, fast=true, effort=medium) via refreshed configOptions.
-        model = AcpModel(
-            {
-                "agent": "acp:cursor",
-                "model": "claude-opus-5",
-                "reasoning_effort": "medium",
-                "model_options": {"thinking": "false", "context": "1m", "fast": "true"},
-            },
-            self.argv,
-        )
-        try:
-            reply = model("", {}, {"messages": [{"role": "user", "content": "ping"}]}, 30)
-            info = json.loads(reply["choices"][0]["message"]["content"])
-            self.assertEqual(info["model"], "claude-opus-5")
-            self.assertEqual(
-                info["opts"],
-                {"thinking": "false", "context": "1m", "effort": "medium", "fast": "true"},
-            )
-            # Context window is seeded from `context=1m` -> 1_000_000
-            conv = next(iter(model.sessions.values()))
-            self.assertEqual(conv.window, 1_000_000)
-        finally:
-            model.close()
-
-        # 2. Legacy bracket-encoded Cursor ID ("grok-4.7[context=500k,reasoning_effort=xhigh,fast=false]")
-        #    works seamlessly with parameterizedModelPicker enabled, and explicit overrides win.
-        legacy = AcpModel(
-            {
-                "agent": "acp:cursor",
-                "model": "grok-4.7[context=500k,reasoning_effort=xhigh,fast=false]",
-                "model_options": {"fast": "true"},
-            },
-            self.argv,
-        )
-        try:
-            reply = legacy("", {}, {"messages": [{"role": "user", "content": "ping"}]}, 30)
-            info = json.loads(reply["choices"][0]["message"]["content"])
-            self.assertEqual(info["model"], "grok-4.7")
-            self.assertEqual(
-                info["opts"],
-                {"context": "500k", "reasoning_effort": "xhigh", "fast": "true"},
-            )
-            conv = next(iter(legacy.sessions.values()))
-            self.assertEqual(conv.window, 500_000)
-        finally:
-            legacy.close()
-
-        # 3. Unknown or unsupported option for a minimal model (gpt-5-mini) fails loudly.
-        bad = AcpModel(
-            {"agent": "acp:cursor", "model": "gpt-5-mini", "model_options": {"fast": "true"}},
-            self.argv,
-        )
-        try:
-            with self.assertRaises(ValueError):
-                bad("", {}, {"messages": [{"role": "user", "content": "ping"}]}, 30)
-        finally:
-            bad.close()
 
     def test_onboarding_discovers_all_non_mode_config_options_and_normalizes_legacy_entries(self):
         class FakeModule:
@@ -455,7 +393,7 @@ class AcpModelConfigOptionsTests(unittest.TestCase):
             onboarding._OFFERED.clear()
 
 
-class AcpModelAliasResolutionTests(unittest.TestCase):
+class AgentModelAliasTests(unittest.TestCase):
     """Regression tests for ACP adapters (e.g. claude-acp) whose session/new returns
     a concrete versioned model ID ('claude-fable-5-2[1m]') while session/resume exposes
     the family alias ('fable') with the same display name ('Fable 5.2')."""

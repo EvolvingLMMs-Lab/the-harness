@@ -5,9 +5,8 @@ description: "From install to a finished task on your own computer: connect a mo
 
 This page takes you from a fresh install to a finished task. The agent works in a
 background browser of its own, which you choose when the conversation starts, and never
-touches your mouse, keyboard or windows. You need Python 3.11 or newer, Google Chrome, and a model: Claude Code, Codex, Gemini CLI, Grok or another agent signed in
-on this computer (it runs under your own plan, no key), a key for a model provider, or a
-model on this computer. [Models and providers](/docs/configure/models/) lists them all.
+touches your mouse, keyboard or windows. You need Python 3.11 or newer, Google Chrome, and one of these: a key for a model provider, a
+model on this computer, or an agent signed in here (Claude Code, Codex, Gemini CLI, Grok and others). [Models and providers](/docs/configure/models/) lists them all.
 
 ## 1. Install and connect a model
 
@@ -16,7 +15,7 @@ npm install -g @lmmslab/harness   # or: pip install the-harness
 the-harness
 ```
 
-The first run looks at what is on this computer and lists what can be the model:
+The first run looks at what is on this computer and lists it:
 
 ```text
 The Harness

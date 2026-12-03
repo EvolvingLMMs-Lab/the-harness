@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,40 +12,6 @@ import helpers  # noqa: F401
 from harness_agent import commands as slash_commands
 from harness_agent.life import Life
 from harness_agent.state import Identity
-from harness_external_agents.model import AcpModel
-
-
-ACP_COMMANDS_STUB = r"""
-import json, sys
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-for line in sys.stdin:
-    msg = json.loads(line)
-    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
-    if method == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
-    elif method == "session/new":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-cmd"}})
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {
-            "sessionId": "s-cmd",
-            "update": {
-                "sessionUpdate": "available_commands_update",
-                "availableCommands": [
-                    {"name": "cursor-fix", "description": "Fix lint issues in workspace", "input": {"hint": "<path>"}},
-                    {"name": "review", "description": "Duplicate of builtin review"},
-                ],
-            },
-        }})
-    elif method == "session/prompt":
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {
-            "sessionId": "s-cmd",
-            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}},
-        }})
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-"""
 
 
 class FakeReply:
@@ -120,16 +85,9 @@ class SlashCommandsTests(unittest.TestCase):
         (p_cursor / ".hidden.md").write_text("hidden", encoding="utf-8")
         (p_cursor / "empty.md").write_text("   \n", encoding="utf-8")
 
-        # 3. Live ACP available_commands_update through real AcpModel stdio peer
-        stub = self.root / "acp_cmd_stub.py"
-        stub.write_text(ACP_COMMANDS_STUB, encoding="utf-8")
-        acp_model = AcpModel({"agent": "acp:cursor"}, [sys.executable, str(stub)])
-        try:
-            acp_model("", {}, {"messages": [{"role": "user", "content": "hi"}]}, 15)
-            acp_cmds = list(acp_model.available_commands)
-        finally:
-            acp_model.close()
-        self.assertEqual([c["name"] for c in acp_cmds], ["cursor-fix", "review"])
+        # 3. The commands an agent advertised in its session
+        acp_cmds = [{"name": "cursor-fix", "description": "Fix lint issues in workspace", "input": {"hint": "<path>"}},
+                    {"name": "review", "description": "Duplicate of builtin review"}]
 
         with patch.object(slash_commands, "harness_home", return_value=self.fake_home / ".harness"), \
              patch.object(slash_commands.Path, "home", return_value=self.fake_home):

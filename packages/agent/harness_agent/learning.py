@@ -301,8 +301,8 @@ class Learning:
         return holds(node["when"], {**view, "event": None})
 
     def _uses_acp_backend(self) -> bool:
-        """True when background learning would fall back to an ACP subscription backend
-        instead of a configured HTTP/local model (never spawn hidden AcpModel batch jobs)."""
+        """True when the identity's model is an agent that runs its own turns: it is no model
+        to call, so background learning waits for a configured one."""
         if getattr(self.life, "review_model", None):
             return False
         chosen = self.identity.effective().get("learning.review_model") or self.identity.model_entry()
@@ -348,7 +348,7 @@ class Learning:
     def run_review_async(self, chat) -> None:
         """Start the background quiet review for `chat` (called by T_0's builtin.review skill).
         Uses lightweight HTTP review when available, or a silent reflection wake on the resident
-        chat session for ACP backends without spawning hidden AcpModel batch processes."""
+        chat session of an agent that runs its own turns."""
         with self._lock:
             popped = self.reviews.pop(chat, None)
             if popped is not None:
@@ -421,11 +421,6 @@ class Learning:
             return {"propose": "nothing"}
         account = self.identity.account()
         model = self._model()
-        transport = getattr(model, "transport", None) or getattr(model, "_transport", None)
-        if not getattr(self.life, "review_model", None) and (
-            getattr(model, "backend", None) == "acp" or bool(getattr(transport, "plan", False))
-        ):
-            return {"propose": "nothing"}
         refused = account.refusal(model, whose="own")
         if refused:
             raise SpendingLimit(refused)

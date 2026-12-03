@@ -250,13 +250,8 @@ class TaskRun:
             else None
         )
         self._turn_replies = 0
-        self._owns_chat = chat is None
-        self._owns_verifier = verifier is None
         self.trace = Trace(directory, EVENTS, append=restore is not None)
         self._restore = restore
-        self._backend_session: dict | None = (
-            dict(restore["backend_session"]) if isinstance((restore or {}).get("backend_session"), dict) else None
-        )
         if restore is not None:
             # Its last summary said it had ended: it is open again, so nothing takes it for ended.
             write_json(directory / "summary.json", {**(restore.get("summary") or {}), "open": True})
@@ -500,7 +495,7 @@ class TaskRun:
         """Change the main model (another id of its provider) or its reasoning effort (EFFORTS,
         "" for the provider's default; runtime.thinking still bounds it) from its next call on:
         a model_changed record. Returns the model and effort now."""
-        from harness.runtime.decision.model import BUILT_IN, ChatModel
+        from harness.runtime.decision.model import ChatModel
 
         main = dict(self.config.main)
         if model:
@@ -522,20 +517,11 @@ class TaskRun:
             if chat is not None:
                 if not isinstance(chat, ChatModel):
                     raise ValueError("this conversation's model is not one a model id names")
-                # Its connection as it is (a provider's transport), with the new role; a
-                # package's backend (an ACP agent) is made for its role.
-                packaged = chat.packaged or main.get("backend", "openrouter") not in BUILT_IN
-                chat = ChatModel(main, transport=None if packaged else chat.transport)
+                # Its connection as it is (a provider's transport), with the new role.
+                chat = ChatModel(main, transport=chat.transport)
             self.config.main = main
             if chat is not None:
-                replaced, self.chat = self.chat, chat
-                if replaced.packaged and self._owns_chat:
-                    replaced.close()
-                elif self._backend_session is not None:
-                    release = getattr(replaced, "release_session", None)
-                    if callable(release):
-                        release(self._backend_session)
-                self._owns_chat = True
+                self.chat = chat
         changed = {"model": main["model"], "reasoning_effort": main.get("reasoning_effort")}
         self.trace.emit("model_changed", **changed)
         return changed
@@ -3177,7 +3163,6 @@ class TaskRun:
                 "units": [unit_text(identifier, unit, printed=False) for identifier, unit in self._units.items()],
                 "turns": self._turns, "replied": self._replied_at, "summary": self.summary,
                 "guides": self._guides_read,
-                **({"backend_session": self._backend_session} if self._backend_session is not None else {}),
             }, ensure_ascii=False)
         atomic_write(self.directory / CONVERSATION_FILE, kept)
 
@@ -4582,7 +4567,6 @@ class TaskRun:
             chat, "streams_text", False) else {}
         if isinstance(chat, ChatModel):
             options["cancellation"] = thought.cancellation
-            options["session_state"] = self._backend_session if self._backend_session is not None else {}
             if thought.tools is not None:
                 options["tools"] = thought.tools
         else:
@@ -4591,8 +4575,6 @@ class TaskRun:
                 has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
                 if "cancellation" in params or has_var_kw:
                     options["cancellation"] = thought.cancellation
-                if "session_state" in params or has_var_kw:
-                    options["session_state"] = self._backend_session if self._backend_session is not None else {}
                 if thought.tools is not None and ("tools" in params or has_var_kw):
                     options["tools"] = thought.tools
             except (TypeError, ValueError):
@@ -4613,10 +4595,6 @@ class TaskRun:
             reply = chat.complete(thought.system, msgs_for_call, **options)
             if active_prefill and getattr(reply, "text", None) and not str(reply.text).startswith(active_prefill):
                 reply.text = active_prefill + str(reply.text)
-            state = getattr(reply, "session_state", None)
-            if isinstance(state, dict):
-                with self._condition:
-                    self._backend_session = dict(state)
             end.update(output_tokens=reply.usage.get("output_tokens"))
             return reply
 
@@ -4743,27 +4721,6 @@ class TaskRun:
                 trace.emit("cleanup_error", message=f"kernel: {type(error).__name__}: {error}")
         if self.environments is not None:
             self.environments.close()
-        if self.chat is not None:
-            # Only close a package backend process when this TaskRun created/owns it; a shared
-            # resident ChatModel stays alive for other chats while this conversation releases its
-            # own backend session (e.g. ACP session/close; persisted handle stays in conversation.json).
-            if self._owns_chat and getattr(self.chat, "packaged", False):
-                try:
-                    self.chat.close()
-                except Exception as error:
-                    trace.emit("cleanup_error", message=f"model: {type(error).__name__}: {error}")
-            elif self._backend_session is not None:
-                release = getattr(self.chat, "release_session", None)
-                if callable(release):
-                    try:
-                        release(self._backend_session)
-                    except Exception as error:
-                        trace.emit("cleanup_error", message=f"model session: {type(error).__name__}: {error}")
-        if self.verifier is not None and self._owns_verifier and getattr(self.verifier, "packaged", False):
-            try:
-                self.verifier.close()
-            except Exception as error:
-                trace.emit("cleanup_error", message=f"verifier: {type(error).__name__}: {error}")
         if self._inbound is not None:
             try:
                 self._inbound.close()

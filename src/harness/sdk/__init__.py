@@ -200,6 +200,8 @@ _NAMES = {
     "onboarding": "harness.onboarding",
     # What the user connects: MCP servers and external agents (list, add, remove, test).
     "connectors": "harness.host.connectors",
+    # The environments of this computer as tools of an agent that works on its own.
+    "environment_tools": "harness.host.environment_tools",
     "RemoteConversation": "harness.host.client:RemoteConversation",
     # Paths.
     "ROOT": "harness.paths:ROOT",
@@ -262,6 +264,7 @@ _NAMES = {
     "saved_conversation": "harness.runtime.task.run:saved",
     "think": "harness.runtime.decision.thoughts:think",
     "ChatModel": "harness.runtime.decision.model:ChatModel",
+    "chat_model": "harness.runtime.decision.model:chat_model",
     "USAGE": "harness.runtime.decision.model:USAGE",
     "add_usage": "harness.runtime.decision.model:add_usage",
     "json_list": "harness.runtime.decision.protocol:json_list",
@@ -288,6 +291,7 @@ _NAMES = {
     "format": "harness.core.format",
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",
+    "authority": "harness.runtime.safety.authority",
     "run_name": "harness.core.episodes:new_name",
     # Agents: the trace a sub-agent of another harness writes; any trace, read.
     "Trace": "harness.core.trace:Trace",

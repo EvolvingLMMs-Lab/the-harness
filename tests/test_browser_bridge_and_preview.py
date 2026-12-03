@@ -1,4 +1,4 @@
-"""Regression & contract tests for multimodal MCP image bridge, BrowserBridge, and in-app preview."""
+"""Regression & contract tests for multimodal MCP image bridge, BrowserTools, and in-app preview."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness_agent.browser_bridge import BrowserBridge, validate_http_url
+from harness.host.environment_tools import BrowserTools, validate_http_url
 from harness_agent.chats import Chats
 from harness_agent.life import Life
 from harness_agent.state import Identity
@@ -133,7 +133,7 @@ class TestMultimodalMcpBridge(unittest.TestCase):
             server.close()
 
 
-class TestBrowserBridge(unittest.TestCase):
+class TestBrowserTools(unittest.TestCase):
     def test_lazy_acquire_open_look_read_elements_act_and_close(self):
         acquired = []
         released = []
@@ -144,7 +144,7 @@ class TestBrowserBridge(unittest.TestCase):
             acquired.append(env)
             return env, (lambda: released.append(True))
 
-        bridge = BrowserBridge(acquire, on_preview=previews.append)
+        bridge = BrowserTools(acquire, on_preview=previews.append)
         self.assertFalse(bridge.active)
         self.assertEqual(len(acquired), 0)
 
@@ -194,14 +194,14 @@ class TestBrowserBridge(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_http_url(bad)
 
-        bridge = BrowserBridge(lambda: (_FakeBrowserEnv(), lambda: None), read_only=True)
+        bridge = BrowserTools(lambda: (_FakeBrowserEnv(), lambda: None), read_only=True)
         tools = bridge.tools()
         self.assertNotIn("act", tools)
         with self.assertRaises(ValueError):
             bridge.act(action="click", id="e1")
 
     def test_browser_tools_fit_under_mcp_schema_budget(self):
-        bridge = BrowserBridge(lambda: (_FakeBrowserEnv(), lambda: None))
+        bridge = BrowserTools(lambda: (_FakeBrowserEnv(), lambda: None))
         server = HostToolServer({"browser": bridge.tools()})
         try:
             descs = server.list_descriptors()

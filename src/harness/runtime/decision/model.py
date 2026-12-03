@@ -49,19 +49,16 @@ class ChatReply:
     tool_calls: list[dict] = field(default_factory=list)
     # What the provider attached to the reply (the pages a web search cited: url_citation).
     annotations: list = field(default_factory=list)
-    # Opaque JSON-serializable session handle owned 1:1 by a conversation (e.g. ACP sessionId).
-    session_state: dict | None = None
 
 
 # The keys of a model role (configs/models/<name>.toml: [main], [vlm], [pointer],
 # [verifier]). Documentation; ChatModel reads them.
 MODEL_KEYS = {
     "service": "a service of the deploy instead of a hosted model: its client config, with this role's keys on top",
-    "backend": "openrouter (default), openai_chat (any OpenAI-compatible server) or one a package provides "
-               "(acp: an ACP agent answers as the model, the external-agents package)",
+    "backend": "openrouter (default), openai_chat (any OpenAI-compatible server), or acp: an agent that runs its "
+               "own turns (AgentChoice), which only a conversation's agent can be",
     "agent": "acp: the agent, acp:<id> as the-harness agents list names it",
     "mode": "acp: the agent's session mode (default: the first it offers that asks before it acts)",
-    "session_meta": "acp: fields added to the _meta of the agent's new sessions",
     "model_options": "acp: extra session/set_config_option values ({config_id: value}, e.g. context, fast, thinking)",
     "model": "the model id",
     "base_url": "openai_chat: the server's URL, e.g. http://127.0.0.1:8800/v1",
@@ -203,35 +200,48 @@ def marks_cache(model: str) -> bool:
     return model.startswith("anthropic/") or "qwen" in model.lower()
 
 
-def package_transport(config: dict):
-    """The transport of a backend a package provides (extensions.py model_backend)."""
-    from harness.extensions import modules
+class AgentChoice:
+    """An agent chosen where a model is chosen (Claude Code, Codex, any other that speaks ACP).
+    It runs its own turns with its own prompt and tools (extensions.py conversation_runner), so
+    it is never called as a model; this says which one it is and that it runs under its user's
+    own plan (spending.py)."""
 
-    for module in modules():
-        factory = getattr(module, "model_backend", None)
-        transport = factory(config) if factory else None
-        if transport is not None:
-            return transport
-    backend = config.get("backend")
-    raise ValueError(f"no installed package provides the {backend} model backend"
-                     + (": the-harness install external-agents" if backend == "acp" else ""))
+    provider = backend = "acp"
+    plan = True
+    base_url = None
+    streams_text = uses_native_tools = False
+
+    def __init__(self, config: dict):
+        self.model = config["model"]
+        self.agent = config.get("agent")
+        self.reasoning_effort = config.get("reasoning_effort")
+        self.context_window = config.get("context_window")
+        self.prices: dict = {}
+
+    def complete(self, *_args, **_options):
+        raise ValueError(f"{str(self.agent or 'this agent').removeprefix('acp:')} works on its own and cannot be "
+                         "called as a model: choose a model with an API key or a local one")
+
+    def close(self) -> None:
+        pass
+
+
+def chat_model(config: dict):
+    """What the role `config` (MODEL_KEYS) names: a ChatModel, or the AgentChoice of an agent."""
+    return AgentChoice(config) if config.get("backend") == "acp" else ChatModel(config)
 
 
 class ChatModel:
-    """A Chat Completions client for one model role (MODEL_KEYS): OpenRouter, an
-    OpenAI-compatible server, or a backend of a package, which answers the same request
-    (package_transport). The openrouter backend needs its key in the environment;
+    """A Chat Completions client for one model role (MODEL_KEYS): OpenRouter or an
+    OpenAI-compatible server. The openrouter backend needs its key in the environment;
     `transport` replaces the HTTP call (tests)."""
 
     def __init__(self, config: dict, transport=None):
         self.provider = config.get("backend", "openrouter")
-        self.packaged = self.provider not in BUILT_IN
-        if self.packaged and transport is None:
-            transport = package_transport(config)
+        if self.provider not in BUILT_IN:
+            raise ValueError(f"{str(config.get('agent') or self.provider).removeprefix('acp:')} works on its own and "
+                             "cannot be called as a model: choose a model with an API key or a local one")
         self.model = config["model"]
-        # Its calls go against a plan the user has (an agent signed in here that answers as
-        # the model): they have no price of their own (spending.py).
-        self.plan = bool(getattr(transport, "plan", False))
         # A URL in base_url_env is resolved with the agent (config/agent.py _role).
         self.base_url = config.get("base_url")
         if self.provider == "openai_chat" and not self.base_url:
@@ -247,7 +257,7 @@ class ChatModel:
             if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and int(raw_win) > 0
             else None
         )
-        self.url = "" if self.packaged else chat_url(self.provider, self.base_url)
+        self.url = chat_url(self.provider, self.base_url)
         self.timeout = float(config.get("timeout_seconds", 300.0))
         self.max_output_tokens = int(config.get("max_output_tokens", 8192))
         self.max_tokens_key = str(config.get("max_tokens_key") or "max_tokens")
@@ -277,8 +287,6 @@ class ChatModel:
     @property
     def uses_native_tools(self) -> bool:
         """Whether this model should receive OpenAI-format `tools=[...]` instead of XML tags."""
-        if self.packaged:
-            return False
         return uses_native_tools_config({
             "backend": self.provider,
             "model": self.model,
@@ -343,17 +351,10 @@ class ChatModel:
         return payload
 
     def close(self) -> None:
-        """Let go of what the transport holds (a package backend's process; nothing for HTTP)."""
+        """Let go of what the transport holds (nothing for HTTP)."""
         close = getattr(self.transport, "close", None)
         if callable(close):
             close()
-
-    def release_session(self, session_state: dict | None) -> None:
-        """Release one conversation's active backend session handle (e.g. ACP session/close on
-        hibernation) without tearing down a shared transport process."""
-        release = getattr(self.transport, "release_session", None)
-        if callable(release) and session_state:
-            release(session_state)
 
     @property
     def streams_text(self) -> bool:
@@ -361,8 +362,7 @@ class ChatModel:
         return self.stream and self.transport is sse_transport or bool(getattr(self.transport, "streams_text", False))
 
     def complete(self, system: str, messages: list[dict], on_text=None, *,
-                 cancellation=None, session_state: dict | None = None,
-                 tools: list[dict] | None = None) -> ChatReply:
+                 cancellation=None, tools: list[dict] | None = None) -> ChatReply:
         """One completion of `messages` under `system`, starting an on-demand service through
         the broker first. Failed requests are retried (`retries` times, or until
         `retry_seconds` have passed), except client errors other than HTTP 429; the last
@@ -404,9 +404,7 @@ class ChatModel:
                                       **({"cancellation": cancellation} if cancellation is not None
                                          and (self.transport in (sse_transport, urllib_transport)
                                               or getattr(self.transport, "cancellable", False)) else {}),
-                                      **({"on_text": on_text} if on_text is not None and self.streams_text else {}),
-                                      **({"session_state": session_state} if session_state is not None
-                                         and getattr(self.transport, "stateful_session", False) else {}))
+                                      **({"on_text": on_text} if on_text is not None and self.streams_text else {}))
             except Exception as error:
                 if cancellation is not None:
                     cancellation.check()
@@ -447,15 +445,11 @@ class ChatModel:
                        # What of the input came from the provider's cache, where it says.
                        **({"cached_tokens": usage["prompt_tokens_details"]["cached_tokens"]}
                           if (usage.get("prompt_tokens_details") or {}).get("cached_tokens") is not None else {}),
-                       # An ACP agent: whether its session went on or a new one took the whole conversation,
-                       # and the tokens its model can read at most, where it says.
-                       **({"session": usage["session"]} if usage.get("session") else {}),
                        **({"context_tokens": int(usage["context_tokens"])}
                           if usage.get("context_tokens") is not None else {}),
                        **({"context_window": int(resolved_window)} if resolved_window else {})},
                 response_id=body.get("id"),
                 seconds=time.perf_counter() - started,
-                session_state=body.get("session_state") if isinstance(body.get("session_state"), dict) else None,
             )
 
 
