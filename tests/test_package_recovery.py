@@ -1,6 +1,7 @@
 """Offline regressions for package ownership, compatible updates and release contracts."""
 from pathlib import Path
 import os
+import re
 import shutil
 import stat
 from unittest import mock
@@ -11,6 +12,10 @@ from harness.packages import manifest, state
 from harness.packages.manager import PackageBusy, Packages
 from harness.packages.registry import Registry, RegistryError, publish
 from harness.packages.resolve import ResolveError
+
+# The computer package of this repository, and the range that what people are told to install names.
+COMPUTER = manifest.load(ROOT / "packages/computer").version
+CURRENT = f"^{COMPUTER.rpartition('.')[0]}"
 
 
 class PackageRecoveryTests(Temporary):
@@ -349,12 +354,12 @@ class PackageRecoveryTests(Temporary):
         with mock.patch("harness.packages.manager.harness_version", return_value="0.81.1"):
             manager.install(["browser"], log=self.quiet)
         manager.enabled()
-        self.assertIn("the-harness install computer@^0.9 browser", manager.problems["computer"])
-        self.publish("computer", "0.9.0")
-        self.publish("browser", "0.5.2", depends={"computer": "^0.9"})
+        self.assertIn(f"the-harness install computer@{CURRENT} browser", manager.problems["computer"])
+        self.publish("computer", COMPUTER)
+        self.publish("browser", "0.5.2", depends={"computer": CURRENT})
         manager = self.fresh()
-        manager.install(["computer@^0.9", "browser"], log=self.quiet)
-        self.assertEqual(manager.user().packages["computer"].version, "0.9.0")
+        manager.install([f"computer@{CURRENT}", "browser"], log=self.quiet)
+        self.assertEqual(manager.user().packages["computer"].version, COMPUTER)
         self.assertEqual(manager.user().packages["browser"].version, "0.5.2")
 
     def test_project_update_changes_lock_without_declaring_indirect_dependencies(self):
@@ -388,15 +393,15 @@ class PackageRecoveryTests(Temporary):
         browser = manifest.load(ROOT / "packages/browser")
         # A computer from before the dispatch protocol, and the one the browser here depends on.
         self.publish("computer", "0.7.3")
-        self.publish("computer", "0.9.0")
+        self.publish("computer", COMPUTER)
         manager = self.fresh()
-        manager.install(["computer@^0.9"], log=self.quiet)
+        manager.install([f"computer@{CURRENT}"], log=self.quiet)
         manager.install([str(browser.path)], consent=lambda _: True, log=self.quiet)
-        self.assertEqual(manager.user().packages["computer"].version, "0.9.0")
+        self.assertEqual(manager.user().packages["computer"].version, COMPUTER)
         old = make_package(self.root / "old", "browser", "0.5.0", depends={"computer": "^0.7"})
-        with self.assertRaisesRegex(ResolveError, r"incompatible.*the-harness install computer@\^0.9 browser"):
+        with self.assertRaisesRegex(ResolveError, "incompatible.*" + re.escape(f"the-harness install computer@{CURRENT} browser")):
             manager.install([str(old)], consent=lambda _: True, log=self.quiet)
-        self.assertEqual(manager.user().packages["computer"].version, "0.9.0")
+        self.assertEqual(manager.user().packages["computer"].version, COMPUTER)
 
     def test_legacy_computer_is_refused_when_core_is_upgraded(self):
         self.publish("computer", "0.7.3")
@@ -405,7 +410,7 @@ class PackageRecoveryTests(Temporary):
             manager.install(["computer"], log=self.quiet)
             self.assertEqual(len(manager.enabled()), 1)
         self.assertEqual(manager.enabled(), [])
-        self.assertIn("the-harness install computer@^0.9", manager.problems["computer"])
+        self.assertIn(f"the-harness install computer@{CURRENT}", manager.problems["computer"])
         with self.assertRaisesRegex(ResolveError, "incompatible"):
             self.fresh().install(["computer"], log=self.quiet)
 

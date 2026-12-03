@@ -371,7 +371,7 @@ def parser(packages: bool = True):
     _session_commands(commands.add_parser("sessions", help="Manage the session host's coding sessions"))
     install = commands.add_parser("install", help="Install packages (and what they depend on), or update them; and "
                                                   "the services and benches they provide",
-                                  epilog="the-harness install browser; the-harness install computer@^0.9; the-harness install "
+                                  epilog="the-harness install browser; the-harness install computer@^0.10; the-harness install "
                                          "git:github.com/x/y@main#packages/z; the-harness install ./my-package --link; "
                                          "the-harness install --update (all); the-harness install NAME (a service). With no "
                                          "names in a folder with harness.toml: the project's packages, from its "
