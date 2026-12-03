@@ -338,6 +338,7 @@ class HostProviderReadinessTests(unittest.TestCase):
 
     def test_start_returns_the_actionable_not_ready_detail(self):
         app = object.__new__(TaskHost)
+        app.directory = Path("/unused")
         app.llm = Mock(return_value={"ready": False, "detail": "choose an enabled model in models.json"})
         with self.assertRaisesRegex(ValueError, "choose an enabled model in models.json"):
             app.start(SimpleNamespace(), "do work", workspace="none")
