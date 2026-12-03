@@ -3,10 +3,13 @@ name: installers
 # The desktop installers of a release (tag vX.Y.Z): Windows .exe and .msi, macOS .dmg (Apple
 # silicon), Linux AppImage and .deb, each with its own Python runtime and the Harness wheel
 # (tools/installers/build.py), added to the GitHub release that release.yml creates, with the
-# shell updater's latest.json. The installers are not code-signed yet; the update bundles are
-# signed with the Tauri updater's key when the repository has it:
+# shell updater's latest.json. The update bundles are signed with the Tauri updater's key, and
+# the macOS app is signed with the Developer ID and notarized, when the repository has them
+# (tools/installers/build.py); the Windows and Linux installers are not code-signed yet:
 #   secret   TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
 #   variable TAURI_UPDATER_PUBKEY
+#   secret   APPLE_CERTIFICATE (the .p12, base64) and APPLE_CERTIFICATE_PASSWORD
+#   secret   APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_PRIVATE_KEY (the .p8's text)
 on:
   push:
     tags: ["v*.*.*"]
@@ -52,6 +55,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: python tools/installers/build.py --bundles ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v4
         with:

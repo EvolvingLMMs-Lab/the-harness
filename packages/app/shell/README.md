@@ -59,5 +59,40 @@ Put the public key in the repository variable `TAURI_UPDATER_PUBKEY` (or
 key. Without the keys the installers build without update bundles and the shell does not
 check for updates.
 
+## macOS signing
+
+Given a Developer ID (a "Developer ID Application" certificate of the Apple Developer
+Program), `tools/installers/build.py` signs the bundled Python: every Mach-O file of
+`runtime/`, with the hardened runtime, the Python with `src-tauri/macos/python.entitlements`.
+Tauri then signs the app and the `.dmg`, and notarizes the app. Without an identity the app is
+not signed. The workflows take these secrets:
+
+| Secret | Value |
+|---|---|
+| `APPLE_CERTIFICATE` | the certificate with its private key, exported as `.p12`, in base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12`'s password |
+| `APPLE_API_KEY` | an App Store Connect API key's ID (Team Keys, access Developer) |
+| `APPLE_API_ISSUER` | its Issuer ID |
+| `APPLE_API_PRIVATE_KEY` | the text of its `.p8` file |
+
+Set them from the files, so that no value is typed or pasted:
+
+```bash
+base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE
+gh secret set APPLE_API_PRIVATE_KEY < AuthKey_XXXXXXXXXX.p8
+gh secret set APPLE_CERTIFICATE_PASSWORD    # gh asks for it
+```
+
+On a Mac whose keychain has the certificate:
+
+```bash
+APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" \
+APPLE_API_KEY=XXXXXXXXXX APPLE_API_ISSUER=... APPLE_API_KEY_PATH=~/private_keys/AuthKey_XXXXXXXXXX.p8 \
+python tools/installers/build.py
+```
+
+`APPLE_SIGNING_IDENTITY=-` signs ad hoc instead, with the hardened runtime, to try a build on
+this Mac.
+
 What users see on first open of the unsigned installers is in the documentation:
 `docs/src/content/docs/getting-started/desktop-app.md`.
