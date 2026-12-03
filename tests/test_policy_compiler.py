@@ -66,8 +66,6 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             life.close()
 
     def test_run_skill_supports_named_entrypoint_ast_readonly_gate_promotion_and_escalate(self):
-        from harness_agent.life import SKILL_ESCALATE_COOLDOWN
-
         clock = Clock()
         life = self._life(clock=clock)
         try:
@@ -108,7 +106,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             self.assertEqual(refused_ro["end"], "refused")
             self.assertIn("read-only", refused_ro["reason"])
 
-            # 3. Read-only skill executes in `learn` folder, promotes after 5 successful uses
+            # 3. Read-only skill executes in `learn` folder and promotes on verified use (Axiom F7)
             woken = []
             life.wake = lambda c, why, **kw: woken.append((c, why, kw.get("node")))
             for _ in range(5):
@@ -119,7 +117,9 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             self.assertEqual(skill_row["uses"], 5)
             self.assertEqual(skill_row["evidence"], "effective")
 
-            # 4. On-demand escalation wakes once, then throttled by SKILL_ESCALATE_COOLDOWN
+            # 4. On-demand escalation routes through the Behavior Tree (respecting BT Cooldown decorators,
+            #    with zero hidden Python SKILL_ESCALATE_COOLDOWN dict)
+            life.tree.evolve(authority="owner", op="edit", name="unhandled_world", decorator={"cooldown": 60.0})
             out_esc1 = life.run_skill("place-repo", "inspect_event", {}, {"kind": "folder.changed", "data": {"alert": True}},
                                       {"node": "n_ro"})
             self.assertEqual(out_esc1["end"], "done")
@@ -129,7 +129,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             self.assertEqual(len(woken), 1)
             self.assertIn("critical alert detected", woken[0][1])
 
-            clock.now += SKILL_ESCALATE_COOLDOWN + 1
+            clock.now += 61.0
             life.run_skill("place-repo", "inspect_event", {}, {"kind": "folder.changed", "data": {"alert": True}},
                            {"node": "n_ro"})
             self.assertEqual(len(woken), 2)

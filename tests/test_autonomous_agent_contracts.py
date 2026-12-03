@@ -29,7 +29,6 @@ import helpers  # noqa: F401
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.runtime.decision.model import USAGE, ChatReply
-from harness_agent import learning as learning_mod
 from harness_agent import places as places_mod
 from harness.runtime.safety import authority as safety_mod
 from harness_agent.chats import MAIN
@@ -291,9 +290,9 @@ class AutonomousAgentContractTests(TestCase):
         lf2.places["feed"] = _DummySpace()
         self.assertIn("place-feed", lf2.learning.reviews)
 
-        # Advance past CONSOLIDATE_IDLE -> 0-LLM dream/distill runs even on ACP backend!
+        # Causal dreaming triggers without fixed-duration idle timer -> 0-LLM dream/distill runs even on ACP backend!
         from harness_agent.tree_git import SEED_NODE_NAMES
-        now[0] += learning_mod.CONSOLIDATE_IDLE + 60.0
+        now[0] += 1.0
         lf2._tick()
         _wait(lambda: any(n["name"] not in SEED_NODE_NAMES for n in lf2.tree.data["nodes"]), timeout=10.0)
         _wait(lambda: not lf2.learning._dreaming and not lf2.busy and lf2.learning._reviewing == 0, timeout=10.0)
@@ -570,8 +569,8 @@ class AutonomousAgentContractTests(TestCase):
         _wait(lambda: (proj / "out" / "drop2.txt").exists() and not lf.busy, timeout=15.0)
         self.assertEqual((proj / "out" / "drop2.txt").read_text(encoding="utf-8").strip(), "BETA")
 
-        # Idle consolidation organically compiles {"skill": "normalize_drop"} into Behavior Tree
-        now[0] += learning_mod.CONSOLIDATE_IDLE + 60.0
+        # Causal consolidation organically compiles {"skill": "normalize_drop"} into Behavior Tree
+        now[0] += 1.0
         lf._tick()
         from harness_agent.tree_git import SEED_NODE_NAMES
         _wait(
@@ -594,7 +593,12 @@ class AutonomousAgentContractTests(TestCase):
         (proj / "raw" / "drop3.txt").write_text("gamma\n", encoding="utf-8")
         now[0] += 200.0
         lf2.tell("ws-skill", {"type": "batch.drop", "source": "feed", "data": {"file": "raw/drop3.txt"}})
-        _wait(lambda: (proj / "out" / "drop3.txt").exists(), timeout=15.0)
+        _wait(
+            lambda: (proj / "out" / "drop3.txt").exists()
+            and any(r.get("event") == "outcome" and r.get("node") == "auto_normalize_drop_ws_skill"
+                    for r in lf2.chats.read(place_chat)),
+            timeout=15.0,
+        )
         # Simulated FolderPlace watcher notification for the 0-LLM skill's own write (including parent dir)
         # must be suppressed as self-echo with 0 LLM calls.
         lf2.tell("ws-skill", {"type": "folder.changed", "data": {"files": ["out", "out/drop3.txt"]}, "source": "outside"})
@@ -669,8 +673,8 @@ class AutonomousAgentContractTests(TestCase):
         self.assertIn(MAIN, lf.learning.reviews)
         replies_before_review = [r for r in lf.chats.read(MAIN) if r.get("event") == "reply"]
 
-        # 2. Advance clock past REVIEW_QUIET -> ACP quiet review fires on existing resident session
-        now[0] += learning_mod.REVIEW_QUIET + 30.0
+        # 2. Causal tick -> ACP quiet review fires on existing resident session (zero 120s timer wait)
+        now[0] += 1.0
         lf._tick()
         _wait(lambda: chat.review_turns >= 1 and not lf.busy and lf.learning._reviewing == 0, timeout=15.0)
 
@@ -679,7 +683,7 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(len(replies_after_review), len(replies_before_review), "ACP quiet review must emit 0 visible replies")
         self.assertNotIn(MAIN, lf.learning.reviews, "ACP quiet review must not re-schedule itself infinitely")
         reviews_so_far = chat.review_turns
-        now[0] += learning_mod.REVIEW_QUIET * 4
+        now[0] += 600.0
         lf._tick()
         time.sleep(0.15)
         self.assertEqual(chat.review_turns, reviews_so_far, "no second quiet review without new substantive turns")

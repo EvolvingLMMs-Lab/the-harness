@@ -525,28 +525,32 @@ class SessionCompactAndWakeBackoffTests(unittest.TestCase):
                     raise RuntimeError("Provider HTTP 400: maximum context length is 1000 tokens")
 
             life = Life(identity, model=lambda name=None: FailingChat(), clock=lambda: now[0])
-            # Run _work deterministically for one job at a time without spawning threads
-            with mock.patch.object(life, "_run", side_effect=RuntimeError("boom")):
-                j1 = Job("wake", MAIN, id="w1", whose="own", why=["open quiet time"], node="active_idle")
-                with mock.patch.object(life, "_next", side_effect=[j1, None]):
-                    life._work(MAIN)
-                self.assertEqual(life._error_wake_streak, 1)
-                self.assertEqual(life._empty_wake_until, 1_700_000_060.0)
-                self.assertFalse(life._view(now=1_700_000_020.0)["facts"]["idle_backoff_ok"])
+            try:
+                # Run _work deterministically for one job at a time without spawning threads
+                with mock.patch.object(life, "_run", side_effect=RuntimeError("boom")):
+                    j1 = Job("wake", MAIN, id="w1", whose="own", why=["open quiet time"], node="active_idle")
+                    with mock.patch.object(life, "_next", side_effect=[j1, None]):
+                        life._work(MAIN)
+                    self.assertEqual(life._error_wake_streak, 1)
+                    self.assertEqual(life._fault_backoff_until, 1_700_000_060.0)
+                    self.assertTrue(life._view(now=1_700_000_020.0)["facts"]["fault_backoff_active"])
+                    self.assertFalse(life._view(now=1_700_000_020.0)["facts"]["idle_backoff_ok"])
 
-                now[0] = 1_700_000_070.0
-                j2 = Job("wake", MAIN, id="w2", whose="own", why=["open quiet time"], node="active_idle")
-                with mock.patch.object(life, "_next", side_effect=[j2, None]):
-                    life._work(MAIN)
-                self.assertEqual(life._error_wake_streak, 2)
-                self.assertEqual(life._empty_wake_until, 1_700_000_190.0)
+                    now[0] = 1_700_000_070.0
+                    j2 = Job("wake", MAIN, id="w2", whose="own", why=["open quiet time"], node="active_idle")
+                    with mock.patch.object(life, "_next", side_effect=[j2, None]):
+                        life._work(MAIN)
+                    self.assertEqual(life._error_wake_streak, 2)
+                    self.assertEqual(life._fault_backoff_until, 1_700_000_190.0)
 
-            # A subsequent successful turn resets _error_wake_streak
-            with mock.patch.object(life, "_run", return_value={"answer": "ok", "chat": MAIN}):
-                j3 = Job("owner", MAIN, id="o1", text="hi")
-                with mock.patch.object(life, "_next", side_effect=[j3, None]):
-                    life._work(MAIN)
-                self.assertEqual(life._error_wake_streak, 0)
+                # A subsequent successful turn resets _error_wake_streak
+                with mock.patch.object(life, "_run", return_value={"answer": "ok", "chat": MAIN}):
+                    j3 = Job("owner", MAIN, id="o1", text="hi")
+                    with mock.patch.object(life, "_next", side_effect=[j3, None]):
+                        life._work(MAIN)
+                    self.assertEqual(life._error_wake_streak, 0)
+            finally:
+                life.chats.close()
 
 
 if __name__ == "__main__":

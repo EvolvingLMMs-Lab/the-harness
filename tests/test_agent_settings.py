@@ -201,7 +201,7 @@ class SettingTests(Base):
         self.post(section="agent", key="reserve", value=0.25)
         found = self.post(section="agent", key="agent.proactive", value="learn_only")
         self.assertEqual(found["own"], {"agent.daily_budget": 3.5, "agent.reserve": 0.25, "agent.proactive": "learn_only"})
-        self.assertEqual((found["values"]["agent.daily_budget"], found["values"]["agent.stale_hours"]), (3.5, 6.0))
+        self.assertEqual((found["values"]["agent.daily_budget"], found["values"]["agent.stale_hours"]), (3.5, 0.0))
         self.assertEqual(settings.Settings(data()).get()["agent"]["daily_budget"], 0.0)   # the global one is untouched
         self.assertEqual(life.identity.account().day()["daily_budget"], 3.5)
         self.assertEqual(self.post(key="learning.mode", value="review_first")["values"]["learning.mode"], "review_first")

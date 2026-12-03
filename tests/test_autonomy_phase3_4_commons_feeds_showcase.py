@@ -104,7 +104,13 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertTrue(sent.get("ok"), sent)
 
         # Beta receives the ASP commons.message event, wakes on place-commons-room-lounge, replies & reacts!
-        _wait_for(lambda: len(commons.read_room("lounge")["messages"]) >= 2, timeout=25.0)
+        _wait_for(
+            lambda: (
+                len(commons.read_room("lounge")["messages"]) >= 2
+                and any(m.get("reactions") for m in commons.read_room("lounge")["messages"])
+            ),
+            timeout=25.0,
+        )
         room_state = commons.read_room("lounge")
         texts = [m["text"] for m in room_state["messages"]]
         self.assertIn("Found a weird cast-iron bridge photo!", texts)

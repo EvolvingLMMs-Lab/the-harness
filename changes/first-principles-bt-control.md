@@ -1,0 +1,9 @@
+---
+agent: minor
+---
+
+Align Behavior Tree and resident runtime strictly with first-principles zero-hidden-control and zero-fixed-duration-timer invariants:
+
+- Remove Python-side hidden control gates and hardcoded BT node-name switches: remove `OWNER_IDLE_SECONDS = 300.0` (separate physical `desktop_input_active` at `safety.OWNER_SECONDS` from objective `owner_idle_seconds`), remove `SKILL_ESCALATE_COOLDOWN = 300.0` (route `skill.escalated` through the Behavior Tree), remove `_work()`'s duplicate `may_wake(..., paced=True)` kill-switch so pacing lives solely on the Behavior Tree over objective budget Blackboard facts (`own_spent_1h_usd`, `own_hourly_allowance_usd`, `own_calls_1h`, `own_hourly_calls_allowance`), decouple `idle_settled` from `fault_backoff_active`, remove `_route()`'s `world_coalesced` envelope mutation and `clear_cooldown("unhandled_world")` hardcode, and replace node-name switches with declarative `wake` metadata (`reflex_miss`, `settle_on_quiet`, `emit_settled`).
+- Eliminate non-first-principles fixed-duration timer priors on seed Behavior Tree nodes and learning/memory: remove `active_idle` 10s wait, `quiet_review` 120s debounce, `dreaming` 300s/900s/43200s timers, `unhandled_world` 120s cooldown, `learning.py` `ARCHIVE_DAYS = 30` / zombie timer constants / duplicate `tree.node(...)` peeking, `state.py` `RECALL_HALF_LIFE_DAYS = 30.0`, and artificial multi-trial skill gates (Axiom F7).
+- Unify `Tree.judge_situations()` onto the single canonical `Tree.tick(root, B)` evaluator (supporting full `Sequence`/`Selector`/`Parallel`/`Inverter`/`Cooldown` semantics), stop point calendar reminders without `until` from blocking `free_slot_minutes` for a fake 30 minutes, remove the Python-side proactive gate in `trigger_initial_orientation()`, and default `agent.stale_hours` to `0.0` (preserve all real timestamps unless explicitly opted in).

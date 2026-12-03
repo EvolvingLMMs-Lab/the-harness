@@ -78,12 +78,12 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         now = [base]
         lf = self._make_life(_ScriptedChat([]), now_ref=now)
         try:
-            # 1. Empty calendar -> open slot with remaining minutes of day.
+            # 1. Empty calendar -> open slot with remaining minutes of day (cold boot starts settled).
             f0 = lf._view(now=now[0])["facts"]
             self.assertFalse(f0["calendar_active_block"])
             self.assertEqual(f0["upcoming_blocks_today"], 0)
             self.assertGreater(f0["free_slot_minutes"], 600)
-            self.assertTrue(f0["idle_backoff_ok"])
+            self.assertTrue(f0["idle_settled"])
 
             # 2. Schedule an upcoming block 45 minutes from now -> free_slot_minutes == 45.
             blk = lf.calendar.add("Block A", base + 45 * 60, until=base + 75 * 60, kind="plan", by="agent")
@@ -135,8 +135,8 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             if lf.tree.node("thought_momentum") is not None:
                 lf.tree.evolve(authority="owner", op="disable", name="thought_momentum")
 
-            # Advance 15s -> active_idle fires immediately (no 30-min wait!).
-            now[0] += 15.0
+            # Real activity unsettles cold boot -> active_idle fires immediately with zero 10s/30m wait!
+            lf._mark_active(now[0])
             lf._tick()
             _wait(lambda: len(chat.calls) >= 2 and not lf.busy)
 
@@ -144,8 +144,7 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             self.assertFalse(lf._idle_settled)
             self.assertTrue(lf._view(now=now[0])["facts"]["idle_backoff_ok"])
 
-            # Advance just 15s again -> active_idle fires again immediately (no 2-hour cooldown!).
-            now[0] += 15.0
+            # Next tick fires immediately (zero 10s/2h cooldown prior!).
             lf._tick()
             _wait(lambda: len(chat.calls) >= 3 and not lf.busy)
 
@@ -325,10 +324,11 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             self.assertTrue(lf._view(now=now[0])["facts"]["pace_ok"])
             self.assertFalse(lf._view(now=now[0])["facts"]["asleep"])
 
-            # Record 1 own unpriced call in the current hour -> pace_ok drops to False (smoothly paced).
+            # Record 1 own unpriced call in the current hour -> pace_ok drops to False on Blackboard
+            # (Behavior Tree governs pacing; L4 may_wake only enforces daily asleep boundary).
             _append_calls(1, now[0] - 10)
             self.assertFalse(lf._view(now=now[0])["facts"]["pace_ok"])
-            self.assertEqual(lf.may_wake("own", paced=True), "pace")
+            self.assertIsNone(lf.may_wake("own"))
 
             # After an hour passes, pace_ok returns True.
             self.assertTrue(lf._view(now=now[0] + 3700)["facts"]["pace_ok"])

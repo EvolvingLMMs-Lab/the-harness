@@ -97,11 +97,11 @@ class TreeTests(TestCase):
         self.assertFalse(tree.node("dreaming")["enabled"])
         self.assertEqual(tree.node("dreaming")["uses"], 5)
         self.assertTrue(tree.node("dreaming").get("editable"))
-        # Explicit Blackboard conditions remain on `dreaming`
+        # Explicit Blackboard conditions remain on `dreaming` (zero fixed-duration timer priors)
         dream_when = json.dumps(tree.node("dreaming")["when"])
         self.assertIn("learning.consolidate_ready", dream_when)
         self.assertIn("unconsolidated_turns", dream_when)
-        self.assertIn("idle_seconds", dream_when)
+        self.assertNotIn("idle_seconds", dream_when)
         self.assertIsNotNone(tree.node("my_learned_rx"))
         self.assertEqual(tree.node("my_learned_rx")["parent"], "dispatch")
         self.assertEqual(tree.node("my_learned_rx")["uses"], 7)
@@ -113,17 +113,15 @@ class TreeTests(TestCase):
         life = self.life(Recorder([]), clock)
         # 72h with zero activity -> never consolidates (zero idle burn)
         self.assertFalse(life.learning.consolidate_ready(clock.now + 72 * 3600))
-        # Accumulate experience turns -> ready once cooldown + idle elapsed and owner is inactive
-        for _ in range(learning.CONSOLIDATE_MIN_TURNS):
+        # Accumulate experience turns -> ready causally with zero fixed-duration timer wait when owner is not active on desktop
+        for _ in range(3):
             life.learning.turn_ended("main")
-        self.assertFalse(life.learning.consolidate_ready(clock.now + 60))
-        later = clock.now + learning.CONSOLIDATE_COOLDOWN + learning.CONSOLIDATE_IDLE + 60
-        life.facts["owner_active"] = True
-        self.assertFalse(life.learning.consolidate_ready(later))
-        ev = {"kind": "learning.consolidate_ready", "data": {"turns": learning.CONSOLIDATE_MIN_TURNS}}
+        life.record_owner_active(True, source="desktop")
+        self.assertFalse(life.learning.consolidate_ready(clock.now))
+        ev = {"kind": "learning.consolidate_ready", "data": {"turns": 3}}
         self.assertIsNone(life.tree.judge(life._view(ev)))
-        life.facts["owner_active"] = False
-        self.assertTrue(life.learning.consolidate_ready(later))
+        life.record_owner_active(False, source="desktop")
+        self.assertTrue(life.learning.consolidate_ready(clock.now))
         self.assertEqual(life.tree.judge(life._view(ev))["node"], "dreaming")
         # Memory pressure (>=12 active entries) triggers consolidation once, then stops re-triggering
         # if memory does not change (0 idle burn even when >=12 distinct memories remain active).
@@ -131,14 +129,13 @@ class TreeTests(TestCase):
             self.identity.remember(f"fact-{i}", f"stable fact {i}", source="owner", expected=self.identity.memory()["revision"])
         life.learning.state["unconsolidated_turns"] = 0
         life.learning.state["last_consolidated"] = clock.now
-        self.assertTrue(life.learning.consolidate_ready(later))
-        clock.now = later
+        self.assertTrue(life.learning.consolidate_ready(clock.now))
         life.learning.dream()
         wait_for(lambda: not life.learning._dreaming)
-        self.assertFalse(life.learning.consolidate_ready(later + 24 * 3600))
-        # Adding one more new memory re-arms memory-pressure consolidation after cooldown.
+        self.assertFalse(life.learning.consolidate_ready(clock.now + 24 * 3600))
+        # Adding one more new memory immediately re-arms memory-pressure consolidation (zero cooldown prior).
         self.identity.remember("fact-new", "fresh insight", source="owner", expected=self.identity.memory()["revision"])
-        self.assertTrue(life.learning.consolidate_ready(later + learning.CONSOLIDATE_COOLDOWN + 60))
+        self.assertTrue(life.learning.consolidate_ready(clock.now + 1.0))
         life.close()
 
     def test_midday_budget_raise_wakes_asleep_agent_and_releases_deferred_without_midnight(self):
@@ -509,9 +506,11 @@ class TreeTests(TestCase):
         clock = Clock(1_700_000_000.0)
         chat = Recorder(["<done>noted</done>", "<done>noted again</done>"])
         life = self.life(chat, clock)
-        # Cooldown lives explicitly on the `unhandled_world` Behavior Tree node's decorator!
-        cooldown_s = float((life.tree.node("unhandled_world").get("decorator") or {}).get("cooldown") or 0)
-        self.assertGreater(cooldown_s, 0)
+        # Seed `unhandled_world` ships with zero hardcoded 120s cooldown prior; adding a standard
+        # BT Cooldown decorator throttles wake storms cleanly while 0-LLM reflexes still fire immediately.
+        self.assertFalse((life.tree.node("unhandled_world").get("decorator") or {}).get("cooldown"))
+        cooldown_s = 60.0
+        life.tree.evolve(authority="owner", op="edit", name="unhandled_world", decorator={"cooldown": cooldown_s})
         woken = []
         life.wake = lambda c, why, **kw: woken.append((c, why, kw.get("node")))
         proj = os.path.join(self.folder.name, "proj")
@@ -543,7 +542,8 @@ class TreeTests(TestCase):
         life.close()
 
     def test_owner_active_decays_after_idle_and_orient_on_start_fires_once(self):
-        from harness_agent.life import Life, OWNER_IDLE_SECONDS
+        from harness.sdk import authority as safety
+        from harness_agent.life import Life
 
         clock = Clock(1_700_000_000.0)
         chat = Recorder(["<done>oriented silently</done>"])
@@ -551,10 +551,12 @@ class TreeTests(TestCase):
         life.start()
         wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "done"])
         self.assertTrue(life._oriented)
-        # owner_active decays automatically once OWNER_IDLE_SECONDS elapses
-        life.record_owner_active(True)
+        # Physical desktop input signal decays cleanly at safety.OWNER_SECONDS (2.0s), zero 300s lock.
+        life.record_owner_active(True, source="desktop")
+        self.assertTrue(life._view()["facts"]["desktop_input_active"])
         self.assertTrue(life._view()["facts"]["owner_active"])
-        clock.now += OWNER_IDLE_SECONDS + 5
+        clock.now += safety.OWNER_SECONDS + 0.5
+        self.assertFalse(life._view()["facts"]["desktop_input_active"])
         self.assertFalse(life._view()["facts"]["owner_active"])
         life.close()
 

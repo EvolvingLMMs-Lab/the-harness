@@ -189,6 +189,8 @@ class LifeTests(TestCase):
 
         chat = Recorder(["<done>nothing worth answering now</done>"])
         life = self.life(chat)
+        # Opt into stale-event folding explicitly (default stale_hours is 0 = preserve all timestamps).
+        life.identity.set_setting("stale_hours", 6.0)
         life.pause()
         self.qq.sim.group_message(123, 42, "old question", at_self=True)
         group = wait_for(lambda: life.chats.find("qq", "group:123"))

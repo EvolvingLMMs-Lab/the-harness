@@ -110,7 +110,7 @@ class LearningTests(TestCase):
         self.assertEqual((node["parent"], node["invariant"], node["evidence"]), ("desktop", "soft", "proposed"))
         life.close()
 
-    def test_dreaming_archives_what_went_unused_for_30_days(self):
+    def test_dreaming_does_not_auto_archive_skills_by_calendar_age(self):
         from harness.runtime.learning.learner import candidate
 
         life = self.life(Recorder([]), Recorder([]))
@@ -120,8 +120,8 @@ class LearningTests(TestCase):
         index["skills/old_way.py"]["admitted_at"] = time.time() - 40 * 86400
         learner._save_index(index)
         os.utime(life.identity.library / "skills" / "old_way.py", (time.time() - 40 * 86400,) * 2)
-        self.assertEqual(life.learning.archive(time.time()), ["old_way"])
-        self.assertTrue(next(r for r in life.learning.skills() if r["name"] == "old_way")["archived"])
-        life.learning.restore("old_way")
+        # Invariant 8: skills are never silently guillotined by fixed calendar age.
+        self.assertEqual(life.learning.archive(time.time()), [])
+        self.assertFalse(next(r for r in life.learning.skills() if r["name"] == "old_way")["archived"])
         self.assertTrue((life.identity.library / "skills" / "old_way.py").exists())
         life.close()
