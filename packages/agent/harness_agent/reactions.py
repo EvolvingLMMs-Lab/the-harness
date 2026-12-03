@@ -40,6 +40,7 @@ from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
 from .state import read
 from .tree_git import (
+    CANONICAL_CONTROL_NODES,
     FORMAT,
     SEED_NODE_NAMES,
     T_MIN_HARD_NODES,
@@ -779,6 +780,8 @@ class Tree:
             legacy = read(self.legacy_path, None)
             if isinstance(legacy, dict) and legacy.get("nodes"):
                 self._migrate_legacy(legacy)
+        elif not fresh:
+            self._upgrade_legacy_control_nodes()
 
     # ── Storage & Native Git Reloading ──
 
@@ -1010,6 +1013,99 @@ class Tree:
         elif self._stats:
             self._save_stats()
             self._reload_from_disk()
+
+    def _upgrade_legacy_control_nodes(self) -> list[str]:
+        """Idempotently upgrade unmodified pre-event-driven Format-8 builtin control nodes
+        (`active_idle`, `thought_momentum`, `quiet_review`, `dreaming`, `unhandled_world`)
+        to canonical SSOT definitions from `tree_git.CANONICAL_CONTROL_NODES`.
+        Preserves `enabled`, `order`, `parent`, `origin`, and any custom user/agent edits."""
+        _, disk_nodes = load_nodes_from_dir(self.repo_dir)
+        updated_map = deepcopy(disk_nodes)
+        changed: list[dict[str, Any]] = []
+
+        def _has_clause(expr: Any, target: dict[str, Any]) -> bool:
+            if expr == target:
+                return True
+            if isinstance(expr, dict):
+                return any(_has_clause(v, target) for v in expr.values())
+            if isinstance(expr, list):
+                return any(_has_clause(item, target) for item in expr)
+            return False
+
+        for name, canon in CANONICAL_CONTROL_NODES.items():
+            cur = updated_map.get(name)
+            if not isinstance(cur, dict):
+                continue
+            cand = deepcopy(cur)
+            modified = False
+            do_wake = cand.get("do", {}).get("wake") if isinstance(cand.get("do"), dict) else None
+
+            if name == "active_idle":
+                legacy_when = (
+                    _has_clause(cand.get("when"), {"fact": "idle_backoff_ok", "is": True})
+                    or _has_clause(cand.get("when"), {"fact": "idle_seconds", "gte": 10})
+                )
+                missing_settle = isinstance(do_wake, dict) and "settle_on_quiet" not in do_wake
+                if legacy_when:
+                    cand["when"] = deepcopy(canon["when"])
+                    cand["about"] = canon["about"]
+                    modified = True
+                if missing_settle:
+                    cand["do"] = deepcopy(canon["do"])
+                    modified = True
+            elif name == "thought_momentum":
+                if isinstance(do_wake, dict) and ("settle_on_quiet" not in do_wake or "emit_settled" not in do_wake):
+                    new_wake = dict(do_wake)
+                    new_wake.setdefault("settle_on_quiet", True)
+                    new_wake.setdefault("emit_settled", False)
+                    cand["do"] = {**cand["do"], "wake": new_wake}
+                    modified = True
+            elif name == "quiet_review":
+                if (
+                    _has_clause(cand.get("when"), {"fact": "chat_quiet_seconds", "gte": 120})
+                    and not _has_clause(cand.get("when"), {"not": {"fact": "has_pending_work", "is": True}})
+                ):
+                    cand["when"] = deepcopy(canon["when"])
+                    cand["about"] = canon["about"]
+                    modified = True
+            elif name == "dreaming":
+                if (
+                    _has_clause(cand.get("when"), {"fact": "idle_seconds", "gte": 300})
+                    and _has_clause(cand.get("when"), {"fact": "since_consolidated", "gte": 900})
+                ):
+                    cand["when"] = deepcopy(canon["when"])
+                    cand["about"] = canon["about"]
+                    modified = True
+            elif name == "unhandled_world":
+                if (
+                    cand.get("decorator") == {"cooldown": 120.0}
+                    and isinstance(do_wake, dict)
+                    and "reflex_miss" not in do_wake
+                ):
+                    cand["decorator"] = None
+                    if cand.get("when") == {"event": "*", "match": {"scope": "world"}}:
+                        cand["when"] = deepcopy(canon["when"])
+                    new_wake = dict(do_wake)
+                    new_wake["reflex_miss"] = True
+                    cand["do"] = {**cand["do"], "wake": new_wake}
+                    modified = True
+
+            if modified:
+                clean = _canonical_node_payload(cand)
+                updated_map[name] = clean
+                changed.append(clean)
+
+        if not changed:
+            return []
+        self._validate_loaded_nodes(updated_map)
+        names = [n["name"] for n in changed]
+        self._commit_nodes(
+            f"migrate builtin control nodes ({', '.join(names)}) to event-driven semantics",
+            author="system",
+            changed=changed,
+        )
+        self._reload_from_disk()
+        return names
 
     # ── In-Memory Index & Structural Helpers ──
 

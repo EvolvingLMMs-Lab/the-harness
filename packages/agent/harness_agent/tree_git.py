@@ -610,6 +610,12 @@ SEED_NODE_NAMES: frozenset[str] = frozenset(
     for n in group
 )
 
+CANONICAL_CONTROL_NODES: dict[str, dict[str, Any]] = {
+    n["name"]: _canonical_node_payload(n)
+    for n in (*T_MIN_NODES, *EXT_LEARNING_NODES, *RULE_AUTONOMOUS_NODES, THOUGHT_MOMENTUM_NODE)
+    if n["name"] in ("active_idle", "thought_momentum", "quiet_review", "dreaming", "unhandled_world")
+}
+
 
 def _seed_signature() -> str:
     payload = json.dumps(

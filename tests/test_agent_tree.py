@@ -694,3 +694,142 @@ class TreeTests(TestCase):
         self.assertEqual(tree.git.head_sha(), det_sha)
         self.assertEqual(tree.git.current_branch(), det_sha[:10])
 
+    def test_legacy_format8_control_nodes_auto_migrate_idempotently(self):
+        """Regression test: pre-existing Format-8 agent trees whose `active_idle`,
+        `thought_momentum`, `quiet_review`, `dreaming`, and `unhandled_world` lack
+        `settle_on_quiet` / event-driven guards auto-upgrade on load while preserving
+        `enabled` flags and custom nodes, and remain idempotent on subsequent loads."""
+        from harness_agent.reactions import Tree
+        from harness_agent.state import Identity
+        from harness_agent.tree_git import write_node_file
+
+        ident = Identity("legacy-f8-agent")
+        tree = Tree(ident)
+        # Add a custom node and disable `dreaming` to verify owner/agent customizations survive.
+        tree.add("my_custom_rule", {"event": "ops.custom", "place": "p"}, {"nothing": True}, parent="dispatch")
+
+        # Overwrite the 5 builtin nodes on disk with exact pre-PR-#363 legacy Format-8 shapes.
+        legacy_nodes = {
+            "active_idle": {
+                "name": "active_idle", "parent": "paced_own", "order": 400.0, "kind": "leaf",
+                "invariant": "soft", "enabled": True,
+                "about": "open quiet time within my waking pace -> endogenous wandering thought",
+                "when": {"all": [
+                    {"fact": "busy", "is": False},
+                    {"fact": "has_pending_work", "is": False},
+                    {"fact": "calendar_active_block", "is": False},
+                    {"fact": "free_slot_minutes", "above": 0},
+                    {"fact": "idle_seconds", "gte": 10},
+                    {"fact": "idle_backoff_ok", "is": True},
+                ]},
+                "do": {"wake": {"mode": "wake", "whose": "own"}},
+            },
+            "thought_momentum": {
+                "name": "thought_momentum", "parent": "paced_own", "order": 350.0, "kind": "leaf",
+                "invariant": "soft", "enabled": True,
+                "about": "a substantive turn or action settled -> continue my own train of thought",
+                "when": {"all": [
+                    {"event": "turn.settled"},
+                    {"fact": "busy", "is": False},
+                    {"fact": "has_pending_work", "is": False},
+                ]},
+                "do": {"wake": {"mode": "wake", "whose": "own"}},
+            },
+            "quiet_review": {
+                "name": "quiet_review", "parent": "learning_evolution", "order": 200.0, "kind": "leaf",
+                "invariant": "soft", "enabled": True,
+                "about": "chat quiet after a turn (within pace) -> silent reflection review",
+                "when": {"all": [
+                    {"fact": "pace_ok", "is": True},
+                    {"any": [
+                        {"event": "chat.quiet"},
+                        {"all": [
+                            {"fact": "pending_review", "is": True},
+                            {"fact": "chat_busy", "is": False},
+                            {"fact": "chat_quiet_seconds", "gte": 120},
+                        ]},
+                    ]},
+                ]},
+                "do": {"skill": "builtin.review"},
+            },
+            "dreaming": {
+                "name": "dreaming", "parent": "learning_evolution", "order": 100.0, "kind": "leaf",
+                "invariant": "soft", "enabled": False,
+                "about": "idle with unconsolidated experience -> merge memory, audit tree & skills, write DREAMS.md",
+                "when": {"any": [
+                    {"all": [{"fact": "owner_active", "is": False}, {"event": "learning.consolidate_ready"}]},
+                    {"all": [
+                        {"fact": "owner_active", "is": False},
+                        {"fact": "busy", "is": False},
+                        {"fact": "dreaming", "is": False},
+                        {"fact": "idle_seconds", "gte": 300},
+                        {"fact": "since_consolidated", "gte": 900},
+                        {"fact": "unconsolidated_turns", "gte": 3},
+                    ]},
+                ]},
+                "do": {"skill": "builtin.dream"},
+            },
+            "unhandled_world": {
+                "name": "unhandled_world", "parent": "paced_own", "order": 300.0, "kind": "leaf",
+                "invariant": "soft", "enabled": True,
+                "about": "unhandled world observation -> review and adapt my reflexes",
+                "decorator": {"cooldown": 120.0},
+                "when": {"event": "*", "match": {"scope": "world"}},
+                "do": {"wake": {"mode": "wake", "whose": "own"}},
+            },
+        }
+        for payload in legacy_nodes.values():
+            write_node_file(tree.repo_dir, payload)
+        tree.git.commit_all("simulate pre-PR-363 legacy format-8 nodes", author="test")
+
+        # Reloading Tree() auto-migrates all 5 legacy control nodes cleanly in one commit.
+        migrated = Tree(ident)
+        ai = migrated.node("active_idle")
+        self.assertTrue(ai["do"]["wake"].get("settle_on_quiet"), ai)
+        self.assertNotIn("idle_backoff_ok", json.dumps(ai["when"]))
+        self.assertNotIn("idle_seconds", json.dumps(ai["when"]))
+        self.assertIn("idle_settled", json.dumps(ai["when"]))
+
+        tm = migrated.node("thought_momentum")
+        self.assertIs(tm["do"]["wake"].get("settle_on_quiet"), True)
+        self.assertIs(tm["do"]["wake"].get("emit_settled"), False)
+
+        qr = migrated.node("quiet_review")
+        self.assertNotIn("chat_quiet_seconds", json.dumps(qr["when"]))
+        self.assertIn("has_pending_work", json.dumps(qr["when"]))
+
+        dr = migrated.node("dreaming")
+        self.assertFalse(dr["enabled"])  # owner disabled flag preserved!
+        self.assertNotIn("since_consolidated", json.dumps(dr["when"]))
+
+        uw = migrated.node("unhandled_world")
+        self.assertIsNone(uw.get("decorator"))
+        self.assertIs(uw["do"]["wake"].get("reflex_miss"), True)
+        self.assertIsNotNone(migrated.node("my_custom_rule"))
+
+        # Subsequent reload is 100% idempotent (0 new commits).
+        head_after = migrated.git.head_sha()
+        reloaded = Tree(ident)
+        self.assertEqual(reloaded.git.head_sha(), head_after)
+
+    def test_zero_event_autonomous_wake_always_settles_even_without_flag(self):
+        """Defensive rising-edge invariant: any situation-driven autonomous (`whose='own'`)
+        wake with zero triggering events that finishes with zero substantive work MUST
+        latch `_idle_settled = True` and never spin in an infinite loop — even if the node's
+        `do.wake` omitted `settle_on_quiet`."""
+        from harness_agent.life import Job, Life
+        from harness_agent.state import Identity
+        from test_agent_life import NoTasks, Recorder
+
+        chat = Recorder(["<python>\nlife.end_turn_silent(reason='nothing new')\n</python>"])
+        life = Life(Identity("idle-guard"), model=lambda: chat, tasks=lambda row: NoTasks(), orient_on_start=False)
+        try:
+            life._idle_settled = False
+            job = Job("wake", "main", why=["open free time"], whose="own", node="active_idle")
+            res = life._run("main", job)
+            self.assertTrue(res.get("idle_quiet"), res)
+            self.assertTrue(life._idle_settled)
+        finally:
+            life.close()
+
+

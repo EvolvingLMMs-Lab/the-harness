@@ -5240,6 +5240,11 @@ class Life:
                         self.calendar.record_outcome(cid, fallback_outcome, completed_at=self.clock())
             # Distinguish silent substantive work (tools, files, calendar, memory, intentions, tree,
             # explicit reactions/presence/showcase) from an abnormal zero-action empty spin.
+            _quiet_action_verbs = (
+                ("end_turn_silent", "state", "python")
+                if getattr(session, "_silent_tool_note", None)
+                else ("end_turn_silent", "state")
+            )
             has_substantive_work = bool(
                 answer
                 or decision != "silent_done"
@@ -5247,20 +5252,24 @@ class Life:
                 or any(
                     r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase", "presence")
                     or (r.get("event") == "task_step" and r.get("kind") in ("skill", "cell"))
-                    or (r.get("event") == "action" and r.get("verb") not in ("end_turn_silent", "state"))
+                    or (r.get("event") == "action" and r.get("verb") not in _quiet_action_verbs)
                     for r in turn_rows
                 )
             )
             idle_quiet = bool(
-                job.data.get("settle_on_quiet")
+                (
+                    job.data.get("settle_on_quiet")
+                    or (job.kind == "wake" and not events and job.data.get("whose") == "own")
+                )
                 and not has_substantive_work
             )
             if has_substantive_work:
                 self._mark_active()
             elif idle_quiet:
                 # Rising-edge idle invariant: once an autonomous wake marked `settle_on_quiet`
-                # concludes with zero substantive work, latch settled so free-time exploration
-                # stays quiet (0 polling, 0 token burn) until real new activity arrives.
+                # (or any zero-event situation-driven `whose="own"` wake) concludes with zero
+                # substantive work, latch settled so free-time exploration stays quiet
+                # (0 polling, 0 token burn) until real new activity arrives.
                 self._idle_settled = True
                 self._persist()
             settled_extra = (
