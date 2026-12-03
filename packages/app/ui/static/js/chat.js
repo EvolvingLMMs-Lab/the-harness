@@ -169,14 +169,20 @@ export function collectPreviewHandoff(pending, record) {
     return { handoffs, orphanBlobs }
 }
 
-// Drop optimistic user messages that have either arrived in server records or been queued behind another turn.
+// Drop optimistic user messages that have arrived in server records, been queued behind another
+// turn, or settled early (e.g. interrupted/errored before the user event was persisted).
 export function reconcilePending(pendingList, incomingRecords = [], queue = null, opts = null) {
     const list = Array.isArray(pendingList) ? pendingList : []
     if (!list.length) return []
     const queuedIds = new Set(((queue && Array.isArray(queue.queued)) ? queue.queued : []).map((m) => m && m.id).filter(Boolean))
+    const settledIds = new Set(
+        (Array.isArray(incomingRecords) ? incomingRecords : [])
+            .filter((r) => r && (r.event === 'interrupted' || r.event === 'error') && r.job)
+            .map((r) => r.job)
+    )
     const remaining = []
     for (const p of list) {
-        if (p && p.jobId && queuedIds.has(p.jobId)) {
+        if (p && p.jobId && (queuedIds.has(p.jobId) || settledIds.has(p.jobId))) {
             if (opts && typeof opts.onQueued === 'function') opts.onQueued(p)
         } else {
             remaining.push(p)

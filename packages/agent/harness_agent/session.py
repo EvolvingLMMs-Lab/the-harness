@@ -1851,10 +1851,16 @@ class Session:
         """One owner turn in this chat: single-brain execution, direct reply."""
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
+        if self.stopping:
+            raise Interrupted(self.stopping)
         self._job_kind = "owner"
         self._wake_restart_resume = False
         with file_lock(self.directory / ".turn.lock", blocking=False):
+            if self.stopping:
+                raise Interrupted(self.stopping)
             self._open()
+            if self.stopping:
+                raise Interrupted(self.stopping)
             msg_index = len(self.state.get("messages") or ())
             cid = str(client_id).strip() if client_id else None
             user_row = self._event("user", text=text, from_owner=True, msg_index=msg_index,
@@ -1862,6 +1868,8 @@ class Session:
                                    **({"command": command} if command else {}),
                                    **({"channel": channel} if channel else {}),
                                    **({"files": self._serialize_user_files(files)} if files else {}))
+            if self.stopping:
+                raise Interrupted(self.stopping)
             # Capture the git checkpoint after emitting the user event so frontends display
             # the message immediately, while still snapshotting before any model/tool call.
             checkpoint = None
@@ -1975,6 +1983,8 @@ class Session:
         explicit expression uses `send(...)` / `react(...)` / `set_presence(...)`. Uses explicit
         first-person Prefill-Thought stems with `sender="internal"` (no `"Message from the user:"`
         or mechanical trigger wrappers). When `silent_only=True`, sends and reactions are refused."""
+        if self.stopping:
+            raise Interrupted(self.stopping)
         self._job_kind = "wake"
         self._silent_only = bool(silent_only)
         self._wake_restart_resume = bool(

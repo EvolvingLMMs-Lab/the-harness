@@ -223,6 +223,13 @@ test('stopButtonState transitions cleanly across hidden, ready, stopping, and fo
     assert.equal(composer.stopButtonState(forced, 99999).phase, 'stopping')
 })
 
+test('reconcilePending drops pending message when job settles via interrupted before user record', async () => {
+    const chat = await import('../packages/app/ui/static/js/chat.js')
+    const pending = [{ event: 'user', optimistic: true, clientId: 'cid-1', jobId: 'job-1', text: 'hi' }]
+    const left = chat.reconcilePending(pending, [{ seq: 2, event: 'interrupted', job: 'job-1', reason: 'the owner stopped it' }], { queued: [] })
+    assert.deepEqual(left, [])
+})
+
 test('real Chromium verifies Stop -> Stopping… -> Force stop -> Idle in light and dark themes', { skip: !chrome }, async () => {
     const server = createServer(async (req, res) => {
         const url = new URL(req.url || '/', 'http://127.0.0.1')

@@ -103,8 +103,13 @@ app.forgetChat = (chat) => {
     delete lastSseBusyAt[chat]
 }
 // A turn is at work in the chat: a reply is being written, a message of the owner is being
-// answered, or the life says so (its own turns).
-app.busy = (chat) => !app.isDraft(chat) && (!!app.live[chat] || !!(app.queue[chat] && app.queue[chat].running) || (app.life.busy || []).includes(chat))
+// answered, a sent message is awaiting its first server frame, or the life says so (its own turns).
+app.busy = (chat) => !app.isDraft(chat) && (
+    !!app.live[chat]
+    || !!(app.queue[chat] && app.queue[chat].running)
+    || (app.life.busy || []).includes(chat)
+    || !!(app.pending && app.pending[chat] && app.pending[chat].length)
+)
 app.isStopping = (chat = app.chat) => !app.isDraft(chat) && app.busy(chat) && (Boolean(app.stopping[chat]) || (app.life.stopping || []).includes(chat))
 app.setStopping = (chat, on, { forced = false } = {}) => {
     if (!chat || app.isDraft(chat)) return

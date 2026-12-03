@@ -1286,10 +1286,16 @@ class Life:
 
     def stopping(self, chat):
         """Why the turn in `chat` is being stopped, or None."""
-        job = self.current.get(chat)
-        if job is None:
+        with self._ready:
+            job = self.current.get(chat)
+            if job is None:
+                return None
+            if getattr(job, "stopped", None):
+                return job.stopped
+            session = self.sessions.get(chat)
+            if session is not None and getattr(session, "job", None) is job:
+                return getattr(session, "stopping", None)
             return None
-        return getattr(job, "stopped", None) or getattr(self.sessions.get(chat), "stopping", None)
 
     def _chat(self, chat) -> str:
         if chat not in self.chats.ids():
@@ -4314,39 +4320,60 @@ class Life:
                 self._over(chat, job)
                 continue
             body = self._body(chat)
+            acquired_body = False
+            waiting_desktop = False
+            session = None
             try:
-                if body is not None and not body.acquire(blocking=False):
-                    self.chats.update(chat, waiting="desktop")
-                    body.acquire()
-                self.chats.update(chat, waiting=None)
-                self.busy.add(chat)
-                session = self._session(chat)
-                # The model as it is chosen now: the identity's, or this chat's own.
-                session.chat = self._model(chat)
-                started = self.clock()
-                with self._ready:
-                    # The session is this job's from here on: a stop that came before reaches it now.
-                    session.job = job
-                    session.stopping = job.stopped
-                    if job.id in self._queued:
-                        self._queued[job.id]["started"] = True
-                self._persist()
-                job.result = self._run(chat, job)
-                self._error_wake_streak = 0
-                if not (job.result or {}).get("asleep") and job.kind != "compact":
-                    if not (job.result or {}).get("review_only"):
-                        self._logged(chat, job, started, job.result)
-                    if not (job.result or {}).get("idle_quiet") and not (job.result or {}).get("review_only"):
-                        self.learning.turn_ended(chat)
+                if body is not None and not job.stopped and not self.closing.is_set():
+                    if body.acquire(blocking=False):
+                        acquired_body = True
+                    else:
+                        self.chats.update(chat, waiting="desktop")
+                        waiting_desktop = True
+                        while not job.stopped and not self.closing.is_set():
+                            if body.acquire(timeout=0.05):
+                                acquired_body = True
+                                break
+                if waiting_desktop:
+                    self.chats.update(chat, waiting=None)
+                    waiting_desktop = False
+                if job.stopped or self.closing.is_set():
+                    reason = job.stopped or "the host quit"
+                    job.result = self._record_interrupted(chat, job, reason)
+                else:
+                    self.busy.add(chat)
+                    session = self._session(chat)
+                    if job.stopped or self.closing.is_set():
+                        reason = job.stopped or "the host quit"
+                        job.result = self._record_interrupted(chat, job, reason)
+                    else:
+                        # The model as it is chosen now: the identity's, or this chat's own.
+                        session.chat = self._model(chat)
+                        started = self.clock()
+                        with self._ready:
+                            stopped_why = job.stopped or ("the host quit" if self.closing.is_set() else None)
+                            if not stopped_why:
+                                # The session is this job's from here on: a stop that came before reaches it now.
+                                session.job = job
+                                session.stopping = None
+                                if job.id in self._queued:
+                                    self._queued[job.id]["started"] = True
+                        if stopped_why:
+                            job.result = self._record_interrupted(chat, job, stopped_why)
+                        else:
+                            self._persist()
+                            job.result = self._run(chat, job)
+                            self._error_wake_streak = 0
+                            if not (job.result or {}).get("asleep") and job.kind != "compact":
+                                if not (job.result or {}).get("review_only"):
+                                    self._logged(chat, job, started, job.result)
+                                if not (job.result or {}).get("idle_quiet") and not (job.result or {}).get("review_only"):
+                                    self.learning.turn_ended(chat)
             except Exception as error:
                 # If the host is shutting down (e.g. app update/restart), a broken local socket
                 # is an expected interruption rather than a failed network turn.
                 if self.closing.is_set():
-                    state = read(self.chats.folder(chat) / "state.json", {})
-                    it = state.get("interrupted_task") if isinstance(state, dict) else None
-                    extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
-                    self.chats.record(chat, "interrupted", reason="the host quit", job=job.id, **extra)
-                    job.result = {"interrupted": "the host quit", "chat": chat}
+                    job.result = self._record_interrupted(chat, job, "the host quit")
                 else:
                     # Why the turn failed and what to do, as every frontend shows a failure.
                     from harness.sdk import problems
@@ -4368,6 +4395,12 @@ class Life:
                         )
                         self._last_activity_at = now_ts
             finally:
+                with self._ready:
+                    if session is not None and getattr(session, "job", None) is job:
+                        session.stopping = None
+                        session.job = None
+                if waiting_desktop:
+                    self.chats.update(chat, waiting=None)
                 settled_source = (
                     job.result.pop("_settled_source", None)
                     if isinstance(job.result, dict)
@@ -4376,7 +4409,7 @@ class Life:
                 had_error = bool(isinstance(job.result, dict) and job.result.get("error"))
                 self._live(chat, None, None)
                 self.busy.discard(chat)
-                if body is not None and body.locked():
+                if acquired_body:
                     body.release()
                 self._over(chat, job)
                 # If fresh world events arrived while this chat was busy (coalesced),
@@ -4408,6 +4441,32 @@ class Life:
         self._forget(job)
         self.chats.notify()
         job.done.set()
+
+    def _record_interrupted(self, chat, job, reason, *, written: str = "") -> dict:
+        """Record an interrupted turn consistently whether stopped before bind or mid-turn."""
+        reason_str = str(reason or "stopped")
+        if job.kind == "compact":
+            return {"interrupted": reason_str, "compacted": False, "chat": chat}
+        state = read(self.chats.folder(chat) / "state.json", {})
+        it = state.get("interrupted_task") if isinstance(state, dict) else None
+        extra = (
+            {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})}
+            if isinstance(it, dict) and it.get("run")
+            else {}
+        )
+        self.chats.record(
+            chat,
+            "interrupted",
+            reason=reason_str,
+            job=job.id,
+            **({"text": written} if written else {}),
+            **extra,
+        )
+        return {
+            "interrupted": reason_str,
+            "chat": chat,
+            **({"review_only": True} if bool(job.data.get("review_only")) else {}),
+        }
 
     def _body(self, chat):
         place = self.chats.meta(chat).get("place")
@@ -4872,13 +4931,7 @@ class Life:
         except Interrupted as stopped:
             # What was done until then stands; the record says where it stopped and why, with
             # what it had written of a reply and any resumable task handle.
-            written = getattr(stopped, "text", "")
-            state = read(self.chats.folder(chat) / "state.json", {})
-            it = state.get("interrupted_task") if isinstance(state, dict) else None
-            extra = {"resumable_run": it["run"], **({"goal": it["goal"]} if it.get("goal") else {})} if isinstance(it, dict) and it.get("run") else {}
-            self.chats.record(chat, "interrupted", reason=str(stopped), job=job.id,
-                              **({"text": written} if written else {}), **extra)
-            return {"interrupted": str(stopped), "chat": chat, **({"review_only": True} if is_review_only else {})}
+            return self._record_interrupted(chat, job, stopped, written=getattr(stopped, "text", ""))
         except SpendingLimit as error:
             self.chats.record(chat, "asleep", reason=str(error), job=job.id, code="spending_limit",
                               fix="the-harness usage --raise-today DOLLARS raises today's limit (Settings > Usage); "
