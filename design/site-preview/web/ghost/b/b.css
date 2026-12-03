@@ -73,7 +73,7 @@ body.pearl .gb-b .win-bar{
   text-overflow:ellipsis;
 }
 body.pearl .gb-b .win-title{color:rgba(15,23,42,.58)}
-/* Exact 1280/768 = 5/3 aspect ratio matches the native scaled canvas with zero clipping. */
+/* Exact 1120/672 = 5/3 aspect ratio matches the native scaled canvas with zero clipping. */
 .gb-b .app-frame iframe{display:block;width:100%;aspect-ratio:5/3;border:0;background:var(--ar-bg)}
 
 /* Caption bar + 24-hour rail directly beneath the full-width demo. */

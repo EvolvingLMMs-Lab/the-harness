@@ -1,5 +1,5 @@
 /* Embedded Ghost Bot desktop app preview.
-   Uses the app's own markup and CSS (ui/app.css + ui/tokens.css) on a native 1280x768 canvas
+   Uses the app's own markup and CSS (ui/app.css + ui/tokens.css) on a native 1120x672 canvas
    scaled proportionally to fit any container width cleanly.
    ?scene=first|project|called|own|night  &lang=zh */
 (() => {
@@ -23,8 +23,6 @@ const quiet = (title, inner) => `<details class="pe quiet-run" open><summary><sp
 // The app's approval card (approvalCard in packages/app/ui/static/js/chat.js).
 const ask = (id, title, target) => `<div class="pe card ask waiting"><div class="ah"><b>${title}</b><span class="code">${id}</span></div><div class="ap-target"><code>${esc(target)}</code></div><p class="aq">${L('Allow?', '允许继续？')}</p><div class="opts">${[['1', L('Allow once', '允许一次')], ['2', L('Allow for this session', '本会话始终允许')], ['3', L('Deny and explain', '拒绝并说明')]].map(([key, text]) => `<button type="button" class="ao" tabindex="-1"><kbd>${key}</kbd><span>${text}</span></button>`).join('')}</div></div>`;
 
-const codeLines = rows => `<div class="dm-code">${rows.map(([ln, sg, text, cls = '']) => `<div class="dm-line ${cls}"><span class="ln">${ln}</span><span class="sg">${sg}</span><span>${esc(text)}</span></div>`).join('')}</div>`;
-
 /* ── Five unmistakable Autonomous Agent scenes across 24 hours ── */
 const scenes = {
   first: {
@@ -33,9 +31,6 @@ const scenes = {
     state: L('awake', '醒着'),
     branch: L('Own space · 0 prompts sent', '个人空间 · 你还没发过消息'),
     time: '08:30',
-    panelTitle: L("Ghost Bot's calendar", 'Ghost Bot 的日程'),
-    panelBadge: L('0 user prompts', '0 条用户指令'),
-    panelBadgeClass: 'ok',
     feed: [
       line('event', L('online', '已上线'), L('first boot · 2 folders connected', '首次启动 · 已接入 2 个目录')),
       action(L('get oriented', '先看清现状'), [
@@ -49,23 +44,6 @@ const scenes = {
         L(`I put a block on my calendar at 11:30 to fix the parser on a separate branch—no need to reply now.`, `我已经在自己的日历上排了 11:30 另开分支去修，你忙的话不用回我。`),
       ], '08:30'),
     ],
-    panel: `
-      <div class="dm-card">
-        <div class="dm-card-head"><span>${L('Today · self-scheduled', '今日 · 自主排程')}</span><span class="dm-stat"><span class="add">08:30</span></span></div>
-        <div class="dm-cal">
-          <div class="dm-cal-row acc"><span class="tm">08:30</span><div>${L('Say hello & scan connected repos', '主动打招呼 · 摸清接入项目')}<small>${L('Started by Ghost Bot', '由 Ghost Bot 发起')}</small></div></div>
-          <div class="dm-cal-row own"><span class="tm">11:30</span><div>${L('Fix parse_date on working branch', '独立分支修复 parse_date 报错')}<small>${L('Leaves owner edits untouched', '避开你正在改的文件')}</small></div></div>
-          <div class="dm-cal-row"><span class="tm">20:00</span><div>${L('Open slot · own time', '空闲时段 · 自主安排')}<small>${L('No cron · decides when free', '无定时脚本 · 届时自主决定')}</small></div></div>
-        </div>
-      </div>
-      <div class="dm-card">
-        <div class="dm-card-head"><span>${L('First-minute status', '状态摘要')}</span></div>
-        <div class="dm-kv">
-          <div class="dm-kv-row"><span>${L('Prompts from you', '你发出的指令')}</span><b class="ok">0</b></div>
-          <div class="dm-kv-row"><span>${L('Your active edits', '你本地未提交文件')}</span><b class="acc">untouched</b></div>
-        </div>
-      </div>
-    `,
   },
 
   project: {
@@ -87,9 +65,6 @@ const scenes = {
       what: L('send_email → finance@acme.dev', '用你的邮箱发送 → finance@acme.dev'),
     },
     diff: { files: L('2 files changed', '2 个文件已改动'), add: '+14', del: '-3' },
-    panelTitle: L('Diff review', '改动审查'),
-    panelBadge: L('2 files', '2 个文件'),
-    panelBadgeClass: 'ok',
     feed: [
       line('event', L('calendar', '日程到点'), L('11:30 · fix parse_date on working branch', '11:30 · 独立分支修复 parse_date')),
       action(L('fix & verify', '修复并验证'), [
@@ -103,28 +78,6 @@ const scenes = {
       ], '11:31'),
       ask('A7', L('Send or push externally', '对外发送或推送'), 'finance@acme.dev'),
     ],
-    panel: `
-      <div class="dm-card">
-        <div class="dm-card-head"><span>billing/parse.py</span><span class="dm-stat"><span class="add">+6</span><span class="del">-3</span></span></div>
-        ${codeLines([
-          [41, ' ', 'def parse_date(raw: str) -> date:'],
-          [42, '-', '    day = raw.strip().split(" ")[0]'],
-          [43, '-', '    return date.fromisoformat(day)'],
-          [42, '+', '    s = raw.strip()'],
-          [43, '+', '    if "T" in s or " " in s:'],
-          [44, '+', '        return dt.fromisoformat(s).date()'],
-          [45, '+', '    return date.fromisoformat(s)'],
-        ])}
-      </div>
-      <div class="dm-card">
-        <div class="dm-card-head"><span>tests/test_parse_date.py</span><span class="dm-stat"><span class="add">+8</span></span></div>
-        <div class="dm-kv">
-          <div class="dm-kv-row"><span>test_iso_with_offset</span><b class="ok">PASSED</b></div>
-          <div class="dm-kv-row"><span>test_empty_date_raises</span><b class="ok">PASSED</b></div>
-          <div class="dm-kv-row"><span>${L('Your local edits', '你的未提交文件')}</span><b class="acc">cli/export.py (untouched)</b></div>
-        </div>
-      </div>
-    `,
   },
 
   called: {
@@ -133,9 +86,6 @@ const scenes = {
     state: L('awake', '醒着'),
     branch: L('Shared channel', '共享频道'),
     time: '15:00',
-    panelTitle: L('Reaction tree', '本地反应树'),
-    panelBadge: L('0 model calls', '0 次模型调用'),
-    panelBadgeClass: 'ok',
     feed: [
       line('event', L('message', '消息'), L('Mia: @Ghost Bot is the timestamp fix ready for billing-api?', 'Mia：@Ghost Bot billing-api 的时间戳修好了吗？')),
       say([
@@ -146,24 +96,6 @@ const scenes = {
       line('event', L('message', '消息'), L('Mia: count me in', 'Mia：算我一个')),
       line('reaction', L('reflex', '反应'), L('not addressed → stay quiet · 0 model calls', '不是找我 → 保持安静 · 0 次模型调用')),
     ],
-    panel: `
-      <div class="dm-card">
-        <div class="dm-card-head"><span>dispatch / channel</span><span class="dm-stat"><span class="add">$0.00</span></span></div>
-        <div class="dm-tree">
-          <div class="dm-tree-row"><span>addressed == true</span><span class="act">→ wake (1)</span></div>
-          <div class="dm-tree-row hit"><span>channel.small_talk</span><span class="act">→ ignore (41)</span></div>
-          <div class="dm-tree-row"><span>ci.failed</span><span class="act">→ wake</span></div>
-        </div>
-      </div>
-      <div class="dm-card">
-        <div class="dm-card-head"><span>${L('Channel stats (today)', '今日频道统计')}</span></div>
-        <div class="dm-kv">
-          <div class="dm-kv-row"><span>${L('Messages observed', '监听消息总数')}</span><b>43</b></div>
-          <div class="dm-kv-row"><span>${L('Filtered locally', '本地零成本过滤')}</span><b class="ok">41 (95%)</b></div>
-          <div class="dm-kv-row"><span>${L('Model wakes', '实际唤醒模型')}</span><b class="acc">2</b></div>
-        </div>
-      </div>
-    `,
   },
 
   own: {
@@ -172,9 +104,6 @@ const scenes = {
     state: L('own time', '自主时段'),
     branch: L('No prompt · No cron', '无指令 · 无定时'),
     time: '20:00',
-    panelTitle: L('Own evening activity', '自主时段动态'),
-    panelBadge: L('own initiative', '自主发起'),
-    panelBadgeClass: 'ok',
     feed: [
       quiet(L('3h quiet · open calendar slot', '3 小时无消息 · 空闲时段'), [
         line('quiet', L('wake', '醒来'), L('no tasks due, nobody waiting → own time', '无待办任务，无人在等 → 安排自己的时间')),
@@ -188,24 +117,6 @@ const scenes = {
         L(`Built a ${code('release-notes')} script so I won't have to write changelogs by hand next week, and dropped a short write-up in my Showcase.`, `刚趁空写了个 ${code('release-notes')} 技能脚本并跑通了自测，下次发版不用手写变更说明；顺手把今天踩的时区坑记了一篇短笔记放进 Showcase。`),
       ], '20:04'),
     ],
-    panel: `
-      <div class="dm-card">
-        <div class="dm-card-head"><span>skills/release-notes/test.py</span><span class="dm-stat"><span class="add">3/3 pass</span></span></div>
-        ${codeLines([
-          [1, ' ', 'res = main(since="v0.14.0")'],
-          [2, ' ', 'assert "Fixes" in res["sections"]'],
-          [3, '+', '# stdlib only · 0.4s · reusable at $0'],
-        ])}
-      </div>
-      <div class="dm-card">
-        <div class="dm-card-head"><span>${L('Autonomous log', '自主记录')}</span></div>
-        <div class="dm-kv">
-          <div class="dm-kv-row"><span>${L('Trigger', '触发来源')}</span><b class="acc">${L('own curiosity', '自主起念')}</b></div>
-          <div class="dm-kv-row"><span>${L('Cron / prompt', '定时或指令')}</span><b class="ok">${L('none', '无')}</b></div>
-          <div class="dm-kv-row"><span>${L('Showcase', '作品墙')}</span><b>+1 note</b></div>
-        </div>
-      </div>
-    `,
   },
 
   night: {
@@ -214,9 +125,6 @@ const scenes = {
     state: L('dreaming', '夜间整理'),
     branch: L('Own space · overnight', '个人空间 · 夜间'),
     time: '02:00',
-    panelTitle: L('Growing reflexes', '长出新的本能'),
-    panelBadge: L('+1 reflex', '+1 条新反应'),
-    panelBadgeClass: 'ok',
     feed: [
       quiet(L('dreaming · consolidating the day', '夜间整理 · 复盘今天'), [
         line('quiet', L('wake', '醒来'), L('owner asleep · 4 unconsolidated turns', '你已休息 · 整理今天 4 轮经历')),
@@ -225,24 +133,6 @@ const scenes = {
         line('quiet', L('saved', '归档'), 'DREAMS.md · tree commit 4e8b21'),
       ]),
     ],
-    panel: `
-      <div class="dm-card">
-        <div class="dm-card-head"><span>tree/ignore_self_fs.json</span><span class="dm-stat"><span class="add">+new node</span></span></div>
-        ${codeLines([
-          [1, '+', '"when": {"event": "folder.changed",'],
-          [2, '+', '         "match": {"by": "self"}},'],
-          [3, '+', '"do": {"nothing": true}'],
-        ])}
-      </div>
-      <div class="dm-card">
-        <div class="dm-card-head"><span>${L('Effect over time', '长期变化')}</span></div>
-        <div class="dm-kv">
-          <div class="dm-kv-row"><span>${L('Reaction rules', '本地反应节点')}</span><b class="acc">24 (+1)</b></div>
-          <div class="dm-kv-row"><span>${L('Model wakes this week', '本周唤醒模型次数')}</span><b class="ok">↓ 42%</b></div>
-          <div class="dm-kv-row"><span>${L('Journal', '整理日记')}</span><b>DREAMS.md</b></div>
-        </div>
-      </div>
-    `,
   },
 };
 
@@ -299,15 +189,11 @@ const mountShell = () => {
       </div>
     </section></div></div>
   </div>
-  <aside class="demo-panel" aria-label="${L('Inspector', '右侧面板')}">
-    <div class="demo-panel-head"><span class="demo-panel-title" data-panel-title></span><span class="demo-panel-badge" data-panel-badge></span></div>
-    <div class="demo-panel-body" data-panel-body></div>
-  </aside>
 </div></div></div></div>`;
 
   const appEl = document.querySelector('[data-app-canvas]');
   const fit = () => {
-    const scale = Math.min(window.innerWidth / 1280, window.innerHeight / 768);
+    const scale = Math.min(window.innerWidth / 1120, window.innerHeight / 672);
     appEl.style.transform = `scale(${scale})`;
   };
   fit();
@@ -356,12 +242,6 @@ const applyScene = (name, animate = true) => {
     ? `${I.branch}<span>${esc(scene.branch)}</span>`
     : `${I.where}<span>${esc(scene.branch)}</span>`;
   document.querySelector('[data-time]').textContent = scene.time;
-
-  document.querySelector('[data-panel-title]').textContent = scene.panelTitle;
-  const badge = document.querySelector('[data-panel-badge]');
-  badge.textContent = scene.panelBadge;
-  badge.className = `demo-panel-badge${scene.panelBadgeClass ? ' ' + scene.panelBadgeClass : ''}`;
-  document.querySelector('[data-panel-body]').innerHTML = scene.panel;
 
   const abar = document.querySelector('[data-approval-bar]');
   if (scene.approval) {
@@ -444,13 +324,10 @@ applyScene(params.get('scene') || 'first', params.get('static') !== '1');
 addEventListener('message', e => {
   if (e.origin !== location.origin || !e.data || !e.data.scene) return;
   const feed = document.querySelector('[data-feed]');
-  const panelBody = document.querySelector('[data-panel-body]');
   feed.classList.add('is-swapping');
-  panelBody.classList.add('is-swapping');
   setTimeout(() => {
     applyScene(e.data.scene, true);
     feed.classList.remove('is-swapping');
-    panelBody.classList.remove('is-swapping');
   }, 150);
 });
 

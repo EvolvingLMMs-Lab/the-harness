@@ -298,7 +298,7 @@ if (dayEl) {
   tablist(tabs, i => show(i));
   show(current);
 }
-const sceneTabs = [...document.querySelectorAll('[data-scene]')];
+const sceneTabs = [...document.querySelectorAll('button[data-scene]')];
 tablist(sceneTabs, index => { sceneTabs.forEach((t, i) => { t.setAttribute('aria-selected', String(i === index)); t.tabIndex = i === index ? 0 : -1; document.getElementById(`scene-${i}`).style.display = i === index ? '' : 'none'; }); });
 
 // The first message types itself, then the work it did appears line by line.
