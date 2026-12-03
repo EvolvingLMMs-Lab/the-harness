@@ -371,6 +371,18 @@ test('workspace markdown, html, svg default to preview with source toggle and li
             path: 'shot.png', name: 'shot.png', full_path: '/project/shot.png',
             mime: 'image/png', language: '', binary: true, size: 128, lines: 0, text: '',
         },
+        'fallback.PNG': {
+            path: 'fallback.PNG', name: 'fallback.PNG', full_path: '/project/fallback.PNG',
+            mime: 'application/octet-stream', language: '', binary: true, size: 64, lines: 0, text: '',
+        },
+        'clip.mp4': {
+            path: 'clip.mp4', name: 'clip.mp4', full_path: '/project/clip.mp4',
+            mime: 'video/mp4', language: '', binary: true, size: 2048, lines: 0, text: '',
+        },
+        'voice.mp3': {
+            path: 'voice.mp3', name: 'voice.mp3', full_path: '/project/voice.mp3',
+            mime: 'audio/mpeg', language: '', binary: true, size: 512, lines: 0, text: '',
+        },
         'ssh.png': {
             path: 'ssh.png', name: 'ssh.png', full_path: 'ssh://box:ssh.png', ssh: true,
             mime: 'image/png', language: '', binary: true, size: 128, lines: 0, text: '',
@@ -426,6 +438,15 @@ test('workspace markdown, html, svg default to preview with source toggle and li
     await panel.openFile(app, 'shot.png')
     assert.match(paneEl.innerHTML, /<img class="fv-img" src="\/api\/app\/place_file\?[^"]*raw=1/)
     assert.doesNotMatch(paneEl.innerHTML, /data-fv="mode"/)
+    // Extension fallback still previews when MIME is octet-stream
+    await panel.openFile(app, 'fallback.PNG')
+    assert.match(paneEl.innerHTML, /<img class="fv-img" src="\/api\/app\/place_file\?[^"]*raw=1/)
+    // Local video/audio use native media controls instead of "Binary file"
+    await panel.openFile(app, 'clip.mp4')
+    assert.match(paneEl.innerHTML, /<video class="fv-video" src="\/api\/app\/place_file\?[^"]*raw=1/)
+    assert.doesNotMatch(paneEl.innerHTML, /st-empty/)
+    await panel.openFile(app, 'voice.mp3')
+    assert.match(paneEl.innerHTML, /<audio class="fv-audio" src="\/api\/app\/place_file\?[^"]*raw=1/)
     await panel.openFile(app, 'ssh.png')
     assert.match(paneEl.innerHTML, /st-empty/)
 

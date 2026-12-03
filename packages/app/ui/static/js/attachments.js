@@ -9,6 +9,8 @@ import { onEscape } from './keys.js'
 import { markdown } from './markdown.js'
 
 const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)$/i
+const VIDEO_EXT = /\.(?:mp4|webm|ogv|mov|avi|mkv)$/i
+const AUDIO_EXT = /\.(?:mp3|m4a|aac|wav|oga|ogg|flac)$/i
 const PDF_EXT = /\.pdf$/i
 const MARKDOWN_EXT = /\.(?:md|markdown|mdx)$/i
 const JSON_EXT = /\.(?:json|jsonc|jsonl)$/i
@@ -31,6 +33,20 @@ export function isImageAttachment(item) {
     return IMAGE_EXT.test(String(item.name || ''))
 }
 
+export function isVideoAttachment(item) {
+    if (!item || typeof item !== 'object') return false
+    const mime = String(item.mime || item.type || '').toLowerCase().split(';')[0].trim()
+    if (mime.startsWith('video/')) return true
+    return VIDEO_EXT.test(String(item.name || ''))
+}
+
+export function isAudioAttachment(item) {
+    if (!item || typeof item !== 'object') return false
+    const mime = String(item.mime || item.type || '').toLowerCase().split(';')[0].trim()
+    if (mime.startsWith('audio/')) return true
+    return AUDIO_EXT.test(String(item.name || ''))
+}
+
 export function attachmentExt(item) {
     const name = String((item && item.name) || '').trim()
     const base = name.split(/[\\/]/).pop() || ''
@@ -44,12 +60,16 @@ export function attachmentExt(item) {
     if (mime === 'text/markdown') return 'md'
     if (mime === 'text/plain') return 'txt'
     if (mime.startsWith('image/')) return mime.slice(6).replace('jpeg', 'jpg').replace('svg+xml', 'svg').slice(0, 6)
+    if (mime.startsWith('video/')) return mime.slice(6).replace('quicktime', 'mov').replace('x-msvideo', 'avi').replace('x-matroska', 'mkv').slice(0, 6)
+    if (mime.startsWith('audio/')) return mime.slice(6).replace('mpeg', 'mp3').replace('x-wav', 'wav').slice(0, 6)
     return ''
 }
 
 export function attachmentKind(item) {
     if (!item || typeof item !== 'object') return 'binary'
     if (isImageAttachment(item)) return 'image'
+    if (isVideoAttachment(item)) return 'video'
+    if (isAudioAttachment(item)) return 'audio'
     const mime = String(item.mime || item.type || '').toLowerCase().split(';')[0].trim()
     const name = String(item.name || '')
     if (mime === 'application/pdf' || PDF_EXT.test(name)) return 'pdf'
@@ -70,11 +90,15 @@ export function attachmentKind(item) {
 
 function extTone(ext, kind) {
     if (kind === 'image') return 'img'
+    if (kind === 'video') return 'vid'
+    if (kind === 'audio') return 'aud'
     if (kind === 'pdf') return 'pdf'
     if (kind === 'markdown') return 'doc'
     if (['json', 'jsonc', 'jsonl', 'toml', 'yaml', 'yml', 'xml', 'csv'].includes(ext)) return 'data'
     if (['py', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'rs', 'go', 'c', 'cpp', 'java', 'sh', 'ps1', 'sql', 'css', 'html'].includes(ext)) return 'code'
     if (['zip', 'tar', 'gz', '7z', 'rar'].includes(ext)) return 'arc'
+    if (['mp4', 'webm', 'mov', 'avi', 'mkv', 'ogv'].includes(ext)) return 'vid'
+    if (['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga'].includes(ext)) return 'aud'
     return 'file'
 }
 
@@ -532,8 +556,11 @@ async function paintLightbox() {
         if (labelSpan) labelSpan.textContent = isImage ? tt('复制图片', 'Copy image') : tt('复制', 'Copy')
     }
     if (zoomBar) zoomBar.hidden = !isImage
+    const isMedia = kind === 'video' || kind === 'audio'
     dlg.classList.toggle('is-image', isImage)
+    dlg.classList.toggle('is-media', isMedia)
     frame.classList.toggle('is-image', isImage)
+    frame.classList.toggle('is-media', isMedia)
     frame.classList.toggle('is-doc', kind === 'text' || kind === 'markdown' || kind === 'pdf')
 
     if (kind === 'image') {
@@ -552,8 +579,29 @@ async function paintLightbox() {
             }
             if (img.complete && img.naturalWidth) stampDims()
             else img.addEventListener('load', stampDims, { once: true })
+            img.addEventListener('error', () => {
+                if (seq !== lbRenderSeq) return
+                view.innerHTML = renderBinaryFallback(cur, dlUrl)
+            }, { once: true })
         }
         applyImageTransform()
+        return
+    }
+
+    if (kind === 'video' || kind === 'audio') {
+        if (!dlUrl) {
+            view.innerHTML = renderBinaryFallback(cur, '')
+            return
+        }
+        const tag = kind === 'video' ? 'video' : 'audio'
+        view.innerHTML = `<${tag} class="lb-${tag}" src="${esc(dlUrl)}" controls preload="metadata" playsinline></${tag}>`
+        const media = view.querySelector(`.lb-${tag}`)
+        if (media) {
+            media.addEventListener('error', () => {
+                if (seq !== lbRenderSeq) return
+                view.innerHTML = renderBinaryFallback(cur, dlUrl)
+            }, { once: true })
+        }
         return
     }
 

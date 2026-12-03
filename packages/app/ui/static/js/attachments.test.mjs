@@ -23,8 +23,12 @@ const {
 } = await import('./attachments.js')
 const { overlayHost } = await import('./ui.js')
 
-test('attachmentKind and attachmentExt classify images, markdown, json/code, pdf, and binary cleanly', () => {
+test('attachmentKind and attachmentExt classify images, video/audio, markdown, json/code, pdf, and binary cleanly', () => {
     assert.equal(attachmentKind({ name: 'shot.png', mime: 'image/png' }), 'image')
+    assert.equal(attachmentKind({ name: 'clip.mp4', mime: 'video/mp4' }), 'video')
+    assert.equal(attachmentKind({ name: 'clip.MP4', mime: 'application/octet-stream' }), 'video')
+    assert.equal(attachmentKind({ name: 'voice.mp3', mime: 'audio/mpeg' }), 'audio')
+    assert.equal(attachmentKind({ name: 'voice.wav', mime: 'application/octet-stream' }), 'audio')
     assert.equal(attachmentKind({ name: 'notes.md', mime: 'application/octet-stream' }), 'markdown')
     assert.equal(attachmentKind({ name: 'acp-config.json', mime: 'application/json' }), 'text')
     assert.equal(attachmentKind({ name: 'script.py', mime: 'application/octet-stream' }), 'text')
@@ -32,6 +36,7 @@ test('attachmentKind and attachmentExt classify images, markdown, json/code, pdf
     assert.equal(attachmentKind({ name: 'archive.zip', mime: 'application/zip' }), 'binary')
     assert.equal(attachmentExt({ name: 'acp-config.json' }), 'json')
     assert.equal(attachmentExt({ name: 'shot.png' }), 'png')
+    assert.equal(attachmentExt({ name: 'clip.mp4' }), 'mp4')
 })
 
 test('composer renders both images and files using the same uniform clickable .att-card structure', () => {

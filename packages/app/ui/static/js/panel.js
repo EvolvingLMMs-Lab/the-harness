@@ -1589,13 +1589,20 @@ function buildBrowserHtml(app, tab) {
 }
 
 const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)$/i
+const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif)$/i
+const VIDEO_MIME_RE = /^video\/(?:mp4|webm|ogg|quicktime|x-msvideo|x-matroska)$/i
+const VIDEO_EXT_RE = /\.(?:mp4|webm|ogv|mov|avi|mkv)$/i
+const AUDIO_MIME_RE = /^audio\/(?:mpeg|mp4|aac|wav|x-wav|ogg|webm|flac)$/i
+const AUDIO_EXT_RE = /\.(?:mp3|m4a|aac|wav|oga|ogg|flac)$/i
 
 export function filePreviewKind(f) {
     if (!f) return null
     const mime = String(f.mime || '').toLowerCase()
     const name = String(f.name || f.path || '')
     if (!f.ssh && mime === 'application/pdf') return 'pdf'
-    if (!f.ssh && RASTER_IMAGE_MIME_RE.test(mime)) return 'image'
+    if (!f.ssh && (RASTER_IMAGE_MIME_RE.test(mime) || RASTER_IMAGE_EXT_RE.test(name))) return 'image'
+    if (!f.ssh && (VIDEO_MIME_RE.test(mime) || VIDEO_EXT_RE.test(name))) return 'video'
+    if (!f.ssh && (AUDIO_MIME_RE.test(mime) || AUDIO_EXT_RE.test(name))) return 'audio'
     if (f.binary) return null
     if (mime === 'text/markdown' || f.language === 'markdown' || /\.(?:md|markdown|mdx)$/i.test(name)) return 'markdown'
     if (mime === 'text/html' || /\.html?$/i.test(name)) return 'html'
@@ -1646,6 +1653,15 @@ function buildFileHtml(tab) {
         if (token) query.set('token', token)
         return header + `<div class="fv-meta">${formatSize(f.size)}</div>`
             + `<div class="fv-img-wrap fv-preview"><img class="fv-img" src="/api/app/place_file?${esc(query.toString())}" alt="${esc(f.name || f.path)}"></div>`
+    }
+    if ((previewKind === 'video' || previewKind === 'audio') && tab.data.fileQuery) {
+        const query = new URLSearchParams({ ...tab.data.fileQuery, raw: '1' })
+        const token = sessionKey()
+        if (token) query.set('token', token)
+        const src = `/api/app/place_file?${esc(query.toString())}`
+        const tag = previewKind === 'video' ? 'video' : 'audio'
+        return header + `<div class="fv-meta">${formatSize(f.size)}</div>`
+            + `<div class="fv-media-wrap fv-preview"><${tag} class="fv-${tag}" src="${src}" controls preload="metadata" playsinline></${tag}></div>`
     }
     if (f.binary) return header + empty(tt('二进制文件', 'Binary file'), formatSize(f.size), open)
     if (toggleable && viewMode === 'preview') {

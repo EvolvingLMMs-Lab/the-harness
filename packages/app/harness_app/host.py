@@ -480,6 +480,23 @@ _INLINE_IMAGE_MIMES = frozenset({
     "image/png", "image/jpeg", "image/gif", "image/webp",
     "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/avif",
 })
+_INLINE_VIDEO_MIMES = frozenset({
+    "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+    "video/x-msvideo", "video/x-matroska",
+})
+_INLINE_AUDIO_MIMES = frozenset({
+    "audio/mpeg", "audio/mp4", "audio/aac", "audio/wav", "audio/x-wav",
+    "audio/ogg", "audio/webm", "audio/flac",
+})
+_INLINE_MEDIA_MIMES = _INLINE_IMAGE_MIMES | _INLINE_VIDEO_MIMES | _INLINE_AUDIO_MIMES
+_MIME_BY_EXT = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif",
+    ".mp4": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg", ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav",
+    ".oga": "audio/ogg", ".ogg": "audio/ogg", ".flac": "audio/flac",
+}
 
 
 def place_file(server, body):
@@ -511,9 +528,9 @@ def place_file(server, body):
         raw = stream.read() if raw_requested else stream.read(_FILE_LIMIT)
     mime = _file_mime(rel, target.name, raw.startswith(b"%PDF-"))
     if raw_requested:
-        inline_safe = mime == PDF_MIME or mime in _INLINE_IMAGE_MIMES
+        inline_safe = mime == PDF_MIME or mime in _INLINE_MEDIA_MIMES
         return file_response(raw, mime, target.name, download=not inline_safe)
-    if mime == PDF_MIME or b"\x00" in raw[:4096]:
+    if mime == PDF_MIME or mime in _INLINE_MEDIA_MIMES or b"\x00" in raw[:4096]:
         return {"path": rel, "name": target.name, "full_path": str(target), "binary": True,
                 "mime": mime, "size": size, "text": "", "lines": 0, "truncated": False, "language": ""}
     text = raw.decode("utf-8", errors="replace")
@@ -525,6 +542,10 @@ def place_file(server, body):
 def _file_mime(path: str, name: str, pdf_signature: bool) -> str:
     if pdf_signature or path.lower().endswith(".pdf") or name.lower().endswith(".pdf"):
         return PDF_MIME
+    for candidate in (name, path):
+        suffix = Path(candidate).suffix.lower()
+        if suffix in _MIME_BY_EXT:
+            return _MIME_BY_EXT[suffix]
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
