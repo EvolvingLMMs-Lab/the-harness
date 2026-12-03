@@ -310,6 +310,8 @@ class TaskRun:
         self._closing = False
         # The user asked to end the turn that runs (cancel()).
         self._interrupt = False
+        # The user ended the turn a message they sent waits to start (cancel() while IDLE).
+        self._queued_interrupt = False
         self._decision = None
         # Of the turn that runs: when it began, the time it waited for the user, the
         # model's calls before it, and how many turns began.
@@ -626,9 +628,14 @@ class TaskRun:
     def cancel(self, *, force: bool = False) -> None:
         """End the turn that runs: the call in flight is set aside, the model's units are
         cancelled immediately, and the conversation waits for the next message (nothing between
-        turns). With `force=True`, kills a wedged kernel process so a stuck tool cannot hold
-        the turn."""
+        turns). A message that waits to start a turn is that turn: it ends interrupted before the
+        model is called, and the message stays in the history. With `force=True`, kills a wedged
+        kernel process so a stuck tool cannot hold the turn."""
         with self._condition:
+            if self.status == IDLE and not self._closing and self._message_waits():
+                self._queued_interrupt = True
+                self._condition.notify_all()
+                return
             if self.status in (FINISHED, ERROR, IDLE):
                 return
             if self._interrupt and not force:
@@ -2279,6 +2286,9 @@ class TaskRun:
             if closing:
                 raise Closed()
             self._set_status(RUNNING)
+            with self._condition:
+                # (Unless the user ended the turn their waiting message starts.)
+                self._interrupt, self._queued_interrupt = self._queued_interrupt, False
         finally:
             self.waiting_since = None
 
@@ -3250,6 +3260,8 @@ class TaskRun:
         with self._condition:
             self._turns += 1
             self._turn_told = False
+            # This turn's answer: none until it gives one.
+            self.result = None
             self._silent_done_note = None
             self._turn_msg_start = len(self.messages)
             self._turn_replies = 0
