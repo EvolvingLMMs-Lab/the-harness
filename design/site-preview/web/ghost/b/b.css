@@ -128,6 +128,25 @@ body.pearl .gb-b .win-title{color:rgba(15,23,42,.58)}
 .gb-b .features-grid h3{margin:0 0 8px;font-size:21px;letter-spacing:-.015em}
 .gb-b .features-grid p{margin:0;font-size:14.5px;line-height:1.65}
 
+/* How it works: Ghost Bot on the left, one lane to an agent, one to a model. */
+.gb-b .how-lead{max-width:760px;margin:-14px 0 40px;font-size:17px}
+.gb-b .how-map{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,3fr);grid-template-rows:auto auto;gap:22px 0;margin-bottom:40px}
+.gb-b .how-node{display:flex;flex-direction:column;justify-content:center;gap:6px;min-height:104px;padding:18px 20px;background:var(--ar-surface);border:1px solid var(--ar-line)}
+.gb-b .how-node b{font:500 18px/1.25 var(--ar-display);color:var(--ar-fg)}
+.gb-b .how-node span{font:400 12px/1.55 var(--ar-mono);color:var(--ar-muted)}
+.gb-b .how-node.self{grid-row:1/3;border-color:var(--ar-accent)}
+.gb-b .how-node.agent{border-color:var(--ar-magenta)}
+.gb-b .how-node.far{background:none}
+.gb-b .how-lane{display:grid;grid-template-columns:minmax(56px,.55fr) minmax(0,1.25fr) minmax(40px,.35fr) minmax(0,1fr);align-items:center}
+.gb-b .how-lane:last-child .how-node{grid-column:2/5}
+.gb-b .how-wire{position:relative;height:100%;display:flex;align-items:center;justify-content:center}
+.gb-b .how-wire:before{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:var(--ar-line)}
+.gb-b .how-wire span{position:absolute;bottom:calc(50% + 8px);font:500 12px/1 var(--ar-mono);color:var(--ar-accent)}
+.gb-b .how-wire i{position:absolute;left:0;top:calc(50% - 3px);width:7px;height:7px;background:var(--ar-accent);animation:how-go 3.2s linear infinite}
+.gb-b .how-lane:last-child .how-wire i{animation-delay:1.6s}
+@keyframes how-go{0%{left:0;opacity:0}12%{opacity:1}88%{opacity:1}100%{left:calc(100% - 7px);opacity:0}}
+@media(prefers-reduced-motion:reduce){.gb-b .how-wire i{display:none}}
+
 /* Downloads. */
 .gb-b .downloads .ar-card-body{align-items:flex-start;padding:28px 26px 34px}
 .gb-b .os-logo svg{width:34px;height:34px;color:var(--ar-fg)}
@@ -158,5 +177,16 @@ body.pearl .gb-b .win-title{color:rgba(15,23,42,.58)}
   .gb-b .app-frame{padding:12px;margin-right:0}
   .gb-b .day-bar,.gb-b .rail{margin-right:0}
   .gb-b .features-grid{grid-template-columns:1fr}
+  .gb-b .how-map{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+  .gb-b .how-node{padding:14px}
+  .gb-b .how-node.self{grid-row:auto;grid-column:1/3}
+  .gb-b .how-lane,.gb-b .how-lane:last-child{grid-template-columns:1fr;align-content:start}
+  .gb-b .how-lane:last-child .how-node{grid-column:auto}
+  .gb-b .how-node{min-height:0}
+  .gb-b .how-wire{height:44px}
+  .gb-b .how-wire:before{left:50%;right:auto;top:0;bottom:0;width:1px;height:auto}
+  .gb-b .how-wire span{bottom:auto;left:calc(50% + 14px)}
+  .gb-b .how-wire i{left:calc(50% - 3px);top:0;animation-name:how-down}
+  @keyframes how-down{0%{top:0;opacity:0}12%{opacity:1}88%{opacity:1}100%{top:calc(100% - 7px);opacity:0}}
   .gb-b .head{flex-direction:column;align-items:start}
 }
