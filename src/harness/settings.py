@@ -110,7 +110,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "mode": ("auto", "choice", ("plan", "ask", "auto", "full"),
                  "default execution permission mode for new conversations: plan (read-only planning), "
                  "ask (approve every edit/command), auto (workspace actions run automatically; high-risk steps ask), "
-                 "full (full access without prompts except hard credential/authority guards)", "now"),
+                 "full (full access without prompts on owner turns; hard desktop yield, login, and non-owner guards still apply)", "now"),
         "ask": ("sensitive", "choice", ("sensitive", "programs"),
                 "what waits for your approval: sensitive (steps the environment recognizes as touching credentials, "
                 "a payment, sending, deleting or what cannot be undone; they always wait; Permissions lists which "

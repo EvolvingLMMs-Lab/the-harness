@@ -171,11 +171,14 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(places_mod.proactive(lf.identity, row), "off")
         self.assertEqual(len(chat.calls), 0, "connecting with proactive='off' must cause 0 autonomous LLM calls")
 
-        # Authority-exact safety check: connected 'do' folder allows send/delete directly,
-        # while publish/pay/learn/off/other remain strictly guarded.
-        self.assertEqual(safety_mod.check(level="own", effect="send", place_kind="folder", proactive="do")[0], "allow")
-        self.assertEqual(safety_mod.check(level="own", effect="delete", place_kind="folder", proactive="do")[0], "allow")
+        # Authority-exact safety check: connected 'do' folder allows local reversible work directly,
+        # while out-of-bounds effects (send/delete/publish) wait for approval unless granted by owner norm;
+        # agent's own personal workspace allows delete directly; learn/off/other remain strictly guarded.
+        self.assertEqual(safety_mod.check(level="own", effect="change", place_kind="folder", proactive="do")[0], "allow")
+        self.assertEqual(safety_mod.check(level="own", effect="send", place_kind="folder", proactive="do")[0], "approve")
+        self.assertEqual(safety_mod.check(level="own", effect="delete", place_kind="folder", proactive="do")[0], "approve")
         self.assertEqual(safety_mod.check(level="own", effect="publish", place_kind="folder", proactive="do")[0], "approve")
+        self.assertEqual(safety_mod.check(level="own", effect="delete", place_kind="workspace")[0], "allow")
         self.assertEqual(safety_mod.check(level="own", effect="send", place_kind="folder", proactive="learn")[0], "refuse")
         self.assertEqual(safety_mod.check(level="other", effect="send", place_kind="folder", proactive="do")[0], "refuse")
 
@@ -252,10 +255,35 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(lf2.check("place-w2", "write", place=lf2.places["w2"], effect="change")[0], "allow")
         self.assertEqual(lf2.check("place-w-existing", "write", place=lf2.places["w-existing"], effect="change")[0], "allow")
 
-        # Lift norm on W1 -> bidirectional restoration.
+        # Anti-self-elevation: autonomous ('own') turns CANNOT lift or relax an owner norm!
+        lf2.levels[MAIN] = "own"
+        self.assertIn("error", lf2.norm(MAIN, {"op": "lift", "place": "W1"}))
+        self.assertIn("error", lf2.norm(MAIN, {"op": "set", "place": "W1", "mode": "allow_autonomous"}))
+        self.assertIn("error", lf2.norm(MAIN, {"op": "set", "place": "W1", "mode": "custom", "action": "allow", "effects": ["send"]}))
+        self.assertEqual(lf2.check("place-w1", "write", place=lf2.places["w1"], effect="change")[0], "refuse")
+
+        # Lift norm on W1 as owner -> bidirectional restoration.
         lf2.levels[MAIN] = "owner"
         lf2.norm(MAIN, {"op": "lift", "place": "W1"})
         self.assertEqual(lf2.check("place-w1", "write", place=lf2.places["w1"], effect="change")[0], "allow")
+
+        # 3. Fine-grained per-effect Norm_t(e): deny publish on W1 without blocking local edits,
+        #    and allow owner-granted autonomous send/delete on W2 without affecting W1 or credentials.
+        lf2.levels[MAIN] = "own"
+        res_tight = lf2.norm(MAIN, {"op": "set", "place": "W1", "mode": "custom", "action": "deny", "effects": ["publish"], "rule": "never publish W1 autonomously"})
+        self.assertTrue(res_tight.get("ok"))
+        self.assertEqual(lf2.check("place-w1", "write", place=lf2.places["w1"], effect="change")[0], "allow")
+        self.assertEqual(lf2.check("place-w1", "release", place=lf2.places["w1"], effect="publish")[0], "refuse")
+        self.assertEqual(lf2.check("place-w2", "release", place=lf2.places["w2"], effect="publish")[0], "approve")
+
+        lf2.levels[MAIN] = "owner"
+        res_allow = lf2.norm(MAIN, {"op": "set", "place": "W2", "mode": "custom", "action": "allow", "effects": ["send", "delete"], "rule": "may push and clean up W2"})
+        self.assertTrue(res_allow.get("ok"))
+        self.assertEqual(lf2.check("place-w2", "git.push", place=lf2.places["w2"], effect="send")[0], "allow")
+        self.assertEqual(lf2.check("place-w2", "rm", place=lf2.places["w2"], effect="delete")[0], "allow")
+        self.assertEqual(lf2.check("place-w2", "release", place=lf2.places["w2"], effect="publish")[0], "approve")
+        self.assertEqual(lf2.check("place-w2", "read", place=lf2.places["w2"], effect="credentials")[0], "refuse")
+        self.assertEqual(lf2.check("place-w1", "git.push", place=lf2.places["w1"], effect="send")[0], "approve")
 
     def test_05_restart_safe_reviews_and_acp_zero_llm_bt_distillation(self):
         now = [1_800_000_000.0]

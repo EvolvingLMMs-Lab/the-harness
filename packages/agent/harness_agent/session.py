@@ -306,7 +306,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "norm": (
-        "Set, lift, or list per-place scoped collaboration norms (Norm_t(e)): op='set' (mode='no_autonomous_write'|'propose_only'|'allow_autonomous'|'custom'), op='lift' (remove a place restriction), op='list'.",
+        "Set, lift, or list per-place scoped collaboration norms (Norm_t(e)): op='set' (mode='no_autonomous_write'|'propose_only'|'allow_autonomous'|'custom', optional action='deny'|'allow' and effects=[...]), op='lift' (owner-only), op='list'. Tightening may be recorded anytime; lifting or granting autonomous allow norms requires owner authority.",
         {
             "type": "object",
             "properties": {
@@ -314,6 +314,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "place": {"type": "string", "description": "Target connected place ID or title."},
                 "rule": {"type": "string", "description": "Concise human-readable boundary rule."},
                 "mode": {"type": "string", "enum": ["no_autonomous_write", "propose_only", "allow_autonomous", "custom"], "description": "Enforcement mode."},
+                "action": {"type": "string", "enum": ["deny", "allow"], "description": "Whether this norm tightens ('deny', default) or grants ('allow', owner-only) the specified effects."},
+                "effects": {"type": "array", "items": {"type": "string", "enum": ["change", "send", "delete", "publish", "pay", "irreversible"]}, "description": "Optional canonical effects targeted by this norm."},
                 "id": {"type": "string", "description": "Optional norm ID when lifting."},
             },
             "required": ["op"],
@@ -882,7 +884,7 @@ class Session:
         if "intend" in self.extras:
             tool_lines.append('- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)')
         if "norm" in self.extras and self.authority != "other":
-            tool_lines.append('- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", id=None)')
+            tool_lines.append('- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)')
         if "calendar" in self.extras:
             tool_lines.append('- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)')
         if "commons" in self.extras:

@@ -19,31 +19,44 @@ class RulesTests(TestCase):
         self.assertEqual(check(level="owner", effect="change")[0], "allow")
         self.assertEqual(check(level="owner", effect="send")[0], "approve")
         self.assertEqual(check(level="owner", effect="pay")[0], "approve")
-        # What the owner asks for is no narrower than what it may do by itself there.
+        # Agent's own personal workspace: read, change, and delete are allowed without asking;
+        # external send/publish/pay/irreversible still require approval.
+        for level in ("owner", "own"):
+            ws_given = {effect: check(level=level, effect=effect, place_kind="workspace")[0]
+                        for effect in ("read", "change", "delete", "send", "publish", "pay", "irreversible")}
+            self.assertEqual(ws_given, {"read": "allow", "change": "allow", "delete": "allow",
+                                        "send": "approve", "publish": "approve", "pay": "approve",
+                                        "irreversible": "approve"})
+        # Owner-connected project folders / SSH workspaces: reversible local work runs freely,
+        # while out-of-bounds effects (send/delete/publish/pay/irreversible) wait for approval
+        # by default (orthogonal to owner chat mode and per-place owner norms).
         for level in ("owner", "own"):
             for kind in ("folder", "ssh"):
                 given = {effect: check(level=level, effect=effect, place_kind=kind)[0]
-                         for effect in ("send", "delete", "publish", "pay", "irreversible")}
-                self.assertEqual(given, {"send": "allow", "delete": "allow", "publish": "approve", "pay": "approve",
+                         for effect in ("read", "change", "send", "delete", "publish", "pay", "irreversible")}
+                self.assertEqual(given, {"read": "allow", "change": "allow", "send": "approve",
+                                         "delete": "approve", "publish": "approve", "pay": "approve",
                                          "irreversible": "approve"})
         self.assertEqual(check(level="owner", effect="delete", place_kind="folder", proactive="learn")[0], "approve")
         self.assertEqual(check(level="owner", effect="send", place_kind="browser")[0], "approve")
         self.assertEqual(check(level="owner", effect="login")[0], "refuse")
-        # Credential access asks for explicit owner approval on owner turns (never auto-allowed,
-        # never bypassed by Full Access), and is refused on autonomous or non-owner turns.
+        # Credential access asks for approval on owner auto/ask turns, runs without prompts in
+        # owner Full Access mode, is refused in Plan mode, and is always refused on own/other turns.
         self.assertEqual(check(level="owner", effect="credentials")[0], "approve")
         self.assertEqual(check(level="owner", effect="credentials", place_kind="folder", proactive="do")[0], "approve")
         self.assertEqual(check(level="own", effect="credentials", place_kind="folder", proactive="do")[0], "refuse")
         self.assertEqual(check(level="other", effect="credentials", place_kind="space")[0], "refuse")
-        self.assertEqual(in_mode("approve", "creds", mode="full", effect="credentials")[0], "approve")
+        self.assertEqual(in_mode("approve", "creds", mode="full", effect="credentials")[0], "allow")
         self.assertEqual(in_mode("approve", "creds", mode="auto", effect="credentials")[0], "approve")
         self.assertEqual(in_mode("approve", "creds", mode="ask", effect="credentials")[0], "approve")
         self.assertEqual(in_mode("approve", "creds", mode="plan", effect="credentials")[0], "refuse")
         self.assertEqual(check(level="owner", effect="change", place_kind="desktop", owner_active=True)[0], "refuse")
-        # Someone else: only within their chat; never the owner's files; never an approval.
+        # Someone else: only within their chat; never the owner's files or agent workspace; never an approval.
         self.assertEqual(check(level="other", effect="change", place_kind="space")[0], "allow")
         self.assertEqual(check(level="other", effect="change", verb="task")[0], "refuse")
         self.assertEqual(check(level="other", effect="change", place_kind="folder")[0], "refuse")
+        self.assertEqual(check(level="other", effect="change", place_kind="ssh")[0], "refuse")
+        self.assertEqual(check(level="other", effect="change", place_kind="workspace")[0], "refuse")
         self.assertEqual(check(level="other", effect="send", place_kind="space")[0], "refuse")
         # Its own work: three-tier policy (connected=do, unconnected/cross-place=learn, sensitive/off=no access).
         self.assertEqual(check(level="own", effect="read", place_kind="desktop", proactive="off")[0], "refuse")
@@ -52,10 +65,10 @@ class RulesTests(TestCase):
         self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do", own_place=False)[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="desktop", proactive="learn")[0], "refuse")
         self.assertEqual(check(level="own", effect="change", place_kind="folder", proactive="do")[0], "allow")
-        # Connected full-autonomy workspace allows workspace-scoped push/send & cleanup directly
-        # under environment hard boundaries; external publish/pay still require approval.
-        self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="do")[0], "allow")
-        self.assertEqual(check(level="own", effect="delete", place_kind="folder", proactive="do")[0], "allow")
+        # Connected 'do' workspace allows local reversible changes directly, while out-of-bounds
+        # effects wait for owner approval unless relaxed by an explicit owner-authored Norm_t(e).
+        self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="do")[0], "approve")
+        self.assertEqual(check(level="own", effect="delete", place_kind="folder", proactive="do")[0], "approve")
         self.assertEqual(check(level="own", effect="publish", place_kind="folder", proactive="do")[0], "approve")
         self.assertEqual(check(level="own", effect="pay", place_kind="folder", proactive="do")[0], "approve")
         self.assertEqual(check(level="own", effect="send", place_kind="folder", proactive="learn")[0], "refuse")

@@ -2939,7 +2939,12 @@ class Life:
 
     def norm(self, chat, request) -> dict:
         """Manage explicit persistent scoped collaboration norms (Norm_t(e)):
-        op='set' | 'lift' | 'list'."""
+        op='set' | 'lift' | 'list'.
+
+        Asymmetric safety invariant: tightening (`no_autonomous_write`, `propose_only`, or
+        `action='deny'` on specific effects) may be recorded on owner or own turns; lifting
+        or relaxing (`op='lift'`, `mode='allow_autonomous'`, `action='allow'`) requires
+        `authority == 'owner'` so an autonomous turn can never self-elevate past owner bounds."""
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot modify scoped autonomy norms"}
@@ -2948,6 +2953,8 @@ class Life:
             return {"norms": [n for n in self.norms if n.get("status", "active") == "active"]}
         place_id = self._resolve_place_id(request.get("place"))
         if op == "lift":
+            if authority != "owner":
+                return {"error": "only the owner can lift or relax scoped autonomy norms"}
             target_id = str(request.get("id") or "").strip()
             lifted = []
             for row in self.norms:
@@ -2966,18 +2973,49 @@ class Life:
             if mode not in ("no_autonomous_write", "propose_only", "allow_autonomous", "custom"):
                 return {"error": "norm mode must be no_autonomous_write, propose_only, allow_autonomous, or custom"}
             if mode == "allow_autonomous":
+                if authority != "owner":
+                    return {"error": "only the owner can lift or relax scoped autonomy norms"}
                 return self.norm(chat, {"op": "lift", "place": place_id})
+            action = str(request.get("action") or "deny").strip().lower()
+            if action not in ("deny", "allow"):
+                return {"error": "norm action must be 'deny' or 'allow'"}
+            if action == "allow" and authority != "owner":
+                return {"error": "only the owner can grant autonomous allow norms"}
+            raw_effects = request.get("effects")
+            effects: list[str] = []
+            if raw_effects is not None:
+                if isinstance(raw_effects, str):
+                    raw_effects = [raw_effects]
+                if not isinstance(raw_effects, (list, tuple)):
+                    return {"error": "norm effects must be a list of effect names"}
+                valid_effects = ("change", "send", "delete", "publish", "pay", "irreversible")
+                for eff in raw_effects:
+                    name = str(eff or "").strip().lower()
+                    if name not in valid_effects:
+                        return {"error": f"invalid norm effect {eff!r}; valid: {', '.join(valid_effects)}"}
+                    if name not in effects:
+                        effects.append(name)
+            if action == "allow" and not effects:
+                return {"error": "norm action='allow' requires at least one effect in effects"}
             if not rule:
-                rule = f"{mode} on {place_id}" if place_id else mode
+                if effects:
+                    rule = f"{action} {', '.join(effects)} on {place_id}" if place_id else f"{action} {', '.join(effects)}"
+                else:
+                    rule = f"{mode} on {place_id}" if place_id else mode
             now = self.clock()
             existing = next(
                 (r for r in self.norms if r.get("status", "active") == "active"
-                 and r.get("place") == place_id and r.get("mode") == mode),
+                 and r.get("place") == place_id
+                 and r.get("mode") == mode
+                 and r.get("action", "deny") == action
+                 and list(r.get("effects") or []) == effects),
                 None,
             )
             if existing is not None:
-                existing["rule"] = rule
+                existing["rule"] = rule[:300]
                 existing["updated"] = now
+                if authority == "owner":
+                    existing["by"] = "owner"
                 row = existing
             else:
                 row = {
@@ -2985,6 +3023,9 @@ class Life:
                     "place": place_id,
                     "rule": rule[:300],
                     "mode": mode,
+                    "action": action,
+                    **({"effects": effects} if effects else {}),
+                    "by": authority,
                     "status": "active",
                     "updated": now,
                 }
@@ -3138,6 +3179,24 @@ class Life:
                 expanded = _os.path.join(str(ws_dir), expanded)
             resolved = _os.path.normcase(_os.path.realpath(expanded))
             return resolved == ws_norm or resolved.startswith(ws_norm + _os.sep)
+        cmd = _approval_mod._extract_command(request, inp) if isinstance(request, dict) else ""
+        if cmd:
+            scan_cmd = _approval_mod._strip_shell_prose_payloads(cmd)
+            saw_abs = False
+            all_inside = True
+            for tok in scan_cmd.replace("=", " ").split():
+                cleaned = tok.strip("\"'`,;()[]{}")
+                if not cleaned or cleaned.startswith("-"):
+                    continue
+                if cleaned.startswith("~") or _os.path.isabs(cleaned) or (len(cleaned) >= 3 and cleaned[1] == ":" and cleaned[2] in ("/", "\\")):
+                    saw_abs = True
+                    expanded = _os.path.expanduser(cleaned)
+                    resolved = _os.path.normcase(_os.path.realpath(expanded))
+                    if not (resolved == ws_norm or resolved.startswith(ws_norm + _os.sep)):
+                        all_inside = False
+                        break
+            if saw_abs:
+                return all_inside
         return is_home_chat
 
     def _check_workspace_quota(self, chat, row, request: dict, presented: dict) -> tuple[bool, str]:
@@ -3268,11 +3327,14 @@ class Life:
         quota_ok, quota_reason = self._check_workspace_quota(chat, row, request, presented)
         if not quota_ok:
             return False, quota_reason
+        targets_personal_ws = self._targets_personal_workspace(chat, row, request)
+        eff_place_kind = "workspace" if (place_obj is None and targets_personal_ws) else None
         verdict, reason = self.check(
             chat,
             presented["verb"],
             place=place_obj,
             effect=presented["effect"],
+            place_kind=eff_place_kind,
         )
         explicit_host_ask = bool(
             isinstance(request, dict)
@@ -3284,7 +3346,7 @@ class Life:
         if verdict == "refuse":
             return False, reason or "not allowed"
         if verdict == "allow":
-            if presented["effect"] != "read" and self._targets_personal_workspace(chat, row, request):
+            if presented["effect"] != "read" and targets_personal_ws:
                 self.identity.invalidate_workspace_usage()
             return True, reason or "allowed"
 
@@ -5565,7 +5627,7 @@ class Life:
             pass
         return "auto"
 
-    def check(self, chat, verb, *, place=None, obj=None, effect=None) -> tuple:
+    def check(self, chat, verb, *, place=None, obj=None, effect=None, place_kind=None) -> tuple:
         """The safety layer's verdict on one action of the turn running in `chat`, honoring
         both the fixed safety rules and the chat's execution mode (plan | ask | auto | full)."""
         meta = self.chats.meta(chat)
@@ -5588,22 +5650,40 @@ class Life:
         own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN
         level = self.levels.get(chat, "own")
         eff = (effect or "change").lower()
+        resolved_kind = place_kind if place_kind is not None else row.get("kind")
+        owner_norm_allows = False
         if level == "own" and place is not None and eff != "read":
             for norm in self.norms:
-                if (
-                    norm.get("status", "active") == "active"
-                    and norm.get("place") == place.id
-                    and norm.get("mode") in ("no_autonomous_write", "propose_only")
-                ):
-                    return (
-                        "refuse",
-                        f"scoped norm active for {place.id!r}: {norm.get('rule') or norm['mode']} "
-                        "(inspect read-only and report/propose instead of modifying files)",
-                    )
-        verdict, reason = safety.check(level=level, effect=eff, place_kind=row.get("kind"),
+                if norm.get("status", "active") != "active" or norm.get("place") != place.id:
+                    continue
+                n_mode = str(norm.get("mode") or "").lower()
+                n_action = str(norm.get("action") or "deny").lower()
+                n_effects = {str(e).strip().lower() for e in (norm.get("effects") or []) if e}
+                if n_action == "deny":
+                    if (
+                        (n_mode in ("no_autonomous_write", "propose_only") and not n_effects)
+                        or (n_effects and eff in n_effects)
+                    ):
+                        return (
+                            "refuse",
+                            f"scoped norm active for {place.id!r}: {norm.get('rule') or n_mode} "
+                            "(inspect read-only and report/propose instead of modifying files)",
+                        )
+                elif n_action == "allow" and norm.get("by") == "owner" and eff in n_effects:
+                    owner_norm_allows = True
+        verdict, reason = safety.check(level=level, effect=eff, place_kind=resolved_kind,
                                        proactive=proactive, own_place=own_place,
                                        owner_active=bool(self.facts.get("owner_active")) and recent_desktop,
                                        verb=verb, in_chat=in_chat)
+        if (
+            level == "own"
+            and verdict == "approve"
+            and owner_norm_allows
+            and proactive == "do"
+            and own_place
+            and eff in safety.APPROVE
+        ):
+            return "allow", ""
         if verdict == "refuse" or level != "owner":
             return verdict, reason
         return safety.in_mode(verdict, reason, mode=self._chat_mode(chat), effect=eff, verb=verb)

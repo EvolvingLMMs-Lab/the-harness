@@ -186,6 +186,24 @@ _SHELL_READ_HEAD_RE = re.compile(
     re.I,
 )
 _SHELL_MUTATION_OP_RE = re.compile(r"(?:>>?|\|\s*tee\b|;|&&|\|\|)")
+_PS_HEREDOC_SINGLE_RE = re.compile(r"@'[ \t]*\r?\n.*?\r?\n'@", re.S)
+_PS_HEREDOC_DOUBLE_RE = re.compile(r'@"[ \t]*\r?\n.*?\r?\n"@', re.S)
+_POSIX_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?[^\n]*\r?\n.*?\r?\n[ \t]*\1(?=[ \t]*(?:\r?\n|$))", re.S)
+_PROSE_FLAG_VALUE_RE = re.compile(
+    r"""(?:\s|^)(?:--(?:body|title|message|notes)|-m)(?:=|\s+)(?:"(?:\\.|[^"\\])*"|'(?:[^']|'')*')""",
+    re.S,
+)
+
+
+def _strip_shell_prose_payloads(cmd: str) -> str:
+    """Remove heredoc bodies and quoted commit/PR prose flag values before scanning shell
+    tokens for credential file paths so mentioning `.ssh/config` or `.env` in a PR body or
+    commit message is not misclassified as accessing credentials."""
+    cleaned = _PS_HEREDOC_SINGLE_RE.sub(" ", cmd)
+    cleaned = _PS_HEREDOC_DOUBLE_RE.sub(" ", cleaned)
+    cleaned = _POSIX_HEREDOC_RE.sub(" ", cleaned)
+    cleaned = _PROSE_FLAG_VALUE_RE.sub(" ", cleaned)
+    return cleaned
 
 
 def is_host_bridge_tool(tool_or_request) -> bool:
@@ -335,8 +353,9 @@ def classify_effect(request: dict) -> str:
             return "credentials"
     if cmd:
         from harness.runtime.safety.permissions import credentials as _is_credential_path
-        for tok in cmd.replace("=", " ").split():
-            cleaned = os.path.expanduser(tok.strip("\"'"))
+        scan_cmd = _strip_shell_prose_payloads(cmd)
+        for tok in scan_cmd.replace("=", " ").split():
+            cleaned = os.path.expanduser(tok.strip("\"'`,;()[]{}"))
             if cleaned and _is_credential_path(cleaned):
                 return "credentials"
     probe_text = cmd or _strip_noise(str(request.get("description") or request.get("target") or request.get("what") or ""))

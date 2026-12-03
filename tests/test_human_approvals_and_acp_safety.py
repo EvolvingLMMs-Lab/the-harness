@@ -69,6 +69,26 @@ class ApprovalSsotTests(unittest.TestCase):
         self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": "rm -rf dist/"}}), "delete")
         self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": "npm publish"}}), "publish")
 
+        # Prose payloads (heredocs, commit/PR flags) mentioning credential paths must NOT false-positive,
+        # while actual commands touching credential paths still classify as 'credentials'.
+        heredoc_pr = (
+            "@'\nFix reading ~/.ssh/config and .env files cleanly.\n'@ | "
+            "gh pr create --title \"fix\" --body-file -"
+        )
+        self.assertEqual(approval_ssot.classify_effect({"kind": "execute", "input": {"command": heredoc_pr}}), "send")
+        self.assertEqual(
+            approval_ssot.classify_effect({"kind": "execute", "input": {"command": 'git commit -m "fix .env parsing"'}}),
+            "change",
+        )
+        self.assertEqual(
+            approval_ssot.classify_effect({"kind": "execute", "input": {"command": r"Test-Path $HOME\.ssh\config;"}}),
+            "credentials",
+        )
+        self.assertEqual(
+            approval_ssot.classify_effect({"kind": "execute", "input": {"command": "cat .env"}}),
+            "credentials",
+        )
+
 
 class AcpPermissionMediationTests(unittest.TestCase):
     def test_acp_exempts_harness_host_bridge_and_structures_external_tool(self):
@@ -346,13 +366,13 @@ class LifeSafetyMediationTests(unittest.TestCase):
             push = {"kind": "other", "title": "Run shell command",
                     "input": {"command": "git push origin feat/ui", "cwd": str(work)}}
 
-            # In a project it was connected to act in, the owner is not asked again for what they asked for.
-            life.chats.update(chat, mode="auto")
+            # Full Access mode runs owner pushes without prompts.
+            life.chats.update(chat, mode="full")
             self.assertTrue(approve(push)[0])
             self.assertEqual([r for r in life.chats.read(chat) if r.get("event") == "approval"], [])
 
-            # Ask mode puts every step to them.
-            life.chats.update(chat, mode="ask")
+            # Auto mode asks for approval on out-of-bounds external pushes even in a connected project folder.
+            life.chats.update(chat, mode="auto")
             result = {}
             threading.Thread(
                 target=lambda: result.update(
@@ -385,11 +405,15 @@ class LifeSafetyMediationTests(unittest.TestCase):
         finally:
             life.close()
 
-    def test_owner_credentials_access_prompts_for_approval_even_in_full_mode_and_refuses_own(self):
-        """Regression test: commands touching ~/.ssh/config or other credential paths must ask
-        the owner for one-time approval on owner-directed turns (even in Full Access mode)
-        instead of silently hard-refusing as 'logging in is left to the owner', while
-        autonomous ('own') and external ('other') turns remain hard-refused."""
+    def test_owner_credentials_auto_prompts_full_allows_and_own_other_refuse(self):
+        """Regression test: orthogonal mode vs authority symmetry for credentials & personal workspace:
+        - Owner in Auto mode: credentials access emits a fresh one-time approval card every time
+          (never cached even with scope='session').
+        - Owner in Full Access mode: credentials access runs directly with 0 approval cards.
+        - Autonomous ('own') & external ('other') turns: credentials remain hard-refused even when
+          the chat is in Full Access mode.
+        - Agent's own personal workspace: deleting files inside personal workspace runs directly on
+          both 'own' and 'owner' (Auto) turns, while external deletes outside it still ask/refuse."""
         from unittest import mock
 
         from harness_agent.life import Life
@@ -400,7 +424,6 @@ class LifeSafetyMediationTests(unittest.TestCase):
                 life = Life(Identity("default"))
                 try:
                     chat = life.chats.new("SSH check")
-                    life.chat_change(chat, "mode", mode="full")
                     ssh_req = {
                         "kind": "execute",
                         "title": "Run shell command",
@@ -410,8 +433,8 @@ class LifeSafetyMediationTests(unittest.TestCase):
                         },
                     }
 
-                    # 1. Owner turn in Full Access mode MUST prompt for approval (never hard-refuse,
-                    #    never silently auto-allow, and never cache across calls even with 'session').
+                    # 1. Owner turn in Auto mode MUST prompt for one-time approval (never cached).
+                    life.chat_change(chat, "mode", mode="auto")
                     life.levels[chat] = "owner"
                     seen_codes: set[str] = set()
                     for attempt in range(2):
@@ -441,7 +464,16 @@ class LifeSafetyMediationTests(unittest.TestCase):
                         self.assertFalse(t.is_alive())
                         self.assertEqual(result["out"][0], True)
 
-                    # 2. Autonomous ('own') turn MUST hard-refuse with 0 new approval cards.
+                    # 2. Owner turn in Full Access mode MUST allow directly with 0 new approval cards.
+                    life.chat_change(chat, "mode", mode="full")
+                    allowed, _ = life._mediate_approval(chat, None, ssh_req)
+                    self.assertTrue(allowed)
+                    self.assertEqual(
+                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
+                        [],
+                    )
+
+                    # 3. Autonomous ('own') turn MUST hard-refuse with 0 new cards even in Full Access mode.
                     life.levels[chat] = "own"
                     allowed, reason = life._mediate_approval(chat, None, ssh_req)
                     self.assertFalse(allowed)
@@ -451,7 +483,7 @@ class LifeSafetyMediationTests(unittest.TestCase):
                     )
                     self.assertIn("credentials", reason.lower())
 
-                    # 3. External ('other') turn MUST hard-refuse with 0 new approval cards.
+                    # 4. External ('other') turn MUST hard-refuse with 0 new cards.
                     life.levels[chat] = "other"
                     allowed, _ = life._mediate_approval(chat, None, ssh_req)
                     self.assertFalse(allowed)
@@ -459,6 +491,24 @@ class LifeSafetyMediationTests(unittest.TestCase):
                         [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
                         [],
                     )
+
+                    # 5. Agent's own personal workspace: delete inside personal workspace runs freely
+                    #    on both 'own' and 'owner' (Auto) turns; external delete outside it does not.
+                    home_row = {"home": True, "name": "Workspace"}
+                    ws_file = life.identity.workspace_dir(create=True) / "scratch.tmp"
+                    outside_file = Path.home() / "harness-outside-delete-probe.tmp"
+                    del_own_ws = {"kind": "delete", "input": {"path": str(ws_file)}}
+                    del_outside = {"kind": "delete", "input": {"path": str(outside_file)}}
+
+                    life.chat_change("main", "mode", mode="auto")
+                    for lvl in ("own", "owner"):
+                        life.levels["main"] = lvl
+                        ok_ws, _ = life._mediate_approval("main", home_row, del_own_ws)
+                        self.assertTrue(ok_ws, f"{lvl} must be allowed to delete inside personal workspace")
+
+                    life.levels["main"] = "own"
+                    ok_ext, _ = life._mediate_approval("main", home_row, del_outside)
+                    self.assertFalse(ok_ext, "own must not delete files outside personal workspace")
                 finally:
                     life.close()
 

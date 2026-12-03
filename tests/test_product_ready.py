@@ -82,16 +82,18 @@ class DefaultsAndApprovalsTests(TestCase):
             self.assertEqual(life.check(chat, "files.write", effect="change")[0], "approve")
             self.assertEqual(life.check(chat, "git.push", effect="send")[0], "approve")
 
-            # 3. Auto mode allows workspace mutations, asks on high-risk sends
+            # 3. Auto mode allows workspace mutations, asks on high-risk sends & credentials
             life.chat_change(chat, "mode", mode="auto")
             self.assertEqual(life.check(chat, "files.write", effect="change")[0], "allow")
             self.assertEqual(life.check(chat, "git.push", effect="send")[0], "approve")
+            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "approve")
 
-            # 4. Full Access allows owner sends without prompt, NEVER bypasses login, credentials approval, or non-owner
+            # 4. Full Access runs owner turns without prompts (including sends & credentials),
+            #    while NEVER bypassing interactive login, autonomous ('own') credential guards, or non-owner ('other')
             life.chat_change(chat, "mode", mode="full")
             self.assertEqual(life.check(chat, "git.push", effect="send")[0], "allow")
+            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "allow")
             self.assertEqual(life.check(chat, "auth.login", effect="login")[0], "refuse")
-            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "approve")
             life.levels[chat] = "own"
             self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "refuse")
             life.levels[chat] = "other"

@@ -5,12 +5,17 @@ judgement (a refusal reaches it as the outcome "refused" with the reason).
     the desktop     its input is refused while the owner is using the desktop (the computer
                     package tells the owner's own input from the agent's; the rule is on for
                     every desktop task of an identity and cannot be turned off there)
-    approval        sending, publishing, paying, deleting and steps that cannot be undone
-                    run only with the owner's approval, except sending (a push) and deleting
-                    in a project folder or SSH workspace the owner connected for it to act in;
-                    accessing credentials requires one-time owner approval on owner-directed
-                    turns (refused autonomously and for others); logging in is always left
-                    to the owner (refused)
+    approval        authority and responsibility are symmetric:
+                    - the agent's own personal workspace (`place_kind == "workspace"`):
+                      read, change and delete are allowed without asking the owner
+                    - owner-connected places: reversible local work (`read`, `change`) runs
+                      freely where authorized; out-of-bounds effects (`send`, `publish`, `pay`,
+                      `delete`, `irreversible`) wait for the owner's approval (relaxed per
+                      chat on owner turns by `approvals.mode == "full"`, or per place on
+                      autonomous turns only by an explicit owner-authored `Norm_t(e)`)
+                    - `credentials`: requires owner approval on owner turns (`auto`/`ask`),
+                      allowed on owner `full` mode, refused autonomously (`own`) and for `other`
+                    - `login`: always left to the owner (refused)
     authority       anything beyond the authority of the turn is refused
 
 Authority comes from where a turn came from, never from the prompt. There are two kinds of
@@ -51,20 +56,19 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
         return "refuse", "the owner is using the desktop: its input is refused until they leave it"
     if effect in LOGIN:
         return "refuse", "logging in is left to the owner"
-    if effect == "credentials":
-        if level == "owner":
-            return "approve", f"{verb or 'this action'} accesses credentials: it runs only with the owner's approval"
-        if level == "other":
-            return "refuse", ("beyond its authority: someone other than the owner asked, and only the owner "
-                              "can approve credential access")
-        return "refuse", "accessing credentials requires an owner request"
     if level == "other":
         if verb == "task":
             return "refuse", ("beyond its authority: someone other than the owner asked, and work on the owner's "
                               "computer, files or accounts is the owner's to ask for")
-        if not in_chat or effect not in OTHERS_MAY or place_kind in ("folder", "desktop", "browser"):
+        if not in_chat or effect not in OTHERS_MAY or place_kind in ("folder", "ssh", "desktop", "browser", "workspace"):
             return "refuse", ("beyond its authority: someone other than the owner asked, and they can ask only for "
                               "things within the chat they are in")
+    if effect == "credentials":
+        if level == "owner":
+            return "approve", f"{verb or 'this action'} accesses credentials: it runs only with the owner's approval"
+        return "refuse", "accessing credentials requires an owner request"
+    if place_kind == "workspace" and effect in ("read", "change", "delete"):
+        return "allow", ""
     if level == "own":
         if proactive == "off":
             return "refuse", "not on its own here: this place's proactive policy is off"
@@ -75,12 +79,6 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
     if effect in APPROVE:
         if level == "other":
             return "refuse", "beyond its authority: only the owner can approve this, and the owner did not ask"
-        # Inside an explicitly connected full-autonomy workspace (proactive == "do"),
-        # workspace-scoped push/send and file cleanup run directly under the environment's
-        # own hard capability boundaries (e.g. remote branch protection) without nanny popups,
-        # whether the owner asked for them or it set out to do them itself.
-        if proactive == "do" and own_place and place_kind in ("folder", "ssh") and effect in ("send", "delete"):
-            return "allow", ""
         return "approve", f"{verb or 'this action'} is {effect}: it runs only with the owner's approval"
     return "allow", ""
 
@@ -94,7 +92,7 @@ def in_mode(verdict, reason, *, mode, effect, verb="") -> tuple:
         return "refuse", "Plan mode is read-only; switch to Ask, Auto, or Full Access to make changes"
     if mode == "ask" and verdict == "allow" and effect != "read" and verb != "reply":
         return "approve", f"Ask mode: approve {verb or 'this action'}"
-    if mode == "full" and verdict == "approve" and effect != "credentials":
+    if mode == "full" and verdict == "approve":
         return "allow", ""
     return verdict, reason
 
