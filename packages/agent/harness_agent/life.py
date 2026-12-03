@@ -1019,17 +1019,42 @@ class Life:
 
     # What comes in.
 
-    def _has_out_of_band_title(self, chat: str) -> bool:
-        """Whether `chat` can generate a model title out-of-band via a dedicated HTTP call."""
+    def _resolve_title_model_config(self, model_entry) -> dict | None:
+        """Resolve an HTTP one-shot title model config. For ACP chats, falls back to a
+        configured HTTP `learning.review_model` or global default HTTP model without ever
+        spawning a secondary ACP subprocess."""
         from .titles import build_title_model_config
 
+        if not callable(self.model_config_fn):
+            return None
+        candidates: list = [model_entry]
+        try:
+            review_model = self.identity.effective().get("learning.review_model")
+            if review_model and review_model not in candidates:
+                candidates.append(review_model)
+        except Exception:
+            pass
+        if None not in candidates:
+            candidates.append(None)
+        for cand in candidates:
+            try:
+                raw = self.model_config_fn(cand)
+            except Exception:
+                continue
+            cfg = build_title_model_config(raw)
+            if cfg is not None:
+                return raw
+        return None
+
+    def _has_out_of_band_title(self, chat: str) -> bool:
+        """Whether `chat` can generate a model title out-of-band via a dedicated HTTP call."""
         if self.title_model_fn is not None:
             return True
         if not callable(self.model_config_fn):
             return False
         try:
             model_entry = self.chats.meta(chat).get("model") if chat in self.chats.ids() else None
-            return build_title_model_config(self.model_config_fn(model_entry)) is not None
+            return self._resolve_title_model_config(model_entry) is not None
         except Exception:
             return False
 
@@ -1052,7 +1077,7 @@ class Life:
                 model_fn = self.title_model_fn
                 if model_fn is None and callable(self.model_config_fn):
                     def _one_shot_complete(text):
-                        cfg = self.model_config_fn(model_entry)
+                        cfg = self._resolve_title_model_config(model_entry)
                         return complete_title_from_config(cfg, text, account=self.identity.account(), chat=chat)
                     model_fn = _one_shot_complete
                 title, is_fallback = generate_title_with_source(snippet, model_complete=model_fn)
@@ -4789,6 +4814,34 @@ class Life:
         job = Job("wake", chat, why=["quiet learning review"], whose="own", node="quiet_review", review_only=True)
         self._submit(job, persist=False)
 
+    def submit_quiet_dream(self, *, hot_memories=(), recent_turns=()) -> bool:
+        """Schedule a silent dreaming consolidation wake on MAIN (ACP parity with HTTP
+        `consolidate_memory` + daily review when no separate HTTP `learning.review_model` is set)."""
+        if self.closing.is_set() or self.paused or self.asleep_since:
+            return False
+        if MAIN in self.busy:
+            return False
+        if self.learning.mode() not in ("on", "review_first", "replay_always"):
+            return False
+        with self._ready:
+            if any(j.data.get("dream_only") for j in self.queues.get(MAIN, ())):
+                return False
+        with self.learning._lock:
+            self.learning._reviewing += 1
+        job = Job(
+            "wake",
+            MAIN,
+            why=["quiet dreaming consolidation"],
+            whose="own",
+            node="dreaming",
+            review_only=True,
+            dream_only=True,
+            hot_memories=list(hot_memories or ()),
+            recent_turns=list(recent_turns or ()),
+        )
+        self._submit(job, persist=False)
+        return True
+
     def _calendar_due(self, now) -> None:
         for row in self.calendar.peek_due(now):
             target_place = self._resolve_place_id(row.get("place")) if row.get("place") else None
@@ -4954,6 +5007,35 @@ class Life:
                 return {"answer": answer, "chat": chat, "_settled_source": "dialogue"}
             if is_review_only:
                 vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
+                if job.data.get("dream_only"):
+                    dream_ev = {
+                        "kind": "learning.consolidate_ready",
+                        "scope": "internal",
+                        "place": bound_place_id,
+                        "time": self.clock(),
+                        "data": {
+                            "purpose": "quiet_dreaming_consolidation",
+                            "learning_mode": self.learning.mode(),
+                            "instructions": (
+                                "Silent background dreaming consolidation. Do not send a user-facing reply. "
+                                "Review your active hot memories (`hot_memories`) and today's turns (`recent_turns`): "
+                                "(1) keep `global`/`project` hot memories strictly to concise declarative facts, "
+                                "merging duplicates and removing superseded keys (`life__remember` / `life__forget`); "
+                                "(2) split any long hot memory mixing facts with situational rules, style guides, or "
+                                "gotchas into a concise fact + general behavior (`life__learn_skill`, code optional) + "
+                                "cold `scope='scoped'` memory + Behavior Tree `inject` branches (`life__tree_evolve` "
+                                "across `action`, `chat_place`, `hour`/`weekday`, `chat_others` via Parallel/Selector); "
+                                "(3) distill repeated manual workflows into reusable behaviors/skills or objective "
+                                "reactions, then end silently."
+                            ),
+                            "hot_memories": list(job.data.get("hot_memories") or ())[:40],
+                            "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
+                            "tree": self.tree.describe(),
+                            "observed_events": vocab.get("observed_events") or [],
+                        },
+                    }
+                    session.wake(["quiet dreaming consolidation"], [dream_ev], silent_only=True)
+                    return {"answer": None, "chat": chat, "review_only": True, "dream_only": True}
                 review_ev = {
                     "kind": "chat.quiet",
                     "scope": "internal",

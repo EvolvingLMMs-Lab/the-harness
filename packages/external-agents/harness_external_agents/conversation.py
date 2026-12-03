@@ -51,6 +51,7 @@ OTHER_AUTHORITY_HOST_TOOLS = frozenset({
     "end_turn_silent",
     "life__send",
     "life__react",
+    "life__set_presence",
     "life__commons",
     "life__act",
     "life__remember",
@@ -61,6 +62,18 @@ _OTHER_AUTHORITY_HOST_TOOL_RE = re.compile(
     r"(?:^|[^a-z0-9]|_)(" + "|".join(re.escape(n) for n in sorted(OTHER_AUTHORITY_HOST_TOOLS)) + r")(?:$|[^a-z0-9_])",
     re.I,
 )
+
+
+def _strip_clock_header(tctx: str) -> tuple[str, str]:
+    """Split a leading `Current time: ...` line from the stable body of `turn_context`
+    so per-minute clock ticks do not re-inject unchanged multi-KB context into ACP history."""
+    text = str(tctx or "").strip()
+    if not text:
+        return "", ""
+    first, sep, rest = text.partition("\n")
+    if first.startswith("Current time:"):
+        return first.strip(), rest.strip() if sep else ""
+    return "", text
 
 
 def _parse_pos_int(value: Any) -> int | None:
@@ -358,6 +371,9 @@ class AcpConversationRun:
         self._resumed_remote = False
         self._context_sent: str = ""
         self._turn_context_sent: str = ""
+        self._turn_context_body_sent: str = ""
+        self._turn_clock_sent: str = ""
+        self._last_auto_compact_turn: int = -1
         self._history_seeded = False
         self._window: int | None = _parse_pos_int((self._backend_session or {}).get("window"))
         self._context_used: int | None = _parse_nonneg_int((self._backend_session or {}).get("context_used"))
@@ -845,9 +861,16 @@ class AcpConversationRun:
                 tctx = str(self.turn_context() or "").strip()
             except Exception:
                 tctx = ""
-            if tctx and (tctx != self._turn_context_sent or self.turn_whose != "owner"):
-                self._turn_context_sent = tctx
-                prefix_parts.append("[Turn context]\n" + tctx)
+            if tctx:
+                clock_line, body = _strip_clock_header(tctx)
+                if body != self._turn_context_body_sent or (not body and tctx != self._turn_context_sent):
+                    self._turn_context_sent = tctx
+                    self._turn_context_body_sent = body
+                    self._turn_clock_sent = clock_line
+                    prefix_parts.append("[Turn context]\n" + tctx)
+                elif clock_line and clock_line != self._turn_clock_sent:
+                    self._turn_clock_sent = clock_line
+                    prefix_parts.append("[Turn context]\n" + clock_line)
 
         body = ("\n\n---\n\n".join([*prefix_parts, text])) if prefix_parts else text
         if body:
@@ -1014,6 +1037,9 @@ class AcpConversationRun:
                     if callable(self.on_turn_done):
                         self.on_turn_done("error", exc)
                     return
+
+            if not refusal_continued:
+                self._maybe_auto_compact()
 
             shared = self._shared_peer
             if shared is None or not self._session_id:
@@ -1312,9 +1338,65 @@ class AcpConversationRun:
         self._resumed_remote = False
         self._history_seeded = False
         self._context_sent = ""
+        self._turn_context_sent = ""
+        self._turn_context_body_sent = ""
+        self._turn_clock_sent = ""
         if summary:
             self.messages = [{"role": "assistant", "content": f"Compacted summary:\n{summary}"}]
         self._save()
+
+    def _compact_limit(self) -> int:
+        """Threshold at which ACP sessions auto-compact, sharing the exact same
+        `runtime.compact_at_share` / `runtime.compact_at_tokens` SSOT as `TaskRun`."""
+        try:
+            from harness.runtime.decision import decisions
+
+            default_share = float(decisions.DEFAULT_COMPACT_AT_SHARE)
+            default_tokens = int(decisions.DEFAULT_COMPACT_AT_TOKENS)
+        except Exception:
+            default_share, default_tokens = 0.80, 150000
+        runtime = getattr(self.config, "runtime", None)
+        runtime = runtime if isinstance(runtime, dict) else {}
+        configured_tokens = runtime.get("compact_at_tokens")
+        if configured_tokens is not None and int(configured_tokens) == 0:
+            return 0
+        share = runtime.get("compact_at_share", default_share)
+        with self._lock:
+            window = self._window
+        if share and window:
+            return int(float(share) * int(window))
+        if configured_tokens is not None:
+            return int(configured_tokens)
+        return default_tokens
+
+    def _maybe_auto_compact(self) -> bool:
+        """Auto-compact an ACP session before starting a turn when reported context usage
+        reaches `_compact_limit()`, achieving parity with `TaskRun`'s auto-compaction."""
+        limit = self._compact_limit()
+        if not limit or self._last_auto_compact_turn == self._turns:
+            return False
+        with self._lock:
+            used = self._context_used
+        if used is None or used < limit:
+            return False
+        self._last_auto_compact_turn = self._turns
+        try:
+            compacted = self._handle_compact("")
+            if compacted.get("compacted"):
+                self.trace.emit(
+                    "compaction",
+                    action="done",
+                    summary=str(compacted.get("summary") or ""),
+                    native=bool(compacted.get("native")),
+                    auto=True,
+                )
+                return True
+        except Exception as exc:
+            self.trace.emit("compaction", action="failed", error=str(exc) or type(exc).__name__, auto=True)
+        finally:
+            if not self._closing and self._in_turn:
+                self.status = "RUNNING"
+        return False
 
     # -- public Session / TaskRun-compatible API -----------------------------------------
 
@@ -1350,6 +1432,8 @@ class AcpConversationRun:
             self._history_seeded = False
             self._context_sent = ""
             self._turn_context_sent = ""
+            self._turn_context_body_sent = ""
+            self._turn_clock_sent = ""
             for pid in list(self._pending_permissions):
                 self._reply_permission(pid, None)
             self._pending_permissions.clear()

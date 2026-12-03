@@ -81,19 +81,21 @@ def _json_type(annotation: Any) -> str | None:
     return None
 
 
-def _tool_descriptor(tool_name: str, fn: Callable, *, desc_limit: int = 240) -> dict[str, Any]:
-    """Build a compact MCP tool descriptor by reflecting `fn`'s signature and docstring."""
+def _tool_descriptor(tool_name: str, fn: Callable, *, desc_limit: int | None = 240) -> dict[str, Any]:
+    """Build an MCP tool descriptor by reflecting `fn`'s signature and docstring."""
     explicit_schema = getattr(fn, "_mcp_schema", None)
     explicit_desc = getattr(fn, "_mcp_description", None)
 
     doc = explicit_desc if isinstance(explicit_desc, str) else (inspect.getdoc(fn) or "")
-    first_line = " ".join(doc.splitlines()[0].split()) if doc else f"Call host tool {tool_name}."
-    if desc_limit <= 0:
+    normalized = " ".join(doc.split()) if doc else f"Call host tool {tool_name}."
+    if desc_limit is None:
+        description = normalized
+    elif desc_limit <= 0:
         description = ""
-    elif len(first_line) > desc_limit:
-        description = first_line[: max(0, desc_limit - 1)].rstrip() + "…"
+    elif len(normalized) > desc_limit:
+        description = normalized[: max(0, desc_limit - 1)].rstrip() + "…"
     else:
-        description = first_line
+        description = normalized
 
     if isinstance(explicit_schema, dict):
         schema = dict(explicit_schema)
@@ -257,7 +259,7 @@ class HostToolServer:
         with self._lock:
             entries = list(self._tools.items())
 
-        for limit in (240, 96, 36, 0):
+        for limit in (None, 240, 96, 36, 0):
             descriptors = [_tool_descriptor(name, fn, desc_limit=limit) for name, (_, _, fn) in entries]
             size = len(json.dumps({"tools": descriptors}, ensure_ascii=False).encode("utf-8"))
             if size <= self._max_schema_bytes:

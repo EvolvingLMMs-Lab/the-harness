@@ -1104,9 +1104,36 @@ class Learning:
                   "tree_audit": self.life.tree.audit(), "memory": self.consolidate_memory(now),
                   "compiled_nodes": compiled.get("compiled") or []}
         # What it often did by hand today becomes a skill or reflex: one review over the day's turns.
-        if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn") and not self._uses_acp_backend():
+        if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
-            if len(turns) >= 2:
+            if self._uses_acp_backend():
+                # Parity with HTTP dreaming: schedule a silent dreaming consolidation wake on MAIN
+                # so ACP agents also consolidate/split hot memories into scoped + Behavior Tree
+                # branches and distill repeated manual work into behaviors/skills.
+                from .state import HOT_MEMORY_CHARS
+
+                active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
+                hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
+                hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
+                has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
+                needs_mem = bool(
+                    len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
+                    or hot_chars > HOT_MEMORY_CHARS
+                    or has_long_hot
+                )
+                if (needs_mem or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
+                    hot_payload = [
+                        {
+                            "key": r["key"],
+                            "scope": r.get("scope", "private"),
+                            **({"place": r["place"]} if r.get("place") else {}),
+                            "text": (r.get("text") or "")[:1200],
+                        }
+                        for r in hot_active[:40]
+                    ]
+                    if self.life.submit_quiet_dream(hot_memories=hot_payload, recent_turns=turns[-40:]):
+                        result["acp_dream_scheduled"] = True
+            elif len(turns) >= 2:
                 vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
                 content = json.dumps({"what_happened": turns[-60:], "you_know": {
                     **vocab,
@@ -1130,6 +1157,8 @@ class Learning:
             lines.append(f"- Memory archived: {', '.join(mem_res['archived'])}")
         if mem_res.get("extracted"):
             lines.append(f"- Context extracted to Behavior Tree: {', '.join(mem_res['extracted'])}")
+        if result.get("acp_dream_scheduled"):
+            lines.append("- Scheduled silent ACP dreaming consolidation wake on main")
         audit = result.get("tree_audit") or {}
         if audit.get("promoted"):
             lines.append(f"- Tree nodes promoted: {', '.join(audit['promoted'])}")
