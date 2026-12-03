@@ -99,8 +99,13 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         payload_zh = _flat_messages(zh_model.recorded[0])
         sys_zh = zh_model.recorded[0]["system"]
 
-        # Must carry explicit first-person Chinese stem
+        # Must carry explicit first-person Chinese stem inside [HH:MM | self] + <inner_thought>
+        # so non-prefill models (e.g. DeepSeek) never mistake self-thought for owner speech.
         self.assertIn("我刚才把这段话发出去了", payload_zh)
+        self.assertRegex(payload_zh, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| self\]")
+        self.assertIn("<inner_thought>我刚才把这段话发出去了", payload_zh)
+        self.assertIn("</inner_thought>", payload_zh)
+        self.assertIn("<inner_thought>", sys_zh)
         # Zero bureaucratic / mechanical / domain-prior leaks in wake message
         for forbidden in (
             "Message from the user:",
@@ -127,9 +132,10 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         )
         self.assertIsNone(res2)
         payload_zh2 = _flat_messages(zh_model.recorded[1])
-        self.assertIn("我前面的事情做完了，接下来我要想想之后要做什么", payload_zh2)
+        self.assertIn("<inner_thought>我前面的事情做完了，接下来我要想想之后要做什么", payload_zh2)
 
-        # English persona with opt-in assistant prefill enabled
+        # English persona with opt-in assistant prefill enabled: first-person stem goes ONLY into
+        # trailing role='assistant' prefill and is NOT duplicated into role='user'.
         en_model = RecordingChat(["and I'll just let it sit for now."], supports_prefill=True)
         _, en_life = self._make_ghost_life(en_model, persona="I am calm and observant.", name="ghost-en")
         sess_en = en_life._session("main")
@@ -144,7 +150,21 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         msgs = en_model.recorded[0]["messages"]
         self.assertEqual(msgs[-1]["role"], "assistant")
         self.assertIn("I just finished what I was doing", msgs[-1]["content"])
+        preceding_user = "\n".join(str(m.get("content") or "") for m in msgs[:-1] if m.get("role") == "user")
+        self.assertRegex(preceding_user, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| self\]")
+        self.assertNotIn("I just finished what I was doing", preceding_user)
+        self.assertNotIn("<inner_thought>", preceding_user)
         self.assertNotIn("Message from the user:", _flat_messages(en_model.recorded[0]))
+
+        # ChatModel reads opt-in supports_prefill from config (default False)
+        from harness.runtime.decision.model import ChatModel
+
+        default_cm = ChatModel({"backend": "openai_chat", "model": "demo", "base_url": "http://127.0.0.1:8000/v1"})
+        prefill_cm = ChatModel({
+            "backend": "openai_chat", "model": "demo", "base_url": "http://127.0.0.1:8000/v1", "supports_prefill": True,
+        })
+        self.assertFalse(default_cm.supports_prefill)
+        self.assertTrue(prefill_cm.supports_prefill)
 
         # Default active_idle prefill stem must frame pure endogenous free time (zero patrol bias)
         zh_idle = sess_zh._prefill_thought_stem(["open quiet time"], [], None)

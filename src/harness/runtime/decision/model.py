@@ -82,6 +82,8 @@ MODEL_KEYS = {
     "on_demand": "written by the resolution for an on-demand service: the broker starts it first",
     "tool_calling": 'tool calling wire format: "auto" (default: native JSON tools on OpenRouter/OpenAI-compatible APIs), '
                     '"native", or "text" (legacy <python>/<done> XML blocks)',
+    "supports_prefill": "true when this model/endpoint supports a trailing role='assistant' prefix message "
+                        "for continuous inner-thought prefill (default: false)",
 }
 
 
@@ -274,6 +276,7 @@ class ChatModel:
         # Streaming keeps bytes flowing while a reasoning model thinks; some networks reset
         # a connection that stays silent for minutes waiting for a non-streamed reply.
         self.stream = bool(config.get("stream", False))
+        self.supports_prefill = bool(config.get("supports_prefill", False))
         raw_tc = str(config.get("tool_calling") or "auto").strip().lower()
         if raw_tc not in ("auto", "native", "text"):
             raise ValueError(f"tool_calling must be 'auto', 'native', or 'text', got {raw_tc!r}")

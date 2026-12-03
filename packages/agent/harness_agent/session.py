@@ -807,6 +807,7 @@ class Session:
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
             "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), calendar, norms, skills, artifacts, passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent Commons (`life__commons`), tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
             "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what). When learning a reusable task, author a general behavior via `life__learn_skill` (code optional) and mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + `life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with Parallel/Selector); invoke learned behaviors with `life__run_skill` before doing matching work.",
+            "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people; `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
             "- On internal thought continuations (not a direct message from someone), plain text stays private by default; call `life__send(text=...)` only when you choose to message this conversation, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status (`end_turn_silent` is also supported for an immediate silent exit).",
         ])
 
@@ -841,6 +842,9 @@ class Session:
                     "  `decide()` via `answer_program`).",
                 ])
             lines.extend([
+                "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people;",
+                "  `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private",
+                "  continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
                 "- On internal thought continuations (not a direct incoming message), plain text stays private",
                 "  by default — nothing is sent to anyone unless you call `life__send(text=...)` or",
                 "  `life__react(reaction=...)`; `life__set_presence(text=...)` updates your peripheral ambient",
@@ -860,6 +864,9 @@ class Session:
             "- When answering a direct message from your owner, reply in plain text (without XML tags) to communicate directly and end the turn.",
             "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
             "  environments, or call resident life tools, write a single <python>...</python> block.",
+            "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people;",
+            "  `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private",
+            "  continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
             "- On internal thought continuations (not a direct incoming message), plain text stays private by default —",
             "  call life.send(text=...) only when you choose to message this conversation, life.react(reaction=...) for",
             "  a lightweight reaction, or life.set_presence(text=...) for peripheral status.",
@@ -2018,11 +2025,22 @@ class Session:
             "Nobody is waiting on me right now — this time is entirely mine. If there's something on my own mind I want to explore, make, or talk about, I can go for it; otherwise I can simply rest..."
         )
 
+    def _chat_supports_prefill(self) -> bool:
+        """Whether the active chat model accepts a trailing role='assistant' prefill message."""
+        chat = getattr(self, "chat", None)
+        return bool(
+            getattr(chat, "supports_prefill", False)
+            or getattr(getattr(chat, "_inner", None), "supports_prefill", False)
+        )
+
     def wake(self, why, events, *, summary=None, silent_only: bool = False, extra_context: dict | None = None):
         """Autonomous internal thought continuation for this chat: thinking is private by default;
         explicit expression uses `send(...)` / `react(...)` / `set_presence(...)`. Uses explicit
         first-person Prefill-Thought stems with `sender="internal"` (no `"Message from the user:"`
-        or mechanical trigger wrappers). When `silent_only=True`, sends and reactions are refused."""
+        or mechanical trigger wrappers). When the model supports trailing assistant prefill, the
+        stem is sent exclusively in the assistant channel; otherwise it stays in first person
+        inside `[HH:MM | self]` + `<inner_thought>...</inner_thought>` so the model never mistakes
+        its own opening thought for user input. When `silent_only=True`, sends/reactions are refused."""
         if self.stopping:
             raise Interrupted(self.stopping)
         self._job_kind = "wake"
@@ -2054,13 +2072,19 @@ class Session:
                         stamped_events.append(ev)
                 self._event("woken", why=why, events=len(stamped_events), **({"summarized": True} if summary else {}))
 
+                use_prefill = self._chat_supports_prefill()
                 if self._wake_restart_resume:
-                    prompt = f"[{_format_clock(now_ts)}] " + (
+                    resume_note = (
                         str(extra_context.get("resume_note") or "")
                         if isinstance(extra_context, dict) and extra_context.get("resume_note")
                         else "Resuming interrupted work seamlessly from where I left off."
                     )
-                    result = self._execute_turn(prompt, sender="internal")
+                    if use_prefill:
+                        prompt = f"[{_format_clock(now_ts)} | self]"
+                        result = self._execute_turn(prompt, sender="internal", prefill=resume_note)
+                    else:
+                        prompt = f"[{_format_clock(now_ts)} | self]\n\n<inner_thought>{resume_note}</inner_thought>"
+                        result = self._execute_turn(prompt, sender="internal")
                     return None if silent_only else result
 
                 stem = self._prefill_thought_stem(why, stamped_events, extra_context)
@@ -2068,7 +2092,7 @@ class Session:
                     e for e in stamped_events
                     if not (isinstance(e, dict) and e.get("kind") == "turn.settled")
                 ]
-                blocks = [f"[{_format_clock(now_ts)}]"]
+                blocks = [f"[{_format_clock(now_ts)} | self]"]
                 if visible_events:
                     blocks.append(json.dumps(visible_events, ensure_ascii=False))
                 if summary:
@@ -2078,9 +2102,10 @@ class Session:
                         blocks.append("Behavior tree outline (for optional adaptation):\n" + str(extra_context["tree_outline"]))
                     elif extra_context.get("note"):
                         blocks.append(str(extra_context["note"]))
-                blocks.append(stem)
+                if not use_prefill:
+                    blocks.append(f"<inner_thought>{stem}</inner_thought>")
                 prompt = "\n\n".join(b for b in blocks if b)
-                result = self._execute_turn(prompt, sender="internal", prefill=stem)
+                result = self._execute_turn(prompt, sender="internal", prefill=stem if use_prefill else None)
                 return None if silent_only else result
         finally:
             self._silent_only = False
