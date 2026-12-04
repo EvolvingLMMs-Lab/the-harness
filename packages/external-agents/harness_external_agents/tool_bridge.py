@@ -19,8 +19,10 @@ import sys
 import threading
 from typing import Any, Callable
 
-# Conservative serialized schema ceiling for `tools/list` (well below agy acp's ~40 KB limit).
+# Conservative serialized schema ceiling for `tools/list` (well below agy acp's ~40 KB limit),
+# plus a strict per-tool ceiling (below ACP clients' 2 KB single-tool drop threshold).
 DEFAULT_MAX_SCHEMA_BYTES = 24_000
+DEFAULT_MAX_TOOL_SCHEMA_BYTES = 1_800
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESULT_CHARS = 120_000
 MAX_IMAGE_B64_CHARS = 8_000_000
@@ -81,21 +83,99 @@ def _json_type(annotation: Any) -> str | None:
     return None
 
 
-def _tool_descriptor(tool_name: str, fn: Callable, *, desc_limit: int | None = 240) -> dict[str, Any]:
+def _trim_text(text: str, limit: int | None) -> str:
+    normalized = " ".join(str(text or "").split())
+    if limit is None:
+        return normalized
+    if limit <= 0:
+        return ""
+    if len(normalized) > limit:
+        return normalized[: max(0, limit - 1)].rstrip() + "…"
+    return normalized
+
+
+def _trim_schema_descriptions(schema: Any, limit: int | None) -> Any:
+    """Return a copy of a JSON Schema with property `description` strings progressively
+    shortened (or omitted when `limit <= 0`), while preserving parameter names, `type`,
+    `enum`, `items`, `required`, and `additionalProperties` intact."""
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, val in schema.items():
+        if key == "description" and isinstance(val, str):
+            trimmed = _trim_text(val, limit)
+            if trimmed:
+                out[key] = trimmed
+        elif key == "properties" and isinstance(val, dict):
+            out[key] = {str(pk): _trim_schema_descriptions(pv, limit) for pk, pv in val.items()}
+        elif key == "items" and isinstance(val, dict):
+            out[key] = _trim_schema_descriptions(val, limit)
+        elif key in ("anyOf", "oneOf", "allOf") and isinstance(val, list):
+            out[key] = [_trim_schema_descriptions(item, limit) for item in val]
+        else:
+            out[key] = val
+    return out
+
+
+def _serialized_bytes(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _fit_tool_descriptor(desc: dict[str, Any], max_bytes: int | None) -> dict[str, Any]:
+    """Ensure one MCP tool descriptor stays within `max_bytes` by progressively trimming
+    top-level and property descriptions without losing structural JSON Schema fields."""
+    if not max_bytes or _serialized_bytes(desc) <= max_bytes:
+        return desc
+
+    raw_desc = str(desc.get("description") or "")
+    raw_schema = desc.get("inputSchema")
+    base_extra = {k: v for k, v in desc.items() if k not in ("name", "description", "inputSchema")}
+    name = desc.get("name", "")
+
+    # Progressive schedule: trim top-level description first, then property descriptions.
+    stages: tuple[tuple[int | None, int | None], ...] = (
+        (160, None),
+        (96, None),
+        (96, 72),
+        (64, 40),
+        (48, 20),
+        (48, 0),
+        (0, 0),
+    )
+    for top_limit, prop_limit in stages:
+        cand: dict[str, Any] = {
+            "name": name,
+            "description": _trim_text(raw_desc, top_limit),
+            "inputSchema": _trim_schema_descriptions(raw_schema, prop_limit)
+            if isinstance(raw_schema, dict)
+            else raw_schema,
+            **base_extra,
+        }
+        if _serialized_bytes(cand) <= max_bytes:
+            return cand
+
+    # Extreme fallback (a tool with dozens of parameters even with zero descriptions):
+    return {
+        "name": name,
+        "description": _trim_text(raw_desc, 64),
+        "inputSchema": {"type": "object", "additionalProperties": True},
+        **base_extra,
+    }
+
+
+def _tool_descriptor(
+    tool_name: str,
+    fn: Callable,
+    *,
+    desc_limit: int | None = 240,
+    max_tool_bytes: int | None = None,
+) -> dict[str, Any]:
     """Build an MCP tool descriptor by reflecting `fn`'s signature and docstring."""
     explicit_schema = getattr(fn, "_mcp_schema", None)
     explicit_desc = getattr(fn, "_mcp_description", None)
 
     doc = explicit_desc if isinstance(explicit_desc, str) else (inspect.getdoc(fn) or "")
-    normalized = " ".join(doc.split()) if doc else f"Call host tool {tool_name}."
-    if desc_limit is None:
-        description = normalized
-    elif desc_limit <= 0:
-        description = ""
-    elif len(normalized) > desc_limit:
-        description = normalized[: max(0, desc_limit - 1)].rstrip() + "…"
-    else:
-        description = normalized
+    description = _trim_text(doc or f"Call host tool {tool_name}.", desc_limit)
 
     if isinstance(explicit_schema, dict):
         schema = dict(explicit_schema)
@@ -129,11 +209,12 @@ def _tool_descriptor(tool_name: str, fn: Callable, *, desc_limit: int | None = 2
         if required:
             schema["required"] = required
 
-    return {
+    descriptor = {
         "name": tool_name,
         "description": description,
         "inputSchema": schema,
     }
+    return _fit_tool_descriptor(descriptor, max_tool_bytes)
 
 
 def _flatten_tools(host_tools: dict | None) -> dict[str, tuple[str, str, Callable]]:
@@ -174,11 +255,15 @@ class HostToolServer:
         *,
         on_call: Callable[[str, dict, bool, Any, str | None], None] | None = None,
         max_schema_bytes: int = DEFAULT_MAX_SCHEMA_BYTES,
+        max_tool_schema_bytes: int | None = DEFAULT_MAX_TOOL_SCHEMA_BYTES,
     ):
         self._lock = threading.RLock()
         self._tools: dict[str, tuple[str, str, Callable]] = _flatten_tools(host_tools)
         self._on_call = on_call
         self._max_schema_bytes = max(2048, int(max_schema_bytes))
+        self._max_tool_schema_bytes = (
+            max(256, int(max_tool_schema_bytes)) if max_tool_schema_bytes is not None else None
+        )
         self.token = secrets.token_urlsafe(32)
         self._revoked = threading.Event()
         self._closed = False
@@ -255,13 +340,18 @@ class HostToolServer:
             self._tools = _flatten_tools(host_tools)
 
     def list_descriptors(self) -> list[dict[str, Any]]:
-        """Return MCP tool descriptors guaranteed to stay within `max_schema_bytes`."""
+        """Return MCP tool descriptors guaranteed to stay within both `max_tool_schema_bytes`
+        (per tool) and `max_schema_bytes` (total payload)."""
         with self._lock:
             entries = list(self._tools.items())
 
+        per_tool = self._max_tool_schema_bytes
         for limit in (None, 240, 96, 36, 0):
-            descriptors = [_tool_descriptor(name, fn, desc_limit=limit) for name, (_, _, fn) in entries]
-            size = len(json.dumps({"tools": descriptors}, ensure_ascii=False).encode("utf-8"))
+            descriptors = [
+                _tool_descriptor(name, fn, desc_limit=limit, max_tool_bytes=per_tool)
+                for name, (_, _, fn) in entries
+            ]
+            size = _serialized_bytes({"tools": descriptors})
             if size <= self._max_schema_bytes:
                 return descriptors
 
