@@ -26,6 +26,7 @@ class ContinuityTests(unittest.TestCase):
         self.identity = Identity("default", root=self.root)
         self.life = Life(self.identity, model=lambda: Recorder([]), tasks=lambda row: NoTasks(),
                          clock=lambda: self.now[0])
+        self.addCleanup(self.life.close)
         self.learning = self.life.learning
 
     def tick(self):
@@ -58,7 +59,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(set(self.learning.reviews), {MAIN, "c-1", "c-2"})
         self.assertEqual(set(self.learning.state["pending_reviews"]), {MAIN, "c-1", "c-2"})
 
-    def test_chats_are_reviewed_first_and_consolidation_pauses_between_runs(self):
+    def test_chats_are_reviewed_before_consolidation_with_zero_hardcoded_cooldown(self):
         ran = []
         with mock.patch.object(self.learning, "run_review_async", lambda chat: ran.append("review")), \
                 mock.patch.object(self.learning, "run_dream_async",
@@ -69,18 +70,9 @@ class ContinuityTests(unittest.TestCase):
             self.tick()
             self.tick()
             self.assertEqual(ran, ["review", "dream"])
-            for _ in range(4):  # four more busy minutes: reviewed, not consolidated
-                self.now[0] += 60
-                for _ in range(3):
-                    self.learning.turn_ended(MAIN)
-                self.tick()
-                self.tick()
-            self.assertEqual(ran.count("dream"), 1)
-            self.now[0] += 900
-            self.tick()
-            self.assertEqual(ran.count("dream"), 2)
+            self.assertFalse(self.life.tree.node("dreaming").get("decorator"))
 
-    def test_an_existing_tree_gets_the_new_dreaming_node_once(self):
+    def test_an_existing_tree_upgrades_dreaming_order_without_hardcoded_cooldown(self):
         tree = self.life.tree
         node = dict(tree.node("dreaming"))
         path = tree.repo_dir / "nodes" / "dreaming.json"
@@ -89,12 +81,8 @@ class ContinuityTests(unittest.TestCase):
         old.pop("decorator", None)
         path.write_text(json.dumps(old), encoding="utf-8")
         upgraded = Tree(self.identity).node("dreaming")
-        self.assertEqual((upgraded["order"], upgraded["decorator"]), (node["order"], {"cooldown": 900.0}))
-        # Taking the cooldown off is the owner's choice and stays.
-        kept = json.loads(path.read_text(encoding="utf-8"))
-        kept.pop("decorator", None)
-        path.write_text(json.dumps(kept), encoding="utf-8")
-        self.assertFalse(Tree(self.identity).node("dreaming").get("decorator"))
+        self.assertEqual(upgraded["order"], node["order"])
+        self.assertFalse(upgraded.get("decorator"))
 
     def test_memories_a_consolidation_wrote_do_not_start_the_next_one(self):
         for i in range(12):
