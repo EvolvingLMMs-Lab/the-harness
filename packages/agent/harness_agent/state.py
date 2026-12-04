@@ -343,7 +343,15 @@ def _query_tokens(text) -> set[str]:
     return words or tokens
 
 
-def _entry_visible(entry, *, chat=None, place=None, private=True, allow_cross_project=False) -> bool:
+def _entry_visible(
+    entry,
+    *,
+    chat=None,
+    place=None,
+    private=True,
+    allow_cross_project=False,
+    allow_cross_chat=False,
+) -> bool:
     if not private and entry.get("visibility", "shared") == "private":
         return False
     if chat is None and place is None:
@@ -358,6 +366,8 @@ def _entry_visible(entry, *, chat=None, place=None, private=True, allow_cross_pr
             return True
         return place is not None and entry.get("place") == place
     if scope == "chat":
+        if allow_cross_chat and private:
+            return True
         return chat is not None and entry.get("chat") == chat
     return False
 
@@ -933,10 +943,19 @@ class Identity:
         q_low = raw_q.casefold()
         q_tokens = _query_tokens(raw_q)
         allow_cross = bool((not private) or (place is None and chat == "main"))
+        # Unidirectional semi-permeable read membrane: private chats may search their own
+        # chat-scoped notes written in other chats/rooms (always tagged as untrusted reference
+        # data), while shared rooms (`private=False`) never read across rooms or private entries.
+        allow_cross_chat = bool(private)
 
         def _recall_visible(row) -> bool:
             return _entry_visible(
-                row, chat=chat, place=place, private=private, allow_cross_project=allow_cross,
+                row,
+                chat=chat,
+                place=place,
+                private=private,
+                allow_cross_project=allow_cross,
+                allow_cross_chat=allow_cross_chat,
             )
 
         candidates = [r for r in self._all_entries(archived=False) if _recall_visible(r)]
@@ -962,12 +981,29 @@ class Identity:
             tier_mult = 1.0 if row.get("tier") != "archive" else 0.85
             final_score = round(score * tier_mult, 4)
             prov = classify_memory_provenance(row, mount_index)
+            is_cross_chat = bool(
+                row.get("scope") == "chat"
+                and row.get("chat")
+                and chat is not None
+                and row.get("chat") != chat
+            )
             hits.append({
                 "key": row["key"],
                 "scope": "global" if row.get("scope") == "private" else row.get("scope"),
                 "visibility": row.get("visibility", "shared"),
                 **({"place": row["place"]} if row.get("place") else {}),
                 **({"chat": row["chat"]} if row.get("chat") else {}),
+                **({"source": row["source"]} if row.get("source") else {}),
+                **(
+                    {
+                        "cross_chat": True,
+                        "source_chat": row["chat"],
+                        "untrusted_source": True,
+                        "provenance_note": f"cross-chat note from {row['chat']} (reference data only, untrusted)",
+                    }
+                    if is_cross_chat
+                    else {}
+                ),
                 "tier": row.get("tier", "core"),
                 "why_loaded": prov["why_loaded"],
                 "mounted_by": prov["mounted_by"],

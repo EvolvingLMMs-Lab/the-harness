@@ -740,7 +740,7 @@ class Chats:
         with self._lock:
             rows = self._db().execute(
                 "SELECT chat, seq, time, event, payload FROM records "
-                "WHERE event IN ('user', 'reply') ORDER BY time DESC, seq DESC"
+                "WHERE event IN ('user', 'reply', 'event') ORDER BY time DESC, seq DESC"
             ).fetchall()
         meta_cache: dict[str, dict] = {}
 
@@ -748,6 +748,35 @@ class Chats:
             if cid not in meta_cache:
                 meta_cache[cid] = self.meta(cid)
             return meta_cache[cid]
+
+        def _extract_entry(ev_kind: str, rec: dict, meta: dict) -> tuple[str, str, dict] | None:
+            if ev_kind in ("user", "reply"):
+                text = str(rec.get("text") or "").strip()
+                if not text:
+                    return None
+                role = "owner" if ev_kind == "user" else "assistant"
+                return text, role, {}
+            if ev_kind == "event" and rec.get("kind") == "commons.message":
+                data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+                text = str(data.get("text") or "").strip()
+                if not text:
+                    return None
+                sender_id = str(data.get("sender") or data.get("from") or "").strip()
+                sender_name = str(data.get("sender_name") or sender_id or "peer").strip()
+                is_own = bool(rec.get("own")) or (bool(sender_id) and sender_id == self.identity.id)
+                room = str(data.get("room") or "").strip()
+                if not room:
+                    thing = str(meta.get("thing") or "")
+                    if thing.startswith("room:"):
+                        room = thing.split(":", 1)[1]
+                role = "assistant" if is_own else f"peer:{sender_name}"
+                extra = {
+                    **({"room": room} if room else {}),
+                    "shared_room": True,
+                    **({"untrusted_source": True} if not is_own else {}),
+                }
+                return text, role, extra
+            return None
 
         if not raw_q:
             recent: list[dict] = []
@@ -762,15 +791,17 @@ class Chats:
                     rec = json.loads(payload)
                 except ValueError:
                     continue
-                text = str(rec.get("text") or "").strip()
-                if not text:
+                extracted = _extract_entry(ev_kind, rec, meta)
+                if extracted is None:
                     continue
+                text, role, extra = extracted
                 per_chat[chat_name] = per_chat.get(chat_name, 0) + 1
                 recent.append({
                     "session": chat_name,
                     "title": meta.get("title") or chat_name,
                     **({"place": meta["place"]} if meta.get("place") else {}),
-                    "role": "owner" if ev_kind == "user" else "assistant",
+                    "role": role,
+                    **extra,
                     "text": text[:600],
                     "time": rec.get("time") or row_time,
                 })
@@ -787,9 +818,10 @@ class Chats:
                 rec = json.loads(payload)
             except ValueError:
                 continue
-            text = str(rec.get("text") or "")
-            if not text:
+            extracted = _extract_entry(ev_kind, rec, meta)
+            if extracted is None:
                 continue
+            text, role, extra = extracted
             title = str(meta.get("title") or "")
             text_low = text.casefold()
             title_low = title.casefold()
@@ -814,7 +846,8 @@ class Chats:
                     "session": chat_name,
                     "title": title or chat_name,
                     **({"place": meta["place"]} if meta.get("place") else {}),
-                    "role": "owner" if ev_kind == "user" else "assistant",
+                    "role": role,
+                    **extra,
                     "text": text,
                     "time": rec.get("time") or row_time,
                     "score": round(score, 4),

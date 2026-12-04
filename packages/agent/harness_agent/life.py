@@ -262,6 +262,7 @@ class Life:
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
         self._room_sent_ids: list[str] = []    # recent Commons message IDs sent by the room chat itself
+        self._cross_window_recorded_ids: list[str] = []  # Commons msg IDs already recorded into room chat from another window
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
         self._feeds_poll_lock = threading.Lock()
@@ -1741,6 +1742,12 @@ class Life:
                                     reason=entry.get("reason"), place=place, **({"data": data} if data else {}),
                                     **({"own": True} if own else {}))
         else:
+            if own and kind == "commons.message":
+                msg_id = str(data.get("id") or "")
+                if msg_id and msg_id in self._cross_window_recorded_ids:
+                    # Already recorded synchronously with same-origin provenance when posted
+                    # from another window; ignore the echoed event so it never duplicates or self-wakes.
+                    return
             place_obj = self.places.get(place)
             quiet_ws = bool(place_obj is not None and place_obj.kind in ("folder", "ssh"))
             row = self.chats.record(chat, "event", quiet=quiet_ws, kind=kind, place=place, data=data,
@@ -5013,6 +5020,66 @@ class Life:
                     if msg_seq > 0:
                         session._turn_commons_seq = msg_seq
                         session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
+            else:
+                # Same-origin cross-window continuity: immediately record our message into the
+                # Commons room chat timeline & passive waiting context (own=True, no self-wake),
+                # and dedup the echoed watcher event via `_cross_window_recorded_ids`.
+                msg_id = str(msg.get("id") or "").strip()
+                if msg_id:
+                    self._cross_window_recorded_ids.append(msg_id)
+                    if len(self._cross_window_recorded_ids) > 200:
+                        self._cross_window_recorded_ids = self._cross_window_recorded_ids[-200:]
+                try:
+                    slug = str(msg.get("room") or room).strip()
+                    room_title = slug.capitalize()
+                    try:
+                        rooms_list = self.commons_space.list_rooms()
+                        matched_room = next((r for r in rooms_list if r.get("id") == slug), None)
+                        if matched_room and matched_room.get("title"):
+                            room_title = str(matched_room["title"])
+                    except Exception:
+                        pass
+                    ev_payload = {
+                        **msg,
+                        "chat": f"room:{slug}",
+                        "group_name": f"#{room_title}",
+                        "room": slug,
+                        "others": True,
+                        "from_other_window": True,
+                        "origin_chat": chat,
+                    }
+                    room_chat, how = self._chat_of("commons", {"type": "commons.message", "data": ev_payload})
+                    rec_row = self.chats.record(
+                        room_chat,
+                        "event",
+                        kind="commons.message",
+                        place="commons",
+                        data=ev_payload,
+                        source=src,
+                        addressed=False,
+                        own=True,
+                    )
+                    self.waiting.setdefault(room_chat, []).append({
+                        "seq": rec_row["seq"],
+                        "time": rec_row["time"],
+                        "kind": "commons.message",
+                        "scope": "internal",
+                        "place": "commons",
+                        "data": ev_payload,
+                        "addressed": False,
+                        "own": True,
+                        "others": how.get("others"),
+                    })
+                    self._persist()
+                    room_session = self.sessions.get(room_chat)
+                    msg_seq = int(msg.get("seq") or 0)
+                    if room_session is not None and msg_seq > 0:
+                        room_session._last_seen_commons_seq = max(
+                            int(getattr(room_session, "_last_seen_commons_seq", 0) or 0),
+                            msg_seq,
+                        )
+                except Exception:
+                    pass
             return {"ok": True, "message": msg}
         if op == "react":
             if session is not None and getattr(session, "_silent_only", False):
