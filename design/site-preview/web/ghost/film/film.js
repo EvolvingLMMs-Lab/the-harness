@@ -80,6 +80,8 @@ const drawSky = (hour, shift, lift, t) => {
   if (night > 0) for (const [x, y, s] of stars) if (y < first[x] - 2) { sky.fillStyle = `rgba(225,236,255,${(night * (.3 + .6 * Math.abs(Math.sin(s * 40 + t * (.4 + s))))).toFixed(2)})`; sky.fillRect(x, y, s > .92 ? 2 : 1, s > .92 ? 2 : 1); }
 };
 
+drawSky(7.6, 0, 0, 0);   // the first frame, while the app's pages load
+
 /* ── the app's pages, each on a card that shows one part of it ── */
 // the page, and the size of its window: the app lays itself out for it
 const pages = {main: ['main', 752], work: ['work', 1700, 620], answered: ['answered', 1700, 620], calendar: ['calendar', 752], skill: ['skill', 752], tree: ['tree', 752], night: ['night', 2900, 620], morning: ['morning', 752]};

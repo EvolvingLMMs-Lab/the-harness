@@ -21,7 +21,7 @@
 /* The film of a day, on a 1600x960 stage. */
 .gb-b .demo-wrap{margin-top:56px;text-align:left}
 .gb-b .app-frame{margin:0 10px 0 0;padding:0}
-.gb-b .app-frame iframe{display:block;width:100%;aspect-ratio:5/3;border:0}
+.gb-b .app-frame iframe{display:block;width:100%;aspect-ratio:5/3;border:0;background:linear-gradient(#8ecbe0, #ffe3cb 58%, #8bb4bf 70%, #3d7482)}
 
 /* Caption bar + 24-hour rail directly beneath the full-width demo. */
 .gb-b .day-bar{margin:26px 10px 0 0;min-height:54px}
