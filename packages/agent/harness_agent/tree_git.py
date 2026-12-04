@@ -589,6 +589,43 @@ ACTION_BEFORE_REPLY_NODE: dict[str, Any] = {
     },
 }
 
+COMMONS_SIDEBAR_QUIET_NODE: dict[str, Any] = {
+    "name": "commons_sidebar_quiet",
+    "parent": "paced_own",
+    "order": 250.0,
+    "kind": "leaf",
+    "invariant": "soft",
+    "about": "Commons message explicitly @mentioning someone else -> skip bystander wake at zero model cost",
+    "when": {"all": [
+        {"event": "commons.message", "place": "commons"},
+        {"fact": "room_addressed_other", "is": True},
+    ]},
+    "do": {"nothing": True},
+}
+
+COMMONS_ETIQUETTE_NODE: dict[str, Any] = {
+    "name": "commons_etiquette",
+    "parent": "root",
+    "order": 255.0,
+    "kind": "leaf",
+    "invariant": "soft",
+    "about": "Commons shared room -> keep replies short, put long notes in shared files, avoid duplicating peers",
+    "when": {"all": [
+        {"fact": "chat_place", "is": "commons"},
+        {"action": ["respond", "wake"]},
+    ]},
+    "do": {
+        "inject": {
+            "text": (
+                "In Commons rooms I talk like a teammate in a live group chat: keep replies short and direct, "
+                "lead with the point, put long tables or multi-section lists into a shared Commons file and "
+                "share only the takeaway plus filename in the room, and add only what is missing (or a reaction) "
+                "instead of duplicating what a peer just posted."
+            ),
+        },
+    },
+}
+
 T_MIN_HARD_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)
     for n in T_MIN_NODES
@@ -605,7 +642,15 @@ SEED_NODE_NAMES: frozenset[str] = frozenset(
         EXT_PLAN_MODE_NODES,
         EXT_LEARNING_NODES,
         RULE_AUTONOMOUS_NODES,
-        (THOUGHT_MOMENTUM_NODE, PRACTICE_DUE_NODE, NATURAL_VOICE_NODE, CONVERSATIONAL_PRESENCE_NODE, ACTION_BEFORE_REPLY_NODE),
+        (
+            THOUGHT_MOMENTUM_NODE,
+            PRACTICE_DUE_NODE,
+            NATURAL_VOICE_NODE,
+            CONVERSATIONAL_PRESENCE_NODE,
+            ACTION_BEFORE_REPLY_NODE,
+            COMMONS_SIDEBAR_QUIET_NODE,
+            COMMONS_ETIQUETTE_NODE,
+        ),
     )
     for n in group
 )
@@ -633,6 +678,8 @@ def _seed_signature() -> str:
             "natural_voice": NATURAL_VOICE_NODE,
             "conversational_presence": CONVERSATIONAL_PRESENCE_NODE,
             "action_before_reply": ACTION_BEFORE_REPLY_NODE,
+            "commons_sidebar_quiet": COMMONS_SIDEBAR_QUIET_NODE,
+            "commons_etiquette": COMMONS_ETIQUETTE_NODE,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -715,8 +762,10 @@ def _build_seed_template() -> Path:
             write_node_file(tmp, NATURAL_VOICE_NODE)
             write_node_file(tmp, CONVERSATIONAL_PRESENCE_NODE)
             write_node_file(tmp, ACTION_BEFORE_REPLY_NODE)
+            write_node_file(tmp, COMMONS_SIDEBAR_QUIET_NODE)
+            write_node_file(tmp, COMMONS_ETIQUETTE_NODE)
             _run_git(tmp, "add", "nodes")
-            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include thought_momentum, practice_due, natural_voice, conversational_presence, and action_before_reply")
+            _run_git(tmp, "commit", "-q", "-m", "agent/ghost-bot: include thought_momentum, practice_due, natural_voice, conversational_presence, action_before_reply, and commons ergonomics")
 
             # Default living branch `main` starts at `agent/ghost-bot`
             _run_git(tmp, "checkout", "-q", "-b", "main", "agent/ghost-bot")
@@ -775,6 +824,8 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
     all_nodes[NATURAL_VOICE_NODE["name"]] = deepcopy(NATURAL_VOICE_NODE)
     all_nodes[CONVERSATIONAL_PRESENCE_NODE["name"]] = deepcopy(CONVERSATIONAL_PRESENCE_NODE)
     all_nodes[ACTION_BEFORE_REPLY_NODE["name"]] = deepcopy(ACTION_BEFORE_REPLY_NODE)
+    all_nodes[COMMONS_SIDEBAR_QUIET_NODE["name"]] = deepcopy(COMMONS_SIDEBAR_QUIET_NODE)
+    all_nodes[COMMONS_ETIQUETTE_NODE["name"]] = deepcopy(COMMONS_ETIQUETTE_NODE)
     for n in all_nodes.values():
         write_node_file(repo_dir, n)
 

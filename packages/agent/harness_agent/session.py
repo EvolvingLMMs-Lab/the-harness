@@ -178,6 +178,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Message text to send to this conversation."},
+                "reply_to": {"type": "string", "description": "Optional target message ID to reply to (in Commons rooms)."},
+                "force": {"type": "boolean", "description": "Optional: send even if new messages arrived in a Commons room while drafting."},
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -197,7 +199,9 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "title": {"type": "string", "description": "Optional room title for create_room."},
                 "text": {"type": "string", "description": "Message text for op='send' (natural language with @name / @all mentions; never cite internal message IDs in text, use reply_to instead; do not use for write_file)."},
                 "reply_to": {"type": "string", "description": "Optional target message ID to reply to for op='send' (structured reply link; never print internal IDs in prose)."},
+                "force": {"type": "boolean", "description": "Optional for op='send': bypass the stale-room check if newer messages arrived while drafting."},
                 "message_id": {"type": "string", "description": "Target message ID for op='react'."},
+                "target_seq": {"type": "integer", "description": "Target message seq for op='react' (alternative to message_id)."},
                 "reaction": {"type": "string", "description": "Short reaction glyph/token for op='react'."},
                 "limit": {"type": "integer", "description": "Message count for op='read'."},
                 "path": {"type": "string", "description": "Relative path inside the shared Commons files directory."},
@@ -249,6 +253,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "properties": {
                 "reaction": {"type": "string", "description": "Short reaction token (1-16 chars, e.g. '👌', '👍', '😂')."},
                 "target_seq": {"type": "integer", "description": "Optional message seq to react to (defaults to the latest message here)."},
+                "message_id": {"type": "string", "description": "Optional target message ID to react to (in Commons rooms)."},
             },
             "required": ["reaction"],
             "additionalProperties": False,
@@ -620,7 +625,6 @@ OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "act",
     "send",
     "react",
-    "set_presence",
     "commons",
     "end_turn_silent",
 })
@@ -722,6 +726,18 @@ class Session:
 
     def _private(self) -> bool:
         return not (self.place or {}).get("others") and self.authority != "other"
+
+    def _is_shared_room(self) -> bool:
+        if self.place is not None and bool(self.place.get("others")):
+            return True
+        return self.bound_place == "commons"
+
+    def _is_local_trusted_commons(self) -> bool:
+        if self.bound_place == "commons":
+            return True
+        if isinstance(self.place, dict) and self.place.get("id") == "commons":
+            return True
+        return False
 
     def _is_silent_by_default_wake(self) -> bool:
         """Autonomous wakes default to private silent thinking unless explicitly sending via
@@ -1109,6 +1125,7 @@ class Session:
         def remember(key, text, scope=None, visibility=None):
             expected = self.memory["revision"]
             in_shared = (self.place is not None and bool(self.place.get("others"))) or self.authority == "other"
+            local_trusted = self._is_local_trusted_commons()
             if scope is None:
                 eff_scope = "chat" if in_shared else ("project" if self.bound_place else "private")
             else:
@@ -1116,8 +1133,19 @@ class Session:
                 eff_scope = "private" if norm == "global" else norm
             if eff_scope not in ("private", "project", "chat", "scoped"):
                 raise ValueError("scope is global (private), project, chat, or scoped")
-            if in_shared and eff_scope != "chat":
-                raise ValueError("what other people say here can only be remembered for this chat")
+            if in_shared:
+                if str(visibility or "").strip().lower() == "private":
+                    raise ValueError("cannot write visibility='private' memory from a shared room")
+                existing_entry = (self.identity.memory(private=True).get("entries") or {}).get(key)
+                if isinstance(existing_entry, dict) and existing_entry.get("visibility") == "private":
+                    raise ValueError("cannot modify a private memory entry from a shared room")
+                if eff_scope != "chat":
+                    if not local_trusted:
+                        raise ValueError("what other people say here can only be remembered for this chat")
+                    if eff_scope == "project":
+                        raise ValueError("in local Commons, use scope='global', 'scoped', or 'chat'")
+                    if visibility is None:
+                        visibility = "shared"
             if eff_scope == "project" and not self.bound_place:
                 eff_scope = "private"
             mem_place = self.bound_place if eff_scope == "project" else None
@@ -1134,8 +1162,16 @@ class Session:
         def forget(key, scope=None):
             expected = self.memory["revision"]
             in_shared = (self.place is not None and bool(self.place.get("others"))) or self.authority == "other"
+            local_trusted = self._is_local_trusted_commons()
             if in_shared:
-                eff_scope = "chat"
+                existing_entry = (self.identity.memory(private=True).get("entries") or {}).get(key)
+                if isinstance(existing_entry, dict) and existing_entry.get("visibility") == "private":
+                    raise ValueError("cannot remove a private memory entry from a shared room")
+                if local_trusted and scope is not None:
+                    norm = str(scope).strip().lower()
+                    eff_scope = "private" if norm == "global" else norm
+                else:
+                    eff_scope = "chat"
             elif scope is not None:
                 norm = str(scope).strip().lower()
                 eff_scope = "private" if norm == "global" else norm
@@ -1194,16 +1230,24 @@ class Session:
                 continue
 
             if name == "send":
-                def _call_send(text="", _fn=fn):
-                    res = _fn({"text": text})
+                def _call_send(text="", reply_to=None, force=False, _fn=fn):
+                    payload = {"text": text}
+                    if reply_to is not None:
+                        payload["reply_to"] = reply_to
+                    if force:
+                        payload["force"] = True
+                    res = _fn(payload)
                     if isinstance(res, dict) and res.get("error"):
                         raise ValueError(str(res["error"]))
                     return res
                 tools[name] = _call_send
                 continue
             if name == "react":
-                def _call_react(reaction="", target_seq=None, _fn=fn):
-                    res = _fn({"reaction": reaction, "target_seq": target_seq})
+                def _call_react(reaction="", target_seq=None, message_id=None, _fn=fn):
+                    payload = {"reaction": reaction, "target_seq": target_seq}
+                    if message_id is not None:
+                        payload["message_id"] = message_id
+                    res = _fn(payload)
                     if isinstance(res, dict) and res.get("error"):
                         raise ValueError(str(res["error"]))
                     return res
@@ -1237,6 +1281,12 @@ class Session:
 
         if self.authority == "other":
             tools = {k: v for k, v in tools.items() if k in OTHER_AUTHORITY_LIFE_TOOLS}
+        if self._is_shared_room():
+            tools.pop("open_preview", None)
+            if self._is_local_trusted_commons() and "commons" in tools:
+                # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
+                # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.
+                tools.pop("act", None)
 
         for name, fn in tools.items():
             meta = _LIFE_TOOL_METADATA.get(name)
@@ -1254,7 +1304,7 @@ class Session:
         out: dict = {"life": self._life_tools()}
         target_run = run if run is not None else self._task_run
         acquirer = getattr(target_run, "browser_acquirer", None) if target_run is not None else None
-        if self.authority != "other" and callable(acquirer):
+        if self.authority != "other" and not self._is_shared_room() and callable(acquirer):
             from harness.sdk import environment_tools
 
             read_only = str(getattr(self, "mode", "") or "").lower() == "plan"

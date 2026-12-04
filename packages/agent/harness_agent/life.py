@@ -255,6 +255,7 @@ class Life:
         self.hooks["action:run_skill"] = self._run_skill_action
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
+        self._room_sent_ids: list[str] = []    # recent Commons message IDs sent by the room chat itself
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
         self._feeds_poll_lock = threading.Lock()
@@ -1520,6 +1521,10 @@ class Life:
                     self._maybe_orient()
                 elif item[0] == "turn_settled":
                     self._handle_turn_settled(item[1], item[2])
+                elif item[0] == "chat_quiet":
+                    q_chat = item[1]
+                    if not self.paused and q_chat in self.learning.reviews and q_chat not in self.busy:
+                        self._route(q_chat, {"kind": "chat.quiet", "scope": "internal", "data": {"chat": q_chat}})
                 elif item[0] == "feed_items":
                     self._handle_feed_items(item[1])
                 else:
@@ -1735,6 +1740,25 @@ class Life:
                                     source=entry.get("source"), addressed=bool(data.get("addressed")),
                                     **({"own": True} if own else {}))
         if own and kind != "asp.outcome":
+            # Cross-window self-continuity: if this identity posted to a Commons room from
+            # another chat (e.g. main or a project chat), surface it passively into the room
+            # session's waiting context so the room session knows what its other window said
+            # on the next real wake — without ever self-waking or triggering reactions.
+            if kind == "commons.message":
+                msg_id = str(data.get("id") or "")
+                if not msg_id or msg_id not in self._room_sent_ids:
+                    self.waiting.setdefault(chat, []).append({
+                        "seq": row["seq"],
+                        "time": row["time"],
+                        "kind": kind,
+                        "scope": "internal",
+                        "place": place,
+                        "data": {**data, "from_other_window": True},
+                        "addressed": False,
+                        "own": True,
+                        "others": how.get("others"),
+                    })
+                    self._persist()
             return
         if channel and kind == channel["messages"]["event"] and data.get("owner") and chat == MAIN:
             # The owner's private chat in a channel joins the main conversation.
@@ -1746,6 +1770,9 @@ class Life:
                      reply_to=(place, data.get("message")))
             return
         scope = self._event_scope(place, kind, entry)
+        if scope == "muted":
+            # Place proactive policy is 'off': record passively in history, never queue or wake.
+            return
         event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "others": how.get("others")}
@@ -2000,6 +2027,11 @@ class Life:
             "chat_mode": "auto",
             "chat_kind": "main",
             "chat_others": False,
+            "chat_trust": "private",
+            "room_addressed": False,
+            "room_from_owner": False,
+            "room_addressed_other": False,
+            "room_pending_count": 0,
             "chat_busy": bool(learn_facts.get("chat_busy", False)),
             "place_thread_busy": bool(
                 isinstance(event, dict) and event.get("place") and self._place_has_busy_thread(event.get("place"))
@@ -2011,13 +2043,41 @@ class Life:
             facts["chat_place"] = meta.get("place")
             facts["chat_mode"] = self._chat_mode(chat)
             facts["chat_kind"] = self.scope(chat).kind
-            facts["chat_others"] = self._is_shared_chat(chat)
+            is_shared = self._is_shared_chat(chat)
+            facts["chat_others"] = is_shared
+            facts["chat_trust"] = self._chat_trust(chat)
             facts["chat_busy"] = bool(chat in self.busy)
+            facts["room_pending_count"] = sum(
+                1 for e in (self.waiting.get(chat) or ())
+                if isinstance(e, dict) and not e.get("own") and e.get("scope") != "muted"
+            )
             if meta.get("place") and not facts["place_thread_busy"]:
                 facts["place_thread_busy"] = self._place_has_busy_thread(meta.get("place"))
+        if isinstance(event, dict) and event.get("kind") == "commons.message":
+            ev_data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            addressed = bool(event.get("addressed") or ev_data.get("addressed"))
+            from_owner = bool(ev_data.get("owner") or ev_data.get("from_owner"))
+            mentions = [str(m).strip() for m in (ev_data.get("mentions") or ()) if str(m).strip()]
+            facts["room_addressed"] = addressed
+            facts["room_from_owner"] = from_owner
+            facts["room_addressed_other"] = bool(mentions and not addressed)
         if isinstance(action, dict):
             facts["action"] = action
         return {"event": event, "action": action, "facts": facts, "now": t}
+
+    def _chat_trust(self, chat: str) -> str:
+        """Canonical trust tier for a chat: 'private', 'local_trusted' (owner's local Commons),
+        or 'external' (shared external channel/group)."""
+        if not self._is_shared_chat(chat):
+            return "private"
+        meta = self.chats.meta(chat)
+        place_id = meta.get("place")
+        if str(place_id) == "commons":
+            return "local_trusted"
+        p = self.places.get(place_id) if place_id else None
+        if p is not None and p.kind == "commons":
+            return "local_trusted"
+        return "external"
 
     def _is_shared_chat(self, chat: str) -> bool:
         if chat == MAIN:
@@ -2411,6 +2471,8 @@ class Life:
         """Evaluate the Behavior Tree from its root on `event`. Busy coalescing and cooldowns
         live explicitly on the Behavior Tree itself (zero envelope mutation in Python)."""
         if event.get("own"):
+            return
+        if event.get("scope") == "muted":
             return
         if event.get("scope") == "world" and not self.scope(chat).autonomous:
             return
@@ -4225,6 +4287,61 @@ class Life:
                 return thing.split(":", 1)[1] or COMMONS_DEFAULT_ROOM
         return None
 
+    def _remember_room_sent(self, msg_id: str | None) -> None:
+        mid = str(msg_id or "").strip()
+        if not mid:
+            return
+        self._room_sent_ids.append(mid)
+        if len(self._room_sent_ids) > 200:
+            self._room_sent_ids = self._room_sent_ids[-200:]
+
+    def _check_commons_freshness(self, chat: str, room: str, *, force: bool = False) -> dict | None:
+        """Pre-send freshness guard for Commons room turns: if newer messages from other
+        participants arrived after this turn started, surface them once before posting so
+        the agent can avoid duplicate lists or stale delayed replies."""
+        if force or self.commons_space is None:
+            return None
+        if self._commons_room_of(chat) != room:
+            return None
+        session = self.sessions.get(chat)
+        baseline = getattr(session, "_turn_commons_seq", None) if session is not None else None
+        if baseline is None:
+            return None
+        try:
+            msgs = (self.commons_space.read_room(room, limit=20) or {}).get("messages") or []
+        except Exception:
+            return None
+        newer = [
+            m for m in msgs
+            if int(m.get("seq") or 0) > int(baseline)
+            and str(m.get("sender") or "") != self.identity.id
+        ]
+        if not newer:
+            return None
+        latest_seq = int(msgs[-1].get("seq") or baseline)
+        session._turn_commons_seq = latest_seq
+        session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), latest_seq)
+        return {
+            "ok": False,
+            "stale": True,
+            "room": room,
+            "new_messages": [
+                {
+                    "seq": int(m.get("seq") or 0),
+                    "id": str(m.get("id") or ""),
+                    "sender": str(m.get("name") or m.get("sender") or ""),
+                    "from_owner": bool(m.get("from_owner")),
+                    "text": str(m.get("text") or "")[:600],
+                }
+                for m in newer[-6:]
+            ],
+            "hint": (
+                f"{len(newer)} new message(s) arrived in #{room} while you were drafting. "
+                "Read them first, then either send an updated reply (or pass force=True) "
+                "or call end_turn_silent if already covered."
+            ),
+        }
+
     COMMONS_POLICIES = ("do", "ask", "off")
 
     def commons_policy(self) -> str:
@@ -4383,6 +4500,10 @@ class Life:
             )
             if denied:
                 return {"error": denied}
+            force = bool(request.get("force")) if isinstance(request, dict) else False
+            stale = self._check_commons_freshness(chat, commons_room, force=force)
+            if stale is not None:
+                return stale
             place_obj = self.places.get("commons")
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
@@ -4398,11 +4519,16 @@ class Life:
                 )
             except ValueError as err:
                 return {"error": str(err)}
+            self._remember_room_sent(msg.get("id"))
             row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
             if session is not None:
                 session._wake_sent_texts.append(text)
                 session._reply_emitted = True
                 session._wake_delivered_texts.append(text)
+                msg_seq = int(msg.get("seq") or 0)
+                if msg_seq > 0:
+                    session._turn_commons_seq = msg_seq
+                    session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
             return {"ok": True, "id": msg["id"], "room": commons_room, "seq": row["seq"], "time": _format_clock(row.get("time"))}
         row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True)
         if session is not None:
@@ -4444,6 +4570,7 @@ class Life:
                     commons_room,
                     reaction,
                     message_id=req.get("message_id"),
+                    target_seq=target_seq,
                     sender_id="owner" if from_owner else self.identity.id,
                     sender_name=sender,
                     from_owner=from_owner,
@@ -4455,6 +4582,7 @@ class Life:
                 "ok": True,
                 "room": commons_room,
                 "message_id": rec["message_id"],
+                "target_seq": rec.get("target_seq"),
                 "reaction": rec["reaction"],
                 "sender": rec["name"],
                 "time": _format_clock(rec.get("time")),
@@ -4624,6 +4752,9 @@ class Life:
             )
             if denied:
                 return {"error": denied}
+            stale = self._check_commons_freshness(chat, room, force=bool(req.get("force")))
+            if stale is not None:
+                return stale
             try:
                 msg = self.commons_space.post_message(
                     room,
@@ -4635,6 +4766,13 @@ class Life:
                 )
             except ValueError as err:
                 return {"error": str(err)}
+            if self._commons_room_of(chat) == room:
+                self._remember_room_sent(msg.get("id"))
+                if session is not None:
+                    msg_seq = int(msg.get("seq") or 0)
+                    if msg_seq > 0:
+                        session._turn_commons_seq = msg_seq
+                        session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
             return {"ok": True, "message": msg}
         if op == "react":
             if session is not None and getattr(session, "_silent_only", False):
@@ -4653,6 +4791,7 @@ class Life:
                     room,
                     tok,
                     message_id=req.get("message_id"),
+                    target_seq=req.get("target_seq"),
                     sender_id=self.identity.id,
                     sender_name=self.identity.name,
                     source=src,
@@ -5003,6 +5142,7 @@ class Life:
             acquired_body = False
             waiting_desktop = False
             session = None
+            queued_review = False
             try:
                 if body is not None and not job.stopped and not self.closing.is_set():
                     if body.acquire(blocking=False):
@@ -5047,8 +5187,13 @@ class Life:
                             if not (job.result or {}).get("asleep") and job.kind != "compact":
                                 if not (job.result or {}).get("review_only"):
                                     self._logged(chat, job, started, job.result)
-                                if not (job.result or {}).get("idle_quiet") and not (job.result or {}).get("review_only"):
+                                if (
+                                    not (job.result or {}).get("idle_quiet")
+                                    and not (job.result or {}).get("review_only")
+                                    and not self._commons_room_of(chat)
+                                ):
                                     self.learning.turn_ended(chat)
+                                    queued_review = True
             except Exception as error:
                 # If the host is shutting down (e.g. app update/restart), a broken local socket
                 # is an expected interruption rather than a failed network turn.
@@ -5114,6 +5259,8 @@ class Life:
                             self.inbox.put(("route_waiting", place_chat))
                     if settled_source:
                         self._emit_turn_settled(chat, settled_source)
+                    if queued_review and self.alive and done_meta.get("kind") in ("new", "sub"):
+                        self.inbox.put(("chat_quiet", chat))
 
     def _over(self, chat, job) -> None:
         """The job is done with, whatever came of it."""
@@ -5201,6 +5348,7 @@ class Life:
                 targets = self.learning.drain_ready_reviews()
                 for target_chat in targets or [chat]:
                     self.learning.run_review_async(target_chat)
+            self.held.discard("quiet_review")
             return {"end": "done"}
         if name == "builtin.dream":
             self.learning.run_dream_async()
@@ -5619,6 +5767,8 @@ class Life:
             # The lowest of the sources that triggered it: someone else's words, else its own.
             sources = []
             for event in self.waiting.get(chat) or ():
+                if event.get("own"):
+                    continue
                 data = event.get("data") or {}
                 if data.get("owner"):
                     sources.append("owner")
@@ -5743,6 +5893,49 @@ class Life:
                 + self.waiting.pop(chat, [])
             )
             self._persist()
+            commons_room = self._commons_room_of(chat)
+            if commons_room and self.commons_space is not None:
+                try:
+                    room_msgs = (self.commons_space.read_room(commons_room, limit=15) or {}).get("messages") or []
+                except Exception:
+                    room_msgs = []
+                if room_msgs:
+                    seen_seq = int(getattr(session, "_last_seen_commons_seq", 0) or 0)
+                    event_ids = {
+                        str((e.get("data") or {}).get("id") or "")
+                        for e in events
+                        if isinstance(e, dict) and isinstance(e.get("data"), dict)
+                    }
+                    if seen_seq > 0:
+                        missed = [
+                            {
+                                "kind": "commons.message",
+                                "scope": "internal",
+                                "place": "commons",
+                                "time": m.get("time"),
+                                "own": str(m.get("sender") or "") == self.identity.id,
+                                "addressed": False,
+                                "data": {
+                                    "room": commons_room,
+                                    "id": m.get("id"),
+                                    "seq": m.get("seq"),
+                                    "sender": m.get("sender"),
+                                    "name": m.get("name"),
+                                    "owner": bool(m.get("from_owner")),
+                                    "text": m.get("text"),
+                                    "passive_context": True,
+                                },
+                            }
+                            for m in room_msgs
+                            if int(m.get("seq") or 0) > seen_seq and str(m.get("id") or "") not in event_ids
+                        ]
+                        if missed:
+                            events = missed + events
+                    latest_seq = int(room_msgs[-1].get("seq") or 0)
+                    session._turn_commons_seq = latest_seq
+                    session._last_seen_commons_seq = max(seen_seq, latest_seq)
+                else:
+                    session._turn_commons_seq = 0
             recent, summary = self._split(events)
             wake_meta = {}
             if job.data.get("reflex_miss"):
@@ -5841,6 +6034,8 @@ class Life:
             if is_folder_turn and before_snap is not None:
                 self._sync_turn_folder_writes(chat)
             self._turn_folder_snaps.pop(chat, None)
+            if session is not None:
+                session._turn_commons_seq = None
 
     def _record_wake_trace(self, chat, job, events, answer, start_seq: int) -> str:
         """Record a 0-LLM decision trace entry for System 2 -> System 1 PolicyCompiler."""
@@ -5945,6 +6140,30 @@ class Life:
             return refused("unsupported", "this chat's place has no verbs to act with")
         if self.paused:
             return refused("harness.paused", "the identity is paused")
+        # Canonicalize `commons.*` verbs through `commons_action` / `set_presence` so
+        # `act(verb='commons.send')` and `commons(op='send')` never diverge in policy or behavior.
+        if (place.id == "commons" or getattr(place, "kind", None) == "commons") and isinstance(verb, str) and verb.startswith("commons.") and self.commons_space is not None:
+            verb_map = {
+                "commons.send": "send",
+                "commons.react": "react",
+                "commons.read": "read",
+                "commons.list_rooms": "rooms",
+                "commons.create_room": "create_room",
+                "commons.list_files": "files",
+                "commons.read_file": "read_file",
+                "commons.write_file": "write_file",
+                "commons.delete_file": "delete_file",
+            }
+            if verb == "commons.set_presence":
+                res = self.set_presence(chat, args if isinstance(args, dict) else {"text": str(args or "")})
+                return refused("forbidden", res["error"]) if isinstance(res, dict) and res.get("error") else {"end": "done", "result": res}
+            mapped = verb_map.get(verb)
+            if mapped:
+                req = {"op": mapped, **(args if isinstance(args, dict) else {})}
+                res = self.commons_action(chat, req)
+                if isinstance(res, dict) and res.get("error"):
+                    return refused("forbidden", res["error"])
+                return {"end": "done", "result": res}
         verdict, reason = self.check(chat, verb, place=place, obj=obj)
         if verdict == "refuse":
             return refused("forbidden", reason)
@@ -6689,10 +6908,16 @@ class Service:
             app = getattr(self.server, "app", None)
             if app is None or not hasattr(app, "build_conversation"):
                 raise RuntimeError("session host lacks TaskHost.build_conversation")
-            # Hard provenance boundary: other participants can never bind local workspaces,
-            # attach host environments, or spawn sub-agents.
-            if authority == "other":
-                workspace, folder, ssh_spec, extra_rt = "none", None, None, {}
+            # Hard provenance boundary: shared rooms and non-owner turns never bind local
+            # workspaces, attach host environments/browser/connectors, or spawn sub-agents.
+            is_shared_room = bool(
+                (isinstance(meta, dict) and meta.get("place") == "commons")
+                or (isinstance(meta, dict) and meta.get("thing") and not str(meta["thing"]).startswith("private:"))
+                or (isinstance(row, dict) and row.get("kind") == "commons")
+            )
+            if authority == "other" or is_shared_room:
+                workspace, folder, ssh_spec = "none", None, None
+                extra_rt = {"shared_room": True} if is_shared_room else {}
                 allow_envs, allow_agents = False, False
             else:
                 kind = (row or {}).get("kind")

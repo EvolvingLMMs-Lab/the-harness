@@ -447,8 +447,13 @@ class Learning:
             self._dreaming = True
             self.state["last_consolidated"] = now
             self.state["unconsolidated_turns"] = 0
-            self.reviews.clear()
-            self.state["pending_reviews"] = {}
+            # Keep pending reviews for freshly finished `new`/`sub` windows whose full
+            # transcript has not been reviewed yet; clear `main`/place chat review entries.
+            self.reviews = {
+                c: ts for c, ts in self.reviews.items()
+                if self.life.chats.meta(c).get("kind") in ("new", "sub")
+            }
+            self.state["pending_reviews"] = dict(self.reviews)
             self.state["dreamed"] = datetime.fromtimestamp(now).date().isoformat()
             self._save()
 

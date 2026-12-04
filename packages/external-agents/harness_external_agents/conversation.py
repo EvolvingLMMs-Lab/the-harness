@@ -51,7 +51,6 @@ OTHER_AUTHORITY_HOST_TOOLS = frozenset({
     "end_turn_silent",
     "life__send",
     "life__react",
-    "life__set_presence",
     "life__commons",
     "life__act",
     "life__remember",
@@ -307,6 +306,7 @@ class AcpConversationRun:
         self.mode = mode or main_cfg.get("mode") or None
         self.chat_mode = str(mode or "auto")
         self.authority = authority
+        self.shared_room = bool((getattr(config, "runtime", None) or {}).get("shared_room"))
         self.argv = list(argv)
         self.environment = dict(environment) if environment is not None else None
         self.auth_method = auth_method
@@ -591,6 +591,18 @@ class AcpConversationRun:
             if is_bridge:
                 self._reply_permission(identifier, allow_id)
                 return
+            if self.shared_room:
+                with self._lock:
+                    self._turn_refusals.append(
+                        {
+                            "id": str(tool.get("toolCallId") or identifier),
+                            "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
+                            "effect": "",
+                            "reason": "shared rooms allow only room and host tools",
+                        }
+                    )
+                self._reply_permission(identifier, reject_id)
+                return
 
             raw_input = tool.get("rawInput")
             norm_input = _extract_canonical_input(raw_input) if isinstance(raw_input, dict) else raw_input
@@ -674,6 +686,9 @@ class AcpConversationRun:
         if self.authority == "other":
             registered = getattr(self._tool_server, "_tools", {})
             return session_meta(self.agent, sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()))
+        if self.shared_room:
+            registered = getattr(self._tool_server, "_tools", {})
+            return session_meta(self.agent, sorted(registered.keys()))
         return session_meta(self.agent, ("*",))
 
     def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:
@@ -723,7 +738,7 @@ class AcpConversationRun:
         shared = self._peer_pool.get(self.agent, self.argv, self.environment, self.auth_method)
         self._shared_peer = shared
         peer = shared.ensure_peer()
-        if self.authority != "other" and self.mcp_servers:
+        if self.authority != "other" and not self.shared_room and self.mcp_servers:
             self._connector_bridge = ConnectorBridgeServer(
                 self.mcp_servers,
                 resources=self.mcp_resources,
@@ -793,7 +808,7 @@ class AcpConversationRun:
             session_answer = ans if isinstance(ans, dict) else {}
             shared.register(self._session_id, self)
 
-        asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
+        asking_modes = RESTRICTED_MODES if (self.authority == "other" or self.shared_room) else ()
         updated_options, window = configure_session(
             peer,
             self._session_id,
@@ -1368,7 +1383,7 @@ class AcpConversationRun:
         ).result(60)
         self._session_id = str(ans["sessionId"])
         shared.register(self._session_id, self)
-        asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
+        asking_modes = RESTRICTED_MODES if (self.authority == "other" or self.shared_room) else ()
         _, window = configure_session(
             peer,
             self._session_id,
@@ -1477,7 +1492,7 @@ class AcpConversationRun:
             shared, sid = self._shared_peer, self._session_id
             options = list(self._session_options)
             modes_blob = dict(self._session_modes)
-            asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
+            asking_modes = RESTRICTED_MODES if (self.authority == "other" or self.shared_room) else ()
         if shared is None or not sid or shared._peer is None or shared._peer.closed:
             return
         try:

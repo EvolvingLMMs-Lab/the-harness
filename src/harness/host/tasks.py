@@ -996,8 +996,9 @@ class TaskHost:
         extra_rt.setdefault("lazy_kernel", True)
         extra_rt["chat_mode"] = str(mode or "auto")
         extra_rt["authority"] = str(authority or "owner")
+        is_shared_room = bool(extra_rt.get("shared_room"))
         config.runtime = {**config.runtime, **extra_rt}
-        if authority == "other":
+        if authority == "other" or is_shared_room:
             config.runtime["isolation"] = True
             config.runtime.pop("mcp", None)
         if library is not None:
@@ -1015,15 +1016,16 @@ class TaskHost:
             factory = first("conversation_runner")
             if factory is None:
                 raise ValueError("no installed package runs this agent: the-harness install external-agents")
-            own_folder = kind == "project" and resolved_folder and authority != "other"
+            own_folder = kind == "project" and resolved_folder and authority != "other" and not is_shared_room
             run = factory(config, directory, cwd=Path(resolved_folder) if own_folder else directory / "workspace",
                           restore=restore, authority=authority, mode=mode)
             run.account = account
             run.chat_mode = str(mode or "auto")
+            run.shared_room = is_shared_room
             run.workspace_kind = kind
             run.workspace_options = options
             run.session_metadata = {"workspace": metadata} if metadata else {}
-            if authority == "other":
+            if authority == "other" or is_shared_room:
                 return run, (lambda: None), (lambda: None)
             run.mcp_servers = dict(config.runtime.get("mcp") or {})
             run.mcp_resources = self._mcp_resources

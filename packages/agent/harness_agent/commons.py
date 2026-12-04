@@ -669,6 +669,7 @@ class CommonsSpace:
         reaction: str,
         *,
         message_id: str | None = None,
+        target_seq: int | None = None,
         sender_id: str,
         sender_name: str,
         from_owner: bool = False,
@@ -682,17 +683,25 @@ class CommonsSpace:
             msgs = self._messages.get(slug) or []
             if not msgs:
                 raise ValueError(f"no messages in room {slug!r}")
-            target = (
-                next((m for m in reversed(msgs) if str(m.get("id")) == str(message_id)), None)
-                if message_id
-                else msgs[-1]
-            )
-            if target is None:
-                raise ValueError(f"no message {message_id!r} in room {slug!r}")
+            if message_id:
+                target = next((m for m in reversed(msgs) if str(m.get("id")) == str(message_id)), None)
+                if target is None:
+                    raise ValueError(f"no message {message_id!r} in room {slug!r}")
+            elif target_seq is not None:
+                try:
+                    wanted_seq = int(target_seq)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"invalid target_seq {target_seq!r}") from exc
+                target = next((m for m in reversed(msgs) if int(m.get("seq") or 0) == wanted_seq), None)
+                if target is None:
+                    raise ValueError(f"no message seq {wanted_seq} in room {slug!r}")
+            else:
+                target = msgs[-1]
             rec = {
                 "record": "reaction",
                 "room": slug,
                 "message_id": str(target["id"]),
+                "target_seq": int(target.get("seq") or 0),
                 "reaction": token,
                 "sender": str(sender_id),
                 "name": str(sender_name or sender_id),
