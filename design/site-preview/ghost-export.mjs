@@ -1,4 +1,4 @@
-/** Copies the published Ghost Bot pages (web/ghost/: the homepage, posts, FAQ and the app demo)
+/** Copies the published Ghost Bot pages (web/ghost/: the homepage with its film, posts and FAQ)
  * with the shared files they load into one folder that another site serves under `base`.
  *
  *   node ghost-export.mjs <out-dir> [base]     base defaults to /agent/
@@ -19,7 +19,7 @@ if (!out || !/^\/(?:[\w-]+\/)*$/.test(base)) {
   process.exit(2);
 }
 
-const ghost = ['index.html', 'posts/index.html', 'faq/index.html', 'ghost.js', 'b/b.css', 'app'];
+const ghost = ['index.html', 'posts/index.html', 'faq/index.html', 'ghost.js', 'b/b.css', 'film'];
 const shared = ['archive.css', 'archive-banner.js', 'style.css', 'home.css', 'logos.js', 'LOGOS-LICENSE.md',
   'logo-motion.js', 'home-figures.js', 'figures/harness.js', 'figures/hairline-kernel.js', 'figures/HAIRLINE-LICENSE'];
 // [source, path in the export]

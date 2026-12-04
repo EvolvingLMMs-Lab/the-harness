@@ -18,63 +18,10 @@
 .gb-b .others a:hover{color:var(--ar-accent)}
 .gb-b .alt{margin-top:16px}
 
-/* Single full-width 24-hour demo stage. */
+/* The film of a day, on a 1600x960 stage. */
 .gb-b .demo-wrap{margin-top:56px;text-align:left}
-.gb-b .app-frame{
-  margin:0 10px 0 0;
-  padding:28px 32px 32px;
-  background:
-    radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--ar-fg) 8%,transparent) 1px,transparent 0) 0 0/22px 22px,
-    radial-gradient(120% 90% at 50% 0%,rgba(20,56,92,.58),rgba(8,16,28,.96) 72%);
-}
-body.pearl .gb-b .app-frame{
-  background:
-    radial-gradient(circle at 1px 1px,rgba(15,23,42,.08) 1px,transparent 0) 0 0/22px 22px,
-    linear-gradient(155deg,#dbe3ee 0%,#cdd7e5 52%,#d6dfeb 100%);
-}
-.gb-b .win-chrome{
-  border-radius:12px;
-  overflow:hidden;
-  border:1px solid rgba(255,255,255,.12);
-  background:#0c1724;
-  box-shadow:0 28px 64px -16px rgba(0,0,0,.68),0 10px 24px -10px rgba(0,0,0,.45);
-}
-body.pearl .gb-b .win-chrome{
-  border-color:rgba(15,23,42,.16);
-  background:#eef2f7;
-  box-shadow:0 26px 56px -16px rgba(15,23,42,.26),0 8px 20px -8px rgba(15,23,42,.12),0 1px 0 rgba(255,255,255,.7) inset;
-}
-.gb-b .win-bar{
-  height:32px;
-  padding:0 12px;
-  display:grid;
-  grid-template-columns:56px 1fr 56px;
-  align-items:center;
-  background:#0f1d2e;
-  border-bottom:1px solid rgba(255,255,255,.07);
-  user-select:none;
-}
-body.pearl .gb-b .win-bar{
-  background:#e7ecf3;
-  border-bottom-color:rgba(15,23,42,.09);
-}
-.gb-b .win-dots{display:inline-flex;align-items:center;gap:6px}
-.gb-b .win-dots i{width:10px;height:10px;border-radius:50%;display:block;opacity:.82}
-.gb-b .win-dots i:nth-child(1){background:#ff5f57}
-.gb-b .win-dots i:nth-child(2){background:#febc2e}
-.gb-b .win-dots i:nth-child(3){background:#28c840}
-.gb-b .win-title{
-  text-align:center;
-  font:500 11.5px/1.4 var(--ar-mono);
-  letter-spacing:.01em;
-  color:rgba(218,230,242,.66);
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
-}
-body.pearl .gb-b .win-title{color:rgba(15,23,42,.58)}
-/* Exact 1120/672 = 5/3 aspect ratio matches the native scaled canvas with zero clipping. */
-.gb-b .app-frame iframe{display:block;width:100%;aspect-ratio:5/3;border:0;background:var(--ar-bg)}
+.gb-b .app-frame{margin:0 10px 0 0;padding:0}
+.gb-b .app-frame iframe{display:block;width:100%;aspect-ratio:5/3;border:0}
 
 /* Caption bar + 24-hour rail directly beneath the full-width demo. */
 .gb-b .day-bar{margin:26px 10px 0 0;min-height:54px}
@@ -174,7 +121,7 @@ body.pearl .gb-b .win-title{color:rgba(15,23,42,.58)}
   .gb-b .legend{flex-wrap:wrap;gap:14px}
 }
 @media(max-width:700px){
-  .gb-b .app-frame{padding:12px;margin-right:0}
+  .gb-b .app-frame{margin-right:0}
   .gb-b .day-bar,.gb-b .rail{margin-right:0}
   .gb-b .features-grid{grid-template-columns:1fr}
   .gb-b .how-map{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}

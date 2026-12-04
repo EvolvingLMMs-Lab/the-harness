@@ -1,0 +1,17 @@
+/* The film is drawn on a 1600x960 stage and scaled to the frame that holds it. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1128; }
+#stage { position: absolute; left: 0; top: 0; width: 1600px; height: 960px; overflow: hidden; transform-origin: 0 0; }
+#sky { position: absolute; left: 0; top: 0; width: 1600px; height: 960px; image-rendering: pixelated; }
+svg { display: block; overflow: visible; }
+
+/* the app on the desktop */
+.icon { position: absolute; left: 700px; top: 370px; width: 200px; text-align: center; font: 500 26px/1.3 Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif; color: #14182b; }
+.icon img { display: block; width: 164px; height: 164px; margin: 0 auto 14px; filter: drop-shadow(0 18px 34px rgba(12, 20, 48, .3)); }
+
+/* a part of one of its pages */
+.card { position: absolute; left: 0; top: 0; overflow: hidden; border-radius: 10px; transform-origin: 0 0; box-shadow: 0 18px 46px rgba(12, 20, 48, .34), 0 2px 8px rgba(12, 20, 48, .2); }
+.card iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
+
+#top > * { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+[data-ghost] { filter: drop-shadow(0 3px 5px rgba(8, 20, 48, .28)); }
+.bit { font: 500 30px/1.3 Inter, 'PingFang SC', 'Microsoft YaHei', sans-serif; color: #eaf4fb; white-space: nowrap; text-shadow: 0 2px 10px #050a1c; }

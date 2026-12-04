@@ -1719,6 +1719,7 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .cu-editor { flex: 1; min-height: 280px; width: 100%; padding: 12px 14px; border: 1px solid var(--ar-line); border-radius: var(--r-md, 10px); background: var(--ar-surface); color: var(--ar-fg); font: 400 13px/1.6 var(--ar-mono); resize: none; outline: 0; }
 .cu-editor:focus { border-color: var(--ar-accent); }
 .cu-code { margin: 0; padding: 10px 12px; border: 1px solid var(--ar-line); border-radius: var(--r-md, 10px); background: var(--ar-surface); font: 400 12px/1.55 var(--ar-mono); overflow: auto; max-height: 42vh; }
+.cu-code code { font: inherit; }
 .cu-page { width: 100%; }
 .bt-row { display: flex; align-items: center; gap: 2px; height: 30px; padding-right: 6px; border-radius: var(--r-sm, 6px); border-left: 0; }
 .bt-row:hover { background: color-mix(in srgb, var(--ar-raise) 70%, transparent); }

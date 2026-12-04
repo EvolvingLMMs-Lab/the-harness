@@ -161,14 +161,13 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
 
   // B · Single full-width 24-hour demo, statement, Features, Posts, FAQ, Download.
   b: () => {
-    const winChrome = (src, title, winLabel) => `<div class="win-chrome"><div class="win-bar" aria-hidden="true"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title" data-day-win-title>${winLabel}</span><span></span></div><iframe data-day-app src="${src}" title="${title}" tabindex="-1"></iframe></div>`;
-    // One day of Ghost Bot: a single full-width desktop window with a 24-hour rail underneath.
+    // One day of Ghost Bot: the film (film/), with the day's rail underneath. `from` is where a moment starts in it.
     const day = [
-      {at: 8.5, time: '08:30', scene: 'first', win: 'Ghost Bot — Main', title: L('Says hello first', '它先开口'), line: L("Before you type a single word, Ghost Bot introduces itself, scans connected folders, and plans its own morning.", '你一个字都没打，Ghost Bot 先向你打招呼、扫清接入的目录，并给自己排好了上午日程。')},
-      {at: 11.5, time: '11:30', scene: 'project', win: 'Ghost Bot — billing-api', title: L("While you're away", '你在开会'), line: L('Fixes two failing tests without being asked, leaves your edits alone, and asks before sending email as you.', '没人派活就自己修好测试、避开你正在改的文件；只有要用你邮箱发信时才停下来等你批准。')},
-      {at: 15, time: '15:00', scene: 'called', win: 'Ghost Bot — #eng-ops', title: L('In a group chat', '在群聊里'), line: L('Answers when addressed; lets 41 casual messages pass locally at zero model cost.', '被点名时直接答复；群里 41 条闲聊全由本地反应树过滤，零模型调用。')},
-      {at: 20, time: '20:00', scene: 'own', win: 'Ghost Bot — Commons', title: L('Its own free time', '没人找它'), line: L('No prompt, no cron: writes and self-tests a missing skill, and shares a short note in its Showcase.', '无指令、无定时：趁空自己写好并测通缺的技能脚本，还顺手在 Showcase 发了一篇小记。')},
-      {at: 2, time: '02:00', scene: 'night', win: 'Ghost Bot — DREAMS.md', title: L('Dreaming & growing', '夜间整理'), line: L('Merges the day\'s memories into DREAMS.md and grows a new local reflex so tomorrow wakes the model less.', '合并当天记忆写下 DREAMS.md，并长出一条新的本地反应规则，明天少醒模型、反应更快。')},
+      {at: 8.5, time: '08:30', from: 0, title: L('Says hello first', '它先开口'), line: L('You open the app, and it speaks first.', '你刚打开 app，它就先来打招呼。')},
+      {at: 11.5, time: '11:30', from: 8.3, title: L('Finds its own work', '自己找事做'), line: L('CI is red, so it fixes the test. It asks only before it publishes as you.', 'CI 挂了，它自己去修好；要用你的名义发布，才来问你。')},
+      {at: 15, time: '15:00', from: 19.7, title: L('Makes its own plans', '自己排日程'), line: L('It books its own time between your meetings.', '在你的日程之间，给自己排上要做的事。')},
+      {at: 20, time: '20:00', from: 23.8, title: L('Teaches itself', '自己学习'), line: L('It writes a skill, and tests it before using it.', '写出一个新技能，自己测试通过才用。')},
+      {at: 2, time: '02:00', from: 28.4, title: L('Grows a reflex', '长成本能'), line: L('CI fails 14 times that night. The behavior tree handles every one, with no model calls.', '这一夜 CI 失败 14 次，全由行为树处理，没有调用一次模型。')},
     ];
     const bands = [[8.3, 8.9, 'you'], [11.2, 12.1, 'own'], [13, 13.4, 'you'], [17.5, 18, 'you'], [19.8, 21.2, 'own'], [1.6, 3, 'own']];
     const ticks = [10.9, 11.6, 12.2, 14.1, 15, 15.05, 16.3, 16.9, 18.4, 22.5, 23.1];
@@ -196,8 +195,8 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
 <div class="hero-cta">${download()}</div>
 <p class="alt ar-meta">THE HARNESS AGENT · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
 <div class="demo-wrap">
-  <figure class="ar-panel window app-frame">${winChrome(`${root}app/?scene=first${zh ? '&lang=zh' : ''}`, L('A day with Ghost Bot', 'Ghost Bot 的一天'), day[0].win)}</figure>
-  <div class="day-bar">${day.map((m, i) => `<div class="moment${i === 0 ? ' on' : ''}" data-moment="${i}" data-scene="${m.scene}" data-win="${m.win}" role="tabpanel" id="moment-${i}" aria-labelledby="moment-tab-${i}"${i === 0 ? '' : ' hidden'}><span class="when">${m.time}</span><h3 class="ar-h3">${m.title}</h3><p class="ar-copy">${m.line}</p></div>`).join('')}</div>
+  <figure class="ar-panel window app-frame"><iframe data-day-film src="${root}film/${zh ? '?lang=zh' : ''}" title="${L('A day with Ghost Bot', 'Ghost Bot 的一天')}" tabindex="-1"></iframe></figure>
+  <div class="day-bar">${day.map((m, i) => `<div class="moment${i === 0 ? ' on' : ''}" data-moment="${i}" data-from="${m.from}" role="tabpanel" id="moment-${i}" aria-labelledby="moment-tab-${i}"${i === 0 ? '' : ' hidden'}><span class="when">${m.time}</span><h3 class="ar-h3">${m.title}</h3><p class="ar-copy">${m.line}</p></div>`).join('')}</div>
   <div class="rail" role="tablist" aria-label="${L('A day with Ghost Bot', 'Ghost Bot 的一天')}"><div class="track" aria-hidden="true">${bands.map(([a, b, k]) => `<i class="band ${k}" style="left:${pos(a)};width:${(((b - a + 24) % 24) / 24 * 100).toFixed(2)}%"></i>`).join('')}${ticks.map(t => `<i class="tick" style="left:${pos(t)}"></i>`).join('')}<i class="night" style="left:${pos(23)};width:${(7 / 24 * 100).toFixed(2)}%"></i></div>${day.map((m, i) => `<button type="button" role="tab" id="moment-tab-${i}" aria-controls="moment-${i}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" style="left:${pos(m.at)}" data-moment-tab="${i}"><span class="ar-meta">${m.time}</span><b>${m.title}</b><i class="fill" aria-hidden="true"></i></button>`).join('')}<div class="hours ar-meta" aria-hidden="true">${['06:00', '12:00', '18:00', '24:00', '06:00'].map(h => `<span>${h}</span>`).join('')}</div></div>
   <p class="legend ar-meta" aria-hidden="true"><span class="you">${L('with you', '和你')}</span><span class="own">${L('its own', '自主时段')}</span><span class="tick">${L('reactions', '反应树')}</span><span class="night">${L('night', '夜间整理')}</span></p>
 </div></section>
@@ -267,36 +266,21 @@ document.querySelectorAll('.others').forEach(s => { s.innerHTML = platforms.filt
 const dayEl = document.querySelector('[data-day]');
 if (dayEl) {
   const tabs = [...dayEl.querySelectorAll('[data-moment-tab]')], panes = [...dayEl.querySelectorAll('[data-moment]')];
-  const winTitle = dayEl.querySelector('[data-day-win-title]');
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches, HOLD = 8500;
-  let current = Math.max(0, tabs.findIndex(t => t.getAttribute('aria-selected') === 'true'));
-  let timer = null;
-
-  const setFill = (idx, durMs) => {
-    tabs.forEach(t => { const f = t.querySelector('.fill'); f.style.transition = 'none'; f.style.width = '0%'; });
-    const fill = tabs[idx].querySelector('.fill');
-    if (reduced) { fill.style.width = '100%'; return; }
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      fill.style.transition = `width ${durMs}ms linear`;
-      fill.style.width = '100%';
-    }));
-  };
-
-  const show = i => {
-    clearTimeout(timer);
+  const film = dayEl.querySelector('[data-day-film]'), from = panes.map(p => +p.dataset.from), fills = tabs.map(t => t.querySelector('.fill'));
+  let current = 0;
+  const mark = i => {
     current = i;
-    tabs.forEach((t, k) => { t.setAttribute('aria-selected', String(k === i)); t.tabIndex = k === i ? 0 : -1; });
+    tabs.forEach((t, k) => { t.setAttribute('aria-selected', String(k === i)); t.tabIndex = k === i ? 0 : -1; fills[k].style.width = '0%'; });
     panes.forEach((p, k) => { p.hidden = k !== i; p.classList.toggle('on', k === i); });
-    if (winTitle && panes[i].dataset.win) winTitle.textContent = panes[i].dataset.win;
-    const frame = dayEl.querySelector('[data-day-app]');
-    if (frame && frame.contentWindow && show.started) frame.contentWindow.postMessage({scene: panes[i].dataset.scene}, location.origin);
-    show.started = true;
-    setFill(i, HOLD);
-    if (!reduced) timer = setTimeout(() => show((current + 1) % tabs.length), HOLD);
   };
-
-  tablist(tabs, i => show(i));
-  show(current);
+  // The film says where it is; a tab sends it to the start of its moment.
+  addEventListener('message', e => {
+    if (e.source !== film.contentWindow || !e.data || typeof e.data.film !== 'number') return;
+    const {film: t, length} = e.data, i = from.findLastIndex(f => t >= f);
+    if (i !== current) mark(i);
+    fills[i].style.width = `${((t - from[i]) / ((from[i + 1] ?? length) - from[i]) * 100).toFixed(1)}%`;
+  });
+  tablist(tabs, i => { mark(i); film.contentWindow.postMessage({seek: from[i]}, location.origin); });
 }
 const sceneTabs = [...document.querySelectorAll('button[data-scene]')];
 tablist(sceneTabs, index => { sceneTabs.forEach((t, i) => { t.setAttribute('aria-selected', String(i === index)); t.tabIndex = i === index ? 0 : -1; document.getElementById(`scene-${i}`).style.display = i === index ? '' : 'none'; }); });

@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="archive/archive.css"><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css"></head>
+<body>
+<div class="app" data-view="customizations">
+<header class="pg-titlebar" data-tauri-drag-region="deep"><div class="tb-left"><span class="tb-brand" data-tauri-drag-region="">The Harness</span><button type="button" class="tb-menu" data-tb-menu="file">文件</button><button type="button" class="tb-menu" data-tb-menu="view">视图</button><button type="button" class="tb-menu" data-tb-menu="window">窗口</button></div><div class="tb-drag" data-tauri-drag-region=""></div><div class="tb-win"><button type="button" data-win="minimize" aria-label="最小化"><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M0 5.5h10"></path></svg></button><button type="button" data-win="toggle_maximize" aria-label="最大化"><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M.5 .5h9v9h-9z"></path></svg></button><button type="button" data-win="close" class="close" aria-label="关闭"><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M.5 .5l9 9M9.5 .5l-9 9"></path></svg></button></div></header>
+<div class="app-body">
+<aside class="pg-side" aria-label="导航">
+  <div class="pg-top">
+    <button type="button" class="pg-ic" aria-label="收起左栏" data-tip="收起左栏" data-keys="Ctrl+B"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 3h12v10H2zM6 3v10"></path></svg></button>
+    <button type="button" class="pg-ic nav-back" aria-label="上一个对话" data-tip="上一个对话" data-keys="Alt+←" disabled=""><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M12.5 8H3.5M7 4.5L3.5 8L7 11.5"></path></svg></button>
+    <button type="button" class="pg-ic nav-fwd" aria-label="下一个对话" data-tip="下一个对话" data-keys="Alt+→" disabled=""><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 8h9M9 4.5L12.5 8L9 11.5"></path></svg></button>
+    <span class="grow"></span>
+    <button type="button" class="pg-ic inbox-btn" aria-label="收件箱" data-tip="收件箱" data-keys="Ctrl+Shift+I" aria-pressed="false"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2.5 3.5h11l1 6v3.5h-13V9.5zM2.5 9.5h3l1.2 1.8h2.6l1.2-1.8h3"></path></svg></button>
+    <button type="button" class="pg-ic search-btn" aria-label="搜索对话" data-tip="搜索对话" data-keys="Ctrl+Shift+F" aria-pressed="false"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.8 10.8l3.7 3.7"></path></svg></button>
+  </div>
+  <div class="pg-nav">
+    <button type="button" class="pg-new primary-nav" data-tip="新对话" data-keys="Ctrl+N"><svg class="i" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M3 8h10"></path></svg><span>新对话</span></button>
+    <button type="button" class="pg-new cal"><svg class="i" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h12v10H2zM2 7h12M5 2v3M11 2v3"></path></svg><span>日历</span></button>
+    <button type="button" class="pg-new commons"><svg class="i" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2.5 3h11v8H6.5L3.5 13.5V11h-1z"></path></svg><span>公共空间</span></button>
+    <button type="button" class="pg-new cust on"><svg class="i" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h3M9 4h5M5 2.5v3h4v-3zM2 12h6M12 12h2M8 10.5v3h4v-3z"></path></svg><span>自定义</span></button>
+  </div>
+  <input class="pg-find" type="search" value="" placeholder="搜索标题和内容" aria-label="搜索对话">
+  <nav class="pg-list" aria-label="项目与对话"><div class="pg-row main-row" data-chat="main"><button type="button" class="pg-chat" data-arg="main"><span class="chat-line"><span class="chat-name">主对话</span><span class="chat-meta">10h</span></span></button></div><div class="pg-sec"><span>项目</span><span class="sec-acts"><button type="button" class="pg-ic filter-btn" aria-label="筛选与排序" data-tip="筛选与排序"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"></path></svg></button><button type="button" class="pg-ic" aria-label="连接 SSH 远程项目" data-tip="连接 SSH 远程项目"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.01M5 11h.01"></path></svg></button><button type="button" class="pg-ic" aria-label="打开本地文件夹" data-tip="打开本地文件夹"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2zM8 7.5v3M6.5 9h3"></path></svg></button></span></div><div class="pg-proj" data-project="tinyq"><div class="pg-proj-head" title="~\tinyq"><button type="button" class="proj-tog" data-arg="tinyq" aria-expanded="true"><svg class="i" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg><svg class="i" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg><span>tinyq</span></button><span class="proj-acts"><button type="button" class="pg-ic pa" aria-label="在 tinyq 新建对话" data-tip="在 tinyq 新建对话" data-arg="tinyq"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M3 8h10"></path></svg></button><button type="button" class="pg-ic pa" aria-label="tinyq 菜单" data-tip="tinyq 菜单" data-arg="tinyq"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"></path></svg></button></span></div><div class="pg-row in-proj" data-chat="place-tinyq"><button type="button" class="pg-chat" data-arg="place-tinyq"><span class="chat-line"><span class="wt-tag" data-tip="自主运行"><svg class="i" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"></path></svg></span><span class="chat-name">tinyq</span><span class="chat-meta">7h</span></span></button><button type="button" class="pg-ic more" aria-label="“tinyq”的菜单" data-tip="“tinyq”的菜单" data-arg="place-tinyq"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01"></path></svg></button></div></div><div class="pg-sec"><span>对话</span><span class="sec-acts"><button type="button" class="pg-ic" aria-label="新建对话" data-tip="新建对话"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M3 8h10"></path></svg></button></span></div></nav>
+  <div class="pg-foot"><div class="pg-upd" hidden=""></div><button type="button" class="set" data-tip="设置" data-keys="Ctrl+,"><svg class="i" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 5h7M12 5h2M2 11h2M7 11h7M9 3.5h3v3H9zM4 9.5h3v3H4z"></path></svg><span>设置</span></button>
+    <button type="button" class="pg-me" aria-label="切换身份"><div class="pg-avatar"><svg class="gh-svg" width="26" height="26" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path fill-rule="evenodd" d="M41.50 56.74 A26.5 26.5 0 1 1 48.69 52.58 C48.61 52.70 48.24 53.13 48.20 53.26 C48.16 53.40 47.65 53.66 48.46 53.41 C49.26 53.16 52.04 52.05 53.05 51.76 C54.07 51.46 54.10 51.62 54.55 51.66 C54.99 51.70 55.38 51.84 55.72 51.99 C56.06 52.14 56.31 52.33 56.58 52.58 C56.84 52.82 56.85 52.61 57.31 53.48 C57.76 54.34 58.95 57.04 59.28 57.75 C59.10 57.65 58.78 57.62 58.22 57.11 C57.66 56.60 56.46 55.18 55.94 54.71 C55.41 54.24 55.47 54.28 55.08 54.30 C54.69 54.32 54.56 54.24 53.58 54.82 C52.61 55.40 50.25 57.18 49.20 57.79 C48.15 58.41 47.96 58.41 47.28 58.51 C46.60 58.61 45.93 58.68 45.14 58.40 C44.36 58.12 43.19 57.10 42.58 56.83 C41.97 56.55 41.68 56.75 41.50 56.74 Z M23.4 23.2 A1.6 1.6 0 0 1 25.0 24.8 V37.2 A1.6 1.6 0 0 1 23.4 38.8 A1.6 1.6 0 0 1 21.8 37.2 V24.8 A1.6 1.6 0 0 1 23.4 23.2 Z M40.6 23.2 A1.6 1.6 0 0 1 42.2 24.8 V37.2 A1.6 1.6 0 0 1 40.6 38.8 A1.6 1.6 0 0 1 39.0 37.2 V24.8 A1.6 1.6 0 0 1 40.6 23.2 Z" fill="#06b6d4"></path></svg></div><div><b>Ghost Bot</b><small>default</small></div></button></div>
+</aside>
+<div class="sash" data-sash="side" role="separator" aria-orientation="vertical" tabindex="0" aria-label="侧边栏" title="拖动调整侧边栏的宽度 · 双击恢复"></div>
+<div class="pg-main">
+  <div class="pg-stage">
+    <header class="pg-bar">
+      <button type="button" class="pg-ic show-side" aria-label="展开左栏" data-tip="展开左栏" data-keys="Ctrl+B"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 3h12v10H2zM6 3v10"></path></svg></button>
+      <div class="pg-crumb"><span class="crumb-proj" hidden=""></span><span class="crumb-sep" hidden="">/</span><h1 class="title">主对话</h1></div>
+      <span class="state" title=""></span>
+      <span class="grow"></span>
+      <button type="button" class="pg-ic" aria-label="查找" data-tip="查找" data-keys="Ctrl+F"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.8 10.8l3.7 3.7"></path></svg></button>
+      <button type="button" class="pg-ic" aria-label="时间线" data-tip="时间线" aria-pressed="false"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h7M5 8h9M3 12h6"></path></svg></button>
+      <button type="button" class="pg-ic term-toggle" aria-label="底部终端" data-tip="底部终端" data-keys="Ctrl+`" aria-pressed="false"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 3h12v10H2zM4.5 6.5 7 8 4.5 9.5M8.5 10h3"></path></svg></button>
+      <button type="button" class="pg-ic" aria-label="更多操作" data-tip="更多操作"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path></svg></button>
+      <button type="button" class="pg-ic overview-toggle" aria-label="右侧边栏" data-tip="展开右侧边栏" data-keys="Ctrl+J" aria-pressed="false"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 3h12v10H2zM10 3v10"></path></svg></button>
+    </header>
+    <div class="pg-reach" hidden=""></div>
+    <div class="pg-canvas">
+      <div class="pg-center">
+        <section class="pg-chatarea" aria-label="对话">
+          <div class="pg-thread"><div class="pg-feed" tabindex="-1" role="region" aria-label="对话记录" data-chat="default/main"><div class="pe say still" data-seq="2"><small>Ghost Bot</small><div class="md"><p>你好，我是 Ghost Bot。平时怎么称呼你？</p>
+</div><div class="msg-foot"><span>08:30</span><span class="msg-acts"><button type="button" class="ma" data-arg="2" aria-label="复制 Markdown" data-tip="复制 Markdown"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M5.5 5.5h8v8h-8zM3 10.5h-.5v-8h8V3"></path></svg></button><button type="button" class="ma" data-arg="2" aria-label="重新生成" data-tip="重新生成"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"></path></svg></button></span></div></div><div class="pe say" data-seq="3"><small>Ghost Bot</small><div class="md"><p><code>tinyq</code> 的 CI 挂了，我去看看。</p>
+</div><div class="msg-foot"><span>08:30</span><span class="msg-acts"><button type="button" class="ma" data-arg="3" aria-label="复制 Markdown" data-tip="复制 Markdown"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M5.5 5.5h8v8h-8zM3 10.5h-.5v-8h8V3"></path></svg></button><button type="button" class="ma" data-arg="3" aria-label="重新生成" data-tip="重新生成"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"></path></svg></button></span></div></div></div><button type="button" class="pg-latest" hidden=""><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M4 9l4 4 4-4"></path></svg><span>回到最新</span></button><div class="pg-findbar" role="search" hidden=""><input type="text" autocomplete="off" spellcheck="false" placeholder="在当前对话中查找" aria-label="在当前对话中查找"><span class="n" aria-live="polite"></span><button type="button" class="pg-ic" aria-label="上一个" data-tip="上一个" data-keys="Shift+Enter"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button><button type="button" class="pg-ic" aria-label="下一个" data-tip="下一个" data-keys="Enter"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button><button type="button" class="pg-ic" aria-label="关闭查找" data-tip="关闭查找" data-keys="Esc"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"></path></svg></button></div></div>
+          <div class="pg-composer-dock">
+            <div class="pg-diffbar" hidden=""></div>
+            <div class="pg-queue" hidden=""></div><div class="pg-approval-bar" hidden=""></div><div class="pg-notice" hidden=""></div>
+    <form class="pg-compose"><div class="pg-atts" hidden=""></div><div class="pg-ac" hidden="" role="listbox"></div><textarea rows="1" placeholder="输入消息，@ 引用上下文，/ 调起命令…" aria-label="消息" style="height: 22px;"></textarea>
+      <div class="pg-tools"><button type="button" class="pg-ic" aria-label="添加文件" data-tip="添加文件"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M3 8h10"></path></svg></button><input type="file" multiple="" hidden="" tabindex="-1" aria-hidden="true"><button type="button" class="pick model" data-tip="模型">模型</button><button type="button" class="pick effort" data-tip="思考强度" hidden=""></button><span class="grow"></span><button type="button" class="pick mode" data-tip="权限模式"><svg class="i" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z"></path></svg><span>自动</span></button><button type="button" class="stop" aria-label="停止" data-tip="停止" data-keys="Esc" hidden=""><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="currentColor" stroke="none"><path d="M4 4h8v8H4z"></path></svg></button><button type="submit" class="send" aria-label="发送" data-tip="发送" data-keys="Enter"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 13V3M4 7l4-4 4 4"></path></svg></button></div></form>
+            <div class="pg-status" aria-label="工作区与状态"><button type="button" class="pick where" data-tip="~\home\agents\default\workspace (0 / 1024 MB)"><svg class="i" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg><span>个人空间</span></button><button type="button" class="pick wt" data-tip="工作空间" hidden=""></button><span class="pg-status-meta" role="status"><span class="grow"></span><button type="button" class="sb ctx-btn" aria-haspopup="dialog" aria-expanded="false" data-tip="上下文 2,611 · 点击查看上下文分析"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h12M2 8h12M2 12h8"></path></svg><span>上下文 2,611</span></button></span></div>
+          </div>
+          <aside class="pg-ov-float" aria-label="概览" hidden="" data-chat-key=""></aside>
+          <div class="pg-drop" aria-hidden="true"><span><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M3 8h10"></path></svg>松手，作为下一条消息的附件</span></div>
+        </section>
+        <div class="sash sash-y" data-sash="terminal" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="终端高度" title="拖动调整终端高度 · 双击恢复"></div>
+        <section class="pg-term-drawer" aria-label="终端" hidden=""></section>
+      </div>
+    </div>
+  </div>
+  <div class="sash" data-sash="panel" role="separator" aria-orientation="vertical" tabindex="0" aria-label="右侧边栏" title="拖动调整右侧边栏的宽度 · 双击恢复"></div>
+  <div class="pg-panel-backdrop" aria-hidden="true"></div>
+  <section class="pg-panel" aria-label="右侧工作栏" hidden="">
+    <header class="pg-panel-head"></header>
+    <div class="pg-panel-stage"><div class="pg-pane" data-view=""></div></div>
+  </section>
+</div>
+<section class="pc"></section>
+<section class="pg-commons" aria-label="公共空间"></section>
+<section class="pg-custom" aria-label="自定义"><header class="cu-head">
+        <button type="button" class="pg-ic show-side" aria-label="展开左栏" data-tip="展开左栏" data-keys="Ctrl+B"><svg class="i" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 3h12v10H2zM6 3v10"></path></svg></button>
+        <h2>自定义</h2>
+        <nav class="cu-tabs" role="tablist" aria-label="自定义分类">
+            <button type="button" role="tab" aria-selected="false" class="" data-cu-tab="skills"><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M3 6l3 2-3 2M8 11h5"></path></svg><span>技能</span></button><button type="button" role="tab" aria-selected="false" class="" data-cu-tab="rules"><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg><span>规则</span></button><button type="button" role="tab" aria-selected="false" class="" data-cu-tab="memory"><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h12M2 8h12M2 12h8"></path></svg><span>记忆</span></button><button type="button" role="tab" aria-selected="true" class="on" data-cu-tab="tree"><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M5 3v10M5 10c0-2 6-2 6-5M5 3a1.2 1.2 0 1 0 0 .01M5 13a1.2 1.2 0 1 0 0 .01M11 5a1.2 1.2 0 1 0 0 .01"></path></svg><span>行为树</span></button><button type="button" role="tab" aria-selected="false" class="" data-cu-tab="connectors"><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h3M9 4h5M5 2.5v3h4v-3zM2 12h6M12 12h2M8 10.5v3h4v-3z"></path></svg><span>MCP 与连接器</span></button><button type="button" role="tab" aria-selected="false" class="" data-cu-tab="packages"><svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg><span>扩展包</span></button>
+        </nav>
+    </header>
+    <div class="cu-body"><div class="cu-split">
+        <div class="cu-left">
+            <div class="cu-bar">
+                <input class="field" type="search" data-bt-q="" value="" placeholder="搜索行为树节点…">
+                <button type="button" class="b" data-bt-new=""><svg class="i" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M8 3v10M3 8h10"></path></svg>新建</button>
+            </div>
+            <div class="cu-bar" style="padding-top:0">
+            <select class="field" data-bt-branch="" aria-label="分支"><option value="agent/ghost-bot">agent/ghost-bot</option><option value="ext/calendar">ext/calendar</option><option value="ext/channels">ext/channels</option><option value="ext/desktop">ext/desktop</option><option value="ext/learning">ext/learning</option><option value="ext/plan-mode">ext/plan-mode</option><option value="main" selected="">main</option><option value="rule/autonomous">rule/autonomous</option><option value="rule/learn-only">rule/learn-only</option><option value="rule/reactive">rule/reactive</option><option value="t_min">t_min</option></select>
+            <span class="fv mono">97da53ee9e</span>
+           </div>
+            <div class="bt-explorer" data-bt-root=""><div class="bt-row lit" draggable="true" data-bt-node="root" data-bt-folder="1" style="padding-left:8px">
+            <button type="button" class="bt-tw" data-bt-toggle="root" aria-label="折叠"><svg class="i" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            <button type="button" class="bt-pick" data-bt-sel="root">
+                <span class="bt-ord">⇉</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg>
+                <span class="bt-name">行为树根 (Parallel)</span>
+                
+                <i class="bt-dot" title="Active"></i>
+                
+            </button>
+            <span class="bt-acts">
+                
+                
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="safety" data-bt-folder="1" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="safety" aria-label="展开"><svg class="i" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M6 4l4 4-4 4"></path></svg></button>
+            <button type="button" class="bt-pick" data-bt-sel="safety">
+                <span class="bt-ord">?</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg>
+                <span class="bt-name">安全门控 (Selector)</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                
+                <button type="button" class="pa" data-bt-down="safety" data-after="base_context" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="base_context" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="base_context" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="base_context">
+                <span class="bt-ord">2</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">基础上下文装配</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="base_context" data-before="safety" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="base_context" data-after="wake_context" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="wake_context" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="wake_context" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="wake_context">
+                <span class="bt-ord">3</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">自主唤醒上下文</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="wake_context" data-before="base_context" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="wake_context" data-after="wake_calendar_context" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="wake_calendar_context" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="wake_calendar_context" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="wake_calendar_context">
+                <span class="bt-ord">4</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">自主唤醒日程切片</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="wake_calendar_context" data-before="wake_context" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="wake_calendar_context" data-after="natural_voice" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="natural_voice" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="natural_voice" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="natural_voice">
+                <span class="bt-ord">5</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">speaking to people -&gt; keep my voice natural and keep internal mechanics out of replies</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="natural_voice" data-before="wake_calendar_context" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="natural_voice" data-after="plan_mode_context" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="plan_mode_context" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="plan_mode_context" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="plan_mode_context">
+                <span class="bt-ord">6</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">规划模式只读契约</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="plan_mode_context" data-before="natural_voice" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="plan_mode_context" data-after="conversational_presence" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="conversational_presence" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="conversational_presence" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="conversational_presence">
+                <span class="bt-ord">7</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">peripheral work vs deliberate conversation -&gt; keep status separate and respect natural closure</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="conversational_presence" data-before="plan_mode_context" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="conversational_presence" data-after="action_before_reply" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="action_before_reply" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="action_before_reply" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="action_before_reply">
+                <span class="bt-ord">8</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">private reply or action -&gt; take a concrete step or schedule before making a verbal promise</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="action_before_reply" data-before="conversational_presence" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="action_before_reply" data-after="shared_space_context" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="shared_space_context" data-bt-folder="0" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="shared_space_context" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="shared_space_context">
+                <span class="bt-ord">9</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">公开空间隔离装配</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="shared_space_context" data-before="action_before_reply" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="shared_space_context" data-after="dispatch" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row lit" draggable="true" data-bt-node="dispatch" data-bt-folder="1" style="padding-left:24px">
+            <button type="button" class="bt-tw" data-bt-toggle="dispatch" aria-label="折叠"><svg class="i" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            <button type="button" class="bt-pick" data-bt-sel="dispatch">
+                <span class="bt-ord">?</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg>
+                <span class="bt-name">优先级调度 (Selector)</span>
+                
+                <i class="bt-dot" title="Active"></i>
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="dispatch" data-before="shared_space_context" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="owner_message" data-bt-folder="0" style="padding-left:40px">
+            <button type="button" class="bt-tw" data-bt-toggle="owner_message" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="owner_message">
+                <span class="bt-ord">1</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">收到用户消息立即响应</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                
+                <button type="button" class="pa" data-bt-down="owner_message" data-after="owner_calendar_due" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="owner_calendar_due" data-bt-folder="0" style="padding-left:40px">
+            <button type="button" class="bt-tw" data-bt-toggle="owner_calendar_due" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="owner_calendar_due">
+                <span class="bt-ord">2</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">用户日程到期时唤醒</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="owner_calendar_due" data-before="owner_message" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="owner_calendar_due" data-after="rerun_flaky_ci" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row on" draggable="true" data-bt-node="rerun_flaky_ci" data-bt-folder="0" style="padding-left:40px">
+            <button type="button" class="bt-tw" data-bt-toggle="rerun_flaky_ci" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="rerun_flaky_ci">
+                <span class="bt-ord">3</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">CI 偶发失败：重跑</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="rerun_flaky_ci" data-before="owner_calendar_due" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="rerun_flaky_ci" data-after="named" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row lit" draggable="true" data-bt-node="named" data-bt-folder="0" style="padding-left:40px">
+            <button type="button" class="bt-tw" data-bt-toggle="named" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="named">
+                <span class="bt-ord">4</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">被点名或提及时唤醒</span>
+                
+                <i class="bt-dot" title="Active"></i>
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="named" data-before="rerun_flaky_ci" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="named" data-after="action_failed" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="action_failed" data-bt-folder="0" style="padding-left:40px">
+            <button type="button" class="bt-tw" data-bt-toggle="action_failed" aria-label="展开"></button>
+            <button type="button" class="bt-pick" data-bt-sel="action_failed">
+                <span class="bt-ord">5</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 2h6l3 3v9H4zM10 2v3h3"></path></svg>
+                <span class="bt-name">动作失败或不确定时唤醒</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="action_failed" data-before="named" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                <button type="button" class="pa" data-bt-down="action_failed" data-after="awake_own" data-tip="下移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 6l4 4 4-4"></path></svg></button>
+            </span>
+        </div><div class="bt-row" draggable="true" data-bt-node="awake_own" data-bt-folder="1" style="padding-left:40px">
+            <button type="button" class="bt-tw" data-bt-toggle="awake_own" aria-label="展开"><svg class="i" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M6 4l4 4-4 4"></path></svg></button>
+            <button type="button" class="bt-pick" data-bt-sel="awake_own">
+                <span class="bt-ord">?</span>
+                <svg class="i" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M2 4h4.5L8 5.5h6V13H2z"></path></svg>
+                <span class="bt-name">自主额度可用</span>
+                
+                
+                
+            </button>
+            <span class="bt-acts">
+                <button type="button" class="pa" data-bt-up="awake_own" data-before="action_failed" data-tip="上移优先级"><svg class="i" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 10l4-4 4 4"></path></svg></button>
+                
+            </span>
+        </div></div>
+        </div>
+        <div class="sash" data-sash="custom" role="separator" aria-orientation="vertical" tabindex="0" aria-label="自定义左栏" title="拖动调整自定义左栏的宽度 · 双击恢复"></div>
+        <div class="cu-right" data-bt-detail=""><form class="bt-form" data-bt-edit="rerun_flaky_ci">
+        <div class="cu-ins-head">
+            <div><h3>CI 偶发失败：重跑</h3><p class="cu-sub">rerun_flaky_ci · 叶节点 · 可变节点</p></div>
+            <div class="cu-ins-acts">
+                <span class="ev ev-own">自测通过</span>
+                <span class="fv">触发 0 次</span>
+                <button type="button" class="b quiet" data-bt-enable="rerun_flaky_ci" data-on="0">停用</button>
+                <button type="button" class="b quiet danger" data-bt-del="rerun_flaky_ci">删除</button>
+            </div>
+        </div>
+        <label><span>说明</span><input class="field" name="about" value="CI 偶发失败：重跑"></label>
+               <label><span>触发条件 (When)</span><textarea class="field mono" name="when" rows="4" spellcheck="false">{
+  "event": "github.notification",
+  "match": {
+    "failed": true,
+    "reason": "ci_activity"
+  }
+}</textarea></label>
+               <label><span>执行动作 (Do)</span><select class="field" name="do_kind">
+                <option value="wake">唤醒 Agent</option>
+                <option value="inject">注入工作上下文</option>
+                <option value="remind">提醒用户</option>
+                <option value="skill" selected="">运行技能</option>
+                <option value="stop">停止当前任务</option>
+                <option value="stop_remind">停止并提醒</option>
+                <option value="nothing">忽略</option>
+                <option value="none">组合容器</option>
+               </select></label>
+               <label data-arg-row=""><span>参数</span><input class="field" name="do_arg" value="rerun_flaky_ci"></label>
+               <div class="cu-form-foot"><button type="submit" class="b">保存修改</button></div>
+    </form></div>
+    </div></div></section>
+<section class="pg-settings" aria-label="设置"><nav></nav><div class="sash" data-sash="side" role="separator" aria-orientation="vertical" tabindex="0" aria-label="侧边栏" title="拖动调整侧边栏的宽度 · 双击恢复"></div><div class="pane"></div></section>
+<div class="pg-layer"></div>
+</div>
+</div></body></html>
