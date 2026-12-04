@@ -807,8 +807,12 @@ export async function render(app, { force = false } = {}) {
 
     if (head) {
         const isHtmlViewing = !!(viewingArt && (viewingArt.mime === 'text/html' || /\.html?$/i.test(String(viewingArt.name || ''))))
+        const isImageViewing = !!(viewingArt && (viewingArt.is_image || /^image\//i.test(String(viewingArt.mime || '')) || /\.(png|jpe?g|webp|svg)$/i.test(String(viewingArt.name || ''))))
+        const copyBtn = isImageViewing
+            ? ''
+            : ic('copy', isHtmlViewing ? tt('复制 HTML', 'Copy HTML') : tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })
         const artActs = (active && active.kind === 'artifact' && viewingArt)
-            ? `${ic('copy', isHtmlViewing ? tt('复制 HTML', 'Copy HTML') : tt('复制 Markdown', 'Copy Markdown'), { act: 'artifact-copy' })}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
+            ? `${copyBtn}${viewingArt.path ? ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` }) : ''}`
             : ''
         if (!chatTabs.items.length) {
             head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
@@ -1540,7 +1544,17 @@ function buildArtifactHtml(tab) {
         if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
         return loading()
     }
-    const isHtml = viewing.mime === 'text/html' || /\.html?$/i.test(String(viewing.name || ''))
+    const mime = String(viewing.mime || '').toLowerCase()
+    const isImage = !!(viewing.is_image || /^image\//.test(mime) || /\.(png|jpe?g|webp|svg)$/i.test(String(viewing.name || '')))
+    if (isImage) {
+        const rawBase = String(viewing.url || '')
+        const tok = sessionKey()
+        const src = rawBase && tok && !/[?&]token=/.test(rawBase)
+            ? `${rawBase}${rawBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
+            : rawBase
+        return `<div class="pane-scroll"><div class="art-img-panel"><img class="art-img" src="${esc(src)}" alt="${esc(viewing.title || viewing.name || '')}"></div></div>`
+    }
+    const isHtml = mime === 'text/html' || /\.html?$/i.test(String(viewing.name || ''))
     if (isHtml) {
         const viewMode = (tab && tab.data && tab.data.artMode) === 'source' ? 'source' : 'preview'
         const bar = `<div class="art-wg-bar"><div class="seg">`

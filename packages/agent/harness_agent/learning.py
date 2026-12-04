@@ -793,9 +793,32 @@ class Learning:
         desc = str(proposal.get("description") or "").strip()
         body = str(proposal.get("body") or "").strip()
         code, test = str(proposal.get("code") or ""), str(proposal.get("test") or "")
+        script_path_raw = str(proposal.get("script_path") or "").strip()
+        test_path_raw = str(proposal.get("test_path") or "").strip()
+        resolved_script: str | None = None
+        if script_path_raw and not code.strip():
+            try:
+                src_path = self.life._resolve_readable_file(
+                    chat, script_path_raw, verb="learn_skill", max_bytes=256 * 1024
+                )
+                code = src_path.read_text(encoding="utf-8")
+                resolved_script = str(src_path)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return {"propose": "nothing", "why": f"cannot read script_path: {exc}"}
+        if test_path_raw and not test.strip():
+            try:
+                t_path = self.life._resolve_readable_file(
+                    chat, test_path_raw, verb="learn_skill", max_bytes=256 * 1024
+                )
+                test = t_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return {"propose": "nothing", "why": f"cannot read test_path: {exc}"}
         has_code, has_test = bool(code.strip()), bool(test.strip())
         if has_code != has_test:
-            return {"propose": "nothing", "why": "an executable skill needs both its program (`code`) and its stdlib `test`"}
+            return {
+                "propose": "nothing",
+                "why": "an executable skill needs both its program (`code`/`script_path`) and its stdlib `test`/`test_path`",
+            }
         raw_supersedes = proposal.get("supersedes") or []
         supersedes = [_slug(s) for s in raw_supersedes if str(s or "").strip()] if isinstance(raw_supersedes, list) else []
 
@@ -861,15 +884,29 @@ class Learning:
         atomic_write(folder / "SKILL.md", skill_md(name, desc or name, body))
         atomic_write(folder / "program.py", code.strip() + "\n")
         atomic_write(folder / "test.py", test.strip() + "\n")
-        save(folder / "origin.json", {"chat": chat, "time": self.life.clock(), "source": "learned", "kind": "program"})
+        origin_meta = {"chat": chat, "time": self.life.clock(), "source": "learned", "kind": "program"}
+        if resolved_script:
+            origin_meta["script_path"] = resolved_script
+        save(folder / "origin.json", origin_meta)
         retired = _retire_superseded(name)
         level = "own test passed" if evidence == "provisional" else "proposed (waits for review)"
         self.life.chats.record(chat, "learned", kind="skill", name=name, evidence=level,
                                note=desc[:200])
+        bt_mount_suggestion = {
+            "op": "add",
+            "name": f"auto_{name}",
+            "kind": "leaf",
+            "parent": "paced_own",
+            "when": {"event": "<event.kind>"},
+            "do": {"skill": name},
+            "about": (desc or f"run {name}")[:120],
+        }
         return {
             "learned": name,
             "kind": "program",
             "evidence": evidence,
+            "bt_mount_suggestion": bt_mount_suggestion,
+            **({"script_path": resolved_script} if resolved_script else {}),
             **({"superseded": retired} if retired else {}),
         }
 
@@ -962,6 +999,22 @@ class Learning:
                 )
             )
         tree = getattr(self.life, "tree", None)
+        if tree is not None and hasattr(tree, "behaviors_for_place"):
+            try:
+                place_id = (self.life.chats.meta(chat) or {}).get("place")
+            except Exception:
+                place_id = None
+            if place_id:
+                place_behaviors = [
+                    b for b in tree.behaviors_for_place(str(place_id))
+                    if any(r.get("name") == b for r in rows)
+                ]
+                if place_behaviors:
+                    runner = "life__run_skill(name=...)" if native_agent else "life.run_skill(name)"
+                    parts.append(
+                        f"Active place-specific behaviors for {place_id}: {', '.join(place_behaviors)} "
+                        f"— invoke {runner} before matching work."
+                    )
         if tree is not None and hasattr(tree, "describe_custom_context"):
             custom_ctx = tree.describe_custom_context()
             if custom_ctx:

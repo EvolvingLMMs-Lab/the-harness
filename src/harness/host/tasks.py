@@ -1394,14 +1394,21 @@ class TaskHost:
 
         authorize_connector(self.settings.get(), self.credentials, config, tool)
 
-    def mcp_servers(self) -> dict:
+    def mcp_servers(self, *, active_on_demand=(), include_on_demand: bool = False) -> dict:
         """{name: client config} of the MCP servers the packages' host modules connect for the
-        conversations (`mcp_servers(app)`: the app's connectors)."""
+        conversations (`mcp_servers(app)`: the app's connectors). Servers marked `on_demand = true`
+        are excluded from eager startup unless explicitly requested via `active_on_demand` or
+        `include_on_demand=True`."""
         from ..extensions import hosts
         from ..packages import activate
 
         from ..services.connectors import configured_servers
-        servers = configured_servers(self.settings.get(), self.credentials)
+        servers = configured_servers(
+            self.settings.get(),
+            self.credentials,
+            include_on_demand=include_on_demand,
+            active_on_demand=active_on_demand,
+        )
         catalog_connectors = [row for row in self.settings.get().get("connectors", [])
                               if row.get("enabled", True) and row.get("catalog")]
         if catalog_connectors and not any(hasattr(module, "mcp_servers") for _, module in hosts()):
@@ -1412,6 +1419,23 @@ class TaskHost:
             if connect is not None:
                 servers.update(connect(self))
         return servers
+
+    def on_demand_mcp_servers(self) -> list[dict]:
+        """Lightweight catalog of enabled `on_demand` MCP connectors not eagerly loaded at startup."""
+        rows: list[dict] = []
+        for record in self.settings.get().get("connectors", []):
+            if not isinstance(record, dict) or not record.get("enabled", True) or record.get("catalog"):
+                continue
+            if not record.get("on_demand", False):
+                continue
+            cid = str(record.get("id") or "").strip()
+            if cid:
+                rows.append({
+                    "id": cid,
+                    "name": str(record.get("name") or cid),
+                    "description": str(record.get("description") or record.get("name") or cid),
+                })
+        return rows
 
     def close(self):
         if self._workspaces is not None:
@@ -1667,12 +1691,16 @@ class TaskHandler(Handler):
                                         url=body.get("url"), env=body.get("env"), headers=body.get("headers"),
                                         tools=body.get("tools"), title=body.get("title"),
                                         timeout=body.get("timeout_seconds"), auth=body.get("auth"),
+                                        on_demand=bool(body.get("on_demand", False)),
                                         directory=directory)
         elif action == "update":
             result = connectors.mcp_update(name, title=body.get("title"), command=body.get("command"),
                                            args=body.get("args"), url=body.get("url"), env=body.get("env"),
                                            headers=body.get("headers"), timeout=body.get("timeout_seconds"),
+                                           on_demand=body.get("on_demand"),
                                            directory=directory)
+        elif action == "on_demand":
+            result = connectors.mcp_on_demand(name, bool(body.get("on_demand", True)), directory)
         elif action == "tools":
             result = connectors.mcp_tools(name, body.get("off") or (), directory)
         elif action == "parse":

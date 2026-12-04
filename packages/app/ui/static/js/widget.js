@@ -7,7 +7,7 @@
 //     scripts, fetches, frames, and stylesheets (100% self-contained & offline-safe).
 //   - Authenticates every postMessage with both `event.source === iframe.contentWindow` and a
 //     per-iframe random token; `send()` additionally requires real user activation + cooldown.
-import { get, failed } from './api.js'
+import { get, failed, sessionKey } from './api.js'
 import { esc, tt, language } from './i18n.js'
 
 export const WIDGET_SANDBOX = 'allow-scripts'
@@ -433,15 +433,53 @@ function observeLazy(el, fn) {
     observer.observe(el)
 }
 
+export function artifactRawUrl(identity, chat, name, rev = '') {
+    const q = new URLSearchParams()
+    if (identity) q.set('identity', identity)
+    if (chat) q.set('chat', chat)
+    if (name) q.set('name', name)
+    q.set('raw', '1')
+    if (rev) q.set('v', rev)
+    const tok = sessionKey()
+    if (tok) q.set('token', tok)
+    return `/api/app/artifact?${q.toString()}`
+}
+
 export function hydrateWidgets(root, app) {
     if (!root || !root.querySelectorAll || !app || !app.identity) return
+    const id = app.identity.id
+    const chat = app.chat
+
+    // Hydrate inline safe image artifact cards via /api/app/artifact?raw=1 (never file:///).
+    const imgCards = [...root.querySelectorAll('.pe.art-img-card[data-art-img-key]')]
+    imgCards.forEach((card) => {
+        const key = card.getAttribute('data-art-img-key') || ''
+        const name = card.getAttribute('data-art-img-name') || ''
+        const rev = card.getAttribute('data-art-img-rev') || ''
+        const title = card.getAttribute('data-art-img-title') || name
+        if (!key || !name) return
+        if (card._artImgKey === key && card.querySelector('img.art-img')) return
+        const stage = card.querySelector('.art-img-stage')
+        if (!stage) return
+        card._artImgKey = key
+        const img = document.createElement('img')
+        img.className = 'art-img'
+        img.alt = title
+        img.loading = 'lazy'
+        img.src = artifactRawUrl(id, chat, name, rev)
+        img.onerror = () => {
+            if (!card.isConnected) return
+            stage.innerHTML = `<div class="wg-err">${esc(tt('无法加载图片产物', 'Failed to load image artifact'))}</div>`
+        }
+        stage.innerHTML = ''
+        stage.appendChild(img)
+    })
+
     const nodes = [...root.querySelectorAll('.pe.widget[data-widget-key]')]
     if (!nodes.length) {
         pruneDisconnected()
         return
     }
-    const id = app.identity.id
-    const chat = app.chat
     const lastIdx = nodes.length - 1
     nodes.forEach((node, idx) => {
         const widgetKey = node.getAttribute('data-widget-key') || ''

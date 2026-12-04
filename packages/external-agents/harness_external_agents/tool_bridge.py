@@ -514,6 +514,10 @@ class ConnectorBridgeServer:
         self._read_only = bool(read_only)
         self._approve = approve
         self._on_call = on_call
+        self._prepare = prepare
+        self._resources = resources
+        self._directory = directory
+        self._authorize = authorize
         self._bridge_file: Path | None = Path(bridge_file).resolve() if bridge_file is not None else None
         self._access: dict[str, Any] = {
             sid: McpToolAccess(
@@ -602,6 +606,29 @@ class ConnectorBridgeServer:
     def set_read_only(self, read_only: bool) -> None:
         with self._lock:
             self._read_only = bool(read_only)
+
+    def add_server(self, server_id: str, config: dict[str, Any]) -> bool:
+        """Dynamically attach an on-demand MCP connector into this live bridge."""
+        from harness.sdk import McpToolAccess
+
+        sid = str(server_id or "").strip()
+        if not sid or not isinstance(config, dict):
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            if sid in self._servers:
+                return True
+            cfg = dict(config)
+            self._servers[sid] = cfg
+            self._access[sid] = McpToolAccess(
+                {sid: cfg},
+                prepare=self._prepare,
+                resources=self._resources,
+                directory=self._directory,
+                authorize=self._authorize,
+            )
+            return True
 
     def _tool_annotations(self, access, server_id: str, tool_name: str) -> dict[str, Any]:
         for spec in (getattr(access, "_tools", {}).get(server_id) or ()):

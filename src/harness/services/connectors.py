@@ -17,7 +17,10 @@ _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _FIELD = re.compile(r"\{([A-Z0-9_]+)\}")
 
 
-def configured_servers(settings, credentials):
+def configured_servers(settings, credentials, *, include_on_demand: bool = False, active_on_demand=()):
+    """Resolve enabled MCP connectors. Servers with `on_demand = true` are skipped from eager
+    startup unless `include_on_demand=True` or their id appears in `active_on_demand`."""
+    active_ids = {str(item) for item in (active_on_demand or ()) if item}
     servers = {}
     for record in settings.get("connectors", []):
         if not record.get("enabled", True) or record.get("catalog"):
@@ -25,6 +28,9 @@ def configured_servers(settings, credentials):
         identifier = record.get("id", "")
         if not isinstance(identifier, str) or not _ID.fullmatch(identifier) or identifier in servers:
             raise ValueError("Each MCP connection requires a unique lowercase id (letters, digits, hyphens)")
+        on_demand = bool(record.get("on_demand", False))
+        if on_demand and not include_on_demand and identifier not in active_ids:
+            continue
 
         def render(text):
             def field(match):
@@ -42,7 +48,8 @@ def configured_servers(settings, credentials):
 
         config = {"connector_id": identifier, "description": str(record.get("description") or record.get("name") or identifier),
                   "timeout_seconds": float(record.get("timeout_seconds", 60)),
-                  "resource": record.get("resource") or identifier}
+                  "resource": record.get("resource") or identifier,
+                  "on_demand": on_demand}
         if not math.isfinite(config["timeout_seconds"]) or config["timeout_seconds"] <= 0 or not isinstance(config["resource"], str):
             raise ValueError(f"{identifier}: positive timeout and resource name required")
         for key in ("allowed_tools", "read_only_tools", "tools_off"):
@@ -85,10 +92,10 @@ def authorize_connector(settings, credentials, config, tool=None):
     if identifier is None:
         return  # Package gateways enforce their own live policy.
     records = [row for row in settings.get("connectors", []) if row.get("id") == identifier]
-    current = configured_servers({"connectors": records}, credentials).get(identifier)
+    current = configured_servers({"connectors": records}, credentials, include_on_demand=True).get(identifier)
     if current is None:
         raise McpError("The MCP connection was disabled or removed")
-    policy = {"description", "allowed_tools", "read_only_tools", "tools_off"}
+    policy = {"description", "allowed_tools", "read_only_tools", "tools_off", "on_demand"}
     if ({k: v for k, v in current.items() if k not in policy} !=
             {k: v for k, v in config.items() if k not in policy}):
         raise McpError("The MCP connection or credentials changed; start a new task")

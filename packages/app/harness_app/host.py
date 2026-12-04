@@ -960,7 +960,12 @@ def _artifacts_dir(server, identity_id: str, chat: str) -> Path:
 
 
 def _list_artifacts(directory: Path) -> list[dict]:
-    from harness.core.artifacts import chat_artifact_mime, extract_chat_artifact_title, is_valid_chat_artifact_name
+    from harness.core.artifacts import (
+        chat_artifact_mime,
+        extract_chat_artifact_title,
+        is_image_artifact_mime,
+        is_valid_chat_artifact_name,
+    )
 
     if not directory.is_dir():
         return []
@@ -970,15 +975,17 @@ def _list_artifacts(directory: Path) -> list[dict]:
             continue
         try:
             st = path.stat()
-            text = path.read_text(encoding="utf-8", errors="replace")[:16384]
-        except OSError:
+            mime = chat_artifact_mime(path.name)
+            is_img = is_image_artifact_mime(mime)
+            text = "" if is_img else path.read_text(encoding="utf-8", errors="replace")[:16384]
+        except (OSError, ValueError):
             continue
-        mime = chat_artifact_mime(path.name)
         title = extract_chat_artifact_title(text, mime, path.name)
         rows.append({
             "name": path.name,
             "title": title,
             "mime": mime,
+            "is_image": is_img,
             "path": str(path),
             "size": st.st_size,
             "updated": st.st_mtime,
@@ -988,20 +995,29 @@ def _list_artifacts(directory: Path) -> list[dict]:
 
 
 def artifacts(server, body):
-    """GET {identity, chat}: list local Markdown/HTML artifacts for a chat, newest first."""
+    """GET {identity, chat}: list local Markdown/HTML/image artifacts for a chat, newest first."""
     directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
     return {"artifacts": _list_artifacts(directory)}
 
 
 def artifact(server, body):
-    """GET {identity, chat, name}: read one local Markdown/HTML artifact of a chat as JSON."""
+    """GET {identity, chat, name, raw?}: read one local Markdown/HTML/image artifact as JSON,
+    or serve its raw bytes with strict CSP and nosniff when `raw=1`."""
     import hashlib
-    from harness.core.artifacts import chat_artifact_mime, extract_chat_artifact_title, is_valid_chat_artifact_name
+    from urllib.parse import urlencode
+    from harness.core.artifacts import (
+        chat_artifact_mime,
+        extract_chat_artifact_title,
+        is_image_artifact_mime,
+        is_valid_chat_artifact_name,
+    )
 
-    directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
+    identity = _one(body, "identity")
+    chat = _one(body, "chat") or "main"
+    directory = _artifacts_dir(server, identity, chat)
     name = str(_one(body, "name") or "").strip()
     if not is_valid_chat_artifact_name(name):
-        raise ValueError("artifact name must be a plain .md or .html filename")
+        raise ValueError("artifact name must be a plain .md, .html, .png, .jpg, .jpeg, .webp, or .svg filename")
     raw_target = directory / name
     if raw_target.is_symlink():
         raise ValueError(f"artifact not found: {name}")
@@ -1010,16 +1026,27 @@ def artifact(server, body):
         raise ValueError(f"artifact not found: {name}")
     st = target.stat()
     raw_bytes = target.read_bytes()
-    text = raw_bytes.decode("utf-8", errors="replace")
     mime = chat_artifact_mime(target.name)
+    is_img = is_image_artifact_mime(mime)
+    raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
+    if raw_requested:
+        headers = [
+            ("X-Content-Type-Options", "nosniff"),
+            ("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"),
+        ]
+        return (raw_bytes, mime, headers)
+    text = "" if (is_img and mime != "image/svg+xml") else raw_bytes.decode("utf-8", errors="replace")
     title = extract_chat_artifact_title(text, mime, target.name)
     rev = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    qs = urlencode({"identity": identity, "chat": chat, "name": target.name, "raw": "1", "v": rev})
     return {
         "name": target.name,
         "title": title,
         "mime": mime,
+        "is_image": is_img,
         "rev": rev,
         "path": str(target),
+        "url": f"/api/app/artifact?{qs}",
         "text": text,
         "size": st.st_size,
         "updated": st.st_mtime,

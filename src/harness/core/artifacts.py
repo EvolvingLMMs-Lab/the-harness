@@ -8,18 +8,65 @@ import re
 import threading
 import time
 
-# Single source of truth for chat-scoped artifacts (Markdown docs and interactive HTML widgets)
-# shared across agent host tools, desktop app HTTP API, TUI, and CLI.
+# Single source of truth for chat-scoped artifacts (Markdown docs, interactive HTML widgets,
+# and safe static images) shared across agent host tools, desktop app HTTP API, TUI, and CLI.
+CHAT_IMAGE_ARTIFACT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
 CHAT_ARTIFACT_TYPES: dict[str, str] = {
     ".md": "text/markdown",
     ".html": "text/html",
+    **CHAT_IMAGE_ARTIFACT_TYPES,
 }
 CHAT_ARTIFACT_DISPLAYS: tuple[str, ...] = ("card", "inline")
 CHAT_ARTIFACT_MAX_BYTES: int = 512 * 1024
+CHAT_IMAGE_MAX_BYTES: int = 10 * 1024 * 1024
 
 _HTML_TITLE_RE = re.compile(r"<title[^>]*>([\s\S]*?)</title>", re.IGNORECASE)
 _HTML_HEADING_RE = re.compile(r"<h[12][^>]*>([\s\S]*?)</h[12]>", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_SVG_UNSAFE_RE = re.compile(
+    r"<\s*script\b|javascript\s*:|\bon[a-z]+\s*=|<\s*foreignobject\b",
+    re.IGNORECASE,
+)
+
+
+def is_image_artifact_mime(mime: str | None) -> bool:
+    """True when `mime` is one of the supported static image artifact MIME types."""
+    return str(mime or "").lower() in CHAT_IMAGE_ARTIFACT_TYPES.values()
+
+
+def validate_image_artifact_bytes(raw: bytes, mime: str) -> None:
+    """Validate magic bytes (PNG/JPEG/WEBP) or static safe SVG content and enforce size bounds."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        raise ValueError("image artifact is empty")
+    if len(raw) > CHAT_IMAGE_MAX_BYTES:
+        raise ValueError(f"image artifact exceeds maximum size of {CHAT_IMAGE_MAX_BYTES} bytes")
+    m = str(mime or "").lower()
+    if m == "image/png":
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("file content does not match PNG signature")
+    elif m == "image/jpeg":
+        if not raw.startswith(b"\xff\xd8\xff"):
+            raise ValueError("file content does not match JPEG signature")
+    elif m == "image/webp":
+        if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+            raise ValueError("file content does not match WEBP signature")
+    elif m == "image/svg+xml":
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("SVG artifact must be valid UTF-8") from exc
+        if "<svg" not in text.lower():
+            raise ValueError("SVG artifact must contain an <svg> root element")
+        if _SVG_UNSAFE_RE.search(text):
+            raise ValueError("SVG artifact contains disallowed active content (script/event handler)")
+    else:
+        raise ValueError(f"unsupported image artifact MIME type: {mime}")
 
 
 def is_valid_chat_artifact_name(name: str) -> bool:
@@ -35,7 +82,7 @@ def chat_artifact_mime(name: str) -> str:
     ext = Path(str(name or "").strip()).suffix.lower()
     mime = CHAT_ARTIFACT_TYPES.get(ext)
     if mime is None:
-        raise ValueError("artifact name must end with .md or .html")
+        raise ValueError("artifact name must end with .md, .html, .png, .jpg, .jpeg, .webp, or .svg")
     return mime
 
 
@@ -54,24 +101,28 @@ def normalize_chat_artifact_name(raw_name: str | None, *, default: str = "implem
         ext = ".md"
     mime = CHAT_ARTIFACT_TYPES.get(ext)
     if mime is None:
-        raise ValueError("artifact name must end with .md or .html")
+        raise ValueError("artifact name must end with .md, .html, .png, .jpg, .jpeg, .webp, or .svg")
     return safe, mime
 
 
 def default_chat_artifact_display(mime: str, requested: str | None = None) -> str:
     """Resolve the display mode (`'inline'` or `'card'`) for a chat artifact."""
+    supports_inline = mime == "text/html" or is_image_artifact_mime(mime)
     if requested is None or str(requested).strip() == "":
-        return "inline" if mime == "text/html" else "card"
+        return "inline" if supports_inline else "card"
     mode = str(requested).strip().lower()
     if mode not in CHAT_ARTIFACT_DISPLAYS:
         raise ValueError(f"artifact display must be one of {', '.join(CHAT_ARTIFACT_DISPLAYS)}")
-    if mime != "text/html" and mode == "inline":
+    if not supports_inline and mode == "inline":
         return "card"
     return mode
 
 
 def extract_chat_artifact_title(content: str, mime: str, fallback: str) -> str:
-    """Extract a clean short display title from Markdown or HTML artifact content."""
+    """Extract a clean short display title from Markdown, HTML, or image artifact content."""
+    if is_image_artifact_mime(mime):
+        stem = Path(str(fallback or "")).stem.replace("_", " ").replace("-", " ").strip()
+        return (stem or fallback)[:120]
     text = str(content or "")
     if mime == "text/html":
         for pat in (_HTML_TITLE_RE, _HTML_HEADING_RE):

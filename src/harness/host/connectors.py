@@ -133,7 +133,9 @@ def mcp_row(record: dict, checked: dict | None = None, auth: dict | None = None)
             "command": str(record.get("command") or "") if stdio else None,
             "args": [str(arg) for arg in record.get("args") or ()] if stdio else [],
             "url": None if stdio else str(record.get("url") or ""),
-            "enabled": bool(record.get("enabled", True)), "env": sorted(record.get("env") or {}),
+            "enabled": bool(record.get("enabled", True)),
+            "on_demand": bool(record.get("on_demand", False)),
+            "env": sorted(record.get("env") or {}),
             "headers": sorted(record.get("headers") or {}), "tools": list(record.get("allowed_tools") or ()),
             "tools_off": list(record.get("tools_off") or ()), "from": "catalog" if record.get("catalog") else "added",
             "checked": checked, "auth": auth, "state": state,
@@ -259,7 +261,8 @@ def _wants_sign_in(url) -> bool:
 
 
 def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=None, tools=None, title=None,
-            timeout=None, auth=None, builtin=None, provider=None, scope=None, directory=None) -> dict:
+            timeout=None, auth=None, builtin=None, provider=None, scope=None, on_demand: bool = False,
+            directory=None) -> dict:
     """Connect an MCP server: `command` (and `args`) for one started on this computer over
     stdio, or `url` for one over streamable HTTP. `env` and `headers` are kept as secrets.
     `tools`: the tools conversations may call (default: all of it; a list names them).
@@ -294,6 +297,8 @@ def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=Non
                       f"{name}), or pick another name", code="mcp_exists")
     record = {"id": name, "name": str(title or name), "enabled": True,
               "allowed_tools": ["*"] if tools is None else [str(tool) for tool in tools]}
+    if on_demand:
+        record["on_demand"] = True
     if timeout is not None:
         record["timeout_seconds"] = float(timeout)
     _target(record, command, args, url)
@@ -309,7 +314,7 @@ def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=Non
 
 
 def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=None, headers=None, timeout=None,
-               directory=None) -> dict:
+               on_demand=None, directory=None) -> dict:
     """Change an MCP server in place; its name stays and what is not given stays as it is.
     `command` (with `args`) or `url` points it elsewhere, also from a command to an address
     or back; `args` alone changes a command's arguments. `env` and `headers` are its whole
@@ -322,6 +327,11 @@ def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=
         record["name"] = str(title).strip() or name
     if timeout is not None:
         record["timeout_seconds"] = float(timeout)
+    if on_demand is not None:
+        if bool(on_demand):
+            record["on_demand"] = True
+        else:
+            record.pop("on_demand", None)
     if command or url:
         _target(record, command, args, url)
     elif args is not None and record.get("transport") == "stdio":
@@ -367,6 +377,11 @@ def mcp_enable(name: str, on: bool = True, directory=None) -> dict:
     settings.put("connectors", records)
     record = next(row for row in records if row.get("id") == name)
     return mcp_row(record, _checked(directory).get(name), _auth(record, directory=directory))
+
+
+def mcp_on_demand(name: str, on_demand: bool = True, directory=None) -> dict:
+    """Toggle lazy on-demand loading for an MCP server so heavy tool schemas stay unloaded until needed."""
+    return mcp_update(name, on_demand=bool(on_demand), directory=directory)
 
 
 def mcp_tools(name: str, off=(), directory=None) -> dict:
@@ -488,7 +503,11 @@ def _probe(name: str, directory=None) -> list:
     record = _record(settings, name)
     client = None
     try:
-        config = configured_servers({"connectors": [{**record, "enabled": True}]}, credentials)[name]
+        config = configured_servers(
+            {"connectors": [{**record, "enabled": True}]},
+            credentials,
+            include_on_demand=True,
+        )[name]
         seconds = min(float(config.get("timeout_seconds", 60)), 60.0)
         from ..services import mcp_oauth
 

@@ -1702,20 +1702,93 @@ class Tree:
                     bucket.append(ref)
         return index
 
-    def judge(self, view: dict) -> dict[str, Any] | None:
-        """Select the highest-priority event/outcome-driven control leaf via canonical `tick(root)`.
-        Pure-fact situation leaves never steal unrelated events, while hybrid (event | situation)
-        leaves still match when their explicit event arrives."""
+    def behaviors_for_place(self, place_id: str) -> list[str]:
+        """Return sorted learned behavior names that have active `inject` branches scoped to
+        `chat_place == place_id` (used to surface concise place-specific trigger hints)."""
+        pid = str(place_id or "").strip()
+        if not pid:
+            return []
+
+        def _collect_clauses(when: Any, actions_out: set[str], places_out: set[str]) -> None:
+            if not isinstance(when, dict):
+                return
+            if "action" in when:
+                act = when["action"]
+                if isinstance(act, str) and act.strip():
+                    actions_out.add(act.strip())
+                elif isinstance(act, list):
+                    for item in act:
+                        if isinstance(item, str) and item.strip():
+                            actions_out.add(item.strip())
+            if when.get("fact") == "chat_place":
+                if "is" in when and isinstance(when["is"], str):
+                    places_out.add(when["is"].strip())
+                if "in" in when and isinstance(when["in"], list):
+                    for item in when["in"]:
+                        if isinstance(item, str):
+                            places_out.add(item.strip())
+            if when.get("place") and isinstance(when["place"], str):
+                places_out.add(when["place"].strip())
+            for branch_key in ("all", "any"):
+                sub = when.get(branch_key)
+                if isinstance(sub, list):
+                    for child in sub:
+                        _collect_clauses(child, actions_out, places_out)
+
+        found: set[str] = set()
+        with self._lock:
+            nodes = list(self._by_name.values())
+            by_name = dict(self._by_name)
+        for node in nodes:
+            if not node.get("enabled", True):
+                continue
+            do = node.get("do")
+            if not isinstance(do, dict) or "inject" not in do:
+                continue
+            actions: set[str] = set()
+            places: set[str] = set()
+            cur = node
+            seen_anc: set[str] = set()
+            disabled_anc = False
+            while cur is not None and str(cur.get("name") or "") not in seen_anc:
+                cname = str(cur.get("name") or "")
+                seen_anc.add(cname)
+                if not cur.get("enabled", True):
+                    disabled_anc = True
+                    break
+                _collect_clauses(cur.get("when"), actions, places)
+                pname = cur.get("parent")
+                cur = by_name.get(pname) if pname else None
+            if not disabled_anc and pid in places and actions:
+                found.update(actions)
+        return sorted(found)
+
+    def judge_tick(
+        self,
+        view: dict,
+        *,
+        exclude_nodes: set[str] | frozenset[str] | None = None,
+    ) -> TickResult:
+        """Evaluate event/outcome-driven control leaves via canonical `tick(root)`.
+        Returns the full `TickResult` so multi-step `Sequence` subtrees execute in order and
+        `Selector` fallbacks can advance cleanly when a prior skill leaf fails at runtime."""
         no_event = {**view, "event": None}
-        res = self.tick(
+        excluded = set(exclude_nodes or ())
+        return self.tick(
             view,
             accept=lambda n: (
-                not (isinstance(n.get("do"), dict) and "inject" in n["do"])
+                str(n.get("name") or "") not in excluded
+                and not (isinstance(n.get("do"), dict) and "inject" in n["do"])
                 and not is_situation(n["when"])
                 and (not holds(n["when"], no_event) or _matches_event_or_outcome(n["when"], view))
             ),
         )
-        return res.primary
+
+    def judge(self, view: dict) -> dict[str, Any] | None:
+        """Select the highest-priority event/outcome-driven control leaf via canonical `tick(root)`.
+        Pure-fact situation leaves never steal unrelated events, while hybrid (event | situation)
+        leaves still match when their explicit event arrives."""
+        return self.judge_tick(view).primary
 
     def judge_situations(self, view: dict, held: set) -> list[dict[str, Any]]:
         """Rising-edge evaluation of state/situation control leaves via the single canonical

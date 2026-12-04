@@ -269,18 +269,18 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "write_artifact": (
-        "Publish a Markdown plan/spec (.md) or self-contained interactive HTML widget (.html) to this chat's Artifact panel (use this instead of private/local agent artifact folders).",
+        "Publish a Markdown doc (.md), interactive HTML widget (.html), or static image (.png/.jpg/.webp/.svg) to this chat's Artifact panel.",
         {
             "type": "object",
             "properties": {
-                "content": {"type": "string", "description": "Non-empty Markdown or self-contained HTML body (no external CDN scripts/styles; use host CSS variables --bg, --surface, --card, --fg, --muted, --border, --accent)."},
-                "name": {"type": "string", "description": "Plain filename ending in .md or .html, e.g. implementation_plan.md or preview.html."},
-                "title": {"type": "string", "description": "Short title for the artifact card or widget."},
-                "summary": {"type": "string", "description": "1-2 sentence summary for the artifact card or TUI fallback."},
-                "display": {"type": "string", "enum": ["inline", "card"], "description": "Placement for .html artifacts: 'inline' (default, embedded directly in chat) or 'card' (opens in side panel)."},
-                "request_approval": {"type": "boolean", "description": "Request owner approval on the artifact."},
+                "content": {"type": "string", "description": "Markdown, self-contained HTML (host CSS vars --bg/--fg/--accent), or SVG body."},
+                "path": {"type": "string", "description": "Readable workspace file path to publish (PNG/JPG/WEBP/SVG/MD/HTML)."},
+                "name": {"type": "string", "description": "Plain filename (.md, .html, .png, .jpg, .webp, .svg)."},
+                "title": {"type": "string", "description": "Short title."},
+                "summary": {"type": "string", "description": "1-2 sentence summary."},
+                "display": {"type": "string", "enum": ["inline", "card"], "description": "Placement for HTML/images: 'inline' (default) or 'card'."},
+                "request_approval": {"type": "boolean", "description": "Request owner approval."},
             },
-            "required": ["content"],
             "additionalProperties": False,
         },
     ),
@@ -497,20 +497,22 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "learn_skill": (
-        "Learn a reusable general behavior (SKILL.md) or self-tested executable skill (SKILL.md + program.py + test.py). "
-        "Keep project/context rules in scoped memory + Behavior Tree inject branches; pass `supersedes` to retire narrower behaviors.",
+        "Learn a general behavior (SKILL.md) or self-tested executable skill (program.py + test.py, inline or via script_path/test_path). "
+        "Keep project rules in scoped memory + BT inject; pass `supersedes` to retire narrower ones.",
         {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Project-agnostic snake_case name."},
-                "description": {"type": "string", "description": "One-line summary of when to use it."},
-                "body": {"type": "string", "description": "General cross-project SKILL.md playbook."},
-                "code": {"type": "string", "description": "Optional stdlib Python module defining main(event=None, **args)."},
-                "test": {"type": "string", "description": "Optional stdlib self-test (required with `code`)."},
+                "description": {"type": "string", "description": "When to use it."},
+                "body": {"type": "string", "description": "General SKILL.md playbook."},
+                "code": {"type": "string", "description": "Stdlib Python module defining main(event=None, **args)."},
+                "test": {"type": "string", "description": "Stdlib self-test (required with code/script_path)."},
+                "script_path": {"type": "string", "description": "Workspace .py path to crystallize into program.py."},
+                "test_path": {"type": "string", "description": "Workspace .py path for stdlib test.py."},
                 "supersedes": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Narrower behavior/skill names retired by this one.",
+                    "description": "Retired skill names.",
                 },
             },
             "required": ["name", "description"],

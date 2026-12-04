@@ -2523,8 +2523,9 @@ class Life:
         }
 
     def _route(self, chat, event) -> dict | None:
-        """Evaluate the Behavior Tree from its root on `event`. Busy coalescing and cooldowns
-        live explicitly on the Behavior Tree itself (zero envelope mutation in Python)."""
+        """Evaluate the Behavior Tree from its root on `event`. Supports multi-step `Sequence`
+        skill subtrees (halting on first skill failure) and `Selector` fallbacks (advancing to
+        the next fallback sibling or model wake when a skill leaf fails at runtime)."""
         if event.get("own"):
             return None
         if event.get("scope") == "muted":
@@ -2532,10 +2533,39 @@ class Life:
         if event.get("scope") == "world" and not self.scope(chat).autonomous:
             return None
         self._facts_from(event)
-        taken = self.tree.judge(self._view(event, chat=chat))
-        if taken is not None:
-            self._answer(chat, taken, event)
-        return taken
+        view = self._view(event, chat=chat)
+        failed_nodes: set[str] = set()
+        executed_nodes: set[str] = set()
+        primary_taken: dict | None = None
+        for _attempt in range(8):
+            res = self.tree.judge_tick(view, exclude_nodes=failed_nodes or None)
+            if not res.taken:
+                break
+            if primary_taken is None:
+                primary_taken = res.primary
+            step_failed = False
+            for taken in res.taken:
+                node_name = str(taken.get("node") or "")
+                if node_name in executed_nodes:
+                    continue
+                executed_nodes.add(node_name)
+                ans = taken.get("answer") or {}
+                has_fallback = False
+                if "skill" in ans:
+                    probe = self.tree.judge_tick(view, exclude_nodes=failed_nodes | {node_name})
+                    has_fallback = bool(
+                        probe.taken and any(str(t.get("node") or "") not in executed_nodes for t in probe.taken)
+                    )
+                if has_fallback:
+                    taken = {**taken, "_suppress_fail_wake": True}
+                ok = self._answer(chat, taken, event)
+                if not ok:
+                    failed_nodes.add(node_name)
+                    step_failed = True
+                    break
+            if not step_failed:
+                break
+        return primary_taken
 
     def _facts_from(self, event) -> None:
         """Facts a place tells by its events: the owner at the desktop, the battery."""
@@ -2618,7 +2648,7 @@ class Life:
             return list(self.busy)
         return [chat] if chat in self.busy else []
 
-    def _answer(self, chat, taken, event=None) -> None:
+    def _answer(self, chat, taken, event=None) -> bool:
         answer = taken.get("answer") or {}
         self.chats.record(chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
                           path=taken["path"], **({"event_seq": event["seq"]} if event and event.get("seq") else {}))
@@ -2651,6 +2681,7 @@ class Life:
             if isinstance(event, dict) and event.get("kind") in ("turn.settled", "skill.escalated", "intention.due"):
                 extra["trigger_events"] = [event]
             self.wake(chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
+            return True
         elif "stop" in answer:
             for busy in self._stop_targets(chat, answer["stop"]):
                 self.stop(busy, f"the reaction {taken['node']}")
@@ -2658,25 +2689,31 @@ class Life:
                 self.remind(answer["remind"], chat=chat, node=taken["node"])
             self._maybe_notify(answer, chat, event)
             self.tree.counted(taken["node"], True)
+            return True
         elif "remind" in answer:
             self.remind(answer["remind"], chat=chat, node=taken["node"])
             self._maybe_notify(answer, chat, event)
             self.tree.counted(taken["node"], True)
+            return True
         elif "skill" in answer:
             runner = self.hooks.get("skill")
             if runner is None:
                 self.chats.record(chat, "outcome", verb="skill", end="refused", reason=f"no skill {answer['skill']!r}")
-            else:
-                outcome = runner(chat, answer["skill"], answer.get("args") or {}, event, taken)
-                ok = (outcome or {}).get("end") == "done"
-                if ok and isinstance(event, dict) and event.get("seq") is not None:
-                    rows = self.waiting.get(chat)
-                    if rows:
-                        self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
-                        self._persist()
-                demoted = self.tree.counted(taken["node"], ok)
+                demoted = self.tree.counted(taken["node"], False)
                 if demoted:
                     self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
+                return False
+            outcome = runner(chat, answer["skill"], answer.get("args") or {}, event, taken)
+            ok = (outcome or {}).get("end") == "done"
+            if ok and isinstance(event, dict) and event.get("seq") is not None:
+                rows = self.waiting.get(chat)
+                if rows:
+                    self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
+                    self._persist()
+            demoted = self.tree.counted(taken["node"], ok)
+            if demoted:
+                self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
+            return ok
         else:
             if answer.get("nothing") and isinstance(event, dict) and event.get("seq") is not None:
                 rows = self.waiting.get(chat)
@@ -2684,6 +2721,7 @@ class Life:
                     self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
                     self._persist()
             self.tree.counted(taken["node"], True)
+            return True
 
     def remind(self, text, *, chat=None, node=None, kind="reminder") -> None:
         """Remind the owner: in the main conversation (the list marks it)."""
@@ -4379,32 +4417,108 @@ class Life:
             tasks.on_event = self.task_rows(chat)
         return tasks
 
+    def _resolve_readable_file(self, chat: str, raw_path: str, *, verb: str, max_bytes: int) -> Path:
+        """Resolve a local path strictly inside a readable Space for `chat` (enforcing L4
+        `SpaceTable + safety.evaluate_policy` and size limits; rejects unconnected paths and
+        escaping symlinks)."""
+        raw = str(raw_path or "").strip()
+        if not raw or "\x00" in raw:
+            raise ValueError(f"{verb} requires a valid file path")
+        base_dir: Path | None = None
+        row = self._chat_place_row(chat)
+        if row and row.get("folder"):
+            base_dir = Path(row["folder"])
+        else:
+            try:
+                base_dir = self.identity.workspace_dir(create=False)
+            except (OSError, ValueError):
+                base_dir = None
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            if base_dir is None:
+                raise ValueError(f"{verb}: relative path requires a bound folder or workspace")
+            candidate = base_dir / candidate
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"{verb}: file not found: {raw}") from exc
+        if not resolved.is_file():
+            raise ValueError(f"{verb}: path is not a regular file: {raw}")
+        chat_root = self.chats.folder(chat).resolve()
+        in_chat_folder = resolved == chat_root or chat_root in resolved.parents
+        if not in_chat_folder:
+            table = self._space_table(chat, row=row)
+            space = table.resolve_path(resolved, base_dir=base_dir)
+            if space.kind == "unconnected":
+                raise ValueError(f"{verb}: path is outside readable spaces for this chat")
+            verdict, why = self._check_space(chat, space, verb, effect="read", obj=str(resolved))
+            if verdict != "allow":
+                raise ValueError(f"{verb}: read blocked by safety policy ({why or verdict})")
+        size = resolved.stat().st_size
+        if size <= 0:
+            raise ValueError(f"{verb}: file is empty")
+        if size > max_bytes:
+            raise ValueError(f"{verb}: file exceeds maximum size of {max_bytes} bytes")
+        return resolved
+
     def write_artifact(self, chat, request) -> dict:
-        """Write a local Markdown doc or interactive HTML widget inside this chat's artifacts/
-        folder and record an artifact event in the chat timeline (zero-latency, no repo pollution)."""
+        """Write a local Markdown doc, interactive HTML widget, or safe static image artifact
+        (`.png`/`.jpg`/`.webp`/`.svg`, from inline `content` or a readable local `path`) inside
+        this chat's artifacts/ folder and record an artifact event in the chat timeline."""
         import hashlib
+        import os
         from harness.core.artifacts import (
             CHAT_ARTIFACT_MAX_BYTES,
+            CHAT_IMAGE_MAX_BYTES,
             default_chat_artifact_display,
             extract_chat_artifact_title,
+            is_image_artifact_mime,
             normalize_chat_artifact_name,
+            validate_image_artifact_bytes,
         )
         from harness.sdk import atomic_write
 
+        raw_path = str(request.get("path") or "").strip()
         content = request.get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError("write_artifact requires non-empty content")
-        encoded = content.encode("utf-8")
+        text_for_title = ""
+        if raw_path:
+            src = self._resolve_readable_file(chat, raw_path, verb="write_artifact", max_bytes=CHAT_IMAGE_MAX_BYTES)
+            safe, mime = normalize_chat_artifact_name(request.get("name") or src.name)
+            raw_bytes = src.read_bytes()
+            if is_image_artifact_mime(mime):
+                validate_image_artifact_bytes(raw_bytes, mime)
+            else:
+                if len(raw_bytes) > CHAT_ARTIFACT_MAX_BYTES:
+                    raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
+                text_for_title = raw_bytes.decode("utf-8", errors="replace")
+                if not text_for_title.strip():
+                    raise ValueError("write_artifact requires non-empty content")
+            encoded = raw_bytes
+        else:
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("write_artifact requires non-empty content or a readable local path")
+            safe, mime = normalize_chat_artifact_name(request.get("name"))
+            encoded = content.encode("utf-8")
+            if is_image_artifact_mime(mime):
+                validate_image_artifact_bytes(encoded, mime)
+            else:
+                if len(encoded) > CHAT_ARTIFACT_MAX_BYTES:
+                    raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
+                text_for_title = content
+
         size = len(encoded)
-        if size > CHAT_ARTIFACT_MAX_BYTES:
-            raise ValueError(f"artifact content exceeds maximum size of {CHAT_ARTIFACT_MAX_BYTES} bytes")
-        safe, mime = normalize_chat_artifact_name(request.get("name"))
         display = default_chat_artifact_display(mime, request.get("display"))
         target = self.chats.folder(chat) / "artifacts" / safe
-        atomic_write(target, content)
+        if is_image_artifact_mime(mime) and mime != "image/svg+xml":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(encoded)
+            os.replace(tmp, target)
+        else:
+            atomic_write(target, encoded.decode("utf-8"))
         title = str(request.get("title") or "").strip()[:120]
         if not title:
-            title = extract_chat_artifact_title(content, mime, safe)
+            title = extract_chat_artifact_title(text_for_title, mime, safe)
         summary = str(request.get("summary") or "").strip()[:400]
         req_approval = bool(request.get("request_approval"))
         rev = hashlib.sha256(encoded).hexdigest()[:12]
@@ -5815,7 +5929,7 @@ class Life:
             esc_taken = self.tree.judge(self._view(esc_ev, chat=chat))
             if esc_taken is not None:
                 self._answer(chat, esc_taken, esc_ev)
-        if outcome.get("end") in ("failed", "unknown"):
+        if outcome.get("end") in ("failed", "unknown") and not (isinstance(taken, dict) and taken.get("_suppress_fail_wake")):
             fail_ev = {"kind": "asp.outcome", "scope": "internal", "end": outcome["end"], "verb": f"skill.{name}",
                        "place": getattr(place, "id", None), "origin_whose": "own",
                        "reason": outcome.get("reason"), "data": {"output": outcome.get("reason") or ""}}
