@@ -747,8 +747,14 @@ def _serve(bootstrap: str, options: dict, *, forward_workspace_requests: bool = 
         from harness.runtime.safety import permissions
         from harness.runtime.safety.isolation import endpoints
 
-        permissions.install(endpoints(options), [Path.cwd(), Path(tempfile.gettempdir())],
-                            lambda **step: control.ask_host("program", **step), sending=options.get("sending") or ())
+        permissions.install(
+            endpoints(options),
+            [Path.cwd(), Path(tempfile.gettempdir())],
+            lambda **step: control.ask_host("program", **step),
+            sending=options.get("sending") or (),
+            check_local_writes=bool(options.get("host_approval")),
+            internal_writable=lambda: ([_saved.directory] if _saved.directory is not None else ()),
+        )
     private = []
     if options.get("private_paths"):
         from harness.runtime.safety.isolation import install_private_guard

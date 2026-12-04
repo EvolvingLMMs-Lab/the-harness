@@ -54,7 +54,7 @@ from harness.paths import locate
 # `strict_purpose`: runtime.purpose == "required" (programs must declare until(...) and
 # expect(...) before acting).
 FEATURES = ("step_limit", "channels", "think_while_acting", "vision_service", "look", "senses", "pauses", "machine",
-            "strict_reflex", "strict_purpose", "native_tools")
+            "strict_reflex", "strict_purpose", "native_tools", "resident")
 
 
 def features_for(runtime: dict, channels: bool = False, *, embodiment=None, main: dict | None = None) -> set[str]:
@@ -81,6 +81,8 @@ def features_for(runtime: dict, channels: bool = False, *, embodiment=None, main
         features.add("strict_purpose")
     if uses_native_tools_config(main, runtime):
         features.add("native_tools")
+    if runtime.get("resident") or runtime.get("identity"):
+        features.add("resident")
     return features | ({"channels"} if channels else set())
 
 
@@ -154,7 +156,7 @@ def marked_skills(text: str) -> set[str]:
     return names
 
 
-def installed_section(skills, installed=(), agent_skills=None, *, embodiment=None) -> str:
+def installed_section(skills, installed=(), agent_skills=None, *, embodiment=None, resident: bool = False) -> str:
     """The installed section: of the Harness skills a user installed (`installed`, names)
     those enabled, each with its summary, calls and prompt.md; then the Agent Skills
     ({name: {"description", "path"}}), each by name and description."""
@@ -174,8 +176,13 @@ def installed_section(skills, installed=(), agent_skills=None, *, embodiment=Non
             text += extra.read_text(encoding="utf-8").strip() + "\n"
         parts.append(text)
     if agent_skills:
-        parts.append("Skills the user installed (read one with read_skill(name) before a task it covers):\n"
-                     + "".join(f"  {name}: {row['description']}\n" for name, row in agent_skills.items()))
+        header = (
+            "User-installed Agent Skills (read inside python with read_skill(name); "
+            "for your own learned behaviors/skills use life__read_skill / life.read_skill):\n"
+            if resident
+            else "Skills the user installed (read one with read_skill(name) before a task it covers):\n"
+        )
+        parts.append(header + "".join(f"  {name}: {row['description']}\n" for name, row in agent_skills.items()))
     return "".join(f"\n{part}" for part in parts)
 
 
@@ -202,7 +209,8 @@ def assemble_prompt(directory: Path, skills, overrides: dict | None = None,
         if only is not None and not set(section.get("skills") or ()) & set(only):
             continue
         if section.get("installed"):
-            text = installed_section(skills, installed, agent_skills, embodiment=embodiment)
+            text = installed_section(skills, installed, agent_skills, embodiment=embodiment,
+                                     resident="resident" in enabled)
             if text:
                 parts.append(text.rstrip("\n"))
             continue

@@ -45,6 +45,10 @@ class WorkspaceSession(EpisodeCore):
         self.sending = [str(pattern).lower() for pattern in options.get("sending") or ()]
         self.granted = {" ".join(str(line).split()).lower() for line in options.get("granted") or ()}
 
+    def _matches_sending(self, command) -> bool:
+        line = " ".join(_line(command).split()).lower()
+        return any(fnmatchcase(line, pattern) for pattern in self.sending)
+
     def _sends(self, command) -> bool:
         if "*" in self.granted:
             return False
@@ -53,24 +57,29 @@ class WorkspaceSession(EpisodeCore):
 
     def _tick(self, command, cameras=None, action_id=None):
         cmd_type = command.get("type")
-        if cmd_type in ("run", "start") and self._sends(command.get("command")):
+        has_host_approval = getattr(self, "_host_approval", False) and callable(getattr(self, "_approve_action", None))
+        if cmd_type in ("run", "start") and (has_host_approval or self._sends(command.get("command"))):
             cmd_line = _line(command.get("command"))
+            is_sending = self._matches_sending(command.get("command"))
             msg = (f"{cmd_line!r} sends to other people (pushing, publishing): it runs "
                    "only with the owner's approval, for this exact command. Stop before it and say which "
                    "command waits for approval.")
-            if getattr(self, "_host_approval", False) and callable(getattr(self, "_approve_action", None)):
-                accepted, reason = self._approve_action({
+            if has_host_approval:
+                req = {
                     "kind": "execute",
                     "title": "Run shell command",
                     "input": {"command": cmd_line, "cwd": command.get("cwd") or "."},
-                })
+                }
+                if is_sending:
+                    req["effect"] = "send"
+                accepted, reason = self._approve_action(req)
                 if not accepted:
                     refusal = reason or msg
                     return {
                         "executed": False,
                         **({"action_id": action_id} if action_id is not None else {}),
                         "state": dict(self.state),
-                        "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "sending", "reason": refusal}]},
+                        "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "sending" if is_sending else "safety", "reason": refusal}]},
                         "result": {"status": "refused", "exit_code": None, "error": "approval_required", "message": refusal},
                     }
             else:
@@ -81,7 +90,7 @@ class WorkspaceSession(EpisodeCore):
                     "shield": {"verdict": "REFUSE", "command": command, "reasons": [{"check": "sending", "reason": msg}]},
                     "result": {"status": "refused", "exit_code": None, "error": "approval_required", "message": msg},
                 }
-        elif cmd_type == "write" and getattr(self, "_host_approval", False) and callable(getattr(self, "_approve_action", None)):
+        elif cmd_type == "write" and has_host_approval:
             accepted, reason = self._approve_action({
                 "kind": "edit",
                 "title": f"Write {command.get('path') or 'file'}",

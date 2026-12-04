@@ -551,12 +551,27 @@ class _ExplainingChat:
             raise
 
 
+# Canonical chat-scoped life tools allowed when `authority == "other"` (mirrors ACP's
+# `OTHER_AUTHORITY_HOST_TOOLS` so non-owner turns never see privileged host tools).
+OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
+    "remember",
+    "forget",
+    "recall",
+    "act",
+    "send",
+    "react",
+    "set_presence",
+    "commons",
+    "end_turn_silent",
+})
+
+
 class Session:
     """Single-brain persistent chat backed directly by one TaskRun lifecycle."""
 
     def __init__(self, identity, chat, tasks=None, *, session=None, max_calls=20, context_chars=48000,
                  chats=None, place=None, bound_place=None, actor=None, runner_factory=None,
-                 idle_hibernate_seconds=DEFAULT_HIBERNATE_SECONDS):
+                 idle_hibernate_seconds=DEFAULT_HIBERNATE_SECONDS, mode: str = "auto"):
         self.identity, self.chat = identity, chat
         self.tasks = tasks  # retained only as an optional legacy parameter (unused in single-brain mode)
         self._owns_chats = chats is None
@@ -572,6 +587,7 @@ class Session:
         self.startup_timeout = 60.0
         self.whose = "owner"
         self.authority = "owner"
+        self.mode = str(mode or "auto")
         self._job_kind = "owner"
         self.notes = None
         self.assemble_context = None
@@ -775,7 +791,18 @@ class Session:
 
     def _uses_native_tools(self) -> bool:
         """Whether the active TaskRun dispatches tools via structured OpenAI `tools=[...]`."""
-        return bool(getattr(self._task_run, "uses_native_tools", False))
+        if self._task_run is not None:
+            return bool(getattr(self._task_run, "uses_native_tools", False))
+        return bool(getattr(self.chat, "uses_native_tools", False))
+
+    def _uses_structured_tools(self) -> bool:
+        """Whether this session uses structured tool calling (`life__*`) — either an ACP
+        native agent or an HTTP API model running with native tool calls."""
+        if bool(getattr(self._task_run, "native_agent", False)):
+            return True
+        if getattr(self.chat, "backend", None) == "acp":
+            return True
+        return self._uses_native_tools()
 
     def _chat_context_framing(self) -> str:
         """Pure objective conversation topology (zero domain priors)."""
@@ -1142,6 +1169,9 @@ class Session:
 
             tools[name] = _make_extra(name, fn)
 
+        if self.authority == "other":
+            tools = {k: v for k, v in tools.items() if k in OTHER_AUTHORITY_LIFE_TOOLS}
+
         for name, fn in tools.items():
             meta = _LIFE_TOOL_METADATA.get(name)
             if meta is None:
@@ -1173,6 +1203,25 @@ class Session:
                 )
             out["browser"] = self._browser_bridge.tools()
         return out
+
+    def set_mode(self, mode: str) -> None:
+        """Synchronize a live chat execution mode change (`plan | ask | auto | full`) onto
+        this session, its `BrowserTools` bridge, and any currently running conversation runner."""
+        normalized = str(mode or "auto").strip().lower() or "auto"
+        with self._lock:
+            self.mode = normalized
+            run = self._task_run
+        if run is not None:
+            setter = getattr(run, "set_mode", None)
+            if callable(setter):
+                try:
+                    setter(normalized)
+                except Exception:
+                    pass
+            try:
+                run.host_tools = self._host_tools(run)
+            except Exception:
+                pass
 
     def _close_browser_bridge(self) -> None:
         bridge = self._browser_bridge
@@ -1277,7 +1326,10 @@ class Session:
                 run, prepare_env, release_env = self._build_local_run(kept)
 
             run.turn_whose = self.whose
-            run.allow_native_python = not bool(self.place is not None and self.place.get("others"))
+            run.authority = self.authority
+            run.chat_mode = self.mode
+            in_shared = bool(self.place is not None and self.place.get("others")) or self.authority == "other"
+            run.allow_native_python = not in_shared
             run.spending_source = {"kind": "chat", "id": self.id}
             run.system_extra = self._static_system
             run.turn_context = self._turn_context

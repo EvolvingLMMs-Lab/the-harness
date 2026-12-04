@@ -31,6 +31,18 @@ class _EmbodimentText(Mapping):
 EMBODIMENT_TEXT = _EmbodimentText()
 
 
+def strip_clock_header(tctx: str) -> tuple[str, str]:
+    """Split a leading `Current time: ...` line from the stable body of `turn_context`
+    so per-minute clock ticks do not re-inject unchanged multi-KB context into history."""
+    text = str(tctx or "").strip()
+    if not text:
+        return "", ""
+    first, sep, rest = text.partition("\n")
+    if first.startswith("Current time:"):
+        return first.strip(), rest.strip() if sep else ""
+    return "", text
+
+
 def image_parts(images: dict, cameras) -> list[dict]:
     """The images of `cameras` among `images`, each after a line with its name."""
     parts = []

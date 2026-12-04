@@ -79,6 +79,15 @@ class LibraryApi:
     def _learning(self) -> bool:
         return (self._given.get("settings") or {}).get("learn") == "on"
 
+    def _frozen_reason(self) -> str:
+        ns = getattr(self._session, "namespace", None)
+        if isinstance(ns, dict) and "life" in ns:
+            return (
+                "this resident agent learns through life__learn_skill(...) / life.learn_skill(...), "
+                "not library.propose(...): call life__learn_skill (or life.learn_skill) instead"
+            )
+        return "learning is off in this run: the library is frozen"
+
     def propose(self, kind, name, text, test=None, summary="", attachments=None, max_seconds=TEST_SECONDS,
                 setup=None):
         """Store a note, memory, skill or rule proposal. A skill needs a test and stays
@@ -88,7 +97,7 @@ class LibraryApi:
         setup is stored with the test for the verifier. Attachments are {filename: bytes}.
         Returns {"ok", "evidence", "version", "queued"} or {"ok": False, "reason"}."""
         if not self._learning:
-            return {"ok": False, "reason": "learning is off in this run: the library is frozen"}
+            return {"ok": False, "reason": self._frozen_reason()}
         try:
             # The learner's checks (its kind, its name, ...), here before the test acts (the
             # host checks again).
@@ -123,7 +132,7 @@ class LibraryApi:
         texts stay in the library's history. Returns {"ok", "version"} or {"ok": False,
         "reason"}."""
         if not self._learning:
-            return {"ok": False, "reason": "learning is off in this run: the library is frozen"}
+            return {"ok": False, "reason": self._frozen_reason()}
         try:
             retired = self._ask("retire", kind=kind, name=name, why=why)
         except (ValueError, RuntimeError) as error:

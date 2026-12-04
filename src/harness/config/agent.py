@@ -611,7 +611,7 @@ def resolve_agent(agent=None, *, model=None, deploy=None, strict: bool = False, 
     # every machine. Strictness is about the machine: the services the agent names were
     # checked above; a skill named in skills.names that cannot run is the one more error.
     resolution = resolve(requested, available_services(model_services(runtime, {"main": main, "verifier": verifier})),
-                         embodiment=embodiment)
+                         embodiment=embodiment, disabled=set(skills.get("disable", ())))
     named = {skill: why for skill, why in resolution.dropped.items()
              if skill in set(skills.get("names") or ()) | set(skills.get("enable", ()))}
     if strict and named:

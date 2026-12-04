@@ -70,7 +70,7 @@ from harness.runtime.status import ERROR, FINISHED, IDLE, PAUSED, RUNNING, STATU
 from harness.runtime.learning.active import sandbox_of
 from harness.runtime.reactive.tree import told as tree_told
 from harness.runtime.decision.messages import (chunk_messages_by_tokens, clear_results, latest, recent_start,
-                                               strip_prior_turn_reasoning, tokens as message_tokens)
+                                               strip_clock_header, strip_prior_turn_reasoning, tokens as message_tokens)
 from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
 from harness.runtime.decision.protocol import (DIRECT_KINDS, KINDS, ProtocolError, looks_like_action,
                                                parse_reply, wait_check, wait_seconds)
@@ -271,9 +271,13 @@ class TaskRun:
         self.turn_context = None
         self._frozen_system_extra: str | None = None
         self._last_turn_context: str = ""
+        self._last_turn_context_body: str = ""
+        self._last_turn_clock: str = ""
         self.on_live = None
         self.on_turn_done = None
         self.turn_whose = "owner"
+        self.authority = str(config.runtime.get("authority") or "owner")
+        self.chat_mode = str(config.runtime.get("chat_mode") or "auto")
         self.spending_source = None
         self.approval_handler = None
         self._silent_done_note: str | None = None
@@ -453,13 +457,27 @@ class TaskRun:
                     tctx = str(self.turn_context() or "").strip()
                 except Exception:
                     tctx = ""
-                if sender == "internal":
-                    if tctx and tctx != self._last_turn_context:
+                if tctx:
+                    clock_line, body = strip_clock_header(tctx)
+                    body_changed = (
+                        body != self._last_turn_context_body
+                        or (not body and tctx != self._last_turn_context)
+                    )
+                    force_full = sender != "internal" and getattr(self, "turn_whose", "owner") != "owner"
+                    if body_changed or force_full:
                         self._last_turn_context = tctx
-                        model_text = f"{tctx}\n\n{text}" if text else tctx
-                elif tctx and (tctx != self._last_turn_context or getattr(self, "turn_whose", "owner") != "owner"):
-                    self._last_turn_context = tctx
-                    model_text = f"[Current context]\n{tctx}\n\n---\n\n{text}" if text else f"[Current context]\n{tctx}"
+                        self._last_turn_context_body = body
+                        self._last_turn_clock = clock_line
+                        if sender == "internal":
+                            model_text = f"{tctx}\n\n{text}" if text else tctx
+                        else:
+                            model_text = f"[Current context]\n{tctx}\n\n---\n\n{text}" if text else f"[Current context]\n{tctx}"
+                    elif clock_line and clock_line != self._last_turn_clock:
+                        self._last_turn_clock = clock_line
+                        if sender == "internal":
+                            model_text = f"{clock_line}\n\n{text}" if text else clock_line
+                        else:
+                            model_text = f"[Current context]\n{clock_line}\n\n---\n\n{text}" if text else f"[Current context]\n{clock_line}"
             self._put("message", NEXT, (sender, model_text, parts))
 
     def pause(self) -> None:
@@ -490,6 +508,28 @@ class TaskRun:
             self._condition.notify_all()
         if kernel is not None:
             kernel.resume()
+
+    def set_mode(self, mode: str) -> None:
+        """Live-update the conversation execution mode (`plan | ask | auto | full`) on a
+        running TaskRun without restarting the conversation or kernel."""
+        normalized = str(mode or "auto").strip().lower() or "auto"
+        with self._condition:
+            self.chat_mode = normalized
+            runtime = dict(self.config.runtime)
+            runtime["chat_mode"] = normalized
+            granted = [g for g in (runtime.get("granted") or ()) if g != "*"]
+            if normalized == "full" and getattr(self, "authority", "owner") == "owner":
+                granted.append("*")
+            if granted:
+                runtime["granted"] = granted
+            else:
+                runtime.pop("granted", None)
+            self.config.runtime = runtime
+            self._frozen_system_extra = None
+        programs = getattr(self, "programs", None)
+        if programs is not None and hasattr(programs, "granted"):
+            with programs._lock:
+                programs.granted.clear()
 
     def set_model(self, model: str | None = None, reasoning_effort: str | None = None) -> dict:
         """Change the main model (another id of its provider) or its reasoning effort (EFFORTS,
@@ -1287,7 +1327,11 @@ class TaskRun:
     def _environment_request(self, request):
         """A program asks for another environment, to give one back, or for sub-agents
         (skills/environments): answered through the kernel."""
-        if self.environments is None:
+        if getattr(self, "authority", "owner") == "other":
+            answer = {"error": "beyond its authority: non-owner chats cannot attach environments"}
+        elif getattr(self, "chat_mode", "auto") == "plan":
+            answer = {"error": "Plan mode is read-only; switch to Ask, Auto, or Full Access to attach environments"}
+        elif self.environments is None:
             answer = {"error": "this conversation cannot take another environment"}
         else:
             answer = self.environments.handle(request)
@@ -2014,6 +2058,11 @@ class TaskRun:
                 # Old learned programs may still call this. The traced result is the only tally.
                 return {"value": None}
             if learning is None and request.get("action") in ("admit", "grade", "retire"):
+                if (isinstance(self.host_tools, dict) and "life" in self.host_tools) or self.config.runtime.get("resident"):
+                    raise ValueError(
+                        "this resident agent learns through life__learn_skill(...) / life.learn_skill(...), "
+                        "not library.propose(...): call life__learn_skill (or life.learn_skill) instead"
+                    )
                 raise ValueError("learning is off in this run: the library is frozen")
             learner = self._learner()
             value = learner.handle(request, source=learner.settings["trigger"],
@@ -2107,7 +2156,11 @@ class TaskRun:
         takes long; the kernel's notes must go on), answered through the kernel."""
 
         def answer():
-            if self.agents is None:
+            if getattr(self, "authority", "owner") == "other":
+                value = {"error": "beyond its authority: non-owner chats cannot start sub-agents"}
+            elif getattr(self, "chat_mode", "auto") == "plan":
+                value = {"error": "Plan mode is read-only; switch to Ask, Auto, or Full Access to delegate sub-agents"}
+            elif self.agents is None:
                 value = {"error": "this conversation cannot start sub-agents"}
             else:
                 value = self.agents.handle(self, request)
@@ -2763,6 +2816,9 @@ class TaskRun:
             self._context_tokens, self._compact_failures = 0, 0
             self._turn_compacted = True
             self._reflex_told, self._learning_told = {}, None
+            self._last_turn_context = ""
+            self._last_turn_context_body = ""
+            self._last_turn_clock = ""
             # Files below the folder are told again when a program touches them (the summary
             # does not carry them), as Claude Code reloads them on demand.
             self._instructions_told = set()
@@ -3880,6 +3936,14 @@ class TaskRun:
 
             # 3. Persistent Python kernel (`python`) — non-blocking past `grace` (Think-While-Act!)
             if name == "python":
+                if not getattr(self, "allow_native_python", True):
+                    _append_tool_result(
+                        call_id,
+                        name,
+                        json.dumps({"error": "Python execution is disabled in shared or non-owner conversations."}),
+                    )
+                    self.reason = "rejected"
+                    continue
                 code = str(args.get("code") or "")
                 if not code.strip():
                     _append_tool_result(call_id, name, json.dumps({"error": "python tool requires non-empty 'code'"}))
@@ -4068,6 +4132,11 @@ class TaskRun:
         with the program's result when it was over within the grace, else with its handle;
         the result then reaches the model when the unit ends (_unit_arrived)."""
         trace, summary = self.trace, self.summary
+        if self.uses_native_tools and not getattr(self, "allow_native_python", True):
+            trace.emit("program_refused", reason="authority_restricted")
+            self._came_to("Python execution is disabled in shared or non-owner conversations; use the available host tools or reply directly.")
+            self.reason = "rejected"
+            return None
         program = parsed.program
         if self._purpose_required and not loop.direct and not decisions.says_purpose(program):
             trace.emit("program_refused", reason="no_purpose")

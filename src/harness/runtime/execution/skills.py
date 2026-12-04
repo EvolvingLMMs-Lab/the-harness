@@ -332,23 +332,25 @@ class Resolution:
 
 
 def resolve(requested, services: set[str], *, strict: bool = False, root: Path = SKILLS_ROOT,
-            embodiment: str = "none") -> Resolution:
+            embodiment: str = "none", disabled=()) -> Resolution:
     """The requested skills that can run on this embodiment kind with these services. A
     skill is dropped when it does not run on the embodiment, a service it needs is missing
     or a skill it requires is not enabled (repeated until nothing changes); the
-    embodiment's required skills are always enabled. strict: dropping is an error
-    (evaluation runs must not run a smaller system than the one they name)."""
+    embodiment's required skills are always enabled unless explicitly listed in `disabled`.
+    strict: dropping is an error (evaluation runs must not run a smaller system than the one they name)."""
     if embodiment not in KINDS:
         raise ValueError(f"Unknown embodiment kind {embodiment!r}; kinds are {sorted(KINDS)}")
     known = load_skills(root)
-    requested = list(dict.fromkeys(requested))
+    disabled_set = set(disabled or ())
+    requested = [name for name in dict.fromkeys(requested) if name not in disabled_set]
     unknown = [name for name in requested if name not in known]
     if unknown:
         raise ValueError(f"Unknown skills {unknown}; known: {sorted(known)}")
     dropped = {name: f"does not run on the {embodiment} embodiment" for name in requested
                if embodiment not in known[name].embodiments}
     wanted = ({name for name in requested if name not in dropped}
-              | {name for name, skill in known.items() if skill.required and embodiment in skill.embodiments})
+              | {name for name, skill in known.items()
+                 if skill.required and embodiment in skill.embodiments and name not in disabled_set})
     clashes = sorted({tuple(sorted((name, other))) for name in wanted for other in known[name].conflicts
                       if other in wanted})
     if clashes:

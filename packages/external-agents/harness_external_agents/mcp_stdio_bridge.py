@@ -48,9 +48,17 @@ def _write(message: dict) -> None:
 def main() -> int:
     url = os.environ.get("HARNESS_BRIDGE_URL", "").strip()
     token = os.environ.get("HARNESS_BRIDGE_TOKEN", "").strip()
+    server_key = os.environ.get("HARNESS_BRIDGE_SERVER", "").strip()
+    server_name = os.environ.get("HARNESS_BRIDGE_NAME", "").strip() or "harness-host"
     if not url or not token:
-        sys.stderr.write("harness-host MCP bridge requires HARNESS_BRIDGE_URL and HARNESS_BRIDGE_TOKEN\n")
+        sys.stderr.write(f"{server_name} MCP bridge requires HARNESS_BRIDGE_URL and HARNESS_BRIDGE_TOKEN\n")
         return 2
+
+    def _base_payload(action: str, **extra) -> dict:
+        payload = {"action": action, **extra}
+        if server_key:
+            payload["server"] = server_key
+        return payload
 
     stream = getattr(sys.stdin, "buffer", sys.stdin)
     for raw in stream:
@@ -85,7 +93,7 @@ def main() -> int:
                 "result": {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "harness-host", "version": "1"},
+                    "serverInfo": {"name": server_name, "version": "1"},
                 },
             })
             continue
@@ -96,13 +104,20 @@ def main() -> int:
 
         if method == "tools/list":
             try:
-                ans = _rpc(url, token, {"action": "list"})
-                _write({"jsonrpc": "2.0", "id": identifier, "result": {"tools": ans.get("tools") or []}})
+                ans = _rpc(url, token, _base_payload("list"))
+                if ans.get("error"):
+                    _write({
+                        "jsonrpc": "2.0",
+                        "id": identifier,
+                        "error": {"code": -32000, "message": str(ans["error"])},
+                    })
+                else:
+                    _write({"jsonrpc": "2.0", "id": identifier, "result": {"tools": ans.get("tools") or []}})
             except (OSError, urllib.error.URLError, ValueError) as exc:
                 _write({
                     "jsonrpc": "2.0",
                     "id": identifier,
-                    "error": {"code": -32000, "message": f"host tool bridge unavailable: {exc}"},
+                    "error": {"code": -32000, "message": f"{server_name} MCP bridge unavailable: {exc}"},
                 })
             continue
 
@@ -110,7 +125,7 @@ def main() -> int:
             name = str(params.get("name") or "")
             arguments = params.get("arguments") or {}
             try:
-                ans = _rpc(url, token, {"action": "call", "name": name, "arguments": arguments})
+                ans = _rpc(url, token, _base_payload("call", name=name, arguments=arguments))
                 if ans.get("ok"):
                     content = ans.get("content")
                     if not (isinstance(content, list) and content):
@@ -120,7 +135,7 @@ def main() -> int:
                         "id": identifier,
                         "result": {
                             "content": content,
-                            "isError": False,
+                            "isError": bool(ans.get("isError", False)),
                         },
                     })
                 else:

@@ -1396,6 +1396,9 @@ class Life:
                 raise Problem(f"no chat mode {mode!r}", "mode is plan, ask, auto or full", code="no_mode")
             target = self._chat(chat)
             self.chats.update(target, mode=mode)
+            live_session = self.sessions.get(target)
+            if live_session is not None and callable(getattr(live_session, "set_mode", None)):
+                live_session.set_mode(mode)
             self.chats.notify(target)
         elif action == "rewind":
             if seq is None:
@@ -3411,7 +3414,7 @@ class Life:
             session = Session(self.identity, self._model(chat), session=chat,
                               chats=self.chats, place=place, bound_place=meta.get("place"),
                               actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
-                              runner_factory=bound_factory)
+                              runner_factory=bound_factory, mode=self._chat_mode(chat))
             session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
                 chat, job_kind=job_kind, native_agent=native_agent
             )
@@ -3442,6 +3445,8 @@ class Life:
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
             self.sessions[chat] = session
+        else:
+            session.mode = self._chat_mode(chat)
         return session
 
     def _user_profile_populated(self) -> bool:
@@ -5213,8 +5218,12 @@ class Life:
             if job.data.get("reflex_miss"):
                 ev_kinds = {e.get("kind") for e in recent if isinstance(e, dict) and e.get("kind")}
                 if ev_kinds != {"world.ready"}:
-                    native_agent = bool(getattr(getattr(session, "_task_run", None), "native_agent", False))
-                    guide = OWNER_REACTION_NATIVE if native_agent else OWNER_REACTION
+                    uses_structured = (
+                        session._uses_structured_tools()
+                        if callable(getattr(session, "_uses_structured_tools", None))
+                        else bool(getattr(getattr(session, "_task_run", None), "native_agent", False))
+                    )
+                    guide = OWNER_REACTION_NATIVE if uses_structured else OWNER_REACTION
                     wake_meta = {
                         "reflex_miss": True,
                         "tree_outline": self.tree.describe() + "\n\n" + guide,

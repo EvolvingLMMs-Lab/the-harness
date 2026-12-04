@@ -31,10 +31,10 @@ import threading
 import time
 from typing import Any
 
-from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done
+from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
 from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
-from .tool_bridge import HostToolServer, session_meta
+from .tool_bridge import ConnectorBridgeServer, HostToolServer, session_meta
 
 CONVERSATION_FILE = "conversation.json"
 MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
@@ -64,16 +64,7 @@ _OTHER_AUTHORITY_HOST_TOOL_RE = re.compile(
 )
 
 
-def _strip_clock_header(tctx: str) -> tuple[str, str]:
-    """Split a leading `Current time: ...` line from the stable body of `turn_context`
-    so per-minute clock ticks do not re-inject unchanged multi-KB context into ACP history."""
-    text = str(tctx or "").strip()
-    if not text:
-        return "", ""
-    first, sep, rest = text.partition("\n")
-    if first.startswith("Current time:"):
-        return first.strip(), rest.strip() if sep else ""
-    return "", text
+_strip_clock_header = strip_clock_header
 
 
 def _parse_pos_int(value: Any) -> int | None:
@@ -314,6 +305,7 @@ class AcpConversationRun:
             else {}
         )
         self.mode = mode or main_cfg.get("mode") or None
+        self.chat_mode = str(mode or "auto")
         self.authority = authority
         self.argv = list(argv)
         self.environment = dict(environment) if environment is not None else None
@@ -359,6 +351,7 @@ class AcpConversationRun:
         self.secret_lookup = None
         self.library_admission = None
         self.environments = None
+        self.mcp_servers: dict[str, dict[str, Any]] = dict((getattr(config, "runtime", None) or {}).get("mcp") or {})
         self.mcp_resources = None
         self.mcp_authorize = None
         self.mcp_prepare = None
@@ -390,9 +383,13 @@ class AcpConversationRun:
         self._turn_refusals: list[dict[str, str]] = []
         self._host_tools: dict[str, Any] = {}
         # The workspace it works in, where that is no folder: its tools, and the line that says so.
+        self._workspace_tools_handle = None
         self.workspace_tools: dict[str, Any] = {}
         self.workspace_note = ""
         self._tool_server: HostToolServer | None = None
+        self._connector_bridge: ConnectorBridgeServer | None = None
+        self._session_options: list[dict] = []
+        self._session_modes: dict[str, Any] = {}
         self._replaying = False
         self._replay_buffer: list[dict[str, Any]] = []
         self._next_prompt: tuple[str, tuple[str, ...]] | None = None
@@ -679,12 +676,65 @@ class AcpConversationRun:
             return session_meta(self.agent, sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()))
         return session_meta(self.agent, ("*",))
 
+    def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:
+        if not callable(self.approval_handler):
+            return False
+        request = approval.request("irreversible", f"{server_id}: {target}", [tool])
+        self.trace.emit("physical_request", **request)
+        try:
+            accepted, reason = self.approval_handler(request)
+        except Exception as exc:
+            accepted, reason = False, str(exc)
+        self.trace.emit(
+            "physical_answer",
+            id=request["id"],
+            accepted=bool(accepted),
+            remember="once",
+            reason=str(reason or ""),
+        )
+        return bool(accepted)
+
+    def _on_connector_tool_call(
+        self, server_id: str, tool_name: str, arguments: dict, ok: bool, result: Any, error: str | None
+    ) -> None:
+        self.trace.emit(
+            "mcp_receipt",
+            server=server_id,
+            tool=tool_name,
+            arguments=dict(arguments or {}),
+            outcome="returned" if ok else "failed",
+            **({"error": error} if error else {}),
+        )
+
+    def _mcp_server_specs(self) -> list[dict[str, Any]]:
+        specs = [self._tool_server.mcp_server_spec()] if self._tool_server is not None else []
+        if self._connector_bridge is not None:
+            specs.extend(self._connector_bridge.mcp_server_specs())
+        return specs
+
     def _open_session(self) -> tuple[bool, Any]:
+        if self._tool_server is not None:
+            self._tool_server.close()
+            self._tool_server = None
+        if self._connector_bridge is not None:
+            self._connector_bridge.close()
+            self._connector_bridge = None
         self._tool_server = HostToolServer(self._merged_tools(), on_call=self._on_host_tool_call)
         shared = self._peer_pool.get(self.agent, self.argv, self.environment, self.auth_method)
         self._shared_peer = shared
         peer = shared.ensure_peer()
-        mcp_servers = [self._tool_server.mcp_server_spec()]
+        if self.authority != "other" and self.mcp_servers:
+            self._connector_bridge = ConnectorBridgeServer(
+                self.mcp_servers,
+                resources=self.mcp_resources,
+                authorize=self.mcp_authorize,
+                prepare=self.mcp_prepare,
+                directory=self.directory / "services",
+                read_only=(self.chat_mode == "plan"),
+                approve=self._approve_connector_tool,
+                on_call=self._on_connector_tool_call,
+            )
+        mcp_servers = self._mcp_server_specs()
         session_meta = self._session_meta()
 
         resumed = False
@@ -744,7 +794,7 @@ class AcpConversationRun:
             shared.register(self._session_id, self)
 
         asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
-        _, window = configure_session(
+        updated_options, window = configure_session(
             peer,
             self._session_id,
             session_answer,
@@ -756,6 +806,8 @@ class AcpConversationRun:
             asking_modes=asking_modes,
         )
         with self._lock:
+            self._session_options = list(updated_options or ())
+            self._session_modes = dict(session_answer.get("modes") or {}) if isinstance(session_answer, dict) else {}
             if self._window is None and window is not None:
                 self._window = window
             ctx_used, ctx_win = self._context_used, self._window
@@ -830,6 +882,9 @@ class AcpConversationRun:
         if self._tool_server is not None:
             self._tool_server.close()
             self._tool_server = None
+        if self._connector_bridge is not None:
+            self._connector_bridge.close()
+            self._connector_bridge = None
 
     # -- prompt building & turn execution ------------------------------------------------
 
@@ -1301,7 +1356,7 @@ class AcpConversationRun:
         with self._lock:
             self._context_used = None
         peer = shared.ensure_peer()
-        mcp_servers = [self._tool_server.mcp_server_spec()] if self._tool_server else []
+        mcp_servers = self._mcp_server_specs()
         session_meta = self._session_meta()
         ans = peer.request(
             "session/new",
@@ -1399,6 +1454,52 @@ class AcpConversationRun:
         return False
 
     # -- public Session / TaskRun-compatible API -----------------------------------------
+
+    def set_mode(self, mode: str) -> None:
+        """Live-update the chat execution mode (`plan | ask | auto | full`) on a running
+        ACP conversation: refreshes workspace/connector read-only guards and toggles the
+        live ACP session between vendor `plan` and `default` modes when supported."""
+        normalized = str(mode or "auto").strip().lower() or "auto"
+        main_cfg = getattr(self.config, "main", None) or {}
+        effective_mode = "plan" if normalized == "plan" else (main_cfg.get("mode") or None)
+        with self._lock:
+            self.chat_mode = normalized
+            self.mode = effective_mode
+            handle = self._workspace_tools_handle
+            if handle is not None and hasattr(handle, "_read_only"):
+                handle._read_only = (normalized == "plan")
+                if hasattr(handle, "namespace") and callable(getattr(handle, "tools", None)):
+                    self.workspace_tools = {handle.namespace: handle.tools()}
+                if self._tool_server is not None:
+                    self._tool_server.set_tools(self._merged_tools())
+            if self._connector_bridge is not None:
+                self._connector_bridge.set_read_only(normalized == "plan")
+            shared, sid = self._shared_peer, self._session_id
+            options = list(self._session_options)
+            modes_blob = dict(self._session_modes)
+            asking_modes = RESTRICTED_MODES if self.authority == "other" else ()
+        if shared is None or not sid or shared._peer is None or shared._peer.closed:
+            return
+        try:
+            session_snapshot = {"configOptions": options, "modes": modes_blob}
+            updated_options, _ = configure_session(
+                shared._peer,
+                sid,
+                session_snapshot,
+                agent=self.agent,
+                mode=effective_mode,
+                asking_modes=asking_modes,
+            )
+            with self._lock:
+                self._session_options = list(updated_options or ())
+                if modes_blob and effective_mode:
+                    self._session_modes = {**modes_blob, "currentModeId": effective_mode}
+                elif modes_blob and modes_blob.get("currentModeId") == "plan":
+                    self._session_modes = {**modes_blob, "currentModeId": "default"}
+        except Exception:
+            # Some ACP adapters do not expose a vendor `plan` mode; Harness's own
+            # approval/read-only layer still enforces Plan mode on every tool call.
+            pass
 
     def send_message(self, text: str, *, files=()) -> None:
         file_tuple = tuple(str(f) for f in (files or ()))

@@ -120,6 +120,51 @@ class Programs:
         if level == "never":
             return decided(False, f"the user's settings never allow a program to {target} (approvals). Go on "
                                   "without it and say what you could not do.")
+        if callable(getattr(conversation, "approval_handler", None)) and (action in ("command", "write") or sensitive):
+            # Resident / host-mediated conversations route every process execution, file write,
+            # deletion, and credential read through the host's canonical safety & mode pipeline
+            # (Life._mediate_approval -> safety.check + safety.in_mode), returning "once" so
+            # live `/mode` switches take effect immediately without restarting the kernel.
+            with self._lock:
+                granted = (action, key) in self.granted
+            host_req: dict = {"target": what}
+            if action == "command":
+                host_req.update(kind="execute", command=what)
+                if sensitive:
+                    host_req["sensitive"] = sensitive
+            elif action == "write" and sensitive == "deleting":
+                host_req.update(kind="delete", path=key, sensitive="deleting")
+            elif action == "write":
+                host_req.update(kind="edit", path=what)
+                if sensitive:
+                    host_req["sensitive"] = sensitive
+            elif sensitive == "credentials":
+                host_req.update(kind="read", path=key, sensitive="credentials")
+            else:
+                host_req.update(kind=str(sensitive or action or "program"), sensitive=sensitive or "program")
+            if not host_req.get("sensitive") and level in ("ask_each", "ask_once_session") and not granted:
+                host_req["sensitive"] = "program"
+            with conversation._condition:
+                kernel_now, rev = conversation.kernel, conversation._revision
+            still_current = lambda: (
+                conversation.kernel is kernel_now
+                and conversation._revision == rev
+                and not conversation._pause
+                and not conversation._closing
+            )
+            accepted, reason = conversation._await_host_decision(host_req, still_current)
+            if not accepted:
+                why = reason or f"the program is not allowed to {target}"
+                trace.emit("program_permission", action=action, key=key, what=what[:300], level=level,
+                           allowed=False, asked=True, **({"sensitive": sensitive} if sensitive else {}),
+                           reason=why)
+                return {"error": why}
+            if level == "ask_once_session" and not sensitive:
+                with self._lock:
+                    self.granted.add((action, key))
+            trace.emit("program_permission", action=action, key=key, what=what[:300], level=level,
+                       allowed=True, asked=True, **({"sensitive": sensitive} if sensitive else {}))
+            return {"value": "once"}
         with self._lock:
             granted = (action, key) in self.granted
         if skips or level == "allow" or level == "ask_once_session" and granted:
@@ -137,10 +182,12 @@ class Programs:
         return decided(True, asked=True)
 
 
-def install(allowed: set, writable: list, ask, sending=()) -> None:
+def install(allowed: set, writable: list, ask, sending=(), *, check_local_writes: bool = False,
+            internal_writable=None) -> None:
     """In the kernel: before a program starts a process, connects to a host outside
     `allowed` ((host, port) of the environment's services), changes a file outside
-    `writable`, or opens a file of credentials, ask the conversation: `ask(action=, key=,
+    `writable` (or any file when `check_local_writes` is True, except `internal_writable`),
+    or opens a file of credentials, ask the conversation: `ask(action=, key=,
     what=, sensitive=)` gives "session" or "once", None when the question was interrupted,
     and raises ValueError with the reason when the step may not be. The harness's own
     threads (those alive now: they serve the answers) are not asked. `sending`: globs of
@@ -157,7 +204,7 @@ def install(allowed: set, writable: list, ask, sending=()) -> None:
     def real(path) -> str:
         return os.path.normcase(os.path.realpath(os.fsdecode(path)))
 
-    roots = tuple(dict.fromkeys(real(path) for path in writable))
+    roots = () if check_local_writes else tuple(dict.fromkeys(real(path) for path in writable))
 
     def resolve():
         for host, port in allowed:
@@ -197,8 +244,15 @@ def install(allowed: set, writable: list, ask, sending=()) -> None:
         resolved = real(path)
         if "__pycache__" in resolved.split(os.sep):
             return None   # the interpreter's own compiled modules
+        extra_roots = ()
+        if callable(internal_writable):
+            try:
+                extra_roots = tuple(real(p) for p in (internal_writable() or ()) if p)
+            except Exception:
+                extra_roots = ()
+        all_roots = roots + extra_roots
         return None if any(resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep)
-                           for root in roots) else resolved
+                           for root in all_roots) else resolved
 
     def touches(line, cwd) -> str | None:
         """The sensitive step a command line is: "credentials" when it names a file of

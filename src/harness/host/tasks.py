@@ -320,7 +320,7 @@ class TaskHost:
         return {"ok": True, "detail": f"answered in {tried['seconds']} s", "seconds": tried["seconds"], **self._named(entry)}
 
     def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None,
-               agents=None, environments: bool = True):
+               agents=None, environments: bool = True, resident: bool = False):
         """The configuration (TaskConfig) of an assistant conversation with the user's model (or
         `model`, another id of the same provider) and settings, in a workspace of `kind`
         (default: the kind a package preselects), of a package's `profile` (profiles()); its endpoint is
@@ -366,6 +366,13 @@ class TaskHost:
         embodiment = bench_specs()[tree["bench"]].kind
         embodiment_config = tree.setdefault("overrides", {}).setdefault("agent", {}).setdefault(embodiment, {})
         embodiment_config["skills"] = {**embodiment_config.get("skills", {}), "enable": skills["enable"]}
+        if resident:
+            disabled = list(embodiment_config["skills"].get("disable") or ())
+            for legacy_skill in ("learning", "memory"):
+                if legacy_skill not in disabled:
+                    disabled.append(legacy_skill)
+            embodiment_config["skills"]["disable"] = disabled
+            embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), "resident": True}
         # What waits for the user in this conversation (its lock records it; the conversation's
         # confirmation follows it, confirmation_policy).
         # A conversation a user starts is not isolated: its programs run on the machine as the
@@ -978,14 +985,21 @@ class TaskHost:
         self.workspaces.require_choices(kind, runtime)
         if kind != "space" and self.workspaces.environment(kind) is None:
             self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
+        resident = bool((runtime or {}).get("identity"))
         config = self.config(None, kind, None, choice=choice, effort=reasoning_effort,
                              model_options=clean_options or None,
                              agents=(None if allow_agents else False),
-                             environments=allow_environments)
+                             environments=allow_environments,
+                             resident=resident)
         extra_rt = dict(runtime or {})
         extra_rt.setdefault("purpose", "optional")
         extra_rt.setdefault("lazy_kernel", True)
+        extra_rt["chat_mode"] = str(mode or "auto")
+        extra_rt["authority"] = str(authority or "owner")
         config.runtime = {**config.runtime, **extra_rt}
+        if authority == "other":
+            config.runtime["isolation"] = True
+            config.runtime.pop("mcp", None)
         if library is not None:
             from harness.runtime.learning.learner import settings as library_settings
             library_settings(library)
@@ -1005,11 +1019,17 @@ class TaskHost:
             run = factory(config, directory, cwd=Path(resolved_folder) if own_folder else directory / "workspace",
                           restore=restore, authority=authority, mode=mode)
             run.account = account
+            run.chat_mode = str(mode or "auto")
             run.workspace_kind = kind
             run.workspace_options = options
             run.session_metadata = {"workspace": metadata} if metadata else {}
             if authority == "other":
                 return run, (lambda: None), (lambda: None)
+            run.mcp_servers = dict(config.runtime.get("mcp") or {})
+            run.mcp_resources = self._mcp_resources
+            run.mcp_authorize = self.authorize_mcp
+            run.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
+                                    for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
             if self._has_browser_provider():
                 browser_dir = Path(directory) / "environments" / "browser"
                 run.browser_acquirer = lambda: self.acquire_environment(server, lease_key, "browser", browser_dir)
@@ -1017,6 +1037,7 @@ class TaskHost:
                 server, lease_key, kind, options, runtime=extra_rt, read_only=mode == "plan",
                 approve=lambda request: run.approval_handler(request) if callable(run.approval_handler)
                 else (False, "nobody is there to ask"))
+            run._workspace_tools_handle = tools
             run.workspace_tools = {tools.namespace: tools.tools()} if tools is not None else {}
             return run, (lambda: None), (tools.close if tools is not None else lambda: None)
 
@@ -1027,6 +1048,8 @@ class TaskHost:
                                restore=restore, **models)
 
         conversation.account = account
+        conversation.authority = str(authority or "owner")
+        conversation.chat_mode = str(mode or "auto")
         conversation.workspace_kind = kind
         conversation.workspace_options = options
         conversation.secret_lookup = self.credentials.secret
