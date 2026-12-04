@@ -389,7 +389,7 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
     {
         "name": "dreaming",
         "parent": "learning_evolution",
-        "order": 100.0,
+        "order": 300.0,  # after quiet_review: a chat is reviewed before everything is consolidated
         "kind": "leaf",
         "invariant": "soft",
         "about": "unconsolidated experience accumulated while not busy -> merge memory, audit tree & skills, write DREAMS.md",

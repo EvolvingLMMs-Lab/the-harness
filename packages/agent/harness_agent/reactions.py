@@ -1103,6 +1103,11 @@ class Tree:
                     cand["when"] = deepcopy(canon["when"])
                     cand["about"] = canon["about"]
                     modified = True
+                # The earlier builtin ran before quiet_review. Upgrade order so pending chat
+                # reviews run before consolidation, with zero hardcoded cooldown.
+                if cand.get("when") == canon["when"] and cand.get("order") == 100.0:
+                    cand["order"] = canon["order"]
+                    modified = True
             elif name == "unhandled_world":
                 if (
                     cand.get("decorator") == {"cooldown": 120.0}
@@ -1184,6 +1189,18 @@ class Tree:
                 seen.add(node["name"])
                 out.append(node)
         return out
+
+    def context_of(self, action: str) -> list[str]:
+        """Names of the nodes that answer the action `action` (a skill that runs), in tree order."""
+        def names(expr) -> bool:
+            if isinstance(expr, dict):
+                wanted = expr.get("action")
+                if wanted == action or (isinstance(wanted, (list, tuple)) and action in wanted):
+                    return True
+                return any(names(value) for value in expr.values())
+            return isinstance(expr, list) and any(names(item) for item in expr)
+
+        return [node["name"] for node in self.data["nodes"] if names(node.get("when"))]
 
     def path_of(self, name: str) -> list[str]:
         parts: list[str] = []

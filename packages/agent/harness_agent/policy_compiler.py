@@ -309,6 +309,22 @@ class PolicyCompiler:
         )
         return {"ok": True, "node": row, "replay": gate}
 
+    def _internal(self, kind: str, rows=()) -> bool:
+        return kind in self.life._INTERNAL_KINDS or any(r.get("scope") == "internal" for r in rows)
+
+    def _drop_internal_mutes(self) -> None:
+        """Remove silence filters compiled earlier for the agent's own internal events."""
+        for node in list(self.life.tree.data.get("nodes", ())):
+            if (
+                (node.get("origin") or {}).get("compiler") == "policy_compiler"
+                and (node.get("do") or {}).get("nothing")
+                and self._internal(str((node.get("when") or {}).get("event") or ""))
+            ):
+                try:
+                    self.life.tree.evolve(authority="own", op="remove", name=node["name"])
+                except (ValueError, TypeError):
+                    continue
+
     def distill(self) -> dict[str, Any]:
         """0-LLM deterministic distillation of `decision-trace.jsonl` during idle consolidation:
         1. Silent filter compilation: same (place, event_kind) woken >= 3 times with >= 80%
@@ -321,6 +337,7 @@ class PolicyCompiler:
         mode = self.life.learning.mode()
         if mode in ("frozen", "off"):
             return {"frozen": True, "compiled": [], "rejected": []}
+        self._drop_internal_mutes()
         traces = self.trace.read()
         if not traces:
             return {"compiled": [], "rejected": []}
@@ -350,8 +367,9 @@ class PolicyCompiler:
             if when in existing_whens:
                 continue
 
-            # Pattern 1: Repeated silence -> 0-LLM nothing filter
-            if len(rows) >= SILENT_MIN_MATCHES:
+            # Pattern 1: Repeated silence -> 0-LLM nothing filter. Only for the world: an own thread of
+            # thought, a due intention or a calendar entry that ended quietly is no noise to mute.
+            if len(rows) >= SILENT_MIN_MATCHES and not self._internal(ev_kind, rows):
                 silent = sum(1 for r in rows if r.get("decision") == "silent_done")
                 negatives = sum(1 for r in rows if r.get("feedback") == "negative")
                 if negatives == 0 and silent / len(rows) >= SILENT_MIN_RATE:

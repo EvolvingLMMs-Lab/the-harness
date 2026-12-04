@@ -5839,8 +5839,18 @@ class Life:
                                 "`Selector` subtrees via `life__tree_evolve(op='batch', ops=[...])`; "
                                 "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
                                 "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
-                                "or BT links from truncated turn titles — then end silently."
+                                "or BT links from truncated turn titles; "
+                                "(5) `skills` lists what you learned and the tree nodes that bring context when it runs "
+                                "(`context`): where one has none and your work on it left rules, styles or places worth "
+                                "having at hand, keep them as `scoped` memory and mount them on its action; many skills "
+                                "need none — then end silently."
                             ),
+                            "skills": [
+                                {"name": s["name"], "description": str(s.get("description") or "")[:200],
+                                 "context": self.tree.context_of(s["name"])}
+                                for s in self.learning.skills()
+                                if not s.get("archived") and s.get("loaded", True)
+                            ][:40],
                             "hot_memories": list(job.data.get("hot_memories") or ())[:40],
                             "scoped_memories": list(job.data.get("scoped_memories") or ())[:30],
                             "custom_tree": self.tree.describe_custom_context(),
@@ -6031,6 +6041,8 @@ class Life:
             if is_review_only:
                 with self.learning._lock:
                     self.learning._reviewing = max(0, self.learning._reviewing - 1)
+                if job.data.get("dream_only"):
+                    self.learning.consolidated()
             if is_folder_turn and before_snap is not None:
                 self._sync_turn_folder_writes(chat)
             self._turn_folder_snaps.pop(chat, None)

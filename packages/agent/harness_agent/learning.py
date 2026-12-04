@@ -447,13 +447,7 @@ class Learning:
             self._dreaming = True
             self.state["last_consolidated"] = now
             self.state["unconsolidated_turns"] = 0
-            # Keep pending reviews for freshly finished `new`/`sub` windows whose full
-            # transcript has not been reviewed yet; clear `main`/place chat review entries.
-            self.reviews = {
-                c: ts for c, ts in self.reviews.items()
-                if self.life.chats.meta(c).get("kind") in ("new", "sub")
-            }
-            self.state["pending_reviews"] = dict(self.reviews)
+            # Chats still waiting for their own review keep it: consolidation sees turn titles only.
             self.state["dreamed"] = datetime.fromtimestamp(now).date().isoformat()
             self._save()
 
@@ -467,6 +461,12 @@ class Learning:
                     self._dreaming = False
 
         threading.Thread(target=_run, daemon=True).start()
+
+    def consolidated(self) -> None:
+        """A consolidation turn ended: what it wrote itself is no new memory to consolidate."""
+        with self._lock:
+            self.state["last_consolidated_memory_rev"] = self._memory_revision()
+            self._save()
 
     def tick(self, now) -> None:
         """Evaluate due learning situations via the single canonical Behavior Tree tick."""
