@@ -175,6 +175,8 @@ def _preview_text(event: str, data: dict) -> str:
         return _compact_preview(data.get("text"))
     if event == "artifact":
         return _compact_preview(data.get("title") or data.get("name"))
+    if event == "child_chat":
+        return _compact_preview(data.get("summary") or data.get("title"))
     if event == "error" and data.get("job"):
         return _compact_preview(data.get("error"))
     if event == "approval" and data.get("state") == "waiting":
@@ -219,11 +221,13 @@ ATTACHMENT_BYTES = 20 * 1024 * 1024
 REWOUND_CHARS, REWOUND_LINES, REWOUND_MESSAGE = 12000, 60, 4000
 REWOUND_HEAD = ("The conversation before this point, as kept after the owner rewound it (anything said "
                 "after it was taken back):")
+FORKED_HEAD = ("Context forked from parent conversation (prior exchanges up to the fork point; "
+               "continue independently from here):")
 COMPACTION_KEEPS = 2   # the messages a compaction keeps as they were (session.compact)
 
 
-def rewound_summary(rows, *, earlier: str | None = None) -> str:
-    """The conversation kept by a rewind, as the summary the next turn reads: the summary of
+def rewound_summary(rows, *, earlier: str | None = None, head: str = REWOUND_HEAD) -> str:
+    """The conversation kept by a rewind or fork, as the summary the next turn reads: the summary of
     the last compaction kept (else `earlier`, one whose record was pruned before all kept
     records), then the owner's messages and the replies the compaction kept and after it,
     newest kept when it is long; empty when nothing was said."""
@@ -245,12 +249,12 @@ def rewound_summary(rows, *, earlier: str | None = None) -> str:
             dialogue.append(f"[assistant] {text[:REWOUND_MESSAGE]}")
     base_part = f"Earlier summary: {base[:4000]}" if base else ""
     dialogue = dialogue[-REWOUND_LINES:]
-    budget = REWOUND_CHARS - len(REWOUND_HEAD) - len(base_part) - 2
+    budget = REWOUND_CHARS - len(head) - len(base_part) - 2
     while dialogue and sum(len(line) + 1 for line in dialogue) > budget:
         dialogue.pop(0)
     if not base_part and not dialogue:
         return ""
-    return "\n".join([REWOUND_HEAD, *([base_part] if base_part else []), *dialogue])
+    return "\n".join([head, *([base_part] if base_part else []), *dialogue])
 
 
 class Chats:
@@ -571,16 +575,103 @@ class Chats:
             save(path, meta)
             return meta
 
-    def new(self, title="New chat", *, title_source=None) -> str:
+    def new(
+        self,
+        title="New chat",
+        *,
+        title_source=None,
+        parent_chat=None,
+        spawned_from=None,
+        created_by=None,
+        spawn_mode=None,
+        forked_from_seq=None,
+        notify_parent=None,
+        batch_id=None,
+    ) -> str:
         """A chat for one piece of work, kept in the list afterwards. Where it works (a place
         the owner connected, or an isolated copy of a project) is given to it afterwards
-        (Life.work_in)."""
+        (Life.work_in). Optional `parent_chat` nests this chat as a sub-window under an existing
+        private conversation."""
         chat = "chat-" + uuid.uuid4().hex[:10]
         src = title_source if title_source in TITLE_SOURCES else (
             "default" if str(title or "").strip() in DEFAULT_TITLES else "user"
         )
         self.ensure(chat, kind="new", title=title or "New chat", title_source=src)
+        extra = {}
+        if parent_chat:
+            extra["parent_chat"] = str(parent_chat)
+        if spawned_from:
+            extra["spawned_from"] = str(spawned_from)
+        if created_by in ("agent", "owner"):
+            extra["created_by"] = created_by
+        if spawn_mode in ("fresh", "fork"):
+            extra["spawn_mode"] = spawn_mode
+        if forked_from_seq is not None:
+            try:
+                extra["forked_from_seq"] = int(forked_from_seq)
+            except (TypeError, ValueError):
+                pass
+        if notify_parent in ("on_done", "on_all_done", "note", "none"):
+            extra["notify_parent"] = notify_parent
+        if batch_id:
+            extra["batch_id"] = str(batch_id)
+        if extra:
+            self.update(chat, **extra)
         return chat
+
+    def seed_fork_context(self, source_chat: str, target_chat: str, *, through_seq: int | None = None) -> int | None:
+        """Copy a bounded summary of `source_chat` (up to `through_seq`, or latest) into
+        `target_chat`'s initial `state.json` so a forked window continues with prior context."""
+        src = self._known(source_chat)
+        dst = self._known(target_chat)
+        self._ensure_migrated(src)
+        with self._lock:
+            conn = self._db()
+            if through_seq is not None:
+                raw_rows = conn.execute(
+                    "SELECT seq, event, time, payload FROM records "
+                    "WHERE chat = ? AND seq <= ? ORDER BY seq ASC",
+                    (src, int(through_seq)),
+                ).fetchall()
+            else:
+                raw_rows = conn.execute(
+                    "SELECT seq, event, time, payload FROM records "
+                    "WHERE chat = ? ORDER BY seq ASC",
+                    (src,),
+                ).fetchall()
+            kept_rows = []
+            for rseq, rev, rts, rpayload in raw_rows:
+                rec = _slim_row(int(rseq), str(rev), rts, rpayload, slim=False)
+                if rec is not None:
+                    kept_rows.append(rec)
+            earlier = None
+            src_state = read(self.folder(src) / "state.json", None)
+            if isinstance(src_state, dict) and self.meta(src).get("pruned_before"):
+                cur_sum = str(src_state.get("summary") or "")
+                if cur_sum and not cur_sum.startswith(REWOUND_HEAD):
+                    earlier = cur_sum
+            summary = rewound_summary(kept_rows, earlier=earlier, head=FORKED_HEAD)
+            resolved_seq = int(through_seq) if through_seq is not None else (
+                int(kept_rows[-1]["seq"]) if kept_rows else None
+            )
+            dst_folder = self.folder(dst)
+            dst_folder.mkdir(parents=True, exist_ok=True)
+            dst_state_path = dst_folder / "state.json"
+            state = read(dst_state_path, None) if dst_state_path.exists() else None
+            if not isinstance(state, dict):
+                state = {
+                    "schema": 1,
+                    "identity": getattr(self.identity, "id", None),
+                    "messages": [],
+                    "summary": "",
+                    "pending": None,
+                    "usage": {"model_calls": 0, "cost_usd": 0.0},
+                }
+            state["summary"] = summary
+            save(dst_state_path, state)
+            if resolved_seq is not None:
+                self.update(dst, forked_from_seq=resolved_seq, spawn_mode="fork")
+            return resolved_seq
 
     def update(self, chat, **values) -> dict:
         with self._lock:
@@ -747,9 +838,18 @@ class Chats:
             approval_counts[cid] = approval_counts.get(cid, 0) + 1
             if cid not in approval_preview:
                 approval_preview[cid] = _compact_preview(item.get("what") or item.get("verb") or "")
+        all_ids = self.ids()
+        metas = {cid: self.meta(cid) for cid in all_ids}
+        child_counts: dict[str, int] = {}
+        for cid, m in metas.items():
+            if bool(m.get("archived")):
+                continue
+            parent = m.get("parent_chat")
+            if parent and parent in metas:
+                child_counts[parent] = child_counts.get(parent, 0) + 1
         rows = []
-        for chat in self.ids():
-            meta = self.meta(chat)
+        for chat in all_ids:
+            meta = metas[chat]
             if bool(meta.get("archived")) != bool(archived):
                 continue
             match = None
@@ -762,9 +862,20 @@ class Chats:
             acount = approval_counts.get(chat, 0)
             waiting = "approval" if acount > 0 else meta.get("waiting")
             preview = approval_preview.get(chat) or self._last_preview(chat, meta)
+            parent_chat = meta.get("parent_chat") or None
+            if parent_chat and parent_chat not in metas:
+                parent_chat = None
             rows.append({"chat": chat, "kind": meta.get("kind"), "title": meta.get("title") or chat,
                          "title_source": meta.get("title_source") or "user",
                          "place": meta.get("place"), "thing": meta.get("thing"),
+                         "parent_chat": parent_chat,
+                         "spawned_from": meta.get("spawned_from") or None,
+                         "created_by": meta.get("created_by") or "owner",
+                         "spawn_mode": meta.get("spawn_mode") or None,
+                         "forked_from_seq": meta.get("forked_from_seq"),
+                         "notify_parent": meta.get("notify_parent") or None,
+                         "owner_joined": bool(meta.get("owner_joined")),
+                         "children_count": child_counts.get(chat, 0),
                          "created": created, "updated": updated,
                          "unread": int(meta.get("unread") or 0), "waiting": waiting,
                          "approval_count": acount,
@@ -940,6 +1051,14 @@ class Chats:
             raise Problem("the main conversation cannot be deleted", "it is where you and it talk; other chats "
                           "can be deleted", code="main_chat")
         with self._lock:
+            # Reparent any child windows so deleting a parent never leaves dangling parent_chat links.
+            for other in self.ids():
+                if other == target:
+                    continue
+                other_meta = self.meta(other)
+                if other_meta.get("parent_chat") == target:
+                    other_meta["parent_chat"] = None
+                    save(self.folder(other) / "meta.json", other_meta)
             conn = self._db()
             conn.execute("DELETE FROM records WHERE chat = ?", (target,))
             conn.execute("DELETE FROM migrated_legacy WHERE chat = ?", (target,))
@@ -1086,13 +1205,15 @@ class Chats:
             err_val = _compact_preview(data.get("error"), 140) if (event == "error" and data.get("job")) else (
                 "" if event in ("user", "reply") else None
             )
-            if inc_unread or bump_updated or mark_turns or preview or plan_flag is not None or err_val is not None:
+            owner_join = bool(event == "user" and data.get("from_owner"))
+            if inc_unread or bump_updated or mark_turns or preview or plan_flag is not None or err_val is not None or owner_join:
                 meta = self.meta(chat)
                 need_turns = mark_turns and not meta.get("has_turns")
                 need_preview = bool(preview) and meta.get("preview") != preview
                 need_plan = plan_flag is not None and bool(meta.get("needs_plan_approval")) != plan_flag
                 need_err = (err_val is not None) and ((meta.get("last_error") or "") != err_val)
-                if inc_unread or bump_updated or need_turns or need_preview or need_plan or need_err:
+                need_join = owner_join and meta.get("created_by") == "agent" and not meta.get("owner_joined")
+                if inc_unread or bump_updated or need_turns or need_preview or need_plan or need_err or need_join:
                     changed = {**meta}
                     if inc_unread:
                         changed["unread"] = int(meta.get("unread") or 0) + 1
@@ -1109,6 +1230,8 @@ class Chats:
                         changed["needs_plan_approval"] = plan_flag
                     if need_err:
                         changed["last_error"] = err_val or None
+                    if need_join:
+                        changed["owner_joined"] = True
                     save(folder / "meta.json", changed)
             self.notify(chat)
             return row

@@ -74,8 +74,19 @@ class Scope:
         return "/".join(self.path)
 
 
-def scope_of(chat_id: str, meta: dict | None) -> Scope:
-    """Derive the canonical Scope for `chat_id` from its persisted chat metadata."""
+def scope_of(
+    chat_id: str,
+    meta: dict | None,
+    *,
+    lookup: Callable[[str], dict | None] | None = None,
+    _seen: frozenset[str] = frozenset(),
+) -> Scope:
+    """Derive the canonical Scope for `chat_id` from its persisted chat metadata.
+
+    When `lookup` is supplied and `meta["parent_chat"]` names a private parent chat, the
+    scope path extends the parent's path (`parent.path + ("thread:<chat_id>",)`), preserving
+    Axiom 1 downward read visibility and direct parent reporting for nested sub-windows.
+    """
     info = meta if isinstance(meta, dict) else {}
     kind = str(info.get("kind") or ("main" if chat_id == MAIN else "new"))
     place = str(info.get("place") or "").strip() or None
@@ -111,6 +122,26 @@ def scope_of(chat_id: str, meta: dict | None) -> Scope:
             autonomous=True,
             shared=False,
         )
+    parent_chat = str(info.get("parent_chat") or "").strip() or None
+    if parent_chat and lookup is not None and parent_chat not in _seen and len(_seen) < 8:
+        parent_meta = lookup(parent_chat)
+        if isinstance(parent_meta, dict):
+            parent_scope = scope_of(
+                parent_chat,
+                parent_meta,
+                lookup=lookup,
+                _seen=_seen | {chat_id},
+            )
+            if parent_scope.domain == "private":
+                return Scope(
+                    chat_id=chat_id,
+                    domain="private",
+                    path=parent_scope.path + (f"thread:{chat_id}",),
+                    kind=kind,
+                    place=place,
+                    autonomous=False,
+                    shared=False,
+                )
     # User-started `new` (or read-only `earlier`) thread: strictly reactive-only.
     path = ("identity", f"place:{place}", f"thread:{chat_id}") if place else ("identity", f"thread:{chat_id}")
     return Scope(
@@ -122,6 +153,24 @@ def scope_of(chat_id: str, meta: dict | None) -> Scope:
         autonomous=False,
         shared=False,
     )
+
+
+def nesting_depth(chat_id: str, lookup: Callable[[str], dict | None]) -> int:
+    """Count explicit `parent_chat` nesting hops above `chat_id` (0 for top-level chats)."""
+    depth = 0
+    seen = {chat_id}
+    cur = chat_id
+    while depth < 8:
+        meta = lookup(cur)
+        if not isinstance(meta, dict):
+            break
+        parent = str(meta.get("parent_chat") or "").strip()
+        if not parent or parent in seen:
+            break
+        seen.add(parent)
+        depth += 1
+        cur = parent
+    return depth
 
 
 def place_scope(place_id: str) -> Scope:
@@ -158,6 +207,8 @@ def parent_scope_chat(scope: Scope, find_place_chat: Callable[[str], str | None]
     parent_path = scope.path[:-1]
     if parent_path == ("identity",):
         return MAIN
+    if parent_path[-1].startswith("thread:"):
+        return parent_path[-1].split(":", 1)[1]
     if len(parent_path) == 2 and parent_path[1].startswith("place:"):
         pid = parent_path[1].split(":", 1)[1]
         return find_place_chat(pid) or MAIN

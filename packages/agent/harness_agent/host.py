@@ -775,24 +775,56 @@ def opened(server, body):
 
 
 def new_chat(server, body):
-    """POST {title, place, isolation, mode, model, effort, model_options}: a new chat; with `place`
-    it works there from the start (Life.work_in: a connected folder, browser or desktop; `isolation`
-    "worktree": in an isolated copy of the project); `mode` is auto, plan, ask or full."""
+    """POST {title, place, isolation, mode, model, effort, model_options, parent_chat, fork, fork_from_seq, prompt}:
+    a new chat (or nested sub-window when `parent_chat` is set); with `place` it works there from
+    the start (Life.work_in: a connected folder, browser or desktop; `isolation` "worktree": in an
+    isolated copy of the project); `mode` is auto, plan, ask or full."""
     found = _life(server, body)
-    chat = found.chats.new(body.get("title") or "New chat", title_source=body.get("title_source"))
+    parent_chat = str(body.get("parent_chat") or "").strip() or None
+    if parent_chat:
+        if parent_chat not in found.chats.ids():
+            raise Problem(f"no parent chat {parent_chat!r}", "choose an existing conversation", code="no_chat")
+        if found.scope(parent_chat).domain != "private":
+            raise Problem("cannot nest a private sub-window under an external chat",
+                          "start a standalone conversation instead", code="invalid_parent")
+    fork = bool(body.get("fork") or body.get("spawn_mode") == "fork" or body.get("fork_from_seq") is not None)
+    fork_source = str(body.get("fork_from_chat") or parent_chat or "").strip() or None
+    fork_seq = body.get("fork_from_seq")
+    if fork and not fork_source:
+        raise Problem("fork requires parent_chat or fork_from_chat", "choose a conversation to fork from", code="no_chat")
+    if fork_source and fork_source not in found.chats.ids():
+        raise Problem(f"no chat {fork_source!r}", "choose an existing conversation", code="no_chat")
+    target_place = body.get("place")
+    if not target_place and parent_chat:
+        target_place = found.chats.meta(parent_chat).get("place")
+    chat = found.chats.new(
+        body.get("title") or "New chat",
+        title_source=body.get("title_source"),
+        parent_chat=parent_chat,
+        created_by="owner",
+        spawn_mode="fork" if fork else None,
+        forked_from_seq=fork_seq,
+    )
     try:
         if body.get("mode") in ("plan", "ask", "auto", "full"):
             found.chats.update(chat, mode=body["mode"])
         if body.get("model") or body.get("effort") or body.get("model_options"):
             found.chat_change(chat, "model", model=body.get("model"),
                               effort=body.get("effort"), model_options=body.get("model_options"))
-        if body.get("place"):
-            found.work_in(chat, body["place"], body.get("isolation"),
+        if target_place:
+            found.work_in(chat, target_place, body.get("isolation"),
                           base_branch=body.get("base_branch"), worktree_path=body.get("worktree_path"))
+        if fork and fork_source:
+            found.chats.seed_fork_context(fork_source, chat, through_seq=int(fork_seq) if fork_seq is not None else None)
+            found.chats.update(chat, workspace_locked=True)
+        prompt = str(body.get("prompt") or "").strip()
+        if prompt:
+            found.say(chat, prompt, wait=False)
     except Problem:
         found.chats.delete(chat)
         raise
-    return {"chat": chat}
+    found.chats.notify()
+    return {"chat": chat, **({"parent_chat": parent_chat} if parent_chat else {})}
 
 
 def pause(server, body):

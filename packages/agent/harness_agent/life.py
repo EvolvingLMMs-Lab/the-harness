@@ -67,7 +67,17 @@ from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from .feeds import FeedWatch
 from .learning import Learning
 from .policy_compiler import PolicyCompiler
-from .scope import ActionTarget, Space, SpaceTable, Scope, can_read_scope, parent_scope_chat, resolve_action_targets, scope_of
+from .scope import (
+    ActionTarget,
+    Space,
+    SpaceTable,
+    Scope,
+    can_read_scope,
+    nesting_depth,
+    parent_scope_chat,
+    resolve_action_targets,
+    scope_of,
+)
 from .session import Interrupted, Session
 from .showcase import Showcase
 from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
@@ -79,6 +89,12 @@ INTENTIONS = 50
 NORMS_MAX = 100
 # Crash-loop cap: stop auto-resuming a chat after this many consecutive restart-resume cycles without completing.
 MAX_AUTO_RESUME_ATTEMPTS = 2
+# L4 guardrails for agent-spawned visible windows & sub-windows (`life__chat`).
+CHAT_SPAWN_MAX_DEPTH = 1
+CHAT_SPAWN_MAX_CONCURRENT_CHILDREN = 4
+CHAT_SPAWN_MAX_AGENT_ACTIVE = 8
+CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE = 2
+_CHAT_MODE_RANK = {"plan": 0, "ask": 1, "auto": 2, "full": 3}
 
 _WRITE_MODULES = frozenset({"subprocess", "shutil", "urllib", "http", "socket", "ftplib", "smtplib", "ctypes"})
 _WRITE_ATTRS = frozenset({
@@ -1545,7 +1561,7 @@ class Life:
 
     def scope(self, chat: str) -> Scope:
         """Canonical scope node for `chat` in this identity's scope tree."""
-        return scope_of(chat, self.chats.meta(chat))
+        return scope_of(chat, self.chats.meta(chat), lookup=self.chats.meta)
 
     def _registered_folder_places(self) -> dict[str, str]:
         return {
@@ -2595,13 +2611,25 @@ class Life:
         A chat that is gone (deleted since) is woken for in the main conversation."""
         if chat not in self.chats.ids():
             chat = MAIN
+        extra_triggers = list(data.get("trigger_events") or ())
         with self._lock:
-            for row in self._queued.values():
+            for jid, row in self._queued.items():
                 if row["chat"] == chat and row["kind"] == "wake" and not row.get("started"):
                     if why not in row["why"]:
                         row["why"].append(why)
                     if whose == "owner":
                         row["whose"] = "owner"
+                    if extra_triggers:
+                        row.setdefault("trigger_events", []).extend(extra_triggers)
+                    for qjob in self.queues.get(chat) or ():
+                        if qjob.id == jid:
+                            if why not in (qjob.data.get("why") or ()):
+                                qjob.data.setdefault("why", []).append(why)
+                            if whose == "owner":
+                                qjob.data["whose"] = "owner"
+                            if extra_triggers:
+                                qjob.data.setdefault("trigger_events", []).extend(extra_triggers)
+                            break
                     self._persist()
                     return
         self._submit(Job("wake", chat, why=[why], whose=whose, queued=self.clock(), **data))
@@ -3420,6 +3448,7 @@ class Life:
                               "set_presence": lambda request=None, chat=chat: self.set_presence(chat, request),
                               "intend": lambda request, chat=chat: self.intend(chat, request),
                               "note_parent": lambda request, chat=chat: self.note_parent(chat, request),
+                              "chat": lambda request, chat=chat: self.chat_action(chat, request),
                               "norm": lambda request, chat=chat: self.norm(chat, request),
                               "persona": lambda request, chat=chat: self.persona(chat, request),
                               "place_policy": lambda request, chat=chat: self.place_policy(chat, request),
@@ -3461,7 +3490,7 @@ class Life:
             meta = self.chats.meta(cid)
             if meta.get("archived") or meta.get("kind") == "earlier":
                 continue
-            target = scope_of(cid, meta)
+            target = self.scope(cid)
             if not can_read_scope(viewer, target):
                 continue
             last_note = ""
@@ -3480,6 +3509,7 @@ class Life:
                 "title": meta.get("title") or cid,
                 "busy": cid in self.busy,
                 "autonomous": target.autonomous,
+                **({"parent_chat": meta["parent_chat"]} if meta.get("parent_chat") else {}),
                 **({"last": last_note} if last_note else {}),
             })
         out.sort(key=lambda r: (not r["busy"], r["kind"] != "place", r["scope"]))
@@ -3504,6 +3534,494 @@ class Life:
         formatted = f"[{origin}] {text[:1200]}"
         self.chats.record(parent, "reply", text=formatted, from_chat=chat, from_place=src.place, from_scope=src.label)
         return {"posted": True, "parent": parent, "from_scope": src.label}
+
+    def _is_chat_active(self, cid: str) -> bool:
+        """True when `cid` currently runs a turn or has unstarted queued jobs."""
+        if cid in self.busy or cid in self.current:
+            return True
+        return bool(self.queues.get(cid))
+
+    def _can_manage_chat(self, actor_chat: str, target_chat: str) -> bool:
+        """Downward scope visibility OR direct spawn provenance from `actor_chat`."""
+        if target_chat not in self.chats.ids():
+            return False
+        actor_scope = self.scope(actor_chat)
+        target_scope = self.scope(target_chat)
+        if can_read_scope(actor_scope, target_scope):
+            return True
+        target_meta = self.chats.meta(target_chat)
+        return target_meta.get("spawned_from") == actor_chat and target_scope.domain == "private"
+
+    def _choose_spawn_isolation(
+        self,
+        actor_chat: str,
+        target_place: str | None,
+        requested: str,
+        *,
+        mode: str,
+        is_autonomous: bool,
+    ) -> tuple[str | None, str | None]:
+        """Resolve isolation ('folder'|'worktree'|None) or return (None, error_msg)."""
+        if requested not in ("auto", "folder", "worktree"):
+            return None, f"unknown isolation {requested!r} (expected 'auto', 'folder', or 'worktree')"
+        if not target_place:
+            if requested == "worktree":
+                return None, "isolation='worktree' requires a connected folder place"
+            return None, None
+        place_obj = self.places.get(target_place)
+        if place_obj is None:
+            return None, f"place {target_place!r} is not connected"
+        if place_obj.kind != "folder":
+            if requested == "worktree":
+                return None, f"isolation='worktree' requires a folder place (got {place_obj.kind!r})"
+            return None, None
+        folder_path = place_obj.row.get("folder")
+        is_git = bool(folder_path and places_module.git_workspace_info(folder_path).get("git"))
+        if requested == "worktree":
+            if not is_git:
+                return None, f"place {target_place!r} is not a git repository; cannot create a worktree"
+            return "worktree", None
+        if requested == "folder":
+            return None, None
+        # requested == "auto": prefer git worktree whenever concurrent or autonomous writes may occur.
+        if not is_git or mode == "plan":
+            return None, None
+        actor_place = self.chats.meta(actor_chat).get("place")
+        has_active_on_place = any(
+            cid != actor_chat and self.chats.meta(cid).get("place") == target_place and self._is_chat_active(cid)
+            for cid in self.chats.ids()
+        )
+        if is_autonomous or actor_place == target_place or has_active_on_place:
+            return "worktree", None
+        return None, None
+
+    def chat_action(self, chat: str, request: dict) -> dict:
+        """Unified host tool (`life__chat`) allowing the agent to open and coordinate visible
+        independent windows (`relation='new'`) and nested sub-windows (`relation='sub'`).
+
+        Enforces L4 guardrails:
+          1. External / shared (`other`) chats are strictly refused.
+          2. Max nesting depth (`CHAT_SPAWN_MAX_DEPTH = 1`) prevents recursive fork bombs.
+          3. Concurrent active window caps (tighter during autonomous wakes).
+          4. Monotonic permission mode attenuation (`child.mode <= parent.mode`) and target place
+             proactive policy enforcement on autonomous wakes.
+          5. Agent may never hard-delete chats or auto-archive windows the owner has joined.
+        """
+        req = request if isinstance(request, dict) else {}
+        op = str(req.get("op") or "").strip().lower()
+        src = self.scope(chat)
+        actor_level = self.levels.get(chat, "own")
+        if src.domain != "private" or actor_level == "other":
+            return {"error": "external or shared chats cannot open or manage private windows"}
+
+        if op == "list":
+            include_archived = bool(req.get("include_archived"))
+            rows = []
+            for cid in self.chats.ids():
+                if cid == chat:
+                    continue
+                meta = self.chats.meta(cid)
+                if not include_archived and meta.get("archived"):
+                    continue
+                if meta.get("kind") == "earlier":
+                    continue
+                if not self._can_manage_chat(chat, cid):
+                    continue
+                copy_info = meta.get("copy") or {}
+                rows.append({
+                    "chat": cid,
+                    "title": meta.get("title") or cid,
+                    "kind": meta.get("kind") or "new",
+                    "parent_chat": meta.get("parent_chat") or None,
+                    "spawned_from": meta.get("spawned_from") or None,
+                    "created_by": meta.get("created_by") or "owner",
+                    "place": meta.get("place"),
+                    "isolation": meta.get("isolation"),
+                    **({"branch": copy_info["branch"]} if copy_info.get("branch") else {}),
+                    "busy": self._is_chat_active(cid),
+                    "waiting": meta.get("waiting"),
+                    "owner_joined": bool(meta.get("owner_joined")),
+                    "archived": bool(meta.get("archived")),
+                    "preview": meta.get("preview") or "",
+                })
+            rows.sort(key=lambda r: (r["parent_chat"] != chat, not r["busy"], r["title"]))
+            return {"chats": rows[:30]}
+
+        if op == "read":
+            target = str(req.get("chat") or "").strip()
+            if not target or target not in self.chats.ids():
+                return {"error": f"no chat {target!r}"}
+            if not self._can_manage_chat(chat, target):
+                return {"error": f"cannot read chat {target!r} outside your scope"}
+            meta = self.chats.meta(target)
+            limit = max(1, min(int(req.get("limit") or 10), 40))
+            msgs = []
+            for rec in reversed(self.chats.read(target)):
+                ev = rec.get("event")
+                if ev in ("user", "reply", "error", "artifact", "interrupted"):
+                    item = {"seq": rec.get("seq"), "event": ev, "time": rec.get("time")}
+                    if ev in ("user", "reply"):
+                        item["text"] = str(rec.get("text") or "")[:1200]
+                        if ev == "user":
+                            item["from_owner"] = bool(rec.get("from_owner"))
+                    elif ev == "error":
+                        item["error"] = str(rec.get("error") or "")[:500]
+                    elif ev == "artifact":
+                        item["title"] = rec.get("title") or rec.get("name")
+                    elif ev == "interrupted":
+                        item["reason"] = rec.get("reason")
+                    msgs.append(item)
+                    if len(msgs) >= limit:
+                        break
+            msgs.reverse()
+            copy_info = meta.get("copy") or {}
+            out = {
+                "chat": target,
+                "title": meta.get("title") or target,
+                "parent_chat": meta.get("parent_chat") or None,
+                "place": meta.get("place"),
+                "isolation": meta.get("isolation"),
+                **({"branch": copy_info["branch"]} if copy_info.get("branch") else {}),
+                "busy": self._is_chat_active(target),
+                "waiting": meta.get("waiting"),
+                "owner_joined": bool(meta.get("owner_joined")),
+                "archived": bool(meta.get("archived")),
+                "messages": msgs,
+            }
+            if meta.get("isolation") == "worktree":
+                try:
+                    out["worktree"] = places_module.worktree_status(meta)
+                except Exception:
+                    pass
+            return out
+
+        if op == "stop":
+            target = str(req.get("chat") or "").strip()
+            if not target or target not in self.chats.ids():
+                return {"error": f"no chat {target!r}"}
+            if target == chat or target == MAIN or not self._can_manage_chat(chat, target):
+                return {"error": f"cannot stop chat {target!r}"}
+            stopped = self.stop(target)
+            return {"ok": True, "chat": target, **stopped}
+
+        if op == "archive":
+            target = str(req.get("chat") or "").strip()
+            if not target or target not in self.chats.ids():
+                return {"error": f"no chat {target!r}"}
+            if target == chat or target == MAIN or not self._can_manage_chat(chat, target):
+                return {"error": f"cannot archive chat {target!r}"}
+            meta = self.chats.meta(target)
+            if meta.get("kind") != "new" or meta.get("created_by") != "agent":
+                return {"error": "only agent-created windows can be archived via life__chat"}
+            if meta.get("owner_joined"):
+                return {"error": "owner has joined this window; refusing to auto-archive it"}
+            if self._is_chat_active(target):
+                return {"error": "window is currently running; call op='stop' before archiving"}
+            self.chats.archive(target, True)
+            self.chats.notify()
+            return {"ok": True, "chat": target, "archived": True}
+
+        if op == "send":
+            target = str(req.get("chat") or "").strip()
+            prompt = str(req.get("prompt") or "").strip()
+            if not target or target not in self.chats.ids():
+                return {"error": f"no chat {target!r}"}
+            if not prompt:
+                return {"error": "send requires a non-empty prompt"}
+            if target == chat or not self._can_manage_chat(chat, target):
+                return {"error": f"cannot send delegated prompt to chat {target!r}"}
+            meta = self.chats.meta(target)
+            if meta.get("archived"):
+                return {"error": f"chat {target!r} is archived"}
+            whose = "owner" if actor_level == "owner" else "own"
+            if whose == "own":
+                why_blocked = self.may_wake("own")
+                if why_blocked:
+                    return {"error": f"cannot run autonomous delegated turn: {why_blocked}"}
+                t_place = meta.get("place")
+                if t_place and t_place in self.places:
+                    pol = places_module.proactive(self.identity, self.places[t_place].row)
+                    if pol == "off":
+                        return {"error": f"place {t_place!r} proactive policy is 'off'"}
+            cur_job = self.current.get(chat)
+            batch_id = str(req.get("batch_id") or meta.get("batch_id") or (cur_job.id if cur_job is not None else "")).strip() or None
+            job = Job(
+                "delegated",
+                target,
+                text=prompt,
+                from_chat=chat,
+                sender=self.identity.name,
+                whose=whose,
+                queued=self.clock(),
+                **({"batch_id": batch_id} if batch_id else {}),
+            )
+            self._submit(job)
+            self.chats.notify(target)
+            return {"ok": True, "chat": target, "queued": job.id}
+
+        if op != "open":
+            return {"error": f"unknown op {op!r} (expected open, send, read, list, stop, or archive)"}
+
+        relation = str(req.get("relation") or "sub").strip().lower()
+        if relation not in ("sub", "new"):
+            return {"error": f"unknown relation {relation!r} (expected 'sub' or 'new')"}
+        title = " ".join(str(req.get("title") or "").split()).strip()
+        if not title:
+            return {"error": "open requires a concise non-empty title"}
+        prompt = str(req.get("prompt") or "").strip()
+        context_mode = str(req.get("context") or "fresh").strip().lower()
+        if context_mode not in ("fresh", "fork"):
+            return {"error": f"unknown context {context_mode!r} (expected 'fresh' or 'fork')"}
+
+        parent_chat = chat if relation == "sub" else None
+        if relation == "sub":
+            if nesting_depth(chat, self.chats.meta) >= CHAT_SPAWN_MAX_DEPTH:
+                return {
+                    "error": (
+                        f"sub-windows cannot spawn nested sub-windows (max_depth={CHAT_SPAWN_MAX_DEPTH}); "
+                        "open an independent window with relation='new' or use an in-turn subagent"
+                    )
+                }
+
+        is_autonomous = actor_level != "owner"
+        if is_autonomous and prompt:
+            why_blocked = self.may_wake("own")
+            if why_blocked:
+                return {"error": f"cannot start autonomous window right now: {why_blocked}"}
+
+        # Enforce concurrent active window limits to prevent fork-bomb runaway.
+        active_agent_total = 0
+        active_for_parent = 0
+        for cid in self.chats.ids():
+            m = self.chats.meta(cid)
+            if m.get("archived") or m.get("created_by") != "agent":
+                continue
+            if self._is_chat_active(cid):
+                active_agent_total += 1
+                if parent_chat and m.get("parent_chat") == parent_chat:
+                    active_for_parent += 1
+        max_total = CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE if is_autonomous else CHAT_SPAWN_MAX_AGENT_ACTIVE
+        if active_agent_total >= max_total:
+            return {"error": f"active agent window limit reached ({active_agent_total}/{max_total}); wait for or stop existing windows first"}
+        if parent_chat and active_for_parent >= CHAT_SPAWN_MAX_CONCURRENT_CHILDREN:
+            return {"error": f"concurrent sub-window limit for this chat reached ({active_for_parent}/{CHAT_SPAWN_MAX_CONCURRENT_CHILDREN})"}
+
+        # Resolve target place (sub-windows inherit current chat's place by default).
+        raw_place = str(req.get("place") or "").strip()
+        target_place = None
+        if raw_place:
+            resolved_pid = self._resolve_place_id(raw_place)
+            if not resolved_pid or resolved_pid not in self.places:
+                known = sorted(self.places)
+                return {"error": f"unknown connected place {raw_place!r}; connected: {', '.join(known) or 'none'}"}
+            target_place = resolved_pid
+        elif relation == "sub":
+            target_place = self.chats.meta(chat).get("place")
+
+        # Monotonic mode attenuation: child can never exceed parent's mode.
+        parent_mode = self._chat_mode(chat)
+        req_mode = str(req.get("mode") or "").strip().lower() or None
+        if req_mode and req_mode not in _CHAT_MODE_RANK:
+            return {"error": f"unknown mode {req_mode!r} (expected plan, ask, auto, or full)"}
+        mode = req_mode or parent_mode
+        if _CHAT_MODE_RANK.get(mode, 2) > _CHAT_MODE_RANK.get(parent_mode, 2):
+            return {"error": f"cannot escalate child window mode from {parent_mode!r} to {mode!r}"}
+
+        # Autonomous place policy gate.
+        if is_autonomous and target_place:
+            place_obj = self.places.get(target_place)
+            policy = places_module.proactive(self.identity, place_obj.row) if place_obj else "off"
+            if policy == "off":
+                return {"error": f"place {target_place!r} proactive policy is 'off'"}
+            if policy == "learn":
+                if req_mode and req_mode != "plan":
+                    return {"error": f"place {target_place!r} proactive policy is 'learn' (read-only); only mode='plan' is allowed autonomously"}
+                mode = "plan"
+
+        req_iso = str(req.get("isolation") or "auto").strip().lower()
+        chosen_iso, iso_err = self._choose_spawn_isolation(
+            chat,
+            target_place,
+            req_iso,
+            mode=mode,
+            is_autonomous=is_autonomous,
+        )
+        if iso_err:
+            return {"error": iso_err}
+
+        default_notify = "on_all_done" if relation == "sub" else "none"
+        notify_parent = str(req.get("notify_parent") or default_notify).strip().lower()
+        if notify_parent not in ("on_all_done", "on_done", "note", "none"):
+            return {"error": f"unknown notify_parent {notify_parent!r} (expected on_all_done, on_done, note, or none)"}
+        if relation == "new" and notify_parent in ("on_done", "on_all_done"):
+            notify_parent = "none"
+
+        cur_job = self.current.get(chat)
+        batch_id = str(req.get("batch_id") or (cur_job.id if (relation == "sub" and cur_job is not None) else "")).strip() or None
+
+        new_id = self.chats.new(
+            title,
+            title_source="auto",
+            parent_chat=parent_chat,
+            spawned_from=chat,
+            created_by="agent",
+            spawn_mode=context_mode,
+            notify_parent=notify_parent,
+            batch_id=batch_id,
+        )
+        try:
+            self.chats.update(new_id, mode=mode)
+            if req.get("model") or req.get("effort"):
+                self.chat_change(
+                    new_id,
+                    "model",
+                    model=req.get("model"),
+                    effort=req.get("effort"),
+                )
+            if target_place:
+                self.work_in(
+                    new_id,
+                    target_place,
+                    chosen_iso,
+                    base_branch=str(req.get("base_branch") or "").strip() or None,
+                )
+            if context_mode == "fork":
+                self.chats.seed_fork_context(chat, new_id)
+            self.chats.update(new_id, workspace_locked=True)
+        except Exception as exc:
+            try:
+                self.chats.delete(new_id)
+            except Exception:
+                pass
+            return {"error": str(exc)}
+
+        new_meta = self.chats.meta(new_id)
+        branch = (new_meta.get("copy") or {}).get("branch")
+        self.chats.record(
+            chat,
+            "child_chat",
+            quiet=True,
+            state="opened",
+            child=new_id,
+            title=new_meta.get("title") or title,
+            relation=relation,
+            place=target_place,
+            isolation=new_meta.get("isolation"),
+            **({"branch": branch} if branch else {}),
+            **({"batch_id": batch_id} if batch_id else {}),
+            **({"prompt": prompt[:240]} if prompt else {}),
+        )
+        if prompt:
+            whose = "owner" if actor_level == "owner" else "own"
+            job = Job(
+                "delegated",
+                new_id,
+                text=prompt,
+                from_chat=chat,
+                sender=self.identity.name,
+                whose=whose,
+                queued=self.clock(),
+                **({"batch_id": batch_id} if batch_id else {}),
+            )
+            self._submit(job)
+        self.chats.notify()
+        return {
+            "ok": True,
+            "chat": new_id,
+            "title": new_meta.get("title") or title,
+            "relation": relation,
+            "parent_chat": parent_chat,
+            "place": target_place,
+            "isolation": new_meta.get("isolation"),
+            **({"branch": branch} if branch else {}),
+            "mode": mode,
+            "context": context_mode,
+            "started": bool(prompt),
+            "notify_parent": notify_parent,
+            **({"batch_id": batch_id} if batch_id else {}),
+        }
+
+    def _on_delegated_finished(self, chat: str, job: Job, *, had_error: bool) -> None:
+        """Notify a sub-window's parent chat when an agent-delegated turn finishes."""
+        meta = self.chats.meta(chat)
+        parent = meta.get("parent_chat")
+        notify = meta.get("notify_parent") or "none"
+        if not parent or parent not in self.chats.ids() or notify == "none":
+            return
+        res = job.result if isinstance(job.result, dict) else {}
+        if had_error:
+            status = "failed"
+            summary = str(res.get("error") or "failed").strip()[:500]
+        elif res.get("interrupted"):
+            status = "interrupted"
+            summary = f"interrupted: {res.get('interrupted')}"[:500]
+        else:
+            status = "done"
+            summary = str(res.get("answer") or "").strip()[:800]
+        branch = (meta.get("copy") or {}).get("branch")
+        batch_id = job.data.get("batch_id") or meta.get("batch_id")
+        title = meta.get("title") or chat
+        self.chats.record(
+            parent,
+            "child_chat",
+            quiet=(notify in ("on_done", "on_all_done") and status == "done"),
+            state=status,
+            child=chat,
+            title=title,
+            relation="sub",
+            place=meta.get("place"),
+            isolation=meta.get("isolation"),
+            **({"branch": branch} if branch else {}),
+            **({"batch_id": batch_id} if batch_id else {}),
+            **({"summary": summary} if summary else {}),
+        )
+        if notify == "note":
+            return
+        if notify == "on_all_done" and status == "done" and batch_id:
+            # Wait if any sibling sub-window in the same batch is still running or queued.
+            for sib in self.chats.ids():
+                if sib == chat:
+                    continue
+                smeta = self.chats.meta(sib)
+                if smeta.get("archived") or smeta.get("parent_chat") != parent:
+                    continue
+                if smeta.get("batch_id") != batch_id:
+                    continue
+                if self._is_chat_active(sib):
+                    return
+        batch_results = []
+        if batch_id and notify == "on_all_done":
+            seen_children = set()
+            for rec in reversed(self.chats.read(parent)[-60:]):
+                if rec.get("event") == "child_chat" and rec.get("batch_id") == batch_id and rec.get("state") in ("done", "failed", "interrupted"):
+                    cid = rec.get("child")
+                    if cid and cid not in seen_children:
+                        seen_children.add(cid)
+                        batch_results.append({
+                            "chat": cid,
+                            "title": rec.get("title") or cid,
+                            "status": rec.get("state"),
+                            "summary": rec.get("summary") or "",
+                            **({"branch": rec["branch"]} if rec.get("branch") else {}),
+                        })
+            batch_results.reverse()
+        ev = {
+            "kind": "chat.child_done",
+            "scope": "internal",
+            "chat": parent,
+            "time": self.clock(),
+            "data": {
+                "child": chat,
+                "title": title,
+                "status": status,
+                "summary": summary,
+                **({"branch": branch} if branch else {}),
+                **({"batch_id": batch_id} if batch_id else {}),
+                **({"batch_results": batch_results} if len(batch_results) > 1 else {}),
+            },
+        }
+        whose = job.data.get("whose", "own")
+        self.wake(parent, f"sub-window finished: {title}", whose=whose, trigger_events=[ev])
 
     def state_snapshot(self, chat: str = MAIN) -> dict:
         """Single source of truth read-only snapshot of live resident Life state,
@@ -4466,11 +4984,12 @@ class Life:
             job = self._next(chat)
             if job is None:
                 return
-            if self.paused and job.kind == "wake":
+            is_own_delegated = job.kind == "delegated" and job.data.get("whose", "own") != "owner"
+            if self.paused and (job.kind == "wake" or is_own_delegated):
                 # Paused: the model is not woken; the events wait and are handled on resuming.
                 self._over(chat, job)
                 continue
-            why = self.may_wake(job.data.get("whose", "own")) if job.kind == "wake" else None
+            why = self.may_wake(job.data.get("whose", "own")) if (job.kind == "wake" or is_own_delegated) else None
             if why:
                 # Its own matter while asleep or past its pace: it waits, its events kept.
                 for event in self.waiting.get(chat) or ():
@@ -4573,6 +5092,11 @@ class Life:
                 if acquired_body:
                     body.release()
                 self._over(chat, job)
+                if job.kind == "delegated" and not self.closing.is_set():
+                    try:
+                        self._on_delegated_finished(chat, job, had_error=had_error)
+                    except Exception:
+                        pass
                 # If fresh world events arrived while this chat was busy (coalesced),
                 # re-route them now instead of stranding them in self.waiting[chat].
                 if not self.closing.is_set() and not self.paused and not had_error:
@@ -5084,9 +5608,11 @@ class Life:
 
     def _run(self, chat, job):
         session = self._session(chat)
-        session.whose = job.data.get("whose", "owner") if job.kind == "wake" else "owner"
+        session.whose = job.data.get("whose", "owner") if job.kind in ("wake", "delegated") else "owner"
         if job.kind == "owner":
             self.levels[chat] = "owner"
+        elif job.kind == "delegated":
+            self.levels[chat] = "owner" if session.whose == "owner" else "own"
         elif job.data.get("review_only"):
             self.levels[chat] = "own"
         else:
@@ -5128,6 +5654,15 @@ class Life:
                     self._maybe_auto_title(chat, answer)
                 self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
                 return {"answer": answer, "chat": chat, "_settled_source": "dialogue"}
+            if job.kind == "delegated":
+                self._mark_active()
+                answer = session.turn(
+                    job.data["text"],
+                    from_owner=False,
+                    sender=job.data.get("sender") or self.identity.name,
+                    from_chat=job.data.get("from_chat"),
+                )
+                return {"answer": answer, "chat": chat, "delegated": True, "_settled_source": "delegated"}
             if is_review_only:
                 vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
                 if job.data.get("dream_only"):

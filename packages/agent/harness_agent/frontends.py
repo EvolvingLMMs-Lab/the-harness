@@ -109,9 +109,16 @@ class Client:
         body = {"chat": chat, "text": text, **({"files": ids} if ids else {})}
         return self.post("steer", body)
 
-    def new_chat(self, title=None, place=None, isolation=None) -> str:
-        return self.post("new_chat", {**({"title": title} if title else {}), **({"place": place} if place else {}),
-                                      **({"isolation": isolation} if isolation else {})})["chat"]
+    def new_chat(self, title=None, place=None, isolation=None, *, parent_chat=None, fork=False, fork_from_seq=None, prompt=None) -> str:
+        return self.post("new_chat", {
+            **({"title": title} if title else {}),
+            **({"place": place} if place else {}),
+            **({"isolation": isolation} if isolation else {}),
+            **({"parent_chat": parent_chat} if parent_chat else {}),
+            **({"fork": True} if fork else {}),
+            **({"fork_from_seq": int(fork_from_seq)} if fork_from_seq is not None else {}),
+            **({"prompt": prompt} if prompt else {}),
+        })["chat"]
 
     def project(self, folder) -> str:
         """The id of the place of the project `folder`, connected now when it was not."""

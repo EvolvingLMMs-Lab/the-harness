@@ -116,17 +116,22 @@ class Ghost:
         that text (each with `match`, where it was found)."""
         return self._client().chats(archived, q)
 
-    def new_chat(self, title=None, *, folder=None, place=None, worktree=False) -> str:
+    def new_chat(self, title=None, *, folder=None, place=None, worktree=False,
+                 parent_chat=None, fork=False, fork_from_seq=None, prompt=None) -> str:
         """A new chat for one piece of work: its id. Opened on a project like a session of
         Claude Code or Codex with `folder` (a path: the project is connected when it was not)
         or `place` (the id of a folder, a browser or the desktop that is connected): its work
         is done there. `worktree`: in an isolated copy of the project instead (a git worktree
         on a branch of the chat's own), so the project itself changes only when that branch
-        is merged."""
+        is merged. `parent_chat` nests the chat as a sub-window under an existing conversation;
+        `fork=True` copies a bounded summary of the parent context into the new chat."""
         client = self._client()
         if folder is not None:
             place = client.project(folder)
-        return client.new_chat(title, place, "worktree" if worktree else None)
+        return client.new_chat(
+            title, place, "worktree" if worktree else None,
+            parent_chat=parent_chat, fork=fork, fork_from_seq=fork_from_seq, prompt=prompt,
+        )
 
     def chat_place(self, chat, *, folder=None, place=None, worktree=False) -> list:
         """Where a chat you started works from its next turn on (as new_chat takes it; with

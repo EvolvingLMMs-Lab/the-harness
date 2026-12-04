@@ -364,6 +364,59 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "chat": (
+        "Open and coordinate visible independent windows (`relation='new'`) or nested sub-windows "
+        "(`relation='sub'`, max depth 1) with optional git worktree isolation, context forking, "
+        "follow-up messages (`send`), inspection (`read`/`list`), cancellation (`stop`), or cleanup "
+        "(`archive`, refused if the owner has joined the window).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {
+                    "type": "string",
+                    "enum": ["open", "send", "read", "list", "stop", "archive"],
+                    "description": "Operation to perform.",
+                },
+                "relation": {
+                    "type": "string",
+                    "enum": ["sub", "new"],
+                    "description": "For op='open': 'sub' nests under this chat (default), 'new' opens an independent top-level window.",
+                },
+                "chat": {"type": "string", "description": "Target chat ID (for send/read/stop/archive)."},
+                "title": {"type": "string", "description": "Short descriptive window title (required for op='open')."},
+                "prompt": {"type": "string", "description": "Initial task prompt for op='open' (optional) or follow-up message for op='send' (required)."},
+                "context": {
+                    "type": "string",
+                    "enum": ["fresh", "fork"],
+                    "description": "For op='open': 'fresh' clean context (default) or 'fork' bounded summary from current chat.",
+                },
+                "place": {"type": "string", "description": "Connected place ID or title (for op='open'; 'sub' defaults to current place)."},
+                "isolation": {
+                    "type": "string",
+                    "enum": ["auto", "folder", "worktree"],
+                    "description": "For op='open' on a git folder: 'auto' uses worktree on concurrent/autonomous writes (default), 'folder', or 'worktree'.",
+                },
+                "base_branch": {"type": "string", "description": "Optional base branch when isolation='worktree'."},
+                "mode": {
+                    "type": "string",
+                    "enum": ["plan", "ask", "auto", "full"],
+                    "description": "Permission mode (cannot exceed current chat's mode).",
+                },
+                "model": {"type": "string", "description": "Optional model list entry override."},
+                "effort": {"type": "string", "description": "Optional reasoning effort override."},
+                "notify_parent": {
+                    "type": "string",
+                    "enum": ["on_all_done", "on_done", "note", "none"],
+                    "description": "For relation='sub': 'on_all_done' wakes parent once sibling batch finishes (default), 'on_done' wakes per child, 'note' records only, 'none' silent.",
+                },
+                "batch_id": {"type": "string", "description": "Optional explicit batch key for grouping parallel sub-windows."},
+                "limit": {"type": "integer", "description": "Max recent messages for op='read' (default 10)."},
+                "include_archived": {"type": "boolean", "description": "Include archived windows in op='list'."},
+            },
+            "required": ["op"],
+            "additionalProperties": False,
+        },
+    ),
     "persona": (
         "Update assistant name or SOUL.md persona (write-only; owner in main chat only).",
         {
@@ -841,7 +894,7 @@ class Session:
             f"- {self._chat_context_framing()}",
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
-            "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), calendar, norms, skills, artifacts, passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent Commons (`life__commons`), tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
+            "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), visible new/sub windows (`life__chat`), calendar, norms, skills, artifacts, passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent Commons (`life__commons`), tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
             "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what). When learning a reusable task, author a general behavior via `life__learn_skill` (code optional) and mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + `life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with Parallel/Selector); invoke learned behaviors with `life__run_skill` before doing matching work.",
             "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people; `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
             "- On internal thought continuations (not a direct message from someone), plain text stays private by default; call `life__send(text=...)` only when you choose to message this conversation, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status (`end_turn_silent` is also supported for an immediate silent exit).",
@@ -858,7 +911,7 @@ class Session:
                 "- When answering a direct message from your owner, reply in plain text to communicate directly and end the turn.",
                 "- Call the provided `life__*` host tools directly for live state (`life__state`, including your",
                 "  behavior tree), memory, scoped per-place collaboration norms (`life__norm`), persistent open",
-                "  threads/ideas/intentions (`life__intend`), calendar, persona, place policy, artifacts,",
+                "  threads/ideas/intentions (`life__intend`), visible new/sub windows (`life__chat`), calendar, persona, place policy, artifacts,",
                 "  passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent",
                 "  Commons (`life__commons`), behaviors & skills (`life__learn_skill`, `life__run_skill`,",
                 "  `life__read_skill`), tree evolution (`life__tree_evolve`), and explicit expression",
@@ -947,6 +1000,8 @@ class Session:
             tool_lines.append('- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)')
         if "open_preview" in self.extras and self.authority != "other":
             tool_lines.append('- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview')
+        if "chat" in self.extras and self.authority != "other":
+            tool_lines.append('- life.chat(op="open|send|read|list|stop|archive", relation="sub|new", title="", prompt="", context="fresh|fork", place=None, isolation="auto|folder|worktree", mode=None, notify_parent="on_all_done", chat=None)')
         if "read_skill" in self.extras and self._has_identity_skills():
             tool_lines.append('- life.read_skill(name) -> {"skill": text}')
         if "learn_skill" in self.extras and self.authority != "other":
@@ -1674,6 +1729,8 @@ class Session:
                 return  # write_artifact/open_preview emit their own cards; end_turn_silent ends silently
             if ok and name in ("send", "react", "set_presence"):
                 return  # explicit send/react/set_presence emit their own native UI primitives
+            if ok and name == "chat" and str((row.get("kwargs") or {}).get("op") or "").lower() == "open":
+                return  # chat(op="open") emits its own native child_chat card in the parent timeline
             self._flush_thought_step()
             if self.on_live_step is not None:
                 self.on_live_step(None)
@@ -2010,13 +2067,25 @@ class Session:
             for row in files
         ]
 
-    def turn(self, text, *, channel=None, files=(), expanded_text=None, command=None, client_id=None):
-        """One owner turn in this chat: single-brain execution, direct reply."""
+    def turn(
+        self,
+        text,
+        *,
+        channel=None,
+        files=(),
+        expanded_text=None,
+        command=None,
+        client_id=None,
+        from_owner: bool = True,
+        sender: str | None = None,
+        from_chat: str | None = None,
+    ):
+        """One direct turn in this chat (owner message or delegated task prompt): single-brain execution, direct reply."""
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
         if self.stopping:
             raise Interrupted(self.stopping)
-        self._job_kind = "owner"
+        self._job_kind = "owner" if from_owner else "delegated"
         self._wake_restart_resume = False
         with file_lock(self.directory / ".turn.lock", blocking=False):
             if self.stopping:
@@ -2026,11 +2095,19 @@ class Session:
                 raise Interrupted(self.stopping)
             msg_index = len(self.state.get("messages") or ())
             cid = str(client_id).strip() if client_id else None
-            user_row = self._event("user", text=text, from_owner=True, msg_index=msg_index,
-                                   **({"client_id": cid} if cid else {}),
-                                   **({"command": command} if command else {}),
-                                   **({"channel": channel} if channel else {}),
-                                   **({"files": self._serialize_user_files(files)} if files else {}))
+            user_row = self._event(
+                "user",
+                text=text,
+                from_owner=bool(from_owner),
+                msg_index=msg_index,
+                **({"delegated": True} if not from_owner else {}),
+                **({"sender": str(sender).strip()} if sender else {}),
+                **({"from_chat": str(from_chat).strip()} if from_chat else {}),
+                **({"client_id": cid} if cid else {}),
+                **({"command": command} if command else {}),
+                **({"channel": channel} if channel else {}),
+                **({"files": self._serialize_user_files(files)} if files else {}),
+            )
             if self.stopping:
                 raise Interrupted(self.stopping)
             # Capture the git checkpoint after emitting the user event so frontends display
@@ -2046,7 +2123,10 @@ class Session:
                 self._event("checkpoint", checkpoint=checkpoint,
                             **({"target_seq": user_seq} if user_seq is not None else {}))
             base = str(expanded_text if expanded_text else text)
-            sender_tag = str(channel).strip() if channel else "owner"
+            if from_owner:
+                sender_tag = str(channel).strip() if channel else "owner"
+            else:
+                sender_tag = f"delegated:{str(sender).strip() or 'parent'}"
             ts_val = user_row.get("time") if isinstance(user_row, dict) else None
             base = f"[{_format_clock(ts_val)} | {sender_tag}] {base}"
             if callable(self.resolve_mentions):
