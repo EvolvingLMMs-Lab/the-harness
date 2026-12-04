@@ -183,7 +183,7 @@ ${sash.sashHtml('side')}
   <div class="pg-stage">
     <header class="pg-bar">
       ${ic('sidebar', tt('展开左栏', 'Show sidebar'), { act: 'side-toggle', keys: keys.keysOf('sidebar'), cls: 'show-side' })}
-      <div class="pg-crumb"><span class="crumb-proj" hidden></span><span class="crumb-sep" hidden>/</span><h1 class="title"></h1></div>
+      <div class="pg-crumb"><span class="crumb-proj" hidden></span><span class="crumb-sep" hidden>/</span><button type="button" class="crumb-parent" data-act="chat-open" hidden></button><span class="crumb-psep" hidden>/</span><h1 class="title"></h1></div>
       <span class="state"></span>
       <span class="grow"></span>
       ${ic('search', tt('查找', 'Find'), { act: 'find', keys: keys.keysOf('find') })}
@@ -272,11 +272,21 @@ app.updateWorkspaceStats = (chat, ws) => {
 function drawBar() {
     const c = row()
     const proj = projectLabelForChat(c)
+    const parentId = c.parent_chat || ((app.meta[c.chat] || {}).parent_chat) || null
+    const parentRow = parentId ? (app.chats.find((x) => x.chat === parentId) || sidebar.known(parentId) || { chat: parentId, kind: parentId === 'main' ? 'main' : 'new', title: parentId }) : null
+    const parentTitle = parentRow ? sidebar.title(parentRow) : ''
     const projEl = $('.pg-bar .crumb-proj'), sepEl = $('.pg-bar .crumb-sep'), titleEl = $('.pg-bar .title')
+    const pEl = $('.pg-bar .crumb-parent'), pSepEl = $('.pg-bar .crumb-psep')
     if (projEl && sepEl) {
         projEl.textContent = proj
         projEl.hidden = !proj
         sepEl.hidden = !proj
+    }
+    if (pEl && pSepEl) {
+        pEl.textContent = parentTitle
+        pEl.dataset.arg = parentId || ''
+        pEl.hidden = !parentId
+        pSepEl.hidden = !parentId
     }
     if (titleEl) titleEl.textContent = sidebar.title(c)
     const s = $('.pg-bar .state'), busy = app.busy(app.chat) || c.busy
@@ -816,6 +826,25 @@ app.adoptDraft = (realChat, draft = {}, { clientId = null, files = null } = {}) 
     }
 }
 app.newProjectChat = (place, isolation = null, extra = {}) => { sidebar.expandProject(place); return newChat({ place, isolation, ...extra }) }
+app.forkChat = async (parentChat, { seq = null, title: customTitle = null } = {}) => {
+    const targetParent = parentChat || app.chat
+    if (!targetParent || app.isDraft(targetParent)) return
+    const baseRow = app.chats.find((c) => c.chat === targetParent) || sidebar.known(targetParent) || { chat: targetParent, kind: targetParent === 'main' ? 'main' : 'new', title: targetParent }
+    if (baseRow.parent_chat) {
+        toast(tt('子窗口不支持继续嵌套分叉', 'Sub-windows cannot be nested further'))
+        return
+    }
+    const defaultTitle = customTitle || `${sidebar.title(baseRow)} · ${tt('分支', 'Fork')}`
+    const r = await agent.newChat(app.identity.id, defaultTitle, {
+        parent_chat: targetParent,
+        fork: true,
+        ...(seq != null ? { fork_from_seq: Number(seq) } : {}),
+        ...(baseRow.place ? { place: baseRow.place } : {}),
+    })
+    if (!r.ok) return said(r)
+    await refreshList()
+    if (r.data && r.data.chat) await openChat(r.data.chat)
+}
 app.openSshFolder = (placeRow) => composer.openSshProject(app, {
     initialHost: placeRow && (placeRow.target || placeRow.host),
     initialPort: placeRow && placeRow.port ? Number(placeRow.port) : null,
@@ -1303,6 +1332,7 @@ function actions() {
         await composer.send(app, tt(`已批准 ${name}，请按方案开始实施。`, `Approved ${name}. Please proceed with implementation.`))
     })
     on('msg-copy', (n) => { const r = record(n.dataset.arg); if (r && r.text) copy(r.text, tt('已复制', 'Copied')) })
+    on('msg-fork', (n) => app.forkChat(app.chat, { seq: n.dataset.arg }))
     on('msg-rewind', (n) => rewindTo(n.dataset.arg))
     on('msg-regen', (n) => regenerate(n.dataset.arg))
     on('model-choose', () => onboarding.modelDialog(app, { first: false, after: () => app.refresh() }))
@@ -1368,6 +1398,7 @@ function actions() {
             ...(!panel.isOpen() ? [{ label: tt('显示悬浮概览卡', 'Show Overview card'), checked: panel.isOverviewCardVisible(), run: () => panel.setOverviewCardVisible(app, !panel.isOverviewCardVisible()) }] : []),
             '-',
             { label: tt('查看上下文分析', 'Inspect context'), icon: 'context', run: () => statusbar.openContextInspector(app, $('.ctx-btn')) },
+            ...(!c.parent_chat && !app.isDraft(c.chat) ? [{ label: tt('分叉子对话', 'Fork sub-chat'), icon: 'branch', run: () => app.forkChat(c.chat) }] : []),
             ...(c.kind !== 'main' ? [
                 { label: tt('重命名对话…', 'Rename conversation…'), icon: 'edit', run: () => sidebar.rename(app, c.chat) },
                 { label: tt('删除对话…', 'Delete conversation…'), icon: 'trash', danger: true, run: () => sidebar.remove(app, c.chat) },

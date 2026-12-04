@@ -43,15 +43,39 @@ function hasCustomView() {
 export const PROJECT_PREVIEW_LIMIT = 5
 const expandedProjects = new Set()
 const closedProjects = () => new Set(prefs.get('proj.closed', []))
+const collapsedParents = () => new Set(prefs.get('chat.collapsedParents', []))
+function toggleParentCollapse(id) {
+    const set = collapsedParents()
+    if (set.has(id)) set.delete(id)
+    else set.add(id)
+    prefs.set('chat.collapsedParents', [...set])
+}
 
 export function isEmptyDraftGhost(c, currentChat = null) {
-    return !!(c && c.kind === 'new' && !c.workspace_locked && !c.busy && c.title_source === 'default' && c.chat !== currentChat)
+    return !!(c && c.kind === 'new' && c.created_by !== 'agent' && !c.parent_chat && !c.workspace_locked && !c.busy && c.title_source === 'default' && c.chat !== currentChat)
 }
 
 export function showProjectPlaceChat(c, { currentChat = null, busy = null } = {}) {
     if (!c || c.kind !== 'place') return false
     const isBusy = !!(c.busy || (busy && busy.has(c.chat)))
-    return !!(c.has_turns || isBusy || c.unread || c.chat === currentChat)
+    return !!(c.has_turns || isBusy || c.unread || c.chat === currentChat || Number(c.children_count || 0) > 0)
+}
+
+export function groupChildChats(chats, parentIds) {
+    const validParents = parentIds instanceof Set ? parentIds : new Set(Array.isArray(parentIds) ? parentIds : [])
+    const childrenByParent = new Map()
+    const topLevel = []
+    for (const c of (Array.isArray(chats) ? chats : [])) {
+        if (!c) continue
+        const pid = c.parent_chat || null
+        if (pid && pid !== c.chat && validParents.has(pid)) {
+            if (!childrenByParent.has(pid)) childrenByParent.set(pid, [])
+            childrenByParent.get(pid).push(c)
+        } else {
+            topLevel.push(c)
+        }
+    }
+    return { topLevel, childrenByParent }
 }
 
 export function isHiddenPlaceShell(c, { projectIds = null, connectedPlaceIds = null, currentChat = null, busy = null } = {}) {
@@ -280,6 +304,7 @@ export function actions(app) {
         draw(app)
     })
     on('project-toggle', (n) => { toggleProject(n.dataset.arg); draw(app) })
+    on('parent-toggle', (n) => { toggleParentCollapse(n.dataset.arg); draw(app) })
     on('project-more', (n) => {
         const pid = n.dataset.arg
         if (!pid) return
@@ -354,7 +379,7 @@ function compactAge(seconds) {
     return when(seconds)
 }
 
-function rowHtml(app, c, busy, extraCls = '') {
+function rowHtml(app, c, busy, extraCls = '', { children = null } = {}) {
     const pendingForChat = (app.approvals || []).filter((a) => (a.chat || 'main') === c.chat).length
     const approvalCount = Math.max(pendingForChat, Number(c.approval_count || 0))
     const isApproval = approvalCount > 0 || c.waiting === 'approval'
@@ -374,6 +399,19 @@ function rowHtml(app, c, busy, extraCls = '') {
         : c.kind === 'place'
             ? `<span class="wt-tag" data-tip="${tt('自主运行', 'Autonomous')}">${icon('bolt', 11)}</span>`
             : ''
+    const childList = Array.isArray(children) ? children : []
+    const hasChildAttention = childList.some((ch) => (
+        ch.chat === app.chat
+        || ch.busy
+        || busy.has(ch.chat)
+        || ch.waiting === 'approval'
+        || Number(ch.approval_count || 0) > 0
+        || ch.needs_plan_approval
+    ))
+    const isCollapsed = childList.length > 0 && collapsedParents().has(c.chat) && !hasChildAttention
+    const subToggle = childList.length > 0
+        ? `<button type="button" class="sub-tog${isCollapsed ? ' is-closed' : ''}" data-act="parent-toggle" data-arg="${esc(c.chat)}" aria-expanded="${!isCollapsed}" data-tip="${esc(tt(`${childList.length} 个子窗口`, `${childList.length} sub-window${childList.length === 1 ? '' : 's'}`))}">${icon(isCollapsed ? 'right' : 'down', 10)}<span>${childList.length}</span></button>`
+        : ''
     const rightMeta = waiting
         ? `<span class="chat-meta is-wait">${esc(waiting)}</span>`
         : isBusy
@@ -382,10 +420,14 @@ function rowHtml(app, c, busy, extraCls = '') {
                 ? `<span class="chat-meta"><span class="dot"></span></span>`
                 : `<span class="chat-meta">${esc(compactAge(c.updated))}</span>`
     const matchLine = q && c.match && c.match !== name ? `<small class="chat-match">${esc(c.match)}</small>` : ''
-    return `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}" data-chat="${esc(c.chat)}">`
+    const selfRow = `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}${childList.length ? ' has-subs' : ''}" data-chat="${esc(c.chat)}">`
         + `<button type="button" class="pg-chat${shown ? ' on' : ''}${isUnread ? ' unread' : ''}${isBusy ? ' busy' : ''}${waiting ? ' waiting' : ''}${c.kind === 'earlier' ? ' earlier' : ''}${matchLine ? ' has-match' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}"${shown ? ' aria-current="page"' : ''}>`
         + `<span class="chat-line">${c.pinned ? `<span class="pin-ic">${icon('pin', 11)}</span>` : ''}${tag}<span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button>`
+        + subToggle
         + (c.kind === 'main' ? '' : ic('more', tt(`“${name}”的菜单`, `Menu of "${name}"`), { act: 'chat-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` })) + `</div>`
+    if (!childList.length || isCollapsed) return selfRow
+    const childCls = extraCls.includes('in-proj') ? 'in-proj is-sub' : 'is-sub'
+    return selfRow + `<div class="pg-sublist" data-parent="${esc(c.chat)}">${childList.map((ch) => rowHtml(app, ch, busy, childCls)).join('')}</div>`
 }
 
 async function commitProjectReorder(app, nextOrder, { refocusId = null } = {}) {
@@ -714,14 +756,26 @@ export function draw(app) {
             return (b.updated || 0) - (a.updated || 0)
         })
         const mainRows = app.chats.filter((c) => c.kind === 'main')
-        const nonMain = app.chats.filter((c) => c.kind !== 'main' && !isEmptyDraftGhost(c, app.chat)).filter(matchesFilter)
+        const visibleNonMain = app.chats
+            .filter((c) => c.kind !== 'main' && !isEmptyDraftGhost(c, app.chat))
+            .filter((c) => !isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy }))
+        const candidateParentIds = new Set([
+            ...mainRows.map((c) => c.chat),
+            ...visibleNonMain.filter((c) => !c.parent_chat).map((c) => c.chat),
+        ])
+        const { topLevel: topNonMainRaw, childrenByParent } = groupChildChats(visibleNonMain, candidateParentIds)
+        for (const [pid, kids] of childrenByParent.entries()) {
+            const matchedKids = kids.filter(matchesFilter)
+            if (matchedKids.length) childrenByParent.set(pid, sortChatsList(matchedKids))
+            else childrenByParent.delete(pid)
+        }
+        const nonMain = topNonMainRaw.filter((c) => matchesFilter(c) || childrenByParent.has(c.chat))
         // All connected local folders and SSH remote projects are first-class items
         const byProject = new Map(rawProjects.map((p) => [p.id, []]))
         const loosePinned = []
         const loose = []
         const pinnedFirst = (arr) => [...sortChatsList(arr.filter((c) => c.pinned)), ...sortChatsList(arr.filter((c) => !c.pinned))]
         for (const c of nonMain) {
-            if (isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy })) continue
             if (c.place && byProject.has(c.place)) byProject.get(c.place).push(c)
             else if (c.pinned) loosePinned.push(c)
             else loose.push(c)
@@ -729,6 +783,10 @@ export function draw(app) {
         for (const [pid, arr] of byProject.entries()) byProject.set(pid, pinnedFirst(arr))
         const pinnedLoose = sortChatsList(loosePinned)
         const restLoose = sortChatsList(loose)
+        const activeParentId = (() => {
+            const curRow = app.chats.find((x) => x.chat === app.chat)
+            return curRow && curRow.parent_chat ? curRow.parent_chat : app.chat
+        })()
         const folderPlaces = [...rawProjects].sort((a, b) => {
             if (v.sortProjects === 'name') {
                 const la = (a.title || a.id).replace(/^(folder|ssh)\s*·\s*/i, '')
@@ -764,7 +822,7 @@ export function draw(app) {
         let convsHtml = ''
         if (v.groupBy === 'none') {
             lastVisibleProjectIds = []
-            const visibleAll = sortChatsList(nonMain.filter((c) => !isHiddenPlaceShell(c, { projectIds, connectedPlaceIds, currentChat: app.chat, busy })))
+            const visibleAll = sortChatsList(visibleNonMain.filter(matchesFilter))
             const flatPinned = visibleAll.filter((c) => c.pinned)
             const flatRest = visibleAll.filter((c) => !c.pinned)
             projectsHtml = projHeader + filterBar
@@ -785,7 +843,7 @@ export function draw(app) {
                         const tip = p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || '')
                         const { shown: shownChats, hiddenCount, canCollapse } = sliceProjectChats(chats, {
                             expanded: expandedProjects.has(p.id),
-                            activeChat: app.chat,
+                            activeChat: activeParentId,
                             filtering: v.filter !== 'all',
                         })
                         const moreBtn = hiddenCount > 0
@@ -796,7 +854,7 @@ export function draw(app) {
                         const bodyRows = isClosed
                             ? ''
                             : chats.length
-                                ? shownChats.map((c) => rowHtml(app, c, busy, 'in-proj')).join('') + moreBtn
+                                ? shownChats.map((c) => rowHtml(app, c, busy, 'in-proj', { children: childrenByParent.get(c.chat) })).join('') + moreBtn
                                 : `<button type="button" class="pg-proj-none" data-act="project-new-chat" data-arg="${esc(p.id)}">${tt('暂无对话', 'No conversations yet')}</button>`
                         return `<div class="pg-proj${isClosed ? ' closed' : ''}${draggable ? ' can-drag' : ''}" data-project="${esc(p.id)}">`
                             + `<div class="pg-proj-head" title="${esc(tip)}">`
@@ -810,11 +868,11 @@ export function draw(app) {
 
             convsHtml = `<div class="pg-sec"><span>${tt('对话', 'Conversations')}</span>`
                 + `<span class="sec-acts">${ic('plus', tt('新建对话', 'New conversation'), { act: 'chat-new-loose' })}</span></div>`
-                + (pinnedLoose.length ? `<div class="pg-sub">${tt('置顶', 'Pinned')}</div>` + pinnedLoose.map((c) => rowHtml(app, c, busy)).join('') : '')
-                + (restLoose.length ? restLoose.map((c) => rowHtml(app, c, busy)).join('') : '')
+                + (pinnedLoose.length ? `<div class="pg-sub">${tt('置顶', 'Pinned')}</div>` + pinnedLoose.map((c) => rowHtml(app, c, busy, '', { children: childrenByParent.get(c.chat) })).join('') : '')
+                + (restLoose.length ? restLoose.map((c) => rowHtml(app, c, busy, '', { children: childrenByParent.get(c.chat) })).join('') : '')
         }
 
-        html = mainRows.map((c) => rowHtml(app, c, busy, 'main-row')).join('')
+        html = mainRows.map((c) => rowHtml(app, c, busy, 'main-row', { children: childrenByParent.get(c.chat) })).join('')
             + projectsHtml
             + convsHtml
     }
@@ -993,6 +1051,7 @@ function chatMenu(app, chat, anchor, point) {
     if (c.kind === 'main') return
     menu(anchor, [
         c.pinned ? { label: tt('取消置顶', 'Unpin'), icon: 'pin', run: () => change(app, 'unpin', chat) } : { label: tt('置顶', 'Pin'), icon: 'pin', run: () => change(app, 'pin', chat) },
+        ...(!c.parent_chat && !c.archived && app.forkChat ? [{ label: tt('分叉子对话', 'Fork sub-chat'), icon: 'branch', run: () => app.forkChat(chat) }] : []),
         { label: tt('重命名…', 'Rename…'), icon: 'edit', keys: 'F2', run: () => rename(app, chat) },
         c.archived ? { label: tt('取消归档', 'Unarchive'), icon: 'archive', run: () => archive(app, chat, false) } : { label: tt('归档', 'Archive'), icon: 'archive', run: () => archive(app, chat, true) },
         '-',
@@ -1003,9 +1062,14 @@ function chatMenu(app, chat, anchor, point) {
 // The palette's entries for the chat that is open.
 export function commands(app) {
     const c = rowOf(app, app.chat)
-    if (app.view !== 'chat' || c.kind === 'main' || (app.isDraft && app.isDraft(app.chat))) return []
+    if (app.view !== 'chat' || (app.isDraft && app.isDraft(app.chat))) return []
     const group = tt('当前对话', 'Current conversation')
+    const forkCmd = (!c.parent_chat && !c.archived && app.forkChat)
+        ? [{ title: tt('分叉子对话', 'Fork sub-chat'), group, icon: 'branch', run: () => app.forkChat(c.chat) }]
+        : []
+    if (c.kind === 'main') return forkCmd
     return [
+        ...forkCmd,
         { title: tt('重命名当前对话…', 'Rename conversation…'), group, icon: 'edit', run: () => rename(app, c.chat) },
         { title: c.pinned ? tt('取消置顶', 'Unpin conversation') : tt('置顶对话', 'Pin conversation'), group, icon: 'pin', run: () => change(app, c.pinned ? 'unpin' : 'pin', c.chat) },
         { title: c.archived ? tt('取消归档', 'Unarchive conversation') : tt('归档对话', 'Archive conversation'), group, icon: 'archive', run: () => archive(app, c.chat, !c.archived) },

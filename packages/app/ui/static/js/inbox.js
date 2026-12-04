@@ -37,6 +37,7 @@ export function buildInboxModel({
     }
 
     const allChats = Array.isArray(chats) ? chats : []
+    const chatMap = new Map(allChats.filter((c) => c && c.chat).map((c) => [c.chat, c]))
     const seen = new Set()
     const items = []
 
@@ -83,6 +84,10 @@ export function buildInboxModel({
 
         const place = c.place ? placeMap.get(c.place) : null
         const projectLabel = cleanProjectName(place)
+        const parentRow = c.parent_chat ? chatMap.get(c.parent_chat) : null
+        const parentLabel = parentRow
+            ? (parentRow.kind === 'main' ? tt('主对话', 'Main') : String(parentRow.title || parentRow.chat))
+            : ''
         const oldestApprovalAt = pending.length
             ? Math.min(...pending.map((a) => Number(a.created || 0) || Infinity))
             : Infinity
@@ -103,6 +108,7 @@ export function buildInboxModel({
             codes: pending.map((a) => a.id || a.code).filter(Boolean),
             preview,
             projectLabel,
+            parentLabel,
             projectKind: place ? place.kind : null,
             updated: Number(c.updated || 0),
             oldestApprovalAt,
@@ -217,17 +223,23 @@ export function renderInboxHtml(model, {
         }
 
         const hasTextStatus = it.status === 'approval' || it.status === 'plan' || it.status === 'error' || it.status === 'desktop'
-        const projHtml = it.projectLabel && !hasTextStatus
-            ? `<span class="inbox-proj" title="${esc(it.projectLabel)}">${esc(it.projectLabel)}</span>`
+        const ctxTag = it.parentLabel || it.projectLabel
+        const projHtml = ctxTag && !hasTextStatus
+            ? `<span class="inbox-proj" title="${esc(ctxTag)}">${esc(ctxTag)}</span>`
             : ''
         const autoTag = it.autonomous && it.status === 'approval'
             ? `<span class="inbox-auto">${esc(tt('自主', 'Auto'))}</span>`
             : ''
+        const parentPrefix = it.parentLabel && hasTextStatus
+            ? `<span class="inbox-parent">${esc(it.parentLabel)} ›</span>`
+            : ''
         const subHtml = it.preview
-            ? `${autoTag}<span class="inbox-sub">${esc(it.preview)}</span>`
-            : it.projectLabel
-                ? `<span class="inbox-sub-ic">${icon(it.projectKind === 'ssh' ? 'server' : 'folder', 11)}</span><span class="inbox-sub is-proj">${esc(it.projectLabel)}</span>`
-                : ''
+            ? `${autoTag}${parentPrefix}<span class="inbox-sub">${esc(it.preview)}</span>`
+            : it.parentLabel
+                ? `<span class="inbox-sub is-proj">${esc(it.parentLabel)}</span>`
+                : it.projectLabel
+                    ? `<span class="inbox-sub-ic">${icon(it.projectKind === 'ssh' ? 'server' : 'folder', 11)}</span><span class="inbox-sub is-proj">${esc(it.projectLabel)}</span>`
+                    : ''
 
         return `<div class="pg-row inbox-row${shown ? ' on' : ''}" data-chat="${esc(c.chat)}">`
             + `<button type="button" class="pg-chat inbox-item${shown ? ' on' : ''}${it.isUnread && !shown ? ' unread' : ''}${it.status === 'approval' || it.status === 'plan' ? ' waiting' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}"${shown ? ' aria-current="page"' : ''}>`

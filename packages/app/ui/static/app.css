@@ -1501,6 +1501,45 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .pg-proj-empty:hover { color: var(--ar-accent); background: var(--ar-raise); }
 .pg-row.in-proj .pg-chat { padding-left: 26px; }
 .wt-tag { display: inline-flex; align-items: center; color: var(--ar-accent); flex: none; }
+.pg-row.has-subs .pg-chat { padding-right: 48px; }
+.pg-row .sub-tog {
+    position: absolute; right: 28px; top: 50%; transform: translateY(-50%);
+    height: 18px; padding: 0 5px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 2px;
+    font: 500 10.5px var(--ar-mono); color: var(--ar-dim); background: transparent;
+    cursor: pointer; z-index: 2;
+}
+.pg-row.main-row .sub-tog { right: 6px; }
+.pg-row .sub-tog:hover { background: var(--ar-raise); color: var(--ar-fg); }
+.pg-sublist {
+    margin: 1px 0 3px 16px; padding-left: 8px;
+    border-left: 1px solid var(--ar-line);
+    display: flex; flex-direction: column; gap: 1px;
+}
+.pg-proj .pg-sublist { margin-left: 26px; }
+.pg-row.is-sub .pg-chat { padding-left: 8px; height: 28px; font-size: 12.5px; color: var(--ar-muted); }
+.pg-row.is-sub .pg-chat.on, .pg-row.is-sub .pg-chat:hover { color: var(--ar-fg); }
+.pg-crumb .crumb-parent {
+    background: transparent; border: 0; padding: 1px 5px; border-radius: var(--r-sm, 6px);
+    font: 400 13px var(--ar-body); color: var(--ar-muted); cursor: pointer;
+    max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto;
+}
+.pg-crumb .crumb-parent:hover { background: var(--ar-raise); color: var(--ar-fg); }
+.pg-crumb .crumb-psep { color: var(--ar-dim); font-size: 12px; flex: none; }
+.inbox-parent { font-size: 11px; color: var(--ar-dim); margin-right: 4px; flex: none; }
+.pe.card.child-card {
+    display: block; width: 100%; text-align: left; cursor: pointer;
+    border: 1px solid var(--ar-line); background: var(--ar-surface);
+    transition: border-color .14s ease, background .14s ease;
+}
+.pe.card.child-card:hover, .pe.card.child-card:focus-visible {
+    border-color: var(--ar-accent); background: var(--ar-raise);
+}
+.pe.card.child-card .ah { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pe.card.child-card .child-tags { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.pe.card.child-card .child-rel { font: 500 11px var(--ar-mono); color: var(--ar-dim); }
+.pe.card.child-card .child-sum { margin: 6px 0 0; font-size: 12.5px; color: var(--ar-muted); line-height: 1.45; }
+.pe.say.me.delegated { background: var(--ar-surface); border: 1px dashed var(--ar-line); }
 
 /* Composer internal toolbar + single 24px footer picks */
 .pg-tools { gap: 4px; margin-top: 6px; min-width: 0; flex-wrap: nowrap; }

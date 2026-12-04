@@ -75,6 +75,19 @@ export function call(r) {
     if (verb === 'intend') return `${tt('记录意图', 'Intention')}${a && a.what ? ` · ${short(a.what)}` : ''}`
     if (verb === 'norm') return `${tt('协作规范', 'Norm')}${a && (a.place || a.mode) ? ` · ${short(a.place || a.mode)}` : ''}`
     if (verb === 'note_parent') return tt('同步进展', 'Sync update')
+    if (verb === 'chat') {
+        const op = String((a && a.op) || '').toLowerCase()
+        const target = short((a && (a.title || a.chat)) || '')
+        const verbLbl = {
+            open: tt('打开窗口', 'Open window'),
+            send: tt('发送子窗口', 'Message window'),
+            read: tt('查看子窗口', 'Inspect window'),
+            list: tt('列出窗口', 'List windows'),
+            stop: tt('停止子窗口', 'Stop window'),
+            archive: tt('归档窗口', 'Archive window'),
+        }[op] || tt('窗口操作', 'Window')
+        return target ? `${verbLbl} · ${target}` : verbLbl
+    }
     if (verb.endsWith('.read') || verb === 'read_file') return `${tt('读取', 'Read')} ${short((a && (a.path || a.file)) || r.object || args(r.args))}`
     if (verb.endsWith('.write') || verb.endsWith('.edit') || verb === 'edit_file') return `${tt('编辑', 'Edit')} ${short((a && (a.path || a.file)) || r.object || args(r.args))}`
     if (verb.endsWith('.run') || verb === 'shell' || verb === 'bash') return `${tt('运行', 'Run')} ${short((a && (a.command || a.cmd)) || r.object || args(r.args))}`
@@ -272,7 +285,7 @@ export function isMessageRecord(r) {
 // Pure single-source-of-truth projection from chat records + live state -> typed feed rows + single active phase
 // (Plan B / T3 Code model: when an activity group is open and busy, its header owns the ONLY spinner in the feed).
 export function deriveFeedModel(records, ctx = {}) {
-    const out = [], approvals = new Map()
+    const out = [], approvals = new Map(), childCards = new Map()
     const pendingArtifacts = new Map()
     let group = null // the run of actions being gathered
     let lastLimit = -1
@@ -444,18 +457,26 @@ export function deriveFeedModel(records, ctx = {}) {
             inBackgroundWake = false
             flushArtifacts()
             const via = r.channel ? ` · ${esc(r.channel)}` : ''
+            const isDelegated = Boolean(r.delegated || r.from_owner === false)
             const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
+            const forkBtn = (!ctx.isSubChat && !r.optimistic)
+                ? `<button type="button" class="ma" data-act="msg-fork" data-arg="${r.seq}" aria-label="${tt('从此分叉子对话', 'Fork sub-chat from here')}" data-tip="${tt('从此分叉子对话', 'Fork sub-chat from here')}">${icon('branch', 12)}</button>`
+                : ''
             const acts = r.optimistic ? '' : `<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制', 'Copy')}" data-tip="${tt('复制', 'Copy')}">${icon('copy', 12)}</button>`
-                + `<button type="button" class="ma" data-act="msg-rewind" data-arg="${r.seq}" aria-label="${tt('回退到此处', 'Undo to this point')}" data-tip="${tt('回退到此处', 'Undo to this point')}">${icon('rewind', 12)}</button>`
+                + forkBtn
+                + (isDelegated ? '' : `<button type="button" class="ma" data-act="msg-rewind" data-arg="${r.seq}" aria-label="${tt('回退到此处', 'Undo to this point')}" data-tip="${tt('回退到此处', 'Undo to this point')}">${icon('rewind', 12)}</button>`)
                 + `</span>`
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}${acts}</div>`
             const reactsHtml = renderReactions(r.reactions)
             const hasBody = !!(r.text || filesHtml)
-            const sender = `<small>${tt('你', 'you')}${via}</small>`
+            const sender = isDelegated
+                ? `<small>${esc(r.sender || ctx.name)} · ${tt('子任务', 'Delegated')}</small>`
+                : `<small>${tt('你', 'you')}${via}</small>`
+            const bubbleCls = isDelegated ? 'pe say me delegated' : 'pe say me'
             const bubble = hasBody
-                ? `<div class="pe say me">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${reactsHtml}${foot}</div>`
-                : `<div class="pe say me media-only">${sender}${reactsHtml}${foot}</div>`
+                ? `<div class="${bubbleCls}">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${reactsHtml}${foot}</div>`
+                : `<div class="${bubbleCls} media-only">${sender}${reactsHtml}${foot}</div>`
             const wrapAttr = r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"`
             if (r.optimistic) {
                 // Optimistic placeholder must never prematurely settle an active synthetic tool group.
@@ -473,8 +494,12 @@ export function deriveFeedModel(records, ctx = {}) {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
             const reactsHtml = renderReactions(r.reactions)
+            const forkBtn = !ctx.isSubChat
+                ? `<button type="button" class="ma" data-act="msg-fork" data-arg="${r.seq}" aria-label="${tt('从此分叉子对话', 'Fork sub-chat from here')}" data-tip="${tt('从此分叉子对话', 'Fork sub-chat from here')}">${icon('branch', 12)}</button>`
+                : ''
             const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}<span class="msg-acts">`
                 + `<button type="button" class="ma" data-act="msg-copy" data-arg="${r.seq}" aria-label="${tt('复制 Markdown', 'Copy Markdown')}" data-tip="${tt('复制 Markdown', 'Copy Markdown')}">${icon('copy', 12)}</button>`
+                + forkBtn
                 + `<button type="button" class="ma" data-act="msg-regen" data-arg="${r.seq}" aria-label="${tt('重新生成', 'Regenerate')}" data-tip="${tt('重新生成', 'Regenerate')}">${icon('retry', 12)}</button>`
                 + `</span></div>`
             push({ kind: 'html', html: `<div class="pe say" data-seq="${r.seq}"><small>${esc(ctx.name)}</small>${thought(r.reasoning, ctx, r.seq != null ? `think:${r.seq}` : `think:${out.length}`, r.thinking_seconds)}<div class="md">${markdown(r.text)}</div>${reactsHtml}${foot}</div>` })
@@ -515,6 +540,18 @@ export function deriveFeedModel(records, ctx = {}) {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
             push({ kind: 'html', html: previewCard(r) })
+        } else if (ev === 'child_chat' && r.child) {
+            unmarkCurrentWakeActivities()
+            inBackgroundWake = false
+            const key = String(r.child)
+            const known = childCards.get(key)
+            if (known) {
+                Object.assign(known.data, r)
+            } else {
+                const row = { kind: 'child_chat', childChat: true, data: { ...r } }
+                childCards.set(key, row)
+                push(row)
+            }
         } else if (ev === 'channel' && r.owner_code) {
             // binding the owner in a channel: the words are the channel package's own (text: {en, zh})
             const how = (r.text && (typeof r.text === 'object' ? tt(r.text.zh || r.text.en, r.text.en || r.text.zh) : r.text))
@@ -626,6 +663,7 @@ export function deriveFeedModel(records, ctx = {}) {
     const recordHtml = folded.map((row, rowIdx) => {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)
+        if (row.childChat) return childChatCard(row.data, ctx)
         if (row.failed) return failedCard(row.failed, row.hadActions)
         return activity(row.actions, phase === 'activity_group' && row === last, rowIdx, ctx)
     })
@@ -1535,6 +1573,36 @@ export function previewCard(r) {
         + `<div class="na">`
         + `<button type="button" data-act="open-preview" data-arg="${esc(url)}">${icon('browser', 13)}${tt('打开预览', 'Open preview')}</button>`
         + `</div></div>`
+}
+
+export function childChatCard(r, ctx = {}) {
+    const cid = String(r.child || '')
+    const liveRow = Array.isArray(ctx.chats) ? ctx.chats.find((x) => x && x.chat === cid) : null
+    const titleText = String((liveRow && liveRow.title) || r.title || cid)
+    const branch = String((liveRow && liveRow.branch) || r.branch || '').trim()
+    const relationLabel = r.relation === 'new' ? tt('新窗口', 'Window') : tt('子窗口', 'Sub-window')
+    const isApproval = Boolean(liveRow && (liveRow.waiting === 'approval' || Number(liveRow.approval_count || 0) > 0))
+    const isBusy = Boolean(liveRow && liveRow.busy)
+    let stateKind = String(r.state || 'opened')
+    if (isApproval) stateKind = 'approval'
+    else if (isBusy) stateKind = 'running'
+    const statusMap = {
+        approval: ['refused', tt('待批准', 'Needs approval')],
+        running: ['pending', tt('运行中', 'Running')],
+        opened: ['pending', tt('已打开', 'Opened')],
+        done: ['done', tt('已完成', 'Done')],
+        failed: ['failed', tt('失败', 'Failed')],
+        interrupted: ['cancelled', tt('已停止', 'Stopped')],
+    }
+    const [cls, labelText] = statusMap[stateKind] || ['unknown', stateKind]
+    const bodyText = String(r.summary || r.prompt || (liveRow && liveRow.preview) || '').trim()
+    const branchHtml = branch ? `<span class="code">${icon('branch', 11)} ${esc(branch)}</span>` : ''
+    const spinHtml = stateKind === 'running' ? '<span class="spin"></span>' : ''
+    return `<button type="button" class="pe card child-card is-${esc(stateKind)}" data-act="chat-open" data-arg="${esc(cid)}" data-child-chat="${esc(cid)}">`
+        + `<div class="ah"><b>${icon(r.isolation === 'worktree' || branch ? 'branch' : 'chat', 14)}<span>${esc(titleText)}</span></b>`
+        + `<span class="child-tags"><span class="child-rel">${esc(relationLabel)}</span>${branchHtml}<span class="oc ${esc(cls)}">${spinHtml}${esc(labelText)}</span></span></div>`
+        + (bodyText ? `<p class="child-sum">${esc(clipSingleLine(bodyText, 180))}</p>` : '')
+        + `</button>`
 }
 
 // Intermediate commentary emitted before an active in-flight tool call in the same turn:
