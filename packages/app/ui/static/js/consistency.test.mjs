@@ -229,3 +229,20 @@ test('chat cursor pagination, scroll anchoring, and AbortController on identity 
     assert.match(threadJs, /feed-more-btn/, 'thread.draw must render Load earlier control when hasMore is true')
     assert.match(threadJs, /prevScrollTop \+ \(feed\.scrollHeight - prevScrollHeight\)/, 'thread.draw must preserve scroll position on prepend')
 })
+
+test('sidebar project groups and sub-chat lists share one SSOT for collapse and preview slicing', () => {
+    const sidebarJs = read('js/sidebar.js')
+    assert.match(sidebarJs, /export const CHAT_GROUP_PREVIEW_LIMIT = 5/, 'sidebar.js must declare shared CHAT_GROUP_PREVIEW_LIMIT')
+    assert.match(sidebarJs, /export function sliceChatGroup\(/, 'sidebar.js must declare shared sliceChatGroup()')
+    assert.match(sidebarJs, /function groupMoreHtml\(/, 'sidebar.js must declare shared groupMoreHtml()')
+    assert.match(sidebarJs, /on\('group-more'/, 'sidebar.js must handle project and sub-chat Show more/less via one group-more action')
+    assert.doesNotMatch(sidebarJs, /&&\s*!hasChildAttention/, 'sidebar.js must never block user collapse of sub-chat lists')
+
+    const appCss = read('app.css')
+    assert.match(appCss, /\.pg-group-more\b/, 'app.css must define shared .pg-group-more base styling')
+    assert.doesNotMatch(
+        appCss,
+        /\.pg-row\.has-subs:not\(\.main-row\):hover\s+\.sub-tog[\s\S]{0,120}pointer-events:\s*none/,
+        'app.css must never hide or disable .sub-tog on hover/focus of non-main parent rows',
+    )
+})

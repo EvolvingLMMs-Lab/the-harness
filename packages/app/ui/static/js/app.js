@@ -842,6 +842,7 @@ app.forkChat = async (parentChat, { seq = null, title: customTitle = null } = {}
         ...(baseRow.place ? { place: baseRow.place } : {}),
     })
     if (!r.ok) return said(r)
+    sidebar.expandParent(targetParent)
     await refreshList()
     if (r.data && r.data.chat) await openChat(r.data.chat)
 }

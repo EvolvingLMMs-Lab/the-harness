@@ -13,6 +13,7 @@ globalThis.localStorage = {
 }
 
 const sidebar = await import('./sidebar.js')
+const { prefs } = await import('./prefs.js')
 
 test('isEmptyDraftGhost hides legacy unstarted default-titled chats only', () => {
     const ghost = { chat: 'chat-1', kind: 'new', title: '新对话', title_source: 'default', workspace_locked: false, busy: false }
@@ -229,6 +230,67 @@ test('sidebar renders Diagnose & fix button when /api/agent/chats fails with no_
         assert.doesNotMatch(listEl.innerHTML, /data-act="chats-diagnose"/)
     } finally {
         api.failed.delete('/api/agent/chats')
+        globalThis.document = prevDoc
+    }
+})
+
+test('sub-chats share CHAT_GROUP_PREVIEW_LIMIT slicing SSOT and always collapse even when a child is active or busy', () => {
+    assert.equal(sidebar.CHAT_GROUP_PREVIEW_LIMIT, 5)
+    assert.equal(sidebar.PROJECT_PREVIEW_LIMIT, sidebar.CHAT_GROUP_PREVIEW_LIMIT)
+    assert.equal(sidebar.sliceProjectChats, sidebar.sliceChatGroup)
+
+    const prevDoc = globalThis.document
+    const listEl = { innerHTML: '', _html: '' }
+    const stubEl = () => ({ textContent: '', innerHTML: '', classList: { toggle() {} }, setAttribute() {}, removeAttribute() {}, querySelector: () => null })
+    globalThis.document = {
+        activeElement: null,
+        querySelector: (sel) => (sel === '.pg-list' ? listEl : (sel === '.pg-me b' || sel === '.pg-me small' ? stubEl() : null)),
+        querySelectorAll: () => [],
+    }
+    const now = Math.floor(Date.now() / 1000)
+    const subChats = Array.from({ length: 7 }, (_, i) => ({
+        chat: `sub-${i + 1}`,
+        kind: 'new',
+        title: `Sub task ${i + 1}`,
+        parent_chat: 'main',
+        created_by: 'agent',
+        updated: now - i * 60,
+        busy: i === 0,
+    }))
+    const fakeApp = {
+        chats: [
+            { chat: 'main', kind: 'main', title: '主对话', updated: now, children_count: 7 },
+            ...subChats,
+        ],
+        approvals: [],
+        life: { places: [], busy: ['sub-1'] },
+        identity: { id: 'neon', name: 'Neon' },
+        chat: 'sub-7',
+        view: 'chat',
+        section: '',
+    }
+    try {
+        prefs.set('chat.collapsedParents', null)
+        sidebar.draw(fakeApp)
+        // Preview slices to 5 + active tail child (sub-7), leaving 1 hidden and showing shared group-more button.
+        assert.match(listEl.innerHTML, /data-chat="sub-1"/)
+        assert.match(listEl.innerHTML, /data-chat="sub-5"/)
+        assert.doesNotMatch(listEl.innerHTML, /data-chat="sub-6"/)
+        assert.match(listEl.innerHTML, /data-chat="sub-7"/)
+        assert.match(listEl.innerHTML, /data-act="group-more" data-group="sub" data-arg="main"/)
+
+        // Persisted collapse MUST collapse even while sub-1 is busy and sub-7 is active.
+        prefs.set('chat.collapsedParents', ['main'])
+        sidebar.draw(fakeApp)
+        assert.doesNotMatch(listEl.innerHTML, /class="pg-sublist"/)
+        assert.match(listEl.innerHTML, /class="sub-tog is-closed[^"]*has-busy[^"]*"/)
+
+        // expandParent clears collapsed state cleanly (SSOT parity with expandProject).
+        sidebar.expandParent('main')
+        sidebar.draw(fakeApp)
+        assert.match(listEl.innerHTML, /class="pg-sublist"/)
+    } finally {
+        prefs.set('chat.collapsedParents', null)
         globalThis.document = prevDoc
     }
 })

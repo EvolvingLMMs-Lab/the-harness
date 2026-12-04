@@ -40,15 +40,35 @@ function hasCustomView() {
     return archived || v.groupBy !== 'project' || v.sortChats !== 'updated' || v.sortProjects !== 'custom' || v.filter !== 'all'
 }
 
-export const PROJECT_PREVIEW_LIMIT = 5
-const expandedProjects = new Set()
-const closedProjects = () => new Set(prefs.get('proj.closed', []))
-const collapsedParents = () => new Set(prefs.get('chat.collapsedParents', []))
-function toggleParentCollapse(id) {
-    const set = collapsedParents()
+export const CHAT_GROUP_PREVIEW_LIMIT = 5
+export const PROJECT_PREVIEW_LIMIT = CHAT_GROUP_PREVIEW_LIMIT
+
+const CHAT_GROUP_KINDS = {
+    project: { closedPref: 'proj.closed' },
+    sub: { closedPref: 'chat.collapsedParents' },
+}
+const expandedGroupKeys = new Set()
+const groupKey = (kind, id) => `${kind}:${id}`
+const closedGroupSet = (kind) => new Set(prefs.get(CHAT_GROUP_KINDS[kind].closedPref, []))
+const isGroupClosed = (kind, id) => closedGroupSet(kind).has(id)
+function toggleGroupClosed(kind, id) {
+    if (!id || !CHAT_GROUP_KINDS[kind]) return
+    const set = closedGroupSet(kind)
     if (set.has(id)) set.delete(id)
     else set.add(id)
-    prefs.set('chat.collapsedParents', [...set])
+    prefs.set(CHAT_GROUP_KINDS[kind].closedPref, [...set])
+}
+function expandGroup(kind, id) {
+    if (!id || !CHAT_GROUP_KINDS[kind]) return
+    const set = closedGroupSet(kind)
+    if (set.delete(id)) prefs.set(CHAT_GROUP_KINDS[kind].closedPref, [...set])
+}
+const isGroupExpanded = (kind, id) => expandedGroupKeys.has(groupKey(kind, id))
+function toggleGroupExpanded(kind, id) {
+    if (!id || !CHAT_GROUP_KINDS[kind]) return
+    const key = groupKey(kind, id)
+    if (expandedGroupKeys.has(key)) expandedGroupKeys.delete(key)
+    else expandedGroupKeys.add(key)
 }
 
 export function isEmptyDraftGhost(c, currentChat = null) {
@@ -88,7 +108,7 @@ export function isHiddenPlaceShell(c, { projectIds = null, connectedPlaceIds = n
     return false
 }
 
-export function sliceProjectChats(chats, { expanded = false, activeChat = null, limit = PROJECT_PREVIEW_LIMIT, filtering = false } = {}) {
+export function sliceChatGroup(chats, { expanded = false, activeChat = null, limit = CHAT_GROUP_PREVIEW_LIMIT, filtering = false } = {}) {
     const list = Array.isArray(chats) ? chats : []
     if (filtering || expanded || list.length <= limit) {
         return { shown: list, hiddenCount: 0, canCollapse: !filtering && expanded && list.length > limit }
@@ -98,6 +118,18 @@ export function sliceProjectChats(chats, { expanded = false, activeChat = null, 
     const activeInTail = activeChat ? tail.find((c) => c.chat === activeChat) : null
     const shown = activeInTail ? [...head, activeInTail] : head
     return { shown, hiddenCount: list.length - shown.length, canCollapse: false }
+}
+export const sliceProjectChats = sliceChatGroup
+
+function groupMoreHtml(kind, id, { hiddenCount, canCollapse }, extraCls = '') {
+    const cls = extraCls ? `pg-group-more ${extraCls}` : 'pg-group-more'
+    if (hiddenCount > 0) {
+        return `<button type="button" class="${cls}" data-act="group-more" data-group="${kind}" data-arg="${esc(id)}">${tt('展开显示', 'Show more')}</button>`
+    }
+    if (canCollapse) {
+        return `<button type="button" class="${cls}" data-act="group-more" data-group="${kind}" data-arg="${esc(id)}">${tt('收起显示', 'Show less')}</button>`
+    }
+    return ''
 }
 
 export function pruneNavHistory(history, index, removedChat) {
@@ -173,16 +205,11 @@ export function applyPlacesOrder(allPlaces, orderedProjectIds) {
     let idx = 0
     return places.map((p) => (p && PROJECT_KINDS.has(p.kind) ? ordered[idx++] : p))
 }
-function toggleProject(id) {
-    const set = closedProjects()
-    if (set.has(id)) set.delete(id)
-    else set.add(id)
-    prefs.set('proj.closed', [...set])
-}
 export function expandProject(id) {
-    if (!id) return
-    const set = closedProjects()
-    if (set.delete(id)) prefs.set('proj.closed', [...set])
+    expandGroup('project', id)
+}
+export function expandParent(id) {
+    expandGroup('sub', id)
 }
 
 export const title = (c) => (c.kind === 'main' ? tt('主对话', 'Main') : c.title || c.chat)
@@ -303,15 +330,9 @@ export function actions(app) {
         }
         draw(app)
     })
-    on('project-toggle', (n) => { toggleProject(n.dataset.arg); draw(app) })
-    on('parent-toggle', (n) => { toggleParentCollapse(n.dataset.arg); draw(app) })
-    on('project-more', (n) => {
-        const pid = n.dataset.arg
-        if (!pid) return
-        if (expandedProjects.has(pid)) expandedProjects.delete(pid)
-        else expandedProjects.add(pid)
-        draw(app)
-    })
+    on('project-toggle', (n) => { toggleGroupClosed('project', n.dataset.arg); draw(app) })
+    on('parent-toggle', (n) => { toggleGroupClosed('sub', n.dataset.arg); draw(app) })
+    on('group-more', (n) => { toggleGroupExpanded(n.dataset.group, n.dataset.arg); draw(app) })
     on('project-menu', (n) => projectMenu(app, n.dataset.arg, n))
 }
 
@@ -379,7 +400,7 @@ function compactAge(seconds) {
     return when(seconds)
 }
 
-function rowHtml(app, c, busy, extraCls = '', { children = null } = {}) {
+function rowHtml(app, c, busy, extraCls = '', { children = null, filtering = false } = {}) {
     const pendingForChat = (app.approvals || []).filter((a) => (a.chat || 'main') === c.chat).length
     const approvalCount = Math.max(pendingForChat, Number(c.approval_count || 0))
     const isApproval = approvalCount > 0 || c.waiting === 'approval'
@@ -400,18 +421,24 @@ function rowHtml(app, c, busy, extraCls = '', { children = null } = {}) {
             ? `<span class="wt-tag" data-tip="${tt('自主运行', 'Autonomous')}">${icon('bolt', 11)}</span>`
             : ''
     const childList = Array.isArray(children) ? children : []
-    const hasChildAttention = childList.some((ch) => (
-        ch.chat === app.chat
-        || ch.busy
-        || busy.has(ch.chat)
-        || ch.waiting === 'approval'
-        || Number(ch.approval_count || 0) > 0
-        || ch.needs_plan_approval
+    const isCollapsed = childList.length > 0 && isGroupClosed('sub', c.chat)
+    const childWait = isCollapsed && childList.some((ch) => (
+        ch.waiting === 'approval' || Number(ch.approval_count || 0) > 0 || ch.needs_plan_approval
     ))
-    const isCollapsed = childList.length > 0 && collapsedParents().has(c.chat) && !hasChildAttention
+    const childBusy = isCollapsed && childList.some((ch) => ch.busy || busy.has(ch.chat))
+    const childActive = isCollapsed && childList.some((ch) => ch.chat === app.chat)
+    const childUnread = isCollapsed && childList.some((ch) => ch.unread && ch.chat !== app.chat)
+    const cueCls = childWait ? ' has-wait' : childBusy ? ' has-busy' : childActive ? ' has-active' : childUnread ? ' has-unread' : ''
+    const subTip = isCollapsed
+        ? tt(`展开 ${childList.length} 个子对话`, `Expand ${childList.length} sub-chat${childList.length === 1 ? '' : 's'}`)
+        : tt(`折叠 ${childList.length} 个子对话`, `Collapse ${childList.length} sub-chat${childList.length === 1 ? '' : 's'}`)
     const subToggle = childList.length > 0
-        ? `<button type="button" class="sub-tog${isCollapsed ? ' is-closed' : ''}" data-act="parent-toggle" data-arg="${esc(c.chat)}" aria-expanded="${!isCollapsed}" data-tip="${esc(tt(`${childList.length} 个子窗口`, `${childList.length} sub-window${childList.length === 1 ? '' : 's'}`))}">${icon(isCollapsed ? 'right' : 'down', 10)}<span>${childList.length}</span></button>`
+        ? `<button type="button" class="sub-tog${isCollapsed ? ' is-closed' : ''}${cueCls}" data-act="parent-toggle" data-arg="${esc(c.chat)}" aria-expanded="${!isCollapsed}" aria-label="${esc(subTip)}" data-tip="${esc(subTip)}">${icon(isCollapsed ? 'right' : 'down', 10)}<span>${childList.length}</span></button>`
         : ''
+    const moreBtn = c.kind === 'main' ? '' : ic('more', tt(`“${name}”的菜单`, `Menu of "${name}"`), { act: 'chat-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` })
+    const rowControls = childList.length > 0
+        ? `<span class="pg-row-end">${moreBtn}${subToggle}</span>`
+        : moreBtn
     const rightMeta = waiting
         ? `<span class="chat-meta is-wait">${esc(waiting)}</span>`
         : isBusy
@@ -423,11 +450,16 @@ function rowHtml(app, c, busy, extraCls = '', { children = null } = {}) {
     const selfRow = `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}${childList.length ? ' has-subs' : ''}" data-chat="${esc(c.chat)}">`
         + `<button type="button" class="pg-chat${shown ? ' on' : ''}${isUnread ? ' unread' : ''}${isBusy ? ' busy' : ''}${waiting ? ' waiting' : ''}${c.kind === 'earlier' ? ' earlier' : ''}${matchLine ? ' has-match' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}"${shown ? ' aria-current="page"' : ''}>`
         + `<span class="chat-line">${c.pinned ? `<span class="pin-ic">${icon('pin', 11)}</span>` : ''}${tag}<span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button>`
-        + subToggle
-        + (c.kind === 'main' ? '' : ic('more', tt(`“${name}”的菜单`, `Menu of "${name}"`), { act: 'chat-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` })) + `</div>`
+        + rowControls + `</div>`
     if (!childList.length || isCollapsed) return selfRow
     const childCls = extraCls.includes('in-proj') ? 'in-proj is-sub' : 'is-sub'
-    return selfRow + `<div class="pg-sublist" data-parent="${esc(c.chat)}">${childList.map((ch) => rowHtml(app, ch, busy, childCls)).join('')}</div>`
+    const subSlice = sliceChatGroup(childList, {
+        expanded: isGroupExpanded('sub', c.chat),
+        activeChat: activeChatOf(app),
+        filtering,
+    })
+    const subMoreBtn = groupMoreHtml('sub', c.chat, subSlice, 'pg-sub-more')
+    return selfRow + `<div class="pg-sublist" data-parent="${esc(c.chat)}">${subSlice.shown.map((ch) => rowHtml(app, ch, busy, childCls)).join('')}${subMoreBtn}</div>`
 }
 
 async function commitProjectReorder(app, nextOrder, { refocusId = null } = {}) {
@@ -815,7 +847,8 @@ export function draw(app) {
         const filterBar = activeBits.length
             ? `<div class="pg-filter-bar"><span>${esc(activeBits.join(' · '))}</span><button type="button" data-act="chats-filter-reset">${tt('重置', 'Reset')}</button></div>`
             : ''
-        const closed = closedProjects()
+        const closed = closedGroupSet('project')
+        const isFiltered = v.filter !== 'all'
         const projHeader = `<div class="pg-sec"><span>${tt('项目', 'Projects')}</span>`
             + `<span class="sec-acts">${ic('filter', tt('筛选与排序', 'Filter & Sort'), { act: 'chats-filter', cls: filterActive ? 'filter-btn on' : 'filter-btn' })}${ic('server', tt('连接 SSH 远程项目', 'Connect SSH project'), { act: 'project-open-ssh' })}${ic('folderPlus', tt('打开本地文件夹', 'Open local folder'), { act: 'project-open-folder' })}</span></div>`
         let projectsHtml = ''
@@ -841,20 +874,16 @@ export function draw(app) {
                         const isClosed = closed.has(p.id)
                         const label = (p.title || p.id).replace(/^(folder|ssh)\s*·\s*/i, '')
                         const tip = p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || '')
-                        const { shown: shownChats, hiddenCount, canCollapse } = sliceProjectChats(chats, {
-                            expanded: expandedProjects.has(p.id),
+                        const projSlice = sliceChatGroup(chats, {
+                            expanded: isGroupExpanded('project', p.id),
                             activeChat: activeParentId,
-                            filtering: v.filter !== 'all',
+                            filtering: isFiltered,
                         })
-                        const moreBtn = hiddenCount > 0
-                            ? `<button type="button" class="pg-proj-more" data-act="project-more" data-arg="${esc(p.id)}">${tt('展开显示', 'Show more')}</button>`
-                            : canCollapse
-                                ? `<button type="button" class="pg-proj-more" data-act="project-more" data-arg="${esc(p.id)}">${tt('收起显示', 'Show less')}</button>`
-                                : ''
+                        const moreBtn = groupMoreHtml('project', p.id, projSlice, 'pg-proj-more')
                         const bodyRows = isClosed
                             ? ''
                             : chats.length
-                                ? shownChats.map((c) => rowHtml(app, c, busy, 'in-proj', { children: childrenByParent.get(c.chat) })).join('') + moreBtn
+                                ? projSlice.shown.map((c) => rowHtml(app, c, busy, 'in-proj', { children: childrenByParent.get(c.chat), filtering: isFiltered })).join('') + moreBtn
                                 : `<button type="button" class="pg-proj-none" data-act="project-new-chat" data-arg="${esc(p.id)}">${tt('暂无对话', 'No conversations yet')}</button>`
                         return `<div class="pg-proj${isClosed ? ' closed' : ''}${draggable ? ' can-drag' : ''}" data-project="${esc(p.id)}">`
                             + `<div class="pg-proj-head" title="${esc(tip)}">`
@@ -868,22 +897,41 @@ export function draw(app) {
 
             convsHtml = `<div class="pg-sec"><span>${tt('对话', 'Conversations')}</span>`
                 + `<span class="sec-acts">${ic('plus', tt('新建对话', 'New conversation'), { act: 'chat-new-loose' })}</span></div>`
-                + (pinnedLoose.length ? `<div class="pg-sub">${tt('置顶', 'Pinned')}</div>` + pinnedLoose.map((c) => rowHtml(app, c, busy, '', { children: childrenByParent.get(c.chat) })).join('') : '')
-                + (restLoose.length ? restLoose.map((c) => rowHtml(app, c, busy, '', { children: childrenByParent.get(c.chat) })).join('') : '')
+                + (pinnedLoose.length ? `<div class="pg-sub">${tt('置顶', 'Pinned')}</div>` + pinnedLoose.map((c) => rowHtml(app, c, busy, '', { children: childrenByParent.get(c.chat), filtering: isFiltered })).join('') : '')
+                + (restLoose.length ? restLoose.map((c) => rowHtml(app, c, busy, '', { children: childrenByParent.get(c.chat), filtering: isFiltered })).join('') : '')
         }
 
-        html = mainRows.map((c) => rowHtml(app, c, busy, 'main-row', { children: childrenByParent.get(c.chat) })).join('')
+        html = mainRows.map((c) => rowHtml(app, c, busy, 'main-row', { children: childrenByParent.get(c.chat), filtering: isFiltered })).join('')
             + projectsHtml
             + convsHtml
     }
     if (activeDrag && activeDrag.active) {
         deferredDrawApp = app
     } else if (list._html !== html) {
-        // drawn again only when something changed, and the keyboard stays on the row it was on
+        // drawn again only when something changed, and the keyboard stays on the row/control it was on
         const at = document.activeElement && list.contains(document.activeElement) ? document.activeElement : null
-        const where = at ? [at.closest('.pg-row') && at.closest('.pg-row').dataset.chat, at.classList.contains('more')] : null
+        const where = at ? (() => {
+            const row = at.closest('.pg-row')
+            if (row && row.dataset.chat) {
+                const sub = at.classList.contains('more') ? '.more' : at.classList.contains('sub-tog') ? '.sub-tog' : '.pg-chat'
+                return { kind: 'row', chat: row.dataset.chat, sub }
+            }
+            const more = at.closest('.pg-group-more')
+            if (more && more.dataset.group && more.dataset.arg) {
+                return { kind: 'more', group: more.dataset.group, arg: more.dataset.arg }
+            }
+            return null
+        })() : null
         list._html = html; list.innerHTML = html
-        if (where && where[0]) { const row = $$('.pg-row', list).find((r) => r.dataset.chat === where[0]); if (row) (row.querySelector(where[1] ? '.more' : '.pg-chat') || row.querySelector('.pg-chat')).focus() }
+        if (where) {
+            if (where.kind === 'row') {
+                const row = $$('.pg-row', list).find((r) => r.dataset.chat === where.chat)
+                if (row) (row.querySelector(where.sub) || row.querySelector('.pg-chat'))?.focus()
+            } else if (where.kind === 'more') {
+                const btn = $$('.pg-group-more', list).find((b) => b.dataset.group === where.group && b.dataset.arg === where.arg)
+                if (btn) btn.focus()
+            }
+        }
     }
     const backBtn = $('.pg-top .nav-back'), fwdBtn = $('.pg-top .nav-fwd')
     if (backBtn) backBtn.disabled = !(app.canNavBack && app.canNavBack())
