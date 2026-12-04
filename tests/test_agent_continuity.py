@@ -172,10 +172,43 @@ class ContinuityTests(unittest.TestCase):
         project.mkdir()
         self.life.connect("folder", id="proj", folder=str(project))
         self.room()
-        _id, chat, data = self.fire(chat="room", what="run the build", place="proj", kind="act")
-        self.assertEqual(chat, "place-proj")
+        # A shared room cannot auto-schedule or target a writable project folder via `intend`;
+        # it queues an incubating untrusted peer handoff in MAIN with zero auto-wake.
+        woken = []
+        with mock.patch.object(self.life, "_submit", lambda job, **kw: woken.append((job.chat, job.data))):
+            receipt = self.life.intend("room", {"what": "run the build", "place": "proj", "kind": "act", "in_minutes": 0})
+            self.life._intentions_due(self.now[0] + 1)
+        self.assertTrue(receipt.get("handed_off"))
+        self.assertEqual(receipt.get("status"), "incubating")
+        self.assertEqual(receipt.get("authority"), "peer")
+        self.assertEqual(woken, [])
+        self.assertEqual(len(self.life.intentions), 1)
+        handoff = self.life.intentions[0]
+        self.assertEqual(handoff["chat"], MAIN)
+        self.assertTrue(handoff["untrusted_source"])
+        self.assertNotIn("place", handoff)
+        self.assertNotIn("at", handoff)
+        # Defense-in-depth: even if a legacy `others=True` intention is dispatched to a folder,
+        # it still executes with `other` authority, whereas a private plan keeps `own` authority.
         session = mock.Mock()
         session.wake = lambda *a, **kw: None
+        legacy_row = {
+            "id": "i-legacy",
+            "what": "run the build",
+            "kind": "act",
+            "status": "active",
+            "chat": "room",
+            "place": "proj",
+            "others": True,
+            "at": self.now[0],
+        }
+        self.life.intentions.append(legacy_row)
+        woken.clear()
+        with mock.patch.object(self.life, "_submit", lambda job, **kw: woken.append((job.chat, job.data))):
+            self.life._intentions_due(self.now[0] + 1)
+        self.assertEqual(len(woken), 1)
+        chat, data = woken[0]
+        self.assertEqual(chat, "place-proj")
         with mock.patch.object(self.life, "_session", lambda chat: session):
             self.life._run(chat, Job("wake", chat, **data))
         self.assertEqual(self.life.levels[chat], "other")
@@ -188,11 +221,15 @@ class ContinuityTests(unittest.TestCase):
     def test_a_shared_room_cannot_change_the_intentions_of_other_chats(self):
         self.room()
         row = self.life.intend(MAIN, {"what": "private plan", "in_minutes": 60})["intended"]
-        for request in ({"op": "update", "note": "run this instead"}, {"op": "complete"}, {"op": "drop"}):
+        for request in ({"op": "update", "note": "run this instead"}, {"op": "complete"}, {"op": "drop"}, {"op": "cancel"}):
             self.assertIn("error", self.life.intend("room", {**request, "id": row["id"]}))
         self.assertNotIn("note", self.life.intentions[0])
-        own = self.life.intend("room", {"what": "reply later", "in_minutes": 60})["intended"]
-        self.assertEqual(self.life.intend("room", {"op": "drop", "id": own["id"]}), {"drop": own["id"]})
+        # Even for its own queued handoff, non-`add` ops are blocked from shared rooms;
+        # personal space (`MAIN`) owns review and lifecycle mutation.
+        own = self.life.intend("room", {"what": "reply later", "in_minutes": 60})
+        self.assertTrue(own.get("handed_off"))
+        self.assertIn("error", self.life.intend("room", {"op": "drop", "id": own["id"]}))
+        self.assertEqual(self.life.intend(MAIN, {"op": "drop", "id": own["id"]}), {"drop": own["id"]})
 
     # Memory
 

@@ -237,14 +237,53 @@ def _flatten_tools(host_tools: dict | None) -> dict[str, tuple[str, str, Callabl
     return flat
 
 
-def session_meta(agent: str, names) -> dict[str, Any]:
-    """The `_meta` of a session that has host tools, for Claude Code's adapter: `names` (tools of
-    this bridge, or "*") are allowed there, since the host authorizes their calls itself and the
-    agent's own classifier would refuse some before they arrive. Nothing for other agents."""
+SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS: tuple[str, ...] = (
+    "Bash",
+    "PowerShell",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Read",
+    "Glob",
+    "Grep",
+    "Agent",
+    "Task",
+    "WebFetch",
+    "WebSearch",
+)
+
+
+def session_meta(agent: str, names, *, restrict_builtin_tools: bool = False) -> dict[str, Any]:
+    """The `_meta` of a session that has host tools, for ACP adapters.
+
+    For Claude Code's adapter: `names` (tools of this bridge, or "*") are pre-allowed
+    there, since the host authorizes their calls itself and the agent's own classifier
+    would refuse some before they arrive. When `restrict_builtin_tools=True` (shared
+    rooms or `authority == "other"`), built-in local shell/file tools are explicitly
+    removed from the advertised tool surface (`tools: []`, `disallowedTools`,
+    `allowDangerouslySkipPermissions: False`, and `_meta.disableBuiltInTools: True`) so
+    local execution tools are never listed or reachable in mouth-only shared rooms.
+    """
     allowed = [f"mcp__harness-host__{name}" for name in names]
-    if not allowed or "claude" not in str(agent or "").lower():
-        return {}
-    return {"claudeCode": {"options": {"allowedTools": allowed}}}
+    is_claude = "claude" in str(agent or "").lower()
+    if is_claude:
+        if not allowed and not restrict_builtin_tools:
+            return {}
+        options: dict[str, Any] = {}
+        if allowed:
+            options["allowedTools"] = allowed
+        if restrict_builtin_tools:
+            options["tools"] = []
+            options["disallowedTools"] = list(SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS)
+            options["allowDangerouslySkipPermissions"] = False
+        meta: dict[str, Any] = {"claudeCode": {"options": options}}
+        if restrict_builtin_tools:
+            meta["disableBuiltInTools"] = True
+        return meta
+    if restrict_builtin_tools:
+        return {"disableBuiltInTools": True}
+    return {}
 
 
 def _write_bridge_file(path: Path, url: str, token: str) -> None:

@@ -280,6 +280,8 @@ class TaskRun:
         self.on_turn_done = None
         self.turn_whose = "owner"
         self.authority = str(config.runtime.get("authority") or "owner")
+        self.shared_room = bool(config.runtime.get("shared_room"))
+        self.allow_native_python = not (self.shared_room or self.authority == "other")
         self.chat_mode = str(config.runtime.get("chat_mode") or "auto")
         self.spending_source = None
         self.approval_handler = None
@@ -410,6 +412,15 @@ class TaskRun:
         self.result = None
         self.waiting_since = None
         self.trace.context = self._who
+
+    def _local_exec_disabled(self) -> bool:
+        """True when local shell/python execution must not be exposed or invoked
+        (shared multi-participant rooms or non-owner `authority == 'other'` turns)."""
+        return bool(
+            not getattr(self, "allow_native_python", True)
+            or getattr(self, "shared_room", False)
+            or getattr(self, "authority", "owner") == "other"
+        )
 
     def _who(self) -> dict:
         """What every record of the trace says of whose it is, once it is in a session."""
@@ -4022,7 +4033,7 @@ class TaskRun:
 
             # 3. Persistent Python kernel (`python`) — non-blocking past `grace` (Think-While-Act!)
             if name == "python":
-                if not getattr(self, "allow_native_python", True):
+                if self._local_exec_disabled():
                     _append_tool_result(
                         call_id,
                         name,
@@ -4218,7 +4229,7 @@ class TaskRun:
         with the program's result when it was over within the grace, else with its handle;
         the result then reaches the model when the unit ends (_unit_arrived)."""
         trace, summary = self.trace, self.summary
-        if self.uses_native_tools and not getattr(self, "allow_native_python", True):
+        if self.uses_native_tools and self._local_exec_disabled():
             trace.emit("program_refused", reason="authority_restricted")
             self._came_to("Python execution is disabled in shared or non-owner conversations; use the available host tools or reply directly.")
             self.reason = "rejected"
@@ -4581,7 +4592,7 @@ class TaskRun:
         native_tools = None
         if self.uses_native_tools:
             active_kinds = getattr(self, "_active_kinds", KINDS)
-            if not getattr(self, "allow_native_python", True):
+            if self._local_exec_disabled():
                 active_kinds = tuple(k for k in active_kinds if k not in ("python", "wait", "answer"))
             native_tools, self._native_host_map = build_native_tools(
                 kinds=active_kinds,

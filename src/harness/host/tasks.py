@@ -1051,6 +1051,8 @@ class TaskHost:
 
         conversation.account = account
         conversation.authority = str(authority or "owner")
+        conversation.shared_room = is_shared_room
+        conversation.allow_native_python = not (is_shared_room or authority == "other")
         conversation.chat_mode = str(mode or "auto")
         conversation.workspace_kind = kind
         conversation.workspace_options = options
@@ -1061,7 +1063,7 @@ class TaskHost:
             place.kind = kind
             conversation.environments = Environments(conversation, place)
         conversation.session_metadata = {"workspace": metadata} if metadata else {}
-        if authority != "other" and kind != "browser" and self._has_browser_provider():
+        if authority != "other" and not is_shared_room and kind != "browser" and self._has_browser_provider():
             browser_dir = Path(directory) / "environments" / "browser"
             conversation.browser_acquirer = (
                 lambda srv=server, lk=lease_key, bdir=browser_dir:

@@ -149,15 +149,18 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         # 2. Local Commons vs external shared room
         life.levels["place-commons-room-lounge"] = "other"
         hdr_commons = life.capability_header("place-commons-room-lounge")
-        self.assertIn("room=commons:room:lounge", hdr_commons)
+        self.assertIn("window=shared_room (commons:room:lounge, mouth-only)", hdr_commons)
         self.assertIn("trust=local-commons (other)", hdr_commons)
-        self.assertIn("exec=room/host tools only", hdr_commons)
+        self.assertIn("exec=none (room/host tools only)", hdr_commons)
+        self.assertIn("tools=", hdr_commons)
+        self.assertIn("intend(handoff-only)", hdr_commons)
         self.assertIn("memory_write=chat,global,scoped(shared)", hdr_commons)
 
         life.levels["place-ext-room-1"] = "other"
         hdr_ext = life.capability_header("place-ext-room-1")
+        self.assertIn("window=shared_room (telegram:group:1, mouth-only)", hdr_ext)
         self.assertIn("trust=external-shared (other)", hdr_ext)
-        self.assertIn("exec=room/host tools only", hdr_ext)
+        self.assertIn("exec=none (room/host tools only)", hdr_ext)
         self.assertIn("memory_write=chat(shared)", hdr_ext)
 
         # 3. Turn context places Capabilities right after Current time, preserved by strip_clock_header
@@ -180,13 +183,15 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
 
         # Under authority="other" in Commons: stripped privileged tools MUST NOT be advertised
         # in native-tools _system_prompt(), <python> _system_prompt(), or _native_agent_prompt().
+        # `intend` IS mounted in restricted add-only peer-handoff mode.
         sess = life._session("place-commons-room-lounge")
         sess.authority = "other"
         registered = set(sess._life_tools().keys())
+        self.assertIn("intend", registered)
         stripped = (
             "state", "chat", "tree_evolve", "set_presence", "open_preview", "app_update",
             "note_parent", "persona", "learn_skill", "run_skill", "history", "norm",
-            "feeds", "showcase", "place_policy", "intend", "calendar", "act",
+            "feeds", "showcase", "place_policy", "calendar", "act", "write_artifact",
         )
         for name in stripped:
             self.assertNotIn(name, registered)
@@ -199,6 +204,7 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         self.assertIn("life__commons", prompt_native_tools)
         self.assertIn("life__send", prompt_native_tools)
         self.assertIn("life__react", prompt_native_tools)
+        self.assertIn("life__intend", prompt_native_tools)
 
         # <python> XML mode
         sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=False)
@@ -219,11 +225,17 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         # Under authority="owner" in Commons: shared-room-blocked tools stay hidden too
         sess.authority = "owner"
         owner_reg = set(sess._life_tools().keys())
-        for shared_blocked in ("chat", "note_parent", "persona", "open_preview", "app_update", "act"):
+        for shared_blocked in (
+            "chat", "note_parent", "persona", "open_preview", "app_update", "act",
+            "tree_evolve", "learn_skill", "run_skill", "calendar", "state", "place_policy",
+        ):
             self.assertNotIn(shared_blocked, owner_reg)
         sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
         owner_prompt = sess._system_prompt()
-        for shared_blocked in ("chat", "note_parent", "persona", "open_preview", "app_update", "act"):
+        for shared_blocked in (
+            "chat", "note_parent", "persona", "open_preview", "app_update", "act",
+            "tree_evolve", "learn_skill", "run_skill", "calendar", "state", "place_policy",
+        ):
             self.assertNotIn(f"life__{shared_blocked}", owner_prompt)
 
     def test_03_stable_single_mcp_bridge_spec_and_live_reconnect_across_restarts(self):

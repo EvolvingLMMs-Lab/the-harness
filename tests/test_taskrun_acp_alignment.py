@@ -476,8 +476,10 @@ class Part2ModesPermissionsAndIsolationTests(unittest.TestCase):
             sess.authority = "other"
             tools = sess._life_tools()
             self.assertTrue(set(tools).issubset(OTHER_AUTHORITY_LIFE_TOOLS))
+            self.assertIn("intend", tools)
+            self.assertEqual(tools["intend"]._mcp_schema["properties"]["op"]["enum"], ["add"])
             for privileged in ("state", "tree_evolve", "learn_skill", "run_skill", "place_policy",
-                               "norm", "persona", "intend", "calendar", "write_artifact",
+                               "norm", "persona", "calendar", "write_artifact",
                                "feeds", "showcase", "open_preview", "history"):
                 self.assertNotIn(privileged, tools)
 

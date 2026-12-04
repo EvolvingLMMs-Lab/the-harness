@@ -56,6 +56,7 @@ OTHER_AUTHORITY_HOST_TOOLS = frozenset({
     "life__remember",
     "life__forget",
     "life__recall",
+    "life__intend",
 })
 _OTHER_AUTHORITY_HOST_TOOL_RE = re.compile(
     r"(?:^|[^a-z0-9]|_)(" + "|".join(re.escape(n) for n in sorted(OTHER_AUTHORITY_HOST_TOOLS)) + r")(?:$|[^a-z0-9_])",
@@ -420,7 +421,10 @@ class AcpConversationRun:
         return {"ok": True, "silent": True}
 
     def _merged_tools(self) -> dict[str, Any]:
-        merged = {**self._host_tools, **self.workspace_tools}
+        if self.shared_room or self.authority == "other":
+            merged = dict(self._host_tools)
+        else:
+            merged = {**self._host_tools, **self.workspace_tools}
         if isinstance(merged.get("life"), dict) and "end_turn_silent" in merged["life"]:
             merged["life"] = {k: v for k, v in merged["life"].items() if k != "end_turn_silent"}
         # Generic host-control primitive (orthogonal to any caller orchestration model).
@@ -827,10 +831,18 @@ class AcpConversationRun:
             return {}
         if self.authority == "other":
             registered = getattr(self._tool_server, "_tools", {})
-            return session_meta(self.agent, sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()))
+            return session_meta(
+                self.agent,
+                sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()),
+                restrict_builtin_tools=True,
+            )
         if self.shared_room:
             registered = getattr(self._tool_server, "_tools", {})
-            return session_meta(self.agent, sorted(registered.keys()))
+            return session_meta(
+                self.agent,
+                sorted(registered.keys()),
+                restrict_builtin_tools=True,
+            )
         return session_meta(self.agent, ("*",))
 
     def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:

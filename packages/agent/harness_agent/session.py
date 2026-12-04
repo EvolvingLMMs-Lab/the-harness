@@ -544,6 +544,35 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
 }
 
 
+# Restricted handoff-only metadata for `life__intend` when mounted inside shared rooms
+# or non-owner (`authority == "other"`) turns. Keeps MCP schema compact (<= 1,450 B)
+# and never advertises timing, place-targeting, or private-intention mutation parameters.
+_SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
+    "Hand off a request or follow-up note from this shared room to personal space for independent "
+    "review (add-only; queued as an incubating untrusted peer thread with no auto-wake or privilege escalation).",
+    {
+        "type": "object",
+        "properties": {
+            "op": {
+                "type": "string",
+                "enum": ["add"],
+                "description": "Only 'add' is permitted in shared rooms.",
+            },
+            "what": {
+                "type": "string",
+                "description": "Concise request or follow-up to review in personal space.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional context or source message reference (e.g. room seq/id).",
+            },
+        },
+        "required": ["what"],
+        "additionalProperties": False,
+    },
+)
+
+
 def stream_reply_text(raw: str) -> str | None:
     """Return the user-visible streaming reply text from raw model output, or None while it
     is (or may still be) an action/control tag block like <python> or <done>.
@@ -607,6 +636,7 @@ class _ExplainingChat:
 
 # Canonical chat-scoped life tools allowed when `authority == "other"` (mirrors ACP's
 # `OTHER_AUTHORITY_HOST_TOOLS` so non-owner turns never see privileged host tools).
+# `intend` is mounted exclusively in restricted add-only peer-handoff mode.
 OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "remember",
     "forget",
@@ -615,8 +645,73 @@ OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "send",
     "react",
     "commons",
+    "intend",
     "end_turn_silent",
 })
+
+# Private / host-configuration tools that are NEVER mounted in shared multi-participant rooms
+# (even on owner turns inside a room), keeping shared rooms strictly mouth-only.
+SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
+    "open_preview",
+    "app_update",
+    "chat",
+    "note_parent",
+    "persona",
+    "tree_evolve",
+    "learn_skill",
+    "run_skill",
+    "read_skill",
+    "place_policy",
+    "reaction",
+    "norm",
+    "calendar",
+    "feeds",
+    "showcase",
+    "state",
+    "write_artifact",
+    "set_presence",
+})
+
+
+def format_capability_header(
+    *,
+    chat_id: str,
+    is_shared: bool,
+    is_commons: bool,
+    level: str,
+    mode: str,
+    place_label: str | None = None,
+    thing: str | None = None,
+    exec_part: str = "none (room/host tools only)",
+    mem_write: str = "chat(shared)",
+    mounted_tools: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None = None,
+    read_only: bool = False,
+) -> str:
+    """Single source of truth for the one-line per-turn `Capabilities:` header."""
+    if is_shared:
+        p_lbl = place_label or "shared"
+        t_lbl = str(thing or chat_id)
+        window = f"window=shared_room ({p_lbl}:{t_lbl}, mouth-only)"
+        trust = f"local-commons ({level})" if is_commons else f"external-shared ({level})"
+        tool_names: list[str] = []
+        if mounted_tools is not None:
+            for name in sorted(mounted_tools):
+                tool_names.append("intend(handoff-only)" if name == "intend" else str(name))
+        tools_seg = f" | tools={','.join(tool_names)}" if tool_names else ""
+        return (
+            f"Capabilities: {window} | trust={trust} | mode={mode} "
+            f"| exec={exec_part}{tools_seg} | memory_write={mem_write}"
+        )
+    hands = "mouth-only" if level == "other" else ("read-only" if read_only else "full-hands")
+    if place_label:
+        window = f"window=private_project (place:{place_label}, chat:{chat_id}, {hands})"
+    else:
+        window = f"window=private_1to1 ({chat_id}, {hands})"
+    trust = f"private ({level})"
+    return (
+        f"Capabilities: {window} | trust={trust} | mode={mode} "
+        f"| exec={exec_part} | memory_write={mem_write}"
+    )
 
 
 class Session:
@@ -890,29 +985,46 @@ class Session:
         is_commons = self._is_local_trusted_commons()
         level = str(self.authority or "owner")
         mode = str(self.mode or "auto")
+        registered = self._registered_life_tools()
         if is_shared:
             place_label = self.bound_place or (self.place or {}).get("id") or "shared"
             thing = str((self.place or {}).get("thing") or self.id)
-            where = f"room={place_label}:{thing}"
-            trust = f"local-commons ({level})" if is_commons else f"external-shared ({level})"
-            exec_part = "room/host tools only"
+            exec_part = "none (room/host tools only)"
             mem_write = "chat,global,scoped(shared)" if is_commons else "chat(shared)"
+            return format_capability_header(
+                chat_id=self.id,
+                is_shared=True,
+                is_commons=is_commons,
+                level=level,
+                mode=mode,
+                place_label=place_label,
+                thing=thing,
+                exec_part=exec_part,
+                mem_write=mem_write,
+                mounted_tools=registered,
+            )
+        if level == "other":
+            exec_part = "none (room/host tools only)"
+            mem_write = "chat(shared)"
+            read_only = True
         else:
-            where = f"chat={self.id} (place:{self.bound_place})" if self.bound_place else f"chat={self.id} (private)"
-            trust = f"private ({level})"
-            if level == "other":
-                exec_part = "room/host tools only"
-                mem_write = "chat(shared)"
-            else:
-                shell_part = "shell/python(read-only)" if mode == "plan" else "shell/python"
-                rights = [shell_part, "workspace"]
-                if "chat" in self._registered_life_tools():
-                    rights.append("sub-window")
-                exec_part = ", ".join(rights)
-                mem_write = "project,global,chat,scoped" if self.bound_place else "global,chat,scoped"
-        return (
-            f"Capabilities: {where} | trust={trust} | mode={mode} "
-            f"| exec={exec_part} | memory_write={mem_write}"
+            read_only = mode == "plan"
+            shell_part = "shell/python(read-only)" if read_only else "shell/python"
+            rights = [shell_part, "workspace"]
+            if "chat" in registered:
+                rights.append("sub-window")
+            exec_part = ", ".join(rights)
+            mem_write = "project,global,chat,scoped" if self.bound_place else "global,chat,scoped"
+        return format_capability_header(
+            chat_id=self.id,
+            is_shared=False,
+            is_commons=False,
+            level=level,
+            mode=mode,
+            place_label=self.bound_place,
+            exec_part=exec_part,
+            mem_write=mem_write,
+            read_only=read_only,
         )
 
     def _chat_context_framing(self, registered: set[str] | None = None) -> str:
@@ -942,8 +1054,13 @@ class Session:
                 + "Edits to each connected project folder belong to its own project conversation"
                 + sched_clause
             )
-        if self.place is not None and self.place.get("others"):
-            return "This is a shared multi-participant conversation."
+        if self._is_shared_room():
+            place_label = self.bound_place or (self.place or {}).get("id") or "shared"
+            thing = str((self.place or {}).get("thing") or self.id)
+            return (
+                f"This is a shared multi-participant room ({place_label}:{thing}, mouth-only: "
+                "only the mounted room/host tools are available; local shell, file access, and private settings are unavailable)."
+            )
         if self.bound_place:
             extra = (
                 " You may optionally call `life__note_parent(text=...)` whenever you judge an update worth sharing with your parent scope."
@@ -956,6 +1073,7 @@ class Session:
     def _format_structured_tool_catalog(self, registered: set[str]) -> str:
         """Concise dynamic summary of ONLY the `life__*` tools registered for this session."""
         items: list[str] = []
+        in_shared = self._is_shared_room() or self.authority == "other"
         if "state" in registered:
             items.append("live state (`life__state`, including your behavior tree)")
         mem_tools = [t for t in ("remember", "forget", "recall") if t in registered]
@@ -966,7 +1084,10 @@ class Session:
         if "norm" in registered:
             items.append("scoped per-place collaboration norms (`life__norm`)")
         if "intend" in registered:
-            items.append("open threads/ideas/intentions (`life__intend`)")
+            if in_shared:
+                items.append("room-to-personal peer handoff (`life__intend(op='add', what=...)`, queued as incubating untrusted review in personal space)")
+            else:
+                items.append("open threads/ideas/intentions (`life__intend`)")
         if "chat" in registered:
             items.append("visible new/sub windows (`life__chat`)")
         if "calendar" in registered:
@@ -1154,7 +1275,12 @@ class Session:
                 "  overflow, and archived memories scoped to this chat/project)",
             ),
             ("history", '- life.history(query="", limit=8) -> {"matches": [...]} (search recent conversations; empty query lists latest chats)'),
-            ("intend", '- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)'),
+            (
+                "intend",
+                '- life.intend(op="add", what="...", note="") -> hand off an incubating untrusted peer note to personal space (add-only in shared rooms)'
+                if in_shared
+                else '- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)',
+            ),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
             ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
             ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")'),
@@ -1224,14 +1350,21 @@ class Session:
             if persona:
                 parts.append(persona)
         if self.place is not None:
+            registered_now = self._registered_life_tools()
+            verbs_map = self.place.get("verbs") or {}
             if structured_tools:
-                verbs = json.dumps(self.place.get("verbs") or {}, ensure_ascii=False)
-                parts.append(f"Connected place: {self.place.get('title')} (verbs: {verbs}).")
-            else:
+                if "act" in registered_now and verbs_map:
+                    verbs = json.dumps(verbs_map, ensure_ascii=False)
+                    parts.append(f"Connected place: {self.place.get('title')} (verbs: {verbs}).")
+                else:
+                    parts.append(f"Connected place: {self.place.get('title')}.")
+            elif "act" in registered_now and verbs_map:
                 parts.append(PLACE.format(
                     title=self.place.get("title"),
-                    verbs=json.dumps(self.place.get("verbs") or {}, ensure_ascii=False),
+                    verbs=json.dumps(verbs_map, ensure_ascii=False),
                 ).strip())
+            else:
+                parts.append(f"Connected place: {self.place.get('title')}.")
         note_text_str = ""
         if self.notes:
             if callable(self.notes):
@@ -1453,14 +1586,20 @@ class Session:
         if self.authority != "owner" or self.id != "main":
             tools.pop("persona", None)
         if self._is_shared_room():
-            for blocked in ("open_preview", "app_update", "chat", "note_parent", "persona"):
+            for blocked in SHARED_ROOM_BLOCKED_LIFE_TOOLS:
                 tools.pop(blocked, None)
             if self._is_local_trusted_commons() and "commons" in tools:
                 # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
                 # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.
                 tools.pop("act", None)
 
+        is_shared_or_other = self._is_shared_room() or self.authority == "other"
         for name, fn in tools.items():
+            if name == "intend" and is_shared_or_other:
+                desc, schema = _SHARED_ROOM_INTEND_METADATA
+                fn._mcp_description = desc
+                fn._mcp_schema = schema
+                continue
             meta = _LIFE_TOOL_METADATA.get(name)
             if meta is None:
                 continue
@@ -1580,9 +1719,12 @@ class Session:
                     and self.authority != "other"
                 )
                 if not needs_mcp_upgrade:
+                    in_shared = self._is_shared_room() or self.authority == "other"
                     self._task_run.chat = _ExplainingChat(self.chat, self._record_error)
                     self._task_run.turn_whose = self.whose
                     self._task_run.authority = self.authority
+                    self._task_run.shared_room = self._is_shared_room()
+                    self._task_run.allow_native_python = not in_shared
                     self._task_run.host_tools = self._host_tools(self._task_run)
                     return self._task_run
                 old_run = self._task_run
@@ -1643,7 +1785,8 @@ class Session:
             run.turn_whose = self.whose
             run.authority = self.authority
             run.chat_mode = self.mode
-            in_shared = bool(self.place is not None and self.place.get("others")) or self.authority == "other"
+            in_shared = self._is_shared_room() or self.authority == "other"
+            run.shared_room = self._is_shared_room()
             run.allow_native_python = not in_shared
             run.spending_source = {"kind": "chat", "id": self.id}
             run.system_extra = self._static_system
@@ -2522,7 +2665,12 @@ class Session:
                 if summary:
                     blocks.append(str(summary))
                 if isinstance(extra_context, dict):
-                    if extra_context.get("reflex_miss") and extra_context.get("tree_outline"):
+                    if (
+                        extra_context.get("reflex_miss")
+                        and extra_context.get("tree_outline")
+                        and not self._is_shared_room()
+                        and "tree_evolve" in self._registered_life_tools()
+                    ):
                         blocks.append("Behavior tree outline (for optional adaptation):\n" + str(extra_context["tree_outline"]))
                     elif extra_context.get("note"):
                         blocks.append(str(extra_context["note"]))
