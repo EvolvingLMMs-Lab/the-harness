@@ -1167,7 +1167,7 @@ class Chat(Commands):
                     self.app.invalidate()
                 return
         if kind == "approval":
-            code = record.get("code")
+            code = record.get("id") or record.get("code")
             if record.get("state") == "waiting" and code in getattr(conversation, "pending", {}):
                 self._asked(life.approval_ask(record))
             elif self.ask is not None and self.ask.get("request_id") == code:

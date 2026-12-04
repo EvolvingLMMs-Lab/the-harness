@@ -93,7 +93,7 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             self.assertEqual(len(captured_rows), 1)
             self.assertEqual(captured_rows[0][0], "main")
             self.assertTrue(captured_rows[0][1]["home"])
-            self.assertEqual(captured_rows[0][1]["kind"], "folder")
+            self.assertEqual(captured_rows[0][1]["kind"], "workspace")
             self.assertEqual(captured_rows[0][1]["folder"], str(ws))
         finally:
             life.close()
@@ -140,8 +140,12 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             home_row = life._home_place_row()
             life.levels["main"] = "own"
 
-            # Custom workspace outside identity.directory is writable on autonomous (`own`) turns.
-            self.assertFalse(life._is_unconnected_path("main", None, {"tool": "write_file", "input": {"path": str(custom_ws / "a.txt")}}))
+            # Custom workspace outside identity.directory is partitioned as the first-class workspace space
+            # and is writable on autonomous (`own`) turns.
+            self.assertEqual(
+                life._space_table("main", home_row).resolve_path(custom_ws / "a.txt").kind,
+                "workspace",
+            )
 
             # Under quota write is allowed.
             ok, _ = life._mediate_approval(
@@ -194,8 +198,7 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             )
             self.assertTrue(ok)
             rm_req = {"tool": "bash", "input": {"command": "rm filled.bin"}}
-            from harness.sdk import approval as approval_ssot
-            rm_ok, _ = life._check_workspace_quota("main", home_row, rm_req, approval_ssot.present(rm_req))
+            rm_ok, _ = life._mediate_approval("main", home_row, rm_req)
             self.assertTrue(rm_ok)
 
             # ...but sneaky shell writes disguised as cleanup are still refused!

@@ -123,13 +123,13 @@ class AgentChatTests(Base):
                                                                                  verb="send")), daemon=True).start()
         card = wait_for(lambda: [r for r in following.records if r.get("event") == "approval"
                                  and r.get("state") == "waiting"])[0]
-        self.assertIn(card["code"], conversation.pending)
+        self.assertIn(card["id"], conversation.pending)
         # The terminal chat asks; Enter on "Yes" answers it through the host.
         found = bare_chat(conversation=conversation, identity={"id": "default", "name": "default"})
         printed = []
         found._print = lambda *lines: printed.extend(lines)
         found._agent_show(card)
-        self.assertEqual(found.ask["request_id"], card["code"])
+        self.assertEqual(found.ask["request_id"], card["id"])
         self.assertEqual([o[1] for o in found.ask["options"]], ["Allow once", "Allow for this session", "Deny"])
         self.assertIn("git push origin main", found.ask["what"])
         self.assertIn("Send / Push", found.ask["why"])

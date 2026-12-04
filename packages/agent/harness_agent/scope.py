@@ -25,6 +25,7 @@ import ast
 import os
 import re
 import shlex
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -379,3 +380,776 @@ def find_command_foreign_place(
         if needle in norm_cmd:
             return pid
     return None
+
+
+# ---------------------------------------------------------------------------
+# Unified First-Principles Space Partition & Target-Space Resolution SSOT
+#
+# Every local filesystem path maps deterministically (longest-prefix match) to
+# exactly one Space in `SpaceTable`:
+#   - workspace   : identity personal workspace (`kind="workspace"`, quota-bounded)
+#   - folder      : registered FolderPlace or chat worktree copy (`kind="folder"`)
+#   - unconnected : any other local path (`kind="unconnected"`, `proactive="learn"`)
+#
+# Non-folder places (`ssh`, `desktop`, `browser`, `space`) occupy the same `Space`
+# type with `root=None`. One unified resolver (`resolve_action_targets`) serves
+# structured file tools and shell commands alike, distinguishing command executables
+# and read-only inputs from mutated/deleted target paths.
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Space:
+    id: str | None
+    kind: str                    # "workspace" | "folder" | "ssh" | "desktop" | "browser" | "space" | "unconnected"
+    root: str | None             # normalized local directory root (None for non-folder/unconnected)
+    proactive: str               # "off" | "learn" | "do"
+    own_place: bool              # True iff actor's scope owns writes in this space
+    name: str
+    quota_enforced: bool = False
+    place_id: str | None = None  # registered place id for norms/delegation hints (None for workspace/unconnected)
+
+
+UNCONNECTED_SPACE = Space(
+    id=None,
+    kind="unconnected",
+    root=None,
+    proactive="learn",
+    own_place=False,
+    name="Unconnected",
+    quota_enforced=False,
+    place_id=None,
+)
+
+
+@dataclass(frozen=True)
+class ActionTarget:
+    space: Space
+    effect: str
+    path: str | None = None
+    is_cleanup: bool = False
+
+
+@dataclass(frozen=True)
+class SpaceTable:
+    """Total, deterministic longest-prefix partition of local paths into Spaces."""
+
+    default_space: Space
+    roots: tuple[Space, ...]
+    default_cwd: str | None = None
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        default_space: Space,
+        rooted_spaces: list[Space] | tuple[Space, ...],
+        default_cwd: str | Path | None = None,
+    ) -> "SpaceTable":
+        seen: dict[tuple[str, str], Space] = {}
+        for sp in rooted_spaces:
+            if not sp.root:
+                continue
+            norm = _norm_dir(sp.root)
+            normalized = Space(
+                id=sp.id,
+                kind=sp.kind,
+                root=norm,
+                proactive=sp.proactive,
+                own_place=sp.own_place,
+                name=sp.name,
+                quota_enforced=sp.quota_enforced,
+                place_id=sp.place_id,
+            )
+            key = (norm, normalized.kind)
+            # Prefer own_place=True or workspace if identical root appears twice.
+            prev = seen.get(key)
+            if prev is None or (normalized.own_place and not prev.own_place):
+                seen[key] = normalized
+        ranked = tuple(
+            sorted(
+                seen.values(),
+                key=lambda s: (-len(s.root or ""), 0 if s.kind == "workspace" else 1, 0 if s.own_place else 1),
+            )
+        )
+        cwd_norm = _norm_dir(default_cwd) if default_cwd else default_space.root
+        return cls(default_space=default_space, roots=ranked, default_cwd=cwd_norm)
+
+    def resolve_path(self, path: str | Path | None, *, base_dir: str | Path | None = None) -> Space:
+        """Map any local path (relative or absolute) to its unique owning Space."""
+        if not path:
+            return self.default_space
+        raw = str(path).strip()
+        if not raw:
+            return self.default_space
+        expanded = os.path.expanduser(raw)
+        if not os.path.isabs(expanded):
+            anchor = str(base_dir or self.default_cwd or self.default_space.root or "")
+            if not anchor:
+                return self.default_space
+            expanded = os.path.join(anchor, expanded)
+        resolved = _norm_dir(expanded)
+        for sp in self.roots:
+            if sp.root and _is_within(resolved, sp.root):
+                return sp
+        return UNCONNECTED_SPACE
+
+
+_NULL_SINKS = frozenset({"/dev/null", "nul", "nul:", "$null", "null"})
+_CMD_PREFIX_WRAPPERS = frozenset({"&", "call", "nohup", "command", "time", "env", "sudo", "exec"})
+_DELETE_CMD_HEADS = frozenset({"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri", "unlink"})
+_DELETE_VALUE_FLAGS = frozenset({"-erroraction", "-ea", "-include", "-exclude", "-filter", "-warningaction"})
+_DELETE_PATH_FLAGS = frozenset({"-path", "-literalpath"})
+_MUTATE_COPY_HEADS = frozenset({"cp", "copy", "copy-item", "cpi"})
+_MUTATE_MOVE_HEADS = frozenset({"mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni"})
+_MUTATE_CREATE_HEADS = frozenset({
+    "mkdir", "md", "touch", "new-item", "ni", "chmod", "chown",
+    "clear-content", "clc", "set-content", "sc", "add-content", "ac", "out-file", "tee",
+})
+_NAV_PUSH_HEADS = frozenset({"cd", "chdir", "set-location", "sl", "pushd", "push-location"})
+_NAV_POP_HEADS = frozenset({"popd", "pop-location"})
+_PATH_VALUE_FLAGS = frozenset({
+    "--user-data-dir", "--output", "-o", "--out", "--outdir", "--output-dir",
+    "--dest", "--destination", "--target", "--target-dir", "--dir", "--workdir",
+    "--cwd", "--prefix", "--data-dir", "--cache-dir", "--file", "--path",
+    "-path", "-literalpath", "-destination", "-filepath",
+})
+_PS_ASSIGN_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", re.S)
+_POSIX_ASSIGN_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=([^\s;|&]+)$")
+_JOIN_PATH_RE = re.compile(r"^join-path\s+(.+)$", re.I)
+_REDIR_RE = re.compile(r"""(?:^|(?<=\s))(?:\d+|&|\*)?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&)\]]+))""")
+_EFFECT_RANK = {
+    "read": 0,
+    "change": 1,
+    "delete": 2,
+    "send": 3,
+    "publish": 4,
+    "pay": 5,
+    "irreversible": 6,
+    "credentials": 7,
+    "login": 8,
+}
+
+
+def _is_null_sink(raw: str) -> bool:
+    s = str(raw or "").strip().strip("\"'").lower()
+    return not s or s in _NULL_SINKS or s.startswith("&")
+
+
+def _looks_like_url(raw: str) -> bool:
+    s = str(raw or "").strip().strip("\"'").lower()
+    return bool(re.match(r"^(?:https?|file|ftp|ssh|ws|wss|mailto|data)://", s))
+
+
+def _looks_like_abs_path(raw: str) -> bool:
+    s = str(raw or "").strip().strip("\"'")
+    if not s or _looks_like_url(s):
+        return False
+    return s.startswith("~") or os.path.isabs(s) or (len(s) >= 3 and s[1] == ":" and s[2] in ("/", "\\"))
+
+
+def _expand_env_and_vars(expr: str, vars_map: dict[str, str]) -> str:
+    s = str(expr or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        s = s[1:-1]
+    if not s:
+        return ""
+    temp_dir = tempfile.gettempdir()
+    home_dir = os.path.expanduser("~")
+    s = re.sub(r"\$env:(?:TEMP|TMP)\b", lambda _: temp_dir, s, flags=re.I)
+    s = re.sub(r"%(?:TEMP|TMP)%", lambda _: temp_dir, s, flags=re.I)
+    s = re.sub(r"\$\{?TMPDIR\}?\b", lambda _: temp_dir, s)
+    s = re.sub(r"\$env:USERPROFILE\b", lambda _: home_dir, s, flags=re.I)
+    s = re.sub(r"%USERPROFILE%", lambda _: home_dir, s, flags=re.I)
+    s = re.sub(r"\$\{?HOME\}?\b", lambda _: home_dir, s)
+    for k in sorted(vars_map.keys(), key=len, reverse=True):
+        val = vars_map[k]
+        s = re.sub(rf"\$\{{?{re.escape(k)}\}}?(?![A-Za-z0-9_])", lambda _, v=val: v, s, flags=re.I)
+    return s.strip().strip("\"'")
+
+
+def _eval_shell_value(expr: str, vars_map: dict[str, str]) -> str:
+    """Evaluate a simple shell value expression (literals, env vars, $var, PowerShell Join-Path)."""
+    s = str(expr or "").strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        s = s[1:-1].strip()
+    m = _JOIN_PATH_RE.match(s)
+    if m:
+        parts = _split_shell_tokens(m.group(1))
+        segs: list[str] = []
+        i = 0
+        while i < len(parts):
+            tok = parts[i]
+            if tok.lower() in ("-path", "-childpath", "-additionalchildpath"):
+                i += 1
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            val = _expand_env_and_vars(tok, vars_map)
+            if val:
+                segs.append(val)
+            i += 1
+        if segs:
+            return os.path.join(*segs)
+    return _expand_env_and_vars(s, vars_map)
+
+
+def _split_shell_segments(text: str) -> list[str]:
+    """Split a shell script on top-level newlines, `;`, `&&`, `||`, and `|` while respecting
+    single/double quotes and parenthesized sub-expressions."""
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    paren = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            buf.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n and text[i + 1] == '"':
+                i += 1
+                buf.append(text[i])
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            paren += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == ")" and paren > 0:
+            paren -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if paren == 0:
+            if ch in ("\n", "\r", ";"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 1
+                continue
+            if ch in ("&", "|") and i + 1 < n and text[i + 1] == ch:
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
+            if ch == "|":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _extract_paren_subcommands(rhs: str) -> list[str]:
+    """Extract top-level parenthesized subcommands from an RHS like `(& $chrome ...) -join ...`
+    or `$(rm -rf ...)`."""
+    out: list[str] = []
+    quote: str | None = None
+    depth = 0
+    start = -1
+    i = 0
+    n = len(rhs)
+    while i < n:
+        ch = rhs[i]
+        if quote is not None:
+            if ch == "\\" and quote == '"' and i + 1 < n and rhs[i + 1] == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            if depth == 0:
+                start = i + 1
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                inner = rhs[start:i].strip()
+                if inner:
+                    out.append(inner)
+                start = -1
+        i += 1
+    return out
+
+
+def _extract_redirections(seg: str, vars_map: dict[str, str]) -> tuple[list[str], str]:
+    """Extract non-null output redirection target paths from `seg` outside quotes."""
+    targets: list[str] = []
+    # Mask quoted strings before matching redirection operators so '>' inside quotes is ignored.
+    masked_chars: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(seg):
+        ch = seg[i]
+        if quote is not None:
+            if ch == "\\" and quote == '"' and i + 1 < len(seg) and seg[i + 1] == '"':
+                masked_chars.append(" ")
+                masked_chars.append(" ")
+                i += 2
+                continue
+            if ch == quote:
+                masked_chars.append(ch)
+                quote = None
+            else:
+                masked_chars.append(" ")
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            masked_chars.append(ch)
+            i += 1
+            continue
+        masked_chars.append(ch)
+        i += 1
+    masked = "".join(masked_chars)
+
+    spans_to_blank: list[tuple[int, int]] = []
+    for m in _REDIR_RE.finditer(masked):
+        raw_slice = seg[m.start():m.end()]
+        # Pull the actual target token from the unmasked original segment.
+        op_m = re.search(r">>?\s*(.+)$", raw_slice)
+        raw_target = op_m.group(1).strip() if op_m else ""
+        if not _is_null_sink(raw_target):
+            expanded = _eval_shell_value(raw_target, vars_map)
+            if expanded and not _is_null_sink(expanded):
+                targets.append(expanded)
+        spans_to_blank.append((m.start(), m.end()))
+
+    if not spans_to_blank:
+        return targets, seg
+    pieces: list[str] = []
+    last = 0
+    for s, e in spans_to_blank:
+        pieces.append(seg[last:s])
+        pieces.append(" ")
+        last = e
+    pieces.append(seg[last:])
+    return targets, "".join(pieces).strip()
+
+
+def _python_snippet_literal_paths(code: str) -> tuple[bool, list[str], bool]:
+    """Inspect a `python -c` snippet via AST: returns `(is_readonly, abs_paths, has_delete)`."""
+    if _python_snippet_is_readonly(code):
+        return True, [], False
+    paths: list[str] = []
+    has_delete = False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False, [], False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in ("unlink", "rmdir", "remove", "rmtree"):
+            has_delete = True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value.strip()
+            if _looks_like_abs_path(val) and val not in paths:
+                paths.append(val)
+    return False, paths, has_delete
+
+
+def _classify_segment_effect(seg: str) -> str:
+    from harness.runtime.safety import approval as _approval_mod
+
+    if _approval_mod._SHELL_PUBLISH_RE.search(seg):
+        return "publish"
+    if _approval_mod._SHELL_SEND_RE.search(seg):
+        return "send"
+    if _approval_mod._SHELL_DELETE_RE.search(seg):
+        return "delete"
+    if is_readonly_shell_command(seg):
+        return "read"
+    return "change"
+
+
+def _analyze_shell_segments(
+    table: SpaceTable,
+    segments: list[str],
+    vars_map: dict[str, str],
+    cwd_state: list[str],
+    cwd_stack: list[str],
+    targets: list[ActionTarget],
+) -> None:
+    for seg in segments:
+        seg = seg.strip()
+        if not seg or seg.startswith("#"):
+            continue
+        cur_cwd = cwd_state[0]
+
+        # 1. Handle variable assignments (`$x = ...` or `VAR=...`).
+        m_ps = _PS_ASSIGN_RE.match(seg)
+        if m_ps:
+            var_name, rhs = m_ps.group(1).lower(), m_ps.group(2).strip()
+            subcmds = _extract_paren_subcommands(rhs)
+            if subcmds:
+                # RHS invokes subcommand(s) like `$raw = (& $chrome ... 2>$null) -join ...`.
+                for sub in subcmds:
+                    _analyze_shell_segments(table, _split_shell_segments(sub), vars_map, cwd_state, cwd_stack, targets)
+            else:
+                vars_map[var_name] = _eval_shell_value(rhs, vars_map)
+            continue
+        m_posix = _POSIX_ASSIGN_RE.match(seg)
+        if m_posix:
+            var_name, rhs = m_posix.group(1).lower(), m_posix.group(2).strip()
+            subcmds = _extract_paren_subcommands(rhs)
+            if subcmds:
+                for sub in subcmds:
+                    _analyze_shell_segments(table, _split_shell_segments(sub), vars_map, cwd_state, cwd_stack, targets)
+            else:
+                vars_map[var_name] = _eval_shell_value(rhs, vars_map)
+            continue
+
+        # 2. Extract non-null output redirections before parsing command tokens.
+        redir_targets, clean_seg = _extract_redirections(seg, vars_map)
+        for rt in redir_targets:
+            targets.append(ActionTarget(space=table.resolve_path(rt, base_dir=cur_cwd), effect="change", path=rt, is_cleanup=False))
+
+        if not clean_seg:
+            continue
+        parts = _split_shell_tokens(clean_seg)
+        if not parts:
+            continue
+
+        # Strip invocation wrappers (`&`, `call`, `env K=V`, `nohup`, ...). Position 0 is the
+        # command executable and is NEVER itself a write/delete target.
+        idx = 0
+        while idx < len(parts):
+            tok_low = parts[idx].strip("\"'").lower()
+            if tok_low in _CMD_PREFIX_WRAPPERS:
+                idx += 1
+                continue
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", parts[idx]):
+                idx += 1
+                continue
+            break
+        if idx >= len(parts):
+            continue
+
+        head_expanded = _eval_shell_value(parts[idx], vars_map)
+        head_low = os.path.basename(head_expanded).lower()
+        args = parts[idx + 1:]
+
+        # 3. Directory navigation updates working directory state for subsequent segments.
+        if head_low in _NAV_PUSH_HEADS:
+            dest = ""
+            j = 0
+            while j < len(args):
+                al = args[j].lower()
+                if al in ("-path", "-literalpath") and j + 1 < len(args):
+                    dest = _eval_shell_value(args[j + 1], vars_map)
+                    break
+                if al in ("/d", "-l", "-p") or al.startswith("-"):
+                    j += 1
+                    continue
+                dest = _eval_shell_value(args[j], vars_map)
+                break
+            if dest:
+                if head_low in ("pushd", "push-location"):
+                    cwd_stack.append(cur_cwd)
+                expanded = os.path.expanduser(dest)
+                if not os.path.isabs(expanded) and cur_cwd:
+                    expanded = os.path.join(cur_cwd, expanded)
+                cwd_state[0] = _norm_dir(expanded)
+            continue
+        if head_low in _NAV_POP_HEADS:
+            if cwd_stack:
+                cwd_state[0] = cwd_stack.pop()
+            continue
+
+        # 4. Purely read-only commands (with no write redirections) emit read targets only.
+        if not redir_targets and is_readonly_shell_command(clean_seg):
+            saw_path = False
+            for a in args:
+                if a.startswith("-"):
+                    continue
+                val = _eval_shell_value(a, vars_map)
+                if _looks_like_abs_path(val):
+                    saw_path = True
+                    targets.append(ActionTarget(space=table.resolve_path(val, base_dir=cur_cwd), effect="read", path=val))
+            if not saw_path:
+                targets.append(ActionTarget(space=table.resolve_path(cur_cwd) if cur_cwd else table.default_space, effect="read"))
+            continue
+
+        # 5. Explicit delete commands (`rm`, `Remove-Item`, `del`, `rmdir`, `unlink`, ...).
+        if head_low in _DELETE_CMD_HEADS:
+            del_paths: list[str] = []
+            j = 0
+            while j < len(args):
+                a = args[j]
+                al = a.lower()
+                if al in _DELETE_PATH_FLAGS and j + 1 < len(args):
+                    val = _eval_shell_value(args[j + 1], vars_map)
+                    if val:
+                        del_paths.append(val)
+                    j += 2
+                    continue
+                if al in _DELETE_VALUE_FLAGS and j + 1 < len(args):
+                    j += 2
+                    continue
+                if a.startswith("-") or (head_low in ("del", "rd", "rmdir", "erase") and a.startswith("/")):
+                    j += 1
+                    continue
+                val = _eval_shell_value(a, vars_map)
+                if val:
+                    del_paths.append(val)
+                j += 1
+            if del_paths:
+                for dp in del_paths:
+                    targets.append(ActionTarget(space=table.resolve_path(dp, base_dir=cur_cwd), effect="delete", path=dp, is_cleanup=True))
+            else:
+                targets.append(ActionTarget(space=table.resolve_path(cur_cwd) if cur_cwd else table.default_space, effect="delete", is_cleanup=True))
+            continue
+
+        # 6. Explicit file-mutation commands (`cp`, `mv`, `mkdir`, `touch`, `New-Item`, `Set-Content`, ...).
+        if head_low in _MUTATE_COPY_HEADS or head_low in _MUTATE_MOVE_HEADS or head_low in _MUTATE_CREATE_HEADS:
+            pos_args: list[str] = []
+            named_targets: list[str] = []
+            j = 0
+            while j < len(args):
+                a = args[j]
+                al = a.lower()
+                if al in ("-path", "-literalpath", "-destination", "-filepath", "-newname") and j + 1 < len(args):
+                    val = _eval_shell_value(args[j + 1], vars_map)
+                    if val:
+                        named_targets.append(val)
+                    j += 2
+                    continue
+                if al in ("-value", "-encoding", "-itemtype", "-type", "-erroraction", "-ea") and j + 1 < len(args):
+                    j += 2
+                    continue
+                if a.startswith("-"):
+                    j += 1
+                    continue
+                val = _eval_shell_value(a, vars_map)
+                if val:
+                    pos_args.append(val)
+                j += 1
+            mut_paths: list[str] = list(named_targets)
+            if head_low in _MUTATE_COPY_HEADS and pos_args:
+                mut_paths.append(pos_args[-1])
+            elif head_low in _MUTATE_MOVE_HEADS and pos_args:
+                mut_paths.extend(pos_args)
+            elif pos_args:
+                mut_paths.extend(pos_args)
+            if mut_paths:
+                for mp in mut_paths:
+                    targets.append(ActionTarget(space=table.resolve_path(mp, base_dir=cur_cwd), effect="change", path=mp, is_cleanup=False))
+            else:
+                targets.append(ActionTarget(space=table.resolve_path(cur_cwd) if cur_cwd else table.default_space, effect="change", is_cleanup=False))
+            continue
+
+        # 7. Git commands: honor `-C <dir>`, subcommand effect, and `worktree` target paths.
+        if head_low in ("git", "git.exe"):
+            git_cwd = cur_cwd
+            sub = ""
+            sub_args: list[str] = []
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if a == "-C" and j + 1 < len(args):
+                    d = _eval_shell_value(args[j + 1], vars_map)
+                    if d:
+                        exp = os.path.expanduser(d)
+                        if not os.path.isabs(exp) and cur_cwd:
+                            exp = os.path.join(cur_cwd, exp)
+                        git_cwd = _norm_dir(exp)
+                    j += 2
+                    continue
+                if a in ("-c", "--git-dir", "--work-tree", "--namespace") and j + 1 < len(args):
+                    j += 2
+                    continue
+                if a.startswith("-"):
+                    j += 1
+                    continue
+                sub = a.lower()
+                sub_args = args[j + 1:]
+                break
+            git_space = table.resolve_path(git_cwd) if git_cwd else table.default_space
+            if sub in _READONLY_GIT_SUBS and not (sub == "branch" and any(x in ("-D", "-d", "-m", "-M") for x in sub_args)):
+                targets.append(ActionTarget(space=git_space, effect="read", path=git_cwd))
+            elif sub == "push":
+                targets.append(ActionTarget(space=git_space, effect="send", path=git_cwd))
+            elif (
+                (sub == "clean" and any(x.startswith("-") and "f" in x for x in sub_args))
+                or (sub == "reset" and "--hard" in sub_args)
+                or (sub == "branch" and "-D" in sub_args)
+            ):
+                targets.append(ActionTarget(space=git_space, effect="delete", path=git_cwd, is_cleanup=(sub == "clean")))
+            elif sub == "worktree" and sub_args:
+                wt_op = sub_args[0].lower()
+                targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
+                wt_pos = [_eval_shell_value(x, vars_map) for x in sub_args[1:] if not x.startswith("-")]
+                if wt_op == "add" and wt_pos:
+                    targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="change", path=wt_pos[0]))
+                elif wt_op == "remove" and wt_pos:
+                    targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="delete", path=wt_pos[0], is_cleanup=True))
+            else:
+                targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
+            continue
+
+        # 8. General / opaque commands (`python`, `node`, `chrome.exe`, `gh`, `npm`, `curl`, ...).
+        #    Position 0 (the executable) is NEVER treated as a write target; only arguments are inspected.
+        seg_effect = _classify_segment_effect(clean_seg)
+        explicit_targets: list[ActionTarget] = []
+
+        # 8a. Python inline `-c` AST inspection (detects read-only vs external path writes/deletes).
+        if head_low in ("python", "python3", "python.exe", "py", "py.exe"):
+            for j, a in enumerate(args):
+                if a == "-c" and j + 1 < len(args):
+                    py_ro, py_paths, py_del = _python_snippet_literal_paths(args[j + 1])
+                    if py_ro and not redir_targets:
+                        seg_effect = "read"
+                    else:
+                        eff = "delete" if py_del else seg_effect
+                        for pp in py_paths:
+                            explicit_targets.append(
+                                ActionTarget(space=table.resolve_path(pp, base_dir=cur_cwd), effect=eff, path=pp, is_cleanup=py_del)
+                            )
+                        if py_del:
+                            seg_effect = "delete"
+                    break
+
+        # 8b. Explicit write/output/profile flags in arguments (e.g. `--user-data-dir="$ud"`, `-o out.bin`).
+        j = 0
+        while j < len(args):
+            a = args[j]
+            if "=" in a and a.startswith("-"):
+                flag, raw_val = a.split("=", 1)
+                if flag.lower() in _PATH_VALUE_FLAGS:
+                    val = _eval_shell_value(raw_val, vars_map)
+                    if val and not _is_null_sink(val) and not _looks_like_url(val):
+                        explicit_targets.append(
+                            ActionTarget(space=table.resolve_path(val, base_dir=cur_cwd), effect=seg_effect, path=val)
+                        )
+                j += 1
+                continue
+            if a.lower() in _PATH_VALUE_FLAGS and j + 1 < len(args):
+                val = _eval_shell_value(args[j + 1], vars_map)
+                if val and not _is_null_sink(val) and not _looks_like_url(val):
+                    explicit_targets.append(
+                        ActionTarget(space=table.resolve_path(val, base_dir=cur_cwd), effect=seg_effect, path=val)
+                    )
+                j += 2
+                continue
+            j += 1
+
+        # 8c. Axiom 2 foreign-folder scan across non-URL argument text (catches mutating scripts
+        #     referencing another registered FolderPlace root directly).
+        if seg_effect != "read" and args:
+            args_text_parts = []
+            for a in args:
+                val = _eval_shell_value(a, vars_map)
+                if not _looks_like_url(val):
+                    args_text_parts.append(val)
+            args_norm = " ".join(args_text_parts).replace("\\", "/").lower()
+            for sp in table.roots:
+                if sp.kind != "folder" or sp.own_place or not sp.root:
+                    continue
+                needle = sp.root.replace("\\", "/").lower()
+                if needle and needle in args_norm:
+                    explicit_targets.append(ActionTarget(space=sp, effect=seg_effect, path=sp.root))
+
+        if explicit_targets:
+            targets.extend(explicit_targets)
+        else:
+            targets.append(
+                ActionTarget(
+                    space=table.resolve_path(cur_cwd) if cur_cwd else table.default_space,
+                    effect=seg_effect,
+                    path=cur_cwd or None,
+                    is_cleanup=(seg_effect == "delete"),
+                )
+            )
+
+
+def resolve_action_targets(
+    table: SpaceTable,
+    request: dict | None,
+    presented: dict,
+) -> list[ActionTarget]:
+    """Single canonical resolver mapping any structured tool or shell request to the exact
+    list of `(Space, effect)` targets it touches."""
+    from harness.runtime.safety import approval as _approval_mod
+
+    req = request if isinstance(request, dict) else {}
+    inp = _approval_mod._extract_input(req)
+    presented_effect = str(presented.get("effect") or "change").strip().lower()
+
+    # Global non-filesystem effects (credentials, login) always bind directly to default_space.
+    if presented_effect in ("credentials", "login"):
+        return [ActionTarget(space=table.default_space, effect=presented_effect)]
+
+    raw_cwd = inp.get("cwd") or inp.get("Cwd") or req.get("cwd")
+    base_cwd = _norm_dir(raw_cwd) if isinstance(raw_cwd, str) and raw_cwd.strip() else (table.default_cwd or "")
+
+    cmd = _approval_mod._extract_command(req, inp)
+    if cmd:
+        unwrapped = _unwrap_shell_wrapper(_approval_mod._strip_shell_prose_payloads(cmd))
+        segments = _split_shell_segments(unwrapped)
+        targets: list[ActionTarget] = []
+        vars_map: dict[str, str] = {}
+        cwd_state = [base_cwd]
+        cwd_stack: list[str] = []
+        _analyze_shell_segments(table, segments, vars_map, cwd_state, cwd_stack, targets)
+        if not targets:
+            base_space = table.resolve_path(base_cwd) if base_cwd else table.default_space
+            targets.append(ActionTarget(space=base_space, effect=presented_effect, is_cleanup=(presented_effect == "delete")))
+        # Preserve explicit request-level strictness (`effect`/`sensitive`/destructiveHint or
+        # shell-level send/publish/pay/irreversible) without letting approval.py's coarse
+        # default `"change"` override a verified read-only multi-segment shell command.
+        explicit_strict = bool(
+            req.get("effect")
+            or req.get("sensitive")
+            or (isinstance(req.get("annotations"), dict) and req["annotations"].get("destructiveHint") is True)
+            or presented_effect in ("send", "publish", "pay", "irreversible")
+        )
+        max_rank = max(_EFFECT_RANK.get(t.effect, 1) for t in targets)
+        if explicit_strict and _EFFECT_RANK.get(presented_effect, 1) > max_rank:
+            # Promote the primary mutating target's space (or default_space) to presented_effect.
+            anchor_space = next((t.space for t in targets if t.effect != "read"), targets[0].space)
+            targets.append(ActionTarget(space=anchor_space, effect=presented_effect, is_cleanup=(presented_effect == "delete")))
+        return targets
+
+    paths = _approval_mod._extract_paths(req, inp)
+    if paths:
+        out: list[ActionTarget] = []
+        for p in paths:
+            if _looks_like_url(p):
+                out.append(ActionTarget(space=table.default_space, effect=presented_effect, path=p))
+            else:
+                out.append(
+                    ActionTarget(
+                        space=table.resolve_path(p, base_dir=base_cwd or None),
+                        effect=presented_effect,
+                        path=p,
+                        is_cleanup=(presented_effect == "delete"),
+                    )
+                )
+        return out
+
+    base_space = table.resolve_path(base_cwd) if base_cwd else table.default_space
+    return [ActionTarget(space=base_space, effect=presented_effect, is_cleanup=(presented_effect == "delete"))]

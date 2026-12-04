@@ -272,18 +272,39 @@ def _extract_command(request: dict, inp: dict) -> str:
     return ""
 
 
-def _extract_path(request: dict, inp: dict) -> str:
+def _extract_paths(request: dict, inp: dict) -> list[str]:
+    """Return every explicit local file/directory path named in a structured tool request."""
+    found: list[str] = []
     for src in (request, inp):
         for key in ("path", "file", "file_path", "filepath", "TargetFile", "AbsolutePath", "DirectoryPath", "uri"):
             val = src.get(key)
             if isinstance(val, str) and val.strip():
-                return val.strip()
+                p = val.strip()
+                if p not in found:
+                    found.append(p)
+        for key in ("paths", "file_paths", "filePaths"):
+            vals = src.get(key)
+            if isinstance(vals, (list, tuple)):
+                for item in vals:
+                    if isinstance(item, str) and item.strip() and item.strip() not in found:
+                        found.append(item.strip())
     locations = request.get("locations")
     if isinstance(locations, list):
-        paths = [str(row.get("path") or "").strip() for row in locations if isinstance(row, dict) and row.get("path")]
-        if paths:
-            return ", ".join(paths[:3])
-    return ""
+        for row in locations:
+            if isinstance(row, dict) and row.get("path"):
+                p = str(row["path"]).strip()
+                if p and p not in found:
+                    found.append(p)
+    return found
+
+
+def _extract_path(request: dict, inp: dict) -> str:
+    paths = _extract_paths(request, inp)
+    if not paths:
+        return ""
+    if len(paths) == 1:
+        return paths[0]
+    return ", ".join(paths[:3])
 
 
 def _extract_url(request: dict, inp: dict) -> str:
@@ -331,7 +352,7 @@ def classify_effect(request: dict) -> str:
     if sensitive in sensitive_map:
         return sensitive_map[sensitive]
 
-    kind = str(request.get("kind") or request.get("verb") or "").strip().lower()
+    kind = str(request.get("kind") or request.get("verb") or request.get("tool") or "").strip().lower()
     if kind in sensitive_map:
         return sensitive_map[kind]
     if kind in ("place_policy", "policy"):
@@ -346,11 +367,12 @@ def classify_effect(request: dict) -> str:
 
     inp = _extract_input(request)
     cmd = _extract_command(request, inp)
-    target_path = _extract_path(request, inp)
-    if target_path:
+    target_paths = _extract_paths(request, inp)
+    if target_paths:
         from harness.runtime.safety.permissions import credentials as _is_credential_path
-        if _is_credential_path(os.path.expanduser(target_path)):
-            return "credentials"
+        for tp in target_paths:
+            if _is_credential_path(os.path.expanduser(tp)):
+                return "credentials"
     if cmd:
         from harness.runtime.safety.permissions import credentials as _is_credential_path
         scan_cmd = _strip_shell_prose_payloads(cmd)
@@ -371,9 +393,13 @@ def classify_effect(request: dict) -> str:
             if cmd and _SHELL_READ_HEAD_RE.search(cmd) and not _SHELL_MUTATION_OP_RE.search(cmd):
                 return "read"
 
-    if kind in ("read", "read_file", "list", "list_dir", "search", "find", "grep", "glob", "fetch", "web_search", "view", "inspect", "think"):
+    if kind in (
+        "read", "read_file", "read_many_files", "view", "view_file", "inspect",
+        "list", "list_dir", "list_directory", "search", "find", "find_by_name",
+        "grep", "grep_search", "glob", "fetch", "web_search", "think",
+    ):
         return "read"
-    if kind in ("delete", "remove", "rm", "unlink", "trash"):
+    if kind in ("delete", "delete_file", "remove", "remove_file", "rm", "rm_file", "rmdir", "unlink", "trash"):
         return "delete"
     if kind in ("send", "email", "message", "post", "push", "forward", "webhook"):
         return "send"
@@ -387,12 +413,16 @@ def classify_effect(request: dict) -> str:
 
 
 def _canonical_verb(request: dict, effect: str, cmd: str, path: str, url: str) -> str:
-    raw = str(request.get("verb") or request.get("kind") or "").strip().lower()
+    raw = str(request.get("verb") or request.get("kind") or request.get("tool") or "").strip().lower()
     if raw in ("place_policy", "environment", "agents", "program"):
         return raw
     if effect in ("send", "delete", "publish", "pay", "login", "credentials"):
         return effect
-    if raw in ("read", "read_file", "search", "fetch", "web_search", "list", "grep", "glob"):
+    if raw in (
+        "read", "read_file", "read_many_files", "view", "view_file", "inspect",
+        "search", "find", "find_by_name", "fetch", "web_search",
+        "list", "list_dir", "list_directory", "grep", "grep_search", "glob",
+    ):
         return "read"
     if raw in ("edit", "write", "write_file", "edit_file", "patch", "create", "move", "rename"):
         return "edit"

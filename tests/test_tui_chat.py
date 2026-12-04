@@ -459,40 +459,40 @@ class WorkingTests(Driven):
         host = Host()
         chat = await self.open(host)
 
-        async def asked(code):
-            host.record("approval", code=code, what="git push origin main", verb="send", state="waiting",
+        async def asked(req_id):
+            host.record("approval", id=req_id, what="git push origin main", verb="send", state="waiting",
                         expires=time.time() + 1800)
-            await self.until(lambda: chat.ask is not None and chat.ask["request_id"] == code)
+            await self.until(lambda: chat.ask is not None and chat.ask["request_id"] == req_id)
 
         await self.press("a draft")
-        await asked("A1")
+        await asked("apr_000000000001")
         shown = self.text(chat._asking())
-        for expected in ("git push origin main", "send · A1",
+        for expected in ("git push origin main", "send · expires in",
                          "1. Allow once", "2. Allow for this session", "3. Deny", "tab to add a note"):
             self.assertIn(expected, shown)
         self.assertEqual(chat.buffer.text, "")           # the draft is aside while the question has the keys
         await self.press(DOWN, UP, ENTER)                # the arrows, then Enter on "Allow once"
         await self.until(lambda: len(host.posted("approvals")) == 1)
         self.assertEqual(chat.buffer.text, "a draft")
-        await asked("A2")
+        await asked("apr_000000000002")
         await self.press("3")                            # the number of "Deny"
         await self.until(lambda: len(host.posted("approvals")) == 2)
-        await asked("A3")
+        await asked("apr_000000000003")
         await self.press(ESC)                            # Esc declines
         await self.until(lambda: len(host.posted("approvals")) == 3, 4)
-        await asked("A4")
+        await asked("apr_000000000004")
         await self.press(DOWN, DOWN, TAB, "push to a branch instead", ENTER)   # a note with Deny
         await self.until(lambda: len(host.posted("approvals")) == 4)
-        await asked("A5")
+        await asked("apr_000000000005")
         await self.press("2")                            # Allow for this session
         await self.until(lambda: len(host.posted("approvals")) == 5)
-        answers = [(body["code"], body["accept"], body["reason"], body.get("scope")) for body in host.posted("approvals")]
+        answers = [(body["id"], body["accept"], body["reason"], body.get("scope")) for body in host.posted("approvals")]
         self.assertEqual(answers, [
-            ("A1", True, "", "once"),
-            ("A2", False, "", "once"),
-            ("A3", False, "", "once"),
-            ("A4", False, "push to a branch instead", "once"),
-            ("A5", True, "", "session"),
+            ("apr_000000000001", True, "", "once"),
+            ("apr_000000000002", False, "", "once"),
+            ("apr_000000000003", False, "", "once"),
+            ("apr_000000000004", False, "push to a branch instead", "once"),
+            ("apr_000000000005", True, "", "session"),
         ])
 
     async def test_skills_are_commands_and_the_status_names_what_it_must(self):

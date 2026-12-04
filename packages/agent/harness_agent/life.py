@@ -67,7 +67,7 @@ from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from .feeds import FeedWatch
 from .learning import Learning
 from .policy_compiler import PolicyCompiler
-from .scope import Scope, can_read_scope, can_write_folder, find_command_foreign_place, parent_scope_chat, scope_of
+from .scope import ActionTarget, Space, SpaceTable, Scope, can_read_scope, parent_scope_chat, resolve_action_targets, scope_of
 from .session import Interrupted, Session
 from .showcase import Showcase
 from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
@@ -3097,128 +3097,137 @@ class Life:
         ws = self.identity.workspace_dir(create=True)
         return {
             "id": "home",
-            "kind": "folder",
+            "kind": "workspace",
             "folder": str(ws),
             "title": "Workspace",
             "proactive": "do",
             "home": True,
         }
 
-    def _is_unconnected_path(self, chat, place_obj, request: dict) -> bool:
-        """True when `request` names an explicit local path outside all connected writable
-        places (`proactive == 'do'`), the identity's personal workspace, the chat's worktree
-        copy, the identity directory, and the system temp directory. Unconnected non-sensitive
-        paths default to `learn` (read-only) during autonomous (`own`) turns."""
-        import os as _os
-        import tempfile as _tempfile
-        from harness.runtime.safety import approval as _approval_mod
-
-        inp = _approval_mod._extract_input(request) if isinstance(request, dict) else {}
-        raw_path = _approval_mod._extract_path(request, inp) if isinstance(request, dict) else ""
-        if not raw_path:
-            return False
-        expanded = _os.path.expanduser(raw_path)
-        if not _os.path.isabs(expanded):
-            return False
-        resolved = _os.path.normcase(_os.path.realpath(expanded))
-        roots: list[str] = [str(self.identity.directory), _tempfile.gettempdir()]
-        try:
-            roots.append(str(self.identity.workspace_dir(create=False)))
-        except (OSError, ValueError):
-            pass
+    def _space_table(self, chat: str, row: dict | None = None) -> SpaceTable:
+        """Build the unified SpaceTable partitioning all local paths (personal workspace,
+        worktree copies, registered FolderPlaces, and unconnected paths) for `chat`."""
+        actor = self.scope(chat)
         meta = self.chats.meta(chat)
-        copied_folder = (meta.get("copy") or {}).get("folder")
-        if copied_folder:
-            roots.append(str(copied_folder))
-        if place_obj is not None and place_obj.row.get("folder") and places_module.proactive(self.identity, place_obj.row) == "do":
-            roots.append(str(place_obj.row["folder"]))
-        for p in self.places.values():
-            if p.kind == "folder" and p.row.get("folder") and places_module.proactive(self.identity, p.row) == "do":
-                roots.append(str(p.row["folder"]))
-        norm_roots = [_os.path.normcase(_os.path.realpath(r)).rstrip(_os.sep) for r in roots if r]
-        return not any(resolved == root or resolved.startswith(root + _os.sep) for root in norm_roots)
+        is_home_row = bool((row or {}).get("home")) or (row or {}).get("kind") == "workspace"
 
-    @staticmethod
-    def _is_workspace_cleanup_request(request: dict, inp: dict, presented: dict) -> bool:
-        """True when a request explicitly deletes/cleans files rather than adding data, so an
-        over-quota personal workspace can always be freed without deadlocking."""
-        cmd = str(
-            (inp.get("command") or inp.get("cmd") or (request.get("command") if isinstance(request, dict) else "") or "")
-        ).strip()
-        if cmd:
-            low = cmd.lower()
-            if any(tok in low for tok in (">", ">>", "dd ", "fallocate", "tee ")):
-                return False
-            if re.match(r"^(?:rm|del|erase|rmdir|rd|remove-item|unlink)\b", low):
-                return True
-            if low.startswith("git clean") or "shutil.rmtree" in low or ".unlink(" in low:
-                return True
-            return False
-        candidates = {
-            str(presented.get("verb") or "").strip().lower(),
-            str(presented.get("effect") or "").strip().lower(),
-            str((request.get("tool") if isinstance(request, dict) else "") or "").strip().lower(),
-            str((request.get("action") if isinstance(request, dict) else "") or "").strip().lower(),
-        }
-        return bool(candidates & {"delete", "delete_file", "remove", "remove_file", "unlink", "rmdir"})
-
-    def _targets_personal_workspace(self, chat, row, request: dict) -> bool:
-        import os as _os
-        from harness.runtime.safety import approval as _approval_mod
-
+        ws_dir: str | None = None
         try:
-            ws_dir = self.identity.workspace_dir(create=False)
+            ws_dir = str(self.identity.workspace_dir(create=False))
         except (OSError, ValueError):
-            return False
-        ws_norm = _os.path.normcase(_os.path.realpath(str(ws_dir))).rstrip(_os.sep)
-        inp = _approval_mod._extract_input(request) if isinstance(request, dict) else {}
-        raw_path = _approval_mod._extract_path(request, inp) if isinstance(request, dict) else ""
-        is_home_chat = bool((row or {}).get("home")) or (chat == MAIN and not self.chats.meta(chat).get("place"))
-        if raw_path:
-            expanded = _os.path.expanduser(raw_path)
-            if not _os.path.isabs(expanded):
-                if not is_home_chat:
-                    return False
-                expanded = _os.path.join(str(ws_dir), expanded)
-            resolved = _os.path.normcase(_os.path.realpath(expanded))
-            return resolved == ws_norm or resolved.startswith(ws_norm + _os.sep)
-        cmd = _approval_mod._extract_command(request, inp) if isinstance(request, dict) else ""
-        if cmd:
-            scan_cmd = _approval_mod._strip_shell_prose_payloads(cmd)
-            saw_abs = False
-            all_inside = True
-            for tok in scan_cmd.replace("=", " ").split():
-                cleaned = tok.strip("\"'`,;()[]{}")
-                if not cleaned or cleaned.startswith("-"):
-                    continue
-                if cleaned.startswith("~") or _os.path.isabs(cleaned) or (len(cleaned) >= 3 and cleaned[1] == ":" and cleaned[2] in ("/", "\\")):
-                    saw_abs = True
-                    expanded = _os.path.expanduser(cleaned)
-                    resolved = _os.path.normcase(_os.path.realpath(expanded))
-                    if not (resolved == ws_norm or resolved.startswith(ws_norm + _os.sep)):
-                        all_inside = False
-                        break
-            if saw_abs:
-                return all_inside
-        return is_home_chat
+            ws_dir = (row or {}).get("folder") if is_home_row else None
 
-    def _check_workspace_quota(self, chat, row, request: dict, presented: dict) -> tuple[bool, str]:
-        """L4 disk quota guard for the personal workspace. Always allows reads and explicit
-        deletes/cleanups so the agent can always free space when full."""
+        ws_space = Space(
+            id="workspace",
+            kind="workspace",
+            root=ws_dir,
+            proactive="do",
+            own_place=(actor.domain == "private"),
+            name="Workspace",
+            quota_enforced=True,
+            place_id=None,
+        )
+
+        place_id = None if is_home_row else ((row or {}).get("id") or meta.get("place"))
+        place_obj = self.places.get(place_id) if place_id else None
+        copied_folder = (meta.get("copy") or {}).get("folder")
+
+        rooted: list[Space] = []
+        if ws_dir:
+            rooted.append(ws_space)
+        if copied_folder and place_obj is not None and place_obj.kind == "folder":
+            rooted.append(
+                Space(
+                    id=place_obj.id,
+                    kind="folder",
+                    root=str(copied_folder),
+                    proactive=places_module.proactive(self.identity, place_obj.row),
+                    own_place=True,
+                    name=place_obj.row.get("name") or place_obj.id,
+                    quota_enforced=False,
+                    place_id=place_obj.id,
+                )
+            )
+        for p in self.places.values():
+            if p.kind == "folder" and p.row.get("folder"):
+                rooted.append(
+                    Space(
+                        id=p.id,
+                        kind="folder",
+                        root=str(p.row["folder"]),
+                        proactive=places_module.proactive(self.identity, p.row),
+                        own_place=(actor.place == p.id),
+                        name=p.row.get("name") or p.id,
+                        quota_enforced=False,
+                        place_id=p.id,
+                    )
+                )
+        if (
+            not is_home_row
+            and isinstance(row, dict)
+            and row.get("folder")
+            and (place_obj is None or str(row.get("folder")) != str(place_obj.row.get("folder") or ""))
+        ):
+            r_id = row.get("id") or place_id
+            r_pro = places_module.proactive(self.identity, row) if row else "do"
+            rooted.append(
+                Space(
+                    id=r_id,
+                    kind=str(row.get("kind") or "folder"),
+                    root=str(row["folder"]),
+                    proactive=r_pro,
+                    own_place=(actor.place == r_id or r_id is None),
+                    name=row.get("name") or row.get("title") or r_id or "Folder",
+                    quota_enforced=False,
+                    place_id=r_id,
+                )
+            )
+
+        if is_home_row or (place_obj is None and (not isinstance(row, dict) or not row.get("kind"))):
+            default_space = ws_space
+        elif place_obj is not None:
+            default_root = (
+                str(copied_folder or place_obj.row.get("folder"))
+                if place_obj.kind == "folder" and (copied_folder or place_obj.row.get("folder"))
+                else None
+            )
+            default_space = Space(
+                id=place_obj.id,
+                kind=place_obj.kind,
+                root=default_root,
+                proactive=places_module.proactive(self.identity, place_obj.row),
+                own_place=(actor.place == place_obj.id or (place_obj.kind != "folder" and chat == MAIN)),
+                name=place_obj.row.get("name") or place_obj.id,
+                quota_enforced=False,
+                place_id=place_obj.id,
+            )
+        else:
+            r_id = row.get("id")
+            r_kind = str(row.get("kind") or "folder")
+            default_space = Space(
+                id=r_id,
+                kind=r_kind,
+                root=str(row["folder"]) if r_kind == "folder" and row.get("folder") else None,
+                proactive=places_module.proactive(self.identity, row),
+                own_place=(actor.place == r_id or (r_kind != "folder" and chat == MAIN)),
+                name=row.get("name") or row.get("title") or r_id or "Workspace",
+                quota_enforced=(r_kind == "workspace"),
+                place_id=None if r_kind == "workspace" else r_id,
+            )
+
+        default_cwd = self._scope_actor_folder(chat, row) or default_space.root
+        return SpaceTable.build(default_space=default_space, rooted_spaces=rooted, default_cwd=default_cwd)
+
+    def _check_quota_for_targets(self, request: dict, targets: list[ActionTarget]) -> tuple[bool, str]:
+        """L4 disk quota guard for any quota-enforced space (personal workspace). Reads and
+        pure deletes/cleanups always bypass quota so an over-quota workspace can never deadlock."""
         from harness.runtime.safety import approval as _approval_mod
 
-        req_tool = str((request.get("tool") if isinstance(request, dict) else "") or "").strip().lower()
-        req_kind = str((request.get("kind") if isinstance(request, dict) else "") or "").strip().lower()
-        if (
-            presented.get("effect") == "read"
-            or req_kind == "read"
-            or req_tool in ("read", "read_file", "view_file", "list_dir", "ls", "glob", "grep", "search", "stat")
-        ):
-            return True, ""
-        if not self._targets_personal_workspace(chat, row, request):
-            return True, ""
-        inp = _approval_mod._extract_input(request) if isinstance(request, dict) else {}
-        if self._is_workspace_cleanup_request(request, inp, presented):
+        needs_quota = any(
+            t.space.quota_enforced and t.effect != "read" and not t.is_cleanup
+            for t in targets
+        )
+        if not needs_quota:
             return True, ""
         try:
             snap = self.identity.workspace_snapshot(force=True)
@@ -3227,6 +3236,7 @@ class Life:
         quota_bytes = int(snap.get("quota_bytes") or 0)
         if quota_bytes <= 0:
             return True, ""
+        inp = _approval_mod._extract_input(request) if isinstance(request, dict) else {}
         est_bytes = 0
         if isinstance(inp, dict):
             for field in ("content", "text", "new_text", "new_string", "data", "body"):
@@ -3244,101 +3254,57 @@ class Life:
             )
         return True, ""
 
-    def _check_scope_write(self, chat, row, request: dict, presented: dict) -> tuple[bool, str]:
-        """L4 scope write-locality guard (Axiom 2): every scope writes only within its own
-        workspace. Downward read-only inspection of descendant registered places is always
-        permitted by Axiom 1; cross-place writes are refused with a delegation hint."""
-        from harness.runtime.safety import approval as _approval_mod
-
-        req_tool = str((request.get("tool") if isinstance(request, dict) else "") or "").strip().lower()
-        req_kind = str((request.get("kind") if isinstance(request, dict) else "") or "").strip().lower()
-        if (
-            presented.get("effect") == "read"
-            or req_kind == "read"
-            or req_tool in ("read", "read_file", "view_file", "list_dir", "ls", "glob", "grep", "search", "stat")
-        ):
-            return True, ""
-        reg = self._registered_folder_places()
-        if not reg:
-            return True, ""
-        actor = self.scope(chat)
-        actor_folder = self._scope_actor_folder(chat, row)
-        inp = _approval_mod._extract_input(request) if isinstance(request, dict) else {}
-        raw_path = _approval_mod._extract_path(request, inp) if isinstance(request, dict) else ""
-        if raw_path:
-            ok, owner_place = can_write_folder(actor, raw_path, actor_folder=actor_folder, registered_places=reg)
-            if not ok and owner_place:
-                return (
-                    False,
-                    f"edits inside {owner_place!r} belong to its own project conversation; "
-                    f"schedule work there via life__intend(place={owner_place!r}, in_minutes=0) "
-                    f"or life__calendar(place={owner_place!r}, ...)",
-                )
-        cmd = str(
-            (inp.get("command") or inp.get("cmd") or (request.get("command") if isinstance(request, dict) else "") or "")
-        ).strip()
-        if cmd:
-            owner_place = find_command_foreign_place(actor, cmd, actor_folder=actor_folder, registered_places=reg)
-            if owner_place:
-                return (
-                    False,
-                    f"edits inside {owner_place!r} belong to its own project conversation; "
-                    f"schedule work there via life__intend(place={owner_place!r}, in_minutes=0) "
-                    f"or life__calendar(place={owner_place!r}, ...)",
-                )
-        return True, ""
+    def _check_space(self, chat: str, space: Space, verb: str, *, effect: str, obj=None) -> tuple[str, str]:
+        """Evaluate one `(Space, effect)` pair through the single canonical safety policy."""
+        meta = self.chats.meta(chat)
+        desktop_seen = self.facts.get("desktop_input_seen")
+        recent_desktop = (
+            desktop_seen is not None
+            and (self.clock() - float(desktop_seen)) < safety.OWNER_SECONDS
+        )
+        thing = meta.get("thing")
+        in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
+        return safety.evaluate_policy(
+            level=self.levels.get(chat, "own"),
+            effect=effect,
+            place_kind=space.kind,
+            proactive=space.proactive,
+            own_place=space.own_place,
+            owner_active=bool(self.facts.get("owner_active")) and recent_desktop,
+            verb=verb,
+            in_chat=in_chat,
+            mode=self._chat_mode(chat),
+            norms=self.norms,
+            place_id=space.place_id,
+        )
 
     def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
         """Single canonical approval mediation pipeline shared by ACP sessions, native
         TaskRun sessions, and background tasks:
           1. Exempt host-owned loopback MCP bridge tools (`harness-host`, `end_turn_silent`).
-          2. Classify & format via core SSOT `approval.present(...)`.
-          3. Enforce L4 personal workspace disk quota (reads & deletes always allowed).
-          4. Mediate through `self.check()` (authority + place proactive + safety + chat mode).
-             - `refuse` -> return objective refusal to the model (0 approval cards).
-             - `allow`  -> allow immediately (0 approval cards).
-             - `approve` -> emit structured human-readable card via `self.approvals.ask(...)`.
+          2. Partition all local paths into one `SpaceTable` (`workspace`, `folder`, `unconnected`, ...).
+          3. Classify & format via core SSOT `approval.present(...)` and resolve exact `(Space, effect)` targets.
+          4. Enforce L4 disk quota on quota-enforced spaces (reads & pure cleanups never deadlock).
+          5. Evaluate every touched space through `safety.evaluate_policy` and join monotonically (`refuse > approve > allow`).
         """
         from harness.sdk import approval as approval_ssot
 
         if approval_ssot.is_host_bridge_tool(request):
             return True, "host bridge tool"
 
-        is_home_row = bool((row or {}).get("home"))
-        place_id = None if is_home_row else ((row or {}).get("id") or self.chats.meta(chat).get("place"))
-        place_obj = self.places.get(place_id) if place_id else None
-        place_name = (
-            "Workspace"
-            if is_home_row
-            else (
-                (place_obj.row.get("name") or place_obj.id)
-                if place_obj is not None
-                else ((row or {}).get("name") or place_id)
-            )
-        )
-        presented = approval_ssot.present(request, place_name=place_name)
-        level = self.levels.get(chat, "own")
-        if (
-            level == "own"
-            and presented["effect"] not in ("read", "credentials", "login")
-            and self._is_unconnected_path(chat, place_obj, request)
-        ):
-            return False, "not on its own here: unconnected directory defaults to learn (read-only)"
-        scope_ok, scope_reason = self._check_scope_write(chat, row, request, presented)
-        if not scope_ok:
-            return False, scope_reason
-        quota_ok, quota_reason = self._check_workspace_quota(chat, row, request, presented)
+        space_table = self._space_table(chat, row)
+        presented = approval_ssot.present(request, place_name=space_table.default_space.name)
+        targets = resolve_action_targets(space_table, request, presented)
+
+        quota_ok, quota_reason = self._check_quota_for_targets(request, targets)
         if not quota_ok:
             return False, quota_reason
-        targets_personal_ws = self._targets_personal_workspace(chat, row, request)
-        eff_place_kind = "workspace" if (place_obj is None and targets_personal_ws) else None
-        verdict, reason = self.check(
-            chat,
-            presented["verb"],
-            place=place_obj,
-            effect=presented["effect"],
-            place_kind=eff_place_kind,
+
+        verdict, reason = safety.combine_verdicts(
+            self._check_space(chat, target.space, presented["verb"], effect=target.effect)
+            for target in targets
         )
+        level = self.levels.get(chat, "own")
         explicit_host_ask = bool(
             isinstance(request, dict)
             and (request.get("sensitive") or (request.get("app") and request.get("doing")))
@@ -3348,16 +3314,21 @@ class Life:
 
         if verdict == "refuse":
             return False, reason or "not allowed"
+        touches_quota_write = any(t.space.quota_enforced and t.effect != "read" for t in targets)
         if verdict == "allow":
-            if presented["effect"] != "read" and targets_personal_ws:
+            if touches_quota_write:
                 self.identity.invalidate_workspace_usage()
             return True, reason or "allowed"
 
+        card_place = next(
+            (t.space.place_id for t in targets if t.space.place_id),
+            space_table.default_space.place_id,
+        )
         state, why = self.approvals.ask(
             chat,
             presented["what"],
             verb=presented["verb"],
-            place=getattr(place_obj, "id", None) or place_id,
+            place=card_place,
             effect=presented["effect"],
             authority=level,
             title=presented["title"],
@@ -3367,7 +3338,7 @@ class Life:
         )
         if state == "cancelled":
             self.chats.record(chat, "outcome", verb="approval", end="cancelled", reason=why)
-        if state == "approved" and presented["effect"] != "read" and self._targets_personal_workspace(chat, row, request):
+        if state == "approved" and touches_quota_write:
             self.identity.invalidate_workspace_usage()
         return state == "approved", f"approval {state}" + (f": {why}" if why else "")
 
@@ -5674,46 +5645,24 @@ class Life:
         thing = meta.get("thing")
         in_chat = obj is None or thing is None or str(obj).startswith("msg:") or obj == thing
         proactive = places_module.proactive(self.identity, row) if row else "do"
-        own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN
-        level = self.levels.get(chat, "own")
-        eff = (effect or "change").lower()
         resolved_kind = place_kind if place_kind is not None else row.get("kind")
-        owner_norm_allows = False
-        if level == "own" and place is not None and eff != "read":
-            for norm in self.norms:
-                if norm.get("status", "active") != "active" or norm.get("place") != place.id:
-                    continue
-                n_mode = str(norm.get("mode") or "").lower()
-                n_action = str(norm.get("action") or "deny").lower()
-                n_effects = {str(e).strip().lower() for e in (norm.get("effects") or []) if e}
-                if n_action == "deny":
-                    if (
-                        (n_mode in ("no_autonomous_write", "propose_only") and not n_effects)
-                        or (n_effects and eff in n_effects)
-                    ):
-                        return (
-                            "refuse",
-                            f"scoped norm active for {place.id!r}: {norm.get('rule') or n_mode} "
-                            "(inspect read-only and report/propose instead of modifying files)",
-                        )
-                elif n_action == "allow" and norm.get("by") == "owner" and eff in n_effects:
-                    owner_norm_allows = True
-        verdict, reason = safety.check(level=level, effect=eff, place_kind=resolved_kind,
-                                       proactive=proactive, own_place=own_place,
-                                       owner_active=bool(self.facts.get("owner_active")) and recent_desktop,
-                                       verb=verb, in_chat=in_chat)
-        if (
-            level == "own"
-            and verdict == "approve"
-            and owner_norm_allows
-            and proactive == "do"
-            and own_place
-            and eff in safety.APPROVE
-        ):
-            return "allow", ""
-        if verdict == "refuse" or level != "owner":
-            return verdict, reason
-        return safety.in_mode(verdict, reason, mode=self._chat_mode(chat), effect=eff, verb=verb)
+        if resolved_kind == "folder":
+            own_place = meta.get("place") == getattr(place, "id", None)
+        else:
+            own_place = meta.get("place") == getattr(place, "id", None) or chat == MAIN
+        return safety.evaluate_policy(
+            level=self.levels.get(chat, "own"),
+            effect=(effect or "change").lower(),
+            place_kind=resolved_kind,
+            proactive=proactive,
+            own_place=own_place,
+            owner_active=bool(self.facts.get("owner_active")) and recent_desktop,
+            verb=verb,
+            in_chat=in_chat,
+            mode=self._chat_mode(chat),
+            norms=self.norms,
+            place_id=getattr(place, "id", None),
+        )
 
     def approve_send(self, chat, request) -> tuple:
         """A command that sends (a push): the safety layer's rule for sending, then the owner."""
@@ -6196,7 +6145,7 @@ class Service:
                 allow_envs, allow_agents = False, False
             else:
                 kind = (row or {}).get("kind")
-                workspace = {"folder": "project", "ssh": "ssh", "browser": "browser", "desktop": "desktop"}.get(kind, "none")
+                workspace = {"workspace": "project", "folder": "project", "ssh": "ssh", "browser": "browser", "desktop": "desktop"}.get(kind, "none")
                 ssh_spec = ({"host": row.get("host"), "target": row.get("target"), "user": row.get("user"),
                              "port": row.get("port"), "folder": row.get("folder") or "~"} if kind == "ssh" else None)
                 folder = None if kind == "ssh" else (row or {}).get("folder")

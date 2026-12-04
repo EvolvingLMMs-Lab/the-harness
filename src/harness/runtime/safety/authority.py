@@ -34,10 +34,16 @@ replying in the chat where it was asked is not sending; sending to someone new, 
 pushing and publishing are."""
 
 LEVELS = {"other": 0, "own": 1, "owner": 2}
+SPACE_KINDS = ("workspace", "folder", "ssh", "desktop", "browser", "space", "unconnected")
+PROACTIVE_POLICIES = ("off", "learn", "do")
+MODES = ("plan", "ask", "auto", "full")
+EFFECTS = ("read", "change", "delete", "send", "publish", "pay", "irreversible", "credentials", "login")
 APPROVE = ("send", "publish", "pay", "delete", "irreversible")
 LOGIN = ("login",)
 # The effects someone other than the owner may cause, in the chat they are in.
 OTHERS_MAY = ("read", "change", "reply")
+# Strict total order on verdicts (strictest wins when aggregating multiple touched spaces).
+VERDICT_SEVERITY = {"allow": 0, "approve": 1, "refuse": 2}
 # How long the owner's own input keeps the desktop theirs.
 OWNER_SECONDS = 2.0
 
@@ -46,8 +52,19 @@ def lowest(*levels) -> str:
     return min(levels, key=lambda level: LEVELS[level])
 
 
+def combine_verdicts(verdicts) -> tuple[str, str]:
+    """Monotonic lattice join over verdicts from multiple touched spaces: refuse > approve > allow."""
+    best = ("allow", "")
+    for verdict, reason in verdicts:
+        if verdict not in VERDICT_SEVERITY:
+            raise ValueError(f"a verdict is one of {', '.join(VERDICT_SEVERITY)}, not {verdict!r}")
+        if VERDICT_SEVERITY[verdict] > VERDICT_SEVERITY[best[0]]:
+            best = (verdict, reason)
+    return best
+
+
 def check(*, level, effect, place_kind=None, proactive="do", own_place=True, owner_active=False,
-          verb="", in_chat=True) -> tuple:
+          verb="", in_chat=True, place_id=None) -> tuple:
     """("allow" | "approve" | "refuse", reason): the fixed rules, in this order."""
     if level not in LEVELS:
         raise ValueError(f"a level is one of {', '.join(LEVELS)}")
@@ -60,22 +77,39 @@ def check(*, level, effect, place_kind=None, proactive="do", own_place=True, own
         if verb == "task":
             return "refuse", ("beyond its authority: someone other than the owner asked, and work on the owner's "
                               "computer, files or accounts is the owner's to ask for")
-        if not in_chat or effect not in OTHERS_MAY or place_kind in ("folder", "ssh", "desktop", "browser", "workspace"):
+        if not in_chat or not own_place or effect not in OTHERS_MAY or place_kind in (
+            "folder", "ssh", "desktop", "browser", "workspace", "unconnected"
+        ):
             return "refuse", ("beyond its authority: someone other than the owner asked, and they can ask only for "
                               "things within the chat they are in")
     if effect == "credentials":
         if level == "owner":
             return "approve", f"{verb or 'this action'} accesses credentials: it runs only with the owner's approval"
         return "refuse", "accessing credentials requires an owner request"
-    if place_kind == "workspace" and effect in ("read", "change", "delete"):
-        return "allow", ""
+    if place_kind == "folder" and not own_place and effect != "read":
+        if place_id:
+            return (
+                "refuse",
+                f"edits inside {place_id!r} belong to its own project conversation; "
+                f"schedule work there via life__intend(place={place_id!r}, in_minutes=0) "
+                f"or life__calendar(place={place_id!r}, ...)",
+            )
+        return "refuse", "beyond its authority: edits inside another registered folder belong to its own project conversation"
     if level == "own":
         if proactive == "off":
             return "refuse", "not on its own here: this place's proactive policy is off"
+        if place_kind == "unconnected" and effect != "read":
+            return (
+                "refuse",
+                "not on its own here: unconnected directory defaults to learn (read-only); "
+                "use your personal workspace or a connected place for edits and scratch files",
+            )
         if not own_place and effect != "read":
             return "refuse", "beyond its authority: on its own it acts only in the chat's own place"
         if proactive != "do" and effect != "read":
             return "refuse", f"not on its own here: this place lets it {proactive or 'off'}, not act"
+    if place_kind == "workspace" and effect in ("read", "change", "delete"):
+        return "allow", ""
     if effect in APPROVE:
         if level == "other":
             return "refuse", "beyond its authority: only the owner can approve this, and the owner did not ask"
@@ -95,6 +129,68 @@ def in_mode(verdict, reason, *, mode, effect, verb="") -> tuple:
     if mode == "full" and verdict == "approve":
         return "allow", ""
     return verdict, reason
+
+
+def evaluate_policy(
+    *,
+    level: str,
+    effect: str,
+    place_kind: str | None = None,
+    proactive: str = "do",
+    own_place: bool = True,
+    owner_active: bool = False,
+    verb: str = "",
+    in_chat: bool = True,
+    mode: str = "auto",
+    norms=(),
+    place_id: str | None = None,
+) -> tuple[str, str]:
+    """Single canonical policy evaluation combining scoped norms, fixed L4 safety rules,
+    and (for owner turns only) chat execution mode."""
+    eff = (effect or "change").lower()
+    owner_norm_allows = False
+    if level == "own" and place_id is not None and eff != "read":
+        for norm in norms or ():
+            if norm.get("status", "active") != "active" or norm.get("place") != place_id:
+                continue
+            n_mode = str(norm.get("mode") or "").lower()
+            n_action = str(norm.get("action") or "deny").lower()
+            n_effects = {str(e).strip().lower() for e in (norm.get("effects") or []) if e}
+            if n_action == "deny":
+                if (
+                    (n_mode in ("no_autonomous_write", "propose_only") and not n_effects)
+                    or (n_effects and eff in n_effects)
+                ):
+                    return (
+                        "refuse",
+                        f"scoped norm active for {place_id!r}: {norm.get('rule') or n_mode} "
+                        "(inspect read-only and report/propose instead of modifying files)",
+                    )
+            elif n_action == "allow" and norm.get("by") == "owner" and eff in n_effects:
+                owner_norm_allows = True
+    verdict, reason = check(
+        level=level,
+        effect=eff,
+        place_kind=place_kind,
+        proactive=proactive,
+        own_place=own_place,
+        owner_active=owner_active,
+        verb=verb,
+        in_chat=in_chat,
+        place_id=place_id,
+    )
+    if (
+        level == "own"
+        and verdict == "approve"
+        and owner_norm_allows
+        and proactive == "do"
+        and own_place
+        and eff in APPROVE
+    ):
+        return "allow", ""
+    if verdict == "refuse" or level != "owner":
+        return verdict, reason
+    return in_mode(verdict, reason, mode=mode, effect=eff, verb=verb)
 
 
 def turn_level(sources) -> str:
