@@ -176,11 +176,14 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         self.assertNotIn("chat_quiet_seconds", qr_when)
         self.assertIn("pending_review", qr_when)
 
-        # 5. dreaming: zero 300s/900s/43200s fixed-duration priors.
+        # 5. dreaming: zero 300s/900s/43200s fixed-duration priors; structural pressure facts only.
         dr_when = json.dumps(dr["when"])
         self.assertNotIn("idle_seconds", dr_when)
         self.assertNotIn("since_consolidated", dr_when)
-        self.assertIn("unconsolidated_turns", dr_when)
+        self.assertIn("substantive_turns_since_dream", dr_when)
+        self.assertIn("memory_delta_count", dr_when)
+        self.assertIn("hot_memory_ratio", dr_when)
+        self.assertFalse((dr.get("decorator") or {}).get("cooldown"))
 
         # 6. Life.__init__ does not register duplicate tick:learning peeking hook.
         self.assertNotIn("tick:learning", life.hooks)

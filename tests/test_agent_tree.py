@@ -100,7 +100,9 @@ class TreeTests(TestCase):
         # Explicit Blackboard conditions remain on `dreaming` (zero fixed-duration timer priors)
         dream_when = json.dumps(tree.node("dreaming")["when"])
         self.assertIn("learning.consolidate_ready", dream_when)
-        self.assertIn("unconsolidated_turns", dream_when)
+        self.assertIn("substantive_turns_since_dream", dream_when)
+        self.assertIn("memory_delta_count", dream_when)
+        self.assertIn("hot_memory_ratio", dream_when)
         self.assertNotIn("idle_seconds", dream_when)
         self.assertIsNotNone(tree.node("my_learned_rx"))
         self.assertEqual(tree.node("my_learned_rx")["parent"], "dispatch")
@@ -113,29 +115,36 @@ class TreeTests(TestCase):
         life = self.life(Recorder([]), clock)
         # 72h with zero activity -> never consolidates (zero idle burn)
         self.assertFalse(life.learning.consolidate_ready(clock.now + 72 * 3600))
-        # Accumulate experience turns -> ready causally with zero fixed-duration timer wait when owner is not active on desktop
-        for _ in range(3):
-            life.learning.turn_ended("main")
+        # Accumulate substantive turns -> ready causally with zero fixed-duration timer wait when owner is not active on desktop
+        for _ in range(learning.DREAM_SUBSTANTIVE_TURNS):
+            life.learning.turn_ended("main", substantive=True)
         life.record_owner_active(True, source="desktop")
         self.assertFalse(life.learning.consolidate_ready(clock.now))
-        ev = {"kind": "learning.consolidate_ready", "data": {"turns": 3}}
+        ev = {"kind": "learning.consolidate_ready", "data": {"turns": learning.DREAM_SUBSTANTIVE_TURNS}}
         self.assertIsNone(life.tree.judge(life._view(ev)))
         life.record_owner_active(False, source="desktop")
         self.assertTrue(life.learning.consolidate_ready(clock.now))
         self.assertEqual(life.tree.judge(life._view(ev))["node"], "dreaming")
-        # Memory pressure (>=12 active entries) triggers consolidation once, then stops re-triggering
-        # if memory does not change (0 idle burn even when >=12 distinct memories remain active).
-        for i in range(learning.MEMORY_CONSOLIDATE_MIN_COUNT):
+        # Memory delta pressure (>=5 distinct new/updated keys) triggers consolidation once, then
+        # stops re-triggering until another 5 distinct keys change (editing 1 key never returns total DB count).
+        for i in range(learning.DREAM_MEMORY_DELTA):
             self.identity.remember(f"fact-{i}", f"stable fact {i}", source="owner", expected=self.identity.memory()["revision"])
         life.learning.state["unconsolidated_turns"] = 0
+        life.learning.state["substantive_turns_since_dream"] = 0
         life.learning.state["last_consolidated"] = clock.now
         self.assertTrue(life.learning.consolidate_ready(clock.now))
         life.learning.dream()
         wait_for(lambda: not life.learning._dreaming)
         self.assertFalse(life.learning.consolidate_ready(clock.now + 24 * 3600))
-        # Adding one more new memory immediately re-arms memory-pressure consolidation (zero cooldown prior).
-        self.identity.remember("fact-new", "fresh insight", source="owner", expected=self.identity.memory()["revision"])
-        self.assertTrue(life.learning.consolidate_ready(clock.now + 1.0))
+        # Adding just 1 more small memory does NOT falsely re-trigger dreaming (delta == 1 < 5).
+        self.identity.remember("fact-new-1", "fresh insight", source="owner", expected=self.identity.memory()["revision"])
+        self.assertEqual(life.learning.blackboard_facts(clock.now + 1.0)["memory_delta_count"], 1)
+        self.assertFalse(life.learning.consolidate_ready(clock.now + 1.0))
+        # Adding 4 more distinct keys (total delta == 5) triggers immediately with zero cooldown prior.
+        for i in range(2, 6):
+            self.identity.remember(f"fact-new-{i}", f"fresh insight {i}", source="owner", expected=self.identity.memory()["revision"])
+        self.assertEqual(life.learning.blackboard_facts(clock.now + 2.0)["memory_delta_count"], 5)
+        self.assertTrue(life.learning.consolidate_ready(clock.now + 2.0))
         life.close()
 
     def test_midday_budget_raise_wakes_asleep_agent_and_releases_deferred_without_midnight(self):

@@ -67,7 +67,10 @@ def _extract_json_object(text: str) -> dict:
     return {"propose": "nothing"}
 
 MODES = ("on", "review_first", "frozen", "off", "replay_always")
-MEMORY_CONSOLIDATE_MIN_COUNT = 12
+DREAM_SUBSTANTIVE_TURNS = 12
+DREAM_MEMORY_DELTA = 5
+DREAM_HOT_MEMORY_RATIO = 0.75
+MEMORY_CONSOLIDATE_MIN_COUNT = DREAM_MEMORY_DELTA
 TEST_SECONDS = 120
 
 REVIEW = """You review a stretch of your own work in the background, governed by your SOUL.md and the live
@@ -227,6 +230,7 @@ class Learning:
             # tree as soon as real unconsolidated experience accumulates (no artificial Day-1 lockout).
             self.state["last_consolidated"] = 0.0
             self.state.setdefault("unconsolidated_turns", 0)
+            self.state.setdefault("substantive_turns_since_dream", 0)
             self.state.setdefault("last_activity", 0.0)
             self.state.setdefault("pending_reviews", {})
             self._save()
@@ -268,7 +272,7 @@ class Learning:
 
     # Beats.
 
-    def turn_ended(self, chat) -> None:
+    def turn_ended(self, chat, *, substantive: bool = True) -> None:
         if self.mode() in ("on", "review_first", "replay_always"):
             now = self.life.clock()
             self.life._last_activity_at = now
@@ -276,6 +280,10 @@ class Learning:
                 self.reviews[chat] = now
                 self.state["pending_reviews"] = dict(self.reviews)
                 self.state["unconsolidated_turns"] = int(self.state.get("unconsolidated_turns") or 0) + 1
+                if substantive:
+                    self.state["substantive_turns_since_dream"] = (
+                        int(self.state.get("substantive_turns_since_dream") or 0) + 1
+                    )
                 self.state["last_activity"] = now
                 self._save()
 
@@ -293,6 +301,60 @@ class Learning:
                 return 0
         return 0
 
+    def _memory_pressure(self, last_consolidated: float) -> tuple[int, float]:
+        """Return `(memory_delta_count, hot_memory_ratio)` without scanning individual entry
+        files on idle ticks when memory has not changed since the last consolidation."""
+        from .state import HOT_GLOBAL_CHARS
+
+        last_rev_raw = self.state.get("last_consolidated_memory_rev")
+        last_rev = int(last_rev_raw) if last_rev_raw is not None else 0
+        stats = None
+        if hasattr(self.identity, "memory_state_stats"):
+            try:
+                stats = self.identity.memory_state_stats()
+            except Exception:
+                stats = None
+        if isinstance(stats, dict):
+            mem_rev = int(stats.get("revision") or 0)
+            hot_chars = stats.get("hot_chars")
+            hot_limit = max(1, int(stats.get("hot_limit") or HOT_GLOBAL_CHARS))
+            hot_ratio = round(float(hot_chars) / float(hot_limit), 4) if isinstance(hot_chars, (int, float)) else None
+            if last_rev_raw is not None and mem_rev == last_rev:
+                return 0, float(hot_ratio or 0.0)
+            key_revs = stats.get("key_revs")
+            if isinstance(key_revs, dict):
+                delta = sum(1 for r in key_revs.values() if int(r or 0) > last_rev)
+                return int(delta), float(hot_ratio or 0.0)
+        else:
+            mem_rev = self._memory_revision()
+            hot_ratio = None
+            if last_rev_raw is not None and mem_rev == last_rev:
+                return 0, 0.0
+
+        # Fallback for legacy `.state.json` lacking `key_revs` / `hot_chars`:
+        if not hasattr(self.identity, "_all_entries"):
+            return 0, float(hot_ratio or 0.0)
+        try:
+            entries = self.identity._all_entries(archived=False)
+        except Exception:
+            return 0, float(hot_ratio or 0.0)
+        if last_consolidated > 0:
+            delta_keys = {
+                str(r.get("key") or "")
+                for r in entries
+                if r.get("key") and float(r.get("updated") or 0.0) > last_consolidated
+            }
+        else:
+            delta_keys = {str(r.get("key") or "") for r in entries if r.get("key")}
+        if hot_ratio is None:
+            hc = sum(
+                len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
+                for r in entries
+                if r.get("scope") != "scoped"
+            )
+            hot_ratio = round(float(hc) / float(max(1, HOT_GLOBAL_CHARS)), 4)
+        return len(delta_keys), float(hot_ratio)
+
     def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict:
         """Pure objective Blackboard measurements for the Behavior Tree (zero hidden thresholds).
         All quiet-review and consolidation thresholds live explicitly on the tree nodes themselves."""
@@ -300,21 +362,17 @@ class Learning:
         last_activity = float(self.state.get("last_activity") or 0.0)
         idle_s = max(0.0, now - last_activity) if last_activity > 0 else max(0.0, now - float(getattr(self.life, "_started_at", now)))
         since_cons = max(0.0, now - last_consolidated) if last_consolidated > 0 else 1e9
-        uncons_mem = 0
-        if hasattr(self.identity, "_all_entries"):
-            try:
-                mem_rev = self._memory_revision()
-                last_rev = self.state.get("last_consolidated_memory_rev")
-                if last_rev is None or mem_rev != int(last_rev):
-                    uncons_mem = len(self.identity._all_entries(archived=False))
-            except Exception:
-                uncons_mem = 0
+        memory_delta_count, hot_memory_ratio = self._memory_pressure(last_consolidated)
+        substantive_turns = int(self.state.get("substantive_turns_since_dream") or 0)
         out = {
             "dreaming": bool(self._dreaming),
             "idle_seconds": round(idle_s, 2),
             "since_consolidated": round(since_cons, 2),
             "unconsolidated_turns": int(self.state.get("unconsolidated_turns") or 0),
-            "unconsolidated_memories": uncons_mem,
+            "substantive_turns_since_dream": substantive_turns,
+            "unconsolidated_memories": int(memory_delta_count),
+            "memory_delta_count": int(memory_delta_count),
+            "hot_memory_ratio": float(hot_memory_ratio),
             "pending_reviews_count": len(self.reviews),
         }
         target_chat = chat
@@ -447,6 +505,7 @@ class Learning:
             self._dreaming = True
             self.state["last_consolidated"] = now
             self.state["unconsolidated_turns"] = 0
+            self.state["substantive_turns_since_dream"] = 0
             # Chats still waiting for their own review keep it: consolidation sees turn titles only.
             self.state["dreamed"] = datetime.fromtimestamp(now).date().isoformat()
             self._save()
@@ -465,6 +524,8 @@ class Learning:
     def consolidated(self) -> None:
         """A consolidation turn ended: what it wrote itself is no new memory to consolidate."""
         with self._lock:
+            self.state["unconsolidated_turns"] = 0
+            self.state["substantive_turns_since_dream"] = 0
             self.state["last_consolidated_memory_rev"] = self._memory_revision()
             self._save()
 
@@ -1470,6 +1531,7 @@ class Learning:
         with self._lock:
             self.state["last_consolidated"] = now
             self.state["unconsolidated_turns"] = 0
+            self.state["substantive_turns_since_dream"] = 0
             self.state["last_consolidated_memory_rev"] = self._memory_revision()
             self._save()
         self.life.chats.record(MAIN, "dreamed", **{k: v for k, v in result.items() if k != "proposal"})

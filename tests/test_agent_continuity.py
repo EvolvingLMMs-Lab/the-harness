@@ -62,11 +62,17 @@ class ContinuityTests(unittest.TestCase):
     def test_chats_are_reviewed_before_consolidation_with_zero_hardcoded_cooldown(self):
         ran = []
         with mock.patch.object(self.learning, "run_review_async", lambda chat: ran.append("review")), \
-                mock.patch.object(self.learning, "run_dream_async",
-                                  lambda: (ran.append("dream"), self.learning.state.update(unconsolidated_turns=0))):
+                mock.patch.object(
+                    self.learning,
+                    "run_dream_async",
+                    lambda: (
+                        ran.append("dream"),
+                        self.learning.state.update(unconsolidated_turns=0, substantive_turns_since_dream=0),
+                    ),
+                ):
             self.life.hooks["skill"] = self.life.run_skill
-            for _ in range(3):
-                self.learning.turn_ended(MAIN)
+            for _ in range(12):
+                self.learning.turn_ended(MAIN, substantive=True)
             self.tick()
             self.tick()
             self.assertEqual(ran, ["review", "dream"])

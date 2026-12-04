@@ -137,6 +137,9 @@ FACTS = (
     "pending_review_chat",
     "unconsolidated_turns",
     "unconsolidated_memories",
+    "substantive_turns_since_dream",
+    "memory_delta_count",
+    "hot_memory_ratio",
     "since_consolidated",
     "workspace_used_mb",
     "workspace_quota_mb",
@@ -1096,10 +1099,16 @@ class Tree:
                     cand["about"] = canon["about"]
                     modified = True
             elif name == "dreaming":
-                if (
+                legacy_timer_dream = (
                     _has_clause(cand.get("when"), {"fact": "idle_seconds", "gte": 300})
                     and _has_clause(cand.get("when"), {"fact": "since_consolidated", "gte": 900})
-                ):
+                )
+                legacy_raw_count_dream = (
+                    _has_clause(cand.get("when"), {"fact": "unconsolidated_turns", "gte": 3})
+                    and _has_clause(cand.get("when"), {"fact": "unconsolidated_memories", "gte": 12})
+                    and not _has_clause(cand.get("when"), {"fact": "substantive_turns_since_dream", "gte": 12})
+                )
+                if legacy_timer_dream or legacy_raw_count_dream:
                     cand["when"] = deepcopy(canon["when"])
                     cand["about"] = canon["about"]
                     modified = True

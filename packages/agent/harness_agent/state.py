@@ -654,13 +654,40 @@ class Identity:
             lines.append(f"<!-- {archived_count} archived entries in memory/archive/ (searchable via recall) -->")
         atomic_write(self.directory / "MEMORY.md", "\n".join(lines).rstrip() + "\n")
 
-    def _bump_and_index(self) -> int:
+    def _bump_and_index(
+        self,
+        *,
+        changed_key: str | None = None,
+        removed_key: str | None = None,
+    ) -> int:
         state = read(self.directory / "memory" / ".state.json", {"revision": 0})
         rev = int(state.get("revision") or 0) + 1
-        (self.directory / "memory").mkdir(exist_ok=True)
-        save(self.directory / "memory" / ".state.json", {"revision": rev})
         active = self._all_entries(archived=False)
         archived = self._all_entries(archived=True)
+        active_keys = {str(r.get("key") or "") for r in active if r.get("key")}
+        raw_key_revs = state.get("key_revs") if isinstance(state.get("key_revs"), dict) else {}
+        key_revs: dict[str, int] = {
+            str(k): int(v) for k, v in raw_key_revs.items() if str(k) in active_keys and isinstance(v, (int, float))
+        }
+        if removed_key:
+            key_revs.pop(str(removed_key), None)
+        if changed_key and str(changed_key) in active_keys:
+            key_revs[str(changed_key)] = rev
+        hot_chars = sum(
+            len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
+            for r in active
+            if r.get("scope") != "scoped"
+        )
+        (self.directory / "memory").mkdir(exist_ok=True)
+        save(
+            self.directory / "memory" / ".state.json",
+            {
+                "revision": rev,
+                "key_revs": key_revs,
+                "hot_chars": int(hot_chars),
+                "hot_limit": int(HOT_GLOBAL_CHARS),
+            },
+        )
         self._index(active, archived_count=len(archived))
         return rev
 
@@ -673,6 +700,19 @@ class Identity:
     def memory_revision(self) -> int:
         """The memory's revision alone (memory() reads every entry to give it too)."""
         return int(read(self.directory / "memory" / ".state.json", {"revision": 0}).get("revision") or 0)
+
+    def memory_state_stats(self) -> dict:
+        """O(1) cached memory revision, per-key change revisions, and hot-memory character stats
+        from `memory/.state.json` (never scans individual memory entry files)."""
+        raw = read(self.directory / "memory" / ".state.json", {"revision": 0})
+        if not isinstance(raw, dict):
+            raw = {"revision": 0}
+        return {
+            "revision": int(raw.get("revision") or 0),
+            "key_revs": dict(raw["key_revs"]) if isinstance(raw.get("key_revs"), dict) else None,
+            "hot_chars": int(raw["hot_chars"]) if isinstance(raw.get("hot_chars"), (int, float)) else None,
+            "hot_limit": int(raw.get("hot_limit") or HOT_GLOBAL_CHARS),
+        }
 
     def memory(self, chat=None, *, place=None, private=True, include_archive=False):
         """Visible memory entries. For a chat/place: private (global) + that place's project
@@ -916,7 +956,10 @@ class Identity:
                     raise ValueError("memory capacity reached; consolidate or forget an entry")
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
-            self._bump_and_index()
+            self._bump_and_index(
+                changed_key=None if text is None else key,
+                removed_key=key if text is None else None,
+            )
             return self.memory()
 
     def archive_memory(self, key=None, *, expected, scope=None, place=None, chat=None, reason="archived", file=None) -> dict:
@@ -935,7 +978,7 @@ class Identity:
             archived_entry = {**found, "archived_at": time.time(), "archive_reason": str(reason or "archived")}
             atomic_write(arch_dir / found["file"], _entry_text(found["key"], archived_entry))
             src.unlink(missing_ok=True)
-            self._bump_and_index()
+            self._bump_and_index(removed_key=found.get("key"))
             return self.memory()
 
     def restore_memory(self, key=None, *, expected, scope=None, place=None, chat=None, file=None) -> dict:
@@ -957,7 +1000,7 @@ class Identity:
             restored["updated"] = time.time()
             atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
             (self.directory / "memory" / "archive" / found["file"]).unlink(missing_ok=True)
-            self._bump_and_index()
+            self._bump_and_index(changed_key=found.get("key"))
             return self.memory()
 
     def save_memory_file(self, filename, raw_text, *, scope=None, place=None, chat=None, visibility=None, source="owner") -> dict:
@@ -1009,7 +1052,7 @@ class Identity:
             mem_dir = self.directory / "memory"
             mem_dir.mkdir(exist_ok=True)
             atomic_write(mem_dir / name, _entry_text(key, entry))
-            self._bump_and_index()
+            self._bump_and_index(changed_key=key)
             return {"file": name, "key": key, "scope": eff_scope, "visibility": eff_vis, "place": entry.get("place")}
 
     def delete_memory_file(self, filename, *, archived=False) -> dict:

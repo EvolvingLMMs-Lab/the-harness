@@ -527,6 +527,82 @@ class CommonsSpace:
             out.sort(key=lambda r: (r["id"] != DEFAULT_ROOM, -r["last_at"]))
             return out
 
+    def room_relay_state(
+        self,
+        room: str = DEFAULT_ROOM,
+        *,
+        identity_id: str,
+        identity_name: str = "",
+    ) -> dict[str, Any]:
+        """Compute agent-perspective relay status for a Commons room strictly relative to
+        `identity_id`'s own latest message (mentions, `@all`, or replies to my messages)."""
+        slug = slugify_room(room)
+        id_cf = str(identity_id or "").strip().casefold()
+        name_cf = str(identity_name or "").strip().casefold()
+        with self._lock:
+            msgs = list(self._messages.get(slug) or ())
+        if not msgs:
+            return {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""}
+
+        my_msg_ids: set[str] = set()
+        last_me_idx = -1
+        for idx, m in enumerate(msgs):
+            sender_cf = str(m.get("sender") or "").strip().casefold()
+            if id_cf and sender_cf == id_cf:
+                last_me_idx = idx
+                mid = str(m.get("id") or "").strip()
+                if mid:
+                    my_msg_ids.add(mid)
+
+        tail = msgs[last_me_idx + 1:]
+        new_after = len(tail)
+        if new_after == 0:
+            return {
+                "status": "replied_no_followup",
+                "new_after_me": 0,
+                "addressed_after_me": 0,
+                "summary": "replied, no follow-up",
+            }
+        addressed_after = 0
+        for m in tail:
+            body_cf = str(m.get("text") or "").casefold()
+            mentions_cf = {str(tok).casefold() for tok in (m.get("mentions") or []) if tok}
+            reply_to = str(m.get("reply_to") or "").strip()
+            if (
+                (reply_to and reply_to in my_msg_ids)
+                or "all" in mentions_cf
+                or "所有人" in mentions_cf
+                or (id_cf and (id_cf in mentions_cf or f"@{id_cf}" in body_cf))
+                or (name_cf and (name_cf in mentions_cf or f"@{name_cf}" in body_cf))
+                or "@all" in body_cf
+                or "@所有人" in body_cf
+            ):
+                addressed_after += 1
+
+        if addressed_after > 0:
+            detail = (
+                f"waiting on me ({addressed_after} addressed, {new_after} new)"
+                if new_after > addressed_after
+                else f"waiting on me ({addressed_after} new)"
+            )
+            return {
+                "status": "waiting_on_me",
+                "new_after_me": new_after,
+                "addressed_after_me": addressed_after,
+                "summary": detail,
+            }
+        summary = (
+            f"{new_after} new after my last reply (none addressed to me)"
+            if last_me_idx >= 0
+            else f"{new_after} new (none addressed to me)"
+        )
+        return {
+            "status": "ambient_new",
+            "new_after_me": new_after,
+            "addressed_after_me": 0,
+            "summary": summary,
+        }
+
     def members(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = [dict(m) for m in self._members.values()]

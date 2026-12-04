@@ -969,6 +969,115 @@ class Chats:
         rows.sort(key=lambda r: -float(r.get("last_message_at") or 0.0))
         return rows[: max(0, int(limit))]
 
+    def agent_relay_state(
+        self,
+        chat: str,
+        *,
+        identity_id: str | None = None,
+        identity_name: str | None = None,
+        limit: int = 80,
+    ) -> dict:
+        """Compute agent-perspective relay status for `chat` strictly from message records
+        relative to the agent's own latest message (never owner UI `meta['unread']`)."""
+        self._ensure_migrated(chat)
+        meta = self.meta(chat)
+        shared = False if chat == MAIN else bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))
+        with self._lock:
+            raw_rows = self._db().execute(
+                "SELECT payload FROM records WHERE chat = ? AND event IN ('user', 'reply', 'event') "
+                "ORDER BY seq DESC LIMIT ?",
+                (chat, max(1, int(limit))),
+            ).fetchall()
+        id_cf = str(identity_id or "").strip().casefold()
+        name_cf = str(identity_name or "").strip().casefold()
+
+        messages: list[dict] = []
+        my_msg_ids: set[str] = set()
+        for (payload,) in reversed(raw_rows):
+            try:
+                row = json.loads(payload)
+            except ValueError:
+                continue
+            ev = row.get("event")
+            if ev == "reply":
+                text = _compact_preview(row.get("text"))
+                if text:
+                    messages.append({"is_me": True, "addressed": False})
+            elif ev == "user":
+                text = _compact_preview(row.get("text"))
+                if text:
+                    messages.append({"is_me": False, "addressed": True})
+            elif ev == "event":
+                data = row.get("data") if isinstance(row.get("data"), dict) else {}
+                text = _compact_preview(data.get("text"))
+                if not text:
+                    continue
+                sender = str(data.get("sender") or data.get("from") or "").strip().casefold()
+                is_me = bool(row.get("own")) or (bool(id_cf) and sender == id_cf)
+                msg_id = str(data.get("id") or "").strip()
+                if is_me:
+                    if msg_id:
+                        my_msg_ids.add(msg_id)
+                    messages.append({"is_me": True, "addressed": False})
+                else:
+                    body_cf = str(data.get("text") or "").casefold()
+                    mentions_cf = {str(m).casefold() for m in (data.get("mentions") or []) if m}
+                    reply_to = str(data.get("reply_to") or "").strip()
+                    addressed = bool(
+                        (not shared)
+                        or row.get("addressed")
+                        or data.get("addressed")
+                        or (reply_to and reply_to in my_msg_ids)
+                        or "all" in mentions_cf
+                        or "所有人" in mentions_cf
+                        or (id_cf and (id_cf in mentions_cf or f"@{id_cf}" in body_cf))
+                        or (name_cf and (name_cf in mentions_cf or f"@{name_cf}" in body_cf))
+                        or "@all" in body_cf
+                        or "@所有人" in body_cf
+                    )
+                    messages.append({"is_me": False, "addressed": addressed})
+
+        if not messages:
+            return {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""}
+
+        last_me_idx = -1
+        for idx, m in enumerate(messages):
+            if m["is_me"]:
+                last_me_idx = idx
+        tail = messages[last_me_idx + 1:]
+        new_after = len(tail)
+        addressed_after = sum(1 for m in tail if m["addressed"])
+        if new_after == 0:
+            return {
+                "status": "replied_no_followup",
+                "new_after_me": 0,
+                "addressed_after_me": 0,
+                "summary": "replied, no follow-up",
+            }
+        if addressed_after > 0:
+            detail = (
+                f"waiting on me ({addressed_after} addressed, {new_after} new)"
+                if new_after > addressed_after
+                else f"waiting on me ({addressed_after} new)"
+            )
+            return {
+                "status": "waiting_on_me",
+                "new_after_me": new_after,
+                "addressed_after_me": addressed_after,
+                "summary": detail,
+            }
+        summary = (
+            f"{new_after} new after my last reply (none addressed to me)"
+            if last_me_idx >= 0
+            else f"{new_after} new (none addressed to me)"
+        )
+        return {
+            "status": "ambient_new",
+            "new_after_me": new_after,
+            "addressed_after_me": 0,
+            "summary": summary,
+        }
+
     def _match(self, chat, meta, wanted) -> str | None:
         """Where `wanted` (casefolded) is found in the chat: its title, else the words around
         the last place it was said; None when it is nowhere."""

@@ -1,0 +1,322 @@
+"""Regression & contract tests for Module 2 (PR B1):
+1. Zero-timer structural-pressure Dreaming (`substantive_turns_since_dream`, true incremental
+   `memory_delta_count`, `hot_memory_ratio`, legacy node migration preserving custom edits,
+   and O(1) idle memory check).
+2. Closing the last two `idle_settled` holes (`_mark_active()` after `_route()` so `nothing`
+   branches never clear `_idle_settled`; read-only host tools & `set_presence` exempt in
+   `settle_on_quiet`).
+3. Agent-perspective room relay status in `spaces_overview` (eliminating owner UI `unread`
+   bleed like `last: me, 135 unread`).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (
+    str(_ROOT / "tests"),
+    str(_ROOT / "src"),
+    str(_ROOT / "packages" / "agent"),
+    str(_ROOT / "packages" / "app"),
+    str(_ROOT / "packages" / "external-agents"),
+):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from harness.runtime.decision.model import USAGE, ChatReply
+from harness_agent.chats import MAIN
+from harness_agent.commons import CommonsSpace
+from harness_agent.life import Job, Life
+from harness_agent.places import FolderPlace
+from harness_agent.reactions import Tree
+from harness_agent.state import Identity
+
+
+class _StubChat:
+    model = "stub-offline"
+
+    def __init__(self, replies=()):
+        self._replies = list(replies)
+        self.calls: list[tuple[str, list]] = []
+
+    def complete(self, system, messages, **_kw):
+        self.calls.append((system, messages))
+        text = self._replies.pop(0) if self._replies else "<done>quiet</done>"
+        return ChatReply(text=text, usage=dict(USAGE))
+
+
+class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self._tmp.name)
+        self._env = mock.patch.dict(
+            os.environ,
+            {"HARNESS_DATA": str(self.root / "data"), "HARNESS_HOME": str(self.root / "home")},
+        )
+        self._env.start()
+        self._closables: list = []
+
+    def tearDown(self):
+        for obj in reversed(self._closables):
+            try:
+                obj.close()
+            except Exception:
+                pass
+        self._closables.clear()
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def _track(self, obj):
+        self._closables.append(obj)
+        return obj
+
+    def test_01_zero_timer_dreaming_memory_delta_hot_ratio_substantive_turns_and_migration(self):
+        now = [1_750_000_000.0]
+        ident = Identity("neon-dream")
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.clock = lambda: now[0]
+
+        # Seed 15 pre-existing small memories and mark them consolidated.
+        for i in range(15):
+            ident.remember(f"k-{i}", f"fact {i}", source="owner", expected=ident.memory()["revision"])
+        life.learning.consolidated()
+
+        # Idle check with unchanged revision must NOT scan `_all_entries` and reports 0 delta.
+        with mock.patch.object(type(ident), "_all_entries", side_effect=AssertionError("should not scan")):
+            facts0 = life.learning.blackboard_facts(now[0])
+        self.assertEqual(facts0["memory_delta_count"], 0)
+        self.assertEqual(facts0["unconsolidated_memories"], 0)
+        self.assertFalse(life.learning.consolidate_ready(now[0] + 48 * 3600))
+
+        # Editing 1 existing key 4 times MUST report memory_delta_count == 1 (NOT 15, NOT 4!).
+        for step in range(4):
+            ident.remember("k-0", f"updated {step}", source="owner", expected=ident.memory()["revision"])
+        facts1 = life.learning.blackboard_facts(now[0])
+        self.assertEqual(facts1["memory_delta_count"], 1)
+        self.assertEqual(facts1["unconsolidated_memories"], 1)
+        self.assertFalse(life.learning.consolidate_ready(now[0]))
+
+        # Updating 4 MORE distinct keys brings distinct delta to 5 -> triggers immediately (zero clock!).
+        for i in range(1, 5):
+            ident.remember(f"k-{i}", f"updated {i}", source="owner", expected=ident.memory()["revision"])
+        facts5 = life.learning.blackboard_facts(now[0])
+        self.assertEqual(facts5["memory_delta_count"], 5)
+        self.assertTrue(life.learning.consolidate_ready(now[0]))
+        life.learning.consolidated()
+        self.assertFalse(life.learning.consolidate_ready(now[0]))
+
+        # Hot-memory ratio pressure (>= 0.75 with >= 1 delta) triggers immediately, and does NOT
+        # infinite-loop after consolidation completes even while hot_memory_ratio stays >= 0.75.
+        big_chunk = "x" * 950
+        for i in range(7):
+            ident.remember(f"big-{i}", big_chunk, source="owner", expected=ident.memory()["revision"])
+        life.learning.consolidated()
+        self.assertGreaterEqual(life.learning.blackboard_facts(now[0])["hot_memory_ratio"], 0.75)
+        self.assertFalse(life.learning.consolidate_ready(now[0]), "must not re-dream with 0 delta right after dream")
+        ident.remember("big-delta", "small bump", source="owner", expected=ident.memory()["revision"])
+        self.assertEqual(life.learning.blackboard_facts(now[0])["memory_delta_count"], 1)
+        self.assertTrue(life.learning.consolidate_ready(now[0]))
+        life.learning.consolidated()
+        self.assertFalse(life.learning.consolidate_ready(now[0]))
+
+        # Non-substantive turns (silent wakes / tiny 1-word acks) do NOT advance substantive_turns_since_dream.
+        for _ in range(20):
+            life.learning.turn_ended(MAIN, substantive=False)
+        self.assertEqual(life.learning.blackboard_facts(now[0])["substantive_turns_since_dream"], 0)
+        self.assertFalse(life.learning.consolidate_ready(now[0]))
+        # Tiny ack heuristic check
+        self.assertFalse(Life._is_substantive_dialogue_turn("ok", "Got it.", []))
+        self.assertTrue(Life._is_substantive_dialogue_turn("ok", "Got it.", [{"event": "action", "verb": "remember"}]))
+        self.assertTrue(Life._is_substantive_dialogue_turn("Please inspect the memory delta logic in learning.py", "Done.", []))
+
+        # 12 substantive turns trigger dreaming cleanly with zero cooldown.
+        for _ in range(11):
+            life.learning.turn_ended(MAIN, substantive=True)
+        self.assertFalse(life.learning.consolidate_ready(now[0]))
+        life.learning.turn_ended(MAIN, substantive=True)
+        self.assertTrue(life.learning.consolidate_ready(now[0]))
+
+        # Legacy dreaming node migration: unmodified old default migrates; custom edits are preserved.
+        ident_mig = Identity("neon-mig")
+        tree_mig = Tree(ident_mig)
+        dpath = tree_mig.repo_dir / "nodes" / "dreaming.json"
+        old_default = json.loads(dpath.read_text(encoding="utf-8"))
+        old_default["when"] = {
+            "any": [
+                {"all": [{"not": {"fact": "desktop_input_active", "is": True}}, {"not": {"fact": "owner_active", "is": True}}, {"event": "learning.consolidate_ready"}]},
+                {"all": [
+                    {"not": {"fact": "desktop_input_active", "is": True}},
+                    {"not": {"fact": "owner_active", "is": True}},
+                    {"fact": "busy", "is": False},
+                    {"not": {"fact": "has_pending_work", "is": True}},
+                    {"fact": "dreaming", "is": False},
+                    {"any": [{"fact": "unconsolidated_turns", "gte": 3}, {"fact": "unconsolidated_memories", "gte": 12}]},
+                ]},
+            ]
+        }
+        old_default["enabled"] = False  # user disabled it -> must be preserved!
+        dpath.write_text(json.dumps(old_default), encoding="utf-8")
+        migrated = Tree(ident_mig).node("dreaming")
+        self.assertIn("substantive_turns_since_dream", json.dumps(migrated["when"]))
+        self.assertIn("memory_delta_count", json.dumps(migrated["when"]))
+        self.assertIn("hot_memory_ratio", json.dumps(migrated["when"]))
+        self.assertFalse(migrated["enabled"], "migration must preserve user's enabled=False")
+        self.assertFalse((migrated.get("decorator") or {}).get("cooldown"))
+
+        # Custom user threshold (e.g., unconsolidated_turns >= 9) must NOT be overwritten.
+        ident_cust = Identity("neon-cust")
+        tree_cust = Tree(ident_cust)
+        cpath = tree_cust.repo_dir / "nodes" / "dreaming.json"
+        custom_node = json.loads(cpath.read_text(encoding="utf-8"))
+        custom_node["when"] = {"all": [{"fact": "unconsolidated_turns", "gte": 9}]}
+        cpath.write_text(json.dumps(custom_node), encoding="utf-8")
+        kept = Tree(ident_cust).node("dreaming")
+        self.assertEqual(kept["when"], {"all": [{"fact": "unconsolidated_turns", "gte": 9}]})
+
+    def test_02_idle_settled_survives_absorbed_nothing_events_and_readonly_quiet_wakes(self):
+        ident = Identity("neon-idle")
+        proj = self.root / "proj_a"
+        proj.mkdir()
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.places["proj_a"] = FolderPlace(
+            {"id": "proj_a", "kind": "folder", "title": "proj_a", "folder": str(proj), "proactive": "do"},
+            lambda *_: None,
+        )
+        life.chats.ensure("place-proj_a", kind="place", title="proj_a", place="proj_a")
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="ignore_proj_a_folder_changed",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            when={"event": "folder.changed", "place": "proj_a"},
+            do={"nothing": True},
+            about="routine folder.changed -> ignore",
+        )
+        life.identity.set_setting("proactive", "on")
+
+        # Hole 1: event absorbed by a `nothing` branch MUST NOT clear `_idle_settled`.
+        life._idle_settled = True
+        life._event("proj_a", {"type": "folder.changed", "data": {"paths": ["README.md"]}})
+        self.assertTrue(life._idle_settled, "absorbed nothing branch must not clear _idle_settled")
+
+        # Non-absorbed relevant world event DOES clear `_idle_settled`.
+        life._event("proj_a", {"type": "folder.alert", "data": {"msg": "important"}})
+        self.assertFalse(life._idle_settled)
+
+        # Hole 2: settle_on_quiet wake calling read-only tools + set_presence + ending silently
+        # MUST latch `_idle_settled = True`.
+        def fake_readonly_wake(*_a, **_kw):
+            life.chats.record(MAIN, "action", verb="state", args={})
+            life.chats.record(MAIN, "action", verb="recall", args={"query": "notes"})
+            life.chats.record(MAIN, "action", verb="history", args={"query": ""})
+            life.chats.record(MAIN, "action", verb="calendar", args={"op": "list", "days": 7})
+            life.chats.record(MAIN, "action", verb="commons", args={"op": "read", "room": "lounge"})
+            life.chats.record(MAIN, "action", verb="commons", args={"op": "rooms"})
+            life.chats.record(MAIN, "action", verb="commons", args={"op": "files"})
+            life.chats.record(MAIN, "action", verb="commons", args={"op": "read_file", "path": "a.md"})
+            life.chats.record(MAIN, "action", verb="feeds", args={"op": "read"})
+            life.chats.record(MAIN, "action", verb="feeds", args={"op": "list"})
+            life.chats.record(MAIN, "action", verb="showcase", args={"op": "list"})
+            life.chats.record(MAIN, "action", verb="showcase", args={"op": "read", "id": "s1"})
+            life.chats.record(MAIN, "action", verb="app_update", args={"op": "status"})
+            life.chats.record(MAIN, "action", verb="set_presence", args={"text": "quietly watching"})
+            life.chats.record(MAIN, "presence", text="quietly watching")
+            life.chats.record(MAIN, "done", note="nothing needs action")
+            return None
+
+        sess = life._session(MAIN)
+        life._idle_settled = False
+        with mock.patch.object(sess, "wake", side_effect=fake_readonly_wake):
+            res = life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own", settle_on_quiet=True))
+        self.assertTrue(res.get("idle_quiet"))
+        self.assertFalse(res.get("substantive"))
+        self.assertTrue(life._idle_settled, "read-only checks + set_presence + silent done must latch _idle_settled")
+
+        # Contrast: a mutating tool (`calendar(op="add")`) IS substantive and keeps `_idle_settled = False`.
+        def fake_mutating_wake(*_a, **_kw):
+            life.chats.record(MAIN, "action", verb="calendar", args={"op": "add", "title": "review"})
+            life.chats.record(MAIN, "done", note="scheduled")
+            return None
+
+        life._idle_settled = False
+        with mock.patch.object(sess, "wake", side_effect=fake_mutating_wake):
+            res2 = life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own", settle_on_quiet=True))
+        self.assertFalse(res2.get("idle_quiet"))
+        self.assertTrue(res2.get("substantive"))
+        self.assertFalse(life._idle_settled)
+
+    def test_03_agent_perspective_room_relay_eliminates_owner_unread_bleed(self):
+        ident = Identity("neon-relay")
+        commons = self._track(CommonsSpace(self.root / "commons"))
+        commons.start()
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.attach_commons(commons)
+        life.chats.ensure(
+            "place-commons-room-lounge", kind="place", title="Commons · #Lounge",
+            place="commons", thing="room:lounge",
+        )
+        # Artificially inflate owner UI unread counter to 135 (the exact reported bug!).
+        life.chats.update("place-commons-room-lounge", unread=135)
+
+        # Case A: latest message is from me -> "replied, no follow-up", NEVER "135 unread".
+        my_msg = commons.post_message("lounge", "Done with PR A1!", sender_id=ident.id, sender_name=ident.name)
+        life.chats.record(
+            "place-commons-room-lounge", "event", kind="commons.message", place="commons",
+            own=True, data={"id": my_msg["id"], "sender": ident.id, "name": ident.name, "text": my_msg["text"]},
+        )
+        st_a = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_a["status"], "replied_no_followup")
+        self.assertEqual(st_a["summary"], "replied, no follow-up")
+        ov_a = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
+        self.assertNotIn("135 unread", ov_a)
+        self.assertNotIn("unread", ov_a)
+        self.assertIn("replied, no follow-up", ov_a)
+
+        # Case B: 2 ambient peer messages after my reply (none addressed to me).
+        commons.post_message("lounge", "Nice work everyone", sender_id="astra", sender_name="Astra")
+        commons.post_message("lounge", "@deepseek check my draft", sender_id="astra", sender_name="Astra")
+        st_b = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_b["status"], "ambient_new")
+        self.assertEqual(st_b["new_after_me"], 2)
+        self.assertEqual(st_b["addressed_after_me"], 0)
+        self.assertEqual(st_b["summary"], "2 new after my last reply (none addressed to me)")
+        ov_b = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
+        self.assertIn("2 new after my last reply (none addressed to me)", ov_b)
+        self.assertNotIn("135 unread", ov_b)
+
+        # Case C: peer replies directly to my message (`reply_to=my_msg["id"]`) -> waiting_on_me!
+        commons.post_message(
+            "lounge", "Can you verify the bridge spec too?",
+            sender_id="deepseek", sender_name="DeepSeek", reply_to=my_msg["id"],
+        )
+        st_c = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_c["status"], "waiting_on_me")
+        self.assertEqual(st_c["addressed_after_me"], 1)
+        self.assertEqual(st_c["new_after_me"], 3)
+        self.assertIn("waiting on me", st_c["summary"])
+        ov_c = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
+        self.assertIn("waiting on me", ov_c)
+        self.assertNotIn("unread", ov_c)
+
+        # Also verify Chats.agent_relay_state on a non-Commons private chat with high owner unread.
+        c2 = life.chats.new("Project Notes")
+        life.chats.record(c2, "user", text="Please check", from_owner=True)
+        life.chats.record(c2, "reply", text="Checked and updated.")
+        life.chats.update(c2, unread=42)
+        st_priv = life.chats.agent_relay_state(c2, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_priv["status"], "replied_no_followup")
+        ov_d = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
+        self.assertNotIn("42 unread", ov_d)
+
+
+if __name__ == "__main__":
+    unittest.main()

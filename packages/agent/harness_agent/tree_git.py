@@ -406,8 +406,12 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
                 {"not": {"fact": "has_pending_work", "is": True}},
                 {"fact": "dreaming", "is": False},
                 {"any": [
-                    {"fact": "unconsolidated_turns", "gte": 3},
-                    {"fact": "unconsolidated_memories", "gte": 12},
+                    {"fact": "substantive_turns_since_dream", "gte": 12},
+                    {"fact": "memory_delta_count", "gte": 5},
+                    {"all": [
+                        {"fact": "hot_memory_ratio", "gte": 0.75},
+                        {"fact": "memory_delta_count", "gte": 1},
+                    ]},
                 ]},
             ]},
         ]},

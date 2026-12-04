@@ -1780,21 +1780,28 @@ class Life:
                  "own": own, "others": how.get("others")}
         if not (scope == "internal" and kind in ("place.online", "place.offline")):
             self.waiting.setdefault(chat, []).append(event)
-        # Only genuinely relevant world events (main-chat events, direct @mentions/addressed
-        # messages, or personal non-shared places) reset the idle-settled latch. Unaddressed
-        # background chatter between other participants in shared rooms must never disturb
-        # a settled idle state in `main`.
+        # Only genuinely relevant world events that are NOT absorbed by a `nothing` reflex
+        # reset the idle-settled latch. Evaluate the Behavior Tree first so muted/ignored
+        # observations (e.g. `ignore_*_folder_changed`, `commons_sidebar_quiet`) never clear
+        # `_idle_settled`.
         relevant_world = bool(
             scope == "world"
             and not own
             and (chat == MAIN or event.get("addressed") or not how.get("others"))
         )
-        if relevant_world:
-            self._mark_active()
         self._persist()
+        taken = None
         if not self.paused:
-            self._route(chat, event)
+            taken = self._route(chat, event)
             self._intentions_on(event)
+        absorbed = bool(
+            isinstance(taken, dict)
+            and isinstance(taken.get("answer"), dict)
+            and "nothing" in taken["answer"]
+        )
+        if relevant_world and not absorbed:
+            self._mark_active()
+            self._persist()
 
     _INTERNAL_KINDS = frozenset({
         "asp.outcome",
@@ -2219,12 +2226,32 @@ class Life:
                     who = s.get("last_speaker") or "activity"
                     elapsed = s.get("elapsed") or ""
                     tag = "shared" if s.get("shared") else (s.get("kind") or "chat")
-                    unread = f", {s['unread']} unread" if s.get("unread") else ""
+                    relay = None
+                    c_room = self._commons_room_of(s["chat"])
+                    if c_room and self.commons_space is not None:
+                        try:
+                            relay = self.commons_space.room_relay_state(
+                                c_room,
+                                identity_id=self.identity.id,
+                                identity_name=self.identity.name,
+                            )
+                        except Exception:
+                            relay = None
+                    if relay is None:
+                        try:
+                            relay = self.chats.agent_relay_state(
+                                s["chat"],
+                                identity_id=self.identity.id,
+                                identity_name=self.identity.name,
+                            )
+                        except Exception:
+                            relay = None
+                    relay_bit = f", {relay['summary']}" if isinstance(relay, dict) and relay.get("summary") else ""
                     preview = f': "{s["preview"]}"' if s.get("preview") else ""
                     lines.append(
                         f"- {s['title']} ({s['chat']}, {tag}, last: {who}"
                         + (f" {elapsed}" if elapsed else "")
-                        + f"{unread}){preview}"
+                        + f"{relay_bit}){preview}"
                     )
                 sections.append("\n".join(lines))
             if self.commons_space is not None:
@@ -2246,11 +2273,22 @@ class Life:
                             last_at = r.get("last_at")
                             el = _format_elapsed(max(0.0, now - float(last_at))) if isinstance(last_at, (int, float)) else ""
                             who = r.get("last_speaker") or "someone"
+                            relay_bit = ""
+                            try:
+                                r_state = self.commons_space.room_relay_state(
+                                    r["id"],
+                                    identity_id=self.identity.id,
+                                    identity_name=self.identity.name,
+                                )
+                                if r_state.get("summary"):
+                                    relay_bit = f", {r_state['summary']}"
+                            except Exception:
+                                pass
                             prev = f': "{r["last_preview"]}"' if r.get("last_preview") else ""
                             c_lines.append(
                                 f"- #{r['id']} ({cnt} msgs, last: {who}"
                                 + (f" {el}" if el else "")
-                                + f"){prev}"
+                                + f"{relay_bit}){prev}"
                             )
                         else:
                             c_lines.append(f"- #{r['id']} (0 msgs)")
@@ -2469,19 +2507,20 @@ class Life:
             "full_rendered": "\n\n".join(full_parts),
         }
 
-    def _route(self, chat, event) -> None:
+    def _route(self, chat, event) -> dict | None:
         """Evaluate the Behavior Tree from its root on `event`. Busy coalescing and cooldowns
         live explicitly on the Behavior Tree itself (zero envelope mutation in Python)."""
         if event.get("own"):
-            return
+            return None
         if event.get("scope") == "muted":
-            return
+            return None
         if event.get("scope") == "world" and not self.scope(chat).autonomous:
-            return
+            return None
         self._facts_from(event)
         taken = self.tree.judge(self._view(event, chat=chat))
         if taken is not None:
             self._answer(chat, taken, event)
+        return taken
 
     def _facts_from(self, event) -> None:
         """Facts a place tells by its events: the owner at the desktop, the battery."""
@@ -5366,7 +5405,8 @@ class Life:
                                     and not (job.result or {}).get("review_only")
                                     and not self._commons_room_of(chat)
                                 ):
-                                    self.learning.turn_ended(chat)
+                                    substantive = bool((job.result or {}).get("substantive", True))
+                                    self.learning.turn_ended(chat, substantive=substantive)
                                     queued_review = True
             except Exception as error:
                 # If the host is shutting down (e.g. app update/restart), a broken local socket
@@ -5928,6 +5968,48 @@ class Life:
             self._queued.pop(job.id, None)
         self._persist()
 
+    @staticmethod
+    def _is_readonly_quiet_action(row: dict, *, ended_silently: bool = False) -> bool:
+        """True when an `action` record is purely read-only inspection or passive status
+        (so checking around during an idle wake and ending silently still latches `_idle_settled`)."""
+        verb = str(row.get("verb") or "").strip().lower()
+        always_quiet = {"end_turn_silent", "state", "recall", "history", "set_presence"}
+        if ended_silently:
+            always_quiet.add("python")
+        if verb in always_quiet:
+            return True
+        args = row.get("args") if isinstance(row.get("args"), dict) else {}
+        op = str(args.get("op") or "").strip().lower()
+        if verb == "calendar":
+            return op == "list"
+        if verb == "commons":
+            return op in ("read", "rooms", "files", "read_file")
+        if verb == "feeds":
+            return op in ("read", "list")
+        if verb == "showcase":
+            return op in ("list", "read")
+        if verb == "app_update":
+            return op in ("", "status")
+        if verb == "norm":
+            return op == "list"
+        if verb == "chat":
+            return op in ("list", "read")
+        return False
+
+    @classmethod
+    def _is_substantive_dialogue_turn(cls, user_text: str, answer_text: str, turn_rows: list[dict]) -> bool:
+        """True when a dialogue turn involved real tool/state work or substantive conversation
+        (excludes tiny 1-word acks like 'ok' / 'thanks' / '好' with zero tool work)."""
+        for r in turn_rows:
+            ev = r.get("event")
+            if ev in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase"):
+                return True
+            if ev == "task_step" and r.get("kind") in ("skill", "cell"):
+                return True
+            if ev == "action" and not cls._is_readonly_quiet_action(r):
+                return True
+        return len(str(user_text or "").strip()) >= 20 or len(str(answer_text or "").strip()) >= 60
+
     def _run(self, chat, job):
         session = self._session(chat)
         session.whose = job.data.get("whose", "owner") if job.kind in ("wake", "delegated") else "owner"
@@ -5979,7 +6061,11 @@ class Life:
                 if answer and not str(job.data.get("text") or "").strip():
                     self._maybe_auto_title(chat, answer)
                 self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
-                return {"answer": answer, "chat": chat, "_settled_source": "dialogue"}
+                turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
+                substantive = self._is_substantive_dialogue_turn(
+                    str(job.data.get("text") or ""), str(answer or ""), turn_rows
+                )
+                return {"answer": answer, "chat": chat, "substantive": substantive, "_settled_source": "dialogue"}
             if job.kind == "delegated":
                 self._mark_active()
                 answer = session.turn(
@@ -5988,7 +6074,17 @@ class Life:
                     sender=job.data.get("sender") or self.identity.name,
                     from_chat=job.data.get("from_chat"),
                 )
-                return {"answer": answer, "chat": chat, "delegated": True, "_settled_source": "delegated"}
+                turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
+                substantive = self._is_substantive_dialogue_turn(
+                    str(job.data.get("text") or ""), str(answer or ""), turn_rows
+                )
+                return {
+                    "answer": answer,
+                    "chat": chat,
+                    "delegated": True,
+                    "substantive": substantive,
+                    "_settled_source": "delegated",
+                }
             if is_review_only:
                 vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
                 if job.data.get("dream_only"):
@@ -6156,21 +6252,21 @@ class Life:
                     existing_blk = next((r for r in self.calendar.entries if r.get("id") == cid), None)
                     if existing_blk is not None and not existing_blk.get("completed_at"):
                         self.calendar.record_outcome(cid, fallback_outcome, completed_at=self.clock())
-            # Distinguish silent substantive work (tools, files, calendar, memory, intentions, tree,
-            # explicit reactions/presence/showcase) from an abnormal zero-action empty spin.
-            _quiet_action_verbs = (
-                ("end_turn_silent", "state", "python")
-                if getattr(session, "_silent_tool_note", None)
-                else ("end_turn_silent", "state")
-            )
+            # Distinguish silent substantive work (mutating tools, files, calendar/memory/intention
+            # writes, explicit messages/reactions/showcase) from read-only inspection + silent exit
+            # or passive presence updates so idle checks reliably latch `_idle_settled = True`.
+            ended_silently = bool(getattr(session, "_silent_tool_note", None) or decision == "silent_done")
             has_substantive_work = bool(
                 answer
                 or decision != "silent_done"
                 or (is_folder_turn and before_snap is not None and bound_place_obj._snapshot() != before_snap)
                 or any(
-                    r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase", "presence")
+                    r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase")
                     or (r.get("event") == "task_step" and r.get("kind") in ("skill", "cell"))
-                    or (r.get("event") == "action" and r.get("verb") not in _quiet_action_verbs)
+                    or (
+                        r.get("event") == "action"
+                        and not self._is_readonly_quiet_action(r, ended_silently=ended_silently)
+                    )
                     for r in turn_rows
                 )
             )
@@ -6198,6 +6294,7 @@ class Life:
             return {
                 "answer": answer,
                 "chat": chat,
+                "substantive": has_substantive_work,
                 **({"idle_quiet": True} if idle_quiet else {}),
                 **settled_extra,
             }
@@ -6259,11 +6356,18 @@ class Life:
                             used_skills.add(sname)
             skills_used = sorted(used_skills)
             verbs_used = sorted(verbs_set)
-            # Introspective/meta-only verbs (checking state, recalling/remembering a quiet note,
-            # calling end_turn_silent) without any visible reply or external action/skill mean
-            # the autonomous decision on the world event was silence (`silent_done`).
+            # Introspective/meta-only and purely read-only inspection verbs (plus passive
+            # `set_presence`) without any visible reply or external mutation/skill mean
+            # the autonomous decision on the wake was silence (`silent_done`).
             _internal_verbs = frozenset({"python", "state", "recall", "remember", "end_turn_silent", "intend", "tree_evolve", "norm"})
-            external_verbs = [v for v in verbs_used if v not in _internal_verbs]
+            external_verbs = sorted({
+                str(r["verb"])
+                for r in rows
+                if r.get("event") == "action"
+                and r.get("verb")
+                and str(r["verb"]) not in _internal_verbs
+                and not self._is_readonly_quiet_action(r)
+            })
             if answer:
                 decision = "replied"
             elif skills_used or external_verbs:
