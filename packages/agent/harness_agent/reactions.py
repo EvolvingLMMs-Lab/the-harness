@@ -908,6 +908,7 @@ class Tree:
             init_tree_repo(self.repo_dir, initial_branch=initial_branch)
         self._stats: dict[str, dict[str, Any]] = self._load_stats()
         self._reload_from_disk()
+        self._seed_missing_situation_cooldowns()
         if fresh and self.legacy_path.exists():
             legacy = read(self.legacy_path, None)
             if isinstance(legacy, dict) and legacy.get("nodes"):
@@ -961,16 +962,70 @@ class Tree:
 
     def _load_stats(self) -> dict[str, dict[str, Any]]:
         raw = read(self.stats_path, None)
-        if isinstance(raw, dict) and isinstance(raw.get("nodes"), dict):
-            return deepcopy(raw["nodes"])
+        if isinstance(raw, dict):
+            raw_cds = raw.get("cooldowns")
+            if isinstance(raw_cds, dict):
+                loaded_cds: dict[tuple[str, str], float] = {}
+                for node_name, scopes in raw_cds.items():
+                    if not isinstance(scopes, dict):
+                        continue
+                    for scope_key, ts in scopes.items():
+                        try:
+                            val = float(ts)
+                        except (TypeError, ValueError):
+                            continue
+                        if val > 0:
+                            loaded_cds[(str(node_name), str(scope_key))] = val
+                self._cooldowns = loaded_cds
+            if isinstance(raw.get("nodes"), dict):
+                return deepcopy(raw["nodes"])
         return {}
+
+    def _seed_missing_situation_cooldowns(self) -> None:
+        """Upgrade bridge: for pre-existing `tree-stats.json` files that recorded `last`
+        before `cooldowns` persistence existed, seed global cooldowns for situation nodes
+        carrying a `cooldown` decorator so restarts never bypass an active cooldown window."""
+        for name, node in self._by_name.items():
+            dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+            if not dec.get("cooldown"):
+                continue
+            if not is_situation(node.get("when") or {}):
+                continue
+            if any(k[0] == name for k in self._cooldowns):
+                continue
+            last_ts = (self._stats.get(name) or {}).get("last")
+            if isinstance(last_ts, (int, float)) and float(last_ts) > 0:
+                self._cooldowns[(name, "global")] = float(last_ts)
+
+    def _serialize_cooldowns(self) -> dict[str, dict[str, float]]:
+        out: dict[str, dict[str, float]] = {}
+        by_name = getattr(self, "_by_name", None) or {}
+        for (node_name, scope_key), ts in self._cooldowns.items():
+            if by_name:
+                node = by_name.get(node_name)
+                if node is None:
+                    continue
+                dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+                if not dec.get("cooldown"):
+                    continue
+            try:
+                val = float(ts)
+            except (TypeError, ValueError):
+                continue
+            if val > 0:
+                out.setdefault(str(node_name), {})[str(scope_key)] = val
+        return out
 
     def _save_stats(self) -> None:
         if getattr(self, "_in_memory", False):
             return
+        cds = self._serialize_cooldowns()
+        payload: dict[str, Any] = {"format": FORMAT, "nodes": self._stats}
+        if cds:
+            payload["cooldowns"] = cds
         atomic_write(
             self.stats_path,
-            json.dumps({"format": FORMAT, "nodes": self._stats}, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         )
 
     def _node_stats(self, name: str) -> dict[str, Any]:
@@ -1443,23 +1498,46 @@ class Tree:
             else:
                 self._running.discard(name)
 
-    def _cooldown_scope(self, view: dict) -> str:
+    @classmethod
+    def _condition_uses_chat_scope(cls, cond: Any) -> bool:
+        if not isinstance(cond, dict):
+            return False
+        if cond.get("fact") in ("chat", "chat_place", "chat_kind", "chat_others"):
+            return True
+        for key in ("all", "any"):
+            sub = cond.get(key)
+            if isinstance(sub, list) and any(cls._condition_uses_chat_scope(c) for c in sub):
+                return True
+        if isinstance(cond.get("not"), dict):
+            return cls._condition_uses_chat_scope(cond["not"])
+        return False
+
+    def _cooldown_scope(self, view: dict, node: dict | None = None) -> str:
         ev = view.get("event")
         if isinstance(ev, dict):
             return f"{ev.get('place') or ''}:{ev.get('kind') or ''}"
         act = view.get("action")
         if isinstance(act, dict):
             return f"{act.get('place') or ''}:{act.get('name') or act.get('verb') or ''}"
+        # Global situation nodes (like `active_idle`) do not depend on a specific chat, so their
+        # cooldown scope is canonical `"global"` regardless of what `facts["chat"]` a caller passed.
+        if node is not None and not self._condition_uses_chat_scope(node.get("when")):
+            return "global"
         return str((view.get("facts") or {}).get("chat") or "global")
 
     def clear_cooldown(self, node_name: str, scope_key: str | None = None) -> None:
         """Clear runtime cooldown state for `node_name` (optionally scoped to one key)."""
         with self._lock:
+            changed = False
             if scope_key is None:
                 for k in [k for k in self._cooldowns if k[0] == node_name]:
                     self._cooldowns.pop(k, None)
+                    changed = True
             else:
-                self._cooldowns.pop((node_name, scope_key), None)
+                if self._cooldowns.pop((node_name, scope_key), None) is not None:
+                    changed = True
+            if changed:
+                self._save_stats()
 
     # ── Canonical Standard Behavior Tree Evaluator (Single-Root, Zero Dialects) ──
 
@@ -1486,7 +1564,7 @@ class Tree:
 
         dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
         now = float(view.get("now") if view.get("now") is not None else time.time())
-        scope_key = self._cooldown_scope(view)
+        scope_key = self._cooldown_scope(view, node)
 
         # Cooldown decorator gate
         if dec.get("cooldown"):
@@ -2014,7 +2092,6 @@ class Tree:
         with self._lock:
             sit_view = {**view, "event": None}
             now = float(sit_view.get("now") if sit_view.get("now") is not None else time.time())
-            scope_key = self._cooldown_scope(sit_view)
             res = self.tick(
                 sit_view,
                 accept=lambda n: not (isinstance(n.get("do"), dict) and "inject" in n["do"]),
@@ -2029,9 +2106,14 @@ class Tree:
                 nname = item["node"]
                 node = self._by_name.get(nname)
                 if node is not None:
-                    dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
-                    if dec.get("cooldown"):
-                        self._cooldowns[(nname, scope_key)] = now
+                    for anc_name in item.get("path") or (nname,):
+                        anc = self._by_name.get(anc_name)
+                        if anc is None:
+                            continue
+                        dec = anc.get("decorator") if isinstance(anc.get("decorator"), dict) else {}
+                        if dec.get("cooldown"):
+                            anc_scope = self._cooldown_scope(sit_view, anc)
+                            self._cooldowns[(anc_name, anc_scope)] = now
                     st = self._node_stats(nname)
                     st["uses"] = int(st.get("uses") or 0) + 1
                     st["last"] = now

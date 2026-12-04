@@ -28,6 +28,7 @@ from queue import Empty, Queue
 import re
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
@@ -1238,12 +1239,44 @@ class AcpConversationRun:
         self._active_tools.clear()
         self._suppressed_tools.clear()
 
+    def _charge_turn_usage(self, usage: dict[str, Any], *, seconds: float | None = None) -> None:
+        """Record completed ACP turn usage into the identity spending account (`whose` parity with API TaskRun)."""
+        account = getattr(self, "account", None)
+        if account is None:
+            return
+        chat_obj = getattr(self, "chat", None)
+        model_name = (
+            getattr(chat_obj, "model", None)
+            or getattr(self, "model", None)
+            or getattr(self, "agent", None)
+            or "acp"
+        )
+        if chat_obj is None or (not getattr(chat_obj, "plan", False) and not getattr(chat_obj, "prices", None)):
+            # ACP agents run under the owner's own plan unless explicit per-token pricing is configured.
+            charge_target = SimpleNamespace(model=model_name, plan=True)
+        else:
+            charge_target = chat_obj
+        base_source = dict(getattr(self, "spending_source", None) or {})
+        if "kind" not in base_source:
+            base_source["kind"] = "chat"
+        if "id" not in base_source:
+            base_source["id"] = getattr(getattr(self, "directory", None), "name", "acp")
+        base_source["whose"] = str(getattr(self, "turn_whose", None) or "owner")
+        charge_usage = dict(usage or {})
+        if seconds is not None and seconds >= 0:
+            charge_usage["seconds"] = round(float(seconds), 2)
+        try:
+            account.charge(charge_target, charge_usage, base_source)
+        except Exception:
+            pass
+
     def _run_turn(self, text: str, files: tuple[str, ...]) -> None:
         recorded_user_text = text
         refusal_continued = False
         accumulated_input_tokens = 0
         accumulated_output_tokens = 0
         cost_start = float(self._cost or 0.0)
+        turn_started_mono = time.monotonic()
         with self._lock:
             self._turn_refusals.clear()
 
@@ -1493,6 +1526,7 @@ class AcpConversationRun:
                     **({"cost_usd": spent} if spent > 0 else {}),
                     **({"context_window": ctx_win} if ctx_win else {}),
                 }
+                self._charge_turn_usage(usage, seconds=max(0.0, time.monotonic() - turn_started_mono))
                 self.trace.emit("model_reply", text=reply_text, reasoning=reasoning_text, usage=usage)
 
                 self.messages.append({"role": "user", "content": recorded_user_text})

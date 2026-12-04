@@ -93,8 +93,22 @@ def snapshot_trace_facts(raw_facts: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+NON_RECOVERABLE_ERROR_KINDS = frozenset({
+    "context_overflow",
+    "auth_error",
+    "config_error",
+})
+
+
 def classify_error_kind(error: BaseException | str | None, *, code: str | None = None) -> str:
     """Return a concise, privacy-safe error category for `decision-trace.jsonl`."""
+    try:
+        from harness.runtime.decision.model import is_context_overflow
+
+        if error is not None and is_context_overflow(error):
+            return "context_overflow"
+    except Exception:
+        pass
     exc_name = type(error).__name__ if isinstance(error, BaseException) else ""
     text = f"{code or ''} {exc_name} {error or ''}".lower()
     if any(tok in text for tok in (
@@ -104,9 +118,20 @@ def classify_error_kind(error: BaseException | str | None, *, code: str | None =
         "context window",
         "too many tokens",
         "prompt is too long",
+        "token limit",
         "context_overflow",
     )):
         return "context_overflow"
+    if any(tok in text for tok in (
+        "unauthorized", "invalid api key", "invalid_api_key", "api key",
+        "authentication", "401", "403", "forbidden", "auth_error",
+    )):
+        return "auth_error"
+    if any(tok in text for tok in (
+        "no such model", "model not found", "unsupported model",
+        "invalid_model", "not configured", "config_error",
+    )):
+        return "config_error"
     if any(tok in text for tok in ("rate limit", "too many requests", "http 429", "429", "quota")):
         return "rate_limit"
     if any(tok in text for tok in ("timeout", "timed out")):
@@ -116,13 +141,25 @@ def classify_error_kind(error: BaseException | str | None, *, code: str | None =
         "bad gateway", "service unavailable", "http_error",
     )):
         return "http_error"
-    if any(tok in text for tok in ("unauthorized", "api key", "401", "403", "forbidden", "auth_error")):
-        return "auth_error"
     if any(tok in text for tok in ("connection", "network", "dns", "refused", "reset by peer")):
         return "network_error"
     if code and isinstance(code, str) and code.strip():
         return _slug(code)[:32]
     return "exception"
+
+
+def is_error_recoverable(error_kind: str | None) -> bool:
+    """Return False for deterministic/non-recoverable errors where blind retry cannot succeed."""
+    kind = str(error_kind or "").strip().lower()
+    if not kind:
+        return True
+    return kind not in NON_RECOVERABLE_ERROR_KINDS
+
+
+def classify_error(error: BaseException | str | None, *, code: str | None = None) -> tuple[str, bool]:
+    """Return `(error_kind, recoverable)` for objective error handling and trace recording."""
+    kind = classify_error_kind(error, code=code)
+    return kind, is_error_recoverable(kind)
 
 
 class DecisionTrace:
@@ -182,6 +219,11 @@ class DecisionTrace:
                             if isinstance(item, (str, int, float, bool)) and len(str(item)) <= 40
                         ]
             err_kind = str(record.get("error_kind") or "").strip()[:64]
+            err_rec = (
+                bool(record["error_recoverable"])
+                if "error_recoverable" in record and record["error_recoverable"] is not None
+                else (is_error_recoverable(err_kind) if err_kind else None)
+            )
             row = {
                 "time": float(record.get("time") or time.time()),
                 "chat": str(record.get("chat") or "main"),
@@ -197,6 +239,7 @@ class DecisionTrace:
                 "feedback": record.get("feedback"),
                 **({"from_owner": True} if record.get("from_owner") else {}),
                 **({"error_kind": err_kind} if err_kind else {}),
+                **({"error_recoverable": err_rec} if err_rec is not None else {}),
                 **({"facts": safe_facts} if safe_facts else {}),
                 **({"data": safe_data} if safe_data else {}),
             }
@@ -513,6 +556,8 @@ class PolicyCompiler:
                 "node": r.get("trigger_node"),
                 "decision": r.get("decision"),
                 **({"error_kind": r["error_kind"]} if r.get("error_kind") else {}),
+                **({"error_recoverable": bool(r["error_recoverable"])}
+                   if "error_recoverable" in r and r.get("error_recoverable") is not None else {}),
             }
             for r in traces[-eff_limit:]
         ]

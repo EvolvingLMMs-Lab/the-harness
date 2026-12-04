@@ -565,10 +565,11 @@ class Learning:
                     self.state["pending_reviews"] = {}
                     self._save()
             return
-        for taken in self.life.tree.judge_situations(self.life._view(now=now), self.life.held):
+        sit_view = self.life._view(now=now)
+        for taken in self.life.tree.judge_situations(sit_view, self.life.held):
             if (taken.get("answer") or {}).get("notify") == "limit":
                 self.life._sleep_notified = True
-            self.life._answer(MAIN, taken)
+            self.life._answer(MAIN, taken, view=sit_view)
 
     def _quietly(self, function, *args):
         try:

@@ -66,7 +66,13 @@ from .calendar import Calendar, iso as calendar_iso
 from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from .feeds import FeedWatch
 from .learning import Learning
-from .policy_compiler import PolicyCompiler, classify_error_kind, snapshot_trace_facts
+from .policy_compiler import (
+    PolicyCompiler,
+    classify_error,
+    classify_error_kind,
+    is_error_recoverable,
+    snapshot_trace_facts,
+)
 from .scope import (
     ActionTarget,
     Space,
@@ -259,8 +265,15 @@ class Life:
         self._started_at = self.clock()
         self._last_activity_at = float(saved.get("last_activity_at") or self._started_at)
         self._idle_settled = bool(saved.get("idle_settled", True))
-        self._error_wake_streak = 0
-        self._fault_backoff_until = 0.0
+        self._error_wake_streak = int(saved.get("error_wake_streak") or 0)
+        self._fault_backoff_until = float(saved.get("fault_backoff_until") or 0.0)
+        self._fault_backoff_chat: str | None = saved.get("fault_backoff_chat") or None
+        raw_halted = saved.get("context_overflow_halted")
+        self._context_overflow_halted: dict[str, dict] = (
+            {str(k): dict(v) for k, v in raw_halted.items() if isinstance(v, dict)}
+            if isinstance(raw_halted, dict)
+            else {}
+        )
         self._place_online_state = {}          # place -> last known online bool (dedup flips)
         self._place_own_writes = {}            # place -> (wrote_mtimes, deleted_paths, mono_ts) for exact self-echo guard
         self._turn_folder_snaps = {}           # chat -> (place_id, place_obj, last_snap) for realtime mid-turn echo sync
@@ -1026,17 +1039,113 @@ class Life:
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
                                    "idle_settled": self._idle_settled,
+                                   **({"error_wake_streak": self._error_wake_streak,
+                                       "fault_backoff_until": self._fault_backoff_until,
+                                       **({"fault_backoff_chat": self._fault_backoff_chat} if self._fault_backoff_chat else {})}
+                                      if self._error_wake_streak > 0 or self._fault_backoff_until > self.clock() else {}),
+                                   **({"context_overflow_halted": self._context_overflow_halted}
+                                      if self._context_overflow_halted else {}),
                                    **({"fired_intentions": [_compact_fired_intention(r) for r in self._fired_intentions[-INTENTIONS:]]} if self._fired_intentions else {}),
                                    **({"consumed_intentions": list(self._consumed_intentions[-64:])} if self._consumed_intentions else {}),
                                    **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {})})
 
     def _mark_active(self, now: float | None = None) -> None:
-        """Record real substantive activity: clear the rising-edge idle-settled latch
-        and any fault circuit-breaker window, and advance `_last_activity_at`."""
+        """Record real substantive activity: clear the rising-edge idle-settled latch and
+        advance `_last_activity_at`. Never clears fault backoff or context-overflow halts
+        (only genuine turn completion or explicit owner intervention clears fault state)."""
         self._idle_settled = False
-        self._error_wake_streak = 0
-        self._fault_backoff_until = 0.0
         self._last_activity_at = self.clock() if now is None else float(now)
+
+    def _clear_fault_backoff(self, chat: str | None = None, *, force: bool = False) -> None:
+        """Clear fault backoff / error streak only on explicit owner intervention or a
+        genuinely successful turn on the faulted chat, plus any overflow halt for `chat`."""
+        changed = False
+        if force or chat is None or self._fault_backoff_chat in (None, chat):
+            if self._error_wake_streak or self._fault_backoff_until or self._fault_backoff_chat is not None:
+                self._error_wake_streak = 0
+                self._fault_backoff_until = 0.0
+                self._fault_backoff_chat = None
+                changed = True
+        if chat is not None and self._clear_context_overflow_halt(chat, persist=False):
+            changed = True
+        if changed:
+            self._persist()
+
+    def _session_message_count(self, chat: str) -> int | None:
+        """Return current message count of `chat` (live session or saved conversation), or None."""
+        sess = self.sessions.get(chat)
+        if sess is not None:
+            run = getattr(sess, "_task_run", None)
+            if run is not None and isinstance(getattr(run, "messages", None), list):
+                return len(run.messages)
+            st = getattr(sess, "state", None)
+            if isinstance(st, dict) and isinstance(st.get("messages"), list):
+                return len(st["messages"])
+        try:
+            conv = read(self.identity.directory / "sessions" / chat / "run" / "conversation.json", None)
+            if isinstance(conv, dict) and isinstance(conv.get("messages"), list):
+                return len(conv["messages"])
+        except (OSError, ValueError):
+            pass
+        try:
+            st = read(self.identity.directory / "sessions" / chat / "state.json", None)
+            if isinstance(st, dict) and isinstance(st.get("messages"), list):
+                return len(st["messages"])
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def _is_context_overflow_halted(self, chat: str) -> bool:
+        """True while `chat` is halted after an unrecovered context-window overflow.
+        Automatically clears when session history genuinely shrinks below the latched message count."""
+        entry = self._context_overflow_halted.get(chat)
+        if not isinstance(entry, dict):
+            return False
+        latched_count = entry.get("msg_count")
+        if isinstance(latched_count, int) and latched_count > 0:
+            cur_count = self._session_message_count(chat)
+            if isinstance(cur_count, int) and 0 < cur_count < latched_count:
+                self._clear_context_overflow_halt(chat)
+                return False
+        return True
+
+    def _clear_context_overflow_halt(self, chat: str, *, persist: bool = True) -> bool:
+        if chat in self._context_overflow_halted:
+            self._context_overflow_halted.pop(chat, None)
+            if persist:
+                self._persist()
+            return True
+        return False
+
+    def _latch_context_overflow_halt(self, chat: str, reason: str, *, notify: bool = True) -> None:
+        """Latch a persistent context-overflow halt on `chat` and notify the owner ONCE."""
+        prev = self._context_overflow_halted.get(chat)
+        already_notified = bool(isinstance(prev, dict) and prev.get("notified"))
+        msg_count = self._session_message_count(chat)
+        short_reason = str(reason or "context window exceeded")[:240]
+        self._context_overflow_halted[chat] = {
+            "at": self.clock(),
+            "reason": short_reason,
+            "notified": bool(already_notified or notify),
+            **({"msg_count": msg_count} if isinstance(msg_count, int) else {}),
+        }
+        self._persist()
+        if notify and not already_notified:
+            body = (
+                f"Context window exceeded on {chat} ({short_reason}). "
+                f"Autonomous wakes are paused for this chat until compacted (/compact) or you send a message."
+            )
+            self._maybe_notify(
+                {"notify": "failed"},
+                chat,
+                {
+                    "verb": "autonomous wake",
+                    "end": "failed",
+                    "reason": body,
+                    "data": {"output": body},
+                },
+            )
+            self.remind(body, chat=chat, node="context_overflow")
 
     def status(self) -> dict:
         budget_ok = self.identity.budget_available()
@@ -1192,8 +1301,11 @@ class Life:
         trigger_facts = snapshot_trace_facts(owner_view.get("facts"))
         if not self.paused:
             self._mark_active()
+            self._clear_fault_backoff(chat, force=True)
             self.record_owner_active(True, source="chat")
             self.tree.judge(owner_view)
+        else:
+            self._clear_fault_backoff(chat, force=True)
         cid = str(client_id).strip() if client_id else None
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
                   **({"trigger_facts": trigger_facts} if trigger_facts else {}),
@@ -1221,6 +1333,7 @@ class Life:
         session = self.sessions.get(chat)
         if session is not None and chat in self.busy and session.steer(text, files=attached, client_id=cid):
             self._mark_active()
+            self._clear_fault_backoff(chat, force=True)
             return {"steered": True, "chat": chat}
         return self.say(chat, text, wait=False, files=files, client_id=cid)
 
@@ -1645,7 +1758,7 @@ class Life:
             chat_id = f"place-{pid}"
             self.chats.ensure(chat_id, kind="place", title=title, place=pid)
             return chat_id
-        if fallback_chat and self.scope(fallback_chat).autonomous:
+        if fallback_chat and self.scope(fallback_chat).autonomous and not self._is_shared_chat(fallback_chat):
             return fallback_chat
         return MAIN
 
@@ -2041,7 +2154,11 @@ class Life:
         except Exception:
             cal_slot = {"calendar_active_block": False, "upcoming_blocks_today": 0, "free_slot_minutes": 0}
         idle_settled = bool(getattr(self, "_idle_settled", False))
-        fault_backoff_active = bool(t < float(getattr(self, "_fault_backoff_until", 0.0)))
+        halted_chat = chat if chat is not None else MAIN
+        context_overflow_halted = self._is_context_overflow_halted(halted_chat)
+        fault_backoff_active = bool(
+            context_overflow_halted or (t < float(getattr(self, "_fault_backoff_until", 0.0)))
+        )
         facts = {
             **self.facts,
             **learn_facts,
@@ -2682,12 +2799,45 @@ class Life:
             return list(self.busy)
         return [chat] if chat in self.busy else []
 
+    _ENDOGENOUS_IDLE_NODES = frozenset({"active_idle", "thought_momentum"})
+    _ENDOGENOUS_IDLE_EVENTS = frozenset({"world.idle", "turn.settled"})
+
+    def _is_endogenous_idle_wake(
+        self,
+        *,
+        node: str | None = None,
+        event: dict | None = None,
+        wake_cfg=None,
+        trigger_events=(),
+    ) -> bool:
+        """True for endogenous idle/continuation wakes that must ALWAYS stay in private `MAIN`,
+        never landing inside a shared multi-participant room."""
+        if node in self._ENDOGENOUS_IDLE_NODES:
+            return True
+        if isinstance(event, dict) and event.get("kind") in self._ENDOGENOUS_IDLE_EVENTS:
+            return True
+        if any(
+            isinstance(ev, dict) and ev.get("kind") in self._ENDOGENOUS_IDLE_EVENTS
+            for ev in (trigger_events or ())
+        ):
+            return True
+        if isinstance(wake_cfg, dict) and wake_cfg.get("settle_on_quiet") and event is None and not trigger_events:
+            return True
+        return False
+
     def _answer(self, chat, taken, event=None, *, view=None) -> bool:
         answer = taken.get("answer") or {}
-        self.chats.record(chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
+        target_chat = chat
+        if "wake" in answer and self._is_endogenous_idle_wake(
+            node=taken.get("node"),
+            event=event,
+            wake_cfg=answer.get("wake"),
+        ):
+            target_chat = MAIN
+        self.chats.record(target_chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
                           path=taken["path"], **({"event_seq": event["seq"]} if event and event.get("seq") else {}))
         if "wake" in answer:
-            self._maybe_notify(answer, chat, event)
+            self._maybe_notify(answer, target_chat, event)
             wake_cfg = answer["wake"]
             if isinstance(wake_cfg, dict):
                 spec = wake_cfg.get("whose", "from_event")
@@ -2718,7 +2868,7 @@ class Life:
                 extra["entry"] = data["id"]
             if isinstance(event, dict) and event.get("kind") in ("turn.settled", "skill.escalated", "intention.due"):
                 extra["trigger_events"] = [event]
-            self.wake(chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
+            self.wake(target_chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
             return True
         elif "stop" in answer:
             for busy in self._stop_targets(chat, answer["stop"]):
@@ -2787,6 +2937,8 @@ class Life:
         Yields immediately if the identity is busy or any higher-priority work is pending."""
         if self.closing.is_set() or self.paused or self.paused_own:
             return
+        if chat != MAIN or self._is_shared_chat(chat):
+            return
         if chat in self.busy or self._queued or self._has_pending_waiting():
             return
         ev = {
@@ -2803,9 +2955,17 @@ class Life:
     def wake(self, chat, why, *, whose="own", **data) -> None:
         """Wake the model for `chat` (once: a wake already queued for it takes this reason too).
         A chat that is gone (deleted since) is woken for in the main conversation."""
+        extra_triggers = list(data.get("trigger_events") or ())
+        if self._is_endogenous_idle_wake(
+            node=data.get("node"),
+            wake_cfg={"settle_on_quiet": bool(data.get("settle_on_quiet"))},
+            trigger_events=extra_triggers,
+        ):
+            chat = MAIN
         if chat not in self.chats.ids():
             chat = MAIN
-        extra_triggers = list(data.get("trigger_events") or ())
+        if whose != "owner" and self._is_context_overflow_halted(chat):
+            return
         with self._lock:
             for jid, row in self._queued.items():
                 if row["chat"] == chat and row["kind"] == "wake" and not row.get("started"):
@@ -2981,27 +3141,24 @@ class Life:
         daily_budget = float(spent.get("daily_budget") or 0.0) if budget_ok else 0.0
         own_left: float | None = None
         ratio: float | None = None
-        own_spent_1h = 0.0
         own_hourly_allowance: float | None = None
-        own_calls_1h = 0
         own_hourly_calls_allowance: float | None = None
-        calls_cache: list | None = None
+        calls_cache = account.calls()
+        cutoff_1h = t - 3600
+        own_rows_1h = [
+            row for row in calls_cache
+            if row.get("time", 0) >= cutoff_1h and (row.get("source") or {}).get("whose") == "own"
+        ]
+        own_calls_1h = len(own_rows_1h)
+        own_unpriced_calls_1h = sum(1 for row in own_rows_1h if not row.get("priced"))
+        own_spent_1h = round(sum(float(row.get("cost_usd") or 0) for row in own_rows_1h), 6)
         if budget_ok and daily_budget > 0:
             left = daily_budget - float(spent.get("reserve") or 0.0) - float(spent.get("cost_usd") or 0.0)
             own_left = round(max(0.0, left), 6)
             ratio = round(own_left / daily_budget, 4)
             own_hourly_allowance = round(max(0.0, left) / hours_left, 6)
-            if left <= 0:
+            if left <= 0 or own_spent_1h >= own_hourly_allowance:
                 pace_ok = False
-            else:
-                calls_cache = account.calls()
-                own_spent_1h = round(sum(
-                    float(row.get("cost_usd") or 0)
-                    for row in calls_cache
-                    if row.get("time", 0) >= t - 3600 and (row.get("source") or {}).get("whose") == "own"
-                ), 6)
-                if own_spent_1h >= own_hourly_allowance:
-                    pace_ok = False
         daily_calls = int(spent.get("daily_calls") or 0)
         if daily_calls > 0:
             calls_left = daily_calls - int(spent.get("unpriced_calls") or 0)
@@ -3010,16 +3167,7 @@ class Life:
                 pace_ok = False
             else:
                 calls_pace = max(1.0, calls_left / hours_left)
-                if calls_cache is None:
-                    calls_cache = account.calls()
-                own_calls_1h = sum(
-                    1
-                    for row in calls_cache
-                    if row.get("time", 0) >= t - 3600
-                    and not row.get("priced")
-                    and (row.get("source") or {}).get("whose") == "own"
-                )
-                if own_calls_1h >= calls_pace:
+                if own_unpriced_calls_1h >= calls_pace:
                     pace_ok = False
         return {
             "pace_ok": pace_ok,
@@ -3723,7 +3871,7 @@ class Life:
                     except Exception:
                         verbs = {}
                 place = {"id": meta.get("place"), "title": meta.get("title"), "thing": meta.get("thing"),
-                         "verbs": verbs, "others": bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))}
+                         "verbs": verbs, "others": self._is_shared_chat(chat)}
             bound_factory = None
             if callable(self.runner_factory):
                 def _make_runner(run_dir, *, restore=None, chat=None, account=None, authority="owner",
@@ -4398,6 +4546,7 @@ class Life:
                     "about": n.get("about", ""),
                     "when": n.get("when"),
                     "do": n.get("do"),
+                    **({"decorator": n["decorator"]} if n.get("decorator") else {}),
                 }
                 for n in nodes
             ],
@@ -5633,6 +5782,17 @@ class Life:
                 # Paused: the model is not woken; the events wait and are handled on resuming.
                 self._over(chat, job)
                 continue
+            if (
+                (job.kind == "wake" or is_own_delegated)
+                and job.data.get("whose", "own") != "owner"
+                and self._is_context_overflow_halted(chat)
+            ):
+                # L4 context-overflow circuit breaker: do not retry an overflowing chat until
+                # compacted or cleared by owner intervention.
+                self.chats.record(chat, "deferred", job=job.id, reason="context_overflow_halted",
+                                  why=job.data.get("why"))
+                self._over(chat, job)
+                continue
             why = self.may_wake(job.data.get("whose", "own")) if (job.kind == "wake" or is_own_delegated) else None
             if why:
                 # Its own matter while asleep or past its pace: it waits, its events kept.
@@ -5687,17 +5847,49 @@ class Life:
                             job.result = self._record_interrupted(chat, job, stopped_why)
                         else:
                             self._persist()
-                            job.result = self._run(chat, job)
-                            self._error_wake_streak = 0
-                            if not (job.result or {}).get("asleep") and job.kind != "compact":
-                                if not (job.result or {}).get("review_only"):
+                            try:
+                                job.result = self._run(chat, job)
+                            except Exception as first_error:
+                                err_kind, _ = classify_error(first_error)
+                                if (
+                                    not self.closing.is_set()
+                                    and job.kind == "wake"
+                                    and not job.data.get("review_only")
+                                    and err_kind == "context_overflow"
+                                    and not job.data.get("_overflow_compacted_once")
+                                ):
+                                    job.data["_overflow_compacted_once"] = True
+                                    compacted_ok = False
+                                    if session is not None and hasattr(session, "compact"):
+                                        try:
+                                            comp_res = session.compact(
+                                                "Emergency context compaction after context-length overflow; "
+                                                "preserve active goals, decisions, and unresolved work."
+                                            )
+                                            compacted_ok = bool(isinstance(comp_res, dict) and comp_res.get("compacted"))
+                                        except Exception:
+                                            compacted_ok = False
+                                    if compacted_ok:
+                                        job.result = self._run(chat, job)
+                                    else:
+                                        raise first_error
+                                else:
+                                    raise
+                            res_dict = job.result if isinstance(job.result, dict) else {}
+                            if job.kind == "compact":
+                                if res_dict.get("compacted"):
+                                    self._clear_fault_backoff(chat)
+                            elif not res_dict.get("error") and not res_dict.get("interrupted") and not res_dict.get("asleep"):
+                                self._clear_fault_backoff(chat, force=(job.kind == "owner"))
+                            if not res_dict.get("asleep") and job.kind != "compact":
+                                if not res_dict.get("review_only"):
                                     self._logged(chat, job, started, job.result)
                                 if (
-                                    not (job.result or {}).get("idle_quiet")
-                                    and not (job.result or {}).get("review_only")
+                                    not res_dict.get("idle_quiet")
+                                    and not res_dict.get("review_only")
                                     and not self._commons_room_of(chat)
                                 ):
-                                    substantive = bool((job.result or {}).get("substantive", True))
+                                    substantive = bool(res_dict.get("substantive", True))
                                     self.learning.turn_ended(chat, substantive=substantive)
                                     queued_review = True
             except Exception as error:
@@ -5710,21 +5902,35 @@ class Life:
                     from harness.sdk import problems
 
                     problem = problems.explain(error)
+                    err_kind, err_recoverable = classify_error(error, code=problem.code)
                     self.chats.record(chat, "error", job=job.id, error=problem.reason, kind=type(error).__name__,
                                       **({"fix": problem.fix} if problem.fix else {}), code=problem.code,
                                       **({"log": problem.log} if problem.log else {}))
-                    job.result = {"error": str(error)}
+                    job.result = {"error": str(error), "error_kind": err_kind, "error_recoverable": err_recoverable}
                     if job.kind == "wake":
-                        # L4 fault circuit-breaker on provider exceptions (e.g. HTTP 400/429/5xx)
-                        # so broken endpoints never spin autonomous wakes in a tight loop.
-                        self._error_wake_streak = int(getattr(self, "_error_wake_streak", 0)) + 1
-                        err_backoff = min(1800.0, 60.0 * (2 ** (self._error_wake_streak - 1)))
                         now_ts = self.clock()
-                        self._fault_backoff_until = max(
-                            float(getattr(self, "_fault_backoff_until", 0.0)),
-                            now_ts + err_backoff,
-                        )
+                        self._fault_backoff_chat = chat
                         self._last_activity_at = now_ts
+                        if err_kind == "context_overflow":
+                            # Non-recoverable context overflow persisted after emergency compaction:
+                            # latch persistent per-chat halt and notify owner ONCE (0 further autonomous retries).
+                            self._error_wake_streak = int(getattr(self, "_error_wake_streak", 0)) + 1
+                            self._latch_context_overflow_halt(chat, problem.reason, notify=True)
+                            job.result["context_overflow_halted"] = True
+                        else:
+                            # L4 fault circuit-breaker on provider exceptions (e.g. HTTP 429/5xx/auth)
+                            # so broken endpoints never spin autonomous wakes in a tight loop.
+                            self._error_wake_streak = int(getattr(self, "_error_wake_streak", 0)) + 1
+                            err_backoff = (
+                                1800.0
+                                if not err_recoverable
+                                else min(1800.0, 60.0 * (2 ** (self._error_wake_streak - 1)))
+                            )
+                            self._fault_backoff_until = max(
+                                float(getattr(self, "_fault_backoff_until", 0.0)),
+                                now_ts + err_backoff,
+                            )
+                            self._persist()
             finally:
                 with self._ready:
                     if session is not None and getattr(session, "job", None) is job:
@@ -6619,7 +6825,8 @@ class Life:
                 and not has_substantive_work
             )
             if has_substantive_work:
-                self._mark_active()
+                if not self._is_shared_chat(chat):
+                    self._mark_active()
             elif idle_quiet:
                 # Rising-edge idle invariant: once an autonomous wake marked `settle_on_quiet`
                 # (or any zero-event situation-driven `whose="own"` wake) concludes with zero
@@ -6743,7 +6950,7 @@ class Life:
                 "addressed": True,
                 "from_owner": True,
                 "decision": decision,
-                **({"error_kind": error_kind} if error_kind else {}),
+                **({"error_kind": error_kind, "error_recoverable": is_error_recoverable(error_kind)} if error_kind else {}),
                 **({"facts": snap_facts} if snap_facts else {}),
                 **({"data": safe_data} if safe_data else {}),
             })
@@ -6836,7 +7043,7 @@ class Life:
                 "decision": decision,
                 "skills_used": skills_used,
                 "verbs_used": verbs_used,
-                **({"error_kind": error_kind} if error_kind else {}),
+                **({"error_kind": error_kind, "error_recoverable": is_error_recoverable(error_kind)} if error_kind else {}),
                 **({"facts": snap_facts} if snap_facts else {}),
                 "data": (primary or {}).get("data") if isinstance((primary or {}).get("data"), dict) else {},
             })
