@@ -1569,6 +1569,7 @@ class Tree:
         seen_text: set[str] = set()
         seen_mem: set[str] = set()
         seen_skill: set[str] = set()
+        memory_sources: dict[str, list[str]] = {}
         now = float(view.get("now") if view.get("now") is not None else time.time())
         recorded_any = False
         for item in res.contexts:
@@ -1600,6 +1601,9 @@ class Tree:
                 if m not in seen_mem:
                     seen_mem.add(m)
                     memories.append(m)
+                srcs = memory_sources.setdefault(m, [])
+                if nname not in srcs:
+                    srcs.append(nname)
             for s in item.get("skills") or ():
                 if s not in seen_skill:
                     seen_skill.add(s)
@@ -1611,11 +1615,92 @@ class Tree:
             "providers": providers,
             "texts": texts,
             "memory": memories,
+            "memory_sources": memory_sources,
             "skills": skills,
             "nodes": matched_nodes,
             "all_nodes": all_matched_nodes,
             "items": applied_items,
         }
+
+    @staticmethod
+    def _summarize_when(when: Any) -> str:
+        """Compact human-readable summary of a Behavior Tree `when` condition (SSOT for provenance)."""
+        if not isinstance(when, dict) or not when:
+            return "always"
+        if when.get("always"):
+            return "always"
+        if "action" in when:
+            act = when["action"]
+            if isinstance(act, list):
+                return f"action in [{', '.join(str(x) for x in act)}]"
+            return f"action={act}"
+        if "event" in when:
+            ev = str(when["event"])
+            if when.get("place"):
+                return f"event={ev} @ {when['place']}"
+            return f"event={ev}"
+        if "fact" in when:
+            fact = str(when["fact"])
+            for op in ("is", "in", "gte", "lte", "above", "below", "has"):
+                if op in when:
+                    return f"{fact} {op} {when[op]}"
+            return fact
+        if "not" in when:
+            return f"not ({Tree._summarize_when(when['not'])})"
+        if "all" in when and isinstance(when["all"], list):
+            parts = [Tree._summarize_when(c) for c in when["all"] if isinstance(c, dict)]
+            return " & ".join(parts) if parts else "always"
+        if "any" in when and isinstance(when["any"], list):
+            parts = [Tree._summarize_when(c) for c in when["any"] if isinstance(c, dict)]
+            return " | ".join(parts) if parts else "always"
+        return json.dumps(when, ensure_ascii=False)[:120]
+
+    def memory_mount_index(self) -> dict[str, list[dict[str, Any]]]:
+        """Reverse index `{memory_key: [{node, enabled, when, about}, ...]}` across the entire
+        Behavior Tree (SSOT shared by `life__recall` and the App Memory UI)."""
+        index: dict[str, list[dict[str, Any]]] = {}
+        with self._lock:
+            nodes = list(self._by_name.values())
+            by_name = dict(self._by_name)
+        for node in nodes:
+            do = node.get("do")
+            if not isinstance(do, dict):
+                continue
+            inj = do.get("inject")
+            if not isinstance(inj, dict):
+                continue
+            mem_keys = inj.get("memory")
+            if not isinstance(mem_keys, list) or not mem_keys:
+                continue
+            name = str(node.get("name") or "")
+            # Combine own `when` with nearest ancestor guards so provenance shows full mount condition.
+            guards: list[str] = []
+            cur = node
+            seen_anc: set[str] = set()
+            while cur is not None and str(cur.get("name") or "") not in seen_anc:
+                cname = str(cur.get("name") or "")
+                seen_anc.add(cname)
+                w = cur.get("when")
+                if isinstance(w, dict) and w and not w.get("always"):
+                    guards.append(self._summarize_when(w))
+                pname = cur.get("parent")
+                cur = by_name.get(pname) if pname else None
+            guards.reverse()
+            when_summary = " & ".join(guards) if guards else "always"
+            ref = {
+                "node": name,
+                "enabled": bool(node.get("enabled", True)),
+                "when": when_summary[:160],
+                "about": str(node.get("about") or "")[:160],
+            }
+            for key in mem_keys:
+                k = str(key or "").strip()
+                if not k:
+                    continue
+                bucket = index.setdefault(k, [])
+                if not any(item["node"] == name for item in bucket):
+                    bucket.append(ref)
+        return index
 
     def judge(self, view: dict) -> dict[str, Any] | None:
         """Select the highest-priority event/outcome-driven control leaf via canonical `tick(root)`.

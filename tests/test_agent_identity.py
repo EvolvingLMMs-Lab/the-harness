@@ -77,8 +77,8 @@ class IdentityTests(TestCase):
         index = (one.directory / "MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("PR language", index)
         self.assertIn("(private)", index)
-        with self.assertRaisesRegex(ValueError, "1200"):
-            one.remember("long", "x" * 1201, source="s1", expected=1)
+        with self.assertRaisesRegex(ValueError, f"{state.ENTRY_CHARS}"):
+            one.remember("long", "x" * (state.ENTRY_CHARS + 1), source="s1", expected=1)
         one.remember("PR language", None, source="s1", expected=1)
         self.assertEqual(one.memory()["entries"], {})
 

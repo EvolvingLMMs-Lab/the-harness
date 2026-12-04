@@ -636,6 +636,7 @@ class Session:
         self.notes = None
         self.capability_header = None
         self.assemble_context = None
+        self.memory_mount_index = None
         self._current_action: dict | None = None
         self._turn_injected_nodes: set[str] = set()
         self.extras = {}
@@ -1340,9 +1341,11 @@ class Session:
             q = str(query or "").strip()
             if not q:
                 raise ValueError("recall query is required")
+            mount_index = self.memory_mount_index() if callable(self.memory_mount_index) else None
             return {"matches": self.identity.recall(
                 q, chat=self.id, place=self.bound_place, private=self._private(),
                 include_archive=bool(include_archive), limit=int(limit or 8),
+                mount_index=mount_index,
             )}
 
         def history(query="", limit=8):

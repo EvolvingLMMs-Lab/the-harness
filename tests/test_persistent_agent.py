@@ -83,6 +83,11 @@ class PersistentAgentTests(TestCase):
         root = Path(self.tmp.name) / "agents"
         identity = Identity("one", root=root)
         identity.remember("first", "A", source="session-a", expected=0)
+        # Per-key concurrency: unrelated key succeeds without a false global-revision conflict.
+        identity.remember("second", "B", source="session-b", expected=0)
+        # Writing the SAME key with a stale expected revision still raises and preserves writer A.
         with self.assertRaisesRegex(ValueError, "memory changed"):
-            identity.remember("second", "B", source="session-b", expected=0)
-        self.assertEqual(set(identity.memory()["entries"]), {"first"})
+            identity.remember("first", "stale overwrite", source="session-b", expected=0)
+        entries = identity.memory()["entries"]
+        self.assertEqual(set(entries), {"first", "second"})
+        self.assertEqual(entries["first"]["text"], "A")

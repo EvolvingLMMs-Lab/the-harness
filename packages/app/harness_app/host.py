@@ -877,6 +877,19 @@ def rules(server, body):
 
     mem_dir = identity_dir / "memory"
     arch_dir = mem_dir / "archive"
+    mount_index: dict[str, list[dict]] = {}
+    try:
+        from harness_agent.reactions import Tree
+        from harness_agent.state import classify_memory_provenance
+
+        live_life = _life(server, row["id"])
+        live_tree = getattr(live_life, "tree", None) if live_life is not None else None
+        tree_obj = live_tree if (live_tree is not None and hasattr(live_tree, "memory_mount_index")) else Tree(identity_obj)
+        if hasattr(tree_obj, "memory_mount_index"):
+            mount_index = tree_obj.memory_mount_index()
+    except Exception:
+        classify_memory_provenance = None
+
     for archived_flag, scope_name, folder in ((False, "memory", mem_dir), (True, "memory_archive", arch_dir)):
         if not folder.is_dir():
             continue
@@ -890,11 +903,27 @@ def rules(server, body):
             mscope = info.get("scope", "private")
             mvis = info.get("visibility", "shared")
             mplace = info.get("place")
+            mchat = info.get("chat")
+            prov = (
+                classify_memory_provenance(
+                    {
+                        "key": title,
+                        "scope": mscope,
+                        "tier": "archive" if archived_flag else "core",
+                    },
+                    mount_index,
+                )
+                if callable(classify_memory_provenance)
+                else {"why_loaded": "archived" if archived_flag else f"always_hot:{'global' if mscope == 'private' else mscope}", "mounted_by": []}
+            )
             extra = {
                 "mem_scope": mscope,
                 "visibility": mvis,
                 "tier": "archive" if archived_flag else "core",
+                "why_loaded": prov["why_loaded"],
+                "mounted_by": prov["mounted_by"],
                 **({"place": mplace, "place_title": place_titles.get(mplace) or mplace} if mplace else {}),
+                **({"chat": mchat} if mchat else {}),
                 **({"archived": True} if archived_flag else {}),
                 **({"archive_reason": info["archive_reason"]} if info.get("archive_reason") else {}),
                 "updated": updated,

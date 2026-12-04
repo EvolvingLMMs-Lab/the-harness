@@ -1743,6 +1743,13 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .cu-scope-pill:hover { color: var(--ar-fg); background: color-mix(in srgb, var(--ar-raise) 65%, transparent); }
 .cu-scope-pill.on { color: var(--ar-fg); background: var(--ar-raise); font-weight: 500; }
 .cu-mem-budget { font: 400 11px var(--ar-mono); color: var(--ar-dim); white-space: nowrap; flex: none; }
+.cu-mem-prov { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: none; }
+.cu-prov-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--ar-line); background: var(--ar-surface); color: var(--ar-muted); font: 500 11px var(--ar-mono); white-space: nowrap; }
+.cu-prov-pill.warn { color: var(--ar-outcome-refused); border-color: color-mix(in srgb, var(--ar-outcome-refused) 35%, var(--ar-line)); }
+.cu-prov-node { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 5px; background: var(--ar-raise); color: var(--ar-fg); font: 500 11px var(--ar-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cu-prov-node small { font-weight: 400; color: var(--ar-dim); overflow: hidden; text-overflow: ellipsis; }
+.cu-prov-node em { font-style: normal; color: var(--ar-dim); }
+.cu-prov-node.dim { opacity: .55; }
 .cu-scope-sel { height: 28px; padding: 0 8px; border: 1px solid var(--ar-line); border-radius: var(--r-sm, 6px); background: var(--ar-surface); color: var(--ar-fg); font-size: 12px; }
 .cu-list, .bt-explorer { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px; }
 .cu-sec { padding: 10px 8px 4px; font: 500 11px var(--ar-mono); letter-spacing: .05em; text-transform: uppercase; color: var(--ar-dim); }

@@ -600,14 +600,16 @@ class Learning:
         elif hasattr(self.identity, "_all_entries"):
             for r in self.identity._all_entries(archived=False):
                 sc_raw = r.get("scope", "private")
-                if sc_raw in ("private", "project"):
+                if sc_raw in ("private", "project", "chat"):
                     row = {
                         "key": r["key"],
-                        "scope": "global" if sc_raw == "private" else "project",
+                        "scope": "global" if sc_raw == "private" else sc_raw,
                         "text": " ".join(str(r.get("text") or "").split())[:300],
                     }
                     if r.get("place"):
                         row["place"] = r["place"]
+                    if r.get("chat"):
+                        row["chat"] = r["chat"]
                     hot_known.append(row)
                     if len(hot_known) >= 60:
                         break
@@ -1109,15 +1111,35 @@ class Learning:
 
     def consolidate_memory(self, now) -> dict:
         """Nightly memory hygiene inside T_0's builtin.dream:
-        1) 0-LLM deterministic dedup (identical text within same scope/place) + stale cold archival;
-        2) Bounded 1-call LLM consolidation when active memory grows large."""
-        from .state import HOT_MEMORY_CHARS
+        1) 0-LLM deterministic dedup (identical text within same scope/place/chat);
+        2) Bounded 1-call LLM consolidation covering private/project/chat + cold scoped entries,
+           returning a structured change receipt (`merged`, `moved`, `archived`, `summary`)."""
+        from .state import ENTRY_CHARS, HOT_MEMORY_CHARS
 
         merged: list[str] = []
+        moved: list[dict] = []
         archived: list[str] = []
         extracted: list[str] = []
+        receipt_merged: list[dict] = []
+        receipt_archived: list[dict] = []
+
+        def _build_receipt() -> dict:
+            parts = []
+            if receipt_merged:
+                parts.append(f"merged {len(receipt_merged)}")
+            if moved:
+                parts.append(f"moved {len(moved)}")
+            if receipt_archived:
+                parts.append(f"archived {len(receipt_archived)}")
+            return {
+                "merged": receipt_merged,
+                "moved": moved,
+                "archived": receipt_archived,
+                "summary": ", ".join(parts) if parts else "no changes",
+            }
+
         if not hasattr(self.identity, "_all_entries") or not hasattr(self.identity, "archive_memory"):
-            return {"merged": merged, "archived": archived, "extracted": extracted}
+            return {"merged": merged, "moved": moved, "archived": archived, "extracted": extracted, "receipt": _build_receipt()}
 
         # 1a. Exact-text duplicate dedup within same (scope, place, chat): keep newest, archive older.
         active = self.identity._all_entries(archived=False)
@@ -1128,10 +1150,12 @@ class Learning:
             if not norm_text:
                 continue
             if bucket in seen_body:
+                reason = f"duplicate of {seen_body[bucket]['key']}"
                 try:
                     self.identity.archive_memory(file=row["file"], expected=self.identity.memory()["revision"],
-                                                 reason=f"duplicate of {seen_body[bucket]['key']}")
+                                                 reason=reason)
                     archived.append(row["key"])
+                    receipt_archived.append({"key": row["key"], "scope": row.get("scope", "private"), "reason": reason})
                 except ValueError:
                     pass
             else:
@@ -1139,9 +1163,9 @@ class Learning:
 
         # 1b. No calendar-age auto-archival (Invariant 8: never silently discard memories by fixed days).
 
-        # 2. Bounded LLM consolidation when hot memory grows large or contains long mixed rule entries.
+        # 2. Bounded LLM consolidation covering private, project, AND chat scopes.
         active = self.identity._all_entries(archived=False)
-        hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
+        hot_active = [r for r in active if r.get("scope", "private") in ("private", "project", "chat")]
         hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
         has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
         if (
@@ -1155,6 +1179,7 @@ class Learning:
                     "key": r["key"],
                     "scope": r.get("scope", "private"),
                     **({"place": r["place"]} if r.get("place") else {}),
+                    **({"chat": r["chat"]} if r.get("chat") else {}),
                     "updated": r.get("updated"),
                     "text": r.get("text") or "",
                 }
@@ -1179,23 +1204,34 @@ class Learning:
                         if not isinstance(item, dict):
                             continue
                         into = str(item.get("into") or "").strip()[:160]
-                        text = str(item.get("text") or "").strip()[:1200]
+                        text = str(item.get("text") or "").strip()[:ENTRY_CHARS]
                         raw_sc = str(item.get("scope") or "private").strip().lower()
                         sc = "private" if raw_sc == "global" else raw_sc
                         pl = item.get("place") if sc == "project" else None
+                        ch = item.get("chat") if sc == "chat" else None
                         sources = [str(k).strip() for k in (item.get("from") or []) if str(k).strip() and str(k).strip() != into]
-                        if not into or not text or not sources or sc not in ("private", "project") or (sc == "project" and not pl):
+                        if (
+                            not into
+                            or not text
+                            or not sources
+                            or sc not in ("private", "project", "chat")
+                            or (sc == "project" and not pl)
+                            or (sc == "chat" and not ch)
+                        ):
                             continue
                         try:
                             self.identity.remember(into, text, source="dream", expected=self.identity.memory()["revision"],
-                                                   scope=sc, place=pl)
+                                                   scope=sc, place=pl, chat=ch)
+                            merged_from: list[str] = []
                             for src_key in sources:
                                 try:
                                     self.identity.archive_memory(src_key, expected=self.identity.memory()["revision"],
-                                                                 scope=sc, place=pl, reason=f"merged into {into}")
+                                                                 scope=sc, place=pl, chat=ch, reason=f"merged into {into}")
+                                    merged_from.append(src_key)
                                 except ValueError:
                                     pass
                             merged.append(into)
+                            receipt_merged.append({"into": into, "from": merged_from, "scope": sc})
                         except ValueError:
                             pass
                     for item in (plan.get("archive") or [])[:12]:
@@ -1205,12 +1241,15 @@ class Learning:
                         raw_sc = str(item.get("scope") or "private").strip().lower()
                         sc = "private" if raw_sc == "global" else raw_sc
                         pl = item.get("place") if sc == "project" else None
-                        if not akey or sc not in ("private", "project"):
+                        ch = item.get("chat") if sc == "chat" else None
+                        if not akey or sc not in ("private", "project", "chat"):
                             continue
+                        reason = str(item.get("reason") or "superseded")[:120]
                         try:
                             self.identity.archive_memory(akey, expected=self.identity.memory()["revision"],
-                                                         scope=sc, place=pl, reason=str(item.get("reason") or "superseded")[:120])
+                                                         scope=sc, place=pl, chat=ch, reason=reason)
                             archived.append(akey)
+                            receipt_archived.append({"key": akey, "scope": sc, "reason": reason})
                         except ValueError:
                             pass
                     for item in (plan.get("extract_context") or [])[:6]:
@@ -1220,34 +1259,44 @@ class Learning:
                         raw_sc = str(item.get("scope") or "private").strip().lower()
                         sc = "private" if raw_sc == "global" else raw_sc
                         pl = item.get("place") if sc == "project" else None
+                        ch = item.get("chat") if sc == "chat" else None
                         fact_key = str(item.get("fact_key") or from_key).strip()[:160]
-                        fact_text = str(item.get("fact_text") or "").strip()[:1200]
+                        fact_text = str(item.get("fact_text") or "").strip()[:ENTRY_CHARS]
                         scoped_items = [s for s in (item.get("scoped_memories") or []) if isinstance(s, dict) and s.get("key") and s.get("text")]
                         tree_nodes = [n for n in (item.get("tree_nodes") or []) if isinstance(n, dict) and n.get("name")]
-                        if not from_key or sc not in ("private", "project") or (sc == "project" and not pl) or not tree_nodes:
+                        if (
+                            not from_key
+                            or sc not in ("private", "project", "chat")
+                            or (sc == "project" and not pl)
+                            or (sc == "chat" and not ch)
+                            or not tree_nodes
+                        ):
                             continue
                         if isinstance(item.get("skill"), dict) and item["skill"].get("name"):
                             try:
                                 self.learn_skill(MAIN, item["skill"])
                             except Exception:
                                 pass
+                        written_scoped: list[str] = []
                         for sm in scoped_items[:8]:
+                            skey = str(sm["key"]).strip()[:160]
                             try:
                                 self.identity.remember(
-                                    str(sm["key"]).strip()[:160],
-                                    str(sm["text"]).strip()[:1200],
+                                    skey,
+                                    str(sm["text"]).strip()[:ENTRY_CHARS],
                                     source="dream",
                                     expected=self.identity.memory()["revision"],
                                     scope="scoped",
                                 )
+                                written_scoped.append(skey)
                             except ValueError:
                                 pass
-                        admitted_any = False
+                        admitted_nodes: list[str] = []
                         for node_spec in tree_nodes[:8]:
                             res = self.take(MAIN, {"propose": "tree_evolve", **node_spec}, place=pl, private=True)
                             if res.get("learned") or res.get("evolved"):
-                                admitted_any = True
-                        if admitted_any:
+                                admitted_nodes.append(str(node_spec.get("name") or ""))
+                        if admitted_nodes:
                             if fact_key and fact_text:
                                 try:
                                     self.identity.remember(
@@ -1257,6 +1306,7 @@ class Learning:
                                         expected=self.identity.memory()["revision"],
                                         scope=sc,
                                         place=pl,
+                                        chat=ch,
                                     )
                                 except ValueError:
                                     pass
@@ -1267,12 +1317,25 @@ class Learning:
                                         expected=self.identity.memory()["revision"],
                                         scope=sc,
                                         place=pl,
+                                        chat=ch,
                                         reason="split into declarative fact + Behavior Tree context",
                                     )
                                 except ValueError:
                                     pass
                             extracted.append(from_key)
-        return {"merged": merged, "archived": archived, "extracted": extracted}
+                            moved.append({
+                                "from": from_key,
+                                "to_scoped": written_scoped,
+                                "nodes": admitted_nodes,
+                                "scope": sc,
+                            })
+        return {
+            "merged": merged,
+            "moved": moved,
+            "archived": archived,
+            "extracted": extracted,
+            "receipt": _build_receipt(),
+        }
 
     def consolidate_topology(self, now) -> dict:
         """Refactor flat sibling `inject` leaves, overlapping narrow behaviors, and mixed `scoped`
@@ -1455,11 +1518,11 @@ class Learning:
             and self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
         ):
-            from .state import HOT_MEMORY_CHARS
+            from .state import ENTRY_CHARS, HOT_MEMORY_CHARS
 
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
-            hot_active = [r for r in active if r.get("scope", "private") in ("private", "project")]
+            hot_active = [r for r in active if r.get("scope", "private") in ("private", "project", "chat")]
             scoped_active = [r for r in active if r.get("scope") == "scoped"]
             hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
             has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
@@ -1478,12 +1541,13 @@ class Learning:
                         "key": r["key"],
                         "scope": r.get("scope", "private"),
                         **({"place": r["place"]} if r.get("place") else {}),
-                        "text": (r.get("text") or "")[:1200],
+                        **({"chat": r["chat"]} if r.get("chat") else {}),
+                        "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
                     for r in hot_active[:40]
                 ]
                 scoped_payload = [
-                    {"key": r["key"], "text": (r.get("text") or "")[:1200]}
+                    {"key": r["key"], "text": (r.get("text") or "")[:ENTRY_CHARS]}
                     for r in scoped_active[:30]
                 ]
                 if self.life.submit_quiet_dream(
@@ -1492,8 +1556,10 @@ class Learning:
                     recent_turns=turns[-40:],
                 ):
                     acp_dream_scheduled = True
+        receipt = mem_result.get("receipt") or {"merged": [], "moved": [], "archived": [], "summary": "no changes"}
         result = {"merged": merged, "archived": archived, "promoted": promoted,
                   "tree_audit": self.life.tree.audit(), "memory": mem_result,
+                  "memory_receipt": receipt,
                   "topology": topo_result,
                   "compiled_nodes": compiled.get("compiled") or []}
         if proposal_result is not None:
@@ -1511,10 +1577,20 @@ class Learning:
         mem_res = result.get("memory") or {}
         if mem_res.get("merged"):
             lines.append(f"- Memory merged: {', '.join(mem_res['merged'])}")
+        if mem_res.get("moved"):
+            moved_desc = ", ".join(
+                f"{m.get('from')} -> {','.join(m.get('to_scoped') or ()) or 'BT'}"
+                for m in mem_res["moved"]
+                if isinstance(m, dict)
+            )
+            if moved_desc:
+                lines.append(f"- Memory moved: {moved_desc}")
         if mem_res.get("archived"):
             lines.append(f"- Memory archived: {', '.join(mem_res['archived'])}")
         if mem_res.get("extracted"):
             lines.append(f"- Context extracted to Behavior Tree: {', '.join(mem_res['extracted'])}")
+        if receipt.get("summary") and receipt["summary"] != "no changes":
+            lines.append(f"- Memory receipt: {receipt['summary']}")
         if topo_result.get("refactored"):
             lines.append(
                 f"- Topology consolidated: ops={', '.join(topo_result.get('tree_ops') or ()) or 'none'}"
@@ -1533,6 +1609,7 @@ class Learning:
             self.state["unconsolidated_turns"] = 0
             self.state["substantive_turns_since_dream"] = 0
             self.state["last_consolidated_memory_rev"] = self._memory_revision()
+            self.state["last_dream_receipt"] = receipt
             self._save()
         self.life.chats.record(MAIN, "dreamed", **{k: v for k, v in result.items() if k != "proposal"})
         return result

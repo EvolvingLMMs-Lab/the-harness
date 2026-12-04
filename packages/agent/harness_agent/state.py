@@ -46,7 +46,7 @@ FORMAT = 2
 # learning.admission's level that only an identity has: as each environment says.
 OWN_ADMISSION = "by_environment"
 # Characters of one memory entry, the active store ceiling, and the bounded hot prompt budget.
-ENTRY_CHARS, MEMORY_CHARS = 1200, 64000
+ENTRY_CHARS, MEMORY_CHARS = 2000, 64000
 HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
@@ -56,6 +56,33 @@ TEMPLATES = {
     "SOUL.md": "# Soul\n\n<!-- Personality, tone and limits. Read at the start of every turn; edit freely. -->\n",
     "USER.md": "# User\n\n<!-- What it knows about you, its owner. Read at the start of every turn. -->\n",
 }
+
+
+def classify_memory_provenance(
+    row: dict,
+    mount_index: dict[str, list[dict]] | None = None,
+) -> dict:
+    """SSOT provenance classifier shared by `life__recall`, `assemble_context`, and the App UI.
+
+    Returns `{why_loaded, mounted_by}` where:
+      - `mounted_by`: list of `{node, enabled, when, about}` Behavior Tree `inject.memory` refs.
+      - `why_loaded`: one of:
+          * `"archived"`
+          * `"bt_on_demand"` (scoped entry referenced by at least one enabled BT inject node)
+          * `"unmounted_scoped"` (scoped entry with no enabled BT inject node)
+          * `"always_hot:global"` / `"always_hot:project"` / `"always_hot:chat"`
+    """
+    key = str(row.get("key") or "")
+    mounts = [dict(item) for item in ((mount_index or {}).get(key) or ())]
+    if row.get("tier") == "archive" or row.get("archived"):
+        return {"why_loaded": "archived", "mounted_by": mounts}
+    raw_scope = str(row.get("scope") or row.get("mem_scope") or "private").strip().lower()
+    if raw_scope == "scoped":
+        has_enabled = any(bool(m.get("enabled", True)) for m in mounts)
+        why = "bt_on_demand" if has_enabled else "unmounted_scoped"
+        return {"why_loaded": why, "mounted_by": mounts}
+    public_scope = "global" if raw_scope in ("private", "global", "") else raw_scope
+    return {"why_loaded": f"always_hot:{public_scope}", "mounted_by": mounts}
 
 
 class IdentityError(ValueError):
@@ -659,12 +686,15 @@ class Identity:
         *,
         changed_key: str | None = None,
         removed_key: str | None = None,
+        changed_file: str | None = None,
+        removed_file: str | None = None,
     ) -> int:
         state = read(self.directory / "memory" / ".state.json", {"revision": 0})
         rev = int(state.get("revision") or 0) + 1
         active = self._all_entries(archived=False)
         archived = self._all_entries(archived=True)
         active_keys = {str(r.get("key") or "") for r in active if r.get("key")}
+        active_files = {str(r.get("file") or "") for r in active if r.get("file")}
         raw_key_revs = state.get("key_revs") if isinstance(state.get("key_revs"), dict) else {}
         key_revs: dict[str, int] = {
             str(k): int(v) for k, v in raw_key_revs.items() if str(k) in active_keys and isinstance(v, (int, float))
@@ -673,6 +703,24 @@ class Identity:
             key_revs.pop(str(removed_key), None)
         if changed_key and str(changed_key) in active_keys:
             key_revs[str(changed_key)] = rev
+        raw_entry_revs = state.get("entry_revs") if isinstance(state.get("entry_revs"), dict) else {}
+        entry_revs: dict[str, int] = {
+            str(f): int(v) for f, v in raw_entry_revs.items() if isinstance(v, (int, float))
+        }
+        if changed_file:
+            entry_revs[str(changed_file)] = rev
+        if removed_file:
+            entry_revs[str(removed_file)] = rev
+        # Keep active files plus at most 256 recent tombstones so `.state.json` stays bounded.
+        tombstones = sorted(
+            ((f, r) for f, r in entry_revs.items() if f not in active_files),
+            key=lambda pair: pair[1],
+            reverse=True,
+        )[:256]
+        entry_revs = {
+            **{f: r for f, r in entry_revs.items() if f in active_files},
+            **dict(tombstones),
+        }
         hot_chars = sum(
             len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
             for r in active
@@ -684,12 +732,44 @@ class Identity:
             {
                 "revision": rev,
                 "key_revs": key_revs,
+                "entry_revs": entry_revs,
                 "hot_chars": int(hot_chars),
                 "hot_limit": int(HOT_GLOBAL_CHARS),
             },
         )
         self._index(active, archived_count=len(archived))
         return rev
+
+    @staticmethod
+    def _check_entry_expected(
+        state: dict,
+        *,
+        filename: str | None,
+        key: str | None,
+        expected: int | None,
+        exists: bool,
+    ) -> None:
+        """Per-key optimistic concurrency guard inside `.memory.lock`.
+
+        Allows concurrent writers on unrelated keys to succeed without false conflicts while
+        still rejecting stale overwrites/deletions of the same entry.
+        """
+        if expected is None:
+            return
+        entry_revs = state.get("entry_revs") if isinstance(state.get("entry_revs"), dict) else {}
+        key_revs = state.get("key_revs") if isinstance(state.get("key_revs"), dict) else {}
+        cur_rev = 0
+        if filename and filename in entry_revs and isinstance(entry_revs[filename], (int, float)):
+            cur_rev = int(entry_revs[filename])
+        elif key and key in key_revs and isinstance(key_revs[key], (int, float)):
+            cur_rev = int(key_revs[key])
+        elif exists and not entry_revs and not key_revs:
+            cur_rev = int(state.get("revision") or 0)
+        if cur_rev > int(expected):
+            raise ValueError(
+                f"memory changed for {key or filename!r} (entry revision {cur_rev} > expected {expected}); "
+                "read the current revision before updating"
+            )
 
     def rebuild_memory_index(self) -> dict:
         """Rebuild MEMORY.md and bump memory revision after direct edits/deletes in memory/."""
@@ -833,8 +913,20 @@ class Identity:
         }
         return out
 
-    def recall(self, query, *, chat=None, place=None, private=True, include_archive=True, limit=8, now=None) -> list[dict]:
-        """Scoped lexical + recency search across active and archived memory entries."""
+    def recall(
+        self,
+        query,
+        *,
+        chat=None,
+        place=None,
+        private=True,
+        include_archive=True,
+        limit=8,
+        now=None,
+        mount_index: dict[str, list[dict]] | None = None,
+    ) -> list[dict]:
+        """Scoped lexical + recency search across active and archived memory entries,
+        annotated with SSOT provenance (`why_loaded` and `mounted_by`)."""
         raw_q = str(query or "").strip()
         if not raw_q:
             return []
@@ -869,12 +961,16 @@ class Identity:
                 continue
             tier_mult = 1.0 if row.get("tier") != "archive" else 0.85
             final_score = round(score * tier_mult, 4)
+            prov = classify_memory_provenance(row, mount_index)
             hits.append({
                 "key": row["key"],
                 "scope": "global" if row.get("scope") == "private" else row.get("scope"),
                 "visibility": row.get("visibility", "shared"),
                 **({"place": row["place"]} if row.get("place") else {}),
+                **({"chat": row["chat"]} if row.get("chat") else {}),
                 "tier": row.get("tier", "core"),
+                "why_loaded": prov["why_loaded"],
+                "mounted_by": prov["mounted_by"],
                 "text": row.get("text") or "",
                 "updated": row.get("updated"),
                 "score": final_score,
@@ -910,22 +1006,35 @@ class Identity:
         matches = [r for r in rows if r["key"] == key]
         return matches[0] if len(matches) == 1 else None
 
-    def remember(self, key, text, *, source, expected, scope="private", place=None, chat=None, visibility=None):
+    def remember(self, key, text, *, source, expected=None, scope="private", place=None, chat=None, visibility=None):
         if not isinstance(key, str) or not key.strip() or len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
-        if text is not None and (not isinstance(text, str) or len(text) > ENTRY_CHARS):
+        if text is not None and not isinstance(text, str):
             raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters")
+        if text is not None and len(text) > ENTRY_CHARS:
+            raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters (got {len(text)}/{ENTRY_CHARS})")
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            if int(state.get("revision") or 0) != expected:
-                raise ValueError("memory changed; read the current revision before updating")
             active = self._all_entries(archived=False)
+            changed_file = None
+            removed_file = None
             if text is None:
                 found = self._find_entry_row(active, key, scope=scope if scope is not None else None, place=place, chat=chat)
                 if found is None and scope == "private" and (place is not None or chat is not None):
                     found = self._find_entry_row(active, key, scope=None, place=place, chat=chat)
+                target_file = found["file"] if found is not None else (
+                    _memory_file(key, scope=_norm_memory_scope(scope), place=place, chat=chat) if scope is not None else None
+                )
+                self._check_entry_expected(
+                    state,
+                    filename=target_file,
+                    key=key,
+                    expected=expected,
+                    exists=(found is not None),
+                )
                 if found is not None:
                     (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
+                    removed_file = found["file"]
             else:
                 norm_scope = _norm_memory_scope(scope)
                 if norm_scope == "project" and not str(place or "").strip():
@@ -933,12 +1042,19 @@ class Identity:
                 if norm_scope == "chat" and not str(chat or "").strip():
                     raise ValueError("chat memory requires a chat")
                 found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+                filename = found["file"] if found is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
+                self._check_entry_expected(
+                    state,
+                    filename=filename,
+                    key=key,
+                    expected=expected,
+                    exists=(found is not None),
+                )
                 eff_vis = (
                     _norm_memory_visibility(visibility)
                     if visibility is not None
                     else _norm_memory_visibility(found.get("visibility") if found is not None else "shared")
                 )
-                filename = found["file"] if found is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
                 path = self.directory / "memory" / filename
                 entry = {
                     "text": text,
@@ -956,41 +1072,54 @@ class Identity:
                     raise ValueError("memory capacity reached; consolidate or forget an entry")
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
+                changed_file = filename
             self._bump_and_index(
                 changed_key=None if text is None else key,
                 removed_key=key if text is None else None,
+                changed_file=changed_file,
+                removed_file=removed_file,
             )
             return self.memory()
 
-    def archive_memory(self, key=None, *, expected, scope=None, place=None, chat=None, reason="archived", file=None) -> dict:
+    def archive_memory(self, key=None, *, expected=None, scope=None, place=None, chat=None, reason="archived", file=None) -> dict:
         """Move an active memory entry into memory/archive/ (recoverable and still searchable via recall)."""
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            if int(state.get("revision") or 0) != expected:
-                raise ValueError("memory changed; read the current revision before updating")
             active = self._all_entries(archived=False)
             found = self._find_entry_row(active, key, scope=scope, place=place, chat=chat, file=file)
             if found is None:
                 raise ValueError(f"no active memory {key or file!r}")
+            self._check_entry_expected(
+                state,
+                filename=found["file"],
+                key=found.get("key"),
+                expected=expected,
+                exists=True,
+            )
             src = self.directory / "memory" / found["file"]
             arch_dir = self.directory / "memory" / "archive"
             arch_dir.mkdir(parents=True, exist_ok=True)
             archived_entry = {**found, "archived_at": time.time(), "archive_reason": str(reason or "archived")}
             atomic_write(arch_dir / found["file"], _entry_text(found["key"], archived_entry))
             src.unlink(missing_ok=True)
-            self._bump_and_index(removed_key=found.get("key"))
+            self._bump_and_index(removed_key=found.get("key"), removed_file=found["file"])
             return self.memory()
 
-    def restore_memory(self, key=None, *, expected, scope=None, place=None, chat=None, file=None) -> dict:
+    def restore_memory(self, key=None, *, expected=None, scope=None, place=None, chat=None, file=None) -> dict:
         """Restore an archived memory entry from memory/archive/ back into active memory/."""
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            if int(state.get("revision") or 0) != expected:
-                raise ValueError("memory changed; read the current revision before updating")
             archived = self._all_entries(archived=True)
             found = self._find_entry_row(archived, key, scope=scope, place=place, chat=chat, file=file)
             if found is None:
                 raise ValueError(f"no archived memory {key or file!r}")
+            self._check_entry_expected(
+                state,
+                filename=found["file"],
+                key=found.get("key"),
+                expected=expected,
+                exists=True,
+            )
             active = self._all_entries(archived=False)
             projected = {r["file"]: r["text"] for r in active}
             projected[found["file"]] = found["text"]
@@ -1000,7 +1129,7 @@ class Identity:
             restored["updated"] = time.time()
             atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
             (self.directory / "memory" / "archive" / found["file"]).unlink(missing_ok=True)
-            self._bump_and_index(changed_key=found.get("key"))
+            self._bump_and_index(changed_key=found.get("key"), changed_file=found["file"])
             return self.memory()
 
     def save_memory_file(self, filename, raw_text, *, scope=None, place=None, chat=None, visibility=None, source="owner") -> dict:
@@ -1029,7 +1158,7 @@ class Identity:
         if not key or len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
         if len(body) > ENTRY_CHARS:
-            raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters")
+            raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters (got {len(body)}/{ENTRY_CHARS})")
         if eff_scope == "project" and not str(eff_place or "").strip():
             raise ValueError("project memory requires a place")
         if eff_scope == "chat" and not str(eff_chat or "").strip():
@@ -1052,7 +1181,7 @@ class Identity:
             mem_dir = self.directory / "memory"
             mem_dir.mkdir(exist_ok=True)
             atomic_write(mem_dir / name, _entry_text(key, entry))
-            self._bump_and_index(changed_key=key)
+            self._bump_and_index(changed_key=key, changed_file=name)
             return {"file": name, "key": key, "scope": eff_scope, "visibility": eff_vis, "place": entry.get("place")}
 
     def delete_memory_file(self, filename, *, archived=False) -> dict:
@@ -1062,7 +1191,7 @@ class Identity:
         with file_lock(self.directory / ".memory.lock"):
             folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
             (folder / name).unlink(missing_ok=True)
-            self._bump_and_index()
+            self._bump_and_index(removed_file=None if archived else name)
             return self.memory()
 
     # Conversations.

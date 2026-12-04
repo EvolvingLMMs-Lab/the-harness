@@ -332,11 +332,13 @@ async function renderMemory(app, body) {
     const projectEntries = placeId ? activeEntries.filter((f) => f.mem_scope === 'project' && f.place === placeId) : []
     const globalEntries = activeEntries.filter((f) => (f.mem_scope || 'private') === 'private')
     const scopedEntries = activeEntries.filter((f) => f.mem_scope === 'scoped')
+    const chatEntries = activeEntries.filter((f) => f.mem_scope === 'chat')
     const indexFile = memFiles.find((f) => f.name === 'MEMORY.md') || null
 
     if (memoryFilter === 'project' && !placeId) memoryFilter = 'all'
+    if (memoryFilter === 'chat' && !chatEntries.length) memoryFilter = 'all'
     if (!selectedMemory || !memFiles.some((f) => keyOf(f) === selectedMemory)) {
-        const first = projectEntries[0] || globalEntries[0] || scopedEntries[0] || activeEntries[0] || archivedEntries[0] || indexFile
+        const first = projectEntries[0] || globalEntries[0] || scopedEntries[0] || chatEntries[0] || activeEntries[0] || archivedEntries[0] || indexFile
         selectedMemory = first ? keyOf(first) : null
     }
 
@@ -354,10 +356,22 @@ async function renderMemory(app, body) {
         return tt('全局', 'Global')
     }
 
+    const whyLabel = (f) => {
+        const why = f.why_loaded || ''
+        if (why === 'bt_on_demand') return tt('行为树按需挂载', 'BT on-demand')
+        if (why === 'unmounted_scoped') return tt('未挂载', 'Unmounted')
+        if (why === 'archived') return tt('已归档', 'Archived')
+        if (why === 'always_hot:project') return tt('常驻 · 项目', 'Always hot · Project')
+        if (why === 'always_hot:chat') return tt('常驻 · 对话', 'Always hot · Chat')
+        if (why === 'always_hot:global') return tt('常驻 · 全局', 'Always hot · Global')
+        return ''
+    }
+
     const filterBtns = [
         ...(placeId ? [['project', `${tt('项目', 'Project')} ${projectEntries.length}`]] : []),
         ['global', `${tt('全局', 'Global')} ${globalEntries.length}`],
         ['scoped', `${tt('按需', 'Scoped')} ${scopedEntries.length}`],
+        ...(chatEntries.length ? [['chat', `${tt('对话', 'Chat')} ${chatEntries.length}`]] : []),
         ['archive', `${tt('归档', 'Archive')} ${archivedEntries.length}`],
         ['all', `${tt('全部', 'All')}`],
     ]
@@ -387,6 +401,7 @@ async function renderMemory(app, body) {
         if (memoryFilter === 'project') return projectEntries
         if (memoryFilter === 'global') return globalEntries
         if (memoryFilter === 'scoped') return scopedEntries
+        if (memoryFilter === 'chat') return chatEntries
         if (memoryFilter === 'archive') return archivedEntries
         return activeEntries
     }
@@ -395,7 +410,10 @@ async function renderMemory(app, body) {
         const q = memoryQuery.trim().toLowerCase()
         const pool = poolForFilter()
         const filtered = q
-            ? pool.filter((f) => `${f.title || ''} ${f.name} ${f.place_title || ''} ${f.text || ''}`.toLowerCase().includes(q))
+            ? pool.filter((f) => {
+                const nodes = (f.mounted_by || []).map((m) => `${m.node || ''} ${m.when || ''}`).join(' ')
+                return `${f.title || ''} ${f.name} ${f.place_title || ''} ${nodes} ${f.text || ''}`.toLowerCase().includes(q)
+            })
             : pool
         const idxHtml = (memoryFilter === 'all' && indexFile)
             ? `<div class="cu-sec">${tt('索引', 'Index')}</div>`
@@ -408,13 +426,19 @@ async function renderMemory(app, body) {
                 ? `${tt('全局', 'Global')} (${filtered.length})`
                 : memoryFilter === 'scoped'
                     ? `${tt('按需挂载', 'Scoped')} (${filtered.length})`
-                    : memoryFilter === 'archive'
-                        ? `${tt('已归档', 'Archived')} (${filtered.length})`
-                        : `${tt('记忆', 'Memory')} (${filtered.length})`
+                    : memoryFilter === 'chat'
+                        ? `${tt('对话', 'Chat')} (${filtered.length})`
+                        : memoryFilter === 'archive'
+                            ? `${tt('已归档', 'Archived')} (${filtered.length})`
+                            : `${tt('记忆', 'Memory')} (${filtered.length})`
         const entHtml = `<div class="cu-sec">${esc(secLabel)}</div>`
             + (filtered.length
                 ? filtered.map((f) => {
-                    const meta = [scopeLabel(f), f.visibility === 'private' ? tt('仅私密', 'Private') : '', f.name].filter(Boolean).join(' · ')
+                    const mounts = Array.isArray(f.mounted_by) ? f.mounted_by : []
+                    const mountTag = mounts.length
+                        ? `BT:${mounts.map((m) => m.node).filter(Boolean).join(',')}`
+                        : (f.why_loaded === 'unmounted_scoped' ? tt('未挂载', 'Unmounted') : '')
+                    const meta = [scopeLabel(f), mountTag, f.visibility === 'private' ? tt('仅私密', 'Private') : '', f.name].filter(Boolean).join(' · ')
                     return `<button type="button" class="cu-item${f.scope === 'memory_archive' ? ' dim' : ''}${keyOf(f) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(f))}">`
                         + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${esc(meta)}</small></span></button>`
                 }).join('')
@@ -451,6 +475,14 @@ async function renderMemory(app, body) {
                 <option value="private"${curVisVal === 'private' ? ' selected' : ''}>${esc(tt('仅私密', 'Private'))}</option>
               </select>`
             : ''
+        const mounts = Array.isArray(cur.mounted_by) ? cur.mounted_by : []
+        const provWhy = whyLabel(cur)
+        const provHtml = (isMem || isArch) && (provWhy || mounts.length)
+            ? `<div class="cu-mem-prov" data-mem-prov>
+                ${provWhy ? `<span class="cu-prov-pill${cur.why_loaded === 'unmounted_scoped' ? ' warn' : ''}">${esc(provWhy)}</span>` : ''}
+                ${mounts.map((m) => `<span class="cu-prov-node${m.enabled === false ? ' dim' : ''}" title="${esc(m.when || '')}">${esc(m.node)}${m.when ? `<small>${esc(m.when)}</small>` : ''}${m.enabled === false ? `<em>${esc(tt('停用', 'off'))}</em>` : ''}</span>`).join('')}
+              </div>`
+            : ''
         const subLine = [scopeLabel(cur), curVisVal === 'private' ? tt('仅私密', 'Private') : '', cur.archive_reason || '', cur.path].filter(Boolean).join(' · ')
         detailEl.innerHTML = `<div class="cu-ins-head">
             <div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(subLine)}</p></div>
@@ -464,6 +496,7 @@ async function renderMemory(app, body) {
                 ${ro ? '' : `<button type="button" class="b" data-mem-save>${tt('保存', 'Save')}</button>`}
             </div>
         </div>
+        ${provHtml}
         <textarea class="cu-editor" data-mem-text spellcheck="false"${ro ? ' readonly' : ''} placeholder="${tt('输入记忆内容…', 'Memory content…')}">${esc(cur.text || '')}</textarea>`
         const ta = detailEl.querySelector('[data-mem-text]'), dirty = detailEl.querySelector('[data-dirty]')
         const scSel = detailEl.querySelector('[data-mem-scope]')

@@ -219,6 +219,10 @@ class Life:
         self.tree = Tree(identity)
         self.intentions = read(identity.directory / "intentions.json", [])
         self._fired_intentions: list[dict] = []  # came due and left the list, for the chat they woke
+        self._consumed_intentions: list[dict] = [
+            row for row in (saved.get("consumed_intentions") or ())
+            if isinstance(row, dict) and row.get("id")
+        ][-64:]
         self.norms = read(identity.directory / "norms.json", [])
         self.facts = {"owner_active": False}
         self.held = set()                      # situation nodes that hold now
@@ -997,6 +1001,7 @@ class Life:
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
                                    "idle_settled": self._idle_settled,
+                                   **({"consumed_intentions": list(self._consumed_intentions[-64:])} if self._consumed_intentions else {}),
                                    **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {})})
 
     def _mark_active(self, now: float | None = None) -> None:
@@ -2486,9 +2491,12 @@ class Life:
                     p = prio.get(r.get("scope", "private"), 0)
                     if k and (k not in lookup or p >= lookup[k][0]):
                         lookup[k] = (p, str(r.get("text") or ""))
+                mem_sources = assembled.get("memory_sources") or {}
                 for key in assembled["memory"]:
                     if key in lookup and lookup[key][1]:
-                        blocks.append(f"- [{key}] {lookup[key][1]}")
+                        via = [str(n) for n in (mem_sources.get(key) or ()) if str(n)]
+                        tag = f"{key} | via {', '.join(via)}" if via else key
+                        blocks.append(f"- [{tag}] {lookup[key][1]}")
             except Exception:
                 pass
         if assembled["skills"]:
@@ -3008,14 +3016,27 @@ class Life:
             if not target_id:
                 return {"error": f"intend {op} needs id"}
             # One that just came due and woke a chat is off the list, but that chat still ends or re-plans it.
-            row = next((r for r in (*self.intentions, *self._fired_intentions) if r.get("id") == target_id), None)
+            in_active = next((r for r in self.intentions if r.get("id") == target_id), None)
+            in_fired = next((r for r in self._fired_intentions if r.get("id") == target_id), None)
+            in_consumed = next((r for r in self._consumed_intentions if r.get("id") == target_id), None)
+            row = in_active or in_fired
             if row is None:
+                if op == "complete" and in_consumed is not None:
+                    if shared and in_consumed.get("chat") != chat:
+                        return {"error": "an intention of another chat cannot be changed from here"}
+                    return {"ok": True, "complete": target_id, "already_completed": True}
                 return {"error": f"no intention {target_id!r}"}
             if shared and row.get("chat") != chat:
                 return {"error": "an intention of another chat cannot be changed from here"}
         if op in ("cancel", "drop", "complete"):
-            self.intentions = [row for row in self.intentions if row.get("id") != target_id]
-            self._fired_intentions = [row for row in self._fired_intentions if row.get("id") != target_id]
+            self.intentions = [r for r in self.intentions if r.get("id") != target_id]
+            self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
+            if op == "complete":
+                self._consumed_intentions = [
+                    *[r for r in self._consumed_intentions if r.get("id") != target_id],
+                    {"id": target_id, "chat": row.get("chat") or chat},
+                ][-64:]
+                self._persist()
             save(self.identity.directory / "intentions.json", self.intentions)
             self.chats.record(chat, "intention", op=op, id=target_id)
             return {"cancelled" if op == "cancel" else op: target_id}
@@ -3249,7 +3270,12 @@ class Life:
         if consumed:
             ids = {row["id"] for row in consumed}
             self._fired_intentions = [*self._fired_intentions, *consumed][-INTENTIONS:]
+            self._consumed_intentions = [
+                *[r for r in self._consumed_intentions if r.get("id") not in ids],
+                *({"id": r["id"], "chat": r.get("chat")} for r in consumed if r.get("id")),
+            ][-64:]
             self.intentions = [row for row in self.intentions if row.get("id") not in ids]
+            self._persist()
             changed = True
         if changed:
             save(self.identity.directory / "intentions.json", self.intentions)
@@ -3624,6 +3650,7 @@ class Life:
             )
             session.capability_header = lambda chat=chat: self.capability_header(chat)
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
+            session.memory_mount_index = lambda: self.tree.memory_mount_index()
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
