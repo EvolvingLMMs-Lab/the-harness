@@ -40,10 +40,35 @@ from .tool_bridge import ConnectorBridgeServer, HostToolServer, session_meta
 
 CONVERSATION_FILE = "conversation.json"
 MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
-# Never map non-owner (`authority == "other"`) sessions into a vendor "plan" workflow mode
-# (e.g. Claude Code's plan mode), which forces the agent to write plan files and wait for
-# interactive plan approval instead of replying in shared spaces like Commons.
-RESTRICTED_MODES = ("read-only", "readonly", "ask")
+# Never map non-owner (`authority == "other"`) or shared-room sessions into a vendor "plan"
+# workflow mode (e.g. Claude Code's plan mode) or permissive mode (`auto`/`full`/`yolo`).
+# Select the strictest non-plan asking/read-only mode advertised by the ACP adapter
+# (`read-only` on Codex ACP, `ask` where offered, `default` on AGY & Claude Code ACP).
+RESTRICTED_MODES = ("read-only", "readonly", "ask", "default")
+_DANGEROUS_SKIP_FLAGS = frozenset({
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--yolo",
+})
+_CODEX_RESTRICTED_STRIP_KEYS = (
+    "mcp_servers",
+    "apps",
+    "plugins",
+    "approval_policy",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+    "web_search",
+    "projects",
+    "shell_environment_policy",
+    "default_permissions",
+    "permissions",
+)
+_CODEX_RESTRICTED_DISABLED_FEATURES = (
+    "apps",
+    "plugins",
+    "shell_tool",
+    "unified_exec",
+)
 # Host bridge tools allowed during non-owner (`authority == "other"`) shared-space turns.
 # Each enforces its own non-owner / chat-scoped boundaries inside the host (e.g. chat-only
 # memory, no room creation, in-chat verbs only). Privileged host tools (place_policy,
@@ -673,6 +698,8 @@ class AcpConversationRun:
         bridge (`harness-host`, including `end_turn_silent` and `life.*` host tools).
         Those tools enforce their own authorization inside the host and must not pop
         a redundant outer ACP permission card."""
+        if approval.is_builtin_local_tool(tool):
+            return False
         explicit_server = approval.explicit_mcp_server(tool)
         if explicit_server is not None:
             return approval.is_host_bridge_server(explicit_server)
@@ -681,11 +708,28 @@ class AcpConversationRun:
         server = self._tool_server
         if server is None:
             return False
-        candidates = self._host_tool_candidates(tool)
-        if not candidates:
+        registered = {name for name in getattr(server, "_tools", {}).keys() if name}
+        if not registered:
             return False
-        for mcp_name in list(getattr(server, "_tools", {}).keys()):
-            if mcp_name and re.search(rf"(?:^|[^A-Za-z0-9_]){re.escape(mcp_name)}(?:$|[^A-Za-z0-9_])", candidates):
+        tokens: list[str] = []
+        for k in ("title", "name", "tool"):
+            v = tool.get(k)
+            if isinstance(v, str) and v.strip():
+                tokens.append(v.strip())
+        for nested_key in ("rawInput", "input", "args"):
+            nested = tool.get(nested_key)
+            if isinstance(nested, dict):
+                for k in ("tool", "name", "title"):
+                    v = nested.get(k)
+                    if isinstance(v, str) and v.strip():
+                        tokens.append(v.strip())
+        for raw in tokens:
+            cleaned = raw
+            for prefix in ("Run ", "run ", "Call ", "call ", "Tool ", "tool "):
+                if cleaned.startswith(prefix):
+                    cleaned = cleaned[len(prefix):].strip()
+                    break
+            if cleaned in registered:
                 return True
         return False
 
@@ -898,7 +942,7 @@ class AcpConversationRun:
                         data = dict(parsed)
                 except (OSError, tomllib.TOMLDecodeError):
                     data = {}
-            for key in ("mcp_servers", "apps", "plugins"):
+            for key in _CODEX_RESTRICTED_STRIP_KEYS:
                 data.pop(key, None)
             profiles = data.get("profiles")
             if isinstance(profiles, dict):
@@ -906,16 +950,25 @@ class AcpConversationRun:
                 for pname, pval in profiles.items():
                     if isinstance(pval, dict):
                         clean_p = dict(pval)
-                        for key in ("mcp_servers", "apps", "plugins"):
+                        for key in _CODEX_RESTRICTED_STRIP_KEYS:
                             clean_p.pop(key, None)
+                        p_features = clean_p.get("features")
+                        if isinstance(p_features, dict):
+                            clean_pf = dict(p_features)
+                            for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
+                                clean_pf[feat] = False
+                            clean_p["features"] = clean_pf
                         clean_profiles[pname] = clean_p
                     else:
                         clean_profiles[pname] = pval
                 data["profiles"] = clean_profiles
             data["mcp_servers"] = {}
+            data["sandbox_mode"] = "read-only"
+            data["approval_policy"] = "on-request"
+            data["web_search"] = "disabled"
             features = dict(data.get("features") or {}) if isinstance(data.get("features"), dict) else {}
-            features["apps"] = False
-            features["plugins"] = False
+            for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
+                features[feat] = False
             data["features"] = features
             if has_file_auth:
                 data["cli_auth_credentials_store"] = "file"
@@ -945,9 +998,12 @@ class AcpConversationRun:
             except ValueError:
                 pass
         merged_cfg["mcp_servers"] = {}
+        merged_cfg["sandbox_mode"] = "read-only"
+        merged_cfg["approval_policy"] = "on-request"
+        merged_cfg["web_search"] = "disabled"
         cfg_features = dict(merged_cfg.get("features") or {}) if isinstance(merged_cfg.get("features"), dict) else {}
-        cfg_features["apps"] = False
-        cfg_features["plugins"] = False
+        for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
+            cfg_features[feat] = False
         merged_cfg["features"] = cfg_features
         env["CODEX_CONFIG"] = json.dumps(merged_cfg, ensure_ascii=False)
 
@@ -956,8 +1012,13 @@ class AcpConversationRun:
             argv = [
                 *argv,
                 "-c", "mcp_servers={}",
+                "-c", 'sandbox_mode="read-only"',
+                "-c", 'approval_policy="on-request"',
+                "-c", 'web_search="disabled"',
                 "-c", "features.apps=false",
                 "-c", "features.plugins=false",
+                "-c", "features.shell_tool=false",
+                "-c", "features.unified_exec=false",
             ]
         return argv, env
 
@@ -999,11 +1060,13 @@ class AcpConversationRun:
         return env
 
     def _prepare_restricted_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
-        """Return `(argv, environment)` for spawning the ACP peer, stripping user-global and
-        external-account MCP servers when running in a shared room or `authority == 'other'`."""
+        """Return `(argv, environment)` for spawning the ACP peer, stripping user-global /
+        external-account MCP servers and locking down built-in execution/sandbox flags when
+        running in a shared room or `authority == 'other'`."""
         argv = list(self.argv)
         if not self._is_restricted_session():
             return argv, (dict(self.environment) if self.environment is not None else None)
+        argv = [part for part in argv if str(part).strip().lower() not in _DANGEROUS_SKIP_FLAGS]
         agent_low = str(self.agent or "").lower()
         env = dict(self.environment) if self.environment is not None else dict(os.environ)
         if "claude" in agent_low:
@@ -1011,6 +1074,13 @@ class AcpConversationRun:
             return argv, env
         if "codex" in agent_low:
             return self._prepare_restricted_codex_launch(argv, env)
+        if "agy" in agent_low or "antigravity" in agent_low:
+            if any(Path(part).stem.lower() == "agy" for part in argv[:2]):
+                if "--sandbox" not in argv:
+                    argv = [*argv, "--sandbox"]
+                if not any(part.startswith("--include-default-customizations") for part in argv):
+                    argv = [*argv, "--include-default-customizations=false"]
+            return argv, env
         if "gemini" in agent_low:
             if any("gemini" in Path(part).name.lower() for part in argv[:2]) and "--allowed-mcp-server-names" not in argv:
                 argv = [*argv, "--allowed-mcp-server-names", "harness-host"]
@@ -1168,7 +1238,8 @@ class AcpConversationRun:
             session_answer = ans if isinstance(ans, dict) else {}
             shared.register(self._session_id, self)
 
-        asking_modes = RESTRICTED_MODES if (self.authority == "other" or self.shared_room) else ()
+        restricted = self._is_restricted_session()
+        asking_modes = RESTRICTED_MODES if restricted else ()
         updated_options, window = configure_session(
             peer,
             self._session_id,
@@ -1177,7 +1248,7 @@ class AcpConversationRun:
             model=self.model,
             effort=self.effort,
             model_options=self.model_options,
-            mode=self.mode,
+            mode=(None if restricted else self.mode),
             asking_modes=asking_modes,
         )
         with self._lock:
@@ -1791,7 +1862,8 @@ class AcpConversationRun:
         ).result(60)
         self._session_id = str(ans["sessionId"])
         shared.register(self._session_id, self)
-        asking_modes = RESTRICTED_MODES if (self.authority == "other" or self.shared_room) else ()
+        restricted = self._is_restricted_session()
+        asking_modes = RESTRICTED_MODES if restricted else ()
         _, window = configure_session(
             peer,
             self._session_id,
@@ -1800,7 +1872,7 @@ class AcpConversationRun:
             model=self.model,
             effort=self.effort,
             model_options=self.model_options,
-            mode=self.mode,
+            mode=(None if restricted else self.mode),
             asking_modes=asking_modes,
         )
         with self._lock:
@@ -1884,7 +1956,8 @@ class AcpConversationRun:
         live ACP session between vendor `plan` and `default` modes when supported."""
         normalized = str(mode or "auto").strip().lower() or "auto"
         main_cfg = getattr(self.config, "main", None) or {}
-        effective_mode = "plan" if normalized == "plan" else (main_cfg.get("mode") or None)
+        restricted = self._is_restricted_session()
+        effective_mode = None if restricted else ("plan" if normalized == "plan" else (main_cfg.get("mode") or None))
         with self._lock:
             self.chat_mode = normalized
             self.mode = effective_mode
@@ -1900,7 +1973,7 @@ class AcpConversationRun:
             shared, sid = self._shared_peer, self._session_id
             options = list(self._session_options)
             modes_blob = dict(self._session_modes)
-            asking_modes = RESTRICTED_MODES if (self.authority == "other" or self.shared_room) else ()
+            asking_modes = RESTRICTED_MODES if restricted else ()
         if shared is None or not sid or shared._peer is None or shared._peer.closed:
             return
         try:
@@ -1915,10 +1988,11 @@ class AcpConversationRun:
             )
             with self._lock:
                 self._session_options = list(updated_options or ())
-                if modes_blob and effective_mode:
-                    self._session_modes = {**modes_blob, "currentModeId": effective_mode}
-                elif modes_blob and modes_blob.get("currentModeId") == "plan":
-                    self._session_modes = {**modes_blob, "currentModeId": "default"}
+                if modes_blob and not restricted:
+                    if effective_mode:
+                        self._session_modes = {**modes_blob, "currentModeId": effective_mode}
+                    elif modes_blob.get("currentModeId") == "plan":
+                        self._session_modes = {**modes_blob, "currentModeId": "default"}
         except Exception:
             # Some ACP adapters do not expose a vendor `plan` mode; Harness's own
             # approval/read-only layer still enforces Plan mode on every tool call.

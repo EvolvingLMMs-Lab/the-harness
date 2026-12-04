@@ -156,10 +156,56 @@ EFFECT_LABELS: dict[str, dict[str, str]] = {
 }
 
 _HOST_BRIDGE_RE = re.compile(
-    r"(?:^|[\s/:])(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+([a-z0-9_.:-]+))?(?:$|[\s—–])",
+    r"(?:^|[\s:])(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+([a-z0-9_.:-]+))?(?:$|[\s—–])",
     re.I,
 )
 _HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
+BUILTIN_LOCAL_TOOL_NAMES = frozenset({
+    "exec_command",
+    "apply_patch",
+    "run_command",
+    "edit_file",
+    "write_file",
+    "read_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "delete_file",
+    "bash",
+    "powershell",
+    "shell",
+    "edit",
+    "write",
+    "read",
+    "multiedit",
+    "notebookedit",
+    "glob",
+    "grep",
+    "webfetch",
+    "websearch",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+})
+_LOCAL_PAYLOAD_KEYS = frozenset({
+    "command",
+    "cmd",
+    "commandline",
+    "command_line",
+    "cmd_line",
+    "script",
+    "shell_command",
+    "bash",
+    "patch",
+    "diff",
+    "targetfile",
+    "absolutepath",
+    "replacement",
+    "old_string",
+    "new_string",
+    "codecontent",
+    "replacementcontent",
+})
+_LOCAL_FILE_TOOL_KINDS = frozenset({"edit", "write", "write_file", "edit_file", "delete", "read", "read_file"})
 _JSON_TAIL_RE = re.compile(r"\s*[—–-]\s*\{.*$", re.S)
 _GENERIC_VERBS = frozenset({"", "other", "tool", "action", "task step", "acp tool", "mcp"})
 
@@ -266,11 +312,40 @@ def is_host_bridge_server(server: str | None) -> bool:
     return bool(server and _HOST_BRIDGE_SERVER_RE.fullmatch(server.strip()))
 
 
+def is_builtin_local_tool(tool_or_request) -> bool:
+    """True when a structured tool request carries local shell/file-edit/patch payloads,
+    workspace `locations`, or a built-in local tool name (never a `harness-host` MCP tool)."""
+    if not isinstance(tool_or_request, dict):
+        return False
+    nested = tool_or_request.get("toolCall")
+    if isinstance(nested, dict) and is_builtin_local_tool(nested):
+        return True
+    for key in ("tool", "name"):
+        val = tool_or_request.get(key)
+        if isinstance(val, str) and val.strip().lower() in BUILTIN_LOCAL_TOOL_NAMES:
+            return True
+    for nested_key in ("rawInput", "input", "args"):
+        nested_in = tool_or_request.get(nested_key)
+        if isinstance(nested_in, dict):
+            for k, v in nested_in.items():
+                if str(k).strip().lower() in _LOCAL_PAYLOAD_KEYS and v not in (None, "", [], {}):
+                    return True
+    locations = tool_or_request.get("locations")
+    if isinstance(locations, list) and locations:
+        return True
+    kind = str(tool_or_request.get("kind") or "").strip().lower()
+    if kind in _LOCAL_FILE_TOOL_KINDS and explicit_mcp_server(tool_or_request) is None:
+        return True
+    return False
+
+
 def is_host_bridge_tool(tool_or_request) -> bool:
     """True if a permission request targets Harness's own stdio MCP host bridge
     (e.g. `mcp_harness-host_<hash>_end_turn_silent` or `harness-host` tools).
     Host bridge tools enforce their own authorization inside the host and must
     never trigger a redundant outer ACP permission card."""
+    if isinstance(tool_or_request, dict) and is_builtin_local_tool(tool_or_request):
+        return False
     explicit_server = explicit_mcp_server(tool_or_request)
     if explicit_server is not None:
         return is_host_bridge_server(explicit_server)

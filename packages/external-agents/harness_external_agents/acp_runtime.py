@@ -22,6 +22,25 @@ from .acp import Peer
 
 _BRACKET_MODEL_RE = re.compile(r"([^\[\]]+)\[([^\[\]]*=[^\[\]]*)\]")
 _CONTEXT_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([km])")
+_PERMISSIVE_ACP_MODES = frozenset({
+    "full",
+    "full-access",
+    "full_access",
+    "auto",
+    "auto-edit",
+    "auto_edit",
+    "accept-edits",
+    "acceptedits",
+    "accept_edits",
+    "yolo",
+    "bypasspermissions",
+    "bypass-permissions",
+    "bypass_permissions",
+    "dontask",
+    "dont-ask",
+    "dont_ask",
+    "danger-full-access",
+})
 
 
 def flat_option_rows(option: dict | None) -> list[dict]:
@@ -171,15 +190,40 @@ def configure_session(
 
     mode_option = next((row for row in options if isinstance(row, dict) and row.get("category") == "mode"), None)
     offered_modes = flat_option_values(mode_option) or modes
-    if mode and mode not in offered_modes:
-        raise ValueError(f"{agent} offers no mode {mode!r}: choose one of {', '.join(map(str, offered_modes))}")
-    chosen_mode = mode or next((name for name in asking_modes if name in offered_modes), None)
     current_mode = (mode_option or {}).get("currentValue") or (session.get("modes") or {}).get("currentModeId")
-    # If the caller did not request vendor plan mode (e.g. a resumed session that was
-    # previously placed in Claude Code's plan mode, or a chat switched out of plan mode),
-    # explicitly reset back to "default" so the resumed session does not stay stuck in plan mode.
-    if chosen_mode is None and current_mode == "plan" and "default" in offered_modes:
-        chosen_mode = "default"
+    if asking_modes:
+        # Restricted sessions (`shared_room=True` or `authority == "other"`) MUST strictly
+        # select the tightest non-plan asking/read-only mode advertised by the adapter and
+        # NEVER honor permissive or vendor-plan mode overrides (`full`, `auto`, `yolo`,
+        # `bypassPermissions`, `dontAsk`, `plan`).
+        chosen_mode = next((name for name in asking_modes if name in offered_modes), None)
+        if chosen_mode is None:
+            lowered_offered = {str(m).strip().lower(): m for m in offered_modes if isinstance(m, str)}
+            chosen_mode = next(
+                (lowered_offered[str(name).strip().lower()] for name in asking_modes if str(name).strip().lower() in lowered_offered),
+                None,
+            )
+        cur_low = str(current_mode or "").strip().lower()
+        if chosen_mode is None and (cur_low in _PERMISSIVE_ACP_MODES or cur_low == "plan"):
+            chosen_mode = next(
+                (
+                    m
+                    for m in offered_modes
+                    if isinstance(m, str)
+                    and m.strip().lower() not in _PERMISSIVE_ACP_MODES
+                    and m.strip().lower() != "plan"
+                ),
+                None,
+            )
+    else:
+        if mode and mode not in offered_modes:
+            raise ValueError(f"{agent} offers no mode {mode!r}: choose one of {', '.join(map(str, offered_modes))}")
+        chosen_mode = mode
+        # If the caller did not request vendor plan mode (e.g. a resumed session that was
+        # previously placed in Claude Code's plan mode, or a chat switched out of plan mode),
+        # explicitly reset back to "default" so the resumed session does not stay stuck in plan mode.
+        if chosen_mode is None and current_mode == "plan" and "default" in offered_modes:
+            chosen_mode = "default"
     if chosen_mode and chosen_mode != current_mode:
         if mode_option is not None:
             answer = peer.request(

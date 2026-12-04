@@ -227,7 +227,8 @@ def conversation_runner(config, directory, *, cwd, restore=None, authority="owne
                          f"or configure it in {config_path()}")
     from .conversation import AcpConversationRun
 
-    effective_mode = "plan" if mode == "plan" else (main.get("mode") or None)
+    is_restricted = bool(authority == "other" or (getattr(config, "runtime", None) or {}).get("shared_room"))
+    effective_mode = None if is_restricted else ("plan" if mode == "plan" else (main.get("mode") or None))
     return AcpConversationRun(
         config,
         directory,
