@@ -419,32 +419,34 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "tree_evolve": (
-        "Evolve the Behavior Tree (add/edit/move/wrap/enable/disable/remove/batch/git_*).",
+        "Evolve or dry-run preview the Behavior Tree (add/edit/move/wrap/enable/disable/remove/batch/preview/git_*).",
         {
             "type": "object",
             "properties": {
                 "op": {
                     "type": "string",
                     "enum": [
-                        "add", "edit", "move", "wrap", "enable", "disable", "remove", "batch",
+                        "add", "edit", "move", "wrap", "enable", "disable", "remove", "batch", "preview",
                         "git_status", "git_branches", "git_log", "git_diff",
                         "git_branch", "git_checkout", "git_merge", "git_rebase", "git_cherry_pick", "git_revert",
                     ],
                 },
-                "ops": {"type": "array", "items": {"type": "object"}, "description": "Batch ops."},
-                "name": {"type": "string", "description": "Node/branch name."},
-                "target": {"type": "string", "description": "Node to wrap."},
-                "about": {"type": "string", "description": "Summary."},
+                "preview_op": {"type": "string", "enum": ["add", "edit", "move", "wrap", "enable", "disable", "remove", "batch"]},
+                "window_hours": {"type": "number"},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "name": {"type": "string"},
+                "target": {"type": "string"},
+                "about": {"type": "string"},
                 "kind": {"type": "string", "enum": ["selector", "sequence", "parallel", "leaf"]},
                 "policy": {"type": "string", "enum": ["collect", "all", "any"]},
-                "decorator": {"type": "object", "description": "{inverter,cooldown,retry,force_success,subtree}."},
-                "when": {"type": "object", "description": "Condition tree."},
-                "do": {"type": "object", "description": "Action ({inject|skill|wake|stop|remind|nothing})."},
+                "decorator": {"type": "object"},
+                "when": {"type": "object"},
+                "do": {"type": "object", "description": "{inject|skill|wake|stop|remind|nothing}"},
                 "parent": {"type": "string"},
                 "under": {"type": "string"},
                 "before": {"type": "string"},
                 "after": {"type": "string"},
-                "ref": {"type": "string", "description": "Git ref."},
+                "ref": {"type": "string"},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -1422,6 +1424,10 @@ class Session:
                 def _call(**kwargs):
                     res = func(kwargs)
                     if isinstance(res, dict) and res.get("error"):
+                        if tool_name == "tree_evolve" and res.get("preview") is True:
+                            return res
+                        if tool_name == "tree_evolve" and len(res) > 1:
+                            raise ValueError(json.dumps(res, ensure_ascii=False))
                         raise ValueError(str(res["error"]))
                     return res
 

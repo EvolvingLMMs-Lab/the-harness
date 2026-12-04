@@ -793,6 +793,48 @@ class Tree:
         elif not fresh:
             self._upgrade_legacy_control_nodes()
 
+    def clone_memory(self) -> "Tree":
+        """Return a pure in-memory clone of this Behavior Tree for zero-side-effect
+        dry-run validation and trace replay. Never writes to disk, stats, or Git."""
+        with self._lock:
+            clone = object.__new__(Tree)
+            clone.identity = self.identity
+            clone.repo_dir = self.repo_dir
+            clone.stats_path = self.stats_path
+            clone.legacy_path = self.legacy_path
+            clone.path = self.path
+            clone._lock = threading.RLock()
+            clone._running = set()
+            clone._cooldowns = {}
+            clone._batch_depth = 0
+            clone._batch_paths = set()
+            clone._batch_messages = []
+            clone._batch_author = "agent"
+            clone.lit = []
+            clone.git = None
+            clone._in_memory = True
+            clone._manifest = deepcopy(self._manifest)
+            clone._stats = deepcopy(self._stats)
+            clone._mem_nodes = self._raw_nodes_map()
+            clone.data = {
+                "format": FORMAT,
+                "root": clone._manifest.get("root", "root"),
+                "branch": self.data.get("branch", "main"),
+                "head": self.data.get("head", ""),
+                "nodes": [],
+            }
+            clone._reload_from_disk()
+            return clone
+
+    def parent_nodes(self) -> list[str]:
+        """Names of container nodes in the live tree that can accept child nodes."""
+        with self._lock:
+            return [
+                n["name"]
+                for n in self._in_order()
+                if _infer_kind(n, bool(self._children.get(n["name"]))) in ("selector", "sequence", "parallel")
+            ]
+
     # ── Storage & Native Git Reloading ──
 
     def _load_stats(self) -> dict[str, dict[str, Any]]:
@@ -802,6 +844,8 @@ class Tree:
         return {}
 
     def _save_stats(self) -> None:
+        if getattr(self, "_in_memory", False):
+            return
         atomic_write(
             self.stats_path,
             json.dumps({"format": FORMAT, "nodes": self._stats}, ensure_ascii=False, indent=2) + "\n",
@@ -856,6 +900,17 @@ class Tree:
         return row
 
     def _reload_from_disk(self) -> None:
+        if getattr(self, "_in_memory", False):
+            merged = [self._merge_runtime_view(n) for n in self._mem_nodes.values()]
+            self.data = {
+                "format": FORMAT,
+                "root": self._manifest.get("root", "root"),
+                "branch": self.data.get("branch", "main"),
+                "head": self.data.get("head", ""),
+                "nodes": merged,
+            }
+            self._build()
+            return
         manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
         self._manifest = manifest
         merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
@@ -910,6 +965,14 @@ class Tree:
     def _commit_nodes(self, message: str, *, author: str = "agent", changed: list[dict[str, Any]] | None = None, removed: list[str] | None = None) -> str:
         """Write only touched node files and create one atomic native Git commit (or defer
         inside `with tree.batch():`)."""
+        if getattr(self, "_in_memory", False):
+            if changed:
+                for node in changed:
+                    self._mem_nodes[node["name"]] = _canonical_node_payload(node)
+            if removed:
+                for name in removed:
+                    self._mem_nodes.pop(name, None)
+            return self.data.get("head", "")
         paths: list[str] = []
         if changed:
             self._restart_changed_records(changed)
@@ -1768,6 +1831,7 @@ class Tree:
         view: dict,
         *,
         exclude_nodes: set[str] | frozenset[str] | None = None,
+        record_use: bool = True,
     ) -> TickResult:
         """Evaluate event/outcome-driven control leaves via canonical `tick(root)`.
         Returns the full `TickResult` so multi-step `Sequence` subtrees execute in order and
@@ -1782,13 +1846,14 @@ class Tree:
                 and not is_situation(n["when"])
                 and (not holds(n["when"], no_event) or _matches_event_or_outcome(n["when"], view))
             ),
+            record_use=record_use,
         )
 
-    def judge(self, view: dict) -> dict[str, Any] | None:
+    def judge(self, view: dict, *, record_use: bool = True) -> dict[str, Any] | None:
         """Select the highest-priority event/outcome-driven control leaf via canonical `tick(root)`.
         Pure-fact situation leaves never steal unrelated events, while hybrid (event | situation)
         leaves still match when their explicit event arrives."""
-        return self.judge_tick(view).primary
+        return self.judge_tick(view, record_use=record_use).primary
 
     def judge_situations(self, view: dict, held: set) -> list[dict[str, Any]]:
         """Rising-edge evaluation of state/situation control leaves via the single canonical

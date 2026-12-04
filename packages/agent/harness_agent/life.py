@@ -59,7 +59,7 @@ from datetime import date as Date, datetime
 from . import channels as channels_module
 from . import places as places_module
 from .chats import MAIN, Chats, _format_elapsed, outcome_fields
-from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree
+from .reactions import FACTS, PRIVATE_CONTEXT_PROVIDERS, Tree
 from harness.sdk import authority as safety
 from .approvals import Approvals, parse as parse_code
 from .calendar import Calendar, iso as calendar_iso
@@ -5402,9 +5402,26 @@ class Life:
         """What the owner explicitly asked to add as a protected reaction rule."""
         return self.tree_evolve(chat, {**request, "op": "add", "_owner_authored": True})
 
+    def _tree_error_hints(self) -> dict:
+        """Compact live vocabulary attached to `tree_evolve` validation errors so bad fields
+        or typos can be corrected in one shot without guessing."""
+        traces = self.compiler.trace.read() if hasattr(self, "compiler") else []
+        observed_events = sorted({str(r.get("event_kind")) for r in traces if r.get("event_kind")})[-30:]
+        return {
+            "valid_places": sorted(self.places.keys()),
+            "observed_events": observed_events,
+            "valid_skills": sorted(
+                str(s["name"]) for s in self.learning.skills()
+                if not s.get("archived") and s.get("name")
+            ),
+            "valid_facts": list(FACTS),
+            "parent_nodes": self.tree.parent_nodes(),
+        }
+
     def tree_evolve(self, chat, request) -> dict:
         """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
-        wrap | enable | disable | remove | git_*), backed by native Git with Invariant Gate."""
+        wrap | enable | disable | remove | batch | preview | git_*), backed by native Git with
+        Invariant Gate."""
         authority = self.levels.get(chat, "own")
         op = str(request.get("op") or "add").lower()
         if op.startswith("git_"):
@@ -5449,6 +5466,31 @@ class Life:
         origin_by = "owner" if request.get("_owner_authored") else "agent"
         skills_map = {r["name"]: r for r in self.learning.skills()}
         places_map = {pid: {"kind": p.kind} for pid, p in self.places.items()}
+        if op == "preview":
+            if authority not in ("owner", "own"):
+                return {
+                    "preview": True,
+                    "valid": False,
+                    "invariant_ok": False,
+                    "error": "only the owner or the agent's own initiative may preview or evolve the behavior tree",
+                }
+            try:
+                return self.compiler.preview_evolve(
+                    authority=authority,
+                    request=request,
+                    chat=chat,
+                    skills=skills_map,
+                    places=places_map,
+                    origin={"chat": chat, "time": self.clock(), "by": origin_by},
+                )
+            except (ValueError, TypeError) as error:
+                return {
+                    "preview": True,
+                    "valid": False,
+                    "invariant_ok": False,
+                    "error": str(error),
+                    **self._tree_error_hints(),
+                }
         try:
             row = self.tree.evolve(
                 authority=authority,
@@ -5472,15 +5514,9 @@ class Life:
                 origin={"chat": chat, "time": self.clock(), "by": origin_by},
             )
         except (ValueError, TypeError) as error:
-            return {
-                "error": (
-                    f"{error}. Check `when` (e.g. {{'action': '<behavior>'}}, "
-                    "{{'fact': 'chat_place', 'is': '<id>'}}, {{'fact': 'hour', 'gte': 22}}, "
-                    "or {'all'/'any'/'not': [...]}) and `do` (e.g. "
-                    "{'inject': {'memory': ['<scoped_key>']}}, {'skill': '<name>'}, "
-                    "{'wake': True}, or {'nothing': True})"
-                )
-            }
+            if authority not in ("owner", "own"):
+                return {"error": str(error)}
+            return {"error": str(error), **self._tree_error_hints()}
         ctx_tree = self.tree.describe_custom_context()
         ctx_extra = {"custom_context_tree": ctx_tree} if ctx_tree else {}
         if isinstance(row, dict) and row.get("name"):
@@ -6329,6 +6365,17 @@ class Life:
                 }
             if is_review_only:
                 vocab = self.compiler.live_vocabulary() if hasattr(self, "compiler") else {}
+                chat_meta = self.chats.meta(chat) if hasattr(self.chats, "meta") else {}
+                is_private_chat = not bool(
+                    isinstance(chat_meta, dict)
+                    and chat_meta.get("thing")
+                    and not str(chat_meta["thing"]).startswith("private:")
+                )
+                wake_summary = (
+                    self.compiler.recent_wake_summary(limit=15)
+                    if is_private_chat and hasattr(self, "compiler")
+                    else None
+                )
                 if job.data.get("dream_only"):
                     dream_ev = {
                         "kind": "learning.consolidate_ready",
@@ -6373,18 +6420,15 @@ class Life:
                             "scoped_memories": list(job.data.get("scoped_memories") or ())[:30],
                             "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
+                            **({"recent_wakes": wake_summary["recent_wakes"],
+                                "repeat_patterns": wake_summary["repeat_patterns"]}
+                               if wake_summary is not None else {}),
                             "tree": self.tree.describe(),
                             "observed_events": vocab.get("observed_events") or [],
                         },
                     }
                     session.wake(["quiet dreaming consolidation"], [dream_ev], silent_only=True)
                     return {"answer": None, "chat": chat, "review_only": True, "dream_only": True}
-                chat_meta = self.chats.meta(chat) if hasattr(self.chats, "meta") else {}
-                is_private_chat = not bool(
-                    isinstance(chat_meta, dict)
-                    and chat_meta.get("thing")
-                    and not str(chat_meta["thing"]).startswith("private:")
-                )
                 _, scoped_known = self.learning._known_memories(
                     chat=chat, place=bound_place_id, private=is_private_chat
                 )
@@ -6413,6 +6457,9 @@ class Life:
                         **({"scoped_memories": scoped_known} if is_private_chat else {}),
                         **({"custom_tree": self.tree.describe_custom_context()}
                            if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
+                        **({"recent_wakes": wake_summary["recent_wakes"],
+                            "repeat_patterns": wake_summary["repeat_patterns"]}
+                           if wake_summary is not None else {}),
                         "observed_events": vocab.get("observed_events") or [],
                     },
                 }

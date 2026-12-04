@@ -8,6 +8,7 @@ and `Tree.evolve(authority="own")`.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import re
 import threading
@@ -105,15 +106,52 @@ class DecisionTrace:
             return False
 
 
+def _fmt_trace_time(ts: Any) -> str | None:
+    try:
+        val = float(ts)
+    except (TypeError, ValueError):
+        return None
+    if val <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(val).isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _answer_action(answer: dict[str, Any] | None) -> str:
+    if not isinstance(answer, dict) or not answer:
+        return "none"
+    if "nothing" in answer:
+        return "nothing"
+    if "skill" in answer:
+        return f"skill:{answer['skill']}"
+    if "wake" in answer:
+        return "wake"
+    if "stop" in answer:
+        return "stop"
+    if "remind" in answer:
+        return "remind"
+    if "notify" in answer:
+        return f"notify:{answer['notify']}"
+    if "inject" in answer:
+        return "inject"
+    return ",".join(sorted(str(k) for k in answer.keys()))
+
+
 def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
-    event = {
+    ts = float(row.get("time") or 0.0)
+    data = dict(row["data"]) if isinstance(row.get("data"), dict) else {}
+    event: dict[str, Any] = {
         "kind": row.get("event_kind") or "",
         "scope": row.get("scope") or "world",
         "place": row.get("place"),
         "addressed": bool(row.get("addressed", False)),
-        "data": dict(row["data"]) if isinstance(row.get("data"), dict) else {},
+        "data": data,
     }
-    facts = {
+    if "by" in data:
+        event["by"] = data["by"]
+    facts: dict[str, Any] = {
         "asleep": False,
         "paused": False,
         "pace_ok": True,
@@ -121,8 +159,22 @@ def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
         "learning_mode": "on",
         "owner_active": False,
         "working_in": [],
+        "chat_busy": False,
+        "place_thread_busy": False,
+        "busy": False,
+        "has_pending_work": False,
     }
-    return {"event": event, "facts": facts, "now": float(row.get("time") or 0.0)}
+    if row.get("place") is not None:
+        facts["chat_place"] = row.get("place")
+    if ts > 0:
+        try:
+            dt = datetime.fromtimestamp(ts)
+            facts["hour"] = dt.hour
+            facts["weekday"] = dt.weekday()
+            facts["is_weekend"] = dt.weekday() >= 5
+        except (OSError, OverflowError, ValueError):
+            pass
+    return {"event": event, "facts": facts, "now": ts}
 
 
 def replay_check(
@@ -228,6 +280,202 @@ class PolicyCompiler:
             "skills": skills_info,
             "soul": soul,
             "tree": self.life.tree.describe(),
+        }
+
+    def recent_wake_summary(self, limit: int = 15, *, window: int = 100) -> dict[str, Any]:
+        """Pure-data summary of recent autonomous wakes and repeated `(event, place, decision)`
+        patterns from `decision-trace.jsonl` (0 LLM cost)."""
+        eff_limit = max(1, int(limit))
+        eff_window = max(eff_limit, int(window))
+        traces = self.trace.read()
+        recent_wakes = [
+            {
+                "time": _fmt_trace_time(r.get("time")),
+                "event": r.get("event_kind"),
+                "place": r.get("place"),
+                "node": r.get("trigger_node"),
+                "decision": r.get("decision"),
+            }
+            for r in traces[-eff_limit:]
+        ]
+        counts: dict[tuple[str, str | None, str], int] = {}
+        for r in traces[-eff_window:]:
+            ev = str(r.get("event_kind") or "").strip()
+            if not ev:
+                continue
+            key = (ev, r.get("place"), str(r.get("decision") or "silent_done"))
+            counts[key] = counts.get(key, 0) + 1
+        repeat_patterns = [
+            {"event": ev, "place": pl, "decision": dec, "count": cnt}
+            for (ev, pl, dec), cnt in sorted(
+                counts.items(),
+                key=lambda kv: (-kv[1], kv[0][0], str(kv[0][1] or ""), kv[0][2]),
+            )
+            if cnt >= 2
+        ][:15]
+        return {"recent_wakes": recent_wakes, "repeat_patterns": repeat_patterns}
+
+    def preview_evolve(
+        self,
+        *,
+        authority: str,
+        request: dict[str, Any],
+        chat: str,
+        skills: dict[str, Any],
+        places: dict[str, Any],
+        origin: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Zero-side-effect dry-run of a Behavior Tree evolution candidate.
+
+        Clones the live tree purely in memory, applies the candidate op(s) through the real
+        `Tree.evolve` + Invariant Gate validator, then replays recent `decision-trace.jsonl`
+        observations side-by-side through BEFORE vs AFTER using canonical `Tree.judge`.
+        """
+        raw_preview_op = request.get("preview_op")
+        if raw_preview_op is not None and str(raw_preview_op).strip():
+            preview_op = str(raw_preview_op).strip().lower()
+        else:
+            preview_op = "batch" if request.get("ops") else "add"
+        if preview_op == "preview":
+            raise ValueError("preview_op cannot be 'preview'")
+
+        raw_window = request.get("window_hours")
+        if raw_window is None:
+            window_hours: int | float = 72
+        else:
+            try:
+                wf = float(raw_window)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("window_hours must be a positive number") from exc
+            if wf <= 0:
+                raise ValueError("window_hours must be a positive number")
+            window_hours = int(wf) if wf.is_integer() else wf
+
+        before_tree = self.life.tree.clone_memory()
+        after_tree = self.life.tree.clone_memory()
+        after_tree.evolve(
+            authority=authority,
+            op=preview_op,
+            name=str(request.get("name") or ""),
+            when=request.get("when"),
+            do=request.get("do"),
+            parent=request.get("parent"),
+            under=request.get("under"),
+            before=request.get("before"),
+            after=request.get("after"),
+            order=request.get("order"),
+            target=request.get("target"),
+            about=str(request.get("about") or "") if request.get("about") is not None else None,
+            kind=request.get("kind"),
+            policy=request.get("policy"),
+            decorator=request.get("decorator"),
+            ops=request.get("ops"),
+            skills=skills,
+            places=places,
+            origin=origin,
+        )
+
+        now = float(self.life.clock())
+        cutoff = now - float(window_hours) * 3600.0
+        traces = [r for r in self.trace.read() if float(r.get("time") or 0.0) >= cutoff]
+
+        changed_count = 0
+        owner_events_affected = 0
+        newly_absorbed_count = 0
+        newly_woken_count = 0
+        newly_skill_count = 0
+        changes: list[dict[str, Any]] = []
+
+        for row in traces:
+            view = _trace_to_view(row)
+            before_res = before_tree.judge(view, record_use=False)
+            after_res = after_tree.judge(view, record_use=False)
+            before_node = before_res.get("node") if isinstance(before_res, dict) else None
+            after_node = after_res.get("node") if isinstance(after_res, dict) else None
+            before_ans = before_res.get("answer") if isinstance(before_res, dict) else None
+            after_ans = after_res.get("answer") if isinstance(after_res, dict) else None
+            before_action = _answer_action(before_ans)
+            after_action = _answer_action(after_ans)
+            if before_node == after_node and before_action == after_action:
+                continue
+            changed_count += 1
+            ev_kind = str(row.get("event_kind") or "")
+            data = row.get("data") if isinstance(row.get("data"), dict) else {}
+            if (
+                ev_kind == "owner.message"
+                or row.get("scope") == "owner"
+                or (ev_kind == "calendar.due" and data.get("by") == "owner")
+            ):
+                owner_events_affected += 1
+            before_dict = before_ans if isinstance(before_ans, dict) else {}
+            after_dict = after_ans if isinstance(after_ans, dict) else {}
+            if "nothing" in after_dict and "nothing" not in before_dict:
+                newly_absorbed_count += 1
+            if "wake" in after_dict and "wake" not in before_dict:
+                newly_woken_count += 1
+            if "skill" in after_dict and "skill" not in before_dict:
+                newly_skill_count += 1
+            changes.append({
+                "time": _fmt_trace_time(row.get("time")),
+                "event": row.get("event_kind"),
+                "place": row.get("place"),
+                "before_node": before_node,
+                "before_action": before_action,
+                "after_node": after_node,
+                "after_action": after_action,
+            })
+
+        canary_view = {
+            "event": {
+                "kind": "owner.message",
+                "scope": "owner",
+                "place": None,
+                "addressed": True,
+                "data": {},
+            },
+            "facts": {
+                "asleep": False,
+                "paused": False,
+                "pace_ok": True,
+                "proactive_mode": "on",
+                "learning_mode": "on",
+                "owner_active": False,
+                "working_in": [],
+                "chat_busy": False,
+                "place_thread_busy": False,
+                "busy": False,
+                "has_pending_work": False,
+            },
+            "now": now,
+        }
+        after_canary = after_tree.judge(canary_view, record_use=False)
+        after_canary_wake = (
+            after_canary.get("answer", {}).get("wake")
+            if isinstance(after_canary, dict) and isinstance(after_canary.get("answer"), dict)
+            else None
+        )
+        owner_message_protected = bool(
+            isinstance(after_canary, dict)
+            and after_canary.get("node") == "owner_message"
+            and isinstance(after_canary_wake, dict)
+            and after_canary_wake.get("whose") == "owner"
+        )
+
+        return {
+            "preview": True,
+            "valid": True,
+            "invariant_ok": True,
+            "preview_op": preview_op,
+            "window_hours": window_hours,
+            "replayed_events": len(traces),
+            "changed_count": changed_count,
+            "owner_events_affected": owner_events_affected,
+            "owner_message_protected": owner_message_protected,
+            "newly_absorbed_count": newly_absorbed_count,
+            "newly_woken_count": newly_woken_count,
+            "newly_skill_count": newly_skill_count,
+            "changes": changes[-10:],
+            "rollback_op": "git_revert",
         }
 
     def admit_candidate(

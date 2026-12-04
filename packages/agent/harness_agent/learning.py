@@ -35,7 +35,9 @@ from pathlib import Path
 
 from harness.sdk import SpendingLimit, atomic_write
 from .chats import MAIN
-from .state import read, save
+from .state import ENTRY_CHARS, read, save
+
+MAX_MEMORY_ENTRY_CHARS = ENTRY_CHARS
 
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S | re.I)
@@ -608,17 +610,27 @@ class Learning:
                 visible = self.identity.memory(chat=chat, place=None, private=False).get("entries") or {}
                 for k, v in list(visible.items())[:40]:
                     if v.get("scope") == "chat":
+                        raw_text = str(v.get("text") or "")
                         hot_known.append({
                             "key": k,
                             "scope": "chat",
-                            "text": " ".join(str(v.get("text") or "").split())[:300],
+                            "chars": len(raw_text),
+                            "limit": MAX_MEMORY_ENTRY_CHARS,
+                            "text": " ".join(raw_text.split())[:300],
                         })
             return hot_known, scoped_known
         if chat is not None and hasattr(self.identity, "memory"):
             visible = self.identity.memory(chat=chat, place=place, private=True).get("entries") or {}
             for k, v in list(visible.items())[:60]:
                 sc = "project" if v.get("scope") == "project" else ("chat" if v.get("scope") == "chat" else "global")
-                row = {"key": k, "scope": sc, "text": " ".join(str(v.get("text") or "").split())[:300]}
+                raw_text = str(v.get("text") or "")
+                row = {
+                    "key": k,
+                    "scope": sc,
+                    "chars": len(raw_text),
+                    "limit": MAX_MEMORY_ENTRY_CHARS,
+                    "text": " ".join(raw_text.split())[:300],
+                }
                 if v.get("place"):
                     row["place"] = v["place"]
                 hot_known.append(row)
@@ -626,10 +638,13 @@ class Learning:
             for r in self.identity._all_entries(archived=False):
                 sc_raw = r.get("scope", "private")
                 if sc_raw in ("private", "project", "chat"):
+                    raw_text = str(r.get("text") or "")
                     row = {
                         "key": r["key"],
                         "scope": "global" if sc_raw == "private" else sc_raw,
-                        "text": " ".join(str(r.get("text") or "").split())[:300],
+                        "chars": len(raw_text),
+                        "limit": MAX_MEMORY_ENTRY_CHARS,
+                        "text": " ".join(raw_text.split())[:300],
                     }
                     if r.get("place"):
                         row["place"] = r["place"]
@@ -645,6 +660,7 @@ class Learning:
                     scoped_known.append({
                         "key": r["key"],
                         "chars": len(raw_text),
+                        "limit": MAX_MEMORY_ENTRY_CHARS,
                         "text": " ".join(raw_text.split())[:600],
                     })
                     if len(scoped_known) >= 40:
@@ -681,6 +697,11 @@ class Learning:
         is_private = not bool(isinstance(meta, dict) and meta.get("thing") and not str(meta["thing"]).startswith("private:"))
         mem_known, scoped_known = self._known_memories(chat=chat, place=bound_place, private=is_private)
         vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
+        wake_summary = (
+            self.life.compiler.recent_wake_summary(limit=15)
+            if is_private and hasattr(self.life, "compiler")
+            else None
+        )
         known = {
             **vocab,
             "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
@@ -689,6 +710,8 @@ class Learning:
             **({"scoped_memories": scoped_known} if is_private else {}),
             **({"custom_tree": self.life.tree.describe_custom_context()}
                if is_private and hasattr(self.life.tree, "describe_custom_context") else {}),
+            **({"recent_wakes": wake_summary["recent_wakes"], "repeat_patterns": wake_summary["repeat_patterns"]}
+               if wake_summary is not None else {}),
             **({"place": bound_place} if bound_place else {}),
         }
         payload = {"what_happened": records[-80:], "you_know": known}
@@ -1574,6 +1597,11 @@ class Learning:
             turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
             if not self._uses_acp_backend() and len(turns) >= 2:
                 vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
+                wake_summary = (
+                    self.life.compiler.recent_wake_summary(limit=15)
+                    if hasattr(self.life, "compiler")
+                    else {"recent_wakes": [], "repeat_patterns": []}
+                )
                 mem_known, scoped_known = self._known_memories(private=True)
                 content = json.dumps({
                     "what_happened": turns[-60:],
@@ -1588,6 +1616,8 @@ class Learning:
                         ),
                         "memory": mem_known,
                         "scoped_memories": scoped_known,
+                        "recent_wakes": wake_summary["recent_wakes"],
+                        "repeat_patterns": wake_summary["repeat_patterns"],
                     },
                 }, ensure_ascii=False)
                 proposal = self._ask(
@@ -1638,6 +1668,8 @@ class Learning:
                         "scope": r.get("scope", "private"),
                         **({"place": r["place"]} if r.get("place") else {}),
                         **({"chat": r["chat"]} if r.get("chat") else {}),
+                        "chars": len(r.get("text") or ""),
+                        "limit": ENTRY_CHARS,
                         "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
                     for r in hot_active[:40]
@@ -1646,6 +1678,7 @@ class Learning:
                     {
                         "key": r["key"],
                         "chars": len(r.get("text") or ""),
+                        "limit": ENTRY_CHARS,
                         "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
                     for r in scoped_active[:30]
