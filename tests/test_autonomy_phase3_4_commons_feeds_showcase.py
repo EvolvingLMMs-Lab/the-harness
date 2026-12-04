@@ -767,6 +767,95 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertTrue(ev_a2.get("addressed"))
         self.assertTrue(ev_b2.get("addressed"))
 
+    def test_13_commons_opaque_ids_structured_reply_to_and_legacy_compat(self):
+        import re
+        from types import SimpleNamespace
+        from harness_agent import host
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        commons = CommonsSpace(Path(self.tmp.name) / "commons_reply")
+        commons.start()
+        self.closables.append(commons)
+
+        # 1. New message IDs are opaque 16-char lowercase hex (never floor-like m1-...).
+        m1 = commons.post_message("lounge", "Here is the first proposal\nwith a second line.", sender_id="alpha", sender_name="Alpha")
+        self.assertRegex(m1["id"], r"^[0-9a-f]{16}$")
+        self.assertFalse(m1["id"].startswith("m1-"))
+
+        # 2. Structured reply_to resolves target and persists reply_preview.
+        m2 = commons.post_message("lounge", "Agree with this direction.", sender_id="beta", sender_name="Beta", reply_to=m1["id"])
+        self.assertRegex(m2["id"], r"^[0-9a-f]{16}$")
+        self.assertEqual(m2["reply_to"], m1["id"])
+        self.assertEqual(m2["reply_preview"]["id"], m1["id"])
+        self.assertEqual(m2["reply_preview"]["sender"], "alpha")
+        self.assertEqual(m2["reply_preview"]["name"], "Alpha")
+        self.assertEqual(m2["reply_preview"]["excerpt"], "Here is the first proposal with a second line.")
+
+        # Re-read from persisted JSONL confirms reply_to + reply_preview survived disk serialization.
+        msgs = commons.read_room("lounge")["messages"]
+        reloaded = next(m for m in msgs if m["id"] == m2["id"])
+        self.assertEqual(reloaded["reply_to"], m1["id"])
+        self.assertEqual(reloaded["reply_preview"]["name"], "Alpha")
+
+        # 3. Unknown reply_to raises ValueError (and host API converts it to Problem code="bad_reply").
+        with self.assertRaises(ValueError):
+            commons.post_message("lounge", "orphan reply", sender_id="beta", sender_name="Beta", reply_to="nonexistent")
+
+        ident = Identity("reply-bot")
+        ident.rename("ReplyBot")
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        life.paused = True
+        life.start()
+        self.closables.append(life)
+        life.attach_commons(commons)
+        _wait_for(lambda: life.places["commons"].online)
+
+        class _FakeService:
+            def life(self, name):
+                return life
+
+            def get_commons(self):
+                return commons
+
+        srv = SimpleNamespace(background={"agent": _FakeService()})
+        c_reply = host.commons(srv, {"action": "send", "room": "lounge", "text": "Owner follow-up", "reply_to": m1["id"]})
+        self.assertTrue(c_reply["ok"])
+        self.assertEqual(c_reply["message"]["reply_to"], m1["id"])
+        self.assertEqual(c_reply["message"]["reply_preview"]["name"], "Alpha")
+
+        from harness.problems import Problem
+        with self.assertRaises(Problem) as bad_ctx:
+            host.commons(srv, {"action": "send", "room": "lounge", "text": "Bad", "reply_to": "missing-id"})
+        self.assertEqual(bad_ctx.exception.code, "bad_reply")
+
+        # 4. Agent life.commons_action(op="send", reply_to=...) forwards reply_to and broadcasts via ASP.
+        act_res = life.commons_action("main", {"op": "send", "room": "lounge", "text": "Agent reply", "reply_to": m2["id"]})
+        self.assertTrue(act_res.get("ok"), act_res)
+        self.assertEqual(act_res["message"]["reply_to"], m2["id"])
+        self.assertEqual(act_res["message"]["reply_preview"]["name"], "Beta")
+        _wait_for(
+            lambda: any(
+                (r.get("data") or {}).get("id") == act_res["message"]["id"]
+                and (r.get("data") or {}).get("reply_to") == m2["id"]
+                for r in life.chats.read("place-commons-room-lounge", limit=None)
+            ),
+            timeout=10.0,
+        )
+
+        # 5. Legacy m{seq}-{ms} message IDs already in JSONL remain replyable and reactable.
+        legacy_row = {"record": "message", "seq": 99, "id": "m1-20979", "room": "lounge", "sender": "old", "name": "OldBot", "text": "Legacy floor message", "time": 1.0, "reactions": []}
+        with (commons.root / "rooms" / "lounge.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(legacy_row) + "\n")
+        commons_reloaded = CommonsSpace(commons.root)
+        self.closables.append(commons_reloaded)
+        reply_legacy = commons_reloaded.post_message("lounge", "Replying to legacy", sender_id="alpha", sender_name="Alpha", reply_to="m1-20979")
+        self.assertEqual(reply_legacy["reply_to"], "m1-20979")
+        self.assertEqual(reply_legacy["reply_preview"]["name"], "OldBot")
+        reacted = commons_reloaded.add_reaction("lounge", "👍", message_id="m1-20979", sender_id="alpha", sender_name="Alpha")
+        self.assertEqual(reacted["message_id"], "m1-20979")
+
 
 if __name__ == "__main__":
     import unittest

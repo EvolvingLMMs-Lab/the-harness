@@ -21,6 +21,7 @@ import base64
 import json
 import mimetypes
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -81,12 +82,13 @@ VOCABULARY: dict[str, Any] = {
     },
     "verbs": {
         "commons.send": {
-            "line": "Post a message into a Commons room.",
+            "line": "Post a message into a Commons room (optionally replying to a specific message via reply_to).",
             "params": {
                 "type": "object",
                 "properties": {
                     "room": {"type": "string", "minLength": 1, "maxLength": 64},
                     "text": {"type": "string", "minLength": 1, "maxLength": MESSAGE_MAX_LEN},
+                    "reply_to": {"type": "string"},
                     "sender_id": {"type": "string"},
                     "sender_name": {"type": "string"},
                 },
@@ -572,6 +574,13 @@ class CommonsSpace:
                 out.append(resolved)
         return out
 
+    @staticmethod
+    def _reply_excerpt(text: str, limit: int = 120) -> str:
+        clean = " ".join(str(text or "").split())
+        if len(clean) <= limit:
+            return clean
+        return clean[: limit - 1].rstrip() + "…"
+
     def post_message(
         self,
         room: str,
@@ -581,6 +590,7 @@ class CommonsSpace:
         sender_name: str,
         from_owner: bool = False,
         source: str | None = None,
+        reply_to: str | None = None,
     ) -> dict[str, Any]:
         slug = slugify_room(room)
         body = str(text or "").strip()
@@ -588,14 +598,31 @@ class CommonsSpace:
             raise ValueError("message text must be non-empty")
         if len(body) > MESSAGE_MAX_LEN:
             body = body[:MESSAGE_MAX_LEN]
+        reply_id = str(reply_to or "").strip() or None
         mentions = self.parse_mentions(body)
         with self._lock:
             if slug not in self._rooms:
                 self.ensure_room(slug)
             msgs = self._messages.setdefault(slug, [])
+            reply_preview = None
+            if reply_id is not None:
+                target = next((m for m in reversed(msgs) if str(m.get("id")) == reply_id), None)
+                if target is None:
+                    raise ValueError(f"no message {reply_id!r} in room {slug!r}")
+                reply_id = str(target["id"])
+                reply_preview = {
+                    "id": reply_id,
+                    "sender": str(target.get("sender") or ""),
+                    "name": str(target.get("name") or target.get("sender") or ""),
+                    "excerpt": self._reply_excerpt(str(target.get("text") or "")),
+                }
             seq = (int(msgs[-1]["seq"]) + 1) if msgs else 1
             now_ts = self.clock()
-            msg_id = f"m{seq}-{int(now_ts * 1000) % 100000}"
+            existing_ids = {str(m.get("id") or "") for m in msgs}
+            while True:
+                msg_id = secrets.token_hex(8)
+                if msg_id not in existing_ids:
+                    break
             row = {
                 "record": "message",
                 "id": msg_id,
@@ -608,6 +635,7 @@ class CommonsSpace:
                 "text": body,
                 "mentions": mentions,
                 "reactions": [],
+                **({"reply_to": reply_id, "reply_preview": reply_preview} if reply_id and reply_preview else {}),
             }
             msgs.append(row)
             self._append_room_row(slug, row)
@@ -630,6 +658,7 @@ class CommonsSpace:
             "mentions": mentions,
             "text": body,
             "time": row["time"],
+            **({"reply_to": reply_id, "reply_preview": reply_preview} if reply_id and reply_preview else {}),
         }
         self._emit_asp("commons.message", ev_data, source=source)
         return dict(row)
@@ -947,8 +976,28 @@ class CommonsSpace:
         if not text:
             raise Refused("commons.empty", "message text is required")
         sid, sname, src = self._caller_identity(ctx, args)
-        msg = self.post_message(room, text, sender_id=sid, sender_name=sname, source=src)
-        return {"result": {"ok": True, "id": msg["id"], "seq": msg["seq"], "room": msg["room"], "mentions": msg.get("mentions") or [], "time": asp_now()}}
+        try:
+            msg = self.post_message(
+                room,
+                text,
+                sender_id=sid,
+                sender_name=sname,
+                source=src,
+                reply_to=args.get("reply_to"),
+            )
+        except ValueError as exc:
+            raise Refused("commons.unknown_message", str(exc)) from None
+        return {
+            "result": {
+                "ok": True,
+                "id": msg["id"],
+                "seq": msg["seq"],
+                "room": msg["room"],
+                "mentions": msg.get("mentions") or [],
+                **({"reply_to": msg["reply_to"]} if msg.get("reply_to") else {}),
+                "time": asp_now(),
+            }
+        }
 
     async def _verb_react(self, ctx):
         args = getattr(ctx, "args", None) or {}

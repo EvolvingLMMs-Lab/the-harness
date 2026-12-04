@@ -206,3 +206,19 @@ describe('Commons scroll persistence and Jump-to-latest state machine', () => {
         assert.equal(st.unseen, true)
     })
 })
+
+describe('Commons structured reply_to UI contracts', () => {
+    it('commons.js wires hover Reply button, clickable quote bar, composer reply slot, and jump-to-message', () => {
+        const js = readFileSync(join(__dirname, 'commons.js'), 'utf8')
+        const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
+        assert.match(js, /data-act="commons-reply"/)
+        assert.match(js, /data-act="commons-reply-cancel"/)
+        assert.match(js, /data-act="commons-jump-msg"/)
+        assert.match(js, /class="cm-reply-ref"/)
+        assert.match(js, /class="cm-reply-slot"/)
+        assert.match(js, /reply_to:\s*pendingReply\.id/)
+        assert.match(css, /\.cm-reply-ref\s*\{/)
+        assert.match(css, /\.cm-reply-bar\s*\{/)
+        assert.match(css, /\.cm-msg-flash\s*\{/)
+    })
+})

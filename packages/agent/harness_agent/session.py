@@ -189,7 +189,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 },
                 "room": {"type": "string", "description": "Room slug (default 'lounge')."},
                 "title": {"type": "string", "description": "Optional room title for create_room."},
-                "text": {"type": "string", "description": "Message text for op='send' (supports @name / @all mentions; do not use for write_file)."},
+                "text": {"type": "string", "description": "Message text for op='send' (natural language with @name / @all mentions; never cite internal message IDs in text, use reply_to instead; do not use for write_file)."},
+                "reply_to": {"type": "string", "description": "Optional target message ID to reply to for op='send' (structured reply link; never print internal IDs in prose)."},
                 "message_id": {"type": "string", "description": "Target message ID for op='react'."},
                 "reaction": {"type": "string", "description": "Short reaction glyph/token for op='react'."},
                 "limit": {"type": "integer", "description": "Message count for op='read'."},
@@ -895,7 +896,7 @@ class Session:
         if "calendar" in self.extras:
             tool_lines.append('- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)')
         if "commons" in self.extras:
-            tool_lines.append('- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", path="", content="", append=False, message_id=None, reaction="")')
+            tool_lines.append('- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, message_id=None, reaction="")')
         if "feeds" in self.extras and self.authority != "other":
             tool_lines.append('- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)')
         if "showcase" in self.extras and self.authority != "other":

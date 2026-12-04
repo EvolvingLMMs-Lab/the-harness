@@ -921,11 +921,12 @@ def own(server, body):
 
 
 def approvals(server, body):
-    """GET: the requests waiting for the owner; POST {code, accept, reason, scope}: the owner's answer
+    """GET: the requests waiting for the owner; POST {id|code, accept, reason, scope}: the owner's answer
     (the first answer wins; a later one is "handled elsewhere")."""
     found = _life(server, body)
-    if body.get("code") is not None and not isinstance(body.get("code"), list):
-        return found.approvals.answer(body["code"], bool(body.get("accept")), str(body.get("reason") or ""),
+    req_key = body.get("id") if body.get("id") is not None else body.get("code")
+    if req_key is not None and not isinstance(req_key, list):
+        return found.approvals.answer(req_key, bool(body.get("accept")), str(body.get("reason") or ""),
                                       by="app", scope=str(body.get("scope") or "once"))
     return {"pending": found.approvals.pending()}
 
@@ -1309,7 +1310,17 @@ def commons(server, body):
         if not text:
             raise Problem("message text is required", "type a message to post in Commons", code="empty_message")
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
-        msg = space.post_message(room, text, sender_id="owner", sender_name=owner_name, from_owner=True)
+        try:
+            msg = space.post_message(
+                room,
+                text,
+                sender_id="owner",
+                sender_name=owner_name,
+                from_owner=True,
+                reply_to=body.get("reply_to"),
+            )
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing message to reply to", code="bad_reply") from None
         return {"ok": True, "message": msg}
     if action == "react":
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"

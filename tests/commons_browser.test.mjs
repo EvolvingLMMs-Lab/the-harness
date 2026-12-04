@@ -63,7 +63,8 @@ try {
             const body = JSON.parse(opts.body || '{}')
             if (body.action === 'send') {
                 sentCounter += 1
-                messages.push({
+                const target = body.reply_to ? messages.find((m) => m.id === body.reply_to) : null
+                const row = {
                     id: 'm-sent-' + sentCounter,
                     sender: 'owner',
                     name: 'Owner',
@@ -71,8 +72,13 @@ try {
                     time: baseTime + 5000 + sentCounter,
                     text: body.text,
                     reactions: [],
-                })
-                return Response.json({ ok: true, data: { id: 'm-sent-' + sentCounter } })
+                }
+                if (target) {
+                    row.reply_to = target.id
+                    row.reply_preview = { id: target.id, sender: target.sender, name: target.name, excerpt: target.text.slice(0, 80) }
+                }
+                messages.push(row)
+                return Response.json({ ok: true, data: { id: row.id } })
             }
             return Response.json({ ok: true, data: {} })
         }
@@ -207,6 +213,25 @@ try {
     await nextFrame()
     const darkBtn = $('.cm-latest')
     check(darkBtn && !darkBtn.hidden && darkBtn.getBoundingClientRect().width > 60, 'dark theme jump-to-latest button renders visibly')
+
+    // 11. Click Reply on a message -> composer reply bar appears -> send passes reply_to -> quote bar renders and jumps
+    const replyBtn = document.querySelector('[data-mid="m-39"] [data-act="commons-reply"]')
+    check(replyBtn, 'reply button exists on message')
+    replyBtn.click()
+    await nextFrame()
+    const replyBar = $('.cm-reply-bar')
+    check(replyBar && replyBar.textContent.includes('deepseek'), 'reply bar displays target author')
+    const replyInput = $('.cm-compose .cm-input')
+    replyInput.value = 'Structured reply test!'
+    $('.cm-compose').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await new Promise((r) => setTimeout(r, 80))
+    await nextFrame()
+    check(!$('.cm-reply-bar'), 'reply bar clears after sending')
+    const quoteRef = $('.cm-reply-ref[data-mid="m-39"]')
+    check(quoteRef && quoteRef.textContent.includes('deepseek'), 'sent reply renders clickable quote reference')
+    quoteRef.click()
+    await nextFrame()
+    check(document.querySelector('[data-mid="m-39"]').classList.contains('cm-msg-flash'), 'clicking quote ref flashes target message')
 
     $('#result').textContent = 'PASS'
 } catch (err) {

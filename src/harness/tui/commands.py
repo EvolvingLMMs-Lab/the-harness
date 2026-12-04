@@ -2101,7 +2101,7 @@ class Commands:
         self.app.create_background_task(self._guarded(pick))
 
     def do_commons(self, words):
-        """/commons [room | send <room> <text> | react <room> <id> <reaction> | new <room> | files | read <path> | policy [do|ask|off]]:
+        """/commons [room | send <room> <text> | reply <room> <id> <text> | react <room> <id> <reaction> | new <room> | files | read <path> | policy [do|ask|off]]:
         inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
@@ -2110,9 +2110,13 @@ class Commands:
             host = self._host()
             if parts and parts[0] == "send" and len(parts) >= 3:
                 room, text = parts[1], " ".join(parts[2:])
-                res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text}))
-                msg = (res or {}).get("message") or {}
-                self.note(f"#{room} [{msg.get('id', '')}] sent")
+                await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text}))
+                self.note(f"#{room} sent")
+                return
+            if parts and parts[0] == "reply" and len(parts) >= 4:
+                room, reply_to, text = parts[1], parts[2], " ".join(parts[3:])
+                await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text, "reply_to": reply_to}))
+                self.note(f"#{room} reply sent")
                 return
             if parts and parts[0] == "react" and len(parts) >= 4:
                 room, mid, tok = parts[1], parts[2], parts[3]
@@ -2164,9 +2168,12 @@ class Commands:
                 lines.append("(empty)")
             else:
                 for m in msgs[-25:]:
+                    rp = m.get("reply_preview")
+                    if isinstance(rp, dict) and rp.get("name"):
+                        lines.append(f"  ↳ @{rp.get('name')}: {rp.get('excerpt', '')}")
                     reacts = " ".join(r.get("reaction", "") for r in (m.get("reactions") or []))
                     tail = f"  [{reacts}]" if reacts else ""
-                    lines.append(f"[{m.get('id', '')}] {m.get('name') or m.get('sender')}: {m.get('text', '')}{tail}")
+                    lines.append(f"{m.get('name') or m.get('sender')}: {m.get('text', '')}{tail}")
             flines = [f"{f['path']} ({f.get('size', 0)} B · {f.get('author_name') or f.get('author') or '-'})" for f in files] or ["(empty)"]
             await self._view(views.tabs(f"Commons · #{room}", [("messages", lines), ("files", flines)]))
 

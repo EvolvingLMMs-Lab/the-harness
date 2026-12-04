@@ -3877,13 +3877,18 @@ class Life:
             place_obj = self.places.get("commons")
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
-            msg = self.commons_space.post_message(
-                commons_room,
-                text,
-                sender_id=self.identity.id,
-                sender_name=self.identity.name,
-                source=src,
-            )
+            reply_to = request.get("reply_to") if isinstance(request, dict) else None
+            try:
+                msg = self.commons_space.post_message(
+                    commons_room,
+                    text,
+                    sender_id=self.identity.id,
+                    sender_name=self.identity.name,
+                    source=src,
+                    reply_to=reply_to,
+                )
+            except ValueError as err:
+                return {"error": str(err)}
             row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
             if session is not None:
                 session._wake_sent_texts.append(text)
@@ -4110,13 +4115,17 @@ class Life:
             )
             if denied:
                 return {"error": denied}
-            msg = self.commons_space.post_message(
-                room,
-                text,
-                sender_id=self.identity.id,
-                sender_name=self.identity.name,
-                source=src,
-            )
+            try:
+                msg = self.commons_space.post_message(
+                    room,
+                    text,
+                    sender_id=self.identity.id,
+                    sender_name=self.identity.name,
+                    source=src,
+                    reply_to=req.get("reply_to"),
+                )
+            except ValueError as err:
+                return {"error": str(err)}
             return {"ok": True, "message": msg}
         if op == "react":
             if session is not None and getattr(session, "_silent_only", False):

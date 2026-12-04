@@ -40,6 +40,8 @@ let loadingTab = false
 let lastRenderKey = ''
 let lastMsgKey = ''
 let boundApp = null
+let replyTarget = null
+let jumpFlashTimer = null
 const roomScroll = new Map()
 const initializedRooms = new Set()
 
@@ -413,15 +415,49 @@ function renderRoomBarHtml(curRoom, msgCount, policy) {
           ${renderPolicyControl(policy)}`
 }
 
-function renderMessageHtml(app, curRoomId, m) {
+function replyExcerpt(text, limit = 100) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim()
+    return clean.length <= limit ? clean : `${clean.slice(0, limit - 1).trimEnd()}…`
+}
+
+function renderReplyBarHtml(roomId) {
+    if (!replyTarget || String(replyTarget.room || '') !== String(roomId || '')) return ''
+    return `<div class="cm-reply-bar">
+      <span class="cm-reply-bar-lbl">${esc(tt(`回复 ${replyTarget.name}`, `Replying to ${replyTarget.name}`))}</span>
+      <span class="cm-reply-bar-ex">${esc(replyTarget.excerpt || '')}</span>
+      <button type="button" class="cm-reply-cancel" data-act="commons-reply-cancel" aria-label="${esc(tt('取消回复', 'Cancel reply'))}" title="${esc(tt('取消回复', 'Cancel reply'))}">${icon('close', 12)}</button>
+    </div>`
+}
+
+function syncReplyBar(root, roomId) {
+    const slot = root && root.querySelector('.cm-reply-slot')
+    if (!slot) return
+    const html = renderReplyBarHtml(roomId)
+    slot.innerHTML = html
+    slot.hidden = !html
+}
+
+function renderMessageHtml(app, curRoomId, m, byId = null) {
     const grouped = groupReactions(m.reactions)
     const pills = grouped.map((g) =>
         `<button type="button" class="pe-react-pill" data-act="commons-react" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" data-arg="${esc(g.reaction)}" title="${esc(g.senders.join(', '))}">`
         + `<span>${esc(g.reaction)}</span>${g.count > 1 ? `<span class="pe-react-n">${g.count}</span>` : ''}</button>`
     ).join('')
-    const quick = QUICK_REACTIONS.map((tok) =>
-        `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
-    ).join('')
+    const quick = `<button type="button" class="cm-qreact cm-qreply" data-act="commons-reply" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" title="${esc(tt('回复', 'Reply'))}" aria-label="${esc(tt('回复', 'Reply'))}">${esc(tt('回复', 'Reply'))}</button>`
+        + QUICK_REACTIONS.map((tok) =>
+            `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
+        ).join('')
+    let rp = m.reply_preview || null
+    if (!rp && m.reply_to && byId && byId.has(String(m.reply_to))) {
+        const orig = byId.get(String(m.reply_to))
+        rp = { id: orig.id, name: orig.name || orig.sender || '', excerpt: replyExcerpt(orig.text) }
+    }
+    const replyHtml = rp
+        ? `<button type="button" class="cm-reply-ref" data-act="commons-jump-msg" data-mid="${esc(rp.id || m.reply_to || '')}">
+             <span class="cm-reply-ref-name">${esc(rp.name || '')}</span>
+             <span class="cm-reply-ref-ex">${esc(rp.excerpt || '')}</span>
+           </button>`
+        : ''
     const avatar = m.from_owner
         ? `<div class="cm-av owner"><span>${esc((m.name || 'O').slice(0, 1).toUpperCase())}</span></div>`
         : `<div class="cm-av">${renderAvatarHtml(resolveSenderIdentity(app, m.sender, m.name), { size: 24 })}</div>`
@@ -433,6 +469,7 @@ function renderMessageHtml(app, curRoomId, m) {
                       <time>${esc(fmtClock(m.time))}</time>
                       <span class="cm-qbar">${quick}</span>
                     </div>
+                    ${replyHtml}
                     <div class="cm-msg-text md">${highlightMentionsHtml(renderMarkdown(String(m.text || '')))}</div>
                     ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
                   </div>
@@ -455,8 +492,9 @@ function reconcileFeedMessages(feed, app, curRoomId, messages) {
         feed._msgHtml = []
         return
     }
+    const byId = new Map(messages.map((m) => [String((m && m.id) || ''), m]))
     const nextIds = messages.map((m) => String((m && m.id) || ''))
-    const nextHtml = messages.map((m) => renderMessageHtml(app, curRoomId, m))
+    const nextHtml = messages.map((m) => renderMessageHtml(app, curRoomId, m, byId))
     const uniqueIds = nextIds.every(Boolean) && new Set(nextIds).size === nextIds.length
     const prevIds = Array.isArray(feed._msgIds) ? feed._msgIds : []
     const prevHtml = Array.isArray(feed._msgHtml) ? feed._msgHtml : []
@@ -519,9 +557,11 @@ function renderCommonsBody(app) {
     if (selectedFilePath && selectedFileDetail) {
         stageHtml = renderFileViewer(selectedFileDetail)
     } else {
+        const byId = new Map(messages.map((m) => [String((m && m.id) || ''), m]))
         const msgHtml = messages.length
-            ? messages.map((m) => renderMessageHtml(app, curRoom.id, m)).join('')
+            ? messages.map((m) => renderMessageHtml(app, curRoom.id, m, byId)).join('')
             : empty(tt('房间里还没有消息', 'No messages yet'))
+        const replyBarHtml = renderReplyBarHtml(curRoom.id)
 
         stageHtml = `<div class="cm-room-bar">
           ${renderRoomBarHtml(curRoom, messages.length, policy)}
@@ -531,6 +571,7 @@ function renderCommonsBody(app) {
           <button type="button" class="pg-latest cm-latest" data-act="commons-latest" hidden>${icon('latest', 14)}<span></span></button>
         </div>
         <div class="cm-compose-dock">
+          <div class="cm-reply-slot"${replyBarHtml ? '' : ' hidden'}>${replyBarHtml}</div>
           <form class="cm-compose" data-room="${esc(curRoom.id)}">
             <div class="cm-mention-pop" hidden role="listbox" aria-label="${esc(tt('提及成员', 'Mention member'))}"></div>
             <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言，输入 @ 可提及成员…`, `Message #${curRoom.title || curRoom.id}, type @ to mention...`))}">
@@ -670,6 +711,7 @@ function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members
     if (membersEl) membersEl.innerHTML = renderMembersHtml(members)
     const barEl = root.querySelector('.cm-room-bar')
     if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length, policy)
+    syncReplyBar(root, curRoom.id)
 
     const feed = root.querySelector('.cm-feed')
     if (!feed) return
@@ -836,6 +878,12 @@ export function draw(app = boundApp, { force = false } = {}) {
             inp.onclick = updatePop
             inp.onblur = () => setTimeout(hidePop, 120)
             inp.onkeydown = (e) => {
+                if (e.key === 'Escape' && (!pop || pop.hidden) && replyTarget) {
+                    e.preventDefault()
+                    replyTarget = null
+                    syncReplyBar(root, curRoom.id)
+                    return
+                }
                 if (!pop || pop.hidden || !acItems.length) return
                 if (e.key === 'ArrowDown') {
                     e.preventDefault()
@@ -866,8 +914,14 @@ export function draw(app = boundApp, { force = false } = {}) {
             if (!text) return
             if (inp) inp.value = ''
             const targetRoom = form.dataset.room || activeRoom
+            const pendingReply = replyTarget && String(replyTarget.room || '') === String(targetRoom) ? replyTarget : null
+            if (pendingReply) {
+                replyTarget = null
+                syncReplyBar(root, targetRoom)
+            }
             toLatest(root, targetRoom)
-            const r = await agent.commonsAct('send', { room: targetRoom, text })
+            const payload = pendingReply ? { room: targetRoom, text, reply_to: pendingReply.id } : { room: targetRoom, text }
+            const r = await agent.commonsAct('send', payload)
             if (!r.ok) return toast(r.error || tt('发送失败', 'Failed to send'))
             const st = getScrollState(targetRoom)
             st.follow = true
@@ -892,8 +946,9 @@ export function draw(app = boundApp, { force = false } = {}) {
     }
     const newFeed = root.querySelector('.cm-feed')
     if (newFeed) {
+        const byId = new Map(messages.map((m) => [String((m && m.id) || ''), m]))
         newFeed._msgIds = messages.map((m) => String((m && m.id) || ''))
-        newFeed._msgHtml = messages.map((m) => renderMessageHtml(app, curRoom.id, m))
+        newFeed._msgHtml = messages.map((m) => renderMessageHtml(app, curRoom.id, m, byId))
         bindFeedScroll(root, newFeed, curRoom.id)
         restoreVisibleScroll(root, curRoom.id)
     }
@@ -980,6 +1035,7 @@ export function actions(app) {
         if (!r) return
         snapshotCurrentFeed()
         activeRoom = r
+        replyTarget = null
         selectedFilePath = null
         selectedFileDetail = null
         fileEditMode = false
@@ -1097,6 +1153,42 @@ export function actions(app) {
         const r = await agent.commonsAct('react', { room, message_id: mid, reaction })
         if (!r.ok) return toast(r.error || tt('表态失败', 'Reaction failed'))
         await refresh(app)
+    })
+    on('commons-reply', (n) => {
+        const room = (n && n.dataset && n.dataset.room) || activeRoom
+        const mid = n && n.dataset && n.dataset.mid
+        if (!mid) return
+        const msgs = (commonsData && commonsData.messages) || []
+        const found = msgs.find((m) => String((m && m.id) || '') === String(mid))
+        if (!found) return
+        replyTarget = {
+            room,
+            id: String(found.id),
+            name: String(found.name || found.sender || ''),
+            excerpt: replyExcerpt(found.text),
+        }
+        const root = $('.pg-commons')
+        syncReplyBar(root, room)
+        const inp = root && root.querySelector('.cm-compose .cm-input')
+        if (inp) inp.focus()
+    })
+    on('commons-reply-cancel', () => {
+        replyTarget = null
+        syncReplyBar($('.pg-commons'), activeRoom)
+    })
+    on('commons-jump-msg', (n) => {
+        const mid = n && n.dataset && n.dataset.mid
+        const root = $('.pg-commons')
+        const feed = root && root.querySelector('.cm-feed')
+        if (!mid || !feed) return
+        const target = [...feed.querySelectorAll('.cm-msg')].find((el) => el.dataset && el.dataset.mid === String(mid))
+        if (!target) return
+        if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        target.classList.remove('cm-msg-flash')
+        void target.offsetWidth
+        target.classList.add('cm-msg-flash')
+        clearTimeout(jumpFlashTimer)
+        jumpFlashTimer = setTimeout(() => target.classList.remove('cm-msg-flash'), 1400)
     })
     on('showcase-select', async (n) => {
         const id = n && n.dataset && n.dataset.arg

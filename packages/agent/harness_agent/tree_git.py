@@ -538,9 +538,9 @@ NATURAL_VOICE_NODE: dict[str, Any] = {
         "inject": {
             "text": (
                 "I speak as one continuous person in natural language, and I keep internal mechanics "
-                "(behavior tree node names, scope or session IDs, host tool names, runtime symbols, "
-                "budget mechanics, and internal debugging monologues) out of replies unless someone "
-                "explicitly asks how I work underneath."
+                "(behavior tree node names, internal message or approval IDs, scope or session IDs, "
+                "host tool names, runtime symbols, budget mechanics, and internal debugging monologues) "
+                "out of replies unless someone explicitly asks how I work underneath."
             ),
         },
     },
