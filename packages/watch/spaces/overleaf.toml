@@ -1,0 +1,36 @@
+# A space this package serves: `python -m harness.space.serve overleaf --config FILE` runs it
+# (signed in through git's credential helper), and a conversation enters it with
+# `--workspace space --space ADDRESS`.
+line = "Overleaf projects: new commits, who made them and the files they touched, through git"
+entry = "harness_watch.overleaf:main"
+
+[channel]
+name = { en = "Overleaf", zh = "Overleaf" }
+about = { en = "New commits on your Overleaf projects, through Overleaf's git integration", zh = "通过 Overleaf 的 git 集成，告诉你 Overleaf 项目的新提交" }
+serve = ["--config", "{config}", "--wake", "{wake}", "--projects", "{projects}"]
+
+[[channel.fields]]
+id = "projects"
+kind = "text"
+required = true
+label = { en = "Projects", zh = "项目" }
+help = { en = "Project ids or links, separated by commas; name one as name=id", zh = "项目 id 或链接，用逗号分隔；可以写成 名字=id" }
+
+[[channel.fields]]
+id = "wake"
+kind = "choice"
+label = { en = "Wake the agent for", zh = "哪些变化唤醒 agent" }
+help = { en = "Every change is recorded; only these wake the model", zh = "每次变化都会记录，只有这些会唤醒模型" }
+default = "all"
+choices = [
+    { value = "all", en = "Every new commit", zh = "每次新提交" },
+    { value = "off", en = "None: record only", zh = "都不唤醒，只记录" },
+]
+
+[channel.login]
+text = { en = "It reads your projects through git: run `git clone https://git@git.overleaf.com/<project id>` once with an Overleaf git token as the password, so your credential helper keeps it.", zh = "它通过 git 读取项目：先用 Overleaf 的 git token 作密码运行一次 `git clone https://git@git.overleaf.com/<项目 id>`，让凭据助手记住它。" }
+verb = "overleaf.login"
+online = "overleaf.online"
+
+[channel.messages]
+event = "overleaf.changed"

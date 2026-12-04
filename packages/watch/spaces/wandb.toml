@@ -1,0 +1,35 @@
+# A space this package serves: `python -m harness.space.serve wandb --config FILE` runs it
+# (signed in with `wandb login`), and a conversation enters it with `--workspace space --space ADDRESS`.
+line = "Weights & Biases runs that finished, failed, crashed or were killed"
+entry = "harness_watch.wandb:main"
+
+[channel]
+name = { en = "Weights & Biases", zh = "Weights & Biases" }
+about = { en = "Runs of your W&B projects as they end, with the key `wandb login` keeps", zh = "你的 W&B 项目中结束的运行，使用 `wandb login` 保存的 key" }
+serve = ["--config", "{config}", "--wake", "{wake}", "--entity", "{entity}"]
+
+[[channel.fields]]
+id = "entity"
+kind = "text"
+label = { en = "Entity", zh = "Entity" }
+help = { en = "The user or team whose projects to watch; empty for your own", zh = "要看哪个用户或团队的项目；留空就是你自己" }
+
+[[channel.fields]]
+id = "wake"
+kind = "choice"
+label = { en = "Wake the agent for", zh = "哪些运行唤醒 agent" }
+help = { en = "Every ended run is recorded; only these wake the model", zh = "每个结束的运行都会记录，只有这些会唤醒模型" }
+default = "failed"
+choices = [
+    { value = "failed", en = "A run that failed or crashed", zh = "失败或崩溃的运行" },
+    { value = "all", en = "Every run that ends", zh = "每个结束的运行" },
+    { value = "off", en = "None: record only", zh = "都不唤醒，只记录" },
+]
+
+[channel.login]
+text = { en = "It reads your runs with your W&B key: run `wandb login` once if it is not signed in.", zh = "它用你的 W&B key 读取运行：如果还没登录，先运行一次 `wandb login`。" }
+verb = "wandb.login"
+online = "wandb.online"
+
+[channel.messages]
+event = "wandb.run"
