@@ -736,6 +736,7 @@ class PolicyCompiler:
         changed_count = 0
         undetermined_count = 0
         missing_facts: set[str] = set()
+        owner_events_in_sample = 0
         owner_events_affected = 0
         newly_absorbed_count = 0
         newly_woken_count = 0
@@ -748,6 +749,8 @@ class PolicyCompiler:
             ev_kind = str(row.get("event_kind") or "")
             data = row.get("data") if isinstance(row.get("data"), dict) else {}
             owner_row = is_owner_row(row)
+            if owner_row:
+                owner_events_in_sample += 1
             is_direct_owner_event = bool(
                 ev_kind == "owner.message"
                 or row.get("scope") == "owner"
@@ -872,12 +875,17 @@ class PolicyCompiler:
             if isinstance(after_canary, dict) and isinstance(after_canary.get("answer"), dict)
             else None
         )
-        owner_message_protected = bool(
+        direct_owner_message_protected = bool(
             isinstance(after_canary, dict)
             and after_canary.get("node") == "owner_message"
             and isinstance(after_canary_wake, dict)
             and after_canary_wake.get("whose") == "owner"
         )
+        owner_message_protected = bool(
+            direct_owner_message_protected and owner_events_affected == 0
+        )
+        owner_changes = [c for c in changes if c.get("from_owner")]
+        non_owner_changes = [c for c in changes if not c.get("from_owner")]
 
         return {
             "preview": True,
@@ -889,12 +897,15 @@ class PolicyCompiler:
             "changed_count": changed_count,
             "undetermined_count": undetermined_count,
             "missing_facts": sorted(missing_facts),
+            "owner_events_in_sample": owner_events_in_sample,
             "owner_events_affected": owner_events_affected,
+            "direct_owner_message_protected": direct_owner_message_protected,
             "owner_message_protected": owner_message_protected,
             "newly_absorbed_count": newly_absorbed_count,
             "newly_woken_count": newly_woken_count,
             "newly_skill_count": newly_skill_count,
-            "changes": changes[-10:],
+            "changes": owner_changes + non_owner_changes[-10:],
+            "non_owner_changes_truncated": len(non_owner_changes) > 10,
             "rollback_op": "git_revert",
         }
 

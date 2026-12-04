@@ -243,6 +243,173 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_preview_evolve_truthful_owner_protection_sample_count_and_untruncated_owner_changes(self):
+        clock = Clock(start=1_796_400_000.0)
+        life = self._life(clock=clock)
+        try:
+            life.places["commons"] = type(
+                "FakeSpacePlace",
+                (),
+                {
+                    "id": "commons",
+                    "kind": "space",
+                    "row": {"id": "commons", "proactive": "do"},
+                    "close": lambda self: None,
+                },
+            )()
+            base_facts = {
+                "asleep": False,
+                "paused": False,
+                "pace_ok": True,
+                "proactive_mode": "on",
+                "learning_mode": "on",
+                "chat_busy": False,
+                "place_thread_busy": False,
+                "owner_active": False,
+                "working_in": [],
+                "chat_others": True,
+                "chat_place": "commons",
+            }
+            # 0. Empty trace corpus distinguishes 0 owner events in sample from N owner events unaffected.
+            prev_empty = life.tree_evolve(
+                "main",
+                {
+                    "op": "preview",
+                    "name": "mute_lounge_empty_sample",
+                    "about": "mute lounge on empty trace",
+                    "when": {"event": "commons.message", "place": "commons"},
+                    "do": {"nothing": True},
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                },
+            )
+            self.assertTrue(prev_empty["valid"])
+            self.assertIs(prev_empty["direct_owner_message_protected"], True)
+            self.assertIs(prev_empty["owner_message_protected"], True)
+            self.assertEqual(prev_empty["owner_events_in_sample"], 0)
+            self.assertEqual(prev_empty["owner_events_affected"], 0)
+            self.assertFalse(prev_empty["non_owner_changes_truncated"])
+
+            # Seed 8 owner messages interspersed before/during 25 non-owner messages so naive
+            # `changes[-10:]` slicing would truncate owner-affected events behind later peer rows.
+            for idx in range(8):
+                life.compiler.trace.append({
+                    "time": clock.now - 3600 + idx * 30,
+                    "chat": "place-commons-room-lounge",
+                    "place": "commons",
+                    "trigger_node": "unhandled_world",
+                    "event_kind": "commons.message",
+                    "scope": "world",
+                    "addressed": False,
+                    "from_owner": True,
+                    "decision": "replied",
+                    "facts": {**base_facts, "room_from_owner": True},
+                    "data": {"room": "lounge", "owner": True, "sender": "owner", "seq": idx + 1},
+                })
+            for idx in range(25):
+                life.compiler.trace.append({
+                    "time": clock.now - 1800 + idx * 30,
+                    "chat": "place-commons-room-lounge",
+                    "place": "commons",
+                    "trigger_node": "unhandled_world",
+                    "event_kind": "commons.message",
+                    "scope": "world",
+                    "addressed": False,
+                    "decision": "silent_done",
+                    "facts": {**base_facts, "room_from_owner": False},
+                    "data": {"room": "lounge", "owner": False, "sender": "opus", "seq": 100 + idx},
+                })
+
+            # 1. Properly guarded mute (0 affected owner events out of 8 in sample, intact 1:1 canary).
+            prev_safe = life.tree_evolve(
+                "main",
+                {
+                    "op": "preview",
+                    "name": "mute_lounge_peers_only",
+                    "about": "mute non-owner lounge messages",
+                    "when": {
+                        "all": [
+                            {"event": "commons.message", "place": "commons"},
+                            {"not": {"fact": "room_from_owner", "is": True}},
+                        ]
+                    },
+                    "do": {"nothing": True},
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                },
+            )
+            self.assertTrue(prev_safe["valid"])
+            self.assertIs(prev_safe["direct_owner_message_protected"], True)
+            self.assertIs(prev_safe["owner_message_protected"], True)
+            self.assertEqual(prev_safe["owner_events_in_sample"], 8)
+            self.assertEqual(prev_safe["owner_events_affected"], 0)
+            self.assertEqual(prev_safe["changed_count"], 25)
+            self.assertEqual(len(prev_safe["changes"]), 10)
+            self.assertTrue(prev_safe["non_owner_changes_truncated"])
+            self.assertTrue(all(not c.get("from_owner") for c in prev_safe["changes"]))
+
+            # 2. Bare mute on #lounge affects all 8 owner messages + 25 non-owner messages.
+            #    - 1:1 canary stays intact (`direct_owner_message_protected is True`),
+            #    - `owner_message_protected` MUST be False because 8 owner events are affected,
+            #    - ALL 8 owner-affected events appear FIRST in `changes` (never truncated),
+            #      followed by at most 10 most recent non-owner samples.
+            prev_bare = life.tree_evolve(
+                "main",
+                {
+                    "op": "preview",
+                    "name": "mute_lounge_all",
+                    "about": "mute all lounge messages",
+                    "when": {"event": "commons.message", "place": "commons"},
+                    "do": {"nothing": True},
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                },
+            )
+            self.assertTrue(prev_bare["valid"])
+            self.assertIs(prev_bare["direct_owner_message_protected"], True)
+            self.assertIs(prev_bare["owner_message_protected"], False)
+            self.assertEqual(prev_bare["owner_events_in_sample"], 8)
+            self.assertEqual(prev_bare["owner_events_affected"], 8)
+            self.assertEqual(prev_bare["changed_count"], 33)
+            self.assertTrue(prev_bare["non_owner_changes_truncated"])
+
+            changes = prev_bare["changes"]
+            self.assertEqual(len(changes), 18)  # all 8 owner + 10 non-owner
+            owner_slice = changes[:8]
+            non_owner_slice = changes[8:]
+            self.assertTrue(all(c.get("from_owner") is True for c in owner_slice))
+            self.assertTrue(all(not c.get("from_owner") for c in non_owner_slice))
+            # Verify the 10 non-owner samples are the 10 most recent ones.
+            expected_last_non_owner_times = [
+                life.compiler.trace.read()[8 + i]["time"] for i in range(15, 25)
+            ]
+            from harness_agent.policy_compiler import _fmt_trace_time
+
+            self.assertEqual(
+                [c["time"] for c in non_owner_slice],
+                [_fmt_trace_time(t) for t in expected_last_non_owner_times],
+            )
+            # Also verify no-owner-truncation when non-owner <= 10 sets non_owner_changes_truncated=False.
+            prev_noop = life.tree_evolve(
+                "main",
+                {
+                    "op": "preview",
+                    "name": "mute_unrelated_event",
+                    "about": "mute unrelated event",
+                    "when": {"event": "folder.changed", "place": "commons"},
+                    "do": {"nothing": True},
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                },
+            )
+            self.assertIs(prev_noop["direct_owner_message_protected"], True)
+            self.assertIs(prev_noop["owner_message_protected"], True)
+            self.assertEqual(prev_noop["owner_events_in_sample"], 8)
+            self.assertEqual(prev_noop["owner_events_affected"], 0)
+            self.assertFalse(prev_noop["non_owner_changes_truncated"])
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()
