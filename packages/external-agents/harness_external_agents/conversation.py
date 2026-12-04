@@ -23,11 +23,13 @@ from __future__ import annotations
 from base64 import b64encode
 import json
 import mimetypes
+import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
 import threading
 import time
+import tomllib
 from types import SimpleNamespace
 from typing import Any
 
@@ -362,6 +364,7 @@ class AcpConversationRun:
         self._updates: Queue = Queue()
         self._shared_peer: SharedAcpPeer | None = None
         self._peer_scope_key: str | None = None
+        self._restricted_codex_auth_path: Path | None = None
         self._session_id: str | None = None
         self._resumed_remote = False
         self._context_sent: str = ""
@@ -584,20 +587,9 @@ class AcpConversationRun:
         if is_bridge and allowed:
             peer.reply(identifier, result={"action": "accept", "content": {}})
             return
-        if self.authority == "other" or self.shared_room:
-            target = str(
-                hydrated.get("title")
-                or hydrated.get("tool")
-                or hydrated.get("name")
-                or hydrated.get("serverName")
-                or hydrated.get("server")
-                or "MCP tool"
-            )
-            reason = (
-                "beyond its authority"
-                if self.authority == "other"
-                else "shared rooms allow only room and host tools"
-            )
+        if self._is_restricted_session():
+            target = self._tool_refusal_target(hydrated, "MCP tool")
+            reason = self._restricted_refusal_reason()
             with self._lock:
                 self._turn_refusals.append(
                     {
@@ -657,11 +649,33 @@ class AcpConversationRun:
                         parts.append(v.strip())
         return " ".join(parts)
 
+    def _is_restricted_session(self) -> bool:
+        """True in shared multi-participant rooms or non-owner (`authority == 'other'`) sessions."""
+        return bool(self.shared_room or self.authority == "other")
+
+    def _restricted_refusal_reason(self) -> str:
+        return "shared rooms allow only room and host tools" if self.shared_room else "beyond its authority"
+
+    @staticmethod
+    def _tool_refusal_target(tool: dict, default: str = "ACP tool") -> str:
+        return str(
+            tool.get("title")
+            or tool.get("tool")
+            or tool.get("name")
+            or tool.get("serverName")
+            or tool.get("server")
+            or tool.get("kind")
+            or default
+        )
+
     def _is_host_bridge_permission(self, tool: dict) -> bool:
         """True when an ACP permission request targets Harness's own loopback stdio MCP
         bridge (`harness-host`, including `end_turn_silent` and `life.*` host tools).
         Those tools enforce their own authorization inside the host and must not pop
         a redundant outer ACP permission card."""
+        explicit_server = approval.explicit_mcp_server(tool)
+        if explicit_server is not None:
+            return approval.is_host_bridge_server(explicit_server)
         if approval.is_host_bridge_tool(tool):
             return True
         server = self._tool_server
@@ -671,7 +685,7 @@ class AcpConversationRun:
         if not candidates:
             return False
         for mcp_name in list(getattr(server, "_tools", {}).keys()):
-            if mcp_name and mcp_name in candidates:
+            if mcp_name and re.search(rf"(?:^|[^A-Za-z0-9_]){re.escape(mcp_name)}(?:$|[^A-Za-z0-9_])", candidates):
                 return True
         return False
 
@@ -706,9 +720,10 @@ class AcpConversationRun:
             )
             tool = self._hydrate_tool_call(params.get("toolCall") or {}, call_id=params.get("toolCallId"))
             is_bridge, bridge_allowed = self._authorize_host_bridge_tool(tool)
-            if self.authority == "other":
-                # For non-owner shared-space turns, only allow safe chat-scoped host bridge tools;
-                # all privileged host tools and local/external tools remain rejected.
+            if self._is_restricted_session():
+                # In shared rooms or non-owner sessions, explicitly allow ONLY authorized
+                # `harness-host` MCP bridge tools; hard-refuse all local tools and any
+                # external-account / user-global MCP server tools.
                 if is_bridge and bridge_allowed:
                     self._reply_permission(identifier, allow_id)
                 else:
@@ -716,27 +731,15 @@ class AcpConversationRun:
                         self._turn_refusals.append(
                             {
                                 "id": str(tool.get("toolCallId") or identifier),
-                                "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
+                                "target": self._tool_refusal_target(tool, "ACP tool"),
                                 "effect": "",
-                                "reason": "beyond its authority",
+                                "reason": self._restricted_refusal_reason(),
                             }
                         )
                     self._reply_permission(identifier, reject_id)
                 return
             if is_bridge:
                 self._reply_permission(identifier, allow_id)
-                return
-            if self.shared_room:
-                with self._lock:
-                    self._turn_refusals.append(
-                        {
-                            "id": str(tool.get("toolCallId") or identifier),
-                            "target": str(tool.get("title") or tool.get("kind") or "ACP tool"),
-                            "effect": "",
-                            "reason": "shared rooms allow only room and host tools",
-                        }
-                    )
-                self._reply_permission(identifier, reject_id)
                 return
 
             raw_input = tool.get("rawInput")
@@ -828,7 +831,7 @@ class AcpConversationRun:
         Non-Claude ACP agents receive no vendor `_meta`.
         """
         if self._tool_server is None:
-            return {}
+            return session_meta(self.agent, (), restrict_builtin_tools=True) if self._is_restricted_session() else {}
         if self.authority == "other":
             registered = getattr(self._tool_server, "_tools", {})
             return session_meta(
@@ -844,6 +847,177 @@ class AcpConversationRun:
                 restrict_builtin_tools=True,
             )
         return session_meta(self.agent, ("*",))
+
+    def _compute_peer_scope_key(self) -> str | None:
+        """Compute `SharedPeerPool` isolation key. Restricted sessions (`shared_room` or
+        `authority == "other"`) ALWAYS receive a distinct `restricted:` scope key so they
+        never share an ACP peer process with unrestricted private sessions."""
+        if self._is_restricted_session():
+            return f"restricted:{self.directory.resolve()}"
+        has_scoped_tools = bool(self._host_tools or self.workspace_tools)
+        has_connector = bool(self.mcp_servers)
+        return str(self.directory.resolve()) if (has_scoped_tools or has_connector) else None
+
+    def _prepare_restricted_codex_launch(
+        self, argv: list[str], env: dict[str, str]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Isolate Codex ACP from user-global `[mcp_servers.*]`, `[apps.*]`, and `[plugins.*]`
+        in shared/restricted sessions without breaking user authentication.
+
+        - When file-based `auth.json` or an API key env var is available (or no user `~/.codex`
+          exists yet), builds a private per-session `CODEX_HOME` under `self.directory` with a
+          sanitized `config.toml` (stripping external MCP/apps/plugins and preserving safe model
+          preferences) and an owner-only copy of `auth.json` removed on teardown.
+        - When only an OS-keyring login exists (which hashes canonical `CODEX_HOME`), keeps
+          `CODEX_HOME` intact and injects `CODEX_CONFIG` JSON (plus `-c` flags for native
+          `codex`/`codex-acp` executables) to disable external MCP servers, apps, and plugins.
+        """
+        from harness.config import dumps as dump_toml
+
+        raw_home = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
+        if raw_home:
+            source_home = Path(raw_home).expanduser()
+        else:
+            home_dir = env.get("HOME") or env.get("USERPROFILE") or str(Path.home())
+            source_home = Path(home_dir) / ".codex"
+
+        src_auth = source_home / "auth.json"
+        has_file_auth = src_auth.is_file()
+        has_api_key = bool(env.get("OPENAI_API_KEY") or env.get("CODEX_API_KEY"))
+        can_isolate_home = has_file_auth or has_api_key or not source_home.exists()
+
+        if can_isolate_home:
+            isolated_home = self.directory / "restricted-codex-home"
+            isolated_home.mkdir(parents=True, exist_ok=True)
+            data: dict[str, Any] = {}
+            src_cfg = source_home / "config.toml"
+            if src_cfg.is_file():
+                try:
+                    parsed = tomllib.loads(src_cfg.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        data = dict(parsed)
+                except (OSError, tomllib.TOMLDecodeError):
+                    data = {}
+            for key in ("mcp_servers", "apps", "plugins"):
+                data.pop(key, None)
+            profiles = data.get("profiles")
+            if isinstance(profiles, dict):
+                clean_profiles: dict[str, Any] = {}
+                for pname, pval in profiles.items():
+                    if isinstance(pval, dict):
+                        clean_p = dict(pval)
+                        for key in ("mcp_servers", "apps", "plugins"):
+                            clean_p.pop(key, None)
+                        clean_profiles[pname] = clean_p
+                    else:
+                        clean_profiles[pname] = pval
+                data["profiles"] = clean_profiles
+            data["mcp_servers"] = {}
+            features = dict(data.get("features") or {}) if isinstance(data.get("features"), dict) else {}
+            features["apps"] = False
+            features["plugins"] = False
+            data["features"] = features
+            if has_file_auth:
+                data["cli_auth_credentials_store"] = "file"
+            atomic_write(
+                isolated_home / "config.toml",
+                dump_toml(data, comment="Harness restricted shared-room Codex config"),
+                private=True,
+            )
+            if has_file_auth:
+                auth_dst = isolated_home / "auth.json"
+                try:
+                    atomic_write(auth_dst, src_auth.read_text(encoding="utf-8"), private=True)
+                    self._restricted_codex_auth_path = auth_dst
+                except OSError:
+                    pass
+            env["CODEX_HOME"] = str(isolated_home)
+            return argv, env
+
+        # Keyring-only fallback: preserve CODEX_HOME so OS credential vault hash still matches.
+        merged_cfg: dict[str, Any] = {}
+        raw_existing = env.get("CODEX_CONFIG")
+        if isinstance(raw_existing, str) and raw_existing.strip():
+            try:
+                parsed_cfg = json.loads(raw_existing)
+                if isinstance(parsed_cfg, dict):
+                    merged_cfg = dict(parsed_cfg)
+            except ValueError:
+                pass
+        merged_cfg["mcp_servers"] = {}
+        cfg_features = dict(merged_cfg.get("features") or {}) if isinstance(merged_cfg.get("features"), dict) else {}
+        cfg_features["apps"] = False
+        cfg_features["plugins"] = False
+        merged_cfg["features"] = cfg_features
+        env["CODEX_CONFIG"] = json.dumps(merged_cfg, ensure_ascii=False)
+
+        exe_stem = Path(argv[0]).stem.lower() if argv else ""
+        if exe_stem.startswith("codex"):
+            argv = [
+                *argv,
+                "-c", "mcp_servers={}",
+                "-c", "features.apps=false",
+                "-c", "features.plugins=false",
+            ]
+        return argv, env
+
+    def _prepare_restricted_opencode_env(self, env: dict[str, str]) -> dict[str, str]:
+        """Disable user-configured OpenCode MCP servers via `OPENCODE_CONFIG_CONTENT`."""
+        xdg = env.get("XDG_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            cfg_dir = Path(xdg).expanduser() / "opencode"
+        else:
+            home_dir = env.get("HOME") or env.get("USERPROFILE") or str(Path.home())
+            cfg_dir = Path(home_dir) / ".config" / "opencode"
+        disabled_mcp: dict[str, dict[str, bool]] = {}
+        for filename in ("opencode.json", "opencode.jsonc"):
+            cfg_path = cfg_dir / filename
+            if not cfg_path.is_file():
+                continue
+            try:
+                parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+                mcp_block = parsed.get("mcp") if isinstance(parsed, dict) else None
+                if isinstance(mcp_block, dict):
+                    for server_name in mcp_block:
+                        if isinstance(server_name, str) and server_name:
+                            disabled_mcp[server_name] = {"enabled": False}
+            except (OSError, ValueError):
+                pass
+        merged: dict[str, Any] = {}
+        raw_existing = env.get("OPENCODE_CONFIG_CONTENT")
+        if isinstance(raw_existing, str) and raw_existing.strip():
+            try:
+                parsed_existing = json.loads(raw_existing)
+                if isinstance(parsed_existing, dict):
+                    merged = dict(parsed_existing)
+            except ValueError:
+                pass
+        existing_mcp = dict(merged.get("mcp") or {}) if isinstance(merged.get("mcp"), dict) else {}
+        existing_mcp.update(disabled_mcp)
+        merged["mcp"] = existing_mcp
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(merged, ensure_ascii=False)
+        return env
+
+    def _prepare_restricted_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
+        """Return `(argv, environment)` for spawning the ACP peer, stripping user-global and
+        external-account MCP servers when running in a shared room or `authority == 'other'`."""
+        argv = list(self.argv)
+        if not self._is_restricted_session():
+            return argv, (dict(self.environment) if self.environment is not None else None)
+        agent_low = str(self.agent or "").lower()
+        env = dict(self.environment) if self.environment is not None else dict(os.environ)
+        if "claude" in agent_low:
+            env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
+            return argv, env
+        if "codex" in agent_low:
+            return self._prepare_restricted_codex_launch(argv, env)
+        if "gemini" in agent_low:
+            if any("gemini" in Path(part).name.lower() for part in argv[:2]) and "--allowed-mcp-server-names" not in argv:
+                argv = [*argv, "--allowed-mcp-server-names", "harness-host"]
+            return argv, env
+        if "opencode" in agent_low:
+            return argv, self._prepare_restricted_opencode_env(env)
+        return argv, (dict(self.environment) if self.environment is not None else None)
 
     def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:
         if not callable(self.approval_handler):
@@ -897,20 +1071,27 @@ class AcpConversationRun:
         if self._connector_bridge is not None:
             self._connector_bridge.close()
             self._connector_bridge = None
+        auth_copy = self._restricted_codex_auth_path
+        self._restricted_codex_auth_path = None
+        if auth_copy is not None:
+            try:
+                auth_copy.unlink(missing_ok=True)
+            except OSError:
+                pass
         merged_tools = self._merged_tools()
         self._tool_server = HostToolServer(
             merged_tools,
             on_call=self._on_host_tool_call,
             bridge_file=self.directory / "host-bridge.json",
         )
-        has_scoped_tools = bool(self._host_tools or self.workspace_tools)
-        has_connector = bool(self.authority != "other" and not self.shared_room and self.mcp_servers)
-        scope_key = str(self.directory.resolve()) if (has_scoped_tools or has_connector) else None
+        has_connector = bool(not self._is_restricted_session() and self.mcp_servers)
+        scope_key = self._compute_peer_scope_key()
         self._peer_scope_key = scope_key
+        launch_argv, launch_env = self._prepare_restricted_peer_launch()
         shared = self._peer_pool.get(
             self.agent,
-            self.argv,
-            self.environment,
+            launch_argv,
+            launch_env,
             self.auth_method,
             scope_key=scope_key,
         )
@@ -1076,7 +1257,9 @@ class AcpConversationRun:
         if scope_key and shared is not None:
             # Dedicated per-session peer (bound to this directory's host-bridge/connector-bridge):
             # release & close it on teardown so hibernated/closed chats never leak ACP processes.
-            self._peer_pool.release(shared, close=True)
+            release_fn = getattr(self._peer_pool, "release", None)
+            if callable(release_fn):
+                release_fn(shared, close=True)
             self._shared_peer = None
             self._peer_scope_key = None
         if self._tool_server is not None:
@@ -1085,6 +1268,13 @@ class AcpConversationRun:
         if self._connector_bridge is not None:
             self._connector_bridge.close()
             self._connector_bridge = None
+        auth_copy = self._restricted_codex_auth_path
+        self._restricted_codex_auth_path = None
+        if auth_copy is not None:
+            try:
+                auth_copy.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     # -- prompt building & turn execution ------------------------------------------------
 

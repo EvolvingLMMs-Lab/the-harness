@@ -320,7 +320,7 @@ class TaskHost:
         return {"ok": True, "detail": f"answered in {tried['seconds']} s", "seconds": tried["seconds"], **self._named(entry)}
 
     def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None,
-               agents=None, environments: bool = True, resident: bool = False):
+               agents=None, environments: bool = True, resident: bool = False, include_mcp: bool = True):
         """The configuration (TaskConfig) of an assistant conversation with the user's model (or
         `model`, another id of the same provider) and settings, in a workspace of `kind`
         (default: the kind a package preselects), of a package's `profile` (profiles()); its endpoint is
@@ -395,7 +395,7 @@ class TaskHost:
         # starts reads them; an experiment or a benchmark, whose config has none of this, does not.
         embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}),
                                         "instructions": dict(values["instructions"])}
-        servers = self.mcp_servers()
+        servers = self.mcp_servers() if include_mcp else {}
         if servers:
             # The MCP servers a package connects (the app's connectors, through its gateway).
             embodiment_config["skills"]["enable"] = [*embodiment_config["skills"]["enable"], "mcp"]
@@ -986,19 +986,21 @@ class TaskHost:
         if kind != "space" and self.workspaces.environment(kind) is None:
             self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
         resident = bool((runtime or {}).get("identity"))
+        extra_rt = dict(runtime or {})
+        is_shared_room = bool(extra_rt.get("shared_room"))
+        restricted = bool(authority == "other" or is_shared_room)
         config = self.config(None, kind, None, choice=choice, effort=reasoning_effort,
                              model_options=clean_options or None,
                              agents=(None if allow_agents else False),
                              environments=allow_environments,
-                             resident=resident)
-        extra_rt = dict(runtime or {})
+                             resident=resident,
+                             include_mcp=not restricted)
         extra_rt.setdefault("purpose", "optional")
         extra_rt.setdefault("lazy_kernel", True)
         extra_rt["chat_mode"] = str(mode or "auto")
         extra_rt["authority"] = str(authority or "owner")
-        is_shared_room = bool(extra_rt.get("shared_room"))
         config.runtime = {**config.runtime, **extra_rt}
-        if authority == "other" or is_shared_room:
+        if restricted:
             config.runtime["isolation"] = "auto"
             config.runtime.pop("mcp", None)
         if library is not None:
@@ -1069,10 +1071,11 @@ class TaskHost:
                 lambda srv=server, lk=lease_key, bdir=browser_dir:
                     self.acquire_environment(srv, lk, "browser", bdir)
             )
-        conversation.mcp_resources = self._mcp_resources
-        conversation.mcp_authorize = self.authorize_mcp
-        conversation.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
-                                         for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
+        if not restricted:
+            conversation.mcp_resources = self._mcp_resources
+            conversation.mcp_authorize = self.authorize_mcp
+            conversation.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
+                                             for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
 
         def prepare_env():
             local = self.workspaces.environment(kind, conversation.workspace_options)

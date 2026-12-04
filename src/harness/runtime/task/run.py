@@ -282,6 +282,9 @@ class TaskRun:
         self.authority = str(config.runtime.get("authority") or "owner")
         self.shared_room = bool(config.runtime.get("shared_room"))
         self.allow_native_python = not (self.shared_room or self.authority == "other")
+        if self.shared_room or self.authority == "other":
+            if "mcp" in self.config.runtime:
+                self.config.runtime = {k: v for k, v in self.config.runtime.items() if k != "mcp"}
         self.chat_mode = str(config.runtime.get("chat_mode") or "auto")
         self.spending_source = None
         self.approval_handler = None
@@ -1080,6 +1083,12 @@ class TaskRun:
             with self._condition:
                 if not still_current():
                     raise PermissionError("The calling program has stopped")
+                if not worker and (self.shared_room or self.authority == "other"):
+                    raise PermissionError(
+                        "shared rooms allow only room and host tools"
+                        if self.shared_room
+                        else "beyond its authority"
+                    )
                 if not worker and not hasattr(self, "_mcp_access"):
                     self._mcp_access = ToolAccess(self.config.runtime.get("mcp") or {}, prepare=self.mcp_prepare,
                                                   resources=self.mcp_resources, directory=self.directory / "services",

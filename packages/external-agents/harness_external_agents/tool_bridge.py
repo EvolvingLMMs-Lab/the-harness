@@ -260,10 +260,11 @@ def session_meta(agent: str, names, *, restrict_builtin_tools: bool = False) -> 
     For Claude Code's adapter: `names` (tools of this bridge, or "*") are pre-allowed
     there, since the host authorizes their calls itself and the agent's own classifier
     would refuse some before they arrive. When `restrict_builtin_tools=True` (shared
-    rooms or `authority == "other"`), built-in local shell/file tools are explicitly
-    removed from the advertised tool surface (`tools: []`, `disallowedTools`,
-    `allowDangerouslySkipPermissions: False`, and `_meta.disableBuiltInTools: True`) so
-    local execution tools are never listed or reachable in mouth-only shared rooms.
+    rooms or `authority == "other"`), built-in local shell/file tools AND user/project/
+    plugin external MCP configurations are explicitly stripped (`tools: []`,
+    `disallowedTools`, `allowDangerouslySkipPermissions: False`, `strictMcpConfig: True`,
+    `settingSources: []`, `plugins: []`, and `_meta.disableBuiltInTools: True`) so only
+    `mcpServers` passed in `session/new` (`harness-host`) are loaded in shared rooms.
     """
     allowed = [f"mcp__harness-host__{name}" for name in names]
     is_claude = "claude" in str(agent or "").lower()
@@ -277,6 +278,9 @@ def session_meta(agent: str, names, *, restrict_builtin_tools: bool = False) -> 
             options["tools"] = []
             options["disallowedTools"] = list(SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS)
             options["allowDangerouslySkipPermissions"] = False
+            options["strictMcpConfig"] = True
+            options["settingSources"] = []
+            options["plugins"] = []
         meta: dict[str, Any] = {"claudeCode": {"options": options}}
         if restrict_builtin_tools:
             meta["disableBuiltInTools"] = True

@@ -206,11 +206,74 @@ def _strip_shell_prose_payloads(cmd: str) -> str:
     return cleaned
 
 
+_HOST_BRIDGE_SERVER_RE = re.compile(r"^harness[-_]host(?:_[0-9a-f]{4,16})?$", re.I)
+_MCP_PREFIXED_SERVER_RE = re.compile(
+    r"^\s*mcp(?:"
+    r"__((?:(?!__)[a-z0-9_.-]){1,64})__"
+    r"|\.([a-z0-9_-]{1,64})\."
+    r"|:([a-z0-9_.-]{1,64}):"
+    r"|/([a-z0-9_.-]{1,64})/"
+    r")",
+    re.I,
+)
+
+
+def _match_mcp_prefixed_server(text: str) -> str | None:
+    match = _MCP_PREFIXED_SERVER_RE.match(text)
+    if not match:
+        return None
+    for group in match.groups():
+        if group:
+            return group.strip().lower()
+    return None
+
+
+def explicit_mcp_server(tool_or_request) -> str | None:
+    """Return the normalized MCP server identifier when a tool payload or name explicitly
+    names one (via `server`/`serverName` or an `mcp__<server>__` / `mcp.<server>.` prefix),
+    else `None`."""
+    if isinstance(tool_or_request, str):
+        return _match_mcp_prefixed_server(tool_or_request)
+    if not isinstance(tool_or_request, dict):
+        return None
+    for key in ("server", "serverName"):
+        val = tool_or_request.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip().lower()
+    for nested_key in ("rawInput", "input", "args"):
+        nested_in = tool_or_request.get(nested_key)
+        if isinstance(nested_in, dict) and not nested_in.get("command"):
+            for key in ("server", "serverName"):
+                val = nested_in.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip().lower()
+    nested = tool_or_request.get("toolCall")
+    if isinstance(nested, dict):
+        found = explicit_mcp_server(nested)
+        if found:
+            return found
+    for key in ("tool", "name", "title", "target"):
+        val = tool_or_request.get(key)
+        if isinstance(val, str) and val.strip():
+            found = _match_mcp_prefixed_server(val)
+            if found:
+                return found
+    return None
+
+
+def is_host_bridge_server(server: str | None) -> bool:
+    """True when `server` identifies Harness's own `harness-host` MCP bridge."""
+    return bool(server and _HOST_BRIDGE_SERVER_RE.fullmatch(server.strip()))
+
+
 def is_host_bridge_tool(tool_or_request) -> bool:
     """True if a permission request targets Harness's own stdio MCP host bridge
     (e.g. `mcp_harness-host_<hash>_end_turn_silent` or `harness-host` tools).
     Host bridge tools enforce their own authorization inside the host and must
     never trigger a redundant outer ACP permission card."""
+    explicit_server = explicit_mcp_server(tool_or_request)
+    if explicit_server is not None:
+        return is_host_bridge_server(explicit_server)
     if isinstance(tool_or_request, str):
         text = tool_or_request.strip()
         if not text:
@@ -221,14 +284,6 @@ def is_host_bridge_tool(tool_or_request) -> bool:
         return bool(_HOST_BRIDGE_RE.search(text))
     if not isinstance(tool_or_request, dict):
         return False
-    if str(tool_or_request.get("server") or tool_or_request.get("serverName") or "").strip().lower() == "harness-host":
-        return True
-    for nested_key in ("rawInput", "input", "args"):
-        nested_in = tool_or_request.get(nested_key)
-        if isinstance(nested_in, dict) and not nested_in.get("command"):
-            srv = str(nested_in.get("server") or nested_in.get("serverName") or "").strip().lower()
-            if srv == "harness-host":
-                return True
     candidates = [
         tool_or_request.get("tool"),
         tool_or_request.get("name"),
