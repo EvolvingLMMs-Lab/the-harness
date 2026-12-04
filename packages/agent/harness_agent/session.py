@@ -186,7 +186,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Local multi-agent Commons rooms and shared files.",
+        "Local multi-agent Commons rooms and shared files (overwriting an existing file requires expected_sha, or use append=true).",
         {
             "type": "object",
             "properties": {
@@ -207,7 +207,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "prefix": {"type": "string", "description": "Folder prefix."},
                 "content": {"type": "string", "description": "UTF-8 body (write_file)."},
                 "append": {"type": "boolean", "description": "Append mode."},
-                "expected_sha": {"type": "string", "description": "CAS sha256 (overwrite)."},
+                "expected_sha": {"type": "string", "description": "Required sha256 to overwrite existing file."},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -1283,7 +1283,7 @@ class Session:
             ),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
             ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
-            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")'),
+            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")  # write_file: overwrite existing file requires expected_sha, or use append=True'),
             ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
             ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),

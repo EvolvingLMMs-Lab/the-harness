@@ -322,10 +322,17 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
 
         self.assertEqual(submitted, [])
         self.assertEqual(receipt["handed_off"], True)
-        self.assertEqual(receipt["status"], "incubating")
+        self.assertEqual(receipt["status"], "queued_for_personal_review")
+        self.assertEqual(receipt["stored_status"], "incubating")
+        self.assertEqual(
+            receipt["message"],
+            "Handed off to personal space — queued for independent review on your next private turn.",
+        )
         self.assertEqual(receipt["provenance"], "shared_room")
         self.assertEqual(receipt["source_room"], "lounge")
         self.assertEqual(receipt["authority"], "peer")
+        self.assertIs(receipt["untrusted_source"], True)
+        self.assertEqual(receipt["chat"], MAIN)
         self.assertIn("independent review in personal space", receipt["note"])
 
         stored = next(r for r in life.intentions if r["id"] == receipt["id"])

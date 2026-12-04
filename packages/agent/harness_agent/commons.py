@@ -199,7 +199,7 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.write_file": {
-            "line": "Create, overwrite, or append a text file in the shared Commons directory.",
+            "line": "Create, overwrite (requires expected_sha for existing files), or append (append=true) a text file in Commons.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -268,27 +268,49 @@ def parse_bool_flag(raw: Any, *, name: str = "append", default: bool = False) ->
 
 
 class CommonsFileConflict(ValueError):
-    """Raised when optimistic CAS (`expected_sha`) fails under lock on a Commons shared file."""
+    """Raised when optimistic CAS (`expected_sha`) fails or is missing on overwrite of a Commons shared file."""
 
-    def __init__(self, path: str, *, expected_sha: str, current_sha: str, size: int):
+    def __init__(
+        self,
+        path: str,
+        *,
+        expected_sha: str,
+        current_sha: str,
+        size: int,
+        reason: str = "sha_mismatch",
+        hint: str = "",
+    ):
         self.path = str(path)
         self.expected_sha = str(expected_sha)
         self.current_sha = str(current_sha)
         self.size = int(size)
-        super().__init__(
-            f"conflict writing {self.path!r}: expected_sha={self.expected_sha!r} "
-            f"does not match current_sha={self.current_sha!r} (size={self.size})"
-        )
+        self.reason = str(reason or "sha_mismatch")
+        self.hint = str(hint or "")
+        if self.reason == "expected_sha_required":
+            msg = (
+                f"conflict writing {self.path!r}: overwriting an existing file requires "
+                f"expected_sha={self.current_sha!r} (size={self.size})"
+            )
+        else:
+            msg = (
+                f"conflict writing {self.path!r}: expected_sha={self.expected_sha!r} "
+                f"does not match current_sha={self.current_sha!r} (size={self.size})"
+            )
+        super().__init__(msg)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ok": False,
             "error": "conflict",
+            "reason": self.reason,
             "path": self.path,
             "expected_sha": self.expected_sha,
             "current_sha": self.current_sha,
             "size": self.size,
         }
+        if self.hint:
+            out["hint"] = self.hint
+        return out
 
 
 class CommonsSpace:
@@ -1010,12 +1032,22 @@ class CommonsSpace:
             prev_raw = target.read_bytes() if existed else b""
             prev_size = len(prev_raw)
             current_sha = hashlib.sha256(prev_raw).hexdigest() if existed else ""
+            if not is_append and existed and not exp_sha:
+                raise CommonsFileConflict(
+                    rel,
+                    expected_sha="",
+                    current_sha=current_sha,
+                    size=prev_size,
+                    reason="expected_sha_required",
+                    hint="Pass expected_sha from read_file to overwrite an existing file, or set append=true to append.",
+                )
             if exp_sha is not None and current_sha != exp_sha:
                 raise CommonsFileConflict(
                     rel,
                     expected_sha=exp_sha,
                     current_sha=current_sha,
                     size=prev_size,
+                    reason="sha_mismatch",
                 )
             encoded = (prev_raw + chunk) if is_append else chunk
             if len(encoded) > SHARED_FILE_MAX_BYTES:

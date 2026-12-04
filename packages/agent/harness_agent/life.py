@@ -3399,10 +3399,14 @@ class Life:
             return {
                 "handed_off": True,
                 "id": row["id"],
-                "status": "incubating",
+                "status": "queued_for_personal_review",
+                "stored_status": "incubating",
+                "message": "Handed off to personal space — queued for independent review on your next private turn.",
                 "provenance": "shared_room",
                 "source_room": source_room,
                 "authority": "peer",
+                "untrusted_source": True,
+                "chat": MAIN,
                 "note": "Queued for independent review in personal space (no privileges escalated)",
             }
         if op in ("cancel", "drop", "complete", "update"):

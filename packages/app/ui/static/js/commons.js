@@ -1059,7 +1059,7 @@ export function actions(app) {
         snapshotCurrentFeed()
         const clean = path.trim()
         const r = await agent.commonsAct('write_file', { path: clean, content: '' })
-        if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create file'))
+        if (!r.ok || (r.data && r.data.ok === false)) return toast((r.data && (r.data.hint || r.data.error)) || r.error || tt('创建失败', 'Failed to create file'))
         selectedFilePath = (r.data && r.data.file && r.data.file.path) || clean
         const det = await agent.commons(activeRoom, { path: selectedFilePath })
         selectedFileDetail = (det && det.file) || null
@@ -1091,8 +1091,12 @@ export function actions(app) {
         const path = (n && n.dataset && n.dataset.arg) || selectedFilePath
         const editor = $('[data-file-editor]')
         if (!path || !editor) return
-        const r = await agent.commonsAct('write_file', { path, content: editor.value })
-        if (!r.ok) return toast(r.error || tt('保存失败', 'Failed to save'))
+        const payload = { path, content: editor.value }
+        if (selectedFileDetail && selectedFileDetail.path === path && selectedFileDetail.sha256) {
+            payload.expected_sha = selectedFileDetail.sha256
+        }
+        const r = await agent.commonsAct('write_file', payload)
+        if (!r.ok || (r.data && r.data.ok === false)) return toast((r.data && (r.data.hint || r.data.error)) || r.error || tt('保存失败', 'Failed to save'))
         fileEditMode = false
         const det = await agent.commons(activeRoom, { path })
         selectedFileDetail = (det && det.file) || null

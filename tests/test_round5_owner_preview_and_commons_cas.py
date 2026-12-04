@@ -408,12 +408,13 @@ class TestCommonsWriteFileCasLockAndStaleCursor(unittest.TestCase):
         )
         self.assertIs(conflict["ok"], False)
         self.assertEqual(conflict["error"], "conflict")
+        self.assertEqual(conflict["reason"], "sha_mismatch")
         self.assertEqual(conflict["expected_sha"], "0" * 64)
         self.assertEqual(conflict["current_sha"], fb["sha256"])
         self.assertEqual(conflict["size"], fb["size"])
         self.assertEqual(commons.read_file("doc/report.md")["content"], part_a + part_b)
 
-        # 4. expected_sha="" on an already-existing file ALSO conflicts (create-only guard).
+        # 4. expected_sha="" on an already-existing file ALSO conflicts (expected_sha_required).
         create_conflict = commons_tool(
             op="write_file",
             path="doc/report.md",
@@ -423,6 +424,7 @@ class TestCommonsWriteFileCasLockAndStaleCursor(unittest.TestCase):
         )
         self.assertIs(create_conflict["ok"], False)
         self.assertEqual(create_conflict["error"], "conflict")
+        self.assertEqual(create_conflict["reason"], "expected_sha_required")
         self.assertEqual(create_conflict["current_sha"], fb["sha256"])
 
         # 5. Overwrite with matching expected_sha succeeds cleanly.

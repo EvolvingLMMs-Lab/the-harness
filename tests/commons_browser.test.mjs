@@ -43,10 +43,26 @@ try {
     }))
     let presence = 'idle'
     let sentCounter = 0
+    let sharedFile = {
+        path: 'notes/plan.md',
+        name: 'plan.md',
+        kind: 'markdown',
+        mime: 'text/markdown',
+        size: 10,
+        sha256: 'sha-v1',
+        content: '# Plan v1',
+        author: 'owner',
+        author_name: 'Owner',
+        updated: baseTime + 100,
+    }
+    const writePayloads = []
 
     window.fetch = async (url, opts) => {
         const u = new URL(url, location.href)
         if (u.pathname === '/api/agent/commons' && (!opts || !opts.method || opts.method === 'GET')) {
+            if (u.searchParams.get('path') === sharedFile.path) {
+                return Response.json({ ok: true, file: { ...sharedFile } })
+            }
             return Response.json({
                 room: { id: 'lounge', title: 'Lounge', message_count: messages.length },
                 rooms: [{ id: 'lounge', title: 'Lounge', message_count: messages.length }],
@@ -55,12 +71,29 @@ try {
                     { id: 'deepseek', name: 'deepseek', online: true, presence },
                     { id: 'fable', name: 'fable', online: true, presence: '' },
                 ],
-                files: [],
+                files: [{ path: sharedFile.path, name: sharedFile.name, size: sharedFile.size, updated: sharedFile.updated, kind: sharedFile.kind, author: sharedFile.author, author_name: sharedFile.author_name }],
                 policy: 'do',
             })
         }
         if (u.pathname === '/api/agent/commons' && opts && opts.method === 'POST') {
             const body = JSON.parse(opts.body || '{}')
+            if (body.action === 'write_file') {
+                writePayloads.push(body)
+                if (!body.expected_sha || body.expected_sha !== sharedFile.sha256) {
+                    return Response.json({
+                        ok: false,
+                        error: 'conflict',
+                        reason: body.expected_sha ? 'sha_mismatch' : 'expected_sha_required',
+                        path: body.path,
+                        expected_sha: body.expected_sha || '',
+                        current_sha: sharedFile.sha256,
+                        size: sharedFile.size,
+                        hint: 'Pass expected_sha from read_file to overwrite an existing file, or set append=true to append.',
+                    })
+                }
+                sharedFile = { ...sharedFile, content: body.content, size: body.content.length, sha256: 'sha-v2' }
+                return Response.json({ ok: true, file: { ...sharedFile }, files: [{ ...sharedFile }] })
+            }
             if (body.action === 'send') {
                 sentCounter += 1
                 const target = body.reply_to ? messages.find((m) => m.id === body.reply_to) : null
@@ -232,6 +265,35 @@ try {
     quoteRef.click()
     await nextFrame()
     check(document.querySelector('[data-mid="m-39"]').classList.contains('cm-msg-flash'), 'clicking quote ref flashes target message')
+
+    // 12. Editing and saving an existing shared file sends expected_sha and handles CAS conflict cleanly
+    const fileBtn = document.querySelector('[data-act="commons-file-open"][data-arg="notes/plan.md"]')
+    check(fileBtn, 'shared file button renders in rail')
+    fileBtn.click()
+    await new Promise((r) => setTimeout(r, 60))
+    await nextFrame()
+    const editBtn = document.querySelector('[data-act="commons-file-toggle-edit"]')
+    check(editBtn, 'edit button renders for opened shared file')
+    editBtn.click()
+    await nextFrame()
+    const editor = document.querySelector('[data-file-editor]')
+    check(editor, 'file editor textarea renders')
+    // Simulate concurrent modification -> save receives conflict and keeps editor open!
+    sharedFile.sha256 = 'sha-changed-concurrently'
+    editor.value = '# Plan stale edit'
+    document.querySelector('[data-act="commons-file-save"]').click()
+    await new Promise((r) => setTimeout(r, 60))
+    await nextFrame()
+    check(writePayloads.length === 1 && writePayloads[0].expected_sha === 'sha-v1', 'file save sent expected_sha from loaded file')
+    check(document.querySelector('[data-file-editor]'), 'CAS conflict keeps file editor open instead of pretending saved')
+    // Restore matching sha -> save succeeds and closes editor cleanly!
+    sharedFile.sha256 = 'sha-v1'
+    editor.value = '# Plan v2'
+    document.querySelector('[data-act="commons-file-save"]').click()
+    await new Promise((r) => setTimeout(r, 60))
+    await nextFrame()
+    check(writePayloads.length === 2 && writePayloads[1].expected_sha === 'sha-v1', 'retry save sent matching expected_sha')
+    check(!document.querySelector('[data-file-editor]') && sharedFile.content === '# Plan v2', 'matching expected_sha saved cleanly and closed editor')
 
     $('#result').textContent = 'PASS'
 } catch (err) {
