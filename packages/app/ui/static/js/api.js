@@ -133,7 +133,7 @@ export const agent = {
     worktreeAct: (identity, chat, action, more = {}) => post('/api/agent/worktree', { identity, chat, action, ...more }),
     approvals: (identity, opts = {}) => get('/api/agent/approvals', { identity }, opts),
     // The owner's answer to an approval request; the first answer wins. `scope`: 'once' | 'session'.
-    answer: (identity, code, accept, reason = '', scope = 'once') => post('/api/agent/approvals', { identity, code, accept, reason, scope }),
+    answer: (identity, id, accept, reason = '', scope = 'once') => post('/api/agent/approvals', { identity, id, accept, reason, scope }),
     // A file for the next message: {identity, chat, name, type, data (base64)} → {id, name, size}.
     attach: (identity, chat, file) => post('/api/agent/attach', { identity, chat, ...file }),
     // Full context window usage & per-category breakdown for a chat.

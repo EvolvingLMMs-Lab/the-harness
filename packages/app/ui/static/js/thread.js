@@ -617,20 +617,20 @@ export function toLatest() {
 // A request that has just started waiting takes the keyboard, unless something is being typed.
 function approvalFocus(feed) {
     for (const card of feed.querySelectorAll('.card.ask.waiting')) {
-        const code = card.dataset.code
-        if (waiting.has(code)) continue
-        waiting.add(code)
+        const reqId = card.dataset.approvalId || card.dataset.code
+        if (waiting.has(reqId)) continue
+        waiting.add(reqId)
         const active = document.activeElement
         const idle = !active || active === document.body || active === feed || (active.matches('.pg-compose textarea') && !active.value)
         if (idle && !hasOpenOverlay()) card.querySelector('.ao').focus({ preventScroll: !follow })
     }
 }
 // Jump directly to a waiting approval card in the open thread and focus its first option.
-export function focusApproval(code = null) {
+export function focusApproval(reqId = null) {
     const feed = $('.pg-feed')
     if (!feed) return false
     const cards = [...feed.querySelectorAll('.card.ask.waiting')]
-    const target = (code && cards.find((c) => c.dataset.code === code)) || cards[cards.length - 1]
+    const target = (reqId && cards.find((c) => (c.dataset.approvalId || c.dataset.code) === reqId)) || cards[cards.length - 1]
     if (!target) return false
     if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     const btn = target.querySelector('.ao')
@@ -648,8 +648,14 @@ export function escapeCard(decline) {
     const card = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.card.ask.waiting') : null
     if (!card) return false
     const why = card.querySelector('.why')
-    if (!why.hidden) { why.hidden = true; card.querySelectorAll('.ao')[1].focus(); return true }
-    decline(card.dataset.code)
+    if (!why.hidden) {
+        why.hidden = true
+        const opts = card.querySelectorAll('.ao')
+        const last = opts[opts.length - 1]
+        if (last) last.focus()
+        return true
+    }
+    decline(card.dataset.approvalId || card.dataset.code)
     return true
 }
 export const reasonOf = (node) => { const input = node.closest('.card.ask').querySelector('.why input'); return input ? input.value.trim() : '' }

@@ -2487,11 +2487,18 @@ export function draw(app) {
             const countText = pendingHere.length > 1
                 ? tt(`${pendingHere.length} 项待批准`, `${pendingHere.length} approvals waiting`)
                 : tt('待批准', 'Approval waiting')
-            const summary = [first.code, String(first.what || first.verb || '').trim()].filter(Boolean).join(' · ')
+            const firstTitle = first.title && typeof first.title === 'object'
+                ? tt(first.title.zh || first.title.en || '', first.title.en || first.title.zh || '')
+                : String(first.title || '').trim()
+            const firstTarget = String(first.target || '').trim()
+            const summary = (firstTitle && firstTarget && firstTarget.toLowerCase() !== firstTitle.toLowerCase())
+                ? `${firstTitle} · ${firstTarget}`
+                : (firstTitle || firstTarget || String(first.what || first.verb || '').trim())
+            const jumpId = first.id || first.code || ''
             const aHtml = `<span class="ab-dot" aria-hidden="true"></span>`
                 + `<span class="ab-lbl">${esc(countText)}</span>`
                 + (summary ? `<span class="ab-what">${esc(summary)}</span>` : '')
-                + `<button type="button" class="b" data-act="approval-jump" data-arg="${esc(first.code || '')}">${esc(tt('查看', 'Review'))}</button>`
+                + `<button type="button" class="b" data-act="approval-jump" data-arg="${esc(jumpId)}">${esc(tt('查看', 'Review'))}</button>`
             if (abar._html !== aHtml) { abar.innerHTML = aHtml; abar._html = aHtml }
         } else if (abar._html) {
             abar.innerHTML = ''; abar._html = ''

@@ -397,10 +397,13 @@ class AgentChat:
         self.wake.set()
 
     def _approval(self, row):
+        req_id = row.get("id") or row.get("code")
+        if not req_id:
+            return
         if row.get("state") == "waiting":
-            self.pending[row["code"]] = row
+            self.pending[req_id] = row
         else:
-            self.pending.pop(row.get("code"), None)
+            self.pending.pop(req_id, None)
 
     def _look(self, seen, first, *, update_status: bool = True):
         try:
@@ -517,10 +520,10 @@ class AgentChat:
         return answer
 
     def confirm(self, accept=True, reason=None, request_id=None, remember=None):
-        code = request_id or (next(iter(self.pending)) if len(self.pending) == 1 else None)
-        if code is None:
+        req_id = request_id or (next(iter(self.pending)) if len(self.pending) == 1 else None)
+        if req_id is None:
             raise ValueError("nothing waits for your approval here" if not self.pending else
-                             "several requests wait: answer the one shown, or say its code (A7 approve)")
+                             "several requests wait: answer the one shown")
         raw_scope = str(remember or "").strip().lower()
         if raw_scope in ("", "once", "step"):
             scope = "once"
@@ -528,11 +531,11 @@ class AgentChat:
             scope = raw_scope
         else:
             raise ValueError(f"unknown approval scope {remember!r}: use once, session, or always")
-        answer = self.client.post("approvals", {"code": code, "accept": bool(accept), "reason": reason or "",
+        answer = self.client.post("approvals", {"id": req_id, "accept": bool(accept), "reason": reason or "",
                                                 "scope": scope})
-        self.pending.pop(code, None)
+        self.pending.pop(req_id, None)
         if answer.get("handled_elsewhere"):
-            raise ValueError(f"{code} was handled elsewhere ({answer.get('state')})")
+            raise ValueError(f"request was handled elsewhere ({answer.get('state')})")
         return answer
 
     def close(self):
@@ -596,7 +599,7 @@ def notice(title, records):
         return None
     for row in reversed(shown):
         if row.get("event") == "approval" and row.get("state") == "waiting":
-            return f"— {title}: waits for you · {row['code']} {_text(_approval_headline(row), 80)}", "#ff8700"
+            return f"— {title}: waits for you · {_text(_approval_headline(row), 80)}", "#ff8700"
     for row in reversed(shown):
         if row.get("event") == "outcome" and row.get("end") in ("refused", "failed", "unknown"):
             what = _text(row.get("reason") or row.get("summary"), 100)
@@ -945,9 +948,9 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         if state == "waiting":
             headline = _approval_headline(record)
             where = f" · in {record['in_chat']}" if record.get("in_chat") else ""
-            return [(f"● {headline} · {record.get('code')}{where}", "#ff8700")]
-        return [(f"  {record.get('code')} {state}" + (f" · {record['reason']}" if record.get("reason") and
-                                                     record.get("reason") != state else ""), "dim")]
+            return [(f"● {headline}{where}", "#ff8700")]
+        return [(f"  {state}" + (f" · {record['reason']}" if record.get("reason") and
+                                  record.get("reason") != state else ""), "dim")]
     if kind in ("asleep", "spending_limit"):
         return [("— today's limit is reached: you still get answers; everything else waits until budget replenishes; "
                  "reactions keep running.", "#ff8700"),
@@ -1066,10 +1069,12 @@ def approval_ask(record) -> dict:
         raw_verb = str(record.get("verb") or "").strip()
         kind_label = "" if raw_verb.lower() in ("other", "tool", "action", "task step") else raw_verb
     left = max(0, round((float(record.get("expires") or 0) - time.time()) / 60)) if record.get("expires") else None
-    parts = [p for p in (kind_label, record.get("place"), record.get("code"), f"expires in {left} min" if left else "") if p]
+    parts = [p for p in (kind_label, record.get("place"), f"expires in {left} min" if left else "") if p]
+    allow_session = str(record.get("effect") or "").strip().lower() not in ("credentials", "login")
+    options = [("once", "Allow once"), ("session", "Allow for this session"), (None, "Deny")] if allow_session else [("once", "Allow once"), (None, "Deny")]
     return {"what": _approval_headline(record), "why": " · ".join(str(p) for p in parts),
-            "options": [("once", "Allow once"), ("session", "Allow for this session"), (None, "Deny")],
-            "request_id": record.get("code")}
+            "options": options,
+            "request_id": record.get("id") or record.get("code")}
 
 
 def _fmt_step_duration(record: dict) -> str:

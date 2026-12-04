@@ -22,7 +22,7 @@ class CrossFrontendGhostParityTests(unittest.TestCase):
         presented = approval_ssot.present(raw_request, place_name="demo-repo")
         card_record = {
             "event": "approval",
-            "code": "A4",
+            "id": "apr_000000000004",
             "state": "waiting",
             "place": "demo-repo",
             **presented,
@@ -43,8 +43,10 @@ class CrossFrontendGhostParityTests(unittest.TestCase):
         for text in (tui_line, tui_ask["what"], tui_notice):
             self.assertIn("Push commits to remote: git push origin main", text)
             self.assertNotIn("{", text)
+            self.assertNotIn("apr_000000000004", text)
         self.assertIn("Send / Push", tui_ask["why"])
         self.assertNotIn("other", tui_ask["why"].lower())
+        self.assertNotIn("apr_000000000004", tui_ask["why"])
 
         # 3. Web chat.js (real Node.js execution, both en and zh)
         if shutil.which("node") is not None:

@@ -28,7 +28,8 @@ class _StubHost:
     def post(self, path, body=None):
         self.posts.append((path, dict(body or {})))
         if path == "/api/agent/approvals":
-            return {"code": body["code"], "state": "approved" if body.get("accept") else "rejected",
+            req_id = body.get("id") or body.get("code")
+            return {"id": req_id, "state": "approved" if body.get("accept") else "rejected",
                     "handled_elsewhere": False, "scope": body.get("scope")}
         if path == "/api/agent/new_chat":
             return {"chat": "chat-new"}
@@ -171,22 +172,22 @@ class ApproveScopeTests(unittest.TestCase):
         host = _StubHost()
         conv = life.AgentChat(host, {"id": "default", "name": "Default"}, "main")
 
-        for code, remember, expected in (("A1", None, "once"), ("A2", "once", "once"), ("A3", "step", "once"),
-                                         ("A4", "session", "session"), ("A5", "always", "always")):
-            conv.pending[code] = {"code": code, "state": "waiting"}
-            conv.confirm(True, remember=remember, request_id=code)
-        posted = [(body["code"], body["scope"]) for path, body in host.posts if path == "/api/agent/approvals"]
-        self.assertEqual(posted, [("A1", "once"), ("A2", "once"), ("A3", "once"), ("A4", "session"), ("A5", "always")])
+        for req_id, remember, expected in (("apr_000000000001", None, "once"), ("apr_000000000002", "once", "once"), ("apr_000000000003", "step", "once"),
+                                           ("apr_000000000004", "session", "session"), ("apr_000000000005", "always", "always")):
+            conv.pending[req_id] = {"id": req_id, "state": "waiting"}
+            conv.confirm(True, remember=remember, request_id=req_id)
+        posted = [(body["id"], body["scope"]) for path, body in host.posts if path == "/api/agent/approvals"]
+        self.assertEqual(posted, [("apr_000000000001", "once"), ("apr_000000000002", "once"), ("apr_000000000003", "once"), ("apr_000000000004", "session"), ("apr_000000000005", "always")])
 
-        conv.pending["A6"] = {"code": "A6", "state": "waiting"}
+        conv.pending["apr_000000000006"] = {"id": "apr_000000000006", "state": "waiting"}
         with self.assertRaises(ValueError):
-            conv.confirm(True, remember="bogus", request_id="A6")
+            conv.confirm(True, remember="bogus", request_id="apr_000000000006")
 
     def test_dispatch_approve_parses_scope_and_reason(self):
         host = _StubHost()
         conv = life.AgentChat(host, {"id": "default", "name": "Default"}, "main")
-        conv.pending["A9"] = {"code": "A9", "state": "waiting"}
-        chat = _bare_chat(conversation=conv, ask={"request_id": "A9", "options": [("once", "Allow once")]})
+        conv.pending["apr_000000000009"] = {"id": "apr_000000000009", "state": "waiting"}
+        chat = _bare_chat(conversation=conv, ask={"request_id": "apr_000000000009", "options": [("once", "Allow once")]})
         chat._asked = lambda _a: setattr(chat, "ask", None)
         done = threading.Event()
         orig_bg = chat._background
@@ -198,7 +199,7 @@ class ApproveScopeTests(unittest.TestCase):
         chat._background = sync_bg
         chat.submit("/approve always safe repo")
         self.assertTrue(done.is_set())
-        self.assertEqual(host.posts[-1], ("/api/agent/approvals", {"identity": "default", "code": "A9",
+        self.assertEqual(host.posts[-1], ("/api/agent/approvals", {"identity": "default", "id": "apr_000000000009",
                                                                    "accept": True, "reason": "safe repo", "scope": "always"}))
 
 

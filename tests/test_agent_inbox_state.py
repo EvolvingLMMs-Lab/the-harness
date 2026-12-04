@@ -196,7 +196,7 @@ class InboxStateTest(unittest.TestCase):
             rows = {r["chat"]: r for r in chats.listing(pending_approvals=pending)}
             self.assertEqual(rows[c1]["waiting"], "approval")
             self.assertEqual(rows[c1]["approval_count"], 1)
-            approvals.answer(pending[0]["code"], True)
+            approvals.answer(pending[0]["id"], True)
             t.join(timeout=3)
             self.assertEqual(done["r"][0], "approved")
 

@@ -1,20 +1,17 @@
 """Approval requests must reach the owner, and only the owner answers them.
 
-A request gets a short code (A7) and goes:
-  - into the main conversation as an approval card, and into the chat it came from; the list
-    marks them;
-  - to a system notification (notifications(): the desktop shell polls them) when no
-    frontend is open;
-  - to the owner's private chat in a bound channel: "A7 approve" or "A7 reject" there is
-    parsed by the channel side (parse()) and answers it through the same interface; the
-    model never judges it.
-The first answer wins; the others see "handled elsewhere". A request left unanswered for
-approvals.timeout_minutes (30) ends as cancelled, never as done.
+Each request carries an opaque machine ID (`apr_<hex>`) shared across the host, desktop
+app, and TUI. A human-typable short code (e.g. `A7`) is allocated ONLY on demand by the
+external plain-text channel adapter (`_to_channel`) when notifying a bound text-only chat
+channel (where "A7 approve" / "A7 reject" is parsed directly by `parse()`, never by the
+model). The first answer wins; later ones see "handled elsewhere". A request left
+unanswered for approvals.timeout_minutes (30) ends as cancelled, never as done.
 
 System notifications are only for what the owner must decide or know: approval requests,
 the spending limit reached, an action that failed or ended unknown, an expired channel
 login. Everything else is only marked in the list; general.notifications switches them."""
 import re
+import secrets
 import threading
 import time
 
@@ -52,6 +49,8 @@ class Approvals:
         # Requests still waiting from before a restart cannot be answered by the turn that
         # asked (it ended with the process): they end as cancelled.
         for row in self.rows:
+            if not row.get("id") and row.get("code"):
+                row["id"] = str(row["code"])
             if row["state"] == "waiting":
                 row.update(state="cancelled", reason="the host restarted while it waited", answered=time.time())
         self._save()
@@ -73,13 +72,34 @@ class Approvals:
     def pending(self) -> list:
         return [row for row in self.rows if row["state"] == "waiting"]
 
-    def _code(self) -> str:
-        used = {row["code"] for row in self.pending()}
+    def _new_id(self) -> str:
+        used = {str(row.get("id") or "") for row in self.rows}
+        while True:
+            req_id = f"apr_{secrets.token_hex(6)}"
+            if req_id not in used:
+                return req_id
+
+    def _channel_code(self) -> str:
+        """Allocate a short human-typable code ONLY for plain-text external chat channels."""
+        used = {str(row.get("channel_code") or row.get("code") or "") for row in self.pending()}
         while True:
             code = f"A{self._next % 100 or 1}"
             self._next += 1
             if code not in used:
                 return code
+
+    def _find_row(self, key: str) -> dict | None:
+        raw = str(key or "").strip()
+        if not raw:
+            return None
+        upper = raw.upper()
+        for r in reversed(self.rows):
+            if str(r.get("id") or "") == raw:
+                return r
+        for r in reversed(self.rows):
+            if str(r.get("channel_code") or "").upper() == upper or str(r.get("code") or "").upper() == upper:
+                return r
+        return None
 
     def ask(self, chat, what, *, verb=None, place=None, effect=None, timeout=None, authority=None,
             title=None, target=None, effect_label=None, detail=None) -> tuple:
@@ -111,12 +131,12 @@ class Approvals:
         with self._lock:
             if scope_key[1] and eff not in ("login", "credentials") and scope_key in self._session_allowed:
                 return "approved", "allowed for this session"
-            code = self._code()
+            req_id = self._new_id()
             now = self.life.clock()
             dur = float(timeout) if timeout is not None else self.timeout()
             expires = (now + dur) if dur > 0 else None
             row = {
-                "code": code,
+                "id": req_id,
                 "chat": chat,
                 "what": clean_what,
                 "title": structured_title,
@@ -133,10 +153,10 @@ class Approvals:
             }
             self.rows.append(row)
             # Kept here: an answer may come (and take it from _waits) before the card is out.
-            waited = self._waits[code] = threading.Event()
+            waited = self._waits[req_id] = threading.Event()
             self._save()
         card = {
-            "code": code,
+            "id": req_id,
             "what": clean_what,
             "title": structured_title,
             "target": structured_target,
@@ -155,71 +175,82 @@ class Approvals:
         summary = f"{structured_title.get('en') or clean_what}" + (
             f": {structured_target}" if structured_target and structured_target.lower() != str(structured_title.get("en") or "").lower() else ""
         )
-        self.notify("approval", f"{self.life.identity.name} asks: {code}", f"{summary} — reply \"{code} approve\" or "
-                    f"\"{code} reject\"", chat=chat)
-        self._to_channel(f"{code} — {summary}\nReply \"{code} approve\" or \"{code} reject\".")
+        self.notify("approval", f"{self.life.identity.name} needs approval", summary, chat=chat)
+        self._to_channel(row, summary)
         # The tree hears it too: the built-in node reminds the owner (notified=True avoids duplicate notification).
         self.life.tell(None, {"type": "approval.waiting",
-                              "data": {"code": code, "what": clean_what, "chat": chat, "notified": True},
+                              "data": {"id": req_id, "what": clean_what, "chat": chat, "notified": True},
                               "source": "agent"})
         while not waited.wait(1.0):
             stopped = self.life.stopping(chat)
             expired = row["expires"] is not None and self.life.clock() >= row["expires"]
             if stopped or expired or self.life.closing.is_set():
-                self._end(code, "cancelled", stopped or ("nobody answered in time" if not self.life.closing.is_set()
-                                                          else "the host quit"))
+                self._end(req_id, "cancelled", stopped or ("nobody answered in time" if not self.life.closing.is_set()
+                                                            else "the host quit"))
                 break
         with self._lock:
             return row["state"], row.get("reason") or ""
 
-    def answer(self, code, accept, reason="", by="app", scope="once") -> dict:
-        """The owner's answer. The first one wins: {state, handled_elsewhere}.
+    def answer(self, request_id, accept, reason="", by="app", scope="once") -> dict:
+        """The owner's answer (accepting opaque `id`, external `channel_code`, or legacy `code`).
+        The first one wins: {id, state, handled_elsewhere}.
         `scope`: "once" (default) or "session" (auto-allow the same verb in this chat)."""
-        code = str(code).upper()
         scope = "session" if str(scope or "once") == "session" else "once"
         with self._lock:
-            row = next((r for r in reversed(self.rows) if r["code"] == code), None)
+            row = self._find_row(request_id)
             if row is None:
-                raise ValueError(f"no approval request {code}")
+                raise ValueError(f"no approval request {request_id}")
+            req_id = str(row.get("id") or row.get("code") or request_id)
             if row["state"] != "waiting":
-                return {"code": code, "state": row["state"], "handled_elsewhere": True}
+                return {"id": req_id, "state": row["state"], "handled_elsewhere": True}
             if accept and scope == "session":
                 key = str(row.get("verb") or row.get("effect") or "")
                 if key and row.get("effect") not in ("login", "credentials"):
                     self._session_allowed.add((str(row.get("chat") or ""), key))
         default_reason = ("allowed for this session" if scope == "session" else "approved") if accept else "rejected"
-        self._end(code, "approved" if accept else "rejected", reason or default_reason, by=by)
-        return {"code": code, "state": row["state"], "handled_elsewhere": False, "scope": scope}
+        self._end(req_id, "approved" if accept else "rejected", reason or default_reason, by=by)
+        return {"id": req_id, "state": row["state"], "handled_elsewhere": False, "scope": scope}
 
-    def _end(self, code, state, reason, by=None) -> None:
+    def _end(self, req_id, state, reason, by=None) -> None:
         with self._lock:
-            row = next((r for r in reversed(self.rows) if r["code"] == code), None)
+            row = self._find_row(req_id)
             if row is None or row["state"] != "waiting":
                 return
+            canonical_id = str(row.get("id") or row.get("code") or req_id)
             row.update(state=state, reason=reason, answered=self.life.clock(), **({"by": by} if by else {}))
             self._save()
-            waited = self._waits.pop(code, None)
-        card = {"code": code, "what": row["what"], "state": state, "reason": reason}
+            waited = self._waits.pop(canonical_id, None)
+        card = {"id": canonical_id, "what": row["what"], "state": state, "reason": reason}
         self.life.chats.record(MAIN, "approval", **card)
         if row["chat"] != MAIN:
             self.life.chats.record(row["chat"], "approval", **card)
         if waited is not None:
             waited.set()
 
-    def _to_channel(self, text) -> None:
-        """To the owner's private chat in each channel with a bound owner; a message whose
-        sending was not done is recorded in the main conversation with its outcome."""
+    def _to_channel(self, row: dict, summary: str) -> None:
+        """To the owner's private chat in each channel with a bound owner; allocates a
+        short channel reply code ONLY when at least one external plain-text channel is online."""
+        targets = []
         for place in list(self.life.places.values()):
             owner = (getattr(place, "row", {}) or {}).get("owner")
             send = ((self.life.channel_kinds.get(place.id) or {}).get("messages") or {}).get("send")
             if owner and send and hasattr(place, "act") and getattr(place, "online", False):
-                try:
-                    outcome = place.act(send, {"text": text}, f"private:{owner}")
-                except Exception as error:
-                    outcome = {"end": "failed", "reason": {"code": "harness.error",
-                                                           "text": f"{type(error).__name__}: {error}"}}
-                if outcome.get("end") != "done":
-                    self.life.chats.record(MAIN, "outcome", verb=send, channel=place.id, **outcome_fields(outcome))
+                targets.append((place, send, owner))
+        if not targets:
+            return
+        with self._lock:
+            ch_code = row.get("channel_code") or self._channel_code()
+            row["channel_code"] = ch_code
+            self._save()
+        text = f"{ch_code} — {summary}\nReply \"{ch_code} approve\" or \"{ch_code} reject\"."
+        for place, send, owner in targets:
+            try:
+                outcome = place.act(send, {"text": text}, f"private:{owner}")
+            except Exception as error:
+                outcome = {"end": "failed", "reason": {"code": "harness.error",
+                                                       "text": f"{type(error).__name__}: {error}"}}
+            if outcome.get("end") != "done":
+                self.life.chats.record(MAIN, "outcome", verb=send, channel=place.id, **outcome_fields(outcome))
 
     # System notifications: four kinds only.
 

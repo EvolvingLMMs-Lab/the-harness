@@ -67,8 +67,14 @@ export function buildInboxModel({
         const firstApproval = pending[0] || null
         let preview = ''
         if (hasApproval && firstApproval) {
-            const detail = String(firstApproval.what || firstApproval.verb || '').trim()
-            preview = [firstApproval.code, detail].filter(Boolean).join(' · ')
+            const titleObj = firstApproval.title
+            const titleText = titleObj && typeof titleObj === 'object'
+                ? String(titleObj.zh || titleObj.en || '').trim()
+                : String(titleObj || '').trim()
+            const targetText = String(firstApproval.target || '').trim()
+            preview = (titleText && targetText && targetText.toLowerCase() !== titleText.toLowerCase())
+                ? `${titleText} · ${targetText}`
+                : (titleText || targetText || String(firstApproval.what || firstApproval.verb || '').trim())
         } else if (hasError) {
             preview = String(c.last_error || c.preview || '').trim()
         } else {
@@ -93,7 +99,8 @@ export function buildInboxModel({
             isUnread,
             isBusy,
             autonomous: pending.some((a) => a.authority === 'own'),
-            codes: pending.map((a) => a.code).filter(Boolean),
+            ids: pending.map((a) => a.id || a.code).filter(Boolean),
+            codes: pending.map((a) => a.id || a.code).filter(Boolean),
             preview,
             projectLabel,
             projectKind: place ? place.kind : null,

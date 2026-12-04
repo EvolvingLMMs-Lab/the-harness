@@ -30,8 +30,8 @@ test('buildInboxModel prioritizes approval > plan > error > desktop > unread > b
         { chat: 'c-open-unread', kind: 'new', title: 'Open now', place: 'p1', updated: 950, unread: 1 },
     ]
     const approvals = [
-        { code: 'A2', chat: 'c-app-new', what: 'git push', verb: 'send', created: 200 },
-        { code: 'A1', chat: 'c-app-old', what: 'rm -rf tmp', verb: 'execute', created: 100, authority: 'own' },
+        { id: 'apr_000000000002', chat: 'c-app-new', what: 'git push', verb: 'send', created: 200 },
+        { id: 'apr_000000000001', chat: 'c-app-old', what: 'rm -rf tmp', verb: 'execute', created: 100, authority: 'own' },
     ]
 
     const model = buildInboxModel({ chats, approvals, places, currentChat: 'c-open-unread' })
@@ -40,7 +40,7 @@ test('buildInboxModel prioritizes approval > plan > error > desktop > unread > b
         ['c-app-old', 'c-app-new', 'c-plan', 'c-err', 'c-unread', 'c-busy'],
     )
     assert.equal(model.items[0].autonomous, true)
-    assert.equal(model.items[0].preview, 'A1 · rm -rf tmp')
+    assert.equal(model.items[0].preview, 'rm -rf tmp')
     assert.equal(model.items[0].projectLabel, 'jd-weiyang')
     assert.equal(model.items[2].status, 'plan')
     assert.equal(model.items[3].status, 'error')
@@ -128,13 +128,14 @@ test('renderInboxHtml renders two-line Codex-style rows and empty states cleanly
             { chat: 'c1', kind: 'new', title: 'Deploy', place: 'p1', updated: 200, waiting: 'approval', approval_count: 1 },
             { chat: 'c2', kind: 'new', title: 'Notes', place: 'p1', updated: 100, unread: 1 },
         ],
-        approvals: [{ code: 'A5', chat: 'c1', what: 'git push origin main', created: 100, authority: 'own' }],
+        approvals: [{ id: 'apr_000000000005', chat: 'c1', what: 'git push origin main', created: 100, authority: 'own' }],
         places: [{ id: 'p1', kind: 'folder', title: 'harness-policy' }],
         currentChat: 'main',
     })
     const html = renderInboxHtml(model, { currentChat: 'main' })
     assert.match(html, /inbox-head/)
-    assert.match(html, /A5 · git push origin main/)
+    assert.match(html, /git push origin main/)
+    assert.doesNotMatch(html, /apr_000000000005/)
     assert.match(html, /inbox-auto/)
     assert.match(html, /harness-policy/)
     assert.match(html, /inbox-st is-dot/)
@@ -145,14 +146,15 @@ test('renderInboxHtml renders two-line Codex-style rows and empty states cleanly
 
 test('chat rows suppress redundant approval.waiting event and built-in reminder reaction while tagging autonomous card', () => {
     const rendered = rows([
-        { seq: 1, event: 'approval', code: 'A2', what: 'Run tool', verb: 'execute', state: 'waiting', authority: 'own' },
-        { seq: 2, event: 'event', kind: 'approval.waiting', data: { code: 'A2', what: 'Run tool' } },
+        { seq: 1, event: 'approval', id: 'apr_000000000002', what: 'Run tool', verb: 'execute', state: 'waiting', authority: 'own' },
+        { seq: 2, event: 'event', kind: 'approval.waiting', data: { id: 'apr_000000000002', what: 'Run tool' } },
         { seq: 3, event: 'reaction', node: 'approval_waiting', about: 'needs approval -> remind the owner' },
         { seq: 4, event: 'event', kind: 'folder.changed', data: { path: 'README.md' } },
     ], { name: 'gemini', thinking: true, busy: false })
     assert.equal(rendered.length, 2)
     assert.match(rendered[0], /card ask waiting/)
-    assert.match(rendered[0], /A2/)
+    assert.match(rendered[0], /data-approval-id="apr_000000000002"/)
+    assert.doesNotMatch(rendered[0], /class="code"/)
     assert.doesNotMatch(rendered.join('\n'), /approval\.waiting/)
     assert.doesNotMatch(rendered.join('\n'), /remind the owner/)
     assert.match(rendered[1], /folder\.changed/)

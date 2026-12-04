@@ -1070,8 +1070,10 @@ class AppUiPolishTests(TestCase):
         self.assertNotIn('data-act="settings" data-arg="learned"', chat_js)
 
         # 3. Layer 4: Terminal TUI parity (3-opt approvals, scope=session, artifact/task_step lines, @mentions, attachments)
-        ask = tui_agent.approval_ask({"code": "A9", "what": "run tests", "verb": "shell"})
+        ask = tui_agent.approval_ask({"id": "apr_000000000009", "what": "run tests", "verb": "shell"})
         self.assertEqual([o[0] for o in ask["options"]], ["once", "session", None])
+        cred_ask = tui_agent.approval_ask({"id": "apr_00000000000a", "what": "read ~/.ssh/config", "effect": "credentials"})
+        self.assertEqual([o[0] for o in cred_ask["options"]], ["once", None])
 
         posted = []
 
@@ -1086,9 +1088,10 @@ class AppUiPolishTests(TestCase):
                 return {"records": []}
 
         ac = tui_agent.AgentChat(_StubHost(), {"id": "default", "name": "Default"}, "c1", "New conversation")
-        ac.pending["A9"] = {"code": "A9"}
-        ac.confirm(True, request_id="A9", remember="session")
+        ac.pending["apr_000000000009"] = {"id": "apr_000000000009"}
+        ac.confirm(True, request_id="apr_000000000009", remember="session")
         self.assertEqual(posted[-1][0], "/api/agent/approvals")
+        self.assertEqual(posted[-1][1]["id"], "apr_000000000009")
         self.assertEqual(posted[-1][1]["scope"], "session")
 
         sample = self.root / "note.txt"

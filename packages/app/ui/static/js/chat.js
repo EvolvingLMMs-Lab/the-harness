@@ -532,10 +532,12 @@ export function deriveFeedModel(records, ctx = {}) {
         } else if (ev === 'approval') {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
-            const known = approvals.get(r.code)
+            const key = r.id || r.code
+            const known = key ? approvals.get(key) : null
             if (known) { Object.assign(known.data, r); continue }
             const row = { kind: 'approval', approval: true, data: { ...r } }
-            approvals.set(r.code, row); push(row)
+            if (key) approvals.set(key, row)
+            push(row)
         } else if (ev === 'asleep' || ev === 'spending_limit') {
             unmarkCurrentWakeActivities()
             inBackgroundWake = false
@@ -1415,36 +1417,54 @@ function _approvalDetailHtml(detail, code) {
     return `<details class="ap-det" data-dk="ap:${code}"><summary>${icon('right', 12)}<span>${tt('详情', 'Details')}</span></summary><div class="ap-dl">${rows}</div></details>`
 }
 
+function _approvalReasonText(reason) {
+    const raw = String(reason || '').trim()
+    if (!raw || raw === 'approved' || raw === 'rejected') return ''
+    const low = raw.toLowerCase()
+    if (low === 'allowed for this session') return tt('本会话已允许', 'Allowed for this session')
+    if (low === 'nobody answered in time') return tt('超时未答复', 'Timed out')
+    if (low === 'the host restarted while it waited') return tt('宿主重启时已取消', 'Cancelled on host restart')
+    if (low === 'the host quit') return tt('宿主已退出', 'Host quit')
+    return raw
+}
+
 export function approvalCard(a, ctx) {
     const pending = !a.state || a.state === 'waiting'
-    const code = esc(a.code || '')
+    const reqId = esc(a.id || a.code || '')
     const titleText = _pickBi(a.title) || String(a.what || '').trim() || tt('需要批准', 'Approval required')
     const targetText = String(a.target || '').trim()
     const rawVerb = String(a.verb || '').trim()
     const auth = a.authority === 'own' ? tt('自主运行', 'Autonomous') : ''
     const effText = _pickBi(a.effect_label) || (rawVerb && !_OPAQUE_VERBS.has(rawVerb.toLowerCase()) ? rawVerb : '')
-    const placeText = (ctx && ctx.titles && a.in_chat ? ctx.titles[a.in_chat] || a.in_chat : '') || a.place_name || a.place || ''
+    const currentChat = ctx && ctx.chat ? String(ctx.chat) : ''
+    const fromOtherChat = Boolean(a.in_chat && String(a.in_chat) !== currentChat)
+    const placeText = fromOtherChat
+        ? ((ctx && ctx.titles && ctx.titles[a.in_chat]) || a.in_chat)
+        : (a.place_name || a.place || '')
     const where = [auth, effText, placeText, a.why].filter(Boolean).map(esc).join(' · ')
     const targetHtml = targetText && targetText.toLowerCase() !== titleText.toLowerCase()
         ? `<div class="ap-target"><code>${esc(targetText)}</code></div>`
         : ''
-    const detailHtml = _approvalDetailHtml(a.detail, code)
-    const head = `<div class="ah"><b>${esc(titleText)}</b><span class="code">${code}</span></div>`
+    const detailHtml = _approvalDetailHtml(a.detail, reqId)
+    const head = `<div class="ah"><b>${esc(titleText)}</b></div>`
         + targetHtml
         + (where ? `<p class="ap-meta">${where}</p>` : '')
         + detailHtml
     if (!pending) {
         const done = { approved: ['done', tt('已批准', 'Approved')], rejected: ['refused', tt('已拒绝', 'Declined')], cancelled: ['cancelled', tt('超时已取消', 'Timed out · cancelled')],
             elsewhere: ['unknown', tt('已在别处处理', 'Handled elsewhere')] }[a.state] || ['unknown', a.state]
-        const why = a.reason && !['approved', 'rejected'].includes(a.reason) ? ` — ${esc(a.reason)}` : ''
-        return `<div class="pe card ask" data-code="${code}">${head}<div class="na"><span class="oc ${done[0]}">${esc(done[1])}</span><span class="w">${why}</span></div></div>`
+        const reasonText = _approvalReasonText(a.reason)
+        const why = reasonText ? ` — ${esc(reasonText)}` : ''
+        return `<div class="pe card ask" data-approval-id="${reqId}">${head}<div class="na"><span class="oc ${done[0]}">${esc(done[1])}</span><span class="w">${why}</span></div></div>`
     }
-    return `<div class="pe card ask waiting" data-code="${code}" role="group" aria-label="${esc(tt(`批准请求 ${a.code}`, `Approval request ${a.code}`))}">${head}`
+    const allowSession = !['credentials', 'login'].includes(String(a.effect || '').toLowerCase())
+    const denyKey = allowSession ? '3' : '2'
+    return `<div class="pe card ask waiting" data-approval-id="${reqId}" role="group" aria-label="${esc(titleText)}">${head}`
         + `<p class="aq">${tt('允许继续？', 'Allow?')}</p>`
-        + `<div class="opts"><button type="button" class="ao" data-act="approve" data-arg="${code}"><kbd>1</kbd><span>${tt('允许一次', 'Allow once')}</span></button>`
-        + `<button type="button" class="ao" data-act="approve-session" data-arg="${code}"><kbd>2</kbd><span>${tt('本会话始终允许', 'Allow for this session')}</span></button>`
-        + `<button type="button" class="ao" data-act="decline-why" data-arg="${code}"><kbd>3</kbd><span>${tt('拒绝并说明', 'Deny and explain')}</span><kbd>Esc</kbd></button></div>`
-        + `<div class="why" hidden><input type="text" aria-label="${tt('补充说明或替代方案', 'Reason or alternative')}" placeholder="${tt('说明原因或改法（可选）', 'Reason or alternative (optional)')}"><button type="button" class="b" data-act="decline" data-arg="${code}">${tt('拒绝', 'Deny')}</button></div>`
+        + `<div class="opts"><button type="button" class="ao" data-act="approve" data-arg="${reqId}"><kbd>1</kbd><span>${tt('允许一次', 'Allow once')}</span></button>`
+        + (allowSession ? `<button type="button" class="ao" data-act="approve-session" data-arg="${reqId}"><kbd>2</kbd><span>${tt('本会话始终允许', 'Allow for this session')}</span></button>` : '')
+        + `<button type="button" class="ao" data-act="decline-why" data-arg="${reqId}"><kbd>${denyKey}</kbd><span>${tt('拒绝并说明', 'Deny and explain')}</span><kbd>Esc</kbd></button></div>`
+        + `<div class="why" hidden><input type="text" aria-label="${tt('补充说明或替代方案', 'Reason or alternative')}" placeholder="${tt('说明原因或改法（可选）', 'Reason or alternative (optional)')}"><button type="button" class="b" data-act="decline" data-arg="${reqId}">${tt('拒绝', 'Deny')}</button></div>`
         + (a.expires ? `<small class="exp">${tt(`到期 ${clock(a.expires)}`, `Expires ${clock(a.expires)}`)}</small>` : '')
         + `</div>`
 }

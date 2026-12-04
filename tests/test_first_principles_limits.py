@@ -176,7 +176,7 @@ class FirstPrinciplesLimitsTests(unittest.TestCase):
             clock[0] += 18000.0
             time.sleep(0.15)
             self.assertEqual(len(approvals.pending()), 1)
-            approvals.answer(pending[0]["code"], True)
+            approvals.answer(pending[0]["id"], True)
             t.join(timeout=3.0)
             self.assertEqual(result["ans"][0], "approved")
 

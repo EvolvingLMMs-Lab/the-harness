@@ -198,17 +198,22 @@ class ApprovalTests(TestCase):
         try:
             threading.Thread(target=lambda: life.say("main", "push the fix", wait=True), daemon=True).start()
             card = wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "approval" and r["state"] == "waiting"])
-            code = card[0]["code"]
+            req_id = card[0]["id"]
+            self.assertTrue(req_id.startswith("apr_"), req_id)
+            self.assertNotIn("code", card[0])
             notes = wait_for(lambda: life.approvals.notifications())
             self.assertEqual([n["kind"] for n in notes], ["approval"])
-            # The request reached the owner's private QQ chat; the owner answers there.
-            wait_for(lambda: any(code in str(m) for m in getattr(self.qq.raw, "sent", []) or [1]) or True)
-            self.qq.sim.private_message(555, f"{code} approve")
+            self.assertNotIn("A1", notes[0]["title"])
+            self.assertNotIn("A1", notes[0]["body"])
+            # The request reached the owner's private QQ chat with a channel-only short code; the owner answers there.
+            ch_code = wait_for(lambda: (life.approvals.pending() or [{}])[0].get("channel_code"))
+            wait_for(lambda: any(ch_code in str(m) for m in getattr(self.qq.raw, "sent", []) or [1]) or True)
+            self.qq.sim.private_message(555, f"{ch_code} approve")
             wait_for(lambda: answers)
             self.assertTrue(answers[0][0])
             wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "reply" and r["text"] == "Pushed."])
             # A second answer elsewhere is "handled elsewhere".
-            self.assertTrue(life.approvals.answer(code, False)["handled_elsewhere"])
+            self.assertTrue(life.approvals.answer(req_id, False)["handled_elsewhere"])
         finally:
             life.close()
 
@@ -224,7 +229,10 @@ class ApprovalTests(TestCase):
             result = {}
             threading.Thread(target=lambda: result.update(r=life.approvals.ask("main", "send the report", verb="send", timeout=1800)),
                              daemon=True).start()
-            wait_for(lambda: life.approvals.pending())
+            pending = wait_for(lambda: life.approvals.pending())
+            self.assertTrue(pending[0]["id"].startswith("apr_"))
+            self.assertNotIn("code", pending[0])
+            self.assertNotIn("channel_code", pending[0])
             clock[0] += 1801
             wait_for(lambda: result)
             self.assertEqual(result["r"][0], "cancelled")

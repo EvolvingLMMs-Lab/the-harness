@@ -270,8 +270,10 @@ class DefaultsAndApprovalsTests(TestCase):
         deadline = time.time() + 3
         while not mgr.pending() and time.time() < deadline:
             time.sleep(0.02)
-        code = mgr.pending()[0]["code"]
-        mgr.answer(code, True, scope="session")
+        req_id = mgr.pending()[0]["id"]
+        self.assertTrue(req_id.startswith("apr_"))
+        self.assertNotIn("code", mgr.pending()[0])
+        mgr.answer(req_id, True, scope="session")
         t.join(timeout=3)
         self.assertEqual(result["first"][0], "approved")
 
@@ -290,8 +292,8 @@ class DefaultsAndApprovalsTests(TestCase):
         deadline = time.time() + 3
         while not mgr.pending() and time.time() < deadline:
             time.sleep(0.02)
-        code2 = mgr.pending()[0]["code"]
-        mgr.answer(code2, True, scope="session")
+        req_id2 = mgr.pending()[0]["id"]
+        mgr.answer(req_id2, True, scope="session")
         t2.join(timeout=3)
         self.assertEqual(cred_result["first"][0], "approved")
         # Ask again for credentials: must NOT auto-approve (it should create a pending item)
@@ -301,7 +303,7 @@ class DefaultsAndApprovalsTests(TestCase):
         while not mgr.pending() and time.time() < deadline:
             time.sleep(0.02)
         self.assertEqual(len(mgr.pending()), 1)
-        mgr.answer(mgr.pending()[0]["code"], False)
+        mgr.answer(mgr.pending()[0]["id"], False)
         t3.join(timeout=3)
 
 

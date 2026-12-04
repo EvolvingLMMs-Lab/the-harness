@@ -383,6 +383,8 @@ class LifeSafetyMediationTests(unittest.TestCase):
 
             cards = _wait_for(lambda: [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("state") == "waiting"])
             card = cards[0]
+            self.assertTrue(card["id"].startswith("apr_"), card["id"])
+            self.assertNotIn("code", card)
             self.assertEqual(card["title"], {"en": "Push commits to remote", "zh": "推送提交到远端"})
             self.assertEqual(card["target"], "git push origin feat/ui")
             self.assertEqual(card["effect"], "send")
@@ -391,15 +393,19 @@ class LifeSafetyMediationTests(unittest.TestCase):
             self.assertEqual(card["detail"]["command"], "git push origin feat/ui")
             self.assertNotIn("{", card["what"])
 
-            # TUI parity on the exact same SSOT record
+            # TUI parity on the exact same SSOT record (no internal ID / A1 leaked)
             tui_rendered = tui_agent.lines(card)
             self.assertIn("Push commits to remote: git push origin feat/ui", tui_rendered[0][0])
+            self.assertNotIn(card["id"], tui_rendered[0][0])
+            self.assertNotIn("A1", tui_rendered[0][0])
             tui_prompt = tui_agent.approval_ask(card)
+            self.assertEqual(tui_prompt["request_id"], card["id"])
             self.assertEqual(tui_prompt["what"], "Push commits to remote: git push origin feat/ui")
             self.assertIn("Send / Push", tui_prompt["why"])
             self.assertNotIn("other", tui_prompt["why"].lower())
+            self.assertNotIn(card["id"], tui_prompt["why"])
 
-            life.approvals.answer(card["code"], True)
+            life.approvals.answer(card["id"], True)
             _wait_for(lambda: "ans" in result)
             self.assertTrue(result["ans"][0])
         finally:
@@ -436,7 +442,7 @@ class LifeSafetyMediationTests(unittest.TestCase):
                     # 1. Owner turn in Auto mode MUST prompt for one-time approval (never cached).
                     life.chat_change(chat, "mode", mode="auto")
                     life.levels[chat] = "owner"
-                    seen_codes: set[str] = set()
+                    seen_ids: set[str] = set()
                     for attempt in range(2):
                         result: dict[str, object] = {}
 
@@ -450,16 +456,18 @@ class LifeSafetyMediationTests(unittest.TestCase):
                                 r for r in life.chats.read(chat)
                                 if r.get("event") == "approval"
                                 and r.get("state") == "waiting"
-                                and r.get("code") not in seen_codes
+                                and r.get("id") not in seen_ids
                             ],
                             timeout=1.5,
                         )
                         self.assertEqual(len(waiting), 1, f"attempt {attempt} must emit a fresh approval card")
                         card = waiting[0]
-                        seen_codes.add(card["code"])
+                        seen_ids.add(card["id"])
                         self.assertEqual(card["effect"], "credentials")
                         self.assertEqual(card["title"], {"en": "Access credentials", "zh": "访问凭证"})
-                        life.approvals.answer(card["code"], True, scope="session")
+                        # TUI hides "Allow for this session" on credentials cards.
+                        self.assertEqual([o[0] for o in tui_agent.approval_ask(card)["options"]], ["once", None])
+                        life.approvals.answer(card["id"], True, scope="session")
                         t.join(timeout=3.0)
                         self.assertFalse(t.is_alive())
                         self.assertEqual(result["out"][0], True)
@@ -469,7 +477,7 @@ class LifeSafetyMediationTests(unittest.TestCase):
                     allowed, _ = life._mediate_approval(chat, None, ssh_req)
                     self.assertTrue(allowed)
                     self.assertEqual(
-                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
+                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("id") not in seen_ids],
                         [],
                     )
 
@@ -478,7 +486,7 @@ class LifeSafetyMediationTests(unittest.TestCase):
                     allowed, reason = life._mediate_approval(chat, None, ssh_req)
                     self.assertFalse(allowed)
                     self.assertEqual(
-                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
+                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("id") not in seen_ids],
                         [],
                     )
                     self.assertIn("credentials", reason.lower())
@@ -488,7 +496,7 @@ class LifeSafetyMediationTests(unittest.TestCase):
                     allowed, _ = life._mediate_approval(chat, None, ssh_req)
                     self.assertFalse(allowed)
                     self.assertEqual(
-                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("code") not in seen_codes],
+                        [r for r in life.chats.read(chat) if r.get("event") == "approval" and r.get("id") not in seen_ids],
                         [],
                     )
 
@@ -530,7 +538,7 @@ Object.defineProperty(globalThis, 'navigator', {{ value: {{ language: 'zh-CN' }}
 const mod = await import({json.dumps(chat_js)});
 
 const cardHtml = mod.approvalCard({{
-  code: 'A7',
+  id: 'apr_deadbeef1234',
   state: 'waiting',
   title: {{ en: 'Push commits to remote', zh: '推送提交到远端' }},
   target: 'git push origin main',
@@ -538,8 +546,28 @@ const cardHtml = mod.approvalCard({{
   effect: 'send',
   effect_label: {{ en: 'Send / Push', zh: '发送 / 推送' }},
   place: 'harness-policy',
+  in_chat: 'c1',
   detail: {{ command: 'git push origin main', cwd: '/repo' }},
-}}, {{ name: 'Ghost', titles: {{}} }});
+}}, {{ name: 'Ghost', chat: 'c1', titles: {{ c1: '安全策略拦截说明' }} }});
+
+const credCardHtml = mod.approvalCard({{
+  id: 'apr_cafebabe5678',
+  state: 'waiting',
+  title: {{ en: 'Access credentials', zh: '访问凭证' }},
+  target: 'Test-Path $HOME/.ssh/config',
+  effect: 'credentials',
+  effect_label: {{ en: 'Credentials', zh: '凭证' }},
+}}, {{ name: 'Ghost', chat: 'c1', titles: {{ c1: '安全策略拦截说明' }} }});
+
+const approvedCardHtml = mod.approvalCard({{
+  id: 'apr_112233445566',
+  state: 'approved',
+  reason: 'allowed for this session',
+  title: {{ en: 'Access credentials', zh: '访问凭证' }},
+  target: 'Test-Path $HOME/.ssh/config',
+  effect: 'credentials',
+  effect_label: {{ en: 'Credentials', zh: '凭证' }},
+}}, {{ name: 'Ghost', chat: 'c1', titles: {{ c1: '安全策略拦截说明' }} }});
 
 const foldedRows = mod.rows([
   {{ seq: 1, event: 'event', kind: 'folder.changed', data: {{}} }},
@@ -551,7 +579,7 @@ const foldedRows = mod.rows([
   {{ seq: 7, event: 'reply', text: 'hi there' }},
 ], {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
 
-console.log(JSON.stringify({{ cardHtml, foldedRows }}));
+console.log(JSON.stringify({{ cardHtml, credCardHtml, approvedCardHtml, foldedRows }}));
 """
         done = subprocess.run(
             ["node", "--input-type=module", "-e", script],
@@ -567,8 +595,23 @@ console.log(JSON.stringify({{ cardHtml, foldedRows }}));
         self.assertIn("git push origin main", card)
         self.assertIn("发送 / 推送", card)
         self.assertIn('class="ap-det"', card)
+        self.assertIn('data-approval-id="apr_deadbeef1234"', card)
+        self.assertNotIn('class="code"', card)
         self.assertNotIn(">other<", card)
         self.assertNotIn(" · other", card)
+        # Same-chat title must not be repeated in ap-meta.
+        self.assertNotIn("安全策略拦截说明", card)
+
+        # Credentials waiting card omits "Allow for this session" and numbers Deny as 2.
+        cred_card = data["credCardHtml"]
+        self.assertNotIn('data-act="approve-session"', cred_card)
+        self.assertIn('data-act="decline-why"', cred_card)
+        self.assertIn("<kbd>2</kbd>", cred_card)
+
+        # Approved card localizes built-in English approval reason.
+        approved_card = data["approvedCardHtml"]
+        self.assertIn("本会话已允许", approved_card)
+        self.assertNotIn("allowed for this session", approved_card)
 
         # 5 quiet background records MUST collapse into 1 <details class="pe quiet-run">,
         # followed by unfolded user + reply rows (= 3 total rendered rows).
