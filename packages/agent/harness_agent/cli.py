@@ -116,6 +116,10 @@ def _parser(prog: str = "the-harness ghost"):
     chats.add_argument("--worktree", action="store_true",
                        help="new, place: work in an isolated copy of the project (a git worktree on the chat's own "
                             "branch) instead of the folder itself")
+    chats.add_argument("--parent", dest="parent_chat", metavar="CHAT",
+                       help="new: nest this conversation as a sub-window under an existing chat")
+    chats.add_argument("--fork", action="store_true",
+                       help="new: seed the new chat with a bounded context summary forked from --parent")
     chats.add_argument("--archived", action="store_true", help="list the archived chats instead")
     chats.add_argument("-q", "--query", help="list the chats whose title or words hold this text")
     chats.add_argument("--yes", action="store_true", help="delete without asking")
@@ -342,8 +346,18 @@ def _life_command(args):
     if action in ("new", "place"):
         where = client.project(args.folder) if args.folder else args.place
     if action == "new":
-        chat = client.new_chat(args.chat, where, "worktree" if args.worktree else None)
-        _print(args, {"chat": chat, "place": where}, f"new chat {chat}" + (f" in {where}" if where else "")
+        chat = client.new_chat(
+            args.chat,
+            where,
+            "worktree" if args.worktree else None,
+            parent_chat=getattr(args, "parent_chat", None),
+            fork=bool(getattr(args, "fork", False)),
+        )
+        _print(args, {"chat": chat, "place": where, **({"parent_chat": args.parent_chat} if getattr(args, "parent_chat", None) else {})},
+               f"new chat {chat}"
+               + (f" under {args.parent_chat}" if getattr(args, "parent_chat", None) else "")
+               + (f" in {where}" if where else "")
+               + (" (forked)" if getattr(args, "fork", False) else "")
                + (" (an isolated copy)" if args.worktree else ""))
         return 0
     if action == "place":
@@ -373,8 +387,33 @@ def _life_command(args):
                             "delete": f"deleted {args.chat}"}[action])
         return 0
     rows = client.chats(args.archived, args.query)
+    # Nest sub-windows immediately under their visible parent chat (matching GUI sidebar and TUI /sessions).
+    ids = {r["chat"] for r in rows}
+    by_parent: dict[str, list[dict]] = {}
+    roots: list[dict] = []
+    for r in rows:
+        pid = r.get("parent_chat")
+        if pid and pid != r["chat"] and pid in ids:
+            by_parent.setdefault(pid, []).append(r)
+        else:
+            roots.append(r)
+    ordered_rows: list[tuple[dict, int]] = []
+    seen_ids: set[str] = set()
+    for root in roots:
+        cid = root["chat"]
+        if cid in seen_ids:
+            continue
+        seen_ids.add(cid)
+        ordered_rows.append((root, 0))
+        for child in by_parent.get(cid, ()):
+            if child["chat"] not in seen_ids:
+                seen_ids.add(child["chat"])
+                ordered_rows.append((child, 1))
+    for r in rows:
+        if r["chat"] not in seen_ids:
+            ordered_rows.append((r, 0))
     lines = []
-    for row in rows:
+    for row, depth in ordered_rows:
         wait_label = None
         if row.get("waiting") == "approval":
             cnt = int(row.get("approval_count") or 0)
@@ -384,10 +423,13 @@ def _life_command(args):
         marks = [word for word, on in ((wait_label, wait_label),
                                        ("plan awaiting approval", row.get("needs_plan_approval")),
                                        ("working", row.get("busy") and not wait_label),
+                                       (f"branch:{row.get('branch')}", row.get("branch")),
                                        ("pinned", row.get("pinned")),
                                        ("archived", row.get("archived")),
                                        (f"{row.get('unread')} new", row.get("unread"))) if on]
-        lines.append(f"  {row['chat']:<20} {str(row['title'])[:44]:<44} {' · '.join(marks)}".rstrip())
+        prefix = "  └ " if depth else ""
+        title_col = f"{prefix}{str(row['title'])}"[:44]
+        lines.append(f"  {row['chat']:<20} {title_col:<44} {' · '.join(marks)}".rstrip())
         if row.get("match") and row["match"] != row["title"]:
             lines.append(f"  {'':<20} {row['match'][:100]}")
     empty = "no archived chats" if args.archived else "no chats match" if args.query else "no chats yet"

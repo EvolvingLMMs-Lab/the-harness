@@ -564,6 +564,37 @@ class Commands:
         self._print(Text("── new conversation " + "─" * 40, style="dim"))
         self._open_environment()
 
+    def do_fork(self, words):
+        """/fork [title]: branch a nested sub-window from this conversation with its context summary."""
+        if not isinstance(self.conversation, life.AgentChat):
+            self.note("Forking a sub-window requires an identity chat: the-harness --identity ID", "yellow")
+            return
+        conversation, generation = self.conversation, self.generation
+        custom_title = str(words or "").strip()
+
+        async def fork_now():
+            listed = (await self._request(conversation.client.get, "chats"))["chats"]
+            cur = next((r for r in listed if r["chat"] == conversation.chat), {})
+            if cur.get("parent_chat"):
+                self.note("Sub-windows cannot be nested further (max depth 1)", "yellow")
+                return
+            base_title = str(cur.get("title") or conversation.chat)
+            title = custom_title or f"{base_title} · Fork"
+            created = await self._request(
+                conversation.client.post,
+                "new_chat",
+                {
+                    "title": title,
+                    "parent_chat": conversation.chat,
+                    "fork": True,
+                    **({"place": cur["place"]} if cur.get("place") else {}),
+                },
+            )
+            if generation == self.generation and created and created.get("chat"):
+                self._switch(conversation.host, created["chat"], title)
+
+        self.app.create_background_task(self._guarded(fork_now))
+
     def do_project(self, words):
         """/project [FOLDER] (/where): where this chat works, as a session of Claude Code is
         opened on the folder it was started in. With a folder (. is this terminal's): the
@@ -1242,13 +1273,22 @@ class Commands:
                         return f"{row['unread']} new"
                     return "idle"
 
-                rows = [f"{row['title'][:30]:<30} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} "
-                        + _chat_state(row) for row in listed]
-                current = next((index for index, row in enumerate(listed) if row["chat"] == conversation.chat), 0)
+                ordered = life.order_chat_tree(listed)
+                ordered_chats = [row for row, _ in ordered]
+
+                def _fmt_title(row, depth):
+                    prefix = "  └ " if depth else ""
+                    branch = f" [{row['branch']}]" if row.get("branch") else ""
+                    raw = f"{prefix}{row['title']}{branch}"
+                    return f"{raw[:34]:<34}"
+
+                rows = [f"{_fmt_title(row, depth)} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} "
+                        + _chat_state(row) for row, depth in ordered]
+                current = next((index for index, row in enumerate(ordered_chats) if row["chat"] == conversation.chat), 0)
                 picked = await self._view(views.choose(f"Chats of {self.identity['name']}", rows, current=current,
                                                        hint="↑↓ move · Enter switch · type filter · Esc back"))
-                if picked is not None and listed[picked]["chat"] != conversation.chat:
-                    self._switch(conversation.host, listed[picked]["chat"], listed[picked]["title"])
+                if picked is not None and ordered_chats[picked]["chat"] != conversation.chat:
+                    self._switch(conversation.host, ordered_chats[picked]["chat"], ordered_chats[picked]["title"])
 
             self.app.create_background_task(self._guarded(chats))
             return

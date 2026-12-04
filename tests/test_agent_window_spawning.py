@@ -351,3 +351,35 @@ class AgentWindowSpawningTests(TestCase):
         self.assertEqual(meta["place"], "repo_a")
         self.assertEqual(meta["spawn_mode"], "fork")
         self.assertEqual(meta["created_by"], "owner")
+
+    def test_tui_and_cli_cross_frontend_chat_tree_and_child_chat_rendering(self):
+        from harness.tui import agent as tui_agent
+
+        chats = [
+            {"chat": "main", "kind": "main", "title": "Main conversation", "parent_chat": None},
+            {"chat": "chat-p1", "kind": "new", "title": "Feature A", "parent_chat": None},
+            {"chat": "chat-s1", "kind": "new", "title": "Backend tests", "parent_chat": "chat-p1", "branch": "harness/sub"},
+            {"chat": "chat-s0", "kind": "new", "title": "Main sub", "parent_chat": "main"},
+            {"chat": "chat-orph", "kind": "new", "title": "Orphan", "parent_chat": "missing-parent"},
+        ]
+        ordered = tui_agent.order_chat_tree(chats)
+        self.assertEqual(
+            [(r["chat"], d) for r, d in ordered],
+            [("main", 0), ("chat-s0", 1), ("chat-p1", 0), ("chat-s1", 1), ("chat-orph", 0)],
+        )
+
+        lines = tui_agent.lines({
+            "event": "child_chat",
+            "child": "chat-s1",
+            "title": "Backend tests",
+            "state": "done",
+            "relation": "sub",
+            "branch": "harness/sub",
+            "summary": "All 16 tests passed.",
+        })
+        rendered = "\n".join(text for text, _ in lines)
+        self.assertIn("sub-window", rendered)
+        self.assertIn("Backend tests", rendered)
+        self.assertIn("harness/sub", rendered)
+        self.assertIn("All 16 tests passed.", rendered)
+

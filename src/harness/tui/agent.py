@@ -651,6 +651,53 @@ def preview_lines(record: dict) -> list:
     return [(f"🌐 preview  {title}", "cyan"), (f"  {url}", "dim")]
 
 
+def child_chat_lines(record: dict) -> list:
+    """Format one spawned window / sub-window record for the terminal UI."""
+    title = str(record.get("title") or record.get("child") or "window").strip()
+    state = str(record.get("state") or "opened").strip()
+    rel = "window" if record.get("relation") == "new" else "sub-window"
+    branch = str(record.get("branch") or "").strip()
+    meta = " · ".join(part for part in (state, branch) if part)
+    style = "red" if state == "failed" else ("green" if state == "done" else "cyan")
+    out = [(f"  ↳ {rel}  {title} ({meta}) · /sessions", style)]
+    summary = str(record.get("summary") or record.get("prompt") or "").strip()
+    if summary:
+        out.append((f"    {' '.join(summary.split())[:120]}", "dim"))
+    return out
+
+
+def order_chat_tree(chats: list[dict]) -> list[tuple[dict, int]]:
+    """Order chats into `(row, depth)` pairs placing nested sub-windows immediately under
+    their visible parent chat (orphans remain top-level at depth 0)."""
+    rows = [r for r in (chats or ()) if isinstance(r, dict) and r.get("chat")]
+    ids = {r["chat"] for r in rows}
+    by_parent: dict[str, list[dict]] = {}
+    roots: list[dict] = []
+    for r in rows:
+        pid = r.get("parent_chat")
+        if pid and pid != r["chat"] and pid in ids:
+            by_parent.setdefault(pid, []).append(r)
+        else:
+            roots.append(r)
+    ordered: list[tuple[dict, int]] = []
+    seen: set[str] = set()
+    for root in roots:
+        cid = root["chat"]
+        if cid in seen:
+            continue
+        seen.add(cid)
+        ordered.append((root, 0))
+        for child in by_parent.get(cid, ()):
+            chid = child["chat"]
+            if chid not in seen:
+                seen.add(chid)
+                ordered.append((child, 1))
+    for r in rows:
+        if r["chat"] not in seen:
+            ordered.append((r, 0))
+    return ordered
+
+
 _INTERNAL_META_VERBS = frozenset({
     "tree_evolve", "learn_skill", "remember", "forget", "intend", "norm", "persona", "place_policy", "note_parent", "reaction",
 })
@@ -985,6 +1032,8 @@ def lines(record, *, thinking: str = "collapsed") -> list:
         return artifact_lines(record)
     if kind == "preview":
         return preview_lines(record)
+    if kind == "child_chat":
+        return child_chat_lines(record)
     if kind == "task_step":
         step_kind = record.get("kind") or "status"
         sec = record.get("seconds")
