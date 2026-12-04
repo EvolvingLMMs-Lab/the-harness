@@ -308,6 +308,14 @@ def _memory_tokens(text) -> set[str]:
     return tokens
 
 
+def _query_tokens(text) -> set[str]:
+    """What a search looks for: single Chinese characters only where the query has no longer run,
+    since 发 alone is in almost every text and says nothing about 发票."""
+    tokens = _memory_tokens(text)
+    words = {t for t in tokens if len(t) > 1 or not "\u4e00" <= t <= "\u9fff"}
+    return words or tokens
+
+
 def _entry_visible(entry, *, chat=None, place=None, private=True, allow_cross_project=False) -> bool:
     if not private and entry.get("visibility", "shared") == "private":
         return False
@@ -791,7 +799,7 @@ class Identity:
         if not raw_q:
             return []
         q_low = raw_q.casefold()
-        q_tokens = _memory_tokens(raw_q)
+        q_tokens = _query_tokens(raw_q)
         allow_cross = bool((not private) or (place is None and chat == "main"))
 
         def _recall_visible(row) -> bool:

@@ -2213,6 +2213,12 @@ class Session:
                 if zh else
                 "I had this on my mind for now, so I want to pick it back up..."
             )
+        if any(k in ("chat.quiet", "learning.consolidate_ready") for k in kinds):
+            return (
+                "手上的事都停下来了，我安静地把最近学到的和记下的整理一下……"
+                if zh else
+                "Things have gone quiet, so I'll go over what I learned and noted lately..."
+            )
         if "commons.message" in kinds:
             return (
                 "我看到房间里刚有人说话，我要先看看聊到哪儿了……"

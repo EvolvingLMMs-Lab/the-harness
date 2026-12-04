@@ -730,11 +730,11 @@ class Chats:
     def search_history(self, query: str = "", limit: int = 8) -> list[dict]:
         """Search user/reply messages across non-archived chats (recency-first, tokenized).
         When `query` is empty, returns the latest turns across recent conversations."""
-        from .state import _memory_tokens
+        from .state import _memory_tokens, _query_tokens
 
         raw_q = str(query or "").strip()
         needle = raw_q.casefold()
-        q_tokens = _memory_tokens(raw_q) if raw_q else set()
+        q_tokens = _query_tokens(raw_q) if raw_q else set()
         cap = min(max(1, int(limit or 8)), 20)
         self._ensure_all_migrated()
         with self._lock:
