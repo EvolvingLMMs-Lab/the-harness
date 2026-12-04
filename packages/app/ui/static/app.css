@@ -1501,15 +1501,16 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .pg-proj-empty:hover { color: var(--ar-accent); background: var(--ar-raise); }
 .pg-row.in-proj .pg-chat { padding-left: 26px; }
 .wt-tag { display: inline-flex; align-items: center; color: var(--ar-accent); flex: none; }
-.pg-row.has-subs .pg-chat { padding-right: 48px; }
+.pg-row.has-subs .pg-chat { padding-right: 36px; }
 .pg-row .sub-tog {
-    position: absolute; right: 28px; top: 50%; transform: translateY(-50%);
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
     height: 18px; padding: 0 5px; border-radius: 999px;
     display: inline-flex; align-items: center; gap: 2px;
     font: 500 10.5px var(--ar-mono); color: var(--ar-dim); background: transparent;
-    cursor: pointer; z-index: 2;
+    cursor: pointer; z-index: 2; transition: opacity .12s ease;
 }
-.pg-row.main-row .sub-tog { right: 6px; }
+.pg-row.has-subs:not(.main-row):hover .sub-tog,
+.pg-row.has-subs:not(.main-row):focus-within .sub-tog { opacity: 0; pointer-events: none; }
 .pg-row .sub-tog:hover { background: var(--ar-raise); color: var(--ar-fg); }
 .pg-sublist {
     margin: 1px 0 3px 16px; padding-left: 8px;
@@ -1538,6 +1539,10 @@ body.proj-dragging .pg-proj .proj-acts { opacity: 0 !important; }
 .pe.card.child-card .ah { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .pe.card.child-card .child-tags { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .pe.card.child-card .child-rel { font: 500 11px var(--ar-mono); color: var(--ar-dim); }
+.pe.card.child-card .code { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.pe.card.child-card .oc { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.pe.card.child-card .oc .spin { margin: 0; vertical-align: 0; }
+.pe.card.child-card .oc.has-spin::before { display: none; }
 .pe.card.child-card .child-sum { margin: 6px 0 0; font-size: 12.5px; color: var(--ar-muted); line-height: 1.45; }
 .pe.say.me.delegated { background: var(--ar-surface); border: 1px dashed var(--ar-line); }
 

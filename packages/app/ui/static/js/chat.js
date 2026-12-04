@@ -1596,11 +1596,11 @@ export function childChatCard(r, ctx = {}) {
     }
     const [cls, labelText] = statusMap[stateKind] || ['unknown', stateKind]
     const bodyText = String(r.summary || r.prompt || (liveRow && liveRow.preview) || '').trim()
-    const branchHtml = branch ? `<span class="code">${icon('branch', 11)} ${esc(branch)}</span>` : ''
+    const branchHtml = branch ? `<span class="code">${icon('branch', 11)}<span>${esc(branch)}</span></span>` : ''
     const spinHtml = stateKind === 'running' ? '<span class="spin"></span>' : ''
     return `<button type="button" class="pe card child-card is-${esc(stateKind)}" data-act="chat-open" data-arg="${esc(cid)}" data-child-chat="${esc(cid)}">`
         + `<div class="ah"><b>${icon(r.isolation === 'worktree' || branch ? 'branch' : 'chat', 14)}<span>${esc(titleText)}</span></b>`
-        + `<span class="child-tags"><span class="child-rel">${esc(relationLabel)}</span>${branchHtml}<span class="oc ${esc(cls)}">${spinHtml}${esc(labelText)}</span></span></div>`
+        + `<span class="child-tags"><span class="child-rel">${esc(relationLabel)}</span>${branchHtml}<span class="oc ${esc(cls)}${spinHtml ? ' has-spin' : ''}">${spinHtml}${esc(labelText)}</span></span></div>`
         + (bodyText ? `<p class="child-sum">${esc(clipSingleLine(bodyText, 180))}</p>` : '')
         + `</button>`
 }
