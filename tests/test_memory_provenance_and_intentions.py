@@ -270,6 +270,54 @@ class TestMemoryProvenanceAndIntentions(unittest.TestCase):
         bogus = life2.intend(MAIN, {"op": "complete", "id": "i_never_existed"})
         self.assertIn("error", bogus)
 
+    def test_fired_intentions_persist_across_restart_with_50_cap_and_idempotent_complete(self):
+        now = [1_800_000_000.0]
+        life = self._make_life("neon", clock=lambda: now[0])
+
+        # Add two one-shot intentions and let them auto-consume without completing before restart.
+        a1 = life.intend(MAIN, {"op": "add", "what": "finish release check", "kind": "act", "in_minutes": 1})
+        a2 = life.intend(MAIN, {"op": "add", "what": "follow up later", "note": "keep note", "kind": "act", "in_minutes": 1})
+        id_complete = a1["intended"]["id"]
+        id_replan = a2["intended"]["id"]
+
+        now[0] += 120.0
+        life._intentions_due(now[0])
+        self.assertEqual(life.intentions, [])
+
+        # Persisted life-state.json contains minimal summaries under `fired_intentions`.
+        saved_state = json.loads((life.identity.directory / "life-state.json").read_text(encoding="utf-8"))
+        fired_ids = [r["id"] for r in saved_state.get("fired_intentions", [])]
+        self.assertIn(id_complete, fired_ids)
+        self.assertIn(id_replan, fired_ids)
+
+        # Simulate desktop restart without completing prior to close.
+        life.close()
+        self._lives.remove(life)
+        life2 = self._make_life("neon", clock=lambda: now[0])
+
+        # Completing an already-fired one-shot intention after restart returns idempotent ok + already_completed=True.
+        res_done = life2.intend(MAIN, {"op": "complete", "id": id_complete})
+        self.assertTrue(res_done.get("ok"), res_done)
+        self.assertTrue(res_done.get("already_completed"), res_done)
+        self.assertEqual(res_done.get("complete"), id_complete)
+
+        # Re-planning a restored fired intention across restart also succeeds cleanly without leaking `_restored`.
+        res_upd = life2.intend(MAIN, {"op": "update", "id": id_replan, "in_minutes": 10})
+        self.assertIn("updated", res_upd, res_upd)
+        self.assertEqual(res_upd["updated"]["what"], "follow up later")
+        self.assertEqual(res_upd["updated"]["note"], "keep note")
+        self.assertNotIn("_restored", res_upd["updated"])
+
+        # Cap check: firing > 50 one-shot intentions keeps only the latest 50 in life-state.json.
+        for idx in range(55):
+            now[0] += 1.0
+            added = life2.intend(MAIN, {"op": "add", "what": f"batch-{idx}", "kind": "act", "in_minutes": 0})
+            self.assertIn("intended", added)
+        now[0] += 60.0
+        life2._intentions_due(now[0])
+        saved_after = json.loads((life2.identity.directory / "life-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(saved_after.get("fired_intentions", [])), 50)
+
 
 if __name__ == "__main__":
     unittest.main()

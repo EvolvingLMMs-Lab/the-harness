@@ -624,6 +624,135 @@ class TestUnifiedMediateApprovalEndToEnd(unittest.TestCase):
         self.assertFalse(ok_mix)
         self.assertIn("quota reached", reason_mix)
 
+    def test_linked_git_worktree_inherits_source_folder_place_norms_and_axiom2(self):
+        """A linked git worktree under personal workspace whose `.git` file points into
+        `<FolderPlace>/.git/worktrees/<name>` must attribute repo-level actions (`git push`,
+        `git branch -D`, `gh pr create`, ...) to that source FolderPlace — honoring owner allow
+        norms, deny norms, no-norm approval, and Axiom 2 cross-place refusal from `main` —
+        while keeping ordinary workspace file writes/deletes and `git worktree remove` cleanup free.
+        """
+        wt = (self.ws / "worktrees" / "wt-test").resolve()
+        wt_sub = wt / "packages" / "agent"
+        wt_sub.mkdir(parents=True, exist_ok=True)
+        (self.proj_a / ".git" / "worktrees" / "wt-test").mkdir(parents=True, exist_ok=True)
+        gitdir_target = (self.proj_a / ".git" / "worktrees" / "wt-test").as_posix()
+        (wt / ".git").write_text(f"gitdir: {gitdir_target}\n", encoding="utf-8")
+
+        row_a = self.life.places["proj_a"].row
+        self.life.levels["place-proj_a"] = "own"
+
+        push_cmd = f'Push-Location "{wt}"; git push origin feat/x'
+        push_sub_cmd = f'Push-Location "{wt_sub}"; git push origin feat/x'
+        push_c_cmd = f'git -C "{wt}" push origin feat/x'
+        pr_cmd = f'Push-Location "{wt}"; gh pr create --title "feat" --body "ok"'
+        pr_pipe_cmd = f'Push-Location "{wt}"; Get-Content body.md | gh pr create --title "feat" --body-file -'
+        branch_del_cmd = f'Push-Location "{wt}"; git branch -D old-feat'
+
+        # (c) No norm on proj_a -> autonomous send/publish/delete requires owner approval (`approve`)
+        #     with card attributed to `proj_a`.
+        for cmd in (push_cmd, push_sub_cmd, push_c_cmd, pr_cmd, pr_pipe_cmd, branch_del_cmd):
+            self.asked.clear()
+            ok, _ = self.life._mediate_approval("place-proj_a", row_a, {"tool": "run_command", "input": {"command": cmd}})
+            self.assertFalse(ok, f"expected approve trap without norm for {cmd!r}")
+            self.assertEqual(len(self.asked), 1, f"expected 1 approval card for {cmd!r}, got {self.asked}")
+            self.assertEqual(self.asked[0]["place"], "proj_a", f"expected card place=proj_a for {cmd!r}")
+
+        # (a) Owner `allow(send, publish, delete)` norm on proj_a -> autonomous `allow`, 0 cards!
+        self.asked.clear()
+        self.life.norms = [
+            {
+                "id": "n_allow_a",
+                "place": "proj_a",
+                "mode": "custom",
+                "action": "allow",
+                "effects": ["send", "publish", "delete"],
+                "by": "owner",
+                "status": "active",
+            }
+        ]
+        for cmd in (push_cmd, push_sub_cmd, push_c_cmd, pr_cmd, pr_pipe_cmd, branch_del_cmd):
+            ok, reason = self.life._mediate_approval("place-proj_a", row_a, {"tool": "run_command", "input": {"command": cmd}})
+            self.assertTrue(ok, f"expected owner allow norm to permit {cmd!r}, got: {reason}")
+        self.assertEqual(self.asked, [])
+
+        # (b) `deny(send)` norm on proj_a -> autonomous `refuse` (deny dominates), 0 cards!
+        self.life.norms.append(
+            {
+                "id": "n_deny_send_a",
+                "place": "proj_a",
+                "mode": "custom",
+                "action": "deny",
+                "effects": ["send"],
+                "by": "owner",
+                "status": "active",
+            }
+        )
+        for cmd in (push_cmd, pr_cmd, pr_pipe_cmd):
+            ok, reason = self.life._mediate_approval("place-proj_a", row_a, {"tool": "run_command", "input": {"command": cmd}})
+            self.assertFalse(ok, f"expected deny(send) norm to refuse {cmd!r}")
+            self.assertEqual(self.asked, [], f"deny norm must refuse without approval card for {cmd!r}")
+
+        # (d) Ordinary workspace files & temp worktree file edits/deletes/cleanup remain freely allowed!
+        self.life.norms = []
+        plain_file = self.ws / "notes" / "draft.md"
+        for req in (
+            {"tool": "write_file", "input": {"path": str(plain_file), "content": "hi"}},
+            {"tool": "delete_file", "input": {"path": str(plain_file)}},
+            {"tool": "write_file", "input": {"path": str(wt / "file.py"), "content": "x = 1"}},
+            {"tool": "run_command", "input": {"command": f'Remove-Item -Recurse -Force "{wt}"'}},
+            {"tool": "run_command", "input": {"command": f'git -C "{self.proj_a}" worktree remove --force "{wt}"'}},
+        ):
+            ok, reason = self.life._mediate_approval("place-proj_a", row_a, req)
+            self.assertTrue(ok, f"expected free workspace write/cleanup on {req}, got: {reason}")
+        self.assertEqual(self.asked, [])
+
+        # (e) From `main` (`own_place=False` for proj_a), repo-level actions in linked worktree
+        #     MUST be refused under Axiom 2 even when proj_a has an owner allow norm!
+        self.life.levels["main"] = "own"
+        self.life.norms = [
+            {
+                "id": "n_allow_a",
+                "place": "proj_a",
+                "mode": "custom",
+                "action": "allow",
+                "effects": ["send", "publish", "delete"],
+                "by": "owner",
+                "status": "active",
+            }
+        ]
+        for cmd in (push_cmd, pr_cmd, branch_del_cmd):
+            ok, reason = self.life._mediate_approval("main", self.home_row, {"tool": "run_command", "input": {"command": cmd}})
+            self.assertFalse(ok, f"main must NOT bypass Axiom 2 via linked worktree on {cmd!r}")
+            self.assertIn("proj_a", reason)
+            self.assertEqual(self.asked, [])
+
+        # (f) Standalone clone (`.git` directory, not a file) inside workspace does NOT inherit proj_a norms.
+        standalone = (self.ws / "standalone-repo").resolve()
+        (standalone / ".git").mkdir(parents=True, exist_ok=True)
+        self.asked.clear()
+        ok_st, _ = self.life._mediate_approval(
+            "place-proj_a",
+            row_a,
+            {"tool": "run_command", "input": {"command": f'Push-Location "{standalone}"; git push origin feat/y'}},
+        )
+        self.assertFalse(ok_st, "standalone clone in workspace must not inherit proj_a allow norm")
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.asked[0]["place"], "proj_a")  # card falls back to chat's default place_id, verdict was approve
+
+        # (g) Relative `gitdir:` inside linked worktree `.git` file also resolves to proj_a.
+        wt_rel = (self.ws / "worktrees" / "wt-rel").resolve()
+        wt_rel.mkdir(parents=True, exist_ok=True)
+        rel_gitdir = os.path.relpath(str(self.proj_a / ".git" / "worktrees" / "wt-rel"), str(wt_rel))
+        (wt_rel / ".git").write_text(f"gitdir: {rel_gitdir}\n", encoding="utf-8")
+        self.asked.clear()
+        ok_rel, reason_rel = self.life._mediate_approval(
+            "place-proj_a",
+            row_a,
+            {"tool": "run_command", "input": {"command": f'Push-Location "{wt_rel}"; git push origin feat/rel'}},
+        )
+        self.assertTrue(ok_rel, f"expected relative gitdir worktree to match proj_a allow norm: {reason_rel}")
+        self.assertEqual(self.asked, [])
+
 
 if __name__ == "__main__":
     unittest.main()

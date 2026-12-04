@@ -678,6 +678,82 @@ class SpaceTable:
         return UNCONNECTED_SPACE
 
 
+def _resolve_linked_git_worktree_owner(
+    path: str | Path | None,
+    table: SpaceTable,
+    *,
+    base_dir: str | Path | None = None,
+) -> Space | None:
+    """If `path` lies inside a linked git worktree under a personal `workspace` space whose
+    `.git` file points to `<FolderPlace>/.git/worktrees/<name>`, return that owning registered
+    FolderPlace `Space`.
+
+    Walks upward strictly within the `workspace` root so repository-scoped actions (`git`
+    mutations/pushes/branch deletes, `gh pr ...`, publishes) obey the source FolderPlace's
+    Axiom 2 write ownership and scoped norms, while ordinary workspace file edits and temp
+    directory cleanups remain governed by `workspace`.
+    """
+    raw = str(path or base_dir or table.default_cwd or "").strip()
+    if not raw:
+        return None
+    expanded = os.path.expanduser(raw)
+    if not os.path.isabs(expanded):
+        anchor = str(base_dir or table.default_cwd or table.default_space.root or "")
+        if not anchor:
+            return None
+        expanded = os.path.join(anchor, expanded)
+    resolved = _norm_dir(expanded)
+    base_space = table.resolve_path(resolved)
+    if base_space.kind != "workspace" or not base_space.root:
+        return None
+    ws_root = base_space.root
+
+    cur = Path(resolved)
+    for _ in range(64):
+        cur_norm = _norm_dir(cur)
+        if not _is_within(cur_norm, ws_root):
+            break
+        dot_git = cur / ".git"
+        try:
+            is_dir = dot_git.is_dir()
+            is_file = (not is_dir) and dot_git.is_file()
+        except OSError:
+            is_dir = False
+            is_file = False
+        if is_dir:
+            # Independent git clone inside workspace (not a linked worktree).
+            return None
+        if is_file:
+            try:
+                with dot_git.open("r", encoding="utf-8", errors="replace") as fh:
+                    text = fh.read(4096)
+            except OSError:
+                return None
+            raw_gitdir = ""
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.lower().startswith("gitdir:"):
+                    raw_gitdir = stripped.split(":", 1)[1].strip()
+                    break
+            if not raw_gitdir:
+                return None
+            gitdir_exp = os.path.expanduser(raw_gitdir)
+            if not os.path.isabs(gitdir_exp):
+                gitdir_exp = os.path.join(str(cur), gitdir_exp)
+            norm_gitdir = _norm_dir(gitdir_exp)
+            for sp in table.roots:
+                if sp.kind != "folder" or not sp.place_id or not sp.root:
+                    continue
+                wt_root = _norm_dir(os.path.join(sp.root, ".git", "worktrees"))
+                if norm_gitdir.startswith(wt_root + os.sep):
+                    return sp
+            return None
+        if cur_norm == ws_root or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
 _NULL_SINKS = frozenset({"/dev/null", "nul", "nul:", "$null", "null"})
 _CMD_PREFIX_WRAPPERS = frozenset({"&", "call", "nohup", "command", "time", "env", "sudo", "exec"})
 _DELETE_CMD_HEADS = frozenset({"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri", "unlink"})
@@ -1161,27 +1237,31 @@ def _analyze_shell_segments(
             git_space = table.resolve_path(git_cwd) if git_cwd else table.default_space
             if _is_readonly_git_command(parts[idx:]):
                 targets.append(ActionTarget(space=git_space, effect="read", path=git_cwd))
-            elif sub == "push":
-                targets.append(ActionTarget(space=git_space, effect="send", path=git_cwd))
-            elif (
-                (sub == "clean" and any(x.startswith("-") and "f" in x for x in sub_args))
-                or (sub == "reset" and "--hard" in sub_args)
-                or (sub == "branch" and "-D" in sub_args)
-            ):
-                targets.append(ActionTarget(space=git_space, effect="delete", path=git_cwd, is_cleanup=(sub == "clean")))
-            elif sub == "worktree" and sub_args:
-                wt_op = sub_args[0].lower()
-                if wt_op == "list":
-                    targets.append(ActionTarget(space=git_space, effect="read", path=git_cwd))
+            else:
+                linked_owner = _resolve_linked_git_worktree_owner(git_cwd, table)
+                if linked_owner is not None:
+                    git_space = linked_owner
+                if sub == "push":
+                    targets.append(ActionTarget(space=git_space, effect="send", path=git_cwd))
+                elif (
+                    (sub == "clean" and any(x.startswith("-") and "f" in x for x in sub_args))
+                    or (sub == "reset" and "--hard" in sub_args)
+                    or (sub == "branch" and "-D" in sub_args)
+                ):
+                    targets.append(ActionTarget(space=git_space, effect="delete", path=git_cwd, is_cleanup=(sub == "clean")))
+                elif sub == "worktree" and sub_args:
+                    wt_op = sub_args[0].lower()
+                    if wt_op == "list":
+                        targets.append(ActionTarget(space=git_space, effect="read", path=git_cwd))
+                    else:
+                        targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
+                        wt_pos = [_eval_shell_value(x, vars_map) for x in sub_args[1:] if not x.startswith("-")]
+                        if wt_op == "add" and wt_pos:
+                            targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="change", path=wt_pos[0]))
+                        elif wt_op == "remove" and wt_pos:
+                            targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="delete", path=wt_pos[0], is_cleanup=True))
                 else:
                     targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
-                    wt_pos = [_eval_shell_value(x, vars_map) for x in sub_args[1:] if not x.startswith("-")]
-                    if wt_op == "add" and wt_pos:
-                        targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="change", path=wt_pos[0]))
-                    elif wt_op == "remove" and wt_pos:
-                        targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="delete", path=wt_pos[0], is_cleanup=True))
-            else:
-                targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
             continue
 
         # 8. General / opaque commands (`python`, `node`, `chrome.exe`, `gh`, `npm`, `curl`, ...).
@@ -1247,11 +1327,26 @@ def _analyze_shell_segments(
                     explicit_targets.append(ActionTarget(space=sp, effect=seg_effect, path=sp.root))
 
         if explicit_targets:
-            targets.extend(explicit_targets)
+            if seg_effect in ("send", "publish"):
+                cwd_linked = _resolve_linked_git_worktree_owner(cur_cwd, table)
+                for et in explicit_targets:
+                    if et.space.kind == "workspace" and et.effect in ("send", "publish"):
+                        owner = _resolve_linked_git_worktree_owner(et.path, table, base_dir=cur_cwd) or cwd_linked
+                        if owner is not None:
+                            targets.append(ActionTarget(space=owner, effect=et.effect, path=et.path, is_cleanup=et.is_cleanup))
+                            continue
+                    targets.append(et)
+            else:
+                targets.extend(explicit_targets)
         else:
+            target_space = table.resolve_path(cur_cwd) if cur_cwd else table.default_space
+            if seg_effect in ("send", "publish"):
+                linked_owner = _resolve_linked_git_worktree_owner(cur_cwd, table)
+                if linked_owner is not None:
+                    target_space = linked_owner
             targets.append(
                 ActionTarget(
-                    space=table.resolve_path(cur_cwd) if cur_cwd else table.default_space,
+                    space=target_space,
                     effect=seg_effect,
                     path=cur_cwd or None,
                     is_cleanup=(seg_effect == "delete"),
@@ -1306,14 +1401,24 @@ def resolve_action_targets(
                 if piped_spaces and mut_without_explicit:
                     eff = max((t.effect for t in mut_without_explicit), key=lambda e: _EFFECT_RANK.get(e, 1))
                     is_clean = any(t.is_cleanup for t in mut_without_explicit)
+                    cwd_linked = (
+                        _resolve_linked_git_worktree_owner(cwd_state[0], table)
+                        if eff in ("send", "publish")
+                        else None
+                    )
                     for sp in piped_spaces:
-                        stage_targets.append(ActionTarget(space=sp, effect=eff, path=sp.root, is_cleanup=is_clean))
+                        prop_space = cwd_linked if (cwd_linked is not None and sp.kind == "workspace") else sp
+                        stage_targets.append(ActionTarget(space=prop_space, effect=eff, path=prop_space.root, is_cleanup=is_clean))
                 for t in stage_targets:
                     if t.space not in piped_spaces and t.space.root:
                         piped_spaces.append(t.space)
                 targets.extend(stage_targets)
         if not targets:
             base_space = table.resolve_path(base_cwd) if base_cwd else table.default_space
+            if presented_effect in ("send", "publish"):
+                linked_owner = _resolve_linked_git_worktree_owner(base_cwd, table)
+                if linked_owner is not None:
+                    base_space = linked_owner
             targets.append(ActionTarget(space=base_space, effect=presented_effect, is_cleanup=(presented_effect == "delete")))
         # Preserve explicit request-level strictness (`effect` outside coarse read/change,
         # `sensitive`, `destructiveHint`, or shell-level send/publish/pay/irreversible) without
@@ -1328,7 +1433,12 @@ def resolve_action_targets(
         max_rank = max(_EFFECT_RANK.get(t.effect, 1) for t in targets)
         if explicit_strict and _EFFECT_RANK.get(presented_effect, 1) > max_rank:
             # Promote the primary mutating target's space (or default_space) to presented_effect.
-            anchor_space = next((t.space for t in targets if t.effect != "read"), targets[0].space)
+            anchor_target = next((t for t in targets if t.effect != "read"), targets[0])
+            anchor_space = anchor_target.space
+            if presented_effect in ("send", "publish") and anchor_space.kind == "workspace":
+                linked_owner = _resolve_linked_git_worktree_owner(anchor_target.path or base_cwd, table)
+                if linked_owner is not None:
+                    anchor_space = linked_owner
             targets.append(ActionTarget(space=anchor_space, effect=presented_effect, is_cleanup=(presented_effect == "delete")))
         return targets
 

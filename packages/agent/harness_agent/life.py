@@ -87,6 +87,26 @@ TICK_SECONDS = 1.0
 # How many intentions and scoped norms it keeps.
 INTENTIONS = 50
 NORMS_MAX = 100
+
+
+def _compact_fired_intention(row: dict) -> dict:
+    """Minimal persisted summary of a recently auto-consumed one-shot intention."""
+    out = {
+        "id": str(row.get("id") or "").strip(),
+        "what": str(row.get("what") or "").strip()[:200],
+        "kind": str(row.get("kind") or "act"),
+        "status": str(row.get("status") or "active"),
+        "chat": row.get("chat") or MAIN,
+    }
+    if row.get("place"):
+        out["place"] = str(row["place"]).strip()
+    if row.get("note"):
+        out["note"] = str(row["note"]).strip()[:200]
+    if row.get("others"):
+        out["others"] = True
+    if row.get("created") is not None:
+        out["created"] = row["created"]
+    return out
 # Crash-loop cap: stop auto-resuming a chat after this many consecutive restart-resume cycles without completing.
 MAX_AUTO_RESUME_ATTEMPTS = 2
 # L4 guardrails for agent-spawned visible windows & sub-windows (`life__chat`).
@@ -218,7 +238,11 @@ class Life:
         self.reply_to = {}
         self.tree = Tree(identity)
         self.intentions = read(identity.directory / "intentions.json", [])
-        self._fired_intentions: list[dict] = []  # came due and left the list, for the chat they woke
+        self._fired_intentions: list[dict] = [
+            {**_compact_fired_intention(row), "_restored": True}
+            for row in (saved.get("fired_intentions") or ())
+            if isinstance(row, dict) and row.get("id")
+        ][-INTENTIONS:]  # came due and left the list, persisted for cross-restart idempotency & replan
         self._consumed_intentions: list[dict] = [
             row for row in (saved.get("consumed_intentions") or ())
             if isinstance(row, dict) and row.get("id")
@@ -1002,6 +1026,7 @@ class Life:
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
                                    "idle_settled": self._idle_settled,
+                                   **({"fired_intentions": [_compact_fired_intention(r) for r in self._fired_intentions[-INTENTIONS:]]} if self._fired_intentions else {}),
                                    **({"consumed_intentions": list(self._consumed_intentions[-64:])} if self._consumed_intentions else {}),
                                    **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {})})
 
@@ -3074,6 +3099,7 @@ class Life:
             if shared and row.get("chat") != chat:
                 return {"error": "an intention of another chat cannot be changed from here"}
         if op in ("cancel", "drop", "complete"):
+            was_restored_fired = (in_active is None and in_fired is not None and bool(in_fired.get("_restored")))
             self.intentions = [r for r in self.intentions if r.get("id") != target_id]
             self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
             if op == "complete":
@@ -3082,7 +3108,11 @@ class Life:
                     {"id": target_id, "chat": row.get("chat") or chat},
                 ][-64:]
                 self._persist()
+            elif in_fired is not None:
+                self._persist()
             save(self.identity.directory / "intentions.json", self.intentions)
+            if op == "complete" and was_restored_fired:
+                return {"ok": True, "complete": target_id, "already_completed": True}
             self.chats.record(chat, "intention", op=op, id=target_id)
             return {"cancelled" if op == "cancel" else op: target_id}
         if op == "update":
@@ -3092,9 +3122,10 @@ class Life:
             if row not in self.intentions:
                 if not when and not request.get("after_event"):
                     return {"error": f"intention {target_id!r} already came due: give it a new time, or complete it"}
-                row = {k: v for k, v in row.items() if k not in ("at", "after_event")}
+                row = {k: v for k, v in row.items() if k not in ("at", "after_event", "_restored")}
                 self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
                 self.intentions = [*self.intentions, row][-INTENTIONS:]
+                self._persist()
             if shared:
                 row["others"] = True
             if request.get("what"):
@@ -3314,7 +3345,10 @@ class Life:
                 self._answer(target_chat, taken, ev)
         if consumed:
             ids = {row["id"] for row in consumed}
-            self._fired_intentions = [*self._fired_intentions, *consumed][-INTENTIONS:]
+            self._fired_intentions = [
+                *[r for r in self._fired_intentions if r.get("id") not in ids],
+                *(_compact_fired_intention(r) for r in consumed if r.get("id")),
+            ][-INTENTIONS:]
             self._consumed_intentions = [
                 *[r for r in self._consumed_intentions if r.get("id") not in ids],
                 *({"id": r["id"], "chat": r.get("chat")} for r in consumed if r.get("id")),
