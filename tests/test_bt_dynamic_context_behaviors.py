@@ -84,6 +84,14 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
                 expected=ident.memory()["revision"],
                 scope="scoped",
             )
+            ident.remember(
+                "private_owner_secret_rule",
+                "CONFIDENTIAL TOKEN DO NOT SHARE",
+                source="main",
+                expected=ident.memory()["revision"],
+                scope="scoped",
+                visibility="private",
+            )
 
             # Hot memory_context MUST include the project fact and MUST NOT include scoped rules (0 bytes!)
             hot = ident.memory_context(chat="place-hp", place="harness-policy", private=True)
@@ -91,9 +99,9 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
             self.assertIn("owner_blog", hot_json)
             self.assertNotIn("blog_style_rules", hot_json)
             self.assertNotIn("ZERO em-dashes", hot_json)
-            self.assertEqual(hot["stats"]["scoped"], 1)
+            self.assertEqual(hot["stats"]["scoped"], 2)
 
-            # Mount a BT inject leaf referencing the scoped memory
+            # Mount a BT inject leaf referencing both shared and private scoped memories
             life.tree_evolve(
                 "main",
                 {
@@ -103,20 +111,23 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
                     "kind": "leaf",
                     "about": "write_blog -> inject scoped style rules",
                     "when": {"action": "write_blog"},
-                    "do": {"inject": {"memory": ["blog_style_rules"]}},
+                    "do": {"inject": {"memory": ["blog_style_rules", "private_owner_secret_rule"]}},
                 },
             )
             life.chats.ensure("place-hp", kind="place", title="harness-policy", place="harness-policy")
-            # Private chat invoking write_blog gets the scoped memory!
+            # Private chat invoking write_blog gets both scoped memories!
             ctx_priv = life.assemble_context("place-hp", {"name": "write_blog", "verb": "write_blog"}, record_use=True)
             self.assertIn("ZERO em-dashes", ctx_priv["rendered"])
+            self.assertIn("CONFIDENTIAL TOKEN DO NOT SHARE", ctx_priv["rendered"])
             self.assertIn("ctx_blog_rules", ctx_priv["nodes"])
             self.assertEqual(life.tree.node("ctx_blog_rules")["uses"], 1)
 
-            # Shared room invoking write_blog MUST NOT leak private scoped memory (L4)!
+            # Shared room invoking write_blog gets shared scoped rules, while visibility='private'
+            # scoped memory stays strictly L4-blocked even when explicitly named by BT inject!
             life.chats.ensure("place-commons-lounge", kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
             ctx_shared = life.assemble_context("place-commons-lounge", {"name": "write_blog", "verb": "write_blog"})
-            self.assertNotIn("ZERO em-dashes", ctx_shared["rendered"])
+            self.assertIn("ZERO em-dashes", ctx_shared["rendered"])
+            self.assertNotIn("CONFIDENTIAL TOKEN DO NOT SHARE", ctx_shared["rendered"])
         finally:
             life.close()
 

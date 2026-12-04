@@ -413,8 +413,11 @@ async function renderMemory(app, body) {
                         : `${tt('记忆', 'Memory')} (${filtered.length})`
         const entHtml = `<div class="cu-sec">${esc(secLabel)}</div>`
             + (filtered.length
-                ? filtered.map((f) => `<button type="button" class="cu-item${f.scope === 'memory_archive' ? ' dim' : ''}${keyOf(f) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(f))}">`
-                    + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${esc(scopeLabel(f))} · ${esc(f.name)}</small></span></button>`).join('')
+                ? filtered.map((f) => {
+                    const meta = [scopeLabel(f), f.visibility === 'private' ? tt('仅私密', 'Private') : '', f.name].filter(Boolean).join(' · ')
+                    return `<button type="button" class="cu-item${f.scope === 'memory_archive' ? ' dim' : ''}${keyOf(f) === selectedMemory ? ' on' : ''}" data-mem-sel="${esc(keyOf(f))}">`
+                        + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${esc(meta)}</small></span></button>`
+                }).join('')
                 : empty(q ? tt('没有匹配', 'No matches') : tt('暂无条目', 'Empty'), ''))
         listEl.innerHTML = idxHtml + entHtml
     }
@@ -434,6 +437,7 @@ async function renderMemory(app, body) {
             : cur.mem_scope === 'scoped'
                 ? 'scoped'
                 : 'private'
+        const curVisVal = cur.visibility === 'private' ? 'private' : 'shared'
         const scopeSelect = (isMem && cur.mem_scope !== 'chat')
             ? `<select class="cu-scope-sel" data-mem-scope aria-label="${tt('作用域', 'Scope')}">
                 ${placeId ? `<option value="project"${curScopeVal === 'project' ? ' selected' : ''}>${esc(tt('当前项目', 'Project'))}</option>` : ''}
@@ -441,12 +445,19 @@ async function renderMemory(app, body) {
                 <option value="scoped"${curScopeVal === 'scoped' ? ' selected' : ''}>${esc(tt('按需挂载', 'Scoped'))}</option>
               </select>`
             : ''
-        const subLine = [scopeLabel(cur), cur.archive_reason || '', cur.path].filter(Boolean).join(' · ')
+        const visSelect = isMem
+            ? `<select class="cu-scope-sel" data-mem-vis aria-label="${tt('可见性', 'Visibility')}">
+                <option value="shared"${curVisVal === 'shared' ? ' selected' : ''}>${esc(tt('共享', 'Shared'))}</option>
+                <option value="private"${curVisVal === 'private' ? ' selected' : ''}>${esc(tt('仅私密', 'Private'))}</option>
+              </select>`
+            : ''
+        const subLine = [scopeLabel(cur), curVisVal === 'private' ? tt('仅私密', 'Private') : '', cur.archive_reason || '', cur.path].filter(Boolean).join(' · ')
         detailEl.innerHTML = `<div class="cu-ins-head">
             <div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(subLine)}</p></div>
             <div class="cu-ins-acts">
                 ${ro ? '' : `<span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span>`}
                 ${scopeSelect}
+                ${visSelect}
                 ${isMem ? `<button type="button" class="b quiet" data-mem-archive>${tt('归档', 'Archive')}</button>` : ''}
                 ${isArch ? `<button type="button" class="b" data-mem-restore>${tt('恢复', 'Restore')}</button>` : ''}
                 ${(isMem || isArch) ? `<button type="button" class="b quiet danger" data-mem-del>${tt('删除', 'Delete')}</button>` : ''}
@@ -456,15 +467,18 @@ async function renderMemory(app, body) {
         <textarea class="cu-editor" data-mem-text spellcheck="false"${ro ? ' readonly' : ''} placeholder="${tt('输入记忆内容…', 'Memory content…')}">${esc(cur.text || '')}</textarea>`
         const ta = detailEl.querySelector('[data-mem-text]'), dirty = detailEl.querySelector('[data-dirty]')
         const scSel = detailEl.querySelector('[data-mem-scope]')
+        const visSel = detailEl.querySelector('[data-mem-vis]')
         const syncDirty = () => {
             if (!dirty) return
             const textChanged = ta ? ta.value !== (cur.text || '') : false
             const scopeChanged = scSel ? scSel.value !== curScopeVal : false
-            editorDirty = textChanged || scopeChanged
+            const visChanged = visSel ? visSel.value !== curVisVal : false
+            editorDirty = textChanged || scopeChanged || visChanged
             dirty.hidden = !editorDirty
         }
         if (ta && !ro) ta.oninput = syncDirty
         if (scSel) scSel.onchange = syncDirty
+        if (visSel) visSel.onchange = syncDirty
     }
 
     const openNewMemoryDialog = () => {
@@ -475,6 +489,10 @@ async function renderMemory(app, body) {
                 ${placeId ? `<option value="project"${defaultScope === 'project' ? ' selected' : ''}>${esc(`${tt('当前项目', 'Project')} · ${placeTitle}`)}</option>` : ''}
                 <option value="private"${defaultScope === 'private' ? ' selected' : ''}>${tt('全局', 'Global')}</option>
                 <option value="scoped"${defaultScope === 'scoped' ? ' selected' : ''}>${tt('按需挂载', 'Scoped')}</option>
+              </select></label>
+              <label><span>${tt('可见性', 'Visibility')}</span><select class="field" data-m-vis>
+                <option value="shared" selected>${tt('共享', 'Shared')}</option>
+                <option value="private">${tt('仅私密', 'Private')}</option>
               </select></label>`
         const d = dialog(`<h5>${tt('新建记忆', 'New Memory')}</h5>
             <label><span>${tt('标题', 'Title')}</span><input class="field" data-m-title placeholder="${tt('例如：测试命令', 'e.g. Test command')}" autofocus></label>
@@ -483,7 +501,8 @@ async function renderMemory(app, body) {
             <label><span>${tt('内容', 'Content')}</span><textarea class="field" data-m-body rows="5" placeholder="${tt('记忆正文…', 'Content…')}"></textarea></label>
             <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('创建', 'Create')}</button></div>`)
         const titleIn = d.querySelector('[data-m-title]'), slugIn = d.querySelector('[data-m-slug]')
-        const bodyIn = d.querySelector('[data-m-body]'), scopeIn = d.querySelector('[data-m-scope]'), res = d.querySelector('.res')
+        const bodyIn = d.querySelector('[data-m-body]'), scopeIn = d.querySelector('[data-m-scope]')
+        const visIn = d.querySelector('[data-m-vis]'), res = d.querySelector('.res')
         titleIn.oninput = () => {
             if (slugIn.dataset.touched) return
             const base = titleIn.value.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '')
@@ -499,13 +518,16 @@ async function renderMemory(app, body) {
             if (file.startsWith('.')) { res.innerHTML = `<span class="c-failed">✕ ${tt('文件名不能以点开头', 'Filename cannot start with a dot')}</span>`; return }
             const content = bodyIn.value.trim()
             const chosenScope = scopeIn ? scopeIn.value : 'private'
+            const chosenVis = visIn ? visIn.value : 'shared'
             const keyVal = titleVal || file.replace(/\.md$/i, '')
             const md = `---\nkey: ${JSON.stringify(keyVal)}\nscope: ${JSON.stringify(chosenScope)}\n`
+                + (chosenVis === 'private' ? `visibility: "private"\n` : '')
                 + (chosenScope === 'project' && placeId ? `place: ${JSON.stringify(placeId)}\n` : '')
                 + `---\n${content || keyVal}\n`
             const r = await post('/api/app/rules', {
                 identity: app.identity.id, ...chatScope(app), scope: 'memory',
-                mem_scope: chosenScope, ...(chosenScope === 'project' && placeId ? { place: placeId } : {}),
+                mem_scope: chosenScope, visibility: chosenVis,
+                ...(chosenScope === 'project' && placeId ? { place: placeId } : {}),
                 file, text: md,
             })
             if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>`; return }
@@ -601,12 +623,15 @@ async function renderMemory(app, body) {
         if (save) {
             const cur = memFiles.find((f) => keyOf(f) === selectedMemory)
             const ta = detailEl.querySelector('[data-mem-text]'), scSel = detailEl.querySelector('[data-mem-scope]')
+            const visSel = detailEl.querySelector('[data-mem-vis]')
             if (!cur || !ta) return
             const nextScope = scSel ? scSel.value : undefined
+            const nextVis = visSel ? visSel.value : undefined
             save.disabled = true
             const r = await post('/api/app/rules', {
                 identity: app.identity.id, ...chatScope(app), scope: 'memory', file: cur.name, text: ta.value,
                 ...(nextScope ? { mem_scope: nextScope, ...(nextScope === 'project' && placeId ? { place: placeId } : {}) } : {}),
+                ...(nextVis ? { visibility: nextVis } : {}),
             })
             save.disabled = false
             if (!r.ok) return said(r)
@@ -661,7 +686,7 @@ const BUILTIN_LABELS = {
     wake_context: ['自主唤醒上下文', 'Autonomous wake context'],
     wake_calendar_context: ['自主唤醒日程切片', 'Wake calendar context'],
     plan_mode_context: ['规划模式只读契约', 'Plan mode contract'],
-    shared_space_context: ['公开空间隔离装配', 'Shared space isolated context'],
+    shared_space_context: ['共享空间装配', 'Shared space context'],
     desktop_yield: ['用户操作桌面时立即让出', 'Yield desktop when owner active'],
     approval_waiting: ['待审批时提醒', 'Remind on pending approval'],
     channel_login_expired: ['渠道登录失效时提醒', 'Remind on expired channel login'],

@@ -848,7 +848,10 @@ def rules(server, body):
                 mem_place = body.get("place") if mem_scope == "project" else None
                 if mem_scope == "project" and not mem_place:
                     mem_place = place_id
-                identity_obj.save_memory_file(name, str(body["text"]), scope=mem_scope, place=mem_place)
+                mem_vis = body.get("visibility")
+                identity_obj.save_memory_file(
+                    name, str(body["text"]), scope=mem_scope, place=mem_place, visibility=mem_vis,
+                )
         elif scope == "project" and name in ("AGENTS.md", "CLAUDE.md"):
             if project_dir is None:
                 raise ValueError("this chat has no project folder")
@@ -885,9 +888,11 @@ def rules(server, body):
             title = info.get("key") or path.stem
             updated = float(info.get("updated") or path.stat().st_mtime)
             mscope = info.get("scope", "private")
+            mvis = info.get("visibility", "shared")
             mplace = info.get("place")
             extra = {
                 "mem_scope": mscope,
+                "visibility": mvis,
                 "tier": "archive" if archived_flag else "core",
                 **({"place": mplace, "place_title": place_titles.get(mplace) or mplace} if mplace else {}),
                 **({"archived": True} if archived_flag else {}),

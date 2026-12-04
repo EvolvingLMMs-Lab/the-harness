@@ -355,15 +355,19 @@ class AutonomousAgentContractTests(TestCase):
         self.assertIn("end_turn_silent", names)
         self.assertIn("life__act", names)
 
-        # 2. MAIN private recall finds project-scoped domain memory while public (private=False) stays blind.
+        # 2. MAIN private recall finds all project memory; shared rooms recall visibility='shared'
+        #    project memory while visibility='private' stays L4-blocked.
         lf.identity.remember("krp_spec", "CHECKSUM = sum(ord(c) for c in KEY) % 97", source="place-lab",
                              expected=lf.identity.memory()["revision"], scope="project", place="lab")
-        hits_main = lf.identity.recall("CHECKSUM KRP", chat="main", place=None, private=True)
-        self.assertTrue(any(h["key"] == "krp_spec" for h in hits_main))
-        hits_public = lf.identity.recall("CHECKSUM KRP", chat="grp-pub", place=None, private=False)
-        self.assertEqual(hits_public, [])
+        lf.identity.remember("krp_secret", "CHECKSUM SECRET KEY = 4291", source="place-lab",
+                             expected=lf.identity.memory()["revision"], scope="project", place="lab",
+                             visibility="private")
+        hits_main = lf.identity.recall("CHECKSUM", chat="main", place=None, private=True)
+        self.assertEqual({h["key"] for h in hits_main}, {"krp_spec", "krp_secret"})
+        hits_public = lf.identity.recall("CHECKSUM", chat="grp-pub", place=None, private=False)
+        self.assertEqual([h["key"] for h in hits_public], ["krp_spec"])
         # Direct project isolation between two different projects remains intact.
-        hits_other_proj = lf.identity.recall("CHECKSUM KRP", chat="place-other", place="other", private=True)
+        hits_other_proj = lf.identity.recall("CHECKSUM", chat="place-other", place="other", private=True)
         self.assertEqual(hits_other_proj, [])
 
     def test_07_kernel_subprocess_stdin_isolation_bt_null_do_guard_and_folder_self_echo(self):

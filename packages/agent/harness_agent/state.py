@@ -51,6 +51,7 @@ HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
 MEMORY_SCOPES = ("private", "project", "chat", "scoped")
+MEMORY_VISIBILITIES = ("shared", "private")
 TEMPLATES = {
     "SOUL.md": "# Soul\n\n<!-- Personality, tone and limits. Read at the start of every turn; edit freely. -->\n",
     "USER.md": "# User\n\n<!-- What it knows about you, its owner. Read at the start of every turn. -->\n",
@@ -221,6 +222,15 @@ def _norm_memory_scope(scope) -> str:
     return value
 
 
+def _norm_memory_visibility(visibility=None) -> str:
+    if visibility is None or str(visibility).strip() == "":
+        return "shared"
+    value = str(visibility).strip().lower()
+    if value not in MEMORY_VISIBILITIES:
+        raise ValueError("a memory's visibility is shared or private")
+    return value
+
+
 def _memory_target(scope, *, place=None, chat=None) -> str:
     if scope == "project":
         return str(place or "").strip()
@@ -240,7 +250,10 @@ def _memory_file(key, *, scope="private", place=None, chat=None):
 
 def _entry_text(key, entry):
     scope = entry.get("scope", "private")
+    vis = _norm_memory_visibility(entry.get("visibility"))
     head = {"key": key, "scope": scope, "source": entry.get("source"), "updated": entry.get("updated")}
+    if vis == "private":
+        head["visibility"] = "private"
     if scope == "project" and entry.get("place"):
         head["place"] = entry["place"]
     if scope == "chat" and entry.get("chat"):
@@ -270,6 +283,8 @@ def _parse_entry(text):
         return None
     raw_scope = entry.get("scope", "private")
     entry["scope"] = "private" if raw_scope == "global" else (raw_scope if raw_scope in MEMORY_SCOPES else "private")
+    raw_vis = str(entry.get("visibility") or "shared").strip().lower()
+    entry["visibility"] = raw_vis if raw_vis in MEMORY_VISIBILITIES else "shared"
     entry["text"] = rest.rstrip("\n")
     return entry
 
@@ -293,16 +308,20 @@ def _memory_tokens(text) -> set[str]:
     return tokens
 
 
-def _entry_visible(entry, *, chat=None, place=None, private=True) -> bool:
+def _entry_visible(entry, *, chat=None, place=None, private=True, allow_cross_project=False) -> bool:
+    if not private and entry.get("visibility", "shared") == "private":
+        return False
     if chat is None and place is None:
         return True
     scope = entry.get("scope", "private")
     if scope == "private":
-        return bool(private)
+        return True
     if scope == "scoped":
-        return bool(private)
+        return True
     if scope == "project":
-        return bool(private) and place is not None and entry.get("place") == place
+        if allow_cross_project:
+            return True
+        return place is not None and entry.get("place") == place
     if scope == "chat":
         return chat is not None and entry.get("chat") == chat
     return False
@@ -617,6 +636,8 @@ class Identity:
             for row in sorted(group_rows, key=lambda item: float(item.get("updated") or 0)):
                 scope = row.get("scope", "private")
                 tag = f"project:{row['place']}" if scope == "project" and row.get("place") else scope
+                if row.get("visibility", "shared") == "private":
+                    tag = f"{tag}, private"
                 preview = _preview_line(row.get("text") or "", 240)
                 lines.append(f"- [{row['key']}](memory/{row['file']}) ({tag}) {preview}")
             if multiple_groups:
@@ -771,10 +792,12 @@ class Identity:
             return []
         q_low = raw_q.casefold()
         q_tokens = _memory_tokens(raw_q)
+        allow_cross = bool((not private) or (place is None and chat == "main"))
+
         def _recall_visible(row) -> bool:
-            if _entry_visible(row, chat=chat, place=place, private=private):
-                return True
-            return bool(private and place is None and chat == "main" and row.get("scope") == "project")
+            return _entry_visible(
+                row, chat=chat, place=place, private=private, allow_cross_project=allow_cross,
+            )
 
         candidates = [r for r in self._all_entries(archived=False) if _recall_visible(r)]
         if include_archive:
@@ -801,6 +824,7 @@ class Identity:
             hits.append({
                 "key": row["key"],
                 "scope": "global" if row.get("scope") == "private" else row.get("scope"),
+                "visibility": row.get("visibility", "shared"),
                 **({"place": row["place"]} if row.get("place") else {}),
                 "tier": row.get("tier", "core"),
                 "text": row.get("text") or "",
@@ -838,7 +862,7 @@ class Identity:
         matches = [r for r in rows if r["key"] == key]
         return matches[0] if len(matches) == 1 else None
 
-    def remember(self, key, text, *, source, expected, scope="private", place=None, chat=None):
+    def remember(self, key, text, *, source, expected, scope="private", place=None, chat=None, visibility=None):
         if not isinstance(key, str) or not key.strip() or len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
         if text is not None and (not isinstance(text, str) or len(text) > ENTRY_CHARS):
@@ -861,6 +885,11 @@ class Identity:
                 if norm_scope == "chat" and not str(chat or "").strip():
                     raise ValueError("chat memory requires a chat")
                 found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+                eff_vis = (
+                    _norm_memory_visibility(visibility)
+                    if visibility is not None
+                    else _norm_memory_visibility(found.get("visibility") if found is not None else "shared")
+                )
                 filename = found["file"] if found is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
                 path = self.directory / "memory" / filename
                 entry = {
@@ -868,6 +897,7 @@ class Identity:
                     "source": source,
                     "updated": time.time(),
                     "scope": norm_scope,
+                    "visibility": eff_vis,
                     "file": filename,
                     **({"place": str(place).strip()} if norm_scope == "project" else {}),
                     **({"chat": str(chat).strip()} if norm_scope == "chat" else {}),
@@ -922,7 +952,7 @@ class Identity:
             self._bump_and_index()
             return self.memory()
 
-    def save_memory_file(self, filename, raw_text, *, scope=None, place=None, chat=None, source="owner") -> dict:
+    def save_memory_file(self, filename, raw_text, *, scope=None, place=None, chat=None, visibility=None, source="owner") -> dict:
         """Validated single gateway for UI/file edits to memory/*.md (enforces limits & frontmatter)."""
         name = Path(str(filename or "")).name
         if not name or not name.endswith(".md") or name.startswith("."):
@@ -935,6 +965,7 @@ class Identity:
             eff_scope = _norm_memory_scope(scope if scope is not None else parsed.get("scope", "private"))
             eff_place = place if place is not None else parsed.get("place")
             eff_chat = chat if chat is not None else parsed.get("chat")
+            eff_vis = _norm_memory_visibility(visibility if visibility is not None else parsed.get("visibility", "shared"))
             eff_source = parsed.get("source") or source
         else:
             key = Path(name).stem.strip() or "note"
@@ -942,6 +973,7 @@ class Identity:
             eff_scope = _norm_memory_scope(scope or "private")
             eff_place = place
             eff_chat = chat
+            eff_vis = _norm_memory_visibility(visibility)
             eff_source = source
         if not key or len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
@@ -962,6 +994,7 @@ class Identity:
                 "source": eff_source,
                 "updated": time.time(),
                 "scope": eff_scope,
+                "visibility": eff_vis,
                 **({"place": str(eff_place).strip()} if eff_scope == "project" else {}),
                 **({"chat": str(eff_chat).strip()} if eff_scope == "chat" else {}),
             }
@@ -969,7 +1002,7 @@ class Identity:
             mem_dir.mkdir(exist_ok=True)
             atomic_write(mem_dir / name, _entry_text(key, entry))
             self._bump_and_index()
-            return {"file": name, "key": key, "scope": eff_scope, "place": entry.get("place")}
+            return {"file": name, "key": key, "scope": eff_scope, "visibility": eff_vis, "place": entry.get("place")}
 
     def delete_memory_file(self, filename, *, archived=False) -> dict:
         name = Path(str(filename or "")).name
@@ -1001,7 +1034,7 @@ class Identity:
                          "messages": len(state.get("messages") or [])})
         return sorted(rows, key=lambda row: -row["updated"])
 
-    def history(self, query, limit=8):
+    def history(self, query="", limit=8):
         from .chats import Chats
 
         chats = Chats(self)

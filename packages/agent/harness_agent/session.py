@@ -101,7 +101,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
     "remember": (
         "Store or update a persistent memory (reuse an existing key to update; never store secrets). "
         "Keep global/project hot memories strictly to concise declarative facts (who/where/what). "
-        "Store situation-specific rules, style guides, or gotchas with scope='scoped' (0 tokens until mounted by a Behavior Tree inject node).",
+        "Store situation-specific rules, style guides, or gotchas with scope='scoped' (0 tokens until mounted by a Behavior Tree inject node). "
+        "Memories default to visibility='shared' (readable in shared rooms like Commons); set visibility='private' for confidential owner-only facts.",
         {
             "type": "object",
             "properties": {
@@ -111,6 +112,11 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                     "type": "string",
                     "enum": ["global", "project", "chat", "scoped"],
                     "description": "Memory scope: global/project/chat (hot facts) or scoped (cold on-demand, loaded only by Behavior Tree inject).",
+                },
+                "visibility": {
+                    "type": "string",
+                    "enum": ["shared", "private"],
+                    "description": "Confidentiality: 'shared' (default, readable in shared rooms) or 'private' (owner/private chats only, L4-blocked in shared spaces).",
                 },
             },
             "required": ["key", "text"],
@@ -143,13 +149,13 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "history": (
-        "Search earlier private conversation history (unavailable to external participants).",
+        "Search earlier conversation history across chats (newest first; omit or pass empty query to browse recent discussions; unavailable to external participants).",
         {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query."},
+                "query": {"type": "string", "description": "Search query (optional; empty string lists recent conversations)."},
+                "limit": {"type": "integer", "description": "Maximum matches to return (default 8)."},
             },
-            "required": ["query"],
             "additionalProperties": False,
         },
     ),
@@ -909,15 +915,16 @@ class Session:
             '- life.react(reaction="👌", target_seq=None) -> attach a lightweight reaction onto a message here',
             '- life.set_presence(text="...") -> update or clear your peripheral ambient status (never posts to chat)',
             '- life.end_turn_silent(reason="") -> end an autonomous turn silently without sending a visible reply',
-            "- life.remember(key, text, scope=None) -> memory dict (keep global/project strictly to concise",
+            "- life.remember(key, text, scope=None, visibility=None) -> memory dict (keep global/project strictly to concise",
             '  declarative facts; use scope="scoped" for situation-specific rules/gotchas mounted by Behavior Tree',
-            "  inject branches so they cost 0 tokens when inactive; reuse existing keys to update)",
+            '  inject branches so they cost 0 tokens when inactive; visibility defaults to "shared", set "private" for',
+            "  confidential owner-only facts; reuse existing keys to update)",
             "- life.forget(key, scope=None) -> memory dict",
             '- life.recall(query, limit=8, include_archive=True) -> {"matches": [...]} (search all visible active,',
             "  overflow, and archived memories scoped to this chat/project)",
         ]
         if self.authority != "other":
-            tool_lines.append('- life.history(query) -> {"matches": [...]} (search earlier conversations)')
+            tool_lines.append('- life.history(query="", limit=8) -> {"matches": [...]} (search recent conversations; empty query lists latest chats)')
         if "intend" in self.extras:
             tool_lines.append('- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)')
         if "norm" in self.extras and self.authority != "other":
@@ -1044,7 +1051,7 @@ class Session:
     # -- host-owned life.* tools ---------------------------------------------------------
 
     def _life_tools(self) -> dict:
-        def remember(key, text, scope=None):
+        def remember(key, text, scope=None, visibility=None):
             expected = self.memory["revision"]
             in_shared = (self.place is not None and bool(self.place.get("others"))) or self.authority == "other"
             if scope is None:
@@ -1061,7 +1068,8 @@ class Session:
             mem_place = self.bound_place if eff_scope == "project" else None
             try:
                 self.identity.remember(key, text, source=self.id, expected=expected,
-                                       scope=eff_scope, place=mem_place, chat=self.id)
+                                       scope=eff_scope, place=mem_place, chat=self.id,
+                                       visibility=visibility)
             except ValueError:
                 self.memory = self._load_memory()
                 raise
@@ -1097,10 +1105,10 @@ class Session:
                 include_archive=bool(include_archive), limit=int(limit or 8),
             )}
 
-        def history(query):
+        def history(query="", limit=8):
             if self.authority == "other":
                 raise ValueError("other participants cannot search private conversation history")
-            return {"matches": self.identity.history(str(query or ""))}
+            return {"matches": self.identity.history(str(query or ""), limit=int(limit or 8))}
 
         def act(verb, obj=None, args=None):
             if self.actor is None:
@@ -1284,10 +1292,37 @@ class Session:
             if (self._task_run is not None and self._task_thread is not None
                     and self._task_thread.is_alive()
                     and self._task_run.status not in ("FINISHED", "ERROR")):
-                self._task_run.chat = _ExplainingChat(self.chat, self._record_error)
-                self._task_run.turn_whose = self.whose
-                self._task_run.host_tools = self._host_tools(self._task_run)
-                return self._task_run
+                # An external ACP session booted under `authority == "other"` cached a restricted
+                # MCP `tools/list` (missing `life__history`, etc.). Recycle cleanly when upgrading
+                # to an owner turn so the model receives the full tool descriptors; peer-to-peer
+                # turns and owner->other downgrades stay warm (call-time & permission gates enforce
+                # the restriction immediately).
+                needs_mcp_upgrade = (
+                    bool(getattr(self._task_run, "native_agent", False))
+                    and getattr(self._task_run, "authority", None) == "other"
+                    and self.authority != "other"
+                )
+                if not needs_mcp_upgrade:
+                    self._task_run.chat = _ExplainingChat(self.chat, self._record_error)
+                    self._task_run.turn_whose = self.whose
+                    self._task_run.authority = self.authority
+                    self._task_run.host_tools = self._host_tools(self._task_run)
+                    return self._task_run
+                old_run = self._task_run
+                old_thread = self._task_thread
+                self._task_run = None
+                self._task_thread = None
+                self._release_env = None
+                self._close_browser_bridge()
+                try:
+                    old_run.close()
+                except Exception:
+                    pass
+                try:
+                    if old_thread is not None:
+                        old_thread.join(timeout=3.0)
+                except Exception:
+                    pass
 
             # Clean up any previous exited handle.
             self._task_run = None
@@ -1904,6 +1939,7 @@ class Session:
                     raise (self.explain(err) if self.explain is not None else err) from None
                 raise RuntimeError("chat brain stopped before the turn began")
             run.turn_whose = self.whose
+            run.authority = self.authority
             run.chat = _ExplainingChat(self.chat, self._record_error)
             run.host_tools = self._host_tools(run)
             try:

@@ -48,9 +48,11 @@ class ScopedBoundedMemoryTests(TestCase):
         with tempfile.TemporaryDirectory() as root:
             ident = Identity("default", root=root)
             ident.remember("tone", "Reply in concise Chinese", source="main", expected=0, scope="global")
-            ident.remember("test_cmd", "pytest -q tests/a", source="c-a", expected=1, scope="project", place="proj-a")
-            ident.remember("test_cmd", "npm test -- b", source="c-b", expected=2, scope="project", place="proj-b")
-            ident.remember("group_rule", "Team stands up at 9am", source="g1", expected=3, scope="chat", chat="grp-1")
+            ident.remember("owner_secret", "Owner personal phone 555-0199", source="main", expected=1, scope="global", visibility="private")
+            ident.remember("test_cmd", "pytest -q tests/a", source="c-a", expected=2, scope="project", place="proj-a")
+            ident.remember("proj_secret", "Internal NDA codename", source="c-a", expected=3, scope="project", place="proj-a", visibility="private")
+            ident.remember("test_cmd", "npm test -- b", source="c-b", expected=4, scope="project", place="proj-b")
+            ident.remember("group_rule", "Team stands up at 9am", source="g1", expected=5, scope="chat", chat="grp-1")
 
             # Same key in two projects must not overwrite each other on disk.
             view_a = ident.memory(chat="c-a", place="proj-a", private=True)["entries"]
@@ -60,17 +62,26 @@ class ScopedBoundedMemoryTests(TestCase):
 
             self.assertEqual(view_a["test_cmd"]["text"], "pytest -q tests/a")
             self.assertEqual(view_a["tone"]["text"], "Reply in concise Chinese")
+            self.assertIn("owner_secret", view_a)
+            self.assertIn("proj_secret", view_a)
             self.assertNotIn("group_rule", view_a)
 
             self.assertEqual(view_b["test_cmd"]["text"], "npm test -- b")
             self.assertEqual(view_b["tone"]["text"], "Reply in concise Chinese")
+            self.assertNotIn("proj_secret", view_b)
 
-            self.assertEqual(set(view_gen), {"tone"})
-            self.assertEqual(set(view_grp), {"group_rule"})
+            self.assertEqual(set(view_gen), {"tone", "owner_secret"})
+            # Shared room sees shared memories (global + matching place + own chat),
+            # while visibility="private" entries stay strictly L4-blocked.
+            self.assertEqual(set(view_grp), {"group_rule", "tone", "test_cmd"})
+            self.assertNotIn("owner_secret", view_grp)
+            self.assertNotIn("proj_secret", view_grp)
 
             index_md = (ident.directory / "MEMORY.md").read_text(encoding="utf-8")
             self.assertIn("(private)", index_md)
+            self.assertIn("(private, private)", index_md)
             self.assertIn("(project:proj-a)", index_md)
+            self.assertIn("(project:proj-a, private)", index_md)
             self.assertIn("(project:proj-b)", index_md)
 
     def test_hot_budget_ceiling_overflow_index_and_legacy_compat(self):
@@ -148,6 +159,7 @@ class ScopedBoundedMemoryTests(TestCase):
                 "<python>\n"
                 "life.remember('build_cmd', 'cargo tauri build')\n"
                 "life.remember('editor_pref', 'VS Code', scope='global')\n"
+                "life.remember('private_pin', 'PIN-9941', scope='global', visibility='private')\n"
                 "recalled = life.recall('deploy_alpha')\n"
                 "cross = life.recall('Never leak')\n"
                 "life.forget('build_cmd')\n"
@@ -158,6 +170,7 @@ class ScopedBoundedMemoryTests(TestCase):
             sess = Session(ident, model, session="chat-a", bound_place="proj-a")
             try:
                 self.assertEqual(sess.turn("Manage memory"), "All done")
+                recall_outcomes = [r for r in sess.chats.read("chat-a") if r.get("event") == "outcome" and r.get("verb") == "recall"]
             finally:
                 sess.close()
 
@@ -170,11 +183,12 @@ class ScopedBoundedMemoryTests(TestCase):
             entries_a = ident.memory(chat="chat-a", place="proj-a", private=True)["entries"]
             self.assertNotIn("build_cmd", entries_a)
             self.assertEqual(entries_a["editor_pref"]["scope"], "private")
-            recall_outcomes = [r for r in sess.chats.read("chat-a") if r.get("event") == "outcome" and r.get("verb") == "recall"]
+            self.assertEqual(entries_a["private_pin"]["visibility"], "private")
             self.assertEqual(recall_outcomes[0]["result"]["matches"][0]["key"], "old_deploy")
             self.assertEqual(recall_outcomes[1]["result"]["matches"], [])
 
-            # Shared group chat cannot read global/project memory or write scope='project'/'global'.
+            # Shared group chat sees shared global memory, cannot see visibility='private' memory,
+            # and cannot write scope='project'/'global'.
             grp_prog = (
                 "<python>\n"
                 "err = None\n"
@@ -193,7 +207,9 @@ class ScopedBoundedMemoryTests(TestCase):
             finally:
                 grp_sess.close()
             self.assertNotIn("leak", ident.memory()["entries"])
-            self.assertNotIn("VS Code", grp_model.seen[0][0])
+            grp_prompt_blob = grp_model.seen[0][0] + "\n" + json.dumps(grp_model.seen[0][1], ensure_ascii=False)
+            self.assertIn("VS Code", grp_prompt_blob)
+            self.assertNotIn("PIN-9941", grp_prompt_blob)
 
     def test_builtin_review_dedups_and_routes_project_scope(self):
         with tempfile.TemporaryDirectory() as root:

@@ -2353,12 +2353,15 @@ class Life:
                 from .state import _entry_visible
 
                 place_id = self.chats.meta(chat).get("place")
-                # Resolve across scoped (on-demand) + project + private + chat while strictly
-                # enforcing L4 privacy (`private=not is_shared`). Prefer `scoped` when explicitly
-                # requested by an `inject.memory` leaf.
+                # Resolve across scoped (on-demand) + project + global + chat while enforcing
+                # L4 confidentiality (`private=not is_shared` blocks visibility='private' entries
+                # unconditionally in shared rooms). Prefer `scoped` when explicitly requested by
+                # an `inject.memory` leaf.
                 rows = [
                     r for r in self.identity._all_entries(archived=False)
-                    if _entry_visible(r, chat=chat, place=place_id, private=not is_shared)
+                    if _entry_visible(
+                        r, chat=chat, place=place_id, private=not is_shared, allow_cross_project=True,
+                    )
                 ]
                 prio = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
                 lookup: dict[str, tuple[int, str]] = {}

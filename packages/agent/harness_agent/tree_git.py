@@ -313,7 +313,7 @@ EXT_CHANNELS_NODES: tuple[dict[str, Any], ...] = (
         "order": 250.0,
         "kind": "leaf",
         "invariant": "hard",
-        "about": "shared multi-participant space -> place verbs only (zero private slices)",
+        "about": "shared multi-participant space -> place verbs (confidential providers stay L4-blocked)",
         "when": {"fact": "chat_others", "is": True},
         "do": {"inject": {"providers": ["place_verbs"]}},
     },

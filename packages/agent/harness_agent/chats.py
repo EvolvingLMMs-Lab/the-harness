@@ -636,25 +636,101 @@ class Chats:
                 return True
         return False
 
-    def search_history(self, query: str, limit: int = 8) -> list[dict]:
-        """Search user/reply messages across all chats (used by Identity.history)."""
-        needle = str(query).casefold()
-        cap = min(max(1, int(limit)), 20)
+    def search_history(self, query: str = "", limit: int = 8) -> list[dict]:
+        """Search user/reply messages across non-archived chats (recency-first, tokenized).
+        When `query` is empty, returns the latest turns across recent conversations."""
+        from .state import _memory_tokens
+
+        raw_q = str(query or "").strip()
+        needle = raw_q.casefold()
+        q_tokens = _memory_tokens(raw_q) if raw_q else set()
+        cap = min(max(1, int(limit or 8)), 20)
         self._ensure_all_migrated()
         with self._lock:
             rows = self._db().execute(
-                "SELECT chat, payload FROM records WHERE event IN ('user', 'reply') ORDER BY chat ASC, seq ASC"
+                "SELECT chat, seq, time, event, payload FROM records "
+                "WHERE event IN ('user', 'reply') ORDER BY time DESC, seq DESC"
             ).fetchall()
-        found = []
-        for chat_name, payload in rows:
+        meta_cache: dict[str, dict] = {}
+
+        def _chat_meta(cid: str) -> dict:
+            if cid not in meta_cache:
+                meta_cache[cid] = self.meta(cid)
+            return meta_cache[cid]
+
+        if not raw_q:
+            recent: list[dict] = []
+            per_chat: dict[str, int] = {}
+            for chat_name, _seq, row_time, ev_kind, payload in rows:
+                meta = _chat_meta(chat_name)
+                if meta.get("archived"):
+                    continue
+                if per_chat.get(chat_name, 0) >= 2:
+                    continue
+                try:
+                    rec = json.loads(payload)
+                except ValueError:
+                    continue
+                text = str(rec.get("text") or "").strip()
+                if not text:
+                    continue
+                per_chat[chat_name] = per_chat.get(chat_name, 0) + 1
+                recent.append({
+                    "session": chat_name,
+                    "title": meta.get("title") or chat_name,
+                    **({"place": meta["place"]} if meta.get("place") else {}),
+                    "role": "owner" if ev_kind == "user" else "assistant",
+                    "text": text[:600],
+                    "time": rec.get("time") or row_time,
+                })
+                if len(recent) >= cap:
+                    break
+            return recent
+
+        scored: list[tuple[float, float, int, dict]] = []
+        for chat_name, seq, row_time, ev_kind, payload in rows:
+            meta = _chat_meta(chat_name)
+            if meta.get("archived"):
+                continue
             try:
                 rec = json.loads(payload)
             except ValueError:
                 continue
             text = str(rec.get("text") or "")
-            if needle in text.casefold():
-                found.append({"session": chat_name, "text": text, "time": rec.get("time")})
-        return found[-cap:]
+            if not text:
+                continue
+            title = str(meta.get("title") or "")
+            text_low = text.casefold()
+            title_low = title.casefold()
+            score = 0.0
+            if needle in text_low:
+                score += 3.0
+            if title_low and needle in title_low:
+                score += 2.0
+            if q_tokens:
+                h_tokens = _memory_tokens(f"{title} {text}")
+                overlap = len(q_tokens & h_tokens) / len(q_tokens)
+                if overlap > 0:
+                    score += 2.0 * overlap
+            if score <= 0.0:
+                continue
+            ts = float(rec.get("time") or row_time or 0.0)
+            scored.append((
+                score,
+                ts,
+                int(seq or 0),
+                {
+                    "session": chat_name,
+                    "title": title or chat_name,
+                    **({"place": meta["place"]} if meta.get("place") else {}),
+                    "role": "owner" if ev_kind == "user" else "assistant",
+                    "text": text,
+                    "time": rec.get("time") or row_time,
+                    "score": round(score, 4),
+                },
+            ))
+        scored.sort(key=lambda item: (-item[0], -item[1], -item[2]))
+        return [item[3] for item in scored[:cap]]
 
     def listing(self, busy=(), *, pending_approvals=(), archived=False, q=None) -> list:
         """The list: the main conversation first, then the pinned, then by the last record,
