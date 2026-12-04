@@ -191,7 +191,7 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
     return `<div class="gb-b">
 <section class="hero" data-day><div class="mark" aria-hidden="true"><svg viewBox="0 0 64 64"><path fill-rule="evenodd" fill="currentColor" d="${soulPath}"/></svg></div>
 <h1 class="ar-h1">Ghost Bot</h1>
-<p class="ar-tagline">${L("The world's first <em>Autonomous Agent</em>", '世界上第一个 <em>Autonomous Agent</em>')}</p>
+<p class="ar-tagline">${L('<em>Stronger with every use</em>', '<em>越用越强</em>')}</p>
 <div class="hero-cta">${download()}</div>
 <p class="alt ar-meta">THE HARNESS AGENT · ${L('OPEN SOURCE · FREE', '开源 · 免费')}</p>
 <div class="demo-wrap">
@@ -201,6 +201,7 @@ ${postsSection(0)}${faqSection(1)}${ctaSection()}`,
   <p class="legend ar-meta" aria-hidden="true"><span class="you">${L('with you', '和你')}</span><span class="own">${L('its own', '自主时段')}</span><span class="tick">${L('reactions', '反应树')}</span><span class="night">${L('night', '夜间整理')}</span></p>
 </div></section>
 <section class="models"><p class="ar-meta">${L('WORKS WITH', '支持')}</p><ul>${[['claudecode', 'Claude Code'], ['codex', 'Codex'], ['gemini', 'Antigravity'], ['openrouter', 'OpenRouter'], ['openai', 'OpenAI'], ['claude', 'Anthropic'], ['deepseek', 'DeepSeek'], ['qwen', 'Qwen'], ['ollama', 'Ollama']].map(([k, n]) => `<li>${logo(k)}${n}</li>`).join('')}</ul></section>
+<section class="statement"><p class="ar-h2 life-title">${L("Ghost Bot is the world's first<br><em>Autonomous Agent.</em>", 'Ghost Bot 是世界上第一个<br><em>Autonomous Agent。</em>')}</p><a class="ar-link ar-link--accent" href="${href('posts/')}">${L('What is an autonomous agent?', '什么是 Autonomous Agent？')} <span>${arrow}</span></a></section>
 <section class="statement"><p class="ar-h2 life-title"><span class="muted">${L('Personal agents work for you.', 'Personal agent 为你做事。')}</span><br>${L('Ghost Bot has <em>a life of its own.</em>', 'Ghost Bot <em>有自己的生活。</em>')}</p><a class="ar-link ar-link--accent" href="${href('posts/')}">${L('What is an autonomous agent?', '什么是 Autonomous Agent？')} <span>${arrow}</span></a></section>
 <section id="features"><div class="head"><h2 class="ar-h2">${L('Features', '特性')}</h2>${rail(0)}</div><div class="features-grid">${features.map(([title, line], i) => `<div class="ar-record"><p class="feat-num">0${i + 1}</p><h3 class="ar-h4">${title}</h3><p class="ar-copy">${line}</p></div>`).join('')}</div></section>
 <section id="how"><div class="head"><h2 class="ar-h2">${L('How it works', '它是怎么工作的')}</h2>${rail(1)}</div>
