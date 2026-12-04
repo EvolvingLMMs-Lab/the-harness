@@ -6349,15 +6349,19 @@ class Life:
                                 "cold `scope='scoped'` memory + Behavior Tree `inject` branches; "
                                 "(3) unify narrow per-project behaviors into one general behavior (`life__learn_skill` "
                                 "with `supersedes=[...]`), split mixed `scoped` memories into universal vs per-place/time "
-                                "layers, and refactor flat sibling `inject` leaves into clean nested `Parallel[collect]` + "
-                                "`Selector` subtrees via `life__tree_evolve(op='batch', ops=[...])`; "
+                                "layers, inspect near-limit `scoped_memories` (`chars >= 1600`) and proactively split or "
+                                "tighten them so future updates stay well under the 2,000-character limit, and refactor flat "
+                                "sibling `inject` leaves into clean nested `Parallel[collect]` + `Selector` subtrees "
+                                "via `life__tree_evolve(op='batch', ops=[...])`; "
                                 "(4) distill genuinely missing repeated manual workflows into reusable behaviors/skills or "
                                 "objective reactions — never recreate or replace existing exact `hot_memories`/`scoped_memories` "
                                 "or BT links from truncated turn titles; "
                                 "(5) `skills` lists what you learned and the tree nodes that bring context when it runs "
                                 "(`context`): where one has none and your work on it left rules, styles or places worth "
                                 "having at hand, keep them as `scoped` memory and mount them on its action; many skills "
-                                "need none — then end silently."
+                                "need none. If `life__remember` rejects an entry for exceeding the 2,000-character limit, "
+                                "NEVER ignore the error or claim it was saved — immediately compress or split into a focused "
+                                "new key and retry until the write succeeds — then end silently."
                             ),
                             "skills": [
                                 {"name": s["name"], "description": str(s.get("description") or "")[:200],
@@ -6400,7 +6404,10 @@ class Life:
                             "mount situation-specific rules/gotchas via `scope='scoped'` memory + "
                             "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, "
                             "`hour`/`weekday`, `chat_others` via Parallel/Selector); or add objective "
-                            "recurring reactions and practice intentions. Never recreate or replace exact "
+                            "recurring reactions and practice intentions. If `life__remember` / `remember` "
+                            "rejects an entry for exceeding the 2,000-character limit, NEVER ignore the error "
+                            "or claim it was saved — immediately compress or split into a focused new `scoped` "
+                            "key and retry until the write succeeds. Never recreate or replace exact "
                             "existing `scoped_memories` or BT links from truncated log excerpts; then end silently."
                         ),
                         **({"scoped_memories": scoped_known} if is_private_chat else {}),

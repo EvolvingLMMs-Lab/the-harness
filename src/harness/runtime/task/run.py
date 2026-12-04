@@ -30,8 +30,10 @@ kernel, and tells the model what died with the old process.
 """
 
 import base64
+from graphlib import TopologicalSorter
 import hashlib
 import json
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 import threading
@@ -145,6 +147,7 @@ class TaskRun:
         # Working state belongs to this task; sharing requires an explicit argument.
         self.working_memory = memory if memory is not None else WorkingMemory()
         self._active_library = {}
+        self._skipped_startup_library = []
         self._library_prompt = ""
         from harness.runtime.safety.permissions import Programs
 
@@ -1918,7 +1921,20 @@ class TaskRun:
             return False
         return eligible(item, row, layers, load)
 
-    def _activate_library(self, selected, *, startup=False, publish=None, budget=None, test=None, commit=True):
+    @staticmethod
+    def _order_library_entries(selected):
+        by_key = {item.key: (item, row) for item, row in selected}
+        try:
+            ordered_keys = list(TopologicalSorter({
+                item.key: [dep for dep, _ in item.dependencies if dep in by_key]
+                for item, _ in selected
+            }).static_order())
+            return [by_key[key] for key in ordered_keys if key in by_key]
+        except Exception:
+            return list(selected)
+
+    def _activate_library(self, selected, *, startup=False, publish=None, budget=None, test=None, commit=True,
+                          _isolating=False):
         """Stage `selected` in the kernel, publish (the admission, when given) and commit.
         `test(kernel)` runs after staging and says why the staged revision must not be
         published (None: go on); without `commit` the staged revision is admitted and not
@@ -1967,11 +1983,67 @@ class TaskRun:
                             error=rejected or prepared.get("error"), revisions={item.key: item.revision for item, _ in selected})
             if cancelled or rejected:
                 return {"status": "cancelled" if cancelled else "error", "error": rejected}
-            if startup and any(not hand for _, hand in entries):
-                self._activate_library([(item, row) for item, row in selected
-                                        if row.get("origin", "hand") == "hand"], startup=True)
-            elif startup:
+            if startup and not _isolating and any(not hand for _, hand in entries):
+                hand_entries = [(item, row) for item, row in selected if row.get("origin", "hand") == "hand"]
+                learned_entries = [(item, row) for item, row in selected if row.get("origin", "hand") != "hand"]
+                if hand_entries:
+                    self._activate_library(hand_entries, startup=True, _isolating=True)
+                skipped = []
+                if not hand_entries and len(learned_entries) == 1:
+                    item, _ = learned_entries[0]
+                    err = str(prepared.get("error") or "unknown")
+                    skipped.append({"key": item.key, "revision": item.revision, "error": err})
+                    logging.getLogger(__name__).warning(
+                        "Skipping failing learned library entry %s (%s): %s",
+                        item.key, item.revision[:12], err,
+                    )
+                    self.trace.emit(
+                        "library",
+                        action="startup_entry_skipped",
+                        key=item.key,
+                        revision=item.revision,
+                        error=err,
+                        reason=f"Skipped failing learned library entry {item.key}: {err}",
+                    )
+                else:
+                    for item, row in self._order_library_entries(learned_entries):
+                        outcome = self._activate_library([(item, row)], startup=True, _isolating=True)
+                        if outcome.get("status") != "activated":
+                            err = str(outcome.get("error") or prepared.get("error") or "unknown")
+                            skipped.append({"key": item.key, "revision": item.revision, "error": err})
+                            logging.getLogger(__name__).warning(
+                                "Skipping failing learned library entry %s (%s): %s",
+                                item.key, item.revision[:12], err,
+                            )
+                            self.trace.emit(
+                                "library",
+                                action="startup_entry_skipped",
+                                key=item.key,
+                                revision=item.revision,
+                                error=err,
+                                reason=f"Skipped failing learned library entry {item.key}: {err}",
+                            )
+                if skipped:
+                    with self._condition:
+                        self._skipped_startup_library.extend(skipped)
+                    self.trace.emit(
+                        "library",
+                        action="startup_isolated",
+                        loaded=sorted(self._active_library),
+                        skipped=list(skipped),
+                    )
+                return {
+                    "status": "activated" if self._active_library else "error",
+                    "skipped": skipped,
+                    "error": prepared.get("error"),
+                }
+            elif startup and not any(not hand for _, hand in entries):
                 raise RuntimeError(f"Library code failed in the kernel: {prepared.get('error')}")
+            elif startup:
+                return {"status": "error", "error": prepared.get("error")}
+            elif not _isolating and publish is None and test is None and len(selected) > 1:
+                for item, row in self._order_library_entries(selected):
+                    self._activate_library([(item, row)], budget=budget, commit=commit, _isolating=True)
             else:
                 with self._condition:
                     for item, _ in selected:
@@ -3115,6 +3187,8 @@ class TaskRun:
                 snapshot = config.snapshot()
                 snapshot["startup_holdings"] = holdings
                 snapshot["active_library"] = {key: item.revision for key, (item, _) in self._active_library.items()}
+                if self._skipped_startup_library:
+                    snapshot["skipped_library"] = list(self._skipped_startup_library)
                 write_json(directory / "manifest.json", {**run_manifest, "config": snapshot,
                                                          "config_sha256": sha256(snapshot)})
             self.cameras = runtime.get("cameras", list(told["cameras"]))

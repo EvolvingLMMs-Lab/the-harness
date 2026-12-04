@@ -71,6 +71,7 @@ DREAM_SUBSTANTIVE_TURNS = 12
 DREAM_MEMORY_DELTA = 5
 DREAM_HOT_MEMORY_RATIO = 0.75
 MEMORY_CONSOLIDATE_MIN_COUNT = DREAM_MEMORY_DELTA
+NEAR_LIMIT_SCOPED_CHARS = 1600
 TEST_SECONDS = 120
 
 REVIEW = """You review a stretch of your own work in the background, governed by your SOUL.md and the live
@@ -98,6 +99,8 @@ mounted) and attach them via `tree_evolve` `inject` leaves/subtrees (`do: {"inje
 `hour`/`weekday`, and `chat_others` using `Parallel` (superposition) and `Selector` (specific overrides general).
 Also use `tree_evolve` for objective recurring reactions using ONLY facts, places, event kinds, and skills from
 `you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing memory key to update.
+Keep every memory entry under the 2,000-character limit; if updating an entry would exceed 2,000 characters,
+compress or split it into a focused new `scoped` key rather than dropping the update.
 `you_know.memory` lists existing hot memories, `you_know.scoped_memories` lists existing cold `scoped` memories,
 and `you_know.custom_tree` shows your custom Behavior Tree context branches. NEVER recreate, duplicate, or replace
 an existing `memory` or `scoped_memories` entry from truncated turn titles or log excerpts, and NEVER rewire an
@@ -128,9 +131,11 @@ during quiet consolidation.
 Check whether my context topology can be factored more cleanly WITHOUT inventing any new facts or rules:
 1. **Unify narrow behaviors**: If multiple learned behaviors are really project-specific variants of the same
    general task/intent, merge them into one stable project-agnostic behavior (`skills`: `[{name, description, body, supersedes:[...]}]`).
-2. **Factor orthogonal dimensions**: If a `scoped` memory mixes universal cross-project rules with
-   place-specific, time-specific, or audience-specific rules, split it into clean `scoped_memories` (`[{key, text}]`)
-   so universal rules apply across all projects while place/time overrides stay isolated (`archive_scoped` lists replaced keys).
+2. **Factor orthogonal dimensions & near-limit entries**: If a `scoped` memory mixes universal cross-project rules with
+   place-specific, time-specific, or audience-specific rules, OR approaches the 2,000-character cap (`chars >= 1600`),
+   proactively split or tighten it into focused `scoped_memories` (`[{key, text}]`) so universal rules apply across all
+   projects, place/time overrides stay isolated, and future updates do not hit the 2,000-char limit (`archive_scoped`
+   lists replaced keys).
 3. **Refactor flat sibling leaves into nested Standard BT subtrees**: Use `tree_ops` (applied atomically as one
    `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to compose:
    - `Parallel` (`kind:"parallel", policy:"collect"`) for orthogonal dimensions that stack simultaneously
@@ -208,6 +213,26 @@ def run_test(code, test, *, name=None, folder=None) -> dict:
         except subprocess.TimeoutExpired:
             ok, output = False, "the test ran out of time"
     return {"ok": ok, "output": output, "seconds": round(time.time() - started, 2), "method": "own_test"}
+
+
+def check_loader_gate(item) -> dict:
+    """Validate an executable Candidate through the real kernel `stage_entries` loader gate
+    before admission so a skill that passes `run_test` cannot break TaskRun startup."""
+    from harness.runtime.learning.library import stage_entries
+
+    rev = item.revision()
+    try:
+        stage_entries([(rev, False)], {}, {}, None)
+    except Exception as error:
+        detail = str(error)
+        why = (
+            f"Loader gate rejected {rev.key}: {detail}. "
+            "Move module-level calls (such as re.compile(...), os.path.join(...), Path(...)) "
+            "and top-level control flow (such as if __name__ == '__main__') inside functions, "
+            "then retry."
+        )
+        return {"ok": False, "key": rev.key, "error": detail, "why": why}
+    return {"ok": True, "key": rev.key}
 
 
 class Learning:
@@ -616,9 +641,11 @@ class Learning:
         if hasattr(self.identity, "_all_entries"):
             for r in self.identity._all_entries(archived=False):
                 if r.get("scope") == "scoped":
+                    raw_text = str(r.get("text") or "")
                     scoped_known.append({
                         "key": r["key"],
-                        "text": " ".join(str(r.get("text") or "").split())[:600],
+                        "chars": len(raw_text),
+                        "text": " ".join(raw_text.split())[:600],
                     })
                     if len(scoped_known) >= 40:
                         break
@@ -865,6 +892,12 @@ class Learning:
                              source="passive", origin="model")
         except ValueError as error:
             return {"propose": "nothing", "why": str(error)}
+        gate = check_loader_gate(item)
+        if not gate["ok"]:
+            self._record_diagnostic("skill", name, gate["why"])
+            self.life.chats.record(chat, "learned", kind="skill", name=name, evidence="failed loader gate",
+                                   note=gate["why"][:300])
+            return {"failed": name, "loader_gate": gate, "error": gate["why"], "why": gate["why"]}
         result = run_test(code, test, name=name)
         learner = self.learner()
         if not result["ok"]:
@@ -1075,11 +1108,14 @@ class Learning:
         """With review_first: the owner lets a waiting skill take effect."""
         learner = self.learner()
         key = f"skills/{_slug(name)}.py"
-        item = learner.candidate_from(f"candidates/{key}", pending=True) or learner.candidate_from(key)
+        item = learner.candidate_from(key, pending=True) or learner.candidate_from(key)
         if item is None:
             raise ValueError(f"no skill {name!r} waits")
         proof = None
         if item.test:
+            gate = check_loader_gate(item)
+            if not gate["ok"]:
+                return {"approved": False, "loader_gate": gate, "error": gate["why"], "why": gate["why"]}
             result = run_test(item.text, item.test, name=_slug(name))
             if not result["ok"]:
                 return {"approved": False, "test": result}
@@ -1411,7 +1447,7 @@ class Learning:
         ]
         scoped = (
             [
-                {"key": r["key"], "text": r.get("text") or ""}
+                {"key": r["key"], "chars": len(r.get("text") or ""), "text": r.get("text") or ""}
                 for r in self.identity._all_entries(archived=False)
                 if r.get("scope") == "scoped"
             ]
@@ -1420,7 +1456,8 @@ class Learning:
         )
         custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
         custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
-        if len(behaviors) < 2 and len(custom_lines) < 2 and len(scoped) < 2:
+        has_near_limit_scoped = any(int(s.get("chars") or 0) >= NEAR_LIMIT_SCOPED_CHARS for s in scoped)
+        if len(behaviors) < 2 and len(custom_lines) < 2 and len(scoped) < 2 and not has_near_limit_scoped:
             return empty
         places = [
             {"id": p.id, "kind": p.kind, "title": p.row.get("title") or p.id}
@@ -1587,7 +1624,13 @@ class Learning:
             custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
             custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
             active_behaviors = [s for s in self.skills() if not s.get("archived") and s.get("loaded", True)]
-            needs_topology = bool(len(active_behaviors) >= 2 or len(custom_lines) >= 2 or len(scoped_active) >= 2)
+            has_near_limit_scoped = any(len(r.get("text") or "") >= NEAR_LIMIT_SCOPED_CHARS for r in scoped_active)
+            needs_topology = bool(
+                len(active_behaviors) >= 2
+                or len(custom_lines) >= 2
+                or len(scoped_active) >= 2
+                or has_near_limit_scoped
+            )
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                 hot_payload = [
                     {
@@ -1600,7 +1643,11 @@ class Learning:
                     for r in hot_active[:40]
                 ]
                 scoped_payload = [
-                    {"key": r["key"], "text": (r.get("text") or "")[:ENTRY_CHARS]}
+                    {
+                        "key": r["key"],
+                        "chars": len(r.get("text") or ""),
+                        "text": (r.get("text") or "")[:ENTRY_CHARS],
+                    }
                     for r in scoped_active[:30]
                 ]
                 if self.life.submit_quiet_dream(
