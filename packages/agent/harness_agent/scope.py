@@ -1315,11 +1315,12 @@ def resolve_action_targets(
         if not targets:
             base_space = table.resolve_path(base_cwd) if base_cwd else table.default_space
             targets.append(ActionTarget(space=base_space, effect=presented_effect, is_cleanup=(presented_effect == "delete")))
-        # Preserve explicit request-level strictness (`effect`/`sensitive`/destructiveHint or
-        # shell-level send/publish/pay/irreversible) without letting approval.py's coarse
-        # default `"change"` override a verified read-only multi-segment shell command.
+        # Preserve explicit request-level strictness (`effect` outside coarse read/change,
+        # `sensitive`, `destructiveHint`, or shell-level send/publish/pay/irreversible) without
+        # letting approval.py's coarse default `"change"` override a verified read-only shell command.
+        req_effect = str(req.get("effect") or "").strip().lower()
         explicit_strict = bool(
-            req.get("effect")
+            (req_effect and req_effect not in ("read", "change"))
             or req.get("sensitive")
             or (isinstance(req.get("annotations"), dict) and req["annotations"].get("destructiveHint") is True)
             or presented_effect in ("send", "publish", "pay", "irreversible")

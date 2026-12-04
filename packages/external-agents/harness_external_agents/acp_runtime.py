@@ -357,16 +357,22 @@ class SharedAcpPeer:
 
 
 class SharedPeerPool:
-    """Process-wide pool of `SharedAcpPeer` instances keyed by `(agent, argv, env, auth_method)`."""
+    """Process-wide pool of `SharedAcpPeer` instances keyed by `(agent, argv, env, auth_method, scope_key)`."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._peers: dict[str, SharedAcpPeer] = {}
 
     @staticmethod
-    def _key(agent: str, argv: list[str], environment: dict[str, str] | None, auth_method: str | None) -> str:
+    def _key(
+        agent: str,
+        argv: list[str],
+        environment: dict[str, str] | None,
+        auth_method: str | None,
+        scope_key: str | None = None,
+    ) -> str:
         env_items = sorted((environment or {}).items())
-        payload = json.dumps([agent, list(argv), env_items, auth_method], ensure_ascii=False)
+        payload = json.dumps([agent, list(argv), env_items, auth_method, scope_key], ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def get(
@@ -375,14 +381,29 @@ class SharedPeerPool:
         argv: list[str],
         environment: dict[str, str] | None = None,
         auth_method: str | None = None,
+        *,
+        scope_key: str | None = None,
     ) -> SharedAcpPeer:
-        key = self._key(agent, argv, environment, auth_method)
+        key = self._key(agent, argv, environment, auth_method, scope_key)
         with self._lock:
             peer = self._peers.get(key)
             if peer is None:
                 peer = SharedAcpPeer(argv, environment, auth_method)
                 self._peers[key] = peer
             return peer
+
+    def release(self, peer: SharedAcpPeer | None, *, close: bool = False) -> None:
+        """Detach `peer` from the pool and optionally close its underlying ACP subprocess."""
+        if peer is None:
+            return
+        removed = None
+        with self._lock:
+            for key, current in list(self._peers.items()):
+                if current is peer:
+                    removed = self._peers.pop(key, None)
+                    break
+        if close:
+            (removed or peer).close()
 
     def close_all(self) -> None:
         with self._lock:

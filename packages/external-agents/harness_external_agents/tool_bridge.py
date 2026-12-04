@@ -21,9 +21,10 @@ import threading
 from typing import Any, Callable
 
 # Conservative serialized schema ceiling for `tools/list` (well below agy acp's ~40 KB limit),
-# plus a strict per-tool ceiling (below ACP clients' 2 KB single-tool drop threshold).
+# plus a strict per-tool ceiling (well below ACP clients' 2 KB single-tool drop threshold even
+# after client-side wrapper fields).
 DEFAULT_MAX_SCHEMA_BYTES = 24_000
-DEFAULT_MAX_TOOL_SCHEMA_BYTES = 1_800
+DEFAULT_MAX_TOOL_SCHEMA_BYTES = 1_450
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESULT_CHARS = 120_000
 MAX_IMAGE_B64_CHARS = 8_000_000

@@ -23,7 +23,6 @@ from __future__ import annotations
 from base64 import b64encode
 import json
 import mimetypes
-import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
@@ -360,6 +359,7 @@ class AcpConversationRun:
         self._inbox: Queue = Queue()
         self._updates: Queue = Queue()
         self._shared_peer: SharedAcpPeer | None = None
+        self._peer_scope_key: str | None = None
         self._session_id: str | None = None
         self._resumed_remote = False
         self._context_sent: str = ""
@@ -617,18 +617,29 @@ class AcpConversationRun:
                 **({"input": norm_input} if norm_input is not None else {}),
             }
             presented = approval.present(raw_request)
+            raw_effect = str(raw_request.get("effect") or "").strip().lower()
+            presented_effect = str(presented.get("effect") or "").strip().lower()
+            # Keep raw_request semantics: never pollute request["effect"] with approval.present()'s
+            # coarse default "change" (which would override verified read-only shell classification
+            # in scope.resolve_action_targets). Preserve strict effects (delete/send/publish/...).
+            strict_effect = (
+                raw_effect
+                if raw_effect
+                else (presented_effect if presented_effect and presented_effect not in ("read", "change") else "")
+            )
             request = {
                 **raw_request,
                 "kind": presented["verb"],
-                "effect": presented["effect"],
+                **({"effect": strict_effect} if strict_effect else {}),
                 "effect_label": presented["effect_label"],
                 "title": presented["title"],
                 "target": presented["target"],
                 "description": presented["what"],
                 **({"detail": presented["detail"]} if presented.get("detail") else {}),
             }
+            trace_request = {**request, "effect": presented["effect"]}
             if callable(self.approval_handler):
-                self.trace.emit("physical_request", **request)
+                self.trace.emit("physical_request", **trace_request)
                 try:
                     accepted, reason = self.approval_handler(request)
                 except Exception as exc:
@@ -649,7 +660,7 @@ class AcpConversationRun:
                             {
                                 "id": request["id"],
                                 "target": str(request.get("target") or request.get("tool") or request.get("kind") or "action"),
-                                "effect": str(request.get("effect") or ""),
+                                "effect": str(request.get("effect") or presented.get("effect") or ""),
                                 "reason": str(reason or "not allowed"),
                             }
                         )
@@ -660,7 +671,7 @@ class AcpConversationRun:
                     {
                         "id": request["id"],
                         "target": str(request.get("target") or request.get("tool") or request.get("kind") or "action"),
-                        "effect": str(request.get("effect") or ""),
+                        "effect": str(request.get("effect") or presented.get("effect") or ""),
                         "reason": "no approval handler",
                     }
                 )
@@ -743,15 +754,26 @@ class AcpConversationRun:
         if self._connector_bridge is not None:
             self._connector_bridge.close()
             self._connector_bridge = None
+        merged_tools = self._merged_tools()
         self._tool_server = HostToolServer(
-            self._merged_tools(),
+            merged_tools,
             on_call=self._on_host_tool_call,
             bridge_file=self.directory / "host-bridge.json",
         )
-        shared = self._peer_pool.get(self.agent, self.argv, self.environment, self.auth_method)
+        has_scoped_tools = bool(self._host_tools or self.workspace_tools)
+        has_connector = bool(self.authority != "other" and not self.shared_room and self.mcp_servers)
+        scope_key = str(self.directory.resolve()) if (has_scoped_tools or has_connector) else None
+        self._peer_scope_key = scope_key
+        shared = self._peer_pool.get(
+            self.agent,
+            self.argv,
+            self.environment,
+            self.auth_method,
+            scope_key=scope_key,
+        )
         self._shared_peer = shared
         peer = shared.ensure_peer()
-        if self.authority != "other" and not self.shared_room and self.mcp_servers:
+        if has_connector:
             self._connector_bridge = ConnectorBridgeServer(
                 self.mcp_servers,
                 resources=self.mcp_resources,
@@ -904,10 +926,16 @@ class AcpConversationRun:
             self._save()
         except Exception:
             pass
-        sid, shared = self._session_id, self._shared_peer
+        sid, shared, scope_key = self._session_id, self._shared_peer, self._peer_scope_key
         if sid and shared is not None:
             shared.unregister(sid, close_remote=close_remote)
         self._session_id = None
+        if scope_key and shared is not None:
+            # Dedicated per-session peer (bound to this directory's host-bridge/connector-bridge):
+            # release & close it on teardown so hibernated/closed chats never leak ACP processes.
+            self._peer_pool.release(shared, close=True)
+            self._shared_peer = None
+            self._peer_scope_key = None
         if self._tool_server is not None:
             self._tool_server.close()
             self._tool_server = None
