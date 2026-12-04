@@ -173,7 +173,7 @@ class TestCrossWindowContinuity(unittest.TestCase):
         sess.authority = "other"
         self.assertNotIn("history", sess._life_tools())
 
-    def test_cross_window_commons_send_is_same_origin_deduped_and_never_self_wakes(self):
+    def test_cross_window_commons_send_routes_single_voice_handoff_to_room_seat(self):
         life = self._make_life("neon")
         # Ensure Commons proactive policy allows sending cleanly in test.
         life.commons_space.ensure_room("lounge", "Lounge")
@@ -184,37 +184,27 @@ class TestCrossWindowContinuity(unittest.TestCase):
         orig_submit = life._submit
         life._submit = lambda job, persist=True: (submitted.append(job), orig_submit(job, persist=persist))
 
-        # Post to #lounge from private MAIN (different window than room-lounge!).
+        # Sending to #lounge from private MAIN routes as Private->Room handoff (never direct post).
         res = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "Background build finished cleanly."})
         self.assertTrue(res.get("ok"), res)
-        msg = res["message"]
-        self.assertTrue(msg.get("id"))
+        self.assertTrue(res.get("routed_to_room_seat"), res)
+        self.assertEqual(res.get("status"), "queued_for_room_seat")
+        self.assertEqual(len(life.commons_space.read_room("lounge")["messages"]), 0)
 
-        # Room chat timeline immediately has the same-origin message tagged with origin_chat='main'.
+        # Room chat timeline records internal `room.handoff` with `origin_chat='main'`, queues it, and wakes `room_chat`.
         room_chat = life.chats.find(place="commons", thing="room:lounge")
         self.assertIsNotNone(room_chat)
         rows = [
             r for r in life.chats.read(room_chat)
-            if r.get("event") == "event" and r.get("kind") == "commons.message"
+            if r.get("event") == "event" and r.get("kind") == "room.handoff"
         ]
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0].get("own"))
-        self.assertTrue(rows[0]["data"].get("from_other_window"))
+        self.assertTrue(rows[0]["data"].get("from_private_workspace"))
         self.assertEqual(rows[0]["data"].get("origin_chat"), MAIN)
-
-        # Passive waiting context contains the same-origin message, and NO wake job was submitted!
-        waiting = life.waiting.get(room_chat) or []
-        self.assertTrue(any(w.get("own") and w["data"].get("id") == msg["id"] for w in waiting), waiting)
-        self.assertEqual(submitted, [])
-
-        # Simulating the echoed watcher event arriving later deduplicates cleanly (no duplicate row, no wake!).
-        life._event("commons", {"type": "commons.message", "data": msg})
-        rows_after = [
-            r for r in life.chats.read(room_chat)
-            if r.get("event") == "event" and r.get("kind") == "commons.message"
-        ]
-        self.assertEqual(len(rows_after), 1)
-        self.assertEqual(submitted, [])
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0].chat, room_chat)
+        self.assertEqual(submitted[0].kind, "wake")
 
 
 if __name__ == "__main__":

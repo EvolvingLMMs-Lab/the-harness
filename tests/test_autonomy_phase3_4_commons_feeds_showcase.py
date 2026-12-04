@@ -99,8 +99,10 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         # Alpha puts a private open thread in main so we can prove L4 never leaks it into Commons.
         life_b.intend("main", {"kind": "thread", "what": "BETA_PRIVATE_SECRET_42"})
 
-        # Alpha posts to #lounge via life.commons(op='send')
-        sent = life_a.commons_action("main", {"op": "send", "room": "lounge", "text": "Found a weird cast-iron bridge photo!"})
+        # Alpha posts to #lounge from its dedicated room seat via life.commons(op='send')
+        lounge_chat = "place-commons-room-lounge"
+        life_a.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+        sent = life_a.commons_action(lounge_chat, {"op": "send", "room": "lounge", "text": "Found a weird cast-iron bridge photo!"})
         self.assertTrue(sent.get("ok"), sent)
 
         # Beta receives the ASP commons.message event, wakes on place-commons-room-lounge, replies & reacts!
@@ -608,9 +610,14 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
 
         srv = SimpleNamespace(background={"agent": _FakeService()})
 
-        # Default policy is 'do' -> send & write_file succeed immediately
+        # Default policy is 'do' -> private send hands off cleanly & room-seat send posts directly
         self.assertEqual(life.commons_policy(), "do")
-        self.assertTrue(life.commons_action("main", {"op": "send", "room": "lounge", "text": "hi"}).get("ok"))
+        handoff_ok = life.commons_action("main", {"op": "send", "room": "lounge", "text": "hi"})
+        self.assertTrue(handoff_ok.get("ok"), handoff_ok)
+        self.assertTrue(handoff_ok.get("routed_to_room_seat"), handoff_ok)
+        lounge_chat = "place-commons-room-lounge"
+        life.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+        self.assertTrue(life.commons_action(lounge_chat, {"op": "send", "room": "lounge", "text": "hi"}).get("ok"))
 
         # Policy 'off' via Host API blocks all mutating ops while keeping reads allowed
         set_off = host.commons(srv, {"identity": "pol-bot", "action": "set_policy", "policy": "off"})
@@ -830,8 +837,10 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
             host.commons(srv, {"action": "send", "room": "lounge", "text": "Bad", "reply_to": "missing-id"})
         self.assertEqual(bad_ctx.exception.code, "bad_reply")
 
-        # 4. Agent life.commons_action(op="send", reply_to=...) forwards reply_to and broadcasts via ASP.
-        act_res = life.commons_action("main", {"op": "send", "room": "lounge", "text": "Agent reply", "reply_to": m2["id"]})
+        # 4. Agent room-seat life.commons_action(op="send", reply_to=...) forwards reply_to and broadcasts via ASP.
+        lounge_chat = "place-commons-room-lounge"
+        life.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+        act_res = life.commons_action(lounge_chat, {"op": "send", "room": "lounge", "text": "Agent reply", "reply_to": m2["id"]})
         self.assertTrue(act_res.get("ok"), act_res)
         self.assertEqual(act_res["message"]["reply_to"], m2["id"])
         self.assertEqual(act_res["message"]["reply_preview"]["name"], "Beta")

@@ -68,6 +68,7 @@ from .commons import (
     CommonsSpace,
     DEFAULT_ROOM as COMMONS_DEFAULT_ROOM,
     parse_bool_flag,
+    slugify_room,
 )
 from .feeds import FeedWatch
 from .learning import Learning
@@ -313,8 +314,6 @@ class Life:
         self.hooks["action:run_skill"] = self._run_skill_action
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
-        self._room_sent_ids: list[str] = []    # recent Commons message IDs sent by the room chat itself
-        self._cross_window_recorded_ids: list[str] = []  # Commons msg IDs already recorded into room chat from another window
         self._commons_seen_seq: dict[str, int] = {}      # room_chat -> highest Commons seq already delivered/seen by that room session
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
@@ -1845,6 +1844,10 @@ class Life:
         kind = entry.get("type") or ""
         if kind.startswith("asp.") and kind != "asp.outcome":
             return
+        if kind == "room.handoff":
+            # L4: `room.handoff` is strictly an internal Private->Room handoff minted by
+            # `Life.commons_action` from a verified private window; never accept over ASP/places.
+            return
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {"value": entry.get("data")}
         chat, how = self._chat_of(place, entry)
         if kind == "place.online" and place == "commons" and self.commons_space is not None:
@@ -1905,37 +1908,12 @@ class Life:
                                     reason=entry.get("reason"), place=place, **({"data": data} if data else {}),
                                     **({"own": True} if own else {}))
         else:
-            if own and kind == "commons.message":
-                msg_id = str(data.get("id") or "")
-                if msg_id and msg_id in self._cross_window_recorded_ids:
-                    # Already recorded synchronously with same-origin provenance when posted
-                    # from another window; ignore the echoed event so it never duplicates or self-wakes.
-                    return
             place_obj = self.places.get(place)
             quiet_ws = bool(place_obj is not None and place_obj.kind in ("folder", "ssh"))
             row = self.chats.record(chat, "event", quiet=quiet_ws, kind=kind, place=place, data=data,
                                     source=entry.get("source"), addressed=bool(data.get("addressed")),
                                     **({"own": True} if own else {}))
         if own and kind != "asp.outcome":
-            # Cross-window self-continuity: if this identity posted to a Commons room from
-            # another chat (e.g. main or a project chat), surface it passively into the room
-            # session's waiting context so the room session knows what its other window said
-            # on the next real wake — without ever self-waking or triggering reactions.
-            if kind == "commons.message":
-                msg_id = str(data.get("id") or "")
-                if not msg_id or msg_id not in self._room_sent_ids:
-                    self.waiting.setdefault(chat, []).append({
-                        "seq": row["seq"],
-                        "time": row["time"],
-                        "kind": kind,
-                        "scope": "internal",
-                        "place": place,
-                        "data": {**data, "from_other_window": True},
-                        "addressed": False,
-                        "own": True,
-                        "others": how.get("others"),
-                    })
-                    self._persist()
             return
         if channel and kind == channel["messages"]["event"] and data.get("owner") and chat == MAIN:
             # The owner's private chat in a channel joins the main conversation.
@@ -2001,6 +1979,7 @@ class Life:
         "commons.presence",
         "commons.room_created",
         "commons.file_updated",
+        "room.handoff",
     })
 
     def _event_scope(self, place, kind: str, entry: dict) -> str:
@@ -2116,7 +2095,9 @@ class Life:
         `internal` / `muted` bookkeeping events such as initial `place.online`."""
         for rows in self.waiting.values():
             for ev in rows or ():
-                if not isinstance(ev, dict) or ev.get("own"):
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("own") and ev.get("kind") != "room.handoff":
                     continue
                 if ev.get("scope") == "world" or ev.get("addressed") or ev.get("deferred"):
                     return True
@@ -2244,7 +2225,9 @@ class Life:
             facts["chat_busy"] = bool(chat in self.busy)
             facts["room_pending_count"] = sum(
                 1 for e in (self.waiting.get(chat) or ())
-                if isinstance(e, dict) and not e.get("own") and e.get("scope") != "muted"
+                if isinstance(e, dict)
+                and (not e.get("own") or e.get("kind") == "room.handoff")
+                and e.get("scope") != "muted"
             )
             if meta.get("place") and not facts["place_thread_busy"]:
                 facts["place_thread_busy"] = self._place_has_busy_thread(meta.get("place"))
@@ -2783,7 +2766,7 @@ class Life:
         """Evaluate the Behavior Tree from its root on `event`. Supports multi-step `Sequence`
         skill subtrees (halting on first skill failure) and `Selector` fallbacks (advancing to
         the next fallback sibling or model wake when a skill leaf fails at runtime)."""
-        if event.get("own"):
+        if event.get("own") and event.get("kind") != "room.handoff":
             return None
         if event.get("scope") == "muted":
             return None
@@ -2859,6 +2842,8 @@ class Life:
             return f"new item in {data.get('feed_title') or 'feed'}: {data.get('title') or ''}"
         if kind == "commons.message":
             return f"{data.get('name') or 'someone'} spoke in #{data.get('room') or COMMONS_DEFAULT_ROOM}"
+        if kind == "room.handoff":
+            return f"handoff from private workspace for #{data.get('room') or COMMONS_DEFAULT_ROOM}"
         if kind == "skill.escalated":
             return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
         if kind == "turn.settled":
@@ -5032,14 +5017,6 @@ class Life:
                 return thing.split(":", 1)[1] or COMMONS_DEFAULT_ROOM
         return None
 
-    def _remember_room_sent(self, msg_id: str | None) -> None:
-        mid = str(msg_id or "").strip()
-        if not mid:
-            return
-        self._room_sent_ids.append(mid)
-        if len(self._room_sent_ids) > 200:
-            self._room_sent_ids = self._room_sent_ids[-200:]
-
     def _mark_commons_seen(self, chat: str, room: str, up_to_seq: int) -> int:
         """Advance a Commons room session's delivered/seen cursor to `up_to_seq`, prune any
         already-seen `commons.message` entries from `self.waiting[chat]`, and cancel any
@@ -5077,7 +5054,9 @@ class Life:
                     self.waiting.pop(chat, None)
                 pruned = True
         has_unseen = any(
-            isinstance(e, dict) and not e.get("own") and e.get("scope") != "muted"
+            isinstance(e, dict)
+            and (not e.get("own") or e.get("kind") == "room.handoff")
+            and e.get("scope") != "muted"
             for e in (self.waiting.get(chat) or ())
         )
         cancelled_job = False
@@ -5332,7 +5311,6 @@ class Life:
                 )
             except ValueError as err:
                 return {"error": str(err)}
-            self._remember_room_sent(msg.get("id"))
             row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
             if session is not None:
                 session._wake_sent_texts.append(text)
@@ -5572,112 +5550,135 @@ class Life:
             text = str(req.get("text") or "").strip()
             if not text:
                 return {"error": "commons send requires non-empty text"}
+            slug = slugify_room(room)
+            current_room = self._commons_room_of(chat)
+            is_shared_caller = bool(
+                current_room is not None
+                or self._is_shared_chat(chat)
+                or self.levels.get(chat) == "other"
+            )
+            if current_room is not None and current_room != slug:
+                return {"error": f"a room window can only post in its own room (#{current_room}, not #{slug})"}
+            if current_room is None and is_shared_caller:
+                return {"error": "shared or non-owner conversations cannot send into a Commons room"}
             denied = self._gate_commons_action(
                 chat,
                 op="send",
-                target=f"#{room}",
-                summary=f"Post message in Commons #{room}",
+                target=f"#{slug}",
+                summary=f"Post message in Commons #{slug}",
                 detail=text,
             )
             if denied:
                 return {"error": denied}
-            stale = self._check_commons_freshness(chat, room, force=bool(req.get("force")))
-            if stale is not None:
-                return stale
-            try:
-                msg = self.commons_space.post_message(
-                    room,
-                    text,
-                    sender_id=self.identity.id,
-                    sender_name=self.identity.name,
-                    source=src,
-                    reply_to=req.get("reply_to"),
-                )
-            except ValueError as err:
-                return {"error": str(err)}
-            if self._commons_room_of(chat) == room:
-                self._remember_room_sent(msg.get("id"))
+            if current_room == slug:
+                stale = self._check_commons_freshness(chat, slug, force=bool(req.get("force")))
+                if stale is not None:
+                    return stale
+                try:
+                    msg = self.commons_space.post_message(
+                        slug,
+                        text,
+                        sender_id=self.identity.id,
+                        sender_name=self.identity.name,
+                        source=src,
+                        reply_to=req.get("reply_to"),
+                    )
+                except ValueError as err:
+                    return {"error": str(err)}
                 if session is not None:
                     msg_seq = int(msg.get("seq") or 0)
                     if msg_seq > 0:
                         session._turn_commons_seq = msg_seq
-                        session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
-            else:
-                # Same-origin cross-window continuity: immediately record our message into the
-                # Commons room chat timeline & passive waiting context (own=True, no self-wake),
-                # and dedup the echoed watcher event via `_cross_window_recorded_ids`.
-                msg_id = str(msg.get("id") or "").strip()
-                if msg_id:
-                    self._cross_window_recorded_ids.append(msg_id)
-                    if len(self._cross_window_recorded_ids) > 200:
-                        self._cross_window_recorded_ids = self._cross_window_recorded_ids[-200:]
-                try:
-                    slug = str(msg.get("room") or room).strip()
-                    room_title = slug.capitalize()
-                    try:
-                        rooms_list = self.commons_space.list_rooms()
-                        matched_room = next((r for r in rooms_list if r.get("id") == slug), None)
-                        if matched_room and matched_room.get("title"):
-                            room_title = str(matched_room["title"])
-                    except Exception:
-                        pass
-                    ev_payload = {
-                        **msg,
-                        "chat": f"room:{slug}",
-                        "group_name": f"#{room_title}",
-                        "room": slug,
-                        "others": True,
-                        "from_other_window": True,
-                        "origin_chat": chat,
-                    }
-                    room_chat, how = self._chat_of("commons", {"type": "commons.message", "data": ev_payload})
-                    rec_row = self.chats.record(
-                        room_chat,
-                        "event",
-                        kind="commons.message",
-                        place="commons",
-                        data=ev_payload,
-                        source=src,
-                        addressed=False,
-                        own=True,
-                    )
-                    self.waiting.setdefault(room_chat, []).append({
-                        "seq": rec_row["seq"],
-                        "time": rec_row["time"],
-                        "kind": "commons.message",
-                        "scope": "internal",
-                        "place": "commons",
-                        "data": ev_payload,
-                        "addressed": False,
-                        "own": True,
-                        "others": how.get("others"),
-                    })
-                    self._persist()
-                    room_session = self.sessions.get(room_chat)
-                    msg_seq = int(msg.get("seq") or 0)
-                    if room_session is not None and msg_seq > 0:
-                        room_session._last_seen_commons_seq = max(
-                            int(getattr(room_session, "_last_seen_commons_seq", 0) or 0),
-                            msg_seq,
-                        )
-                except Exception:
-                    pass
-            return {"ok": True, "message": msg}
+                        new_seen = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
+                        session._last_seen_commons_seq = new_seen
+                        self._commons_seen_seq[chat] = max(int(self._commons_seen_seq.get(chat, 0) or 0), new_seen)
+                return {"ok": True, "message": msg}
+            # Single-Voice Shared Room: private windows hand off to the dedicated room seat
+            # so only the room seat posts under this identity, reading latest room context first.
+            room_info = self.commons_space.ensure_room(slug)
+            room_title = str(room_info.get("title") or slug.replace("-", " ").title())
+            reply_to = str(req.get("reply_to") or "").strip() or None
+            handoff_data = {
+                "room": slug,
+                "chat": f"room:{slug}",
+                "group_name": f"#{room_title}",
+                "others": True,
+                "addressed": True,
+                "from_private_workspace": True,
+                "origin_chat": chat,
+                "text": text,
+                **({"reply_to": reply_to} if reply_to else {}),
+            }
+            room_chat, how = self._chat_of("commons", {"type": "room.handoff", "data": handoff_data})
+            rec_row = self.chats.record(
+                room_chat,
+                "event",
+                quiet=True,
+                kind="room.handoff",
+                place="commons",
+                data=handoff_data,
+                addressed=True,
+                own=True,
+            )
+            handoff_ev = {
+                "seq": rec_row["seq"],
+                "time": rec_row["time"],
+                "kind": "room.handoff",
+                "scope": "internal",
+                "place": "commons",
+                "data": handoff_data,
+                "addressed": True,
+                "own": True,
+                "others": how.get("others"),
+            }
+            self.waiting.setdefault(room_chat, []).append(handoff_ev)
+            self._persist()
+            if not self.paused:
+                self._route(room_chat, handoff_ev)
+            return {
+                "ok": True,
+                "routed_to_room_seat": True,
+                "room": slug,
+                "room_chat": room_chat,
+                "status": "queued_for_room_seat",
+                "message": (
+                    f"Handed off to your #{slug} room seat — it will read the latest room context "
+                    "and speak in one continuous voice."
+                ),
+            }
         if op == "react":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not react to messages"}
+            slug = slugify_room(room)
+            current_room = self._commons_room_of(chat)
+            is_shared_caller = bool(
+                current_room is not None
+                or self._is_shared_chat(chat)
+                or self.levels.get(chat) == "other"
+            )
+            if current_room is not None and current_room != slug:
+                return {"error": f"a room window can only react in its own room (#{current_room}, not #{slug})"}
+            if current_room is None:
+                if is_shared_caller:
+                    return {"error": "shared or non-owner conversations cannot react in a Commons room"}
+                return {
+                    "error": (
+                        f"only your #{slug} room seat posts reactions directly; "
+                        f"use commons(op='send', room={slug!r}, text=...) to hand off an update to your room seat"
+                    )
+                }
             tok = str(req.get("reaction") or "").strip()
             denied = self._gate_commons_action(
                 chat,
                 op="react",
-                target=f"#{room}",
-                summary=f"React {tok} in Commons #{room}",
+                target=f"#{slug}",
+                summary=f"React {tok} in Commons #{slug}",
             )
             if denied:
                 return {"error": denied}
             try:
                 rec = self.commons_space.add_reaction(
-                    room,
+                    slug,
                     tok,
                     message_id=req.get("message_id"),
                     target_seq=req.get("target_seq"),
@@ -7003,7 +7004,12 @@ class Life:
                         for e in events
                         if isinstance(e, dict) and isinstance(e.get("data"), dict)
                     }
-                    if seen_seq > 0:
+                    has_handoff = any(
+                        isinstance(e, dict) and e.get("kind") == "room.handoff"
+                        for e in events
+                    )
+                    if seen_seq > 0 or has_handoff:
+                        candidates = room_msgs if seen_seq > 0 else room_msgs[-8:]
                         missed = [
                             {
                                 "kind": "commons.message",
@@ -7023,7 +7029,7 @@ class Life:
                                     "passive_context": True,
                                 },
                             }
-                            for m in room_msgs
+                            for m in candidates
                             if int(m.get("seq") or 0) > seen_seq and str(m.get("id") or "") not in event_ids
                         ]
                         if missed:

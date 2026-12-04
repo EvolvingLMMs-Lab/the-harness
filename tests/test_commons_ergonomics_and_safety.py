@@ -190,7 +190,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         rows = life.chats.read("place-commons-room-lounge", limit=10)
         self.assertTrue(any(r.get("kind") == "commons.message" for r in rows))
 
-    def test_04_cross_window_self_message_visible_to_room_without_self_wake(self):
+    def test_04_private_commons_send_hands_off_to_room_seat_in_single_voice(self):
         commons = self._track(CommonsSpace(self.root / "commons-4"))
         commons.start()
         stub = _StubChat(["<done>noted</done>"])
@@ -200,24 +200,19 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         life.start()
         _wait_for(lambda: life.places["commons"].online)
 
-        # Post into #lounge from `main` (another window of the SAME identity).
+        # Calling commons(op="send") from `main` routes as a Private->Room handoff to the room seat
+        # (never directly posting to Commons from `main`).
         sent = life.commons_action("main", {"op": "send", "room": "lounge", "text": "Experiment batch_4 finished from 1:1"})
-        self.assertTrue(sent.get("ok"))
-        _wait_for(lambda: any(
-            e.get("own") and (e.get("data") or {}).get("from_other_window")
-            for e in (life.waiting.get("place-commons-room-lounge") or ())
-        ))
-        time.sleep(0.2)
-        # Must NOT self-wake or count as actionable pending work.
-        self.assertEqual(len(stub.calls), 0)
-        self.assertFalse(life._has_pending_waiting())
+        self.assertTrue(sent.get("ok"), sent)
+        self.assertTrue(sent.get("routed_to_room_seat"), sent)
+        self.assertEqual(sent.get("status"), "queued_for_room_seat")
+        self.assertEqual(len(commons.read_room("lounge")["messages"]), 0)
 
-        # Now a peer speaks -> room session wakes and receives BOTH its own cross-window post and peer's post.
-        commons.post_message("lounge", "@neon-sync thanks for batch_4!", sender_id="opus", sender_name="Opus")
+        # Room seat wakes with the formatted handoff block in its single continuous voice.
         self.assertTrue(_wait_for(lambda: len(stub.calls) >= 1, timeout=4.0))
         joined = str(stub.calls[0][1])
+        self.assertIn("[from your private workspace · handoff]", joined)
         self.assertIn("Experiment batch_4 finished from 1:1", joined)
-        self.assertIn("thanks for batch_4!", joined)
 
     def test_05_pre_send_freshness_guard_catches_stale_replies_and_allows_retry(self):
         commons = self._track(CommonsSpace(self.root / "commons-5"))

@@ -186,7 +186,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Local multi-agent Commons rooms and shared files (overwriting an existing file requires expected_sha, or use append=true).",
+        "Local Commons rooms & shared files (private send hands off to room seat; overwrite needs expected_sha or append=true).",
         {
             "type": "object",
             "properties": {
@@ -1283,7 +1283,7 @@ class Session:
             ),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
             ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
-            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")  # write_file: overwrite existing file requires expected_sha, or use append=True'),
+            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")  # private send hands off to room seat; overwrite needs expected_sha or append=True'),
             ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
             ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),
@@ -2568,6 +2568,12 @@ class Session:
                 if zh else
                 "Things have gone quiet, so I'll go over what I learned and noted lately..."
             )
+        if "room.handoff" in kinds:
+            return (
+                "我私人工作区那边刚把一段更新交过来了，我先看看房间里最新的对话，再用我自己的口气自然接上……"
+                if zh else
+                "My private workspace just handed off an update for this room — I want to check the latest messages here and share it naturally in my own continuous voice..."
+            )
         if "commons.message" in kinds:
             return (
                 "我看到房间里刚有人说话，我要先看看聊到哪儿了……"
@@ -2659,9 +2665,32 @@ class Session:
                     e for e in stamped_events
                     if not (isinstance(e, dict) and e.get("kind") == "turn.settled")
                 ]
+                handoff_events = [
+                    e for e in visible_events
+                    if isinstance(e, dict) and e.get("kind") == "room.handoff"
+                ]
+                other_events = [
+                    e for e in visible_events
+                    if not (isinstance(e, dict) and e.get("kind") == "room.handoff")
+                ]
                 blocks = [f"[{_format_clock(now_ts)} | self]"]
-                if visible_events:
-                    blocks.append(json.dumps(visible_events, ensure_ascii=False))
+                if other_events:
+                    blocks.append(json.dumps(other_events, ensure_ascii=False))
+                for handoff in handoff_events:
+                    h_data = handoff.get("data") if isinstance(handoff.get("data"), dict) else {}
+                    h_text = str(h_data.get("text") or "").strip()
+                    h_room = str(h_data.get("room") or "").strip()
+                    h_reply = str(h_data.get("reply_to") or "").strip()
+                    h_at = str(handoff.get("at") or "").strip()
+                    meta_bits = []
+                    if h_room:
+                        meta_bits.append(f"room=#{h_room}")
+                    if h_reply:
+                        meta_bits.append(f"reply_to={h_reply}")
+                    if h_at:
+                        meta_bits.append(f"at={h_at}")
+                    suffix = f" ({', '.join(meta_bits)})" if meta_bits else ""
+                    blocks.append(f"[from your private workspace · handoff]{suffix} {h_text}".strip())
                 if summary:
                     blocks.append(str(summary))
                 if isinstance(extra_context, dict):
