@@ -999,7 +999,7 @@ class TaskHost:
         is_shared_room = bool(extra_rt.get("shared_room"))
         config.runtime = {**config.runtime, **extra_rt}
         if authority == "other" or is_shared_room:
-            config.runtime["isolation"] = True
+            config.runtime["isolation"] = "auto"
             config.runtime.pop("mcp", None)
         if library is not None:
             from harness.runtime.learning.learner import settings as library_settings

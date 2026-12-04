@@ -152,17 +152,19 @@ def hidden_roots(paths: list[Path], extra=()) -> list[Path]:
     """The home directory and, for each path, its highest ancestor owned by this
     user (e.g. /data/<user> for a checkout in it): the user's own directories."""
     roots = {Path.home().resolve()}
-    uid = os.getuid()
-    for path in paths:
-        owned = None
-        for parent in [Path(path).resolve(), *Path(path).resolve().parents]:
-            try:
-                if parent != Path("/") and parent.stat().st_uid == uid:
-                    owned = parent
-            except OSError:
-                pass
-        if owned is not None:
-            roots.add(owned)
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        uid = getuid()
+        for path in paths:
+            owned = None
+            for parent in [Path(path).resolve(), *Path(path).resolve().parents]:
+                try:
+                    if parent != Path("/") and parent.stat().st_uid == uid:
+                        owned = parent
+                except OSError:
+                    pass
+            if owned is not None:
+                roots.add(owned)
     roots |= {Path(p).expanduser().resolve() for p in extra}
     # Drop roots inside other roots: hiding the outer one hides them.
     return sorted(root for root in roots if not any(other in root.parents for other in roots))
@@ -368,13 +370,13 @@ def install_file_guard(read: list[Path], write: list[Path]) -> None:
     are resolved first, so a link in the workspace does not lead out of it. The
     directories on sys.path may be listed (imports scan them), not read."""
     def real(paths):
-        resolved = (_real(p) for p in paths)
+        resolved = (os.path.normcase(_real(p)) for p in paths)
         return tuple(dict.fromkeys(p for p in resolved if p != "/"))
 
     writable = real(write)
-    readable = real(read) + writable + (f"/proc/{os.getpid()}",)
+    readable = real(read) + writable + (os.path.normcase(f"/proc/{os.getpid()}"),)
     listable = frozenset(real(entry or "." for entry in sys.path))
-    proc_files = frozenset(_PROC_FILES)
+    proc_files = frozenset(os.path.normcase(p) for p in _PROC_FILES)
     # Resolve the system mount, keeping the lock directory itself fixed so a
     # symlink cannot change the scope of the exception.
     lock_directory = (os.path.join(_real("/dev/shm"), "harness-locks")
@@ -382,12 +384,12 @@ def install_file_guard(read: list[Path], write: list[Path]) -> None:
                       else None)
 
     def inside(path, roots):
-        return any(path == root or path.startswith(root + os.sep) for root in roots)
+        return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
 
     def check(path, writes, lists=False):
         if isinstance(path, int) or path is None:
             return  # an open descriptor, or the working directory
-        path = _real(os.fsdecode(path))
+        path = os.path.normcase(_real(os.fsdecode(path)))
         if writes:
             if not inside(path, writable):
                 raise PermissionError(f"programs may not change {path!r}")

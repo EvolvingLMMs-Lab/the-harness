@@ -156,7 +156,7 @@ EFFECT_LABELS: dict[str, dict[str, str]] = {
 }
 
 _HOST_BRIDGE_RE = re.compile(
-    r"(?:^|[\s/:])(?:mcp_+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:_+([a-z0-9_.:-]+))?(?:$|[\s—–-])",
+    r"(?:^|[\s/:])(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+([a-z0-9_.:-]+))?(?:$|[\s—–])",
     re.I,
 )
 _HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
@@ -221,8 +221,14 @@ def is_host_bridge_tool(tool_or_request) -> bool:
         return bool(_HOST_BRIDGE_RE.search(text))
     if not isinstance(tool_or_request, dict):
         return False
-    if str(tool_or_request.get("server") or "").strip().lower() == "harness-host":
+    if str(tool_or_request.get("server") or tool_or_request.get("serverName") or "").strip().lower() == "harness-host":
         return True
+    for nested_key in ("rawInput", "input", "args"):
+        nested_in = tool_or_request.get(nested_key)
+        if isinstance(nested_in, dict) and not nested_in.get("command"):
+            srv = str(nested_in.get("server") or nested_in.get("serverName") or "").strip().lower()
+            if srv == "harness-host":
+                return True
     candidates = [
         tool_or_request.get("tool"),
         tool_or_request.get("name"),
@@ -230,10 +236,12 @@ def is_host_bridge_tool(tool_or_request) -> bool:
         tool_or_request.get("target"),
         tool_or_request.get("description"),
         tool_or_request.get("what"),
+        tool_or_request.get("toolCallId"),
     ]
     nested = tool_or_request.get("toolCall")
     if isinstance(nested, dict):
-        candidates.extend([nested.get("title"), nested.get("name"), nested.get("toolCallId")])
+        if is_host_bridge_tool(nested):
+            return True
     for cand in candidates:
         if isinstance(cand, str) and cand.strip():
             stripped = cand.strip()

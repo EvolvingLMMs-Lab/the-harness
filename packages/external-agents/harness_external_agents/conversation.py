@@ -378,6 +378,7 @@ class AcpConversationRun:
         self.cancel_timeout: float = 8.0
         self._silent_note: str | None = None
         self._active_tools: dict[str, dict[str, Any]] = {}
+        self._seen_tool_calls: dict[str, dict[str, Any]] = {}
         self._suppressed_tools: set[str] = set()
         self._pending_permissions: set[Any] = set()
         self._turn_refusals: list[dict[str, str]] = []
@@ -491,14 +492,29 @@ class AcpConversationRun:
         if self._replaying:
             self._replay_buffer.append(update)
             return
-        if update.get("sessionUpdate") == "usage_update":
+        su = update.get("sessionUpdate")
+        if su == "usage_update":
             self._apply_usage_update(update, emit=True)
             return
-        if update.get("sessionUpdate") == "session_info_update":
+        if su == "session_info_update":
             title = str(update.get("title") or "").strip()
             if title:
                 self.trace.emit("session_title", title=title)
             return
+        if su in ("tool_call", "tool_call_update"):
+            call_id = str(update.get("toolCallId") or "").strip()
+            if call_id:
+                with self._lock:
+                    prev = dict(self._seen_tool_calls.get(call_id) or {})
+                    for key in ("title", "name", "tool", "server", "serverName", "kind", "rawInput"):
+                        val = update.get(key)
+                        if val is not None and val != "":
+                            prev[key] = val
+                    prev["toolCallId"] = call_id
+                    self._seen_tool_calls[call_id] = prev
+                    if len(self._seen_tool_calls) > 256:
+                        oldest = next(iter(self._seen_tool_calls))
+                        self._seen_tool_calls.pop(oldest, None)
         self._updates.put(update)
 
     def on_acp_permission(self, identifier, params: dict) -> None:
@@ -516,10 +532,77 @@ class AcpConversationRun:
             daemon=True,
         ).start()
 
+    @staticmethod
+    def _is_mcp_tool_approval_elicitation(params: dict) -> bool:
+        """True only for Codex-style MCP tool-call approval elicitations (never URL
+        elicitations, user-input forms, or forms requesting non-persist fields)."""
+        mode = str(params.get("mode") or "form").strip().lower()
+        if mode not in ("form", "openai/form", "openaiform"):
+            return False
+        meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        if meta.get("codex_approval_kind") != "mcp_tool_call" and meta.get("is_mcp_tool_approval") is not True:
+            return False
+        schema = params.get("requestedSchema")
+        if isinstance(schema, dict):
+            props = schema.get("properties")
+            if isinstance(props, dict) and any(k != "persist" for k in props):
+                return False
+            req = schema.get("required")
+            if isinstance(req, list) and any(k != "persist" for k in req):
+                return False
+        return True
+
     def on_acp_elicitation(self, identifier, params: dict) -> None:
         peer = self._shared_peer
-        if peer is not None:
+        if peer is None:
+            return
+        if self._closing or self._cancelling or not isinstance(params, dict):
             peer.reply(identifier, result={"action": "decline"})
+            return
+        if not self._is_mcp_tool_approval_elicitation(params):
+            peer.reply(identifier, result={"action": "decline"})
+            return
+        meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        # Build structured tool metadata ONLY from trusted protocol fields (correlated
+        # toolCallId from earlier `tool_call` update + explicit server/tool metadata).
+        # Never match free-form `message` prose against host-bridge patterns.
+        elicitation_tool: dict[str, Any] = {}
+        call_id = str(params.get("toolCallId") or "").strip()
+        if call_id:
+            elicitation_tool["toolCallId"] = call_id
+        for key in ("server", "serverName", "tool", "name"):
+            val = params.get(key) or meta.get(key)
+            if isinstance(val, str) and val.strip():
+                elicitation_tool[key] = val.strip()
+        hydrated = self._hydrate_tool_call(elicitation_tool, call_id=call_id)
+        is_bridge, allowed = self._authorize_host_bridge_tool(hydrated)
+        if is_bridge and allowed:
+            peer.reply(identifier, result={"action": "accept", "content": {}})
+            return
+        if self.authority == "other" or self.shared_room:
+            target = str(
+                hydrated.get("title")
+                or hydrated.get("tool")
+                or hydrated.get("name")
+                or hydrated.get("serverName")
+                or hydrated.get("server")
+                or "MCP tool"
+            )
+            reason = (
+                "beyond its authority"
+                if self.authority == "other"
+                else "shared rooms allow only room and host tools"
+            )
+            with self._lock:
+                self._turn_refusals.append(
+                    {
+                        "id": call_id or str(identifier),
+                        "target": target,
+                        "effect": "",
+                        "reason": reason,
+                    }
+                )
+        peer.reply(identifier, result={"action": "decline"})
 
     def on_acp_lost(self, problem: str) -> None:
         self._updates.put({"_lost": str(problem or "the ACP agent disconnected")})
@@ -534,6 +617,41 @@ class AcpConversationRun:
         except Exception:
             pass
 
+    def _hydrate_tool_call(self, tool: dict | None, *, call_id: str | None = None) -> dict:
+        """Enrich a permission/elicitation toolCall payload with metadata recorded from
+        the correlated `tool_call` session/update (e.g. Codex ACP omits `title`/`rawInput`
+        on correlated `session/request_permission` requests and identifies the call solely
+        by `toolCallId`)."""
+        base = dict(tool) if isinstance(tool, dict) else {}
+        cid = str(call_id or base.get("toolCallId") or "").strip()
+        if not cid:
+            return base
+        with self._lock:
+            seen = dict(self._seen_tool_calls.get(cid) or {})
+        if not seen:
+            return base
+        merged = dict(seen)
+        for k, v in base.items():
+            if v is not None and v != "":
+                merged[k] = v
+        return merged
+
+    @staticmethod
+    def _host_tool_candidates(tool: dict) -> str:
+        parts: list[str] = []
+        for k in ("title", "name", "tool"):
+            v = tool.get(k)
+            if isinstance(v, str) and v.strip():
+                parts.append(v.strip())
+        for nested_key in ("rawInput", "input", "args"):
+            nested = tool.get(nested_key)
+            if isinstance(nested, dict):
+                for k in ("tool", "name", "title"):
+                    v = nested.get(k)
+                    if isinstance(v, str) and v.strip():
+                        parts.append(v.strip())
+        return " ".join(parts)
+
     def _is_host_bridge_permission(self, tool: dict) -> bool:
         """True when an ACP permission request targets Harness's own loopback stdio MCP
         bridge (`harness-host`, including `end_turn_silent` and `life.*` host tools).
@@ -544,13 +662,28 @@ class AcpConversationRun:
         server = self._tool_server
         if server is None:
             return False
-        title = str(tool.get("title") or "").strip()
-        if not title:
+        candidates = self._host_tool_candidates(tool)
+        if not candidates:
             return False
         for mcp_name in list(getattr(server, "_tools", {}).keys()):
-            if mcp_name and mcp_name in title:
+            if mcp_name and mcp_name in candidates:
                 return True
         return False
+
+    def _authorize_host_bridge_tool(self, tool: dict) -> tuple[bool, bool]:
+        """Single L4 authorization decision for Harness `harness-host` MCP bridge calls
+        across both `session/request_permission` and `elicitation/create`.
+
+        Returns `(is_bridge, allowed)`. Non-owner (`authority == "other"`) turns may
+        only auto-allow explicitly whitelisted `OTHER_AUTHORITY_HOST_TOOLS`; owner/own
+        turns auto-allow `harness-host` tools (which enforce their own internal L4 gates).
+        """
+        if not self._is_host_bridge_permission(tool):
+            return False, False
+        if self.authority == "other":
+            candidates = self._host_tool_candidates(tool)
+            return True, bool(candidates and _OTHER_AUTHORITY_HOST_TOOL_RE.search(candidates))
+        return True, True
 
     def _resolve_permission(self, identifier, params: dict) -> None:
         try:
@@ -566,15 +699,12 @@ class AcpConversationRun:
                 (row.get("optionId") for row in options if isinstance(row, dict) and row.get("kind") == "reject_once"),
                 None,
             )
-            tool = params.get("toolCall") or {}
-            is_bridge = self._is_host_bridge_permission(tool)
+            tool = self._hydrate_tool_call(params.get("toolCall") or {}, call_id=params.get("toolCallId"))
+            is_bridge, bridge_allowed = self._authorize_host_bridge_tool(tool)
             if self.authority == "other":
                 # For non-owner shared-space turns, only allow safe chat-scoped host bridge tools;
                 # all privileged host tools and local/external tools remain rejected.
-                candidates = " ".join(
-                    str(tool.get(k) or "") for k in ("title", "name", "tool") if tool.get(k)
-                )
-                if is_bridge and _OTHER_AUTHORITY_HOST_TOOL_RE.search(candidates):
+                if is_bridge and bridge_allowed:
                     self._reply_permission(identifier, allow_id)
                 else:
                     with self._lock:

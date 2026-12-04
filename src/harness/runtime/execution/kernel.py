@@ -215,12 +215,15 @@ def sandbox_available() -> bool:
     mount and PID namespaces)."""
     global _SANDBOX
     if _SANDBOX is None:
-        try:
-            result = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork",
-                                     "--mount-proc", "true"], capture_output=True, timeout=30)
-            _SANDBOX = result.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
+        if sys.platform != "linux":
             _SANDBOX = False
+        else:
+            try:
+                result = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork",
+                                         "--mount-proc", "true"], capture_output=True, timeout=30)
+                _SANDBOX = result.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                _SANDBOX = False
     return _SANDBOX
 
 
