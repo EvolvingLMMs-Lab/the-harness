@@ -217,6 +217,7 @@ class Life:
         self.reply_to = {}
         self.tree = Tree(identity)
         self.intentions = read(identity.directory / "intentions.json", [])
+        self._fired_intentions: list[dict] = []  # came due and left the list, for the chat they woke
         self.norms = read(identity.directory / "norms.json", [])
         self.facts = {"owner_active": False}
         self.held = set()                      # situation nodes that hold now
@@ -2592,7 +2593,7 @@ class Life:
                 extra["intention"] = data["id"]
             if event and event.get("kind") == "calendar.due" and data.get("id"):
                 extra["entry"] = data["id"]
-            if isinstance(event, dict) and event.get("kind") in ("turn.settled", "skill.escalated"):
+            if isinstance(event, dict) and event.get("kind") in ("turn.settled", "skill.escalated", "intention.due"):
                 extra["trigger_events"] = [event]
             self.wake(chat, self._wake_reason(taken, event), whose=whose, node=taken["node"], **extra)
         elif "stop" in answer:
@@ -2941,26 +2942,55 @@ class Life:
         self._persist()
         self.chats.record(MAIN, "life", state="own paused" if on else "own resumed")
 
+    def _intention_time(self, request) -> dict:
+        """When a request wants an intention to come due: {"at": time}, {} or {"error": ...}."""
+        if request.get("in_minutes") is not None:
+            return {"at": self.clock() + float(request["in_minutes"]) * 60}
+        if not request.get("at"):
+            return {}
+        text = str(request["at"])
+        try:
+            if len(text) <= 5 and ":" in text:
+                hour, minute = map(int, text.split(":"))
+                moment = datetime.fromtimestamp(self.clock()).replace(hour=hour, minute=minute, second=0).timestamp()
+                return {"at": moment if moment > self.clock() else moment + 86400}
+            return {"at": datetime.fromisoformat(text).timestamp()}
+        except ValueError:
+            return {"error": "at is HH:MM or an ISO time"}
+
     def intend(self, chat, request) -> dict:
         """Manage persistent multi-lifecycle intentions, open threads & incubating ideas:
         op='add' (default) | 'update' | 'complete' | 'drop' | 'cancel'."""
         op = str(request.get("op") or "add").lower()
-        if op in ("cancel", "drop", "complete"):
+        shared = self._is_shared_chat(chat) or self.levels.get(chat) == "other"
+        if op in ("cancel", "drop", "complete", "update"):
             target_id = str(request.get("id") or "").strip()
             if not target_id:
                 return {"error": f"intend {op} needs id"}
-            before = len(self.intentions)
-            self.intentions = [row for row in self.intentions if row.get("id") != target_id]
-            if len(self.intentions) == before:
+            # One that just came due and woke a chat is off the list, but that chat still ends or re-plans it.
+            row = next((r for r in (*self.intentions, *self._fired_intentions) if r.get("id") == target_id), None)
+            if row is None:
                 return {"error": f"no intention {target_id!r}"}
+            if shared and row.get("chat") != chat:
+                return {"error": "an intention of another chat cannot be changed from here"}
+        if op in ("cancel", "drop", "complete"):
+            self.intentions = [row for row in self.intentions if row.get("id") != target_id]
+            self._fired_intentions = [row for row in self._fired_intentions if row.get("id") != target_id]
             save(self.identity.directory / "intentions.json", self.intentions)
             self.chats.record(chat, "intention", op=op, id=target_id)
             return {"cancelled" if op == "cancel" else op: target_id}
         if op == "update":
-            target_id = str(request.get("id") or "").strip()
-            row = next((r for r in self.intentions if r.get("id") == target_id), None)
-            if row is None:
-                return {"error": f"no intention {target_id!r}"}
+            when = self._intention_time(request)
+            if "error" in when:
+                return when
+            if row not in self.intentions:
+                if not when and not request.get("after_event"):
+                    return {"error": f"intention {target_id!r} already came due: give it a new time, or complete it"}
+                row = {k: v for k, v in row.items() if k not in ("at", "after_event")}
+                self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
+                self.intentions = [*self.intentions, row][-INTENTIONS:]
+            if shared:
+                row["others"] = True
             if request.get("what"):
                 row["what"] = str(request["what"]).strip()
             if request.get("note") is not None:
@@ -2973,8 +3003,9 @@ class Life:
                 row["status"] = str(request["status"])
             if request.get("place") is not None:
                 row["place"] = str(request["place"]).strip() or None
-            if request.get("in_minutes") is not None:
-                row["at"] = self.clock() + float(request["in_minutes"]) * 60
+            row.update(when)
+            if request.get("after_event"):
+                row["after_event"] = str(request["after_event"])
             now_ts = self.clock()
             row["updated"] = now_ts
             row["touched_at"] = now_ts
@@ -2989,20 +3020,9 @@ class Life:
         status = str(request.get("status") or ("incubating" if kind == "idea" else "active")).lower()
         if status not in ("incubating", "active", "deferred"):
             return {"error": "intention status is incubating, active, or deferred"}
-        when = {}
-        if request.get("in_minutes") is not None:
-            when["at"] = self.clock() + float(request["in_minutes"]) * 60
-        elif request.get("at"):
-            text = str(request["at"])
-            try:
-                if len(text) <= 5 and ":" in text:
-                    hour, minute = map(int, text.split(":"))
-                    moment = datetime.fromtimestamp(self.clock()).replace(hour=hour, minute=minute, second=0).timestamp()
-                    when["at"] = moment if moment > self.clock() else moment + 86400
-                else:
-                    when["at"] = datetime.fromisoformat(text).timestamp()
-            except ValueError:
-                return {"error": "at is HH:MM or an ISO time"}
+        when = self._intention_time(request)
+        if "error" in when:
+            return when
         if request.get("after_event"):
             when["after_event"] = str(request["after_event"])
         if not when and status not in ("incubating", "deferred") and kind not in ("idea", "thread"):
@@ -3016,6 +3036,7 @@ class Life:
             "kind": kind,
             "status": status,
             "chat": chat,
+            **({"others": True} if shared else {}),
             **({"note": note_text} if note_text else {}),
             **({"place": target_place} if target_place else {}),
             **when,
@@ -3156,12 +3177,16 @@ class Life:
             ev = {
                 "kind": "intention.due",
                 "scope": "internal",
+                "time": now,
                 **({"place": target_place} if target_place else {}),
+                # Planned in a room with other people and carried out elsewhere: their authority, not its own.
+                **({"others": True} if row.get("others") and target_chat != row.get("chat") else {}),
                 "data": {
                     "id": row["id"],
                     "kind": row.get("kind", "act"),
                     "status": row.get("status", "active"),
                     "what": row["what"],
+                    **({"note": row["note"]} if row.get("note") else {}),
                 },
             }
             taken = self.tree.judge(self._view(ev))
@@ -3172,11 +3197,18 @@ class Life:
                     row["last_dispatched"] = now
                     row.pop("at", None)
                     changed = True
+                elif row.get("kind") == "thread":
+                    # An open thread stays open until it is completed or dropped; only its alarm is used up.
+                    row["last_dispatched"] = now
+                    row.pop("at", None)
+                    row.pop("after_event", None)
+                    changed = True
                 else:
                     consumed.append(row)
                 self._answer(target_chat, taken, ev)
         if consumed:
             ids = {row["id"] for row in consumed}
+            self._fired_intentions = [*self._fired_intentions, *consumed][-INTENTIONS:]
             self.intentions = [row for row in self.intentions if row.get("id") not in ids]
             changed = True
         if changed:
@@ -5776,6 +5808,8 @@ class Life:
                     sources.append("other")
                 else:
                     sources.append("own")
+            if any(event.get("others") for event in job.data.get("trigger_events") or ()):
+                sources.append("other")
             self.levels[chat] = safety.turn_level(sources or ["owner" if session.whose == "owner" else "own"])
         session.authority = self.levels[chat]
         if job.kind == "compact":
