@@ -111,7 +111,7 @@ const faq = [
 const soulPath = 'M41.50 56.74 A26.5 26.5 0 1 1 48.69 52.58 C48.61 52.70 48.24 53.13 48.20 53.26 C48.16 53.40 47.65 53.66 48.46 53.41 C49.26 53.16 52.04 52.05 53.05 51.76 C54.07 51.46 54.10 51.62 54.55 51.66 C54.99 51.70 55.38 51.84 55.72 51.99 C56.06 52.14 56.31 52.33 56.58 52.58 C56.84 52.82 56.85 52.61 57.31 53.48 C57.76 54.34 58.95 57.04 59.28 57.75 C59.10 57.65 58.78 57.62 58.22 57.11 C57.66 56.60 56.46 55.18 55.94 54.71 C55.41 54.24 55.47 54.28 55.08 54.30 C54.69 54.32 54.56 54.24 53.58 54.82 C52.61 55.40 50.25 57.18 49.20 57.79 C48.15 58.41 47.96 58.41 47.28 58.51 C46.60 58.61 45.93 58.68 45.14 58.40 C44.36 58.12 43.19 57.10 42.58 56.83 C41.97 56.55 41.68 56.75 41.50 56.74 Z M23.4 23.2 A1.6 1.6 0 0 1 25.0 24.8 V37.2 A1.6 1.6 0 0 1 23.4 38.8 A1.6 1.6 0 0 1 21.8 37.2 V24.8 A1.6 1.6 0 0 1 23.4 23.2 Z M40.6 23.2 A1.6 1.6 0 0 1 42.2 24.8 V37.2 A1.6 1.6 0 0 1 40.6 38.8 A1.6 1.6 0 0 1 39.0 37.2 V24.8 A1.6 1.6 0 0 1 40.6 23.2 Z';
 const ghostMark = `<svg viewBox="0 0 64 64" width="22" height="22" aria-hidden="true"><path fill-rule="evenodd" fill="currentColor" d="${soulPath}"/></svg>`;
 const osIcon = key => logo(key).replace('<svg ', '<svg width="18" height="18" ');
-const download = () => `<a class="ar-btn ar-btn--hero" data-download href="${releases}" ${ext} style="gap:16px;min-width:0"><span class="os" style="display:inline-flex">${osIcon('apple')}</span><span data-download-label>${L('Download for macOS', '下载 macOS 版')}</span> <span aria-hidden="true">↓</span></a><span class="others ar-meta"></span>`;
+const download = () => `<a class="ar-btn ar-btn--hero" data-download href="${releases}" ${ext} style="gap:16px;min-width:0"><span class="os" style="display:inline-flex">${osIcon('apple')}</span><span data-download-label>${L('Download for macOS', '下载 macOS 版')}</span> <span aria-hidden="true">↓</span></a><a class="ar-btn ar-btn--hero plain" href="${repo}" ${ext}>${logo('github')}${L('View on GitHub', '在 GitHub 上查看')}</a>`;
 const readPost = () => `<a class="ar-link" href="${href('posts/')}">${L('Read the announcement', '阅读发布文')} <span>${arrow}</span></a>`;
 const kicker = `<p class="ar-meta">THE HARNESS AGENT · ${L('AUTONOMOUS AGENT', 'AUTONOMOUS AGENT')}</p>`;
 const head = (title, n, lead = '') => `<div class="ar-section-head"><h2 class="ar-h2">${title}</h2>${rail(n)}</div>${lead ? `<p class="section-lead">${lead}</p>` : ''}`;
@@ -263,7 +263,6 @@ const tablist = (buttons, select) => buttons.forEach((tab, i) => {
 });
 const os = platforms.find(p => p.id === detectOS());
 document.querySelectorAll('[data-download]').forEach(a => { a.querySelector('.os').innerHTML = osIcon(os.logo); a.querySelector('[data-download-label]').textContent = L(`Download for ${os.name}`, `下载 ${os.name} 版`); });
-document.querySelectorAll('.others').forEach(s => { s.innerHTML = platforms.filter(p => p.id !== os.id).map(p => `<a href="${releases}" ${ext} style="text-decoration:underline;text-underline-offset:3px">${p.name}</a>`).join(' · '); });
 const dayEl = document.querySelector('[data-day]');
 if (dayEl) {
   const tabs = [...dayEl.querySelectorAll('[data-moment-tab]')], panes = [...dayEl.querySelectorAll('[data-moment]')];
