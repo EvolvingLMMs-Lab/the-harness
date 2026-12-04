@@ -1374,16 +1374,22 @@ def commons(server, body):
         except ValueError as err:
             raise Problem(str(err), "pick an existing file in Commons", code="no_file") from None
     if action == "write_file":
+        from .commons import CommonsFileConflict, parse_bool_flag
+
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
+            append_flag = parse_bool_flag(body.get("append"), name="append", default=False)
             row = space.write_file(
                 str(body.get("path") or ""),
                 str(body.get("content") if body.get("content") is not None else ""),
                 sender_id="owner",
                 sender_name=owner_name,
-                append=bool(body.get("append")),
+                append=append_flag,
+                expected_sha=body.get("expected_sha"),
                 from_owner=True,
             )
+        except CommonsFileConflict as conflict:
+            return conflict.to_dict()
         except ValueError as err:
             raise Problem(str(err), "provide a valid relative path and text content", code="bad_file") from None
         return {"ok": True, "file": row, "files": space.list_files()}

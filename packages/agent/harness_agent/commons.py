@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import hashlib
 import json
 import mimetypes
+import os
 import re
 import secrets
 import threading
@@ -29,6 +32,7 @@ from typing import Any
 
 from agent_space.space import Refused, Space
 from agent_space.util import now as asp_now
+from harness.sdk import file_lock
 
 DEFAULT_ROOM = "lounge"
 DEFAULT_ROOM_TITLE = "Lounge"
@@ -202,6 +206,7 @@ VOCABULARY: dict[str, Any] = {
                     "path": {"type": "string", "minLength": 1, "maxLength": 240},
                     "content": {"type": "string"},
                     "append": {"type": "boolean"},
+                    "expected_sha": {"type": "string"},
                     "sender_id": {"type": "string"},
                     "sender_name": {"type": "string"},
                 },
@@ -245,6 +250,47 @@ def slugify_room(raw: str) -> str:
     return clean or DEFAULT_ROOM
 
 
+def parse_bool_flag(raw: Any, *, name: str = "append", default: bool = False) -> bool:
+    """Strictly parse an optional boolean flag without silently coercing `"false"` to True."""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no", ""):
+            return False
+    raise ValueError(f"{name} must be a boolean (true or false), got {raw!r}")
+
+
+class CommonsFileConflict(ValueError):
+    """Raised when optimistic CAS (`expected_sha`) fails under lock on a Commons shared file."""
+
+    def __init__(self, path: str, *, expected_sha: str, current_sha: str, size: int):
+        self.path = str(path)
+        self.expected_sha = str(expected_sha)
+        self.current_sha = str(current_sha)
+        self.size = int(size)
+        super().__init__(
+            f"conflict writing {self.path!r}: expected_sha={self.expected_sha!r} "
+            f"does not match current_sha={self.current_sha!r} (size={self.size})"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "error": "conflict",
+            "path": self.path,
+            "expected_sha": self.expected_sha,
+            "current_sha": self.current_sha,
+            "size": self.size,
+        }
+
+
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
@@ -254,6 +300,8 @@ class CommonsSpace:
         self.rooms_dir.mkdir(parents=True, exist_ok=True)
         self.files_dir = self.root / "files"
         self.files_dir.mkdir(parents=True, exist_ok=True)
+        self._locks_dir = self.root / ".locks"
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
         self.meta_path = self.root / "rooms.json"
         self.files_meta_path = self.root / "files.json"
         self.clock = clock
@@ -363,14 +411,22 @@ class CommonsSpace:
                 pass
 
     def _save_meta(self) -> None:
-        tmp = self.meta_path.with_suffix(".tmp")
+        tmp = self.meta_path.with_name(f".{self.meta_path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps(self._rooms, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.meta_path)
 
     def _save_files_meta(self) -> None:
-        tmp = self.files_meta_path.with_suffix(".tmp")
+        tmp = self.files_meta_path.with_name(f".{self.files_meta_path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps(self._files_meta, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.files_meta_path)
+
+    @contextlib.contextmanager
+    def _file_lock(self, rel: str):
+        """Per-file cross-process lock stored outside `files/` so lock files never appear in listings."""
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_key = hashlib.sha256(str(rel).encode("utf-8")).hexdigest()[:24]
+        with file_lock(self._locks_dir / f"file-{lock_key}.lock"):
+            yield
 
     def _append_room_row(self, room: str, row: dict[str, Any]) -> None:
         path = self.rooms_dir / f"{room}.jsonl"
@@ -903,7 +959,7 @@ class CommonsSpace:
 
     def read_file(self, path: str) -> dict[str, Any]:
         rel, target = self._resolve_shared_path(path)
-        with self._lock:
+        with self._lock, self._file_lock(rel):
             if not target.is_file():
                 raise ValueError(f"shared file not found: {rel}")
             st = target.stat()
@@ -912,10 +968,12 @@ class CommonsSpace:
             kind, mime = self._file_kind_and_mime(target)
             meta = self._files_meta.get(rel) or {}
             raw = target.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
             row: dict[str, Any] = {
                 "path": rel,
                 "name": target.name,
                 "size": len(raw),
+                "sha256": digest,
                 "updated": float(meta.get("updated") or st.st_mtime),
                 "kind": kind,
                 "mime": mime,
@@ -936,27 +994,46 @@ class CommonsSpace:
         sender_id: str,
         sender_name: str,
         append: bool = False,
+        expected_sha: str | None = None,
         from_owner: bool = False,
         source: str | None = None,
     ) -> dict[str, Any]:
         rel, target = self._resolve_shared_path(path)
+        is_append = parse_bool_flag(append, name="append", default=False)
+        if expected_sha is not None and not isinstance(expected_sha, str):
+            raise ValueError("expected_sha must be a string")
+        exp_sha = expected_sha.strip().lower() if isinstance(expected_sha, str) else None
         text = str(content if content is not None else "")
-        with self._lock:
-            if append and target.is_file():
-                existing = target.read_text(encoding="utf-8", errors="replace")
-                final_text = existing + text
-            else:
-                final_text = text
-            encoded = final_text.encode("utf-8")
+        chunk = text.encode("utf-8")
+        with self._lock, self._file_lock(rel):
+            existed = target.is_file()
+            prev_raw = target.read_bytes() if existed else b""
+            prev_size = len(prev_raw)
+            current_sha = hashlib.sha256(prev_raw).hexdigest() if existed else ""
+            if exp_sha is not None and current_sha != exp_sha:
+                raise CommonsFileConflict(
+                    rel,
+                    expected_sha=exp_sha,
+                    current_sha=current_sha,
+                    size=prev_size,
+                )
+            encoded = (prev_raw + chunk) if is_append else chunk
             if len(encoded) > SHARED_FILE_MAX_BYTES:
                 raise ValueError(f"shared file exceeds {SHARED_FILE_MAX_BYTES} bytes limit")
-            prev_size = target.stat().st_size if target.is_file() else 0
             if self._dir_bytes() - prev_size + len(encoded) > SHARED_DIR_MAX_BYTES:
                 raise ValueError(f"Commons shared directory exceeds {SHARED_DIR_MAX_BYTES // (1024 * 1024)} MB quota")
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(f".{target.name}.tmp")
-            tmp.write_bytes(encoded)
-            tmp.replace(target)
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+            try:
+                tmp.write_bytes(encoded)
+                tmp.replace(target)
+            except Exception:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            digest = hashlib.sha256(encoded).hexdigest()
             now = self.clock()
             kind, mime = self._file_kind_and_mime(target)
             self._files_meta[rel] = {
@@ -964,13 +1041,18 @@ class CommonsSpace:
                 "author": str(sender_id),
                 "author_name": str(sender_name or sender_id),
                 "from_owner": bool(from_owner),
+                "sha256": digest,
                 "updated": now,
             }
             self._save_files_meta()
             row = {
                 "path": rel,
                 "name": target.name,
+                "mode": "append" if is_append else "overwrite",
+                "previous_size": prev_size,
+                **({"bytes_appended": len(chunk)} if is_append else {}),
                 "size": len(encoded),
+                "sha256": digest,
                 "updated": now,
                 "kind": kind,
                 "mime": mime,
@@ -981,8 +1063,10 @@ class CommonsSpace:
             "commons.file_updated",
             {
                 "op": "write",
+                "mode": row["mode"],
                 "path": rel,
                 "size": row["size"],
+                "sha256": row["sha256"],
                 "sender": str(sender_id),
                 "name": str(sender_name or sender_id),
                 "others": True,
@@ -1002,7 +1086,7 @@ class CommonsSpace:
         source: str | None = None,
     ) -> dict[str, Any]:
         rel, target = self._resolve_shared_path(path)
-        with self._lock:
+        with self._lock, self._file_lock(rel):
             if not target.is_file():
                 raise ValueError(f"shared file not found: {rel}")
             target.unlink()
@@ -1155,14 +1239,18 @@ class CommonsSpace:
             )
         sid, sname, src = self._caller_identity(ctx, args)
         try:
+            append_flag = parse_bool_flag(args.get("append"), name="append", default=False)
             row = self.write_file(
                 str(args.get("path") or ""),
                 str(args["content"]),
                 sender_id=sid,
                 sender_name=sname,
-                append=bool(args.get("append")),
+                append=append_flag,
+                expected_sha=args.get("expected_sha"),
                 source=src,
             )
+        except CommonsFileConflict as conflict:
+            return {"result": conflict.to_dict()}
         except ValueError as exc:
             raise Refused("commons.bad_file", str(exc)) from None
         return {"result": {"ok": True, "file": row}}

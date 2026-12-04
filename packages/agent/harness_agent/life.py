@@ -63,7 +63,12 @@ from .reactions import FACTS, PRIVATE_CONTEXT_PROVIDERS, Tree
 from harness.sdk import authority as safety
 from .approvals import Approvals, parse as parse_code
 from .calendar import Calendar, iso as calendar_iso
-from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
+from .commons import (
+    CommonsFileConflict,
+    CommonsSpace,
+    DEFAULT_ROOM as COMMONS_DEFAULT_ROOM,
+    parse_bool_flag,
+)
 from .feeds import FeedWatch
 from .learning import Learning
 from .policy_compiler import (
@@ -300,6 +305,7 @@ class Life:
         self.commons_space: CommonsSpace | None = commons_space
         self._room_sent_ids: list[str] = []    # recent Commons message IDs sent by the room chat itself
         self._cross_window_recorded_ids: list[str] = []  # Commons msg IDs already recorded into room chat from another window
+        self._commons_seen_seq: dict[str, int] = {}      # room_chat -> highest Commons seq already delivered/seen by that room session
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
         self._feeds_poll_lock = threading.Lock()
@@ -1934,6 +1940,13 @@ class Life:
         if scope == "muted":
             # Place proactive policy is 'off': record passively in history, never queue or wake.
             return
+        if kind == "commons.message" and not own:
+            msg_seq = int(data.get("seq") or 0)
+            delivered_seq = int(self._commons_seen_seq.get(chat, 0) or 0)
+            if msg_seq > 0 and delivered_seq > 0 and msg_seq <= delivered_seq:
+                # Already delivered to this room session via pre-send freshness guard or
+                # `commons(op='read')`; chat history recorded it above, so skip re-queue/re-wake.
+                return
         event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
                  "own": own, "others": how.get("others")}
@@ -2225,14 +2238,21 @@ class Life:
             )
             if meta.get("place") and not facts["place_thread_busy"]:
                 facts["place_thread_busy"] = self._place_has_busy_thread(meta.get("place"))
-        if isinstance(event, dict) and event.get("kind") == "commons.message":
+        if isinstance(event, dict):
             ev_data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            addressed = bool(event.get("addressed") or ev_data.get("addressed"))
-            from_owner = bool(ev_data.get("owner") or ev_data.get("from_owner"))
-            mentions = [str(m).strip() for m in (ev_data.get("mentions") or ()) if str(m).strip()]
-            facts["room_addressed"] = addressed
-            facts["room_from_owner"] = from_owner
-            facts["room_addressed_other"] = bool(mentions and not addressed)
+            ev_from_owner = bool(
+                ev_data.get("owner") is True
+                or ev_data.get("from_owner") is True
+                or event.get("from_owner") is True
+            )
+            if event.get("kind") == "commons.message":
+                addressed = bool(event.get("addressed") or ev_data.get("addressed"))
+                mentions = [str(m).strip() for m in (ev_data.get("mentions") or ()) if str(m).strip()]
+                facts["room_addressed"] = addressed
+                facts["room_from_owner"] = ev_from_owner
+                facts["room_addressed_other"] = bool(mentions and not addressed)
+            elif ev_from_owner and (facts.get("chat_others") or event.get("others")):
+                facts["room_from_owner"] = True
         if isinstance(action, dict):
             facts["action"] = action
         return {"event": event, "action": action, "facts": facts, "now": t}
@@ -4853,6 +4873,73 @@ class Life:
         if len(self._room_sent_ids) > 200:
             self._room_sent_ids = self._room_sent_ids[-200:]
 
+    def _mark_commons_seen(self, chat: str, room: str, up_to_seq: int) -> int:
+        """Advance a Commons room session's delivered/seen cursor to `up_to_seq`, prune any
+        already-seen `commons.message` entries from `self.waiting[chat]`, and cancel any
+        redundant unstarted room wake job that has no remaining unseen events."""
+        seq_val = int(up_to_seq or 0)
+        if seq_val <= 0 or self._commons_room_of(chat) != room:
+            return 0
+        session = self.sessions.get(chat)
+        prev = max(
+            int(self._commons_seen_seq.get(chat, 0) or 0),
+            int(getattr(session, "_last_seen_commons_seq", 0) or 0) if session is not None else 0,
+        )
+        new_seen = max(prev, seq_val)
+        self._commons_seen_seq[chat] = new_seen
+        if session is not None:
+            session._last_seen_commons_seq = new_seen
+            if getattr(session, "_turn_commons_seq", None) is not None:
+                session._turn_commons_seq = max(int(session._turn_commons_seq), new_seen)
+        pruned = False
+        rows = self.waiting.get(chat)
+        if rows:
+            kept = [
+                e for e in rows
+                if not (
+                    isinstance(e, dict)
+                    and e.get("kind") == "commons.message"
+                    and int((e.get("data") or {}).get("seq") or 0) > 0
+                    and int((e.get("data") or {}).get("seq") or 0) <= new_seen
+                )
+            ]
+            if len(kept) != len(rows):
+                if kept:
+                    self.waiting[chat] = kept
+                else:
+                    self.waiting.pop(chat, None)
+                pruned = True
+        has_unseen = any(
+            isinstance(e, dict) and not e.get("own") and e.get("scope") != "muted"
+            for e in (self.waiting.get(chat) or ())
+        )
+        cancelled_job = False
+        if not has_unseen:
+            with self._ready:
+                q = self.queues.get(chat) or []
+                keep_q = []
+                for qjob in q:
+                    if (
+                        qjob.kind == "wake"
+                        and not qjob.data.get("review_only")
+                        and not qjob.data.get("resume_events")
+                        and not qjob.data.get("trigger_events")
+                        and not qjob.data.get("entry")
+                        and not qjob.data.get("intention")
+                        and self.current.get(chat) is not qjob
+                    ):
+                        self._queued.pop(qjob.id, None)
+                        qjob.result = {"answer": None, "chat": chat, "skipped": "already_seen"}
+                        qjob.done.set()
+                        cancelled_job = True
+                    else:
+                        keep_q.append(qjob)
+                if cancelled_job:
+                    self.queues[chat] = keep_q
+        if pruned or cancelled_job:
+            self._persist()
+        return new_seen
+
     def _check_commons_freshness(self, chat: str, room: str, *, force: bool = False) -> dict | None:
         """Pre-send freshness guard for Commons room turns: if newer messages from other
         participants arrived after this turn started, surface them once before posting so
@@ -4876,9 +4963,10 @@ class Life:
         ]
         if not newer:
             return None
-        latest_seq = int(msgs[-1].get("seq") or baseline)
-        session._turn_commons_seq = latest_seq
-        session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), latest_seq)
+        returned = newer[-6:]
+        max_returned_seq = max(int(m.get("seq") or 0) for m in returned)
+        latest_seq = max(int(msgs[-1].get("seq") or baseline), max_returned_seq)
+        self._mark_commons_seen(chat, room, latest_seq)
         return {
             "ok": False,
             "stale": True,
@@ -4891,7 +4979,7 @@ class Life:
                     "from_owner": bool(m.get("from_owner")),
                     "text": str(m.get("text") or "")[:600],
                 }
-                for m in newer[-6:]
+                for m in returned
             ],
             "hint": (
                 f"{len(newer)} new message(s) arrived in #{room} while you were drafting. "
@@ -5194,9 +5282,15 @@ class Life:
             }
         if op == "read":
             try:
-                return self.commons_space.read_room(room, limit=int(req.get("limit") or 30))
+                res = self.commons_space.read_room(room, limit=int(req.get("limit") or 30))
             except ValueError as err:
                 return {"error": str(err)}
+            msgs = res.get("messages") or []
+            if msgs and self._commons_room_of(chat) == room:
+                max_seq = max(int(m.get("seq") or 0) for m in msgs)
+                if max_seq > 0:
+                    self._mark_commons_seen(chat, room, max_seq)
+            return res
         if op == "files":
             return {"files": self.commons_space.list_files(str(req.get("prefix") or ""))}
         if op == "read_file":
@@ -5225,6 +5319,13 @@ class Life:
                     )
                 }
             content = str(req["content"])
+            try:
+                append_flag = parse_bool_flag(req.get("append"), name="append", default=False)
+            except ValueError as err:
+                return {"error": str(err)}
+            expected_sha = req.get("expected_sha")
+            if expected_sha is not None and not isinstance(expected_sha, str):
+                return {"error": "expected_sha must be a string"}
             denied = self._gate_commons_action(
                 chat,
                 op="write_file",
@@ -5240,9 +5341,12 @@ class Life:
                     content,
                     sender_id=self.identity.id,
                     sender_name=self.identity.name,
-                    append=bool(req.get("append")),
+                    append=append_flag,
+                    expected_sha=expected_sha,
                     source=src,
                 )
+            except CommonsFileConflict as conflict:
+                return conflict.to_dict()
             except ValueError as err:
                 return {"error": str(err)}
             return {"ok": True, "file": row}
@@ -6723,7 +6827,10 @@ class Life:
                 except Exception:
                     room_msgs = []
                 if room_msgs:
-                    seen_seq = int(getattr(session, "_last_seen_commons_seq", 0) or 0)
+                    seen_seq = max(
+                        int(getattr(session, "_last_seen_commons_seq", 0) or 0),
+                        int(self._commons_seen_seq.get(chat, 0) or 0),
+                    )
                     event_ids = {
                         str((e.get("data") or {}).get("id") or "")
                         for e in events
@@ -6756,9 +6863,19 @@ class Life:
                             events = missed + events
                     latest_seq = int(room_msgs[-1].get("seq") or 0)
                     session._turn_commons_seq = latest_seq
-                    session._last_seen_commons_seq = max(seen_seq, latest_seq)
+                    new_seen = max(seen_seq, latest_seq)
+                    session._last_seen_commons_seq = new_seen
+                    self._commons_seen_seq[chat] = new_seen
                 else:
                     session._turn_commons_seq = 0
+                if (
+                    not events
+                    and not job.data.get("resume_events")
+                    and not job.data.get("trigger_events")
+                    and not job.data.get("entry")
+                    and not job.data.get("intention")
+                ):
+                    return {"answer": None, "chat": chat, "skipped": "already_seen"}
             recent, summary = self._split(events)
             wake_meta = {}
             if job.data.get("reflex_miss"):
@@ -7031,6 +7148,16 @@ class Life:
             snap_facts = facts if isinstance(facts, dict) and facts else self._trace_facts_snapshot(
                 chat, event=primary, exclude_self_busy=True
             )
+            primary_data = (primary or {}).get("data") if isinstance((primary or {}).get("data"), dict) else {}
+            primary_from_owner = bool(
+                primary_data.get("owner") is True
+                or primary_data.get("from_owner") is True
+                or (primary or {}).get("from_owner") is True
+                or (isinstance(snap_facts, dict) and snap_facts.get("room_from_owner") is True)
+            )
+            if primary_from_owner:
+                snap_facts = dict(snap_facts) if isinstance(snap_facts, dict) else {}
+                snap_facts["room_from_owner"] = True
             self.compiler.trace.append({
                 "time": self.clock(),
                 "chat": chat,
@@ -7043,9 +7170,10 @@ class Life:
                 "decision": decision,
                 "skills_used": skills_used,
                 "verbs_used": verbs_used,
+                **({"from_owner": True} if primary_from_owner else {}),
                 **({"error_kind": error_kind, "error_recoverable": is_error_recoverable(error_kind)} if error_kind else {}),
                 **({"facts": snap_facts} if snap_facts else {}),
-                "data": (primary or {}).get("data") if isinstance((primary or {}).get("data"), dict) else {},
+                "data": primary_data,
             })
         except Exception:
             pass
@@ -7767,10 +7895,10 @@ kind="goal|task|reminder|plan", place=None, repeat=None, mine=True); update an e
 life__calendar(op="update", id="...", until=None, outcome="..."); due entries wake their owning place chat (or main if no place is set)."""
 
 OWNER_REACTION = """Your single-root Standard Behavior Tree runs at zero model cost on events, Blackboard facts, and open atomic actions (versioned in Git).
-Evolve it inside a <python> block with:
-life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove", name="short name", about="condition -> answer",
+Evolve or dry-run preview it inside a <python> block with:
+life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="short name", about="condition -> answer",
 kind="leaf|selector|sequence|parallel", policy="collect|all|any", decorator=DECORATOR, when=CONDITION, do=ANSWER,
-parent="root|dispatch|awake_own|paced_own|<any composite>", before=None, after=None, target=None).
+parent="root|dispatch|awake_own|paced_own|<any composite>", before=None, after=None, target=None, preview_op=None, window_hours=None).
 Any soft node can be wrapped in-place with op="wrap", target="<existing node>", name="<new composite>", kind="selector|sequence|parallel".
 CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]}, {"action":VERB,"match":{...}},
 {"fact":"<any blackboard dotted path>","below|above|is|in|has|contains":VALUE}, or all/any/not of these.
@@ -7778,10 +7906,10 @@ ANSWER (for kind="leaf") is {"wake":True}, {"stop":True|{"place_kind":"desktop"}
 {"skill":"name"}, {"inject":{"providers":[...],"text":"...","memory":[...],"skills":[...]}}, or {"nothing":True}."""
 
 OWNER_REACTION_NATIVE = """Your single-root Standard Behavior Tree runs at zero model cost on events, Blackboard facts, and open atomic actions (versioned in Git).
-Evolve it with the host tool:
-life__tree_evolve(op="add|edit|move|wrap|enable|disable|remove", name="short name", about="condition -> answer",
+Evolve or dry-run preview it with the host tool:
+life__tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="short name", about="condition -> answer",
 kind="leaf|selector|sequence|parallel", policy="collect|all|any", decorator=DECORATOR, when=CONDITION, do=ANSWER,
-parent="root|dispatch|awake_own|paced_own|<any composite>", before=None, after=None, target=None).
+parent="root|dispatch|awake_own|paced_own|<any composite>", before=None, after=None, target=None, preview_op=None, window_hours=None).
 Any soft node can be wrapped in-place with op="wrap", target="<existing node>", name="<new composite>", kind="selector|sequence|parallel".
 CONDITION is {"event":KIND,"match":{...}}, {"outcome":["failed"]}, {"action":VERB,"match":{...}},
 {"fact":"<any blackboard dotted path>","below|above|is|in|has|contains":VALUE}, or all/any/not of these.

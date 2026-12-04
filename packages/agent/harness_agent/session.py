@@ -66,7 +66,7 @@ Host-owned `life` tools available inside <python> blocks (enforced by the host s
 - life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", op="add", id=None)
 - life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)
 - life.persona(name=None, soul=None) -> update identity name / SOUL.md (owner in main chat only)
-- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)
+- life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None, preview_op=None, window_hours=None)
 - life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)
 - life.read_skill(name) -> {"skill": text}
 - life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space
@@ -207,6 +207,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "prefix": {"type": "string", "description": "Folder prefix."},
                 "content": {"type": "string", "description": "UTF-8 body (write_file)."},
                 "append": {"type": "boolean", "description": "Append mode."},
+                "expected_sha": {"type": "string", "description": "CAS sha256 (overwrite)."},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -431,8 +432,12 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                         "git_branch", "git_checkout", "git_merge", "git_rebase", "git_cherry_pick", "git_revert",
                     ],
                 },
-                "preview_op": {"type": "string", "enum": ["add", "edit", "move", "wrap", "enable", "disable", "remove", "batch"]},
-                "window_hours": {"type": "number"},
+                "preview_op": {
+                    "type": "string",
+                    "enum": ["add", "edit", "move", "wrap", "enable", "disable", "remove", "batch"],
+                    "description": "Candidate op for preview.",
+                },
+                "window_hours": {"type": "number", "description": "Replay window hours (default 72)."},
                 "ops": {"type": "array", "items": {"type": "object"}},
                 "name": {"type": "string"},
                 "target": {"type": "string"},
@@ -1152,12 +1157,12 @@ class Session:
             ("intend", '- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)'),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
             ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
-            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, message_id=None, reaction="")'),
+            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")'),
             ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
             ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),
             ("place_policy", '- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)'),
-            ("tree_evolve", '- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)'),
+            ("tree_evolve", '- life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None, preview_op=None, window_hours=None)'),
             ("write_artifact", '- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)'),
             ("open_preview", '- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview'),
             ("app_update", '- life.app_update(op="status|check|restart", reason="") -> check signed desktop updates or queue an idle restart (requires app.agent_self_update=true)'),
@@ -1425,6 +1430,8 @@ class Session:
                     res = func(kwargs)
                     if isinstance(res, dict) and res.get("error"):
                         if tool_name == "tree_evolve" and res.get("preview") is True:
+                            return res
+                        if tool_name == "commons" and res.get("error") == "conflict":
                             return res
                         if tool_name == "tree_evolve" and len(res) > 1:
                             raise ValueError(json.dumps(res, ensure_ascii=False))

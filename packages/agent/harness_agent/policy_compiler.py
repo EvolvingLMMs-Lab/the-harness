@@ -294,6 +294,26 @@ def _answer_action(answer: dict[str, Any] | None) -> str:
     return ",".join(sorted(str(k) for k in answer.keys()))
 
 
+def is_owner_row(row: dict[str, Any] | None) -> bool:
+    """True when a `decision-trace.jsonl` row represents an owner-authored event or turn:
+    direct `owner.message`, owner-scheduled `calendar.due`, OR owner messages posted inside
+    shared rooms/channels (`from_owner`, `data.owner`, `data.from_owner`, `facts.room_from_owner`)."""
+    if not isinstance(row, dict):
+        return False
+    ev_kind = str(row.get("event_kind") or "")
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    facts = row.get("facts") if isinstance(row.get("facts"), dict) else {}
+    return bool(
+        ev_kind == "owner.message"
+        or row.get("scope") == "owner"
+        or row.get("from_owner") is True
+        or data.get("owner") is True
+        or data.get("from_owner") is True
+        or facts.get("room_from_owner") is True
+        or (ev_kind == "calendar.due" and data.get("by") == "owner")
+    )
+
+
 def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
     """Build a truthful Blackboard view from a `decision-trace.jsonl` row.
 
@@ -317,6 +337,17 @@ def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
     facts: dict[str, Any] = dict(raw_facts) if isinstance(raw_facts, dict) else {}
     if row.get("place") is not None and "chat_place" not in facts:
         facts["chat_place"] = row.get("place")
+    if (
+        data.get("owner") is True
+        or data.get("from_owner") is True
+        or (event["kind"] == "commons.message" and row.get("from_owner") is True)
+    ):
+        facts["room_from_owner"] = True
+    elif "room_from_owner" not in facts:
+        if event["kind"] == "commons.message" and isinstance(data.get("owner"), bool):
+            facts["room_from_owner"] = data["owner"]
+        elif event["kind"] == "commons.message" and isinstance(data.get("from_owner"), bool):
+            facts["room_from_owner"] = data["from_owner"]
     if ts > 0:
         try:
             dt = datetime.fromtimestamp(ts)
@@ -404,12 +435,14 @@ def replay_check(
     if not isinstance(when, dict) or not isinstance(do, dict):
         return {
             "ok": False, "matched": 0, "agreed": 0, "precision": 0.0,
-            "negative_feedback": 0, "undetermined_count": 0, "missing_facts": [],
+            "negative_feedback": 0, "owner_events_affected": 0,
+            "undetermined_count": 0, "missing_facts": [],
             "reason": "when and do must be dicts",
         }
     matched = 0
     agreed = 0
     negatives = 0
+    owner_matched = 0
     undetermined = 0
     missing_facts: set[str] = set()
     for row in traces:
@@ -425,6 +458,8 @@ def replay_check(
         if not verdict:
             continue
         matched += 1
+        if is_owner_row(row):
+            owner_matched += 1
         fb = row.get("feedback")
         if fb == "negative":
             negatives += 1
@@ -448,27 +483,38 @@ def replay_check(
             dims = ", ".join(sorted_missing) if sorted_missing else "unrecorded facts"
             return {
                 "ok": False, "matched": 0, "agreed": 0, "precision": 0.0,
-                "negative_feedback": 0, "undetermined_count": undetermined,
+                "negative_feedback": 0, "owner_events_affected": 0,
+                "undetermined_count": undetermined,
                 "missing_facts": sorted_missing,
                 "reason": f"replay undetermined: {undetermined} historical trace(s) missing fact(s): {dims}",
             }
         return {
             "ok": True, "matched": 0, "agreed": 0, "precision": 1.0,
-            "negative_feedback": 0, "undetermined_count": 0, "missing_facts": [],
+            "negative_feedback": 0, "owner_events_affected": 0,
+            "undetermined_count": 0, "missing_facts": [],
             "reason": "no conflicting historical traces",
         }
     precision = round(agreed / matched, 4)
+    if "nothing" in do and owner_matched > 0:
+        return {
+            "ok": False, "matched": matched, "agreed": agreed, "precision": precision,
+            "negative_feedback": negatives, "owner_events_affected": owner_matched,
+            "undetermined_count": undetermined, "missing_facts": sorted_missing,
+            "reason": f"cannot mute owner-authored event(s): {owner_matched} matched historical trace(s) are from the owner",
+        }
     if negatives > 0:
         return {
             "ok": False, "matched": matched, "agreed": agreed, "precision": precision,
-            "negative_feedback": negatives, "undetermined_count": undetermined,
+            "negative_feedback": negatives, "owner_events_affected": owner_matched,
+            "undetermined_count": undetermined,
             "missing_facts": sorted_missing,
             "reason": f"{negatives} matched historical trace(s) had negative owner feedback",
         }
     if precision < min_precision:
         return {
             "ok": False, "matched": matched, "agreed": agreed, "precision": precision,
-            "negative_feedback": 0, "undetermined_count": undetermined,
+            "negative_feedback": 0, "owner_events_affected": owner_matched,
+            "undetermined_count": undetermined,
             "missing_facts": sorted_missing,
             "reason": f"replay precision {precision:.0%} below gate {min_precision:.0%} ({agreed}/{matched})",
         }
@@ -479,7 +525,8 @@ def replay_check(
     )
     return {
         "ok": True, "matched": matched, "agreed": agreed, "precision": precision,
-        "negative_feedback": 0, "undetermined_count": undetermined,
+        "negative_feedback": 0, "owner_events_affected": owner_matched,
+        "undetermined_count": undetermined,
         "missing_facts": sorted_missing,
         "reason": f"replay gate passed ({agreed}/{matched}, {precision:.0%}{extra})",
     }
@@ -700,14 +747,14 @@ class PolicyCompiler:
             row_has_facts = isinstance(row.get("facts"), dict) and bool(row.get("facts"))
             ev_kind = str(row.get("event_kind") or "")
             data = row.get("data") if isinstance(row.get("data"), dict) else {}
-            is_owner_row = bool(
+            owner_row = is_owner_row(row)
+            is_direct_owner_event = bool(
                 ev_kind == "owner.message"
                 or row.get("scope") == "owner"
-                or row.get("from_owner")
                 or (ev_kind == "calendar.due" and data.get("by") == "owner")
             )
             legacy_routing_view = None
-            if not row_has_facts and not is_owner_row:
+            if not row_has_facts and not is_direct_owner_event:
                 legacy_facts = dict(strict_view["facts"])
                 legacy_facts.setdefault("asleep", False)
                 legacy_facts.setdefault("paused", False)
@@ -746,7 +793,7 @@ class PolicyCompiler:
 
             # Also probe touched non-inject candidate rules that were shadowed or pure-situation
             # so missing fact dimensions are still surfaced truthfully on applicable rows.
-            if not is_owner_row:
+            if not is_direct_owner_event:
                 for tname in touched_nodes:
                     if tname in visited_touched:
                         continue
@@ -775,7 +822,7 @@ class PolicyCompiler:
             if before_node == after_node and before_action == after_action:
                 continue
             changed_count += 1
-            if is_owner_row:
+            if owner_row:
                 owner_events_affected += 1
             before_dict = before_ans if isinstance(before_ans, dict) else {}
             after_dict = after_ans if isinstance(after_ans, dict) else {}
@@ -789,6 +836,7 @@ class PolicyCompiler:
                 "time": _fmt_trace_time(row.get("time")),
                 "event": row.get("event_kind"),
                 "place": row.get("place"),
+                **({"from_owner": True} if owner_row else {}),
                 "before_node": before_node,
                 "before_action": before_action,
                 "after_node": after_node,
@@ -988,30 +1036,43 @@ class PolicyCompiler:
                 continue
 
             # Pattern 1: Repeated silence -> 0-LLM nothing filter. Only for the world: an own thread of
-            # thought, a due intention or a calendar entry that ended quietly is no noise to mute.
+            # thought, a due intention or a calendar entry that ended quietly is no noise to mute, and
+            # never auto-mute an event stream that contains any owner-authored room/channel trace.
             if len(rows) >= SILENT_MIN_MATCHES and not self._internal(ev_kind, rows):
                 silent = sum(1 for r in rows if r.get("decision") == "silent_done")
                 negatives = sum(1 for r in rows if r.get("feedback") == "negative")
                 if negatives == 0 and silent / len(rows) >= SILENT_MIN_RATE:
                     base_name = _slug(f"mute_{place_id or 'world'}_{ev_kind}")
                     name = base_name
-                    if self.life.tree.node(name) is not None:
-                        continue
-                    res = self.admit_candidate(
-                        name=name,
-                        when=when,
-                        do={"nothing": True},
-                        parent="awake_own",
-                        before=before_target,
-                        about=f"compiled silence filter for {ev_kind}" + (f" in {place_id}" if place_id else ""),
-                        require_matches=SILENT_MIN_MATCHES,
+                    has_owner_trace = any(
+                        is_owner_row(r)
+                        and str(r.get("event_kind") or "").strip() == ev_kind
+                        and (not place_id or r.get("place") == place_id)
+                        for r in traces
                     )
-                    if res["ok"]:
-                        compiled.append(name)
-                        existing_whens.append(when)
+                    if has_owner_trace:
+                        rejected.append({
+                            "name": name,
+                            "reason": "cannot auto-mute event stream with owner-authored traces",
+                        })
+                    elif self.life.tree.node(name) is not None:
+                        continue
                     else:
-                        rejected.append({"name": name, "reason": res["reason"]})
-                    continue
+                        res = self.admit_candidate(
+                            name=name,
+                            when=when,
+                            do={"nothing": True},
+                            parent="awake_own",
+                            before=before_target,
+                            about=f"compiled silence filter for {ev_kind}" + (f" in {place_id}" if place_id else ""),
+                            require_matches=SILENT_MIN_MATCHES,
+                        )
+                        if res["ok"]:
+                            compiled.append(name)
+                            existing_whens.append(when)
+                        else:
+                            rejected.append({"name": name, "reason": res["reason"]})
+                        continue
 
             # Pattern 2: Repeated eligible skill execution -> 0-LLM skill reflex
             skill_counts: dict[str, int] = {}
