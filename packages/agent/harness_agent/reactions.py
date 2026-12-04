@@ -386,16 +386,28 @@ def check_answer(answer):
     return dict(answer)
 
 
-def _value(obj: Any, path: str) -> Any:
-    """Resolve a flat key or dotted path on nested dicts."""
+_MISSING = object()
+
+
+def _lookup(obj: Any, path: str) -> Any:
+    """Resolve a flat key or dotted path on nested dicts, returning `_MISSING` if absent."""
     if not isinstance(obj, dict):
-        return None
+        return _MISSING
     if path in obj:
         return obj[path]
     cur: Any = obj
     for part in path.split("."):
-        cur = cur.get(part) if isinstance(cur, dict) else None
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return _MISSING
     return cur
+
+
+def _value(obj: Any, path: str) -> Any:
+    """Resolve a flat key or dotted path on nested dicts."""
+    val = _lookup(obj, path)
+    return None if val is _MISSING else val
 
 
 def _match_value(have: Any, wanted: Any) -> bool:
@@ -532,19 +544,129 @@ def holds(condition: dict, view: dict) -> bool:
     return False
 
 
-def _matches_event_or_outcome(condition: dict, view: dict) -> bool:
+def holds_tri(
+    condition: dict,
+    view: dict,
+    *,
+    missing_out: set[str] | None = None,
+) -> bool | None:
+    """Kleene strong three-valued (`True` | `False` | `None = Unknown`) condition evaluator
+    for offline trace replay & dry-run preview (`no_silent_state_folding`).
+
+    Strictly preserves live `holds()` semantics untouched; differs ONLY when a `fact` key
+    referenced by `condition` is absent from `view['facts']`:
+      - Missing fact -> `None` (`Unknown`) and recorded in `missing_out` (if provided).
+      - `not(None)` -> `None` (NEVER turns an unrecorded fact into `True`).
+      - `all([...])`: any `False` -> `False`; else any `None` -> `None`; else `True`.
+      - `any([...])`: any `True` -> `True`; else any `None` -> `None`; else `False`.
+    """
+    if "always" in condition:
+        return bool(condition["always"])
+    if "all" in condition:
+        saw_unknown = False
+        local_missing: set[str] | None = set() if missing_out is not None else None
+        for part in condition["all"]:
+            res = holds_tri(part, view, missing_out=local_missing)
+            if res is False:
+                return False
+            if res is None:
+                saw_unknown = True
+        if saw_unknown:
+            if missing_out is not None and local_missing:
+                missing_out.update(local_missing)
+            return None
+        return True
+    if "any" in condition:
+        saw_unknown = False
+        local_missing = set() if missing_out is not None else None
+        for part in condition["any"]:
+            res = holds_tri(part, view, missing_out=local_missing)
+            if res is True:
+                return True
+            if res is None:
+                saw_unknown = True
+        if saw_unknown:
+            if missing_out is not None and local_missing:
+                missing_out.update(local_missing)
+            return None
+        return False
+    if "not" in condition:
+        res = holds_tri(condition["not"], view, missing_out=missing_out)
+        return None if res is None else (not res)
+    if "event" in condition or "action" in condition or "outcome" in condition:
+        return holds(condition, view)
+    if "fact" in condition:
+        facts = view.get("facts")
+        path = condition["fact"]
+        have = _lookup(facts, path)
+        if have is _MISSING and path.startswith("action.") and isinstance(view.get("action"), dict):
+            have = _lookup(view["action"], path[len("action."):])
+        if have is _MISSING:
+            if missing_out is not None:
+                missing_out.add(path)
+            return None
+        if "exists" in condition:
+            return (have is not None) == bool(condition["exists"])
+        if "is" in condition:
+            return have == condition["is"]
+        if "not_is" in condition:
+            return have != condition["not_is"]
+        if "in" in condition:
+            return have in condition["in"]
+        if "not_in" in condition:
+            return have not in condition["not_in"]
+        if "has" in condition:
+            return isinstance(have, (list, tuple, set)) and condition["has"] in have
+        if "contains" in condition:
+            needle = condition["contains"]
+            if isinstance(have, str):
+                return str(needle).lower() in have.lower()
+            if isinstance(have, (list, tuple, set)):
+                return needle in have
+            return False
+        if "matches" in condition:
+            pat = str(condition["matches"])
+            if isinstance(have, (list, tuple, set)):
+                return any(fnmatch.fnmatch(str(item), pat) for item in have)
+            return have is not None and fnmatch.fnmatch(str(have), pat)
+        if have is None:
+            return False
+        try:
+            if "below" in condition:
+                return have < condition["below"]
+            if "lte" in condition:
+                return have <= condition["lte"]
+            if "above" in condition:
+                return have > condition["above"]
+            if "gte" in condition:
+                return have >= condition["gte"]
+        except TypeError:
+            return False
+    return False
+
+
+def _matches_event_or_outcome(
+    condition: dict,
+    view: dict,
+    *,
+    cond_eval: Callable[[dict, dict], bool] | None = None,
+) -> bool:
     """True iff `condition` has an active event/outcome branch that genuinely matches `view['event']`
     (ignoring pure-fact branches inside `any` so hybrid event|situation leaves match their own
     explicit event without ever stealing unrelated events)."""
     if not isinstance(condition, dict) or not view.get("event"):
         return False
+    check = cond_eval or holds
     if "event" in condition or "outcome" in condition:
-        return holds(condition, view)
+        return bool(check(condition, view))
     if "all" in condition:
         parts = condition["all"]
-        return any(_matches_event_or_outcome(p, view) for p in parts) and all(holds(p, view) for p in parts)
+        return (
+            any(_matches_event_or_outcome(p, view, cond_eval=check) for p in parts)
+            and all(bool(check(p, view)) for p in parts)
+        )
     if "any" in condition:
-        return any(_matches_event_or_outcome(p, view) for p in condition["any"])
+        return any(_matches_event_or_outcome(p, view, cond_eval=check) for p in condition["any"])
     return False
 
 
@@ -1349,6 +1471,7 @@ class Tree:
         executor: Callable[[dict, dict], str] | None = None,
         on_halt: Callable[[str], None] | None = None,
         accept: Callable[[dict], bool] | None = None,
+        eval_when: Callable[[dict, dict], bool] | None = None,
         record_use: bool = True,
         taken_out: list[dict[str, Any]],
         contexts_out: list[dict[str, Any]],
@@ -1372,7 +1495,8 @@ class Tree:
                 return FAILURE
 
         # Guard (`when`) condition evaluation
-        if not holds(node["when"], view):
+        cond_ok = eval_when(node, view) if eval_when is not None else holds(node["when"], view)
+        if not cond_ok:
             self._halt_subtree(name, halted_out, on_halt)
             status = FAILURE
             if dec.get("inverter") or dec.get("force_success"):
@@ -1389,8 +1513,9 @@ class Tree:
             try:
                 status = self._eval_node(
                     target, view, executor=executor, on_halt=on_halt, accept=accept,
-                    record_use=record_use, taken_out=taken_out, contexts_out=contexts_out,
-                    halted_out=halted_out, lit_out=lit_out, call_stack=call_stack,
+                    eval_when=eval_when, record_use=record_use, taken_out=taken_out,
+                    contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
+                    call_stack=call_stack,
                 )
             finally:
                 call_stack.discard(target_name)
@@ -1408,8 +1533,9 @@ class Tree:
                 for ch in kids:
                     st = self._eval_node(
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
-                        record_use=record_use, taken_out=taken_out, contexts_out=contexts_out,
-                        halted_out=halted_out, lit_out=lit_out, call_stack=call_stack,
+                        eval_when=eval_when, record_use=record_use, taken_out=taken_out,
+                        contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
+                        call_stack=call_stack,
                     )
                     child_statuses.append(st)
                 if policy == "all":
@@ -1438,8 +1564,9 @@ class Tree:
                 for idx, ch in enumerate(kids):
                     st = self._eval_node(
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
-                        record_use=record_use, taken_out=taken_out, contexts_out=contexts_out,
-                        halted_out=halted_out, lit_out=lit_out, call_stack=call_stack,
+                        eval_when=eval_when, record_use=record_use, taken_out=taken_out,
+                        contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
+                        call_stack=call_stack,
                     )
                     if st != SUCCESS:
                         for rest in kids[idx + 1:]:
@@ -1451,8 +1578,9 @@ class Tree:
                 for idx, ch in enumerate(kids):
                     st = self._eval_node(
                         ch, view, executor=executor, on_halt=on_halt, accept=accept,
-                        record_use=record_use, taken_out=taken_out, contexts_out=contexts_out,
-                        halted_out=halted_out, lit_out=lit_out, call_stack=call_stack,
+                        eval_when=eval_when, record_use=record_use, taken_out=taken_out,
+                        contexts_out=contexts_out, halted_out=halted_out, lit_out=lit_out,
+                        call_stack=call_stack,
                     )
                     if st in (SUCCESS, RUNNING):
                         for rest in kids[idx + 1:]:
@@ -1572,6 +1700,7 @@ class Tree:
         executor: Callable[[dict, dict], str] | None = None,
         on_halt: Callable[[str], None] | None = None,
         accept: Callable[[dict], bool] | None = None,
+        eval_when: Callable[[dict, dict], bool] | None = None,
         record_use: bool = True,
     ) -> TickResult:
         """One universal canonical Standard Behavior Tree tick from `root` (or `root_name`).
@@ -1592,6 +1721,7 @@ class Tree:
                 executor=executor,
                 on_halt=on_halt,
                 accept=accept,
+                eval_when=eval_when,
                 record_use=record_use,
                 taken_out=res.taken,
                 contexts_out=res.contexts,
@@ -1831,6 +1961,7 @@ class Tree:
         view: dict,
         *,
         exclude_nodes: set[str] | frozenset[str] | None = None,
+        eval_when: Callable[[dict, dict], bool] | None = None,
         record_use: bool = True,
     ) -> TickResult:
         """Evaluate event/outcome-driven control leaves via canonical `tick(root)`.
@@ -1838,22 +1969,44 @@ class Tree:
         `Selector` fallbacks can advance cleanly when a prior skill leaf fails at runtime."""
         no_event = {**view, "event": None}
         excluded = set(exclude_nodes or ())
-        return self.tick(
-            view,
-            accept=lambda n: (
+        if eval_when is None:
+            accept_fn = lambda n: (
                 str(n.get("name") or "") not in excluded
                 and not (isinstance(n.get("do"), dict) and "inject" in n["do"])
                 and not is_situation(n["when"])
                 and (not holds(n["when"], no_event) or _matches_event_or_outcome(n["when"], view))
-            ),
+            )
+        else:
+            def accept_fn(n):
+                if str(n.get("name") or "") in excluded:
+                    return False
+                if isinstance(n.get("do"), dict) and "inject" in n["do"]:
+                    return False
+                if is_situation(n["when"]):
+                    return False
+                cond_eval = lambda c, v, _n=n: eval_when({**_n, "when": c}, v)
+                return (
+                    not eval_when(n, no_event)
+                    or _matches_event_or_outcome(n["when"], view, cond_eval=cond_eval)
+                )
+        return self.tick(
+            view,
+            accept=accept_fn,
+            eval_when=eval_when,
             record_use=record_use,
         )
 
-    def judge(self, view: dict, *, record_use: bool = True) -> dict[str, Any] | None:
+    def judge(
+        self,
+        view: dict,
+        *,
+        eval_when: Callable[[dict, dict], bool] | None = None,
+        record_use: bool = True,
+    ) -> dict[str, Any] | None:
         """Select the highest-priority event/outcome-driven control leaf via canonical `tick(root)`.
         Pure-fact situation leaves never steal unrelated events, while hybrid (event | situation)
         leaves still match when their explicit event arrives."""
-        return self.judge_tick(view, record_use=record_use).primary
+        return self.judge_tick(view, eval_when=eval_when, record_use=record_use).primary
 
     def judge_situations(self, view: dict, held: set) -> list[dict[str, Any]]:
         """Rising-edge evaluation of state/situation control leaves via the single canonical

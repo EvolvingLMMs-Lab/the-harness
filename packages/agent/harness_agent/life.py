@@ -66,7 +66,7 @@ from .calendar import Calendar, iso as calendar_iso
 from .commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from .feeds import FeedWatch
 from .learning import Learning
-from .policy_compiler import PolicyCompiler
+from .policy_compiler import PolicyCompiler, classify_error_kind, snapshot_trace_facts
 from .scope import (
     ActionTarget,
     Space,
@@ -1181,13 +1181,22 @@ class Life:
         meta = self.chats.meta(chat)
         if meta.get("kind") == "new" and not meta.get("workspace_locked"):
             self.chats.update(chat, workspace_locked=True)
+        owner_ev = {
+            "kind": "owner.message",
+            "scope": "owner",
+            "place": meta.get("place"),
+            "addressed": True,
+            "data": {"text": text, "channel": channel},
+        }
+        owner_view = self._view(owner_ev, chat=chat)
+        trigger_facts = snapshot_trace_facts(owner_view.get("facts"))
         if not self.paused:
             self._mark_active()
             self.record_owner_active(True, source="chat")
-            self.tree.judge(self._view({"kind": "owner.message", "scope": "internal",
-                                        "data": {"text": text, "channel": channel}}))
+            self.tree.judge(owner_view)
         cid = str(client_id).strip() if client_id else None
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
+                  **({"trigger_facts": trigger_facts} if trigger_facts else {}),
                   **({"reply_to": list(reply_to)} if reply_to else {}),
                   **({"expanded_text": expanded.prompt, "command": expanded.name} if expanded is not None else {}),
                   **({"files": attached} if attached else {}),
@@ -2583,7 +2592,7 @@ class Life:
                     )
                 if has_fallback:
                     taken = {**taken, "_suppress_fail_wake": True}
-                ok = self._answer(chat, taken, event)
+                ok = self._answer(chat, taken, event, view=view)
                 if not ok:
                     failed_nodes.add(node_name)
                     step_failed = True
@@ -2673,7 +2682,7 @@ class Life:
             return list(self.busy)
         return [chat] if chat in self.busy else []
 
-    def _answer(self, chat, taken, event=None) -> bool:
+    def _answer(self, chat, taken, event=None, *, view=None) -> bool:
         answer = taken.get("answer") or {}
         self.chats.record(chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
                           path=taken["path"], **({"event_seq": event["seq"]} if event and event.get("seq") else {}))
@@ -2698,6 +2707,10 @@ class Life:
                     extra["settle_on_quiet"] = True
                 if "emit_settled" in wake_cfg:
                     extra["emit_settled"] = bool(wake_cfg["emit_settled"])
+            if isinstance(view, dict) and isinstance(view.get("facts"), dict):
+                tf = snapshot_trace_facts(view["facts"])
+                if tf:
+                    extra["trigger_facts"] = tf
             data = (event.get("data") or {}) if isinstance(event, dict) else {}
             if event and event.get("kind") == "intention.due" and data.get("id"):
                 extra["intention"] = data["id"]
@@ -2836,10 +2849,11 @@ class Life:
                 hook(now)
         self._intentions_due(now)
         # Evaluate rising-edge situation leaves directly from the Behavior Tree via canonical `tick(root, B)`.
-        for taken in self.tree.judge_situations(self._view(now=now), self.held):
+        sit_view = self._view(now=now)
+        for taken in self.tree.judge_situations(sit_view, self.held):
             if (taken.get("answer") or {}).get("notify") == "limit":
                 self._sleep_notified = True
-            self._answer(MAIN, taken)
+            self._answer(MAIN, taken, view=sit_view)
 
     def _release_deferred(self) -> None:
         """Release sleep-deferred chats through T_0's deferred_wakeup node once awake."""
@@ -6328,9 +6342,23 @@ class Life:
         if is_folder_turn and before_snap is not None:
             self._turn_folder_snaps[chat] = (bound_place_id, bound_place_obj, before_snap)
         is_review_only = bool(job.data.get("review_only"))
+        turn_facts: dict | None = None
+        events: list = []
         try:
             if job.kind == "owner":
                 self._mark_active()
+                owner_ev = {
+                    "kind": "owner.message",
+                    "scope": "owner",
+                    "place": bound_place_id,
+                    "addressed": True,
+                    "data": {},
+                }
+                turn_facts = (
+                    dict(job.data["trigger_facts"])
+                    if isinstance(job.data.get("trigger_facts"), dict)
+                    else self._trace_facts_snapshot(chat, event=owner_ev, exclude_self_busy=True)
+                )
                 answer = session.turn(job.data["text"], channel=job.data.get("channel"),
                                       **({"expanded_text": job.data["expanded_text"]} if job.data.get("expanded_text") else {}),
                                       **({"command": job.data["command"]} if job.data.get("command") else {}),
@@ -6339,6 +6367,7 @@ class Life:
                 if answer and not str(job.data.get("text") or "").strip():
                     self._maybe_auto_title(chat, answer)
                 self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
+                self._record_owner_trace(chat, job, answer, start_seq, facts=turn_facts)
                 turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
                 substantive = self._is_substantive_dialogue_turn(
                     str(job.data.get("text") or ""), str(answer or ""), turn_rows
@@ -6421,7 +6450,12 @@ class Life:
                             "custom_tree": self.tree.describe_custom_context(),
                             "recent_turns": list(job.data.get("recent_turns") or ())[-40:],
                             **({"recent_wakes": wake_summary["recent_wakes"],
-                                "repeat_patterns": wake_summary["repeat_patterns"]}
+                                "repeat_patterns": wake_summary["repeat_patterns"],
+                                "silent_noop_count": wake_summary["silent_noop_count"],
+                                "error_count": wake_summary["error_count"],
+                                "error_patterns": wake_summary["error_patterns"],
+                                "longest_silent_streak": wake_summary["longest_silent_streak"],
+                                "longest_error_streak": wake_summary["longest_error_streak"]}
                                if wake_summary is not None else {}),
                             "tree": self.tree.describe(),
                             "observed_events": vocab.get("observed_events") or [],
@@ -6458,7 +6492,12 @@ class Life:
                         **({"custom_tree": self.tree.describe_custom_context()}
                            if is_private_chat and hasattr(self.tree, "describe_custom_context") else {}),
                         **({"recent_wakes": wake_summary["recent_wakes"],
-                            "repeat_patterns": wake_summary["repeat_patterns"]}
+                            "repeat_patterns": wake_summary["repeat_patterns"],
+                            "silent_noop_count": wake_summary["silent_noop_count"],
+                            "error_count": wake_summary["error_count"],
+                            "error_patterns": wake_summary["error_patterns"],
+                            "longest_silent_streak": wake_summary["longest_silent_streak"],
+                            "longest_error_streak": wake_summary["longest_error_streak"]}
                            if wake_summary is not None else {}),
                         "observed_events": vocab.get("observed_events") or [],
                     },
@@ -6529,10 +6568,16 @@ class Life:
                         "reflex_miss": True,
                         "tree_outline": self.tree.describe() + "\n\n" + guide,
                     }
+            primary_ev = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
+            turn_facts = (
+                dict(job.data["trigger_facts"])
+                if isinstance(job.data.get("trigger_facts"), dict)
+                else self._trace_facts_snapshot(chat, event=primary_ev, exclude_self_busy=True)
+            )
             answer = session.wake(job.data.get("why") or [], recent, summary=summary, extra_context=wake_meta or None)
             if answer and not getattr(session, "_wake_delivered_texts", None):
                 self._deliver(chat, answer, events=events)
-            decision = self._record_wake_trace(chat, job, events, answer, start_seq)
+            decision = self._record_wake_trace(chat, job, events, answer, start_seq, facts=turn_facts)
             turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
             # Auto-writeback outcome onto any due agent calendar blocks executed in this wake,
             # preserving any richer outcome the agent already wrote via life.calendar(op="update").
@@ -6554,7 +6599,7 @@ class Life:
             ended_silently = bool(getattr(session, "_silent_tool_note", None) or decision == "silent_done")
             has_substantive_work = bool(
                 answer
-                or decision != "silent_done"
+                or decision not in ("silent_done", "error")
                 or (is_folder_turn and before_snap is not None and bound_place_obj._snapshot() != before_snap)
                 or any(
                     r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase")
@@ -6606,6 +6651,13 @@ class Life:
                 # What woke it waits for the model, after the reset.
                 self.waiting.setdefault(chat, [])
             return {"asleep": str(error), "chat": chat, **({"review_only": True} if is_review_only else {})}
+        except Exception as exc:
+            if not self.closing.is_set():
+                if job.kind == "owner":
+                    self._record_owner_trace(chat, job, None, start_seq, error=exc, facts=turn_facts)
+                elif job.kind == "wake" and not is_review_only:
+                    self._record_wake_trace(chat, job, events, None, start_seq, error=exc, facts=turn_facts)
+            raise
         finally:
             if is_review_only:
                 with self.learning._lock:
@@ -6618,9 +6670,100 @@ class Life:
             if session is not None:
                 session._turn_commons_seq = None
 
-    def _record_wake_trace(self, chat, job, events, answer, start_seq: int) -> str:
+    def _trace_facts_snapshot(
+        self,
+        chat: str,
+        event: dict | None = None,
+        *,
+        exclude_self_busy: bool = False,
+    ) -> dict:
+        """Build a compact objective Blackboard facts snapshot for `decision-trace.jsonl`."""
+        try:
+            view = self._view(event, chat=chat)
+            facts = snapshot_trace_facts(view.get("facts"))
+            if exclude_self_busy and chat in self.busy:
+                other_busy = self.busy - {chat}
+                facts["chat_busy"] = False
+                facts["busy"] = bool(other_busy)
+                facts["has_pending_work"] = bool(other_busy or self._queued or self._has_pending_waiting())
+                busy_places = {self.chats.meta(c).get("place") for c in other_busy}
+                facts["working_in"] = sorted({self.places[p].kind for p in busy_places if p in self.places})
+            return facts
+        except Exception:
+            return {}
+
+    def _record_owner_trace(
+        self,
+        chat: str,
+        job,
+        answer,
+        start_seq: int,
+        *,
+        error: BaseException | None = None,
+        facts: dict | None = None,
+    ) -> str:
+        """Record a lightweight, privacy-safe `owner.message` trace entry (never storing private
+        message body text) so `replay_check` and `tree_evolve(op='preview')` replay real owner
+        turns in addition to the synthetic canary."""
+        decision = "error" if error is not None else "replied"
+        try:
+            meta = self.chats.meta(chat)
+            place_id = meta.get("place")
+            place_obj = self.places.get(place_id) if place_id else None
+            rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
+            err_row = next((r for r in reversed(rows) if r.get("event") == "error"), None)
+            error_kind: str | None = None
+            if error is not None:
+                decision = "error"
+                error_kind = classify_error_kind(error)
+            elif not answer and err_row is not None:
+                decision = "error"
+                error_kind = classify_error_kind(err_row.get("error"), code=err_row.get("code"))
+            elif answer:
+                decision = "replied"
+            else:
+                decision = "replied"
+            safe_data = {}
+            channel = job.data.get("channel") if isinstance(getattr(job, "data", None), dict) else None
+            if isinstance(channel, str) and channel.strip():
+                safe_data["channel"] = channel.strip()[:64]
+            snap_facts = facts if isinstance(facts, dict) and facts else self._trace_facts_snapshot(
+                chat,
+                event={"kind": "owner.message", "scope": "owner", "place": place_id, "addressed": True, "data": {}},
+                exclude_self_busy=True,
+            )
+            self.compiler.trace.append({
+                "time": self.clock(),
+                "chat": chat,
+                "place": place_id,
+                "place_kind": place_obj.kind if place_obj is not None else None,
+                "trigger_node": "owner_message",
+                "event_kind": "owner.message",
+                "scope": "owner",
+                "addressed": True,
+                "from_owner": True,
+                "decision": decision,
+                **({"error_kind": error_kind} if error_kind else {}),
+                **({"facts": snap_facts} if snap_facts else {}),
+                **({"data": safe_data} if safe_data else {}),
+            })
+        except Exception:
+            pass
+        return decision
+
+    def _record_wake_trace(
+        self,
+        chat,
+        job,
+        events,
+        answer,
+        start_seq: int,
+        *,
+        error: BaseException | None = None,
+        facts: dict | None = None,
+    ) -> str:
         """Record a 0-LLM decision trace entry for System 2 -> System 1 PolicyCompiler."""
-        decision = "silent_done"
+        decision = "error" if error is not None else "silent_done"
         try:
             meta = self.chats.meta(chat)
             place_id = meta.get("place")
@@ -6664,12 +6807,23 @@ class Life:
                 and str(r["verb"]) not in _internal_verbs
                 and not self._is_readonly_quiet_action(r)
             })
-            if answer:
+            err_row = next((r for r in reversed(rows) if r.get("event") == "error"), None)
+            error_kind: str | None = None
+            if error is not None:
+                decision = "error"
+                error_kind = classify_error_kind(error)
+            elif not answer and err_row is not None and not skills_used and not external_verbs:
+                decision = "error"
+                error_kind = classify_error_kind(err_row.get("error"), code=err_row.get("code"))
+            elif answer:
                 decision = "replied"
             elif skills_used or external_verbs:
                 decision = "acted"
             else:
                 decision = "silent_done"
+            snap_facts = facts if isinstance(facts, dict) and facts else self._trace_facts_snapshot(
+                chat, event=primary, exclude_self_busy=True
+            )
             self.compiler.trace.append({
                 "time": self.clock(),
                 "chat": chat,
@@ -6682,6 +6836,8 @@ class Life:
                 "decision": decision,
                 "skills_used": skills_used,
                 "verbs_used": verbs_used,
+                **({"error_kind": error_kind} if error_kind else {}),
+                **({"facts": snap_facts} if snap_facts else {}),
                 "data": (primary or {}).get("data") if isinstance((primary or {}).get("data"), dict) else {},
             })
         except Exception:

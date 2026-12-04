@@ -710,7 +710,13 @@ class Learning:
             **({"scoped_memories": scoped_known} if is_private else {}),
             **({"custom_tree": self.life.tree.describe_custom_context()}
                if is_private and hasattr(self.life.tree, "describe_custom_context") else {}),
-            **({"recent_wakes": wake_summary["recent_wakes"], "repeat_patterns": wake_summary["repeat_patterns"]}
+            **({"recent_wakes": wake_summary["recent_wakes"],
+                "repeat_patterns": wake_summary["repeat_patterns"],
+                "silent_noop_count": wake_summary["silent_noop_count"],
+                "error_count": wake_summary["error_count"],
+                "error_patterns": wake_summary["error_patterns"],
+                "longest_silent_streak": wake_summary["longest_silent_streak"],
+                "longest_error_streak": wake_summary["longest_error_streak"]}
                if wake_summary is not None else {}),
             **({"place": bound_place} if bound_place else {}),
         }
@@ -1600,7 +1606,11 @@ class Learning:
                 wake_summary = (
                     self.life.compiler.recent_wake_summary(limit=15)
                     if hasattr(self.life, "compiler")
-                    else {"recent_wakes": [], "repeat_patterns": []}
+                    else {
+                        "recent_wakes": [], "repeat_patterns": [],
+                        "silent_noop_count": 0, "error_count": 0, "error_patterns": [],
+                        "longest_silent_streak": 0, "longest_error_streak": 0,
+                    }
                 )
                 mem_known, scoped_known = self._known_memories(private=True)
                 content = json.dumps({
@@ -1618,6 +1628,11 @@ class Learning:
                         "scoped_memories": scoped_known,
                         "recent_wakes": wake_summary["recent_wakes"],
                         "repeat_patterns": wake_summary["repeat_patterns"],
+                        "silent_noop_count": wake_summary["silent_noop_count"],
+                        "error_count": wake_summary["error_count"],
+                        "error_patterns": wake_summary["error_patterns"],
+                        "longest_silent_streak": wake_summary["longest_silent_streak"],
+                        "longest_error_streak": wake_summary["longest_error_streak"],
                     },
                 }, ensure_ascii=False)
                 proposal = self._ask(

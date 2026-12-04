@@ -18,17 +18,111 @@ from typing import Any
 
 from harness.sdk import atomic_write
 from . import places as places_module
-from .reactions import EVIDENCE_RANK, FACTS, holds
+from .reactions import EVIDENCE_RANK, FACTS, holds, holds_tri
 
 DECISION_TRACE_MAX = 200
 REPLAY_MIN_PRECISION = 0.80
 SILENT_MIN_MATCHES = 3
 SILENT_MIN_RATE = 0.80
 SKILL_MIN_MATCHES = 2
+STREAK_GAP_SECONDS = 1800.0
+
+# Compact objective Blackboard facts captured on every new `decision-trace.jsonl` row.
+TRACE_SNAPSHOT_FACTS = (
+    "asleep",
+    "paused",
+    "pace_ok",
+    "proactive_mode",
+    "learning_mode",
+    "owner_active",
+    "desktop_input_active",
+    "working_in",
+    "hour",
+    "weekday",
+    "is_weekend",
+    "busy",
+    "chat_busy",
+    "place_thread_busy",
+    "has_pending_work",
+    "idle_settled",
+    "fault_backoff_active",
+    "calendar_active_block",
+    "free_slot_minutes",
+    "chat_others",
+    "chat_place",
+    "chat_mode",
+    "chat_kind",
+    "chat_trust",
+    "room_addressed",
+    "room_addressed_other",
+    "room_from_owner",
+)
+
+# Unchanged builtin dispatch containers whose gate facts are historically implied when replaying
+# legacy trace rows that pre-date `facts` snapshots (never applied to candidate/touched nodes).
+_LEGACY_DISPATCH_ROUTING_NODES = frozenset({
+    "awake_own",
+    "paced_own",
+    "unhandled_world",
+    "learning_evolution",
+})
 
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", str(text or "").lower()).strip("_")[:48] or "rule"
+
+
+def snapshot_trace_facts(raw_facts: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract a compact, privacy-safe objective facts snapshot for `decision-trace.jsonl`."""
+    if not isinstance(raw_facts, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in TRACE_SNAPSHOT_FACTS:
+        if key not in raw_facts:
+            continue
+        val = raw_facts[key]
+        if val is None or isinstance(val, (bool, int, float)):
+            out[key] = val
+        elif isinstance(val, str):
+            out[key] = val[:80]
+        elif isinstance(val, (list, tuple)):
+            out[key] = [
+                item for item in list(val)[:8]
+                if isinstance(item, (str, int, float, bool)) and len(str(item)) <= 40
+            ]
+    return out
+
+
+def classify_error_kind(error: BaseException | str | None, *, code: str | None = None) -> str:
+    """Return a concise, privacy-safe error category for `decision-trace.jsonl`."""
+    exc_name = type(error).__name__ if isinstance(error, BaseException) else ""
+    text = f"{code or ''} {exc_name} {error or ''}".lower()
+    if any(tok in text for tok in (
+        "maximum context length",
+        "context_length_exceeded",
+        "context length",
+        "context window",
+        "too many tokens",
+        "prompt is too long",
+        "context_overflow",
+    )):
+        return "context_overflow"
+    if any(tok in text for tok in ("rate limit", "too many requests", "http 429", "429", "quota")):
+        return "rate_limit"
+    if any(tok in text for tok in ("timeout", "timed out")):
+        return "timeout"
+    if any(tok in text for tok in (
+        "provider http", "http 4", "http 5", "status 4", "status 5",
+        "bad gateway", "service unavailable", "http_error",
+    )):
+        return "http_error"
+    if any(tok in text for tok in ("unauthorized", "api key", "401", "403", "forbidden", "auth_error")):
+        return "auth_error"
+    if any(tok in text for tok in ("connection", "network", "dns", "refused", "reset by peer")):
+        return "network_error"
+    if code and isinstance(code, str) and code.strip():
+        return _slug(code)[:32]
+    return "exception"
 
 
 class DecisionTrace:
@@ -73,6 +167,21 @@ class DecisionTrace:
                  if isinstance(v, (str, int, float, bool)) and len(str(v)) <= 160}
                 if isinstance(raw_data, dict) else {}
             )
+            raw_facts = record.get("facts")
+            safe_facts: dict[str, Any] = {}
+            if isinstance(raw_facts, dict):
+                for fk, fv in list(raw_facts.items())[:40]:
+                    fks = str(fk)
+                    if fv is None or isinstance(fv, (bool, int, float)):
+                        safe_facts[fks] = fv
+                    elif isinstance(fv, str) and len(fv) <= 80:
+                        safe_facts[fks] = fv
+                    elif isinstance(fv, (list, tuple)):
+                        safe_facts[fks] = [
+                            item for item in list(fv)[:8]
+                            if isinstance(item, (str, int, float, bool)) and len(str(item)) <= 40
+                        ]
+            err_kind = str(record.get("error_kind") or "").strip()[:64]
             row = {
                 "time": float(record.get("time") or time.time()),
                 "chat": str(record.get("chat") or "main"),
@@ -86,6 +195,9 @@ class DecisionTrace:
                 "skills_used": list(record.get("skills_used") or ()),
                 "verbs_used": list(record.get("verbs_used") or ()),
                 "feedback": record.get("feedback"),
+                **({"from_owner": True} if record.get("from_owner") else {}),
+                **({"error_kind": err_kind} if err_kind else {}),
+                **({"facts": safe_facts} if safe_facts else {}),
                 **({"data": safe_data} if safe_data else {}),
             }
             rows.append(row)
@@ -140,6 +252,13 @@ def _answer_action(answer: dict[str, Any] | None) -> str:
 
 
 def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
+    """Build a truthful Blackboard view from a `decision-trace.jsonl` row.
+
+    Loads recorded `row['facts']` when present and derives objective clock facts (`hour`,
+    `weekday`, `is_weekend`) from `row['time']` (and `chat_place` from `row['place']`) for
+    legacy rows. NEVER fabricates default values (`False`/`None`) for unrecorded facts so
+    Kleene 3-valued evaluation (`holds_tri`) treats missing dimensions as `Unknown`.
+    """
     ts = float(row.get("time") or 0.0)
     data = dict(row["data"]) if isinstance(row.get("data"), dict) else {}
     event: dict[str, Any] = {
@@ -151,30 +270,75 @@ def _trace_to_view(row: dict[str, Any]) -> dict[str, Any]:
     }
     if "by" in data:
         event["by"] = data["by"]
-    facts: dict[str, Any] = {
-        "asleep": False,
-        "paused": False,
-        "pace_ok": True,
-        "proactive_mode": "on",
-        "learning_mode": "on",
-        "owner_active": False,
-        "working_in": [],
-        "chat_busy": False,
-        "place_thread_busy": False,
-        "busy": False,
-        "has_pending_work": False,
-    }
-    if row.get("place") is not None:
+    raw_facts = row.get("facts")
+    facts: dict[str, Any] = dict(raw_facts) if isinstance(raw_facts, dict) else {}
+    if row.get("place") is not None and "chat_place" not in facts:
         facts["chat_place"] = row.get("place")
     if ts > 0:
         try:
             dt = datetime.fromtimestamp(ts)
-            facts["hour"] = dt.hour
-            facts["weekday"] = dt.weekday()
-            facts["is_weekend"] = dt.weekday() >= 5
+            facts.setdefault("hour", dt.hour)
+            facts.setdefault("weekday", dt.weekday())
+            facts.setdefault("is_weekend", dt.weekday() >= 5)
         except (OSError, OverflowError, ValueError):
             pass
     return {"event": event, "facts": facts, "now": ts}
+
+
+def _compute_streaks(
+    rows: list[dict[str, Any]],
+    *,
+    target_decision: str,
+    gap_seconds: float = STREAK_GAP_SECONDS,
+) -> tuple[list[dict[str, Any]], int]:
+    """Compute contiguous runs of `target_decision` in `rows`, breaking streaks on any other
+    decision OR any timestamp gap > `gap_seconds` (so isolated wakes hours later never merge
+    into an earlier burst)."""
+    streaks: list[dict[str, Any]] = []
+    cur: list[dict[str, Any]] = []
+    prev_ts: float | None = None
+    max_len = 0
+
+    def _flush() -> None:
+        nonlocal max_len
+        if not cur:
+            return
+        length = len(cur)
+        if length > max_len:
+            max_len = length
+        if length >= 2:
+            item: dict[str, Any] = {
+                "start": _fmt_trace_time(cur[0].get("time")),
+                "end": _fmt_trace_time(cur[-1].get("time")),
+                "length": length,
+            }
+            if target_decision == "error":
+                item["error_kinds"] = sorted({
+                    str(r.get("error_kind") or "exception") for r in cur
+                })
+            else:
+                item["events"] = sorted({
+                    str(r.get("event_kind")) for r in cur if r.get("event_kind")
+                })
+            streaks.append(item)
+        cur.clear()
+
+    for r in rows:
+        dec = str(r.get("decision") or "silent_done")
+        try:
+            ts = float(r.get("time") or 0.0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if dec != target_decision:
+            _flush()
+            prev_ts = None
+            continue
+        if cur and prev_ts is not None and prev_ts > 0 and ts > 0 and (ts - prev_ts) > gap_seconds:
+            _flush()
+        cur.append(r)
+        prev_ts = ts if ts > 0 else prev_ts
+    _flush()
+    return streaks[-10:], max_len
 
 
 def replay_check(
@@ -186,21 +350,36 @@ def replay_check(
 ) -> dict[str, Any]:
     """0-LLM historical Replay Precision Gate for compiled Behavior Tree candidates.
 
-    Evaluates `(when, do)` over `traces` and verifies:
-      1. Zero negative owner feedback on matched historical observations.
-      2. Agreement precision >= `min_precision` whenever historical matches exist.
+    Evaluates `(when, do)` over `traces` with Kleene 3-valued logic (`holds_tri`) and verifies:
+      1. Rows missing referenced facts evaluate to `None` (`Unknown`), counted in
+         `undetermined_count` (never silently folded into `matched` or `not matched`).
+      2. When `matched == 0` and `undetermined_count > 0`, fails cleanly (`no_silent_state_folding`)
+         reporting the missing fact dimensions instead of claiming a clean pass.
+      3. Zero negative owner feedback on matched historical observations.
+      4. Agreement precision >= `min_precision` whenever historical matches exist.
     """
     if not isinstance(when, dict) or not isinstance(do, dict):
-        return {"ok": False, "matched": 0, "agreed": 0, "precision": 0.0,
-                "negative_feedback": 0, "reason": "when and do must be dicts"}
+        return {
+            "ok": False, "matched": 0, "agreed": 0, "precision": 0.0,
+            "negative_feedback": 0, "undetermined_count": 0, "missing_facts": [],
+            "reason": "when and do must be dicts",
+        }
     matched = 0
     agreed = 0
     negatives = 0
+    undetermined = 0
+    missing_facts: set[str] = set()
     for row in traces:
+        row_missing: set[str] = set()
         try:
-            if not holds(when, _trace_to_view(row)):
-                continue
+            verdict = holds_tri(when, _trace_to_view(row), missing_out=row_missing)
         except Exception:
+            continue
+        if verdict is None:
+            undetermined += 1
+            missing_facts.update(row_missing)
+            continue
+        if not verdict:
             continue
         matched += 1
         fb = row.get("feedback")
@@ -220,20 +399,47 @@ def replay_check(
                 agreed += 1
         else:
             agreed += 1
+    sorted_missing = sorted(missing_facts)
     if matched == 0:
-        return {"ok": True, "matched": 0, "agreed": 0, "precision": 1.0,
-                "negative_feedback": 0, "reason": "no conflicting historical traces"}
+        if undetermined > 0:
+            dims = ", ".join(sorted_missing) if sorted_missing else "unrecorded facts"
+            return {
+                "ok": False, "matched": 0, "agreed": 0, "precision": 0.0,
+                "negative_feedback": 0, "undetermined_count": undetermined,
+                "missing_facts": sorted_missing,
+                "reason": f"replay undetermined: {undetermined} historical trace(s) missing fact(s): {dims}",
+            }
+        return {
+            "ok": True, "matched": 0, "agreed": 0, "precision": 1.0,
+            "negative_feedback": 0, "undetermined_count": 0, "missing_facts": [],
+            "reason": "no conflicting historical traces",
+        }
     precision = round(agreed / matched, 4)
     if negatives > 0:
-        return {"ok": False, "matched": matched, "agreed": agreed, "precision": precision,
-                "negative_feedback": negatives,
-                "reason": f"{negatives} matched historical trace(s) had negative owner feedback"}
+        return {
+            "ok": False, "matched": matched, "agreed": agreed, "precision": precision,
+            "negative_feedback": negatives, "undetermined_count": undetermined,
+            "missing_facts": sorted_missing,
+            "reason": f"{negatives} matched historical trace(s) had negative owner feedback",
+        }
     if precision < min_precision:
-        return {"ok": False, "matched": matched, "agreed": agreed, "precision": precision,
-                "negative_feedback": 0,
-                "reason": f"replay precision {precision:.0%} below gate {min_precision:.0%} ({agreed}/{matched})"}
-    return {"ok": True, "matched": matched, "agreed": agreed, "precision": precision,
-            "negative_feedback": 0, "reason": f"replay gate passed ({agreed}/{matched}, {precision:.0%})"}
+        return {
+            "ok": False, "matched": matched, "agreed": agreed, "precision": precision,
+            "negative_feedback": 0, "undetermined_count": undetermined,
+            "missing_facts": sorted_missing,
+            "reason": f"replay precision {precision:.0%} below gate {min_precision:.0%} ({agreed}/{matched})",
+        }
+    extra = (
+        f"; {undetermined} undetermined missing {', '.join(sorted_missing)}"
+        if undetermined > 0
+        else ""
+    )
+    return {
+        "ok": True, "matched": matched, "agreed": agreed, "precision": precision,
+        "negative_feedback": 0, "undetermined_count": undetermined,
+        "missing_facts": sorted_missing,
+        "reason": f"replay gate passed ({agreed}/{matched}, {precision:.0%}{extra})",
+    }
 
 
 class PolicyCompiler:
@@ -282,12 +488,23 @@ class PolicyCompiler:
             "tree": self.life.tree.describe(),
         }
 
-    def recent_wake_summary(self, limit: int = 15, *, window: int = 100) -> dict[str, Any]:
-        """Pure-data summary of recent autonomous wakes and repeated `(event, place, decision)`
-        patterns from `decision-trace.jsonl` (0 LLM cost)."""
+    def recent_wake_summary(
+        self,
+        limit: int = 15,
+        *,
+        window: int = 100,
+        streak_gap_seconds: float = STREAK_GAP_SECONDS,
+    ) -> dict[str, Any]:
+        """Pure-data summary of recent wakes and repeated `(event, place, decision)` patterns
+        from `decision-trace.jsonl` (0 LLM cost).
+
+        Separates `error` turns from true `silent_done` idle no-ops and breaks consecutive
+        streaks across large time gaps (> `streak_gap_seconds`).
+        """
         eff_limit = max(1, int(limit))
         eff_window = max(eff_limit, int(window))
         traces = self.trace.read()
+        window_rows = traces[-eff_window:]
         recent_wakes = [
             {
                 "time": _fmt_trace_time(r.get("time")),
@@ -295,15 +512,28 @@ class PolicyCompiler:
                 "place": r.get("place"),
                 "node": r.get("trigger_node"),
                 "decision": r.get("decision"),
+                **({"error_kind": r["error_kind"]} if r.get("error_kind") else {}),
             }
             for r in traces[-eff_limit:]
         ]
         counts: dict[tuple[str, str | None, str], int] = {}
-        for r in traces[-eff_window:]:
+        err_counts: dict[tuple[str, str | None, str], int] = {}
+        silent_noop_count = 0
+        error_count = 0
+        for r in window_rows:
+            dec = str(r.get("decision") or "silent_done")
+            if dec == "error":
+                error_count += 1
+                ev_err = str(r.get("event_kind") or "").strip() or "unknown"
+                ekey = (ev_err, r.get("place"), str(r.get("error_kind") or "exception"))
+                err_counts[ekey] = err_counts.get(ekey, 0) + 1
+                continue
+            if dec == "silent_done":
+                silent_noop_count += 1
             ev = str(r.get("event_kind") or "").strip()
             if not ev:
                 continue
-            key = (ev, r.get("place"), str(r.get("decision") or "silent_done"))
+            key = (ev, r.get("place"), dec)
             counts[key] = counts.get(key, 0) + 1
         repeat_patterns = [
             {"event": ev, "place": pl, "decision": dec, "count": cnt}
@@ -313,7 +543,30 @@ class PolicyCompiler:
             )
             if cnt >= 2
         ][:15]
-        return {"recent_wakes": recent_wakes, "repeat_patterns": repeat_patterns}
+        error_patterns = [
+            {"event": ev, "place": pl, "error_kind": ek, "count": cnt}
+            for (ev, pl, ek), cnt in sorted(
+                err_counts.items(),
+                key=lambda kv: (-kv[1], kv[0][0], str(kv[0][1] or ""), kv[0][2]),
+            )
+        ][:15]
+        silent_streaks, longest_silent_streak = _compute_streaks(
+            window_rows, target_decision="silent_done", gap_seconds=float(streak_gap_seconds)
+        )
+        error_streaks, longest_error_streak = _compute_streaks(
+            window_rows, target_decision="error", gap_seconds=float(streak_gap_seconds)
+        )
+        return {
+            "recent_wakes": recent_wakes,
+            "repeat_patterns": repeat_patterns,
+            "silent_noop_count": silent_noop_count,
+            "error_count": error_count,
+            "error_patterns": error_patterns,
+            "longest_silent_streak": longest_silent_streak,
+            "longest_error_streak": longest_error_streak,
+            "silent_streaks": silent_streaks,
+            "error_streaks": error_streaks,
+        }
 
     def preview_evolve(
         self,
@@ -329,7 +582,7 @@ class PolicyCompiler:
 
         Clones the live tree purely in memory, applies the candidate op(s) through the real
         `Tree.evolve` + Invariant Gate validator, then replays recent `decision-trace.jsonl`
-        observations side-by-side through BEFORE vs AFTER using canonical `Tree.judge`.
+        observations side-by-side through BEFORE vs AFTER using Kleene 3-valued `holds_tri`.
         """
         raw_preview_op = request.get("preview_op")
         if raw_preview_op is not None and str(raw_preview_op).strip():
@@ -353,6 +606,7 @@ class PolicyCompiler:
 
         before_tree = self.life.tree.clone_memory()
         after_tree = self.life.tree.clone_memory()
+        before_raw = before_tree._raw_nodes_map()
         after_tree.evolve(
             authority=authority,
             op=preview_op,
@@ -374,12 +628,22 @@ class PolicyCompiler:
             places=places,
             origin=origin,
         )
+        after_raw = after_tree._raw_nodes_map()
+        touched_nodes = {
+            name for name in (set(before_raw) | set(after_raw))
+            if before_raw.get(name) != after_raw.get(name)
+        }
+        req_name = str(request.get("name") or "").strip()
+        if req_name:
+            touched_nodes.add(req_name)
 
         now = float(self.life.clock())
         cutoff = now - float(window_hours) * 3600.0
         traces = [r for r in self.trace.read() if float(r.get("time") or 0.0) >= cutoff]
 
         changed_count = 0
+        undetermined_count = 0
+        missing_facts: set[str] = set()
         owner_events_affected = 0
         newly_absorbed_count = 0
         newly_woken_count = 0
@@ -387,9 +651,76 @@ class PolicyCompiler:
         changes: list[dict[str, Any]] = []
 
         for row in traces:
-            view = _trace_to_view(row)
-            before_res = before_tree.judge(view, record_use=False)
-            after_res = after_tree.judge(view, record_use=False)
+            strict_view = _trace_to_view(row)
+            row_has_facts = isinstance(row.get("facts"), dict) and bool(row.get("facts"))
+            ev_kind = str(row.get("event_kind") or "")
+            data = row.get("data") if isinstance(row.get("data"), dict) else {}
+            is_owner_row = bool(
+                ev_kind == "owner.message"
+                or row.get("scope") == "owner"
+                or row.get("from_owner")
+                or (ev_kind == "calendar.due" and data.get("by") == "owner")
+            )
+            legacy_routing_view = None
+            if not row_has_facts and not is_owner_row:
+                legacy_facts = dict(strict_view["facts"])
+                legacy_facts.setdefault("asleep", False)
+                legacy_facts.setdefault("paused", False)
+                legacy_facts.setdefault("pace_ok", True)
+                legacy_facts.setdefault("proactive_mode", "on")
+                legacy_facts.setdefault("learning_mode", "on")
+                legacy_facts.setdefault("chat_busy", False)
+                legacy_facts.setdefault("place_thread_busy", False)
+                legacy_routing_view = {**strict_view, "facts": legacy_facts}
+
+            row_undetermined = False
+            row_missing: set[str] = set()
+            visited_touched: set[str] = set()
+
+            def _eval_when_preview(node: dict[str, Any], view: dict[str, Any]) -> bool:
+                nonlocal row_undetermined
+                nname = str(node.get("name") or "")
+                if (
+                    legacy_routing_view is not None
+                    and nname in _LEGACY_DISPATCH_ROUTING_NODES
+                    and nname not in touched_nodes
+                ):
+                    routed = {**view, "facts": legacy_routing_view["facts"]}
+                    return holds_tri(node["when"], routed) is True
+                node_missing: set[str] = set()
+                verdict = holds_tri(node["when"], view, missing_out=node_missing)
+                if nname in touched_nodes:
+                    visited_touched.add(nname)
+                    if verdict is None:
+                        row_undetermined = True
+                        row_missing.update(node_missing)
+                return verdict is True
+
+            before_res = before_tree.judge(strict_view, eval_when=_eval_when_preview, record_use=False)
+            after_res = after_tree.judge(strict_view, eval_when=_eval_when_preview, record_use=False)
+
+            # Also probe touched non-inject candidate rules that were shadowed or pure-situation
+            # so missing fact dimensions are still surfaced truthfully on applicable rows.
+            if not is_owner_row:
+                for tname in touched_nodes:
+                    if tname in visited_touched:
+                        continue
+                    tnode = after_tree.node(tname) or before_tree.node(tname)
+                    if tnode is None or not tnode.get("enabled", True):
+                        continue
+                    tdo = tnode.get("do")
+                    if isinstance(tdo, dict) and "inject" in tdo:
+                        continue
+                    tmissing: set[str] = set()
+                    tverdict = holds_tri(tnode["when"], strict_view, missing_out=tmissing)
+                    if tverdict is None:
+                        row_undetermined = True
+                        row_missing.update(tmissing)
+
+            if row_undetermined:
+                undetermined_count += 1
+                missing_facts.update(row_missing)
+
             before_node = before_res.get("node") if isinstance(before_res, dict) else None
             after_node = after_res.get("node") if isinstance(after_res, dict) else None
             before_ans = before_res.get("answer") if isinstance(before_res, dict) else None
@@ -399,13 +730,7 @@ class PolicyCompiler:
             if before_node == after_node and before_action == after_action:
                 continue
             changed_count += 1
-            ev_kind = str(row.get("event_kind") or "")
-            data = row.get("data") if isinstance(row.get("data"), dict) else {}
-            if (
-                ev_kind == "owner.message"
-                or row.get("scope") == "owner"
-                or (ev_kind == "calendar.due" and data.get("by") == "owner")
-            ):
+            if is_owner_row:
                 owner_events_affected += 1
             before_dict = before_ans if isinstance(before_ans, dict) else {}
             after_dict = after_ans if isinstance(after_ans, dict) else {}
@@ -469,6 +794,8 @@ class PolicyCompiler:
             "window_hours": window_hours,
             "replayed_events": len(traces),
             "changed_count": changed_count,
+            "undetermined_count": undetermined_count,
+            "missing_facts": sorted(missing_facts),
             "owner_events_affected": owner_events_affected,
             "owner_message_protected": owner_message_protected,
             "newly_absorbed_count": newly_absorbed_count,
