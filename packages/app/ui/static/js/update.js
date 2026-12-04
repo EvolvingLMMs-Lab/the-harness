@@ -148,6 +148,6 @@ function aboutState() {
 export async function about(app, setting) {
     st = (await get('/api/app/update', { chat: realChat(app) })) || st
     return `<div class="lg">${tt('更新', 'Updates')}</div>`
-        + (st && st.installer === 'desktop' ? setting('app.update') : '')
+        + (st && st.installer === 'desktop' ? setting('app.update') + setting('app.agent_self_update') : '')
         + `<div data-upd-about>${aboutState()}</div>`
 }

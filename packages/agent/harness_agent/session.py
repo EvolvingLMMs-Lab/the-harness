@@ -479,6 +479,25 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "app_update": (
+        "Check signed desktop app update status or queue an L4-guarded idle restart (requires app.agent_self_update=true).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {
+                    "type": "string",
+                    "enum": ["status", "check", "restart"],
+                    "description": "Operation: status, check, or restart (idle only, never interrupts).",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Short reason for restart (recorded in audit/resume event).",
+                },
+            },
+            "required": ["op"],
+            "additionalProperties": False,
+        },
+    ),
     "learn_skill": (
         "Learn and admit either a reusable general behavior (`SKILL.md`, no code required) or a "
         "self-tested executable skill (`SKILL.md`, `program.py`, `test.py`). Name behaviors by their "
@@ -982,6 +1001,8 @@ class Session:
             tool_lines.append('- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)')
         if "open_preview" in self.extras and self.authority != "other":
             tool_lines.append('- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview')
+        if "app_update" in self.extras and self.authority != "other" and not self._is_shared_room():
+            tool_lines.append('- life.app_update(op="status|check|restart", reason="") -> check signed desktop updates or queue an idle restart (requires app.agent_self_update=true)')
         if "chat" in self.extras and self.authority != "other":
             tool_lines.append('- life.chat(op="open|send|read|list|stop|archive", relation="sub|new", title="", prompt="", context="fresh|fork", place=None, isolation="auto|folder|worktree", mode=None, notify_parent="on_all_done", chat=None)')
         if "read_skill" in self.extras and self._has_identity_skills():
@@ -1194,6 +1215,8 @@ class Session:
                 continue
             if name == "open_preview" and self.authority == "other":
                 continue
+            if name == "app_update" and (self.authority == "other" or self._is_shared_room()):
+                continue
 
             if name == "send":
                 def _call_send(text="", reply_to=None, force=False, _fn=fn):
@@ -1249,6 +1272,7 @@ class Session:
             tools = {k: v for k, v in tools.items() if k in OTHER_AUTHORITY_LIFE_TOOLS}
         if self._is_shared_room():
             tools.pop("open_preview", None)
+            tools.pop("app_update", None)
             if self._is_local_trusted_commons() and "commons" in tools:
                 # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
                 # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.

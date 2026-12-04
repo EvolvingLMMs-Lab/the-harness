@@ -169,7 +169,7 @@ class Life:
 
     def __init__(self, identity: Identity, *, connection=None, model=None, model_config=None, tasks=None,
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
-                 commons_space: CommonsSpace | None = None, feed_fetcher=None):
+                 commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None):
         self.identity = identity
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
@@ -177,6 +177,7 @@ class Life:
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
         self.tasks_factory = tasks            # retained optional parameter (unused in single-brain mode)
         self.runner_factory = runner_factory  # (chat, row, meta, authority, mode) -> runner_factory for Session
+        self.app_update_handler = app_update_handler  # optional L4-guarded desktop updater bridge
         self.clock = clock
         self.orient_on_start = bool(orient_on_start)
         self.chats = Chats(identity)
@@ -3549,7 +3550,8 @@ class Life:
                               "reaction": lambda request, chat=chat: self.owner_reaction(chat, request),
                               "tree_evolve": lambda request, chat=chat: self.tree_evolve(chat, request),
                               "write_artifact": lambda request, chat=chat: self.write_artifact(chat, request),
-                              "open_preview": lambda request, chat=chat: self.open_preview(chat, request)}
+                              "open_preview": lambda request, chat=chat: self.open_preview(chat, request),
+                              "app_update": lambda request=None, chat=chat: self.app_update(chat, request)}
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
@@ -4309,6 +4311,89 @@ class Life:
         new_tab = bool((request or {}).get("new_tab"))
         self.chats.record(chat, "preview", url=raw_url, title=title, new_tab=new_tab)
         return {"ok": True, "url": raw_url, "title": title, "new_tab": new_tab}
+
+    def app_update(self, chat, request) -> dict:
+        """L4-guarded desktop self-update control (`life__app_update`, private chats only)."""
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "app_update is only available in private owner-scoped chats"}
+        if self.app_update_handler is None:
+            return {"error": "desktop app updater is not connected in this host"}
+        req = request if isinstance(request, dict) else {}
+        op = str(req.get("op") or "status").strip().lower()
+        reason = str(req.get("reason") or "").strip()[:300]
+        res = self.app_update_handler(op=op, identity=self.identity.id, chat=chat, reason=reason)
+        if isinstance(res, dict) and res.get("ok") and op == "restart":
+            self.chats.record(
+                chat,
+                "life",
+                state="self_update_queued",
+                target_version=res.get("target_version"),
+                reason=reason,
+            )
+        return res
+
+    def notify_self_update_resumed(self, chat: str, info: dict) -> bool:
+        """Wake the initiating chat after a verified agent-initiated self-update restart."""
+        target = str(chat or MAIN)
+        version = str((info or {}).get("version") or "")
+        from_version = str((info or {}).get("from_version") or "")
+        reason = str((info or {}).get("reason") or "agent self-update")
+        self.chats.record(
+            target,
+            "life",
+            state="self_updated",
+            version=version,
+            from_version=from_version,
+            reason=reason,
+        )
+        if not self.alive or self.closing.is_set() or self.paused or self.paused_own:
+            return False
+        resume_event = {
+            "kind": "resumed_after_restart",
+            "scope": "life",
+            "time": self.clock(),
+            "self_update": True,
+            "version": version,
+            "from_version": from_version,
+            "reason": reason,
+            "instruction": (
+                f"The desktop app completed your self-update restart to {version or 'the new version'}. "
+                "Verify your post-restart state, continue any follow-up work if needed, or end silently if done."
+            ),
+        }
+        self._submit(
+            Job(
+                "wake",
+                target,
+                why=["resumed_after_restart"],
+                whose="own",
+                resume_events=[resume_event],
+            ),
+            persist=True,
+        )
+        return True
+
+    def notify_self_update_tripped(self, info: dict) -> None:
+        """Record an owner-visible alert in `main` when the L4 self-update circuit breaker trips."""
+        target = str((info or {}).get("target_version") or "the target version")
+        running = str((info or {}).get("running_version") or "unknown")
+        attempts = int((info or {}).get("attempts") or 0)
+        chat = (info or {}).get("chat")
+        self.chats.record(
+            MAIN,
+            "life",
+            state="self_update_circuit_breaker",
+            target_version=target,
+            running_version=running,
+            attempts=attempts,
+        )
+        self.remind(
+            f"Agent self-update was automatically turned off after {attempts} failed restart(s) "
+            f"attempting to reach {target} (still running {running}). "
+            "Re-enable 'Agent self-update' in Settings > Data & About once resolved.",
+            chat=chat,
+            kind="reminder",
+        )
 
     def _commons_room_of(self, chat: str) -> str | None:
         """If `chat` is a Commons room chat (`place == 'commons'`, `thing == 'room:<slug>'`), return `<slug>`."""
@@ -7003,12 +7088,21 @@ class Service:
         except Exception:
             has_model = False
 
+        def app_update_handler(*, op: str = "status", identity: str | None = None,
+                               chat: str | None = None, reason: str = "") -> dict:
+            try:
+                from harness_app.update import agent_update
+            except ImportError:
+                return {"error": "desktop app package is not installed in this host"}
+            return agent_update(self.server, op=op, identity=identity, chat=chat, reason=reason)
+
         return Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
                     orient_on_start=has_model,
-                    commons_space=self.get_commons())
+                    commons_space=self.get_commons(),
+                    app_update_handler=app_update_handler)
 
     def start(self) -> None:
         from .recover import heal_identity
@@ -7059,6 +7153,12 @@ class Service:
                 with self._lock:
                     self.lives[name] = life
                     self.errors.pop(name, None)
+                try:
+                    from harness_app.update import reconcile_self_update_guard
+
+                    reconcile_self_update_guard(self.server)
+                except Exception:
+                    pass
             return life
 
     def close_life(self, name) -> None:
