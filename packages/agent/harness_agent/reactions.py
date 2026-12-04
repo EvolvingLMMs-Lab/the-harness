@@ -151,7 +151,9 @@ PROTECTED_EVENTS = frozenset({
     "sleep.deferred_ready",
 })
 PROMOTE_USES, PROMOTE_RATE = 1, 0.8
-DEMOTE_USES, DEMOTE_RATE = 3, 0.25
+# A learned node is disabled once at least DEMOTE_USES of its last RECENT_OUTCOMES outcomes are
+# known and fewer than DEMOTE_RATE of them succeeded.
+DEMOTE_USES, DEMOTE_RATE, RECENT_OUTCOMES = 3, 0.25, 10
 
 _FACT_OPS = frozenset({
     "is", "not_is", "in", "not_in", "has", "contains", "matches",
@@ -804,6 +806,25 @@ class Tree:
             self._stats[name] = st
         return st
 
+    def _keeps_failing(self, name: str) -> bool:
+        recent = self._stats.get(name, {}).get("recent") or []
+        return len(recent) >= DEMOTE_USES and sum(recent) / len(recent) < DEMOTE_RATE
+
+    def _restart_changed_records(self, changed: list[dict[str, Any]]) -> None:
+        """A node that is new, enabled again, or given another condition or action is judged
+        on what it does from now on."""
+        restarted = False
+        for node in changed:
+            old = self.node(node["name"])
+            if (
+                old is None
+                or (node.get("enabled", True) and not old.get("enabled", True))
+                or any(node.get(key) != old.get(key) for key in ("when", "do"))
+            ):
+                restarted |= self._stats.get(node["name"], {}).pop("recent", None) is not None
+        if restarted:
+            self._save_stats()
+
     def _merge_runtime_view(self, raw_node: dict[str, Any]) -> dict[str, Any]:
         """Return an in-memory node dict combining pure declarative Git fields with externalized stats."""
         row = deepcopy(raw_node)
@@ -883,6 +904,7 @@ class Tree:
         inside `with tree.batch():`)."""
         paths: list[str] = []
         if changed:
+            self._restart_changed_records(changed)
             for node in changed:
                 write_node_file(self.repo_dir, node)
                 paths.append(f"nodes/{_node_filename(node['name'])}")
@@ -1636,7 +1658,7 @@ class Tree:
 
     def counted(self, name: str, done: bool) -> bool:
         """Record execution outcome in `tree-stats.json`; auto-demote failing non-seed soft nodes
-        (>=3 uses, <25% success) via an explicit Git commit."""
+        (`_keeps_failing`) via an explicit Git commit."""
         demoted = False
         with self._lock:
             node = self.node(name)
@@ -1647,6 +1669,7 @@ class Tree:
                 st["done"] = int(st.get("done") or 0) + 1
             else:
                 st["failed"] = int(st.get("failed") or 0) + 1
+            st["recent"] = [*(st.get("recent") or ()), int(bool(done))][-RECENT_OUTCOMES:]
             node["done"] = st["done"]
             node["failed"] = st["failed"]
 
@@ -1657,8 +1680,7 @@ class Tree:
                 and not is_owner
                 and node.get("enabled", True)
             ):
-                total = int(st["done"]) + int(st["failed"])
-                if total >= DEMOTE_USES and int(st["done"]) / total < DEMOTE_RATE:
+                if self._keeps_failing(name):
                     node["enabled"] = False
                     st["evidence"] = "proposed"
                     node["evidence"] = "proposed"
@@ -1684,7 +1706,7 @@ class Tree:
                 done = int(st.get("done") or 0)
                 failed = int(st.get("failed") or 0)
                 total = done + failed
-                if total >= DEMOTE_USES and done / total < DEMOTE_RATE and node.get("enabled", True):
+                if self._keeps_failing(name) and node.get("enabled", True):
                     node["enabled"] = False
                     st["evidence"] = "proposed"
                     node["evidence"] = "proposed"

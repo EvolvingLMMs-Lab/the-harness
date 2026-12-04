@@ -316,6 +316,75 @@ class TreeTests(TestCase):
         self.assertEqual(audited["promoted"], ["solid"])
         self.assertEqual(tree.node("solid")["evidence"], "effective")
 
+    def _learned(self, tree, name="habit"):
+        tree.evolve(authority="own", op="add", name=name, parent="dispatch",
+                    when={"event": "folder.changed", "place": "repo"}, do={"nothing": True})
+
+    def test_a_long_good_record_does_not_shield_a_node_that_now_keeps_failing(self):
+        from harness_agent.reactions import Tree
+
+        tree = Tree(self.identity)
+        self._learned(tree)
+        for _ in range(100):
+            self.assertFalse(tree.counted("habit", True))
+        failures = 1
+        while not tree.counted("habit", False):
+            failures += 1
+            self.assertLessEqual(failures, 10)
+        self.assertEqual(failures, 8)  # 2 of the last 10 succeeded: under a quarter
+        self.assertFalse(tree.node("habit")["enabled"])
+        self.assertEqual((tree.node("habit")["done"], tree.node("habit")["failed"]), (100, 8))
+
+    def test_a_node_that_fails_now_and_then_stays_enabled(self):
+        from harness_agent.reactions import Tree
+
+        tree = Tree(self.identity)
+        self._learned(tree)
+        for turn in range(60):
+            self.assertFalse(tree.counted("habit", turn % 3 == 0))  # a third succeed
+        self.assertEqual(tree.audit()["demoted"], [])
+        self.assertTrue(tree.node("habit")["enabled"])
+
+    def test_the_recent_record_survives_a_restart(self):
+        from harness_agent.reactions import Tree
+
+        tree = Tree(self.identity)
+        self._learned(tree)
+        tree.counted("habit", False)
+        tree.counted("habit", False)
+        self.assertTrue(Tree(self.identity).counted("habit", False))
+
+    def test_a_repaired_node_starts_a_new_record(self):
+        from harness_agent.reactions import Tree
+
+        def demoted(tree, name):
+            self._learned(tree, name)
+            for _ in range(3):
+                tree.counted(name, False)
+            self.assertFalse(tree.node(name)["enabled"])
+
+        tree = Tree(self.identity)
+        for name, again in (
+            ("by_enable", lambda n: tree.enable(n, authority="own")),
+            ("by_batch", lambda n: tree.evolve(authority="own", op="batch", ops=[{"op": "enable", "name": n}])),
+            ("by_readd", lambda n: (tree.remove(n, authority="own"), self._learned(tree, n))),
+        ):
+            with self.subTest(name):
+                demoted(tree, name)
+                again(name)
+                self.assertEqual(tree.audit()["demoted"], [])
+                self.assertFalse(tree.counted(name, False))
+                self.assertTrue(tree.node(name)["enabled"])
+
+        self._learned(tree, "by_edit")
+        tree.counted("by_edit", False)
+        tree.counted("by_edit", False)
+        tree.edit("by_edit", when={"event": "folder.changed", "place": "other"}, authority="own")
+        self.assertFalse(tree.counted("by_edit", False))
+        tree.counted("by_edit", False)
+        tree.edit("by_edit", about="only the description", authority="own")
+        self.assertTrue(tree.counted("by_edit", False))  # same behavior, same record
+
     def life(self, chat, clock=None):
         from harness_agent.life import Life
 
