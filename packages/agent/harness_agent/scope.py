@@ -37,19 +37,45 @@ _READONLY_CMD_HEADS = frozenset({
     "ls", "dir", "cat", "type", "head", "tail", "less", "more", "wc", "stat", "file",
     "pwd", "rg", "grep", "egrep", "fgrep", "find", "fd", "tree", "which", "where", "readlink",
     "realpath", "du", "df", "echo", "printf", "sort", "uniq", "cut", "tr", "awk", "basename",
-    "dirname", "env", "export", "true", "false", "test", "[", "for", "do", "done", "in",
-    "get-childitem", "get-content", "select-string", "get-item", "test-path", "gci", "gc", "sls",
-    "select-object", "where-object", "sort-object", "measure-object", "format-table", "format-list",
-    "out-string", "write-output", "foreach-object", "%", "?",
+    "dirname", "env", "printenv", "export", "true", "false", "test", "[", "for", "do", "done", "in",
+    "nl", "tac", "rev", "comm", "diff", "cmp", "md5sum", "sha256sum", "cksum",
+    "uname", "whoami", "id", "hostname", "date",
+    "get-childitem", "get-content", "select-string", "get-item", "get-itemproperty", "test-path",
+    "resolve-path", "rvpa", "split-path", "join-path", "get-location", "gl", "get-filehash",
+    "get-command", "gcm", "get-date", "get-process", "gps", "get-member", "gm", "compare-object",
+    "gci", "gc", "sls", "select-object", "select", "where-object", "where", "sort-object",
+    "measure-object", "measure", "format-table", "ft", "format-list", "fl", "out-string",
+    "write-output", "write-host", "foreach-object", "foreach", "%", "?",
 })
-_READONLY_GIT_SUBS = frozenset({
-    "status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "ls-tree",
-    "describe", "tag", "shortlog", "blame", "grep", "remote", "config",
+_READONLY_GIT_ALWAYS = frozenset({
+    "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree",
+    "describe", "shortlog", "blame", "grep", "cat-file", "for-each-ref",
+    "name-rev", "merge-base", "rev-list", "count-objects",
 })
-_WRITE_SHELL_TOKENS = (
-    ">", ">>", "tee ", "sed -i", "perl -i", "rm ", "rmdir ", "del ", "erase ", "mv ", "cp ",
-    "mkdir ", "touch ", "chmod ", "chown ", "set-content", "add-content", "out-file",
-    "new-item", "remove-item", "move-item", "copy-item", "rename-item", "clear-content",
+_READONLY_GIT_SUBS = _READONLY_GIT_ALWAYS | frozenset({"branch", "tag", "remote", "config", "worktree"})
+_WRITE_SHELL_RE = re.compile(
+    r"(?:^|[\s;|&({])(?:"
+    r"tee|rm|rmdir|del|erase|mv|cp|mkdir|touch|chmod|chown|"
+    r"set-content|add-content|out-file|new-item|remove-item|move-item|"
+    r"copy-item|rename-item|clear-content|ri|ni|mi|cpi|rni|sc|ac|clc"
+    r")(?=$|[\s;|&)}])"
+    r"|\b(?:sed|perl)\s+-[^\s]*i"
+    r"|\b(?:sed|perl)\b[^\n]*--in-place\b"
+    r"|\.(?:delete|move|copy|create|writealltext|writeallbytes|appendalltext)\s*\("
+    r"|::(?:delete|move|copy|create|writealltext|writeallbytes|appendalltext)\s*\(",
+    re.I,
+)
+_NULL_REDIR_RE = re.compile(
+    r"(?:^|(?<=\s))(?:\d+|&|\*)?>>?\s*(?:/dev/null|nul:?|\$null|null|&\d+)(?=$|[\s;|&)}])",
+    re.I,
+)
+_PS_IF_WRAPPER_RE = re.compile(
+    r"^if\s*\((?P<cond>.+?)\)\s*\{(?P<then>.+?)\}(?:\s*else\s*\{(?P<else>.+?)\})?$",
+    re.I | re.S,
+)
+_PS_SUBEXPR_WRAPPER_RE = re.compile(
+    r"^[@$]?\((?P<inner>.+)\)(?P<prop>(?:\.[A-Za-z_][A-Za-z0-9_]*)*)$",
+    re.S,
 )
 _PY_WRITE_MODULES = frozenset({"subprocess", "shutil", "ctypes", "urllib", "http", "socket"})
 _PY_WRITE_ATTRS = frozenset({
@@ -337,13 +363,114 @@ def _unwrap_shell_wrapper(text: str) -> str:
     return cur
 
 
-def is_readonly_shell_command(command: str) -> bool:
+def _mask_quoted(text: str) -> str:
+    """Replace characters inside single/double quotes with spaces while preserving string offsets."""
+    masked_chars: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and quote == '"' and i + 1 < n and text[i + 1] == '"':
+                masked_chars.append(" ")
+                masked_chars.append(" ")
+                i += 2
+                continue
+            if ch == quote:
+                masked_chars.append(ch)
+                quote = None
+            else:
+                masked_chars.append(" ")
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            masked_chars.append(ch)
+            i += 1
+            continue
+        masked_chars.append(ch)
+        i += 1
+    return "".join(masked_chars)
+
+
+def _is_readonly_git_command(parts: list[str]) -> bool:
+    """Return True iff tokenized `git` command `parts` (starting with git/git.exe) is strictly read-only."""
+    if not parts:
+        return False
+    head = os.path.basename(parts[0].strip("\"'")).lower()
+    if head not in ("git", "git.exe"):
+        return False
+    sub = ""
+    sub_args: list[str] = []
+    idx = 1
+    while idx < len(parts):
+        tok = parts[idx]
+        if tok in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        sub = tok.lower()
+        sub_args = parts[idx + 1:]
+        break
+    if not sub:
+        return True
+    if sub in _READONLY_GIT_ALWAYS:
+        return True
+    if sub == "worktree":
+        return bool(sub_args) and sub_args[0].lower() == "list"
+    if sub == "branch":
+        mut_flags = {
+            "-d", "-D", "-m", "-M", "-c", "-C", "-u",
+            "--delete", "--move", "--copy", "--set-upstream-to", "--unset-upstream",
+            "--edit-description", "--track", "--no-track",
+        }
+        if any(a in mut_flags or a.startswith("--set-upstream-to=") for a in sub_args):
+            return False
+        list_flags = {
+            "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "-l", "--list",
+            "--show-current", "--contains", "--no-contains", "--merged", "--no-merged",
+            "--format", "--sort", "--color", "--no-color",
+        }
+        has_list_flag = any(
+            a in list_flags or a.startswith(("--format=", "--sort=", "--contains=", "--merged="))
+            for a in sub_args
+        )
+        pos = [a for a in sub_args if not a.startswith("-")]
+        return (not pos) or has_list_flag
+    if sub == "tag":
+        mut_flags = {"-d", "-a", "-s", "-u", "-f", "-m", "--delete", "--annotate", "--sign", "--force"}
+        if any(a in mut_flags for a in sub_args):
+            return False
+        pos = [a for a in sub_args if not a.startswith("-")]
+        has_list = any(a in ("-l", "--list", "-v", "--verify", "--contains", "--merged") for a in sub_args)
+        return (not pos) or has_list
+    if sub == "remote":
+        if not sub_args:
+            return True
+        if all(a in ("-v", "--verbose") for a in sub_args):
+            return True
+        return sub_args[0].lower() in ("show", "get-url")
+    if sub == "config":
+        mut_flags = {"--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit"}
+        if any(a in mut_flags for a in sub_args):
+            return False
+        ro_flags = {"-l", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--show-origin", "--show-scope"}
+        return any(a in ro_flags for a in sub_args)
+    return False
+
+
+def is_readonly_shell_command(command: str, *, _depth: int = 0) -> bool:
     """Conservative check: True when every command segment is strictly read-only inspection."""
+    if _depth > 4:
+        return False
     text = _unwrap_shell_wrapper(str(command or "").strip())
     if not text:
         return False
-    low = text.lower()
-    if any(tok in low for tok in _WRITE_SHELL_TOKENS):
+    masked = _NULL_REDIR_RE.sub(" ", _mask_quoted(text))
+    if ">" in masked or _WRITE_SHELL_RE.search(masked):
         return False
     # Handle `python -c "..."` before splitting on `;` so Python semicolons stay intact.
     top_parts = _split_shell_tokens(text)
@@ -354,16 +481,34 @@ def is_readonly_shell_command(command: str) -> bool:
                 if tok == "-c" and i + 1 < len(top_parts):
                     return _python_snippet_is_readonly(top_parts[i + 1])
             return False
-    segments = [seg.strip() for seg in re.split(r"\s*(?:&&|\|\||;|\|)\s*", text) if seg.strip()]
+    segments = _split_shell_segments(text)
     if not segments:
         return False
     for seg in segments:
-        parts = _split_shell_tokens(seg)
+        seg_clean = _NULL_REDIR_RE.sub(" ", seg).strip()
+        if not seg_clean or seg_clean.startswith("#"):
+            continue
+        # PowerShell `if (<cond>) { <body> } [else { <else> }]` when every branch is read-only.
+        m_if = _PS_IF_WRAPPER_RE.match(seg_clean)
+        if m_if:
+            branches = [m_if.group("cond"), m_if.group("then")]
+            if m_if.group("else"):
+                branches.append(m_if.group("else"))
+            if all(is_readonly_shell_command(b, _depth=_depth + 1) for b in branches):
+                continue
+            return False
+        # PowerShell subexpression `(Get-ChildItem ...).Count` or `@(Test-Path ...)`.
+        m_sub = _PS_SUBEXPR_WRAPPER_RE.match(seg_clean)
+        if m_sub:
+            if is_readonly_shell_command(m_sub.group("inner"), _depth=_depth + 1):
+                continue
+            return False
+        parts = _split_shell_tokens(seg_clean)
         if not parts:
             continue
         head = os.path.basename(parts[0].strip("\"'"))
         head_low = head.lower()
-        if head_low in ("cd", "set-location", "pushd", "popd"):
+        if head_low in ("cd", "set-location", "sl", "pushd", "popd"):
             continue
         if head_low in _READONLY_CMD_HEADS:
             continue
@@ -380,20 +525,8 @@ def is_readonly_shell_command(command: str) -> bool:
             if code_arg is not None and _python_snippet_is_readonly(code_arg):
                 continue
             return False
-        if head_low == "git":
-            sub = ""
-            idx = 1
-            while idx < len(parts):
-                tok = parts[idx]
-                if tok in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
-                    idx += 2
-                    continue
-                if tok.startswith("-"):
-                    idx += 1
-                    continue
-                sub = tok.lower()
-                break
-            if sub in _READONLY_GIT_SUBS:
+        if head_low in ("git", "git.exe"):
+            if _is_readonly_git_command(parts):
                 continue
             return False
         return False
@@ -645,13 +778,14 @@ def _eval_shell_value(expr: str, vars_map: dict[str, str]) -> str:
     return _expand_env_and_vars(s, vars_map)
 
 
-def _split_shell_segments(text: str) -> list[str]:
-    """Split a shell script on top-level newlines, `;`, `&&`, `||`, and `|` while respecting
-    single/double quotes and parenthesized sub-expressions."""
+def _split_shell_segments(text: str, *, include_pipes: bool = True) -> list[str]:
+    """Split a shell script on top-level newlines, `;`, `&&`, `||` (and optionally `|`) while
+    respecting single/double quotes, parenthesized sub-expressions, and curly-braced scriptblocks."""
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
     paren = 0
+    brace = 0
     i = 0
     n = len(text)
     while i < n:
@@ -680,7 +814,17 @@ def _split_shell_segments(text: str) -> list[str]:
             buf.append(ch)
             i += 1
             continue
-        if paren == 0:
+        if ch == "{":
+            brace += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "}" and brace > 0:
+            brace -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if paren == 0 and brace == 0:
             if ch in ("\n", "\r", ";"):
                 seg = "".join(buf).strip()
                 if seg:
@@ -695,7 +839,7 @@ def _split_shell_segments(text: str) -> list[str]:
                 buf = []
                 i += 2
                 continue
-            if ch == "|":
+            if include_pipes and ch == "|":
                 seg = "".join(buf).strip()
                 if seg:
                     segments.append(seg)
@@ -751,33 +895,7 @@ def _extract_paren_subcommands(rhs: str) -> list[str]:
 def _extract_redirections(seg: str, vars_map: dict[str, str]) -> tuple[list[str], str]:
     """Extract non-null output redirection target paths from `seg` outside quotes."""
     targets: list[str] = []
-    # Mask quoted strings before matching redirection operators so '>' inside quotes is ignored.
-    masked_chars: list[str] = []
-    quote: str | None = None
-    i = 0
-    while i < len(seg):
-        ch = seg[i]
-        if quote is not None:
-            if ch == "\\" and quote == '"' and i + 1 < len(seg) and seg[i + 1] == '"':
-                masked_chars.append(" ")
-                masked_chars.append(" ")
-                i += 2
-                continue
-            if ch == quote:
-                masked_chars.append(ch)
-                quote = None
-            else:
-                masked_chars.append(" ")
-            i += 1
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            masked_chars.append(ch)
-            i += 1
-            continue
-        masked_chars.append(ch)
-        i += 1
-    masked = "".join(masked_chars)
+    masked = _mask_quoted(seg)
 
     spans_to_blank: list[tuple[int, int]] = []
     for m in _REDIR_RE.finditer(masked):
@@ -934,10 +1052,11 @@ def _analyze_shell_segments(
         # 4. Purely read-only commands (with no write redirections) emit read targets only.
         if not redir_targets and is_readonly_shell_command(clean_seg):
             saw_path = False
-            for a in args:
-                if a.startswith("-"):
+            for a in _split_shell_tokens(clean_seg)[1:]:
+                tok = a.strip("(){}[],")
+                if not tok or tok.startswith("-"):
                     continue
-                val = _eval_shell_value(a, vars_map)
+                val = _eval_shell_value(tok, vars_map)
                 if _looks_like_abs_path(val):
                     saw_path = True
                     targets.append(ActionTarget(space=table.resolve_path(val, base_dir=cur_cwd), effect="read", path=val))
@@ -1040,7 +1159,7 @@ def _analyze_shell_segments(
                 sub_args = args[j + 1:]
                 break
             git_space = table.resolve_path(git_cwd) if git_cwd else table.default_space
-            if sub in _READONLY_GIT_SUBS and not (sub == "branch" and any(x in ("-D", "-d", "-m", "-M") for x in sub_args)):
+            if _is_readonly_git_command(parts[idx:]):
                 targets.append(ActionTarget(space=git_space, effect="read", path=git_cwd))
             elif sub == "push":
                 targets.append(ActionTarget(space=git_space, effect="send", path=git_cwd))
@@ -1052,12 +1171,15 @@ def _analyze_shell_segments(
                 targets.append(ActionTarget(space=git_space, effect="delete", path=git_cwd, is_cleanup=(sub == "clean")))
             elif sub == "worktree" and sub_args:
                 wt_op = sub_args[0].lower()
-                targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
-                wt_pos = [_eval_shell_value(x, vars_map) for x in sub_args[1:] if not x.startswith("-")]
-                if wt_op == "add" and wt_pos:
-                    targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="change", path=wt_pos[0]))
-                elif wt_op == "remove" and wt_pos:
-                    targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="delete", path=wt_pos[0], is_cleanup=True))
+                if wt_op == "list":
+                    targets.append(ActionTarget(space=git_space, effect="read", path=git_cwd))
+                else:
+                    targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
+                    wt_pos = [_eval_shell_value(x, vars_map) for x in sub_args[1:] if not x.startswith("-")]
+                    if wt_op == "add" and wt_pos:
+                        targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="change", path=wt_pos[0]))
+                    elif wt_op == "remove" and wt_pos:
+                        targets.append(ActionTarget(space=table.resolve_path(wt_pos[0], base_dir=git_cwd), effect="delete", path=wt_pos[0], is_cleanup=True))
             else:
                 targets.append(ActionTarget(space=git_space, effect="change", path=git_cwd))
             continue
@@ -1160,12 +1282,36 @@ def resolve_action_targets(
     cmd = _approval_mod._extract_command(req, inp)
     if cmd:
         unwrapped = _unwrap_shell_wrapper(_approval_mod._strip_shell_prose_payloads(cmd))
-        segments = _split_shell_segments(unwrapped)
+        pipelines = _split_shell_segments(unwrapped, include_pipes=False)
         targets: list[ActionTarget] = []
         vars_map: dict[str, str] = {}
         cwd_state = [base_cwd]
         cwd_stack: list[str] = []
-        _analyze_shell_segments(table, segments, vars_map, cwd_state, cwd_stack, targets)
+        for pipeline in pipelines:
+            stages = _split_shell_segments(pipeline, include_pipes=True)
+            if len(stages) <= 1:
+                _analyze_shell_segments(table, stages, vars_map, cwd_state, cwd_stack, targets)
+                continue
+            piped_spaces: list[Space] = []
+            for stage in stages:
+                stage_targets: list[ActionTarget] = []
+                _analyze_shell_segments(table, [stage], vars_map, cwd_state, cwd_stack, stage_targets)
+                # If a downstream piped stage mutates/deletes without explicit path targets (e.g.
+                # `Get-ChildItem <proj> | ForEach-Object { Remove-Item $_.FullName }` or
+                # `find <proj> | xargs rm`), propagate that effect onto upstream piped spaces.
+                mut_without_explicit = [
+                    t for t in stage_targets
+                    if t.effect != "read" and (t.path is None or t.path == cwd_state[0])
+                ]
+                if piped_spaces and mut_without_explicit:
+                    eff = max((t.effect for t in mut_without_explicit), key=lambda e: _EFFECT_RANK.get(e, 1))
+                    is_clean = any(t.is_cleanup for t in mut_without_explicit)
+                    for sp in piped_spaces:
+                        stage_targets.append(ActionTarget(space=sp, effect=eff, path=sp.root, is_cleanup=is_clean))
+                for t in stage_targets:
+                    if t.space not in piped_spaces and t.space.root:
+                        piped_spaces.append(t.space)
+                targets.extend(stage_targets)
         if not targets:
             base_space = table.resolve_path(base_cwd) if base_cwd else table.default_space
             targets.append(ActionTarget(space=base_space, effect=presented_effect, is_cleanup=(presented_effect == "delete")))

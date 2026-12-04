@@ -639,6 +639,7 @@ class Session:
         self.mode = str(mode or "auto")
         self._job_kind = "owner"
         self.notes = None
+        self.capability_header = None
         self.assemble_context = None
         self._current_action: dict | None = None
         self._turn_injected_nodes: set[str] = set()
@@ -867,62 +868,225 @@ class Session:
             return True
         return self._uses_native_tools()
 
-    def _chat_context_framing(self) -> str:
-        """Pure objective conversation topology (zero domain priors)."""
+    def _registered_life_tools(self) -> set[str]:
+        """Exact set of `life` host tool names currently registered for this session."""
+        return set(self._life_tools().keys())
+
+    def _capability_header(self) -> str:
+        """One-line live runtime capability summary (prefers Life's `SpaceTable + Cap ∩ Norm` SSOT)."""
+        if callable(self.capability_header):
+            try:
+                header = str(self.capability_header() or "").strip()
+                if header:
+                    return header
+            except Exception:
+                pass
+        is_shared = self._is_shared_room()
+        is_commons = self._is_local_trusted_commons()
+        level = str(self.authority or "owner")
+        mode = str(self.mode or "auto")
+        if is_shared:
+            place_label = self.bound_place or (self.place or {}).get("id") or "shared"
+            thing = str((self.place or {}).get("thing") or self.id)
+            where = f"room={place_label}:{thing}"
+            trust = f"local-commons ({level})" if is_commons else f"external-shared ({level})"
+            exec_part = "room/host tools only"
+            mem_write = "chat,global,scoped(shared)" if is_commons else "chat(shared)"
+        else:
+            where = f"chat={self.id} (place:{self.bound_place})" if self.bound_place else f"chat={self.id} (private)"
+            trust = f"private ({level})"
+            if level == "other":
+                exec_part = "room/host tools only"
+                mem_write = "chat(shared)"
+            else:
+                shell_part = "shell/python(read-only)" if mode == "plan" else "shell/python"
+                rights = [shell_part, "workspace"]
+                if "chat" in self._registered_life_tools():
+                    rights.append("sub-window")
+                exec_part = ", ".join(rights)
+                mem_write = "project,global,chat,scoped" if self.bound_place else "global,chat,scoped"
+        return (
+            f"Capabilities: {where} | trust={trust} | mode={mode} "
+            f"| exec={exec_part} | memory_write={mem_write}"
+        )
+
+    def _chat_context_framing(self, registered: set[str] | None = None) -> str:
+        """Pure objective conversation topology (zero domain priors), referencing only active tools."""
+        reg = self._registered_life_tools() if registered is None else registered
         if self.id == "main":
+            wake_verbs = [v for v in ("send", "react") if v in reg]
+            wake_clause = (
+                f"during autonomous wakes, your thinking stays private by default and you call {' / '.join(f'`{v}`' for v in wake_verbs)} only when you deliberately choose to communicate here. "
+                if wake_verbs
+                else "during autonomous wakes, your thinking stays private by default. "
+            )
+            sched_tools = []
+            if "intend" in reg:
+                sched_tools.append("`life__intend(place=..., in_minutes=0)`")
+            if "calendar" in reg:
+                sched_tools.append("`life__calendar(place=...)`")
+            sched_clause = (
+                f" (schedule work there via {' or '.join(sched_tools)}; read-only inspection is allowed here)."
+                if sched_tools
+                else " (read-only inspection is allowed here)."
+            )
             return (
                 "This is your main private conversation with your owner. "
                 "When your owner messages you directly, plain-text replies answer them directly; "
-                "during autonomous wakes, your thinking stays private by default and you call `send` / `react` only when you deliberately choose to communicate here. "
-                "Edits to each connected project folder belong to its own project conversation "
-                "(schedule work there via `life__intend(place=..., in_minutes=0)` or `life__calendar(place=...)`; "
-                "read-only inspection is allowed here)."
+                + wake_clause
+                + "Edits to each connected project folder belong to its own project conversation"
+                + sched_clause
             )
         if self.place is not None and self.place.get("others"):
             return "This is a shared multi-participant conversation."
         if self.bound_place:
-            return (
-                f"This conversation is bound to place {self.bound_place}. "
-                "You may optionally call `life__note_parent(text=...)` whenever you judge an update worth sharing with your parent scope."
+            extra = (
+                " You may optionally call `life__note_parent(text=...)` whenever you judge an update worth sharing with your parent scope."
+                if "note_parent" in reg
+                else ""
             )
+            return f"This conversation is bound to place {self.bound_place}.{extra}"
         return "This is a private conversation with your owner."
+
+    def _format_structured_tool_catalog(self, registered: set[str]) -> str:
+        """Concise dynamic summary of ONLY the `life__*` tools registered for this session."""
+        items: list[str] = []
+        if "state" in registered:
+            items.append("live state (`life__state`, including your behavior tree)")
+        mem_tools = [t for t in ("remember", "forget", "recall") if t in registered]
+        if mem_tools:
+            items.append(f"memory ({', '.join(f'`life__{t}`' for t in mem_tools)})")
+        if "history" in registered:
+            items.append("conversation history (`life__history`)")
+        if "norm" in registered:
+            items.append("scoped per-place collaboration norms (`life__norm`)")
+        if "intend" in registered:
+            items.append("open threads/ideas/intentions (`life__intend`)")
+        if "chat" in registered:
+            items.append("visible new/sub windows (`life__chat`)")
+        if "calendar" in registered:
+            items.append("calendar (`life__calendar`)")
+        if "persona" in registered:
+            items.append("persona (`life__persona`)")
+        if "place_policy" in registered:
+            items.append("place policy (`life__place_policy`)")
+        if "write_artifact" in registered:
+            items.append("artifacts (`life__write_artifact`)")
+        if "open_preview" in registered:
+            items.append("in-app preview (`life__open_preview`)")
+        if "app_update" in registered:
+            items.append("self-update (`life__app_update`)")
+        if "showcase" in registered:
+            items.append("passive showcase (`life__showcase`)")
+        if "feeds" in registered:
+            items.append("world subscriptions (`life__feeds`)")
+        if "commons" in registered:
+            items.append("local multi-agent Commons (`life__commons`)")
+        if "act" in registered and self.place is not None and bool(self.place.get("verbs")):
+            items.append("connected place verbs (`life__act`)")
+        skill_tools = [
+            t for t in ("learn_skill", "run_skill", "read_skill")
+            if t in registered and (t != "read_skill" or self._has_identity_skills())
+        ]
+        if skill_tools:
+            items.append(f"behaviors & skills ({', '.join(f'`life__{t}`' for t in skill_tools)})")
+        if "tree_evolve" in registered:
+            items.append("tree evolution (`life__tree_evolve`)")
+        expr_tools = [t for t in ("send", "react", "set_presence") if t in registered]
+        if expr_tools:
+            items.append(f"explicit expression ({', '.join(f'`life__{t}`' for t in expr_tools)})")
+        return ", ".join(items)
+
+    def _wake_expression_bullet(self, registered: set[str], *, structured: bool, native_agent: bool = False) -> str:
+        """Dynamic internal-thought expression line referencing only active expression tools."""
+        prefix = "life__" if structured else "life."
+        clauses: list[str] = []
+        if "send" in registered:
+            clauses.append(f"`{prefix}send(text=...)` only when you choose to message this conversation")
+        if "react" in registered:
+            clauses.append(f"`{prefix}react(reaction=...)` for a lightweight reaction")
+        if "set_presence" in registered:
+            clauses.append(f"`{prefix}set_presence(text=...)` to update your peripheral status")
+        has_silent = native_agent or ("end_turn_silent" in registered)
+        silent_suffix = (
+            f" (`{'end_turn_silent' if structured else 'life.end_turn_silent'}` is also available for an immediate silent exit)"
+            if has_silent
+            else ""
+        )
+        if clauses:
+            joined = ", ".join(clauses[:-1]) + f", or {clauses[-1]}" if len(clauses) > 1 else clauses[0]
+            return f"- On internal thought continuations (not a direct incoming message), plain text stays private by default; call {joined}{silent_suffix}."
+        return f"- On internal thought continuations (not a direct incoming message), plain text stays private by default{silent_suffix}."
 
     def _native_agent_prompt(self) -> str:
         """Compact static operational framing for native ACP agents (e.g. Codex / Claude Code).
-        States objective Harness role and chat topology with zero domain priors and no XML tags."""
-        return "\n".join([
+        States objective Harness role, chat topology, and ONLY tools actually registered here."""
+        registered = self._registered_life_tools()
+        catalog = self._format_structured_tool_catalog(registered)
+        lines = [
             "You are a persistent autonomous agent in The Harness (an independent peer principal, not a passive CLI tool).",
-            f"- {self._chat_context_framing()}",
+            f"- {self._chat_context_framing(registered)}",
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
-            "- Call the provided `life__*` host tools for live state (including inspecting your behavior tree), memory, open threads/intentions (`life__intend`), visible new/sub windows (`life__chat`), calendar, norms, skills, artifacts, passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent Commons (`life__commons`), tree evolution (`life__tree_evolve`), and explicit expression (`life__send`, `life__react`, `life__set_presence`).",
-            "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what). When learning a reusable task, author a general behavior via `life__learn_skill` (code optional) and mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + `life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with Parallel/Selector); invoke learned behaviors with `life__run_skill` before doing matching work.",
+        ]
+        if catalog:
+            lines.append(f"- Call the provided `life__*` host tools for {catalog}.")
+        if "remember" in registered:
+            if {"learn_skill", "tree_evolve", "run_skill"} & registered:
+                skill_bits: list[str] = []
+                if "learn_skill" in registered:
+                    skill_bits.append("author a general behavior via `life__learn_skill` (code optional)")
+                if "tree_evolve" in registered:
+                    skill_bits.append(
+                        "mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + "
+                        "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with Parallel/Selector)"
+                    )
+                if "run_skill" in registered:
+                    skill_bits.append("invoke learned behaviors with `life__run_skill` before doing matching work")
+                lines.append(
+                    "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what). "
+                    "When learning a reusable task, " + "; ".join(skill_bits) + "."
+                )
+            else:
+                lines.append("- Keep hot memory strictly to concise declarative facts (who/where/what).")
+        lines.extend([
             "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people; `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
-            "- On internal thought continuations (not a direct message from someone), plain text stays private by default; call `life__send(text=...)` only when you choose to message this conversation, `life__react(reaction=...)` for a lightweight reaction, or `life__set_presence(text=...)` to update your peripheral status (`end_turn_silent` is also supported for an immediate silent exit).",
+            self._wake_expression_bullet(registered, structured=True, native_agent=True),
         ])
+        return "\n".join(lines)
 
     def _system_prompt(self) -> str:
-        """Assemble the resident system prompt advertising only tools active in this chat."""
+        """Assemble the resident system prompt advertising ONLY tools actually registered in this chat."""
+        registered = self._registered_life_tools()
+        in_shared = self._is_shared_room() or self.authority == "other"
         if self._uses_native_tools():
-            in_shared = bool(self.place is not None and self.place.get("others"))
+            catalog = self._format_structured_tool_catalog(registered)
             lines = [
                 "You are a persistent autonomous agent (an independent peer principal, not a servile assistant) living in one continuous four-layer loop.",
-                f"- {self._chat_context_framing()}",
+                f"- {self._chat_context_framing(registered)}",
                 "- Your persona (SOUL.md above) genuinely governs your disposition, initiative, restraint, and voice.",
                 "- When answering a direct message from your owner, reply in plain text to communicate directly and end the turn.",
-                "- Call the provided `life__*` host tools directly for live state (`life__state`, including your",
-                "  behavior tree), memory, scoped per-place collaboration norms (`life__norm`), persistent open",
-                "  threads/ideas/intentions (`life__intend`), visible new/sub windows (`life__chat`), calendar, persona, place policy, artifacts,",
-                "  passive showcase (`life__showcase`), world subscriptions (`life__feeds`), local multi-agent",
-                "  Commons (`life__commons`), behaviors & skills (`life__learn_skill`, `life__run_skill`,",
-                "  `life__read_skill`), tree evolution (`life__tree_evolve`), and explicit expression",
-                "  (`life__send`, `life__react`, `life__set_presence`).",
-                "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what).",
-                "  When learning a reusable task, author a general behavior via `life__learn_skill` (code optional)",
-                "  and mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + `life__tree_evolve`",
-                "  `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with",
-                "  Parallel/Selector); invoke learned behaviors with `life__run_skill` before doing matching work.",
             ]
+            if catalog:
+                lines.append(f"- Call the provided `life__*` host tools directly for {catalog}.")
+            if "remember" in registered:
+                if {"learn_skill", "tree_evolve", "run_skill"} & registered:
+                    skill_bits: list[str] = []
+                    if "learn_skill" in registered:
+                        skill_bits.append("author a general behavior via `life__learn_skill` (code optional)")
+                    if "tree_evolve" in registered:
+                        skill_bits.append(
+                            "mount situation-specific rules/gotchas via `life__remember(scope='scoped')` + "
+                            "`life__tree_evolve` `inject` branches (composable across `action`, `chat_place`, `hour`/`weekday`, `chat_others` with Parallel/Selector)"
+                        )
+                    if "run_skill" in registered:
+                        skill_bits.append("invoke learned behaviors with `life__run_skill` before doing matching work")
+                    lines.append(
+                        "- Keep hot memory (`global`/`project`) strictly to concise declarative facts (who/where/what). "
+                        "When learning a reusable task, " + "; ".join(skill_bits) + "."
+                    )
+                else:
+                    lines.append("- Keep hot memory strictly to concise declarative facts (who/where/what).")
             if not in_shared:
                 lines.extend([
                     "- Call `python(code=..., background=false)` when you need to inspect or act on the workspace,",
@@ -935,10 +1099,7 @@ class Session:
                 "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people;",
                 "  `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private",
                 "  continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
-                "- On internal thought continuations (not a direct incoming message), plain text stays private",
-                "  by default — nothing is sent to anyone unless you call `life__send(text=...)` or",
-                "  `life__react(reaction=...)`; `life__set_presence(text=...)` updates your peripheral ambient",
-                "  status (`end_turn_silent` is also available for an immediate silent exit).",
+                self._wake_expression_bullet(registered, structured=True, native_agent=False),
             ])
             if not in_shared and self._has_skill("agents"):
                 lines.append("- Delegate to sub-agents (delegate(...)) inside `python` only for genuinely parallel or isolated long-running work.")
@@ -950,69 +1111,72 @@ class Session:
             ])
         lines = [
             "You are a persistent autonomous agent (an independent principal, not a servile assistant) living in one continuous four-layer loop.",
-            f"- {self._chat_context_framing()}",
+            f"- {self._chat_context_framing(registered)}",
             "- When answering a direct message from your owner, reply in plain text (without XML tags) to communicate directly and end the turn.",
-            "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
-            "  environments, or call resident life tools, write a single <python>...</python> block.",
+        ]
+        if in_shared:
+            lines.append("- When you need to call resident life tools, write a single <python>...</python> block.")
+        else:
+            lines.extend([
+                "- When you need to inspect or act on the workspace, run commands, read/write files, use connected",
+                "  environments, or call resident life tools, write a single <python>...</python> block.",
+            ])
+        lines.extend([
             "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people;",
             "  `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private",
             "  continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
-            "- On internal thought continuations (not a direct incoming message), plain text stays private by default —",
-            "  call life.send(text=...) only when you choose to message this conversation, life.react(reaction=...) for",
-            "  a lightweight reaction, or life.set_presence(text=...) for peripheral status.",
-        ]
-        if self._has_skill("agents"):
+            self._wake_expression_bullet(registered, structured=False, native_agent=False),
+        ])
+        if not in_shared and self._has_skill("agents"):
             lines.append("- Delegate to sub-agents (delegate(...)) only for genuinely parallel or isolated long-running work.")
-        tool_lines = [
-            "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, budget, presence)",
-            '- life.send(text="...") -> explicitly send a message to this conversation during an autonomous wake',
-            '- life.react(reaction="👌", target_seq=None) -> attach a lightweight reaction onto a message here',
-            '- life.set_presence(text="...") -> update or clear your peripheral ambient status (never posts to chat)',
-            '- life.end_turn_silent(reason="") -> end an autonomous turn silently without sending a visible reply',
-            "- life.remember(key, text, scope=None, visibility=None) -> memory dict (keep global/project strictly to concise",
-            '  declarative facts; use scope="scoped" for situation-specific rules/gotchas mounted by Behavior Tree',
-            '  inject branches so they cost 0 tokens when inactive; visibility defaults to "shared", set "private" for',
-            "  confidential owner-only facts; reuse existing keys to update)",
-            "- life.forget(key, scope=None) -> memory dict",
-            '- life.recall(query, limit=8, include_archive=True) -> {"matches": [...]} (search all visible active,',
-            "  overflow, and archived memories scoped to this chat/project)",
+        python_tool_specs: list[tuple[str, str]] = [
+            ("state", "- life.state() -> live runtime state SSOT (proactive_mode, learning_mode, places, tree, intentions, skills, budget, presence)"),
+            ("send", '- life.send(text="...") -> explicitly send a message to this conversation during an autonomous wake'),
+            ("react", '- life.react(reaction="👌", target_seq=None) -> attach a lightweight reaction onto a message here'),
+            ("set_presence", '- life.set_presence(text="...") -> update or clear your peripheral ambient status (never posts to chat)'),
+            ("end_turn_silent", '- life.end_turn_silent(reason="") -> end an autonomous turn silently without sending a visible reply'),
+            (
+                "remember",
+                "- life.remember(key, text, scope=None, visibility=None) -> memory dict (keep global/project strictly to concise\n"
+                '  declarative facts; use scope="scoped" for situation-specific rules/gotchas mounted by Behavior Tree\n'
+                '  inject branches so they cost 0 tokens when inactive; visibility defaults to "shared", set "private" for\n'
+                "  confidential owner-only facts; reuse existing keys to update)",
+            ),
+            ("forget", "- life.forget(key, scope=None) -> memory dict"),
+            (
+                "recall",
+                '- life.recall(query, limit=8, include_archive=True) -> {"matches": [...]} (search all visible active,\n'
+                "  overflow, and archived memories scoped to this chat/project)",
+            ),
+            ("history", '- life.history(query="", limit=8) -> {"matches": [...]} (search recent conversations; empty query lists latest chats)'),
+            ("intend", '- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)'),
+            ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
+            ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
+            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, message_id=None, reaction="")'),
+            ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)'),
+            ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
+            ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),
+            ("place_policy", '- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)'),
+            ("tree_evolve", '- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)'),
+            ("write_artifact", '- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)'),
+            ("open_preview", '- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview'),
+            ("app_update", '- life.app_update(op="status|check|restart", reason="") -> check signed desktop updates or queue an idle restart (requires app.agent_self_update=true)'),
+            ("chat", '- life.chat(op="open|send|read|list|stop|archive", relation="sub|new", title="", prompt="", context="fresh|fork", place=None, isolation="auto|folder|worktree", mode=None, notify_parent="on_all_done", chat=None)'),
+            ("note_parent", '- life.note_parent(text="...") -> post a concise update to this chat\'s immediate parent scope'),
+            ("read_skill", '- life.read_skill(name) -> {"skill": text}'),
+            ("learn_skill", '- life.learn_skill(name, description, body="", code="", test="") -> learn a general behavior (code optional) or self-tested executable skill'),
+            ("run_skill", '- life.run_skill(name, args=None, event=None) -> activate a learned behavior (triggering its Behavior Tree context branches) or run a program skill'),
+            ("act", "- life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space"),
         ]
-        if self.authority != "other":
-            tool_lines.append('- life.history(query="", limit=8) -> {"matches": [...]} (search recent conversations; empty query lists latest chats)')
-        if "intend" in self.extras:
-            tool_lines.append('- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)')
-        if "norm" in self.extras and self.authority != "other":
-            tool_lines.append('- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)')
-        if "calendar" in self.extras:
-            tool_lines.append('- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)')
-        if "commons" in self.extras:
-            tool_lines.append('- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, path="", content="", append=False, message_id=None, reaction="")')
-        if "feeds" in self.extras and self.authority != "other":
-            tool_lines.append('- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)')
-        if "showcase" in self.extras and self.authority != "other":
-            tool_lines.append('- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)')
-        if "persona" in self.extras and self.id == "main" and self.authority == "owner":
-            tool_lines.append('- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)')
-        if "place_policy" in self.extras and self.authority != "other":
-            tool_lines.append('- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)')
-        if "tree_evolve" in self.extras:
-            tool_lines.append('- life.tree_evolve(op="add", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None)')
-        if "write_artifact" in self.extras:
-            tool_lines.append('- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)')
-        if "open_preview" in self.extras and self.authority != "other":
-            tool_lines.append('- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview')
-        if "app_update" in self.extras and self.authority != "other" and not self._is_shared_room():
-            tool_lines.append('- life.app_update(op="status|check|restart", reason="") -> check signed desktop updates or queue an idle restart (requires app.agent_self_update=true)')
-        if "chat" in self.extras and self.authority != "other":
-            tool_lines.append('- life.chat(op="open|send|read|list|stop|archive", relation="sub|new", title="", prompt="", context="fresh|fork", place=None, isolation="auto|folder|worktree", mode=None, notify_parent="on_all_done", chat=None)')
-        if "read_skill" in self.extras and self._has_identity_skills():
-            tool_lines.append('- life.read_skill(name) -> {"skill": text}')
-        if "learn_skill" in self.extras and self.authority != "other":
-            tool_lines.append('- life.learn_skill(name, description, body="", code="", test="") -> learn a general behavior (code optional) or self-tested executable skill')
-        if "run_skill" in self.extras and self.authority != "other":
-            tool_lines.append('- life.run_skill(name, args=None, event=None) -> activate a learned behavior (triggering its Behavior Tree context branches) or run a program skill')
-        if self.place is not None and bool(self.place.get("verbs")):
-            tool_lines.append("- life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space")
+        tool_lines: list[str] = []
+        for tool_name, line in python_tool_specs:
+            if tool_name not in registered:
+                continue
+            if tool_name == "read_skill" and not self._has_identity_skills():
+                continue
+            if tool_name == "act" and not (self.place is not None and bool(self.place.get("verbs"))):
+                continue
+            tool_lines.append(line)
         return "\n".join([
             *lines,
             "",
@@ -1047,6 +1211,9 @@ class Session:
         structured_tools = native_agent or self._uses_native_tools()
         now_ts = self.clock() if callable(getattr(self, "clock", None)) else time.time()
         parts = [f"Current time: {_format_clock_with_day(now_ts)}"]
+        cap_header = self._capability_header()
+        if cap_header:
+            parts.append(cap_header)
         if self._job_kind == "wake":
             persona = (self.identity.persona() or "").strip()
             if persona:
@@ -1270,9 +1437,11 @@ class Session:
 
         if self.authority == "other":
             tools = {k: v for k, v in tools.items() if k in OTHER_AUTHORITY_LIFE_TOOLS}
+        if self.authority != "owner" or self.id != "main":
+            tools.pop("persona", None)
         if self._is_shared_room():
-            tools.pop("open_preview", None)
-            tools.pop("app_update", None)
+            for blocked in ("open_preview", "app_update", "chat", "note_parent", "persona"):
+                tools.pop(blocked, None)
             if self._is_local_trusted_commons() and "commons" in tools:
                 # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
                 # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.

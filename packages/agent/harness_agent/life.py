@@ -3416,6 +3416,62 @@ class Life:
             place_id=space.place_id,
         )
 
+    def _chat_place_row(self, chat: str) -> dict | None:
+        meta = self.chats.meta(chat)
+        row = self.places.get(meta.get("place")).row if meta.get("place") in self.places else None
+        if row is not None and row.get("kind") == "folder" and (meta.get("copy") or {}).get("folder"):
+            row = {**row, "folder": meta["copy"]["folder"]}
+        if row is None and chat == MAIN:
+            try:
+                row = self._home_place_row()
+            except (OSError, ValueError):
+                row = None
+        return row
+
+    def capability_header(self, chat: str) -> str:
+        """One-line live runtime capability summary derived directly from `SpaceTable + Cap ∩ Norm`."""
+        meta = self.chats.meta(chat)
+        scope = self.scope(chat)
+        is_shared = self._is_shared_chat(chat)
+        is_commons = meta.get("place") == "commons"
+        level = self.levels.get(chat, "owner")
+        mode = self._chat_mode(chat)
+
+        if is_shared:
+            place_label = meta.get("place") or "shared"
+            thing = str(meta.get("thing") or chat)
+            where = f"room={place_label}:{thing}"
+            trust = f"local-commons ({level})" if is_commons else f"external-shared ({level})"
+        elif scope.place:
+            where = f"chat={chat} (place:{scope.place})"
+            trust = f"private ({level})"
+        else:
+            where = f"chat={chat} (private)"
+            trust = f"private ({level})"
+
+        if is_shared or level == "other":
+            exec_part = "room/host tools only"
+            mem_write = "chat,global,scoped(shared)" if is_commons else "chat(shared)"
+        else:
+            row = self._chat_place_row(chat)
+            table = self._space_table(chat, row)
+            default_space = table.default_space
+            v_read, _ = self._check_space(chat, default_space, "read", effect="read")
+            v_write, _ = self._check_space(chat, default_space, "edit", effect="change")
+            v_del, _ = self._check_space(chat, default_space, "delete", effect="delete")
+            shell_part = "shell/python(read-only)" if (mode == "plan" or v_write == "refuse") else "shell/python"
+            space_tag = f"{default_space.kind}:{default_space.id or 'home'}(r={v_read},w={v_write},d={v_del})"
+            rights = [shell_part, f"workspace={space_tag}"]
+            if scope.domain == "private" and level != "other":
+                rights.append("sub-window")
+            exec_part = ", ".join(rights)
+            mem_write = "project,global,chat,scoped" if scope.place else "global,chat,scoped"
+
+        return (
+            f"Capabilities: {where} | trust={trust} | mode={mode} "
+            f"| exec={exec_part} | memory_write={mem_write}"
+        )
+
     def _mediate_approval(self, chat, row, request: dict) -> tuple[bool, str]:
         """Single canonical approval mediation pipeline shared by ACP sessions, native
         TaskRun sessions, and background tasks:
@@ -3527,6 +3583,7 @@ class Life:
             session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
                 chat, job_kind=job_kind, native_agent=native_agent
             )
+            session.capability_header = lambda chat=chat: self.capability_header(chat)
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)

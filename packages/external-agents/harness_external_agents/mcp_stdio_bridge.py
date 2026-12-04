@@ -11,10 +11,27 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def _load_endpoint(bridge_file: str, fallback_url: str, fallback_token: str) -> tuple[str, str]:
+    """Resolve current `(url, token)` dynamically from `HARNESS_BRIDGE_FILE` when configured,
+    falling back to static `HARNESS_BRIDGE_URL` / `HARNESS_BRIDGE_TOKEN`."""
+    if bridge_file:
+        with open(bridge_file, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError("invalid bridge endpoint file")
+        url = str(data.get("url") or "").strip()
+        token = str(data.get("token") or "").strip()
+        if not url or not token:
+            raise ValueError("bridge endpoint file missing url or token")
+        return url, token
+    return fallback_url, fallback_token
 
 
 def _rpc(url: str, token: str, payload: dict) -> dict:
@@ -34,6 +51,26 @@ def _rpc(url: str, token: str, payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _rpc_with_reconnect(
+    bridge_file: str, fallback_url: str, fallback_token: str, payload: dict
+) -> dict:
+    """Invoke `_rpc`, transparently retrying once against an updated `bridge_file` if the
+    previous loopback server restarted mid-flight."""
+    url, token = _load_endpoint(bridge_file, fallback_url, fallback_token)
+    try:
+        return _rpc(url, token, payload)
+    except (OSError, urllib.error.URLError, ValueError) as first_exc:
+        if not bridge_file:
+            raise
+        if isinstance(first_exc, urllib.error.HTTPError) and first_exc.code not in (403, 502, 503):
+            raise
+        time.sleep(0.1)
+        new_url, new_token = _load_endpoint(bridge_file, fallback_url, fallback_token)
+        if (new_url, new_token) == (url, token):
+            raise
+        return _rpc(new_url, new_token, payload)
+
+
 def _write(message: dict) -> None:
     line = json.dumps(message, ensure_ascii=False, allow_nan=False) + "\n"
     buf = getattr(sys.stdout, "buffer", None)
@@ -46,12 +83,15 @@ def _write(message: dict) -> None:
 
 
 def main() -> int:
+    bridge_file = os.environ.get("HARNESS_BRIDGE_FILE", "").strip()
     url = os.environ.get("HARNESS_BRIDGE_URL", "").strip()
     token = os.environ.get("HARNESS_BRIDGE_TOKEN", "").strip()
     server_key = os.environ.get("HARNESS_BRIDGE_SERVER", "").strip()
     server_name = os.environ.get("HARNESS_BRIDGE_NAME", "").strip() or "harness-host"
-    if not url or not token:
-        sys.stderr.write(f"{server_name} MCP bridge requires HARNESS_BRIDGE_URL and HARNESS_BRIDGE_TOKEN\n")
+    if not bridge_file and (not url or not token):
+        sys.stderr.write(
+            f"{server_name} MCP bridge requires HARNESS_BRIDGE_FILE or HARNESS_BRIDGE_URL and HARNESS_BRIDGE_TOKEN\n"
+        )
         return 2
 
     def _base_payload(action: str, **extra) -> dict:
@@ -104,7 +144,7 @@ def main() -> int:
 
         if method == "tools/list":
             try:
-                ans = _rpc(url, token, _base_payload("list"))
+                ans = _rpc_with_reconnect(bridge_file, url, token, _base_payload("list"))
                 if ans.get("error"):
                     _write({
                         "jsonrpc": "2.0",
@@ -125,7 +165,9 @@ def main() -> int:
             name = str(params.get("name") or "")
             arguments = params.get("arguments") or {}
             try:
-                ans = _rpc(url, token, _base_payload("call", name=name, arguments=arguments))
+                ans = _rpc_with_reconnect(
+                    bridge_file, url, token, _base_payload("call", name=name, arguments=arguments)
+                )
                 if ans.get("ok"):
                     content = ans.get("content")
                     if not (isinstance(content, list) and content):

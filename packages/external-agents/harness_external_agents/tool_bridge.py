@@ -12,6 +12,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import inspect
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -245,6 +246,31 @@ def session_meta(agent: str, names) -> dict[str, Any]:
     return {"claudeCode": {"options": {"allowedTools": allowed}}}
 
 
+def _write_bridge_file(path: Path, url: str, token: str) -> None:
+    """Atomically persist the live loopback RPC endpoint and token to `path` with owner-only permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"url": url, "token": token}, ensure_ascii=False) + "\n"
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def _cleanup_bridge_file(path: Path | None, token: str) -> None:
+    """Remove `path` only if it still points at this server's token (never clobber a newer restart)."""
+    if path is None or not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("token") == token:
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
 class HostToolServer:
     """Loopback-only authenticated RPC server exposing live in-process `host_tools`
     to the thin `mcp_stdio_bridge.py` subprocess launched by an ACP agent."""
@@ -256,6 +282,7 @@ class HostToolServer:
         on_call: Callable[[str, dict, bool, Any, str | None], None] | None = None,
         max_schema_bytes: int = DEFAULT_MAX_SCHEMA_BYTES,
         max_tool_schema_bytes: int | None = DEFAULT_MAX_TOOL_SCHEMA_BYTES,
+        bridge_file: Path | str | None = None,
     ):
         self._lock = threading.RLock()
         self._tools: dict[str, tuple[str, str, Callable]] = _flatten_tools(host_tools)
@@ -264,6 +291,7 @@ class HostToolServer:
         self._max_tool_schema_bytes = (
             max(256, int(max_tool_schema_bytes)) if max_tool_schema_bytes is not None else None
         )
+        self._bridge_file: Path | None = Path(bridge_file).resolve() if bridge_file is not None else None
         self.token = secrets.token_urlsafe(32)
         self._revoked = threading.Event()
         self._closed = False
@@ -330,6 +358,8 @@ class HostToolServer:
         self.port = int(self._httpd.server_port)
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="acp-host-tools", daemon=True)
         self._thread.start()
+        if self._bridge_file is not None:
+            _write_bridge_file(self._bridge_file, self.url, self.token)
 
     @property
     def url(self) -> str:
@@ -404,18 +434,30 @@ class HostToolServer:
             return {"ok": False, "error": err}
 
     def mcp_server_spec(self, *, name: str = "harness-host") -> dict[str, Any]:
-        """Standard ACP v1 stdio `mcpServers` entry pointing at `mcp_stdio_bridge.py`."""
+        """Standard ACP v1 stdio `mcpServers` entry pointing at `mcp_stdio_bridge.py`.
+
+        When `bridge_file` is configured, `env` stays byte-for-byte invariant across restarts
+        and hibernations so ACP clients reuse a single stable `harness-host` server instead of
+        accumulating duplicate `harness-host_<hash>` bridges."""
         bridge_script = str(Path(__file__).resolve().with_name("mcp_stdio_bridge.py"))
-        return {
-            "name": name,
-            "command": sys.executable,
-            "args": [bridge_script],
-            "env": [
+        if self._bridge_file is not None:
+            env = [
+                {"name": "HARNESS_BRIDGE_FILE", "value": str(self._bridge_file)},
+                {"name": "PYTHONUTF8", "value": "1"},
+                {"name": "PYTHONIOENCODING", "value": "utf-8"},
+            ]
+        else:
+            env = [
                 {"name": "HARNESS_BRIDGE_URL", "value": self.url},
                 {"name": "HARNESS_BRIDGE_TOKEN", "value": self.token},
                 {"name": "PYTHONUTF8", "value": "1"},
                 {"name": "PYTHONIOENCODING", "value": "utf-8"},
-            ],
+            ]
+        return {
+            "name": name,
+            "command": sys.executable,
+            "args": [bridge_script],
+            "env": env,
         }
 
     def close(self) -> None:
@@ -424,6 +466,7 @@ class HostToolServer:
                 return
             self._closed = True
             self._revoked.set()
+        _cleanup_bridge_file(self._bridge_file, self.token)
         try:
             self._httpd.shutdown()
         except Exception:
@@ -459,6 +502,7 @@ class ConnectorBridgeServer:
         read_only: bool = False,
         approve: Callable[[str, str, str], bool] | None = None,
         on_call: Callable[[str, str, dict, bool, Any, str | None], None] | None = None,
+        bridge_file: Path | str | None = None,
     ):
         from harness.sdk import McpToolAccess
 
@@ -469,6 +513,7 @@ class ConnectorBridgeServer:
         self._read_only = bool(read_only)
         self._approve = approve
         self._on_call = on_call
+        self._bridge_file: Path | None = Path(bridge_file).resolve() if bridge_file is not None else None
         self._access: dict[str, Any] = {
             sid: McpToolAccess(
                 {sid: cfg},
@@ -546,6 +591,8 @@ class ConnectorBridgeServer:
         self.port = int(self._httpd.server_port)
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="acp-connector-bridge", daemon=True)
         self._thread.start()
+        if self._bridge_file is not None:
+            _write_bridge_file(self._bridge_file, self.url, self.token)
 
     @property
     def url(self) -> str:
@@ -656,13 +703,19 @@ class ConnectorBridgeServer:
         for server_id in sorted(self._servers):
             # Never collide with Harness's own host bridge name (`harness-host`).
             exposed_name = f"connector-{server_id}" if server_id.lower().startswith("harness-host") else server_id
+            if self._bridge_file is not None:
+                endpoint_env = [{"name": "HARNESS_BRIDGE_FILE", "value": str(self._bridge_file)}]
+            else:
+                endpoint_env = [
+                    {"name": "HARNESS_BRIDGE_URL", "value": self.url},
+                    {"name": "HARNESS_BRIDGE_TOKEN", "value": self.token},
+                ]
             specs.append({
                 "name": exposed_name,
                 "command": sys.executable,
                 "args": [bridge_script],
                 "env": [
-                    {"name": "HARNESS_BRIDGE_URL", "value": self.url},
-                    {"name": "HARNESS_BRIDGE_TOKEN", "value": self.token},
+                    *endpoint_env,
                     {"name": "HARNESS_BRIDGE_SERVER", "value": server_id},
                     {"name": "HARNESS_BRIDGE_NAME", "value": exposed_name},
                     {"name": "PYTHONUTF8", "value": "1"},
@@ -678,6 +731,7 @@ class ConnectorBridgeServer:
             self._closed = True
             self._revoked.set()
             clients = list(self._access.values())
+        _cleanup_bridge_file(self._bridge_file, self.token)
         try:
             self._httpd.shutdown()
         except Exception:

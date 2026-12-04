@@ -722,9 +722,18 @@ class AcpConversationRun:
         )
 
     def _mcp_server_specs(self) -> list[dict[str, Any]]:
-        specs = [self._tool_server.mcp_server_spec()] if self._tool_server is not None else []
+        specs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if self._tool_server is not None:
+            host_spec = self._tool_server.mcp_server_spec()
+            specs.append(host_spec)
+            seen.add(str(host_spec.get("name") or ""))
         if self._connector_bridge is not None:
-            specs.extend(self._connector_bridge.mcp_server_specs())
+            for spec in self._connector_bridge.mcp_server_specs():
+                name = str(spec.get("name") or "")
+                if name and name not in seen:
+                    specs.append(spec)
+                    seen.add(name)
         return specs
 
     def _open_session(self) -> tuple[bool, Any]:
@@ -734,7 +743,11 @@ class AcpConversationRun:
         if self._connector_bridge is not None:
             self._connector_bridge.close()
             self._connector_bridge = None
-        self._tool_server = HostToolServer(self._merged_tools(), on_call=self._on_host_tool_call)
+        self._tool_server = HostToolServer(
+            self._merged_tools(),
+            on_call=self._on_host_tool_call,
+            bridge_file=self.directory / "host-bridge.json",
+        )
         shared = self._peer_pool.get(self.agent, self.argv, self.environment, self.auth_method)
         self._shared_peer = shared
         peer = shared.ensure_peer()
@@ -748,6 +761,7 @@ class AcpConversationRun:
                 read_only=(self.chat_mode == "plan"),
                 approve=self._approve_connector_tool,
                 on_call=self._on_connector_tool_call,
+                bridge_file=self.directory / "connector-bridge.json",
             )
         mcp_servers = self._mcp_server_specs()
         session_meta = self._session_meta()
