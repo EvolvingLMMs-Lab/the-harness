@@ -415,16 +415,25 @@ def _verify_backup_archive(
             f"tree git repository unavailable at {tree_dir}; cannot verify external backup anchor {git_tag!r}"
         )
     if git_timeout_cache:
-        raise ValueError(git_timeout_cache[0])
+        raise ValueError(
+            f"skipped git verification of external backup anchor {git_tag!r} because an earlier "
+            f"git command timed out ({git_timeout_cache[0]})"
+        )
 
     eff_git_timeout = _BACKUP_VERIFY_GIT_TIMEOUT if git_timeout is None else git_timeout
 
     def _git_verify(*git_args: str):
         proc = _run_git(tree_dir, *git_args, check=False, timeout=eff_git_timeout)
         if proc.returncode == 124:
-            msg = f"git command timed out after {eff_git_timeout}s while verifying external backup anchor {git_tag!r}"
+            msg = (
+                f"git command timed out after {eff_git_timeout}s while verifying external backup "
+                f"anchor {git_tag!r}; check for stuck git processes or lock files under tree/.git"
+            )
             if git_timeout_cache is not None and not git_timeout_cache:
-                git_timeout_cache.append(msg)
+                git_timeout_cache.append(
+                    f"git timed out after {eff_git_timeout}s under tree/.git; "
+                    "check for stuck git processes or lock files"
+                )
             raise ValueError(msg)
         return proc
 
@@ -610,7 +619,7 @@ def pending_upgrade_remediation(
             f"(verified backups require a manifest.sha256 digest and an annotated Git tag anchor "
             f"under refs/tags/backup/pre-upgrade-*; unverified backup(s): {reasons}). "
             f"Do not run rollback against an unverified archive; if you need to restore from a "
-            f"legacy backup or pre-upgrade Git tag (git -C {identity_dir / 'tree'} tag -l 'backup/*') "
+            f'legacy backup or pre-upgrade Git tag (git -C "{identity_dir / "tree"}" tag -l "backup/*") '
             f"using the version that created it, first copy the entire identity directory "
             f"({identity_dir}) and verify tree and state file completeness on the copy before "
             f"modifying the original."
@@ -621,7 +630,7 @@ def pending_upgrade_remediation(
             f"(verified backups require a manifest.sha256 digest and an annotated Git tag anchor "
             f"under refs/tags/backup/pre-upgrade-*). "
             f"Before attempting any manual restore or rollback from pre-upgrade Git tags "
-            f"(git -C {identity_dir / 'tree'} tag -l 'backup/*') or an external backup copy, first "
+            f'(git -C "{identity_dir / "tree"}" tag -l "backup/*") or an external backup copy, first '
             f"copy the entire identity directory ({identity_dir}) and verify tree and state file "
             f"completeness on the copy before modifying the original."
         )
@@ -920,13 +929,16 @@ def doctor(identity) -> dict[str, Any]:
                 "head": "",
                 "clean": False,
                 "dirty": [],
-                "error": git_timeout_cache[0],
+                "error": f"skipped git status because an earlier git command timed out ({git_timeout_cache[0]})",
                 "timed_out": True,
             }
         else:
             git_status = git_repo.status(timeout=_BACKUP_VERIFY_GIT_TIMEOUT)
             if git_status.get("timed_out"):
-                git_timeout_cache.append(str(git_status.get("error") or "git status timed out"))
+                git_timeout_cache.append(
+                    f"git status timed out after {_BACKUP_VERIFY_GIT_TIMEOUT}s under tree/.git; "
+                    "check for stuck git processes or lock files"
+                )
         backups = _list_backups(identity.directory, git_timeout_cache=git_timeout_cache)
         exp_epoch = ExperienceStream(identity.directory).epoch()
 
@@ -1110,11 +1122,13 @@ def _assert_confined_ancestors(
 
 _IMMUTABLE_GIT_OBJECT_RE = re.compile(
     r"objects/[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})"
-    r"|objects/pack/pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|rev|bitmap)"
+    r"|objects/pack/pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|rev|bitmap|keep)"
+    r"|objects/pack/multi-pack-index-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:bitmap|rev)"
 )
 _HARDLINK_COMPAT_GIT_INFO_RELS = frozenset({
     "objects/info/packs",
     "objects/info/commit-graph",
+    "objects/pack/multi-pack-index",
 })
 _FORBIDDEN_NON_SELF_CONTAINED_GIT_RELS = (
     "commondir",
@@ -1125,8 +1139,10 @@ _FORBIDDEN_NON_SELF_CONTAINED_GIT_RELS = (
 
 def _is_hardlink_allowed_git_rel(rel_in_git: str) -> bool:
     """Return True ONLY for Git's strictly immutable object/pack files (exact SHA-1/SHA-256 hex
-    lengths) and the two exact `git clone --local` hardlinked info files (`objects/info/packs`,
-    `objects/info/commit-graph`) that Git replaces via lockfile+rename (Option A / W4)."""
+    lengths, including `.keep` lock markers and `multi-pack-index-<hex>.(bitmap|rev)`) and the
+    exact `git clone --local` hardlinked index files (`objects/info/packs`,
+    `objects/info/commit-graph`, `objects/pack/multi-pack-index`) that Git replaces via
+    lockfile+rename (Option A / W4)."""
     return rel_in_git in _HARDLINK_COMPAT_GIT_INFO_RELS or bool(
         _IMMUTABLE_GIT_OBJECT_RE.fullmatch(rel_in_git)
     )
@@ -1807,24 +1823,75 @@ def _save_pre_rollback_safety_snapshot(
 ) -> tuple[str, str | None]:
     """Always preserve the FULL current pre-rollback state (all rollback-scoped target files:
     `tree/manifest.json`, `tree/nodes/*.json`, `maintenance-state.json`, `tree-stats.json`,
-    `experience-meta.json`, etc. + immutable Git tag) before discarding post-upgrade edits (3b / Astra #2)."""
+    `experience-meta.json`, etc. + immutable Git tag) before discarding post-upgrade edits (3b / Astra #2).
+
+    Hardlink & confinement safety (#417):
+    - Verifies `backups` and snapshot paths stay confined strictly within `identity_dir`.
+    - Never copies symlinks, Windows junctions, outside-root targets, OR hardlinked live files
+      (`os.lstat(src).st_nlink > 1`) into `backups/pre-rollback-*/files/` (records skipped
+      hardlinked paths in `manifest.json["skipped_hardlinks"]` so external file contents never leak).
+    - Writes snapshot files atomically via same-dir `mkstemp` + `copyfileobj` + `copystat` + `os.replace`
+      (never `shutil.copy2` directly onto `dst`)."""
+    identity_root = identity_dir.resolve()
+    _assert_confined_ancestors(identity_root, identity_dir, "backups", check_self=True)
     ts = int(time.time())
     snap_name = f"pre-rollback-{clean_id}-{ts}"
     snap_dir = identity_dir / "backups" / snap_name
-    if snap_dir.exists():
+    if snap_dir.exists() or os.path.islink(snap_dir) or _is_windows_junction(snap_dir):
         snap_name = f"{snap_name}-{hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:6]}"
         snap_dir = identity_dir / "backups" / snap_name
+    _assert_confined_ancestors(identity_root, identity_dir, f"backups/{snap_name}", check_self=True)
     snap_dir.mkdir(parents=True, exist_ok=True)
+    if not snap_dir.resolve(strict=False).is_relative_to(identity_root):
+        raise RuntimeError(f"refusing to write pre-rollback snapshot outside identity directory: {snap_name!r}")
+
     current_hashes = _snapshot_rollback_target_hashes(identity_dir, extra_rels=target_rels)
     file_hashes: dict[str, str] = {}
+    skipped_hardlinks: list[str] = []
     for rel in sorted(current_hashes):
-        src = identity_dir / rel
+        try:
+            clean_rel = _normalize_backup_rel(rel)
+        except ValueError:
+            continue
+        _assert_confined_ancestors(identity_root, identity_dir, clean_rel, check_self=False)
+        src = identity_dir / clean_rel
         if os.path.islink(src) or _is_windows_junction(src) or not src.is_file():
             continue
-        dst = snap_dir / "files" / rel
+        try:
+            src_resolved = src.resolve(strict=False)
+            src_stat = os.lstat(src)
+        except OSError:
+            continue
+        if not src_resolved.is_relative_to(identity_root):
+            continue
+        if src_stat.st_nlink > 1:
+            skipped_hardlinks.append(clean_rel)
+            continue
+        dst_rel = f"backups/{snap_name}/files/{clean_rel}"
+        _assert_confined_ancestors(identity_root, identity_dir, dst_rel, check_self=False)
+        dst = identity_dir / dst_rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        file_hashes[rel] = _file_sha256(dst)
+        if not dst.parent.resolve(strict=False).is_relative_to(identity_root):
+            raise RuntimeError(f"refusing to write pre-rollback file outside identity directory: {dst_rel!r}")
+        if os.path.islink(dst):
+            os.unlink(dst)
+        elif _is_windows_junction(dst):
+            os.rmdir(dst)
+        fd, tmp_name = tempfile.mkstemp(prefix=".presnap-", suffix=".tmp", dir=str(dst.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                with src.open("rb") as sfh:
+                    shutil.copyfileobj(sfh, fh)
+            shutil.copystat(src, tmp_path)
+            os.replace(str(tmp_path), str(dst))
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        file_hashes[clean_rel] = _file_sha256(dst)
     tag_name: str | None = None
     if git_repo.is_repo():
         tag_name = f"backup/pre-rollback-{clean_id}-{ts}"
@@ -1833,15 +1900,18 @@ def _save_pre_rollback_safety_snapshot(
         except ValueError:
             tag_name = f"{tag_name}-{hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:6]}"
             git_repo.create_tag(tag_name, message=f"Pre-rollback safety snapshot before rolling back {clean_id}")
+    manifest_body: dict[str, Any] = {
+        "snapshot_id": snap_name,
+        "git_tag": tag_name,
+        "created_at": time.time(),
+        "files": file_hashes,
+    }
+    if skipped_hardlinks:
+        manifest_body["skipped_hardlinks"] = sorted(skipped_hardlinks)
     atomic_write(
         snap_dir / "manifest.json",
         json.dumps(
-            {
-                "snapshot_id": snap_name,
-                "git_tag": tag_name,
-                "created_at": time.time(),
-                "files": file_hashes,
-            },
+            manifest_body,
             ensure_ascii=False,
             indent=2,
             sort_keys=True,

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import logging
 from pathlib import Path
 import threading
 import time
@@ -23,6 +24,12 @@ from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
 from .chats import MAIN
+from .experience import classify_action_signal
+
+_LOG = logging.getLogger(__name__)
+
+DEFAULT_ADOPTION_THRESHOLD = 3
+HABIT_STAGES: tuple[str, ...] = ("proposed", "shadow", "active")
 
 MAINTENANCE_SKILLS: tuple[str, ...] = (
     "builtin.compact_context",
@@ -46,6 +53,178 @@ _COMPACT_MIN_GAIN = 0.05
 _COMPACT_THRESHOLD = 0.70
 _COMPACT_BASE_BACKOFF_SECONDS = 60.0
 _COMPACT_MAX_BACKOFF_SECONDS = 1800.0
+_COMPACT_CONTENTION_BASE_BACKOFF = 2.0
+_COMPACT_CONTENTION_MAX_BACKOFF = 30.0
+
+
+def _derive_proposed_action(cand: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    """Derive a deterministic host-matchable action descriptor from a shadow habit candidate."""
+    explicit = cand.get("proposed_action")
+    if isinstance(explicit, dict) and explicit:
+        out: dict[str, Any] = {}
+        for k in ("skill", "tool", "verb", "branch"):
+            v = str(explicit.get(k) or "").strip()
+            if v:
+                out[k] = v
+        if isinstance(explicit.get("match"), dict) and explicit["match"]:
+            out["match"] = dict(explicit["match"])
+        if out:
+            return out
+    do = spec.get("do") if isinstance(spec.get("do"), dict) else {}
+    if isinstance(do.get("skill"), str) and do["skill"].strip():
+        return {"skill": do["skill"].strip()}
+    if isinstance(do.get("inject"), dict):
+        skills = [str(s).strip() for s in (do["inject"].get("skills") or ()) if str(s).strip()]
+        if skills:
+            return {"skill": skills[0]}
+    when = spec.get("when") if isinstance(spec.get("when"), dict) else {}
+    if isinstance(when.get("action"), str) and when["action"].strip():
+        return {"verb": when["action"].strip()}
+    return {}
+
+
+def _extract_host_tool_tokens(action_row: dict[str, Any]) -> set[str]:
+    """Extract exact host-recorded tool/verb/skill tokens from a persisted `self_action` row
+    (never from free-form model prose)."""
+    tokens: set[str] = set()
+    skill = str(action_row.get("skill") or "").strip()
+    if skill:
+        tokens.add(skill)
+    te = action_row.get("trigger_event") if isinstance(action_row.get("trigger_event"), dict) else {}
+    for k in ("verb", "skill", "tool"):
+        v = str(te.get(k) or "").strip()
+        if v:
+            tokens.add(v)
+    summary = str(action_row.get("action_summary") or "").strip()
+    if summary.startswith("tools:"):
+        raw_list = summary[len("tools:"):].strip()
+        if "(+" in raw_list:
+            raw_list = raw_list.split("(+", 1)[0]
+        for part in raw_list.split(","):
+            tok = part.strip()
+            if tok:
+                tokens.add(tok)
+    return tokens
+
+
+def _action_matches_candidate(action_row: dict[str, Any], cand: dict[str, Any]) -> tuple[bool, str]:
+    """Match a host-verified persisted `self_action` against a shadow habit's `proposed_action` (I4/G2).
+    Never inspects verbal dialogue prose."""
+    if not isinstance(action_row, dict) or not isinstance(cand, dict):
+        return False, ""
+    if action_row.get("kind") != "self_action" or action_row.get("actor") != "self":
+        return False, ""
+    if action_row.get("status") != "completed":
+        return False, ""
+    pa = cand.get("proposed_action")
+    if not isinstance(pa, dict) or not pa:
+        pa = _derive_proposed_action(cand, cand.get("spec") if isinstance(cand.get("spec"), dict) else {})
+    if not pa:
+        return False, ""
+    tokens = _extract_host_tool_tokens(action_row)
+    matched_parts: list[str] = []
+    if pa.get("skill"):
+        want_skill = str(pa["skill"]).strip()
+        if want_skill not in tokens:
+            return False, ""
+        matched_parts.append(f"skill={want_skill}")
+    for key in ("tool", "verb"):
+        if pa.get(key):
+            want_tok = str(pa[key]).strip()
+            if want_tok not in tokens:
+                return False, ""
+            matched_parts.append(f"{key}={want_tok}")
+    if pa.get("branch"):
+        want_branch = str(pa["branch"]).strip()
+        if str(action_row.get("branch") or "").strip() != want_branch:
+            return False, ""
+        matched_parts.append(f"branch={want_branch}")
+    if isinstance(pa.get("match"), dict) and pa["match"]:
+        tool_args = action_row.get("tool_args") if isinstance(action_row.get("tool_args"), dict) else {}
+        trig_ev = action_row.get("trigger_event") if isinstance(action_row.get("trigger_event"), dict) else {}
+        for mk, mv in pa["match"].items():
+            actual = tool_args.get(mk, trig_ev.get(mk))
+            if actual != mv:
+                return False, ""
+        matched_parts.append("match")
+    if not matched_parts:
+        return False, ""
+    return True, ",".join(matched_parts)
+
+
+def _resolve_verified_action_row(
+    entries: list[dict[str, Any]],
+    *,
+    action_id: str | None = None,
+    action_seq: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Strictly resolve an on-disk `ExperienceStream` row by `action_id` and/or `action_seq` (A3).
+
+    When BOTH `action_id` and `action_seq` are supplied, they MUST identify the exact same
+    on-disk row; any mismatch fails closed with `reason='action_identity_mismatch'`."""
+    want_aid = str(action_id or "").strip()
+    want_seq: int | None = None
+    if action_seq is not None and not isinstance(action_seq, bool):
+        try:
+            want_seq = int(action_seq)
+        except (TypeError, ValueError):
+            return None, "unverified_action"
+    if not want_aid and want_seq is None:
+        return None, "unverified_action"
+
+    by_aid: dict[str, dict[str, Any]] = {}
+    by_seq: dict[int, dict[str, Any]] = {}
+    for row in entries:
+        if not isinstance(row, dict):
+            continue
+        aid = str(row.get("action_id") or "").strip()
+        if aid:
+            by_aid[aid] = row
+        if isinstance(row.get("seq"), int):
+            by_seq[int(row["seq"])] = row
+
+    if want_aid and want_seq is not None:
+        row_seq = by_seq.get(want_seq)
+        row_aid = by_aid.get(want_aid)
+        if row_seq is None or row_aid is None or row_seq is not row_aid:
+            return None, "action_identity_mismatch"
+        return row_seq, None
+    if want_aid:
+        row = by_aid.get(want_aid)
+        return (row, None) if row is not None else (None, "unverified_action")
+    row = by_seq.get(want_seq) if want_seq is not None else None
+    return (row, None) if row is not None else (None, "unverified_action")
+
+
+def _derive_provenance_audience(
+    entries: list[dict[str, Any]],
+    source_event_seqs: list[int] | tuple[int, ...],
+) -> tuple[str, str]:
+    """Derive fail-closed `(visibility, source_room)` for a promoted habit's first-fire provenance (A4).
+
+    Defaults to `('private', '')`. Returns `('shared', room)` ONLY if `source_event_seqs` is
+    non-empty, every cited seq exists on disk with `visibility == 'shared'` and
+    `trust != 'private_owner'`, AND all cited rows belong to the exact same `#room`."""
+    seqs = [int(s) for s in (source_event_seqs or ()) if isinstance(s, int) and s > 0]
+    if not seqs:
+        return "private", ""
+    by_seq = {int(r["seq"]): r for r in entries if isinstance(r, dict) and isinstance(r.get("seq"), int)}
+    rooms: set[str] = set()
+    for s in seqs:
+        row = by_seq.get(s)
+        if row is None:
+            return "private", ""
+        if str(row.get("visibility") or "").strip().lower() != "shared":
+            return "private", ""
+        if str(row.get("trust") or "").strip() == "private_owner":
+            return "private", ""
+        place = str(row.get("place") or "").strip()
+        if not place.startswith("#") or len(place) <= 1:
+            return "private", ""
+        rooms.add(place[1:])
+    if len(rooms) != 1:
+        return "private", ""
+    return "shared", next(iter(rooms))
 
 
 def classify_tick_plane(item: dict[str, Any]) -> str:
@@ -135,6 +314,43 @@ def arbitrate_tick(taken_items: list[dict[str, Any]] | tuple[dict[str, Any], ...
     )
 
 
+def _default_compaction_slot() -> dict[str, Any]:
+    return {
+        "last_attempt_at": 0.0,
+        "backoff_until": 0.0,
+        "consecutive_no_gain": 0,
+        "consecutive_contention": 0,
+        "last_discard_reason": "",
+        "last_fill_ratio": 0.0,
+    }
+
+
+def _normalize_compaction_slot(raw: Any) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "last_attempt_at": float(src.get("last_attempt_at") or 0.0),
+        "backoff_until": float(src.get("backoff_until") or 0.0),
+        "consecutive_no_gain": int(src.get("consecutive_no_gain") or 0),
+        "consecutive_contention": int(src.get("consecutive_contention") or 0),
+        "last_discard_reason": str(src.get("last_discard_reason") or ""),
+        "last_fill_ratio": float(src.get("last_fill_ratio") or 0.0),
+    }
+
+
+def _compaction_slot_for(comp: dict[str, Any], chat: str | None) -> dict[str, Any]:
+    """Read-only per-chat compaction backoff lookup (C6).
+
+    Uses `comp['by_chat'][target_chat]` whenever per-chat tracking is active so one busy room's
+    lock contention or no-gain backoff NEVER delays private `MAIN` (or another chat's) compaction.
+    Falls back to top-level legacy fields ONLY when `by_chat` is empty."""
+    target = str(chat or MAIN)
+    by_chat = comp.get("by_chat")
+    if isinstance(by_chat, dict) and by_chat:
+        slot = by_chat.get(target)
+        return _normalize_compaction_slot(slot) if isinstance(slot, dict) else _default_compaction_slot()
+    return _normalize_compaction_slot(comp)
+
+
 def _default_state() -> dict[str, Any]:
     return {
         "cursors": {
@@ -144,10 +360,8 @@ def _default_state() -> dict[str, Any]:
         },
         "processed_event_ids": [],
         "compaction": {
-            "last_attempt_at": 0.0,
-            "backoff_until": 0.0,
-            "consecutive_no_gain": 0,
-            "last_fill_ratio": 0.0,
+            **_default_compaction_slot(),
+            "by_chat": {},
         },
         "conflicts": [],
         "shadow_candidates": [],
@@ -191,14 +405,17 @@ class MaintenanceEngine:
             return base
         cursors = {**base["cursors"], **(raw.get("cursors") if isinstance(raw.get("cursors"), dict) else {})}
         compaction = {**base["compaction"], **(raw.get("compaction") if isinstance(raw.get("compaction"), dict) else {})}
+        raw_by_chat = compaction.get("by_chat") if isinstance(compaction.get("by_chat"), dict) else {}
+        by_chat: dict[str, dict[str, Any]] = {}
+        for cid, cslot in list(raw_by_chat.items())[-64:]:
+            if isinstance(cid, str) and cid and isinstance(cslot, dict):
+                by_chat[cid] = _normalize_compaction_slot(cslot)
         return {
             "cursors": {k: int(v or 0) for k, v in cursors.items()},
             "processed_event_ids": [str(x) for x in (raw.get("processed_event_ids") or ())][-400:],
             "compaction": {
-                "last_attempt_at": float(compaction.get("last_attempt_at") or 0.0),
-                "backoff_until": float(compaction.get("backoff_until") or 0.0),
-                "consecutive_no_gain": int(compaction.get("consecutive_no_gain") or 0),
-                "last_fill_ratio": float(compaction.get("last_fill_ratio") or 0.0),
+                **_normalize_compaction_slot(compaction),
+                "by_chat": by_chat,
             },
             "conflicts": list(raw.get("conflicts") or ())[-100:],
             "shadow_candidates": list(raw.get("shadow_candidates") or ())[-60:],
@@ -243,12 +460,16 @@ class MaintenanceEngine:
 
     def _has_habit_evidence(self, after_seq: int) -> bool:
         """Objective check: whether at least 2 anchored non-maintenance business entries exist
-        since the last `evolve_tree` cursor (or a pending shadow candidate is ready for evaluation)."""
+        since the last `evolve_tree` cursor, excluding `transport_receipt`-only deliveries (I3/G3)."""
         try:
             entries = self.life.experience.uncurated_business_entries(after_seq=after_seq)
         except Exception:
             return False
-        return len(entries) >= 2
+        eligible = [
+            e for e in entries
+            if str(e.get("signal_kind") or "").strip().lower() != "transport_receipt"
+        ]
+        return len(eligible) >= 2
 
     def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict[str, Any]:
         """Objective Blackboard measurements for Plane 4 (`self_maintenance`)."""
@@ -260,7 +481,8 @@ class MaintenanceEngine:
         except Exception:
             uncurated = 0
         fill_ratio = self._estimate_context_fill_ratio(chat)
-        backoff_until = float(comp.get("backoff_until") or 0.0)
+        slot = _compaction_slot_for(comp, chat)
+        backoff_until = float(slot.get("backoff_until") or 0.0)
         return {
             "context_fill_ratio": fill_ratio,
             "compacting": bool(self._compacting),
@@ -270,22 +492,32 @@ class MaintenanceEngine:
         }
 
     def shadow_habits_context(self) -> str:
-        """Render active `shadow`/`proposed` habit candidates for Plane 2 (`shadow_habits` provider)."""
+        """Render active `proposed`/`shadow` habit candidates for Plane 2 (`shadow_habits` provider,
+        `chat_others == False` only; zero noise in shared rooms)."""
         st = self.state_snapshot()
         active = [
             c for c in st.get("shadow_candidates") or ()
-            if isinstance(c, dict) and c.get("status") in ("proposed", "shadow")
+            if isinstance(c, dict)
+            and str(c.get("stage") or c.get("status") or "").strip().lower() in ("proposed", "shadow")
         ]
         if not active:
             return ""
-        lines = ["Shadow habit candidates (proposed; host-verified adoption required before promotion):"]
+        lines = ["Shadow habit candidates (proposed/shadow; host-verified adoption or owner confirmation required before active promotion):"]
         for c in active[-8:]:
             cid = str(c.get("id") or "")
             name = str(c.get("name") or "candidate")
             about = str(c.get("about") or "").strip()
+            stage = str(c.get("stage") or c.get("status") or "shadow")
             seqs = c.get("source_event_seqs") or []
             adoptions = len(c.get("adoptions") or ())
-            lines.append(f"- [{cid} | {c.get('status')} | adoptions={adoptions} | seqs={seqs}] {name}: {about}")
+            threshold = max(1, int(c.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
+            has_ext = bool(c.get("has_external_signal", True))
+            gate_note = (
+                f"adoptions={adoptions}/{threshold}"
+                if has_ext
+                else "awaiting_owner_confirmation (no external goal signal)"
+            )
+            lines.append(f"- [{cid} | {stage} | {gate_note} | seqs={seqs}] {name}: {about}")
         return "\n".join(lines)
 
     def _record_maintenance_ledger(
@@ -433,6 +665,7 @@ class MaintenanceEngine:
     ) -> dict[str, Any]:
         """`builtin.compact_context` (I1 explicit exception + G5 epoch CAS + G12 debounce backoff)."""
         ts = float(self.life.clock() if now is None else now)
+        chat_key = str(chat or MAIN)
         with self._lock:
             if self._compacting and not emergency:
                 return {"ok": False, "end": "refused", "status": "already_compacting"}
@@ -440,7 +673,8 @@ class MaintenanceEngine:
                 return {"ok": False, "end": "refused", "status": "chat_busy"}
             with file_lock(self._lock_path):
                 st = self._read_state_unlocked()
-                backoff_until = float(st["compaction"].get("backoff_until") or 0.0)
+                slot = _compaction_slot_for(st["compaction"], chat_key)
+                backoff_until = float(slot.get("backoff_until") or 0.0)
                 if not emergency and ts < backoff_until:
                     return {
                         "ok": False,
@@ -459,10 +693,61 @@ class MaintenanceEngine:
             sess = self.life._session(chat)
             result = sess.compact(instructions)
             if result.get("discarded_concurrent_turn"):
+                discard_reason = str(result.get("discard_reason") or "concurrent_turn")
+                lock_wait_s = float(result.get("lock_wait_seconds") or 0.0)
+                lock_attempts = int(result.get("lock_attempts") or 1)
+                with self._lock, file_lock(self._lock_path):
+                    st = self._read_state_unlocked()
+                    comp = st["compaction"]
+                    by_chat = comp.setdefault("by_chat", {})
+                    slot = _compaction_slot_for(comp, chat_key)
+                    slot["last_attempt_at"] = ts
+                    slot["last_discard_reason"] = discard_reason
+                    streak = int(slot.get("consecutive_contention") or 0) + 1
+                    slot["consecutive_contention"] = streak
+                    if not emergency:
+                        delay = min(
+                            _COMPACT_CONTENTION_MAX_BACKOFF,
+                            _COMPACT_CONTENTION_BASE_BACKOFF * (2 ** min(streak - 1, 4)),
+                        )
+                        slot["backoff_until"] = max(float(slot.get("backoff_until") or 0.0), ts + delay)
+                    by_chat[chat_key] = slot
+                    # Mirror latest slot onto top-level compaction fields for backward-compat observability.
+                    for k in ("last_attempt_at", "backoff_until", "consecutive_no_gain", "consecutive_contention", "last_discard_reason", "last_fill_ratio"):
+                        comp[k] = slot[k]
+                    self._write_state_unlocked(st)
+                    backoff_out = float(slot["backoff_until"])
+                _LOG.info(
+                    "compact_context discarded (%s) chat=%s epoch=%s wait=%.4fs attempts=%d streak=%d backoff_until=%.1f",
+                    discard_reason,
+                    chat,
+                    new_epoch,
+                    lock_wait_s,
+                    lock_attempts,
+                    streak,
+                    backoff_out,
+                )
+                self._record_maintenance_ledger(
+                    chat=chat,
+                    skill="builtin.compact_context",
+                    status="handled",
+                    outcome=(
+                        f"compact_context skipped ({discard_reason}; wait={lock_wait_s:.3f}s, "
+                        f"attempts={lock_attempts}, streak={streak}"
+                        + (f", backoff={max(0.0, backoff_out - ts):.1f}s" if backoff_out > ts else "")
+                        + ")"
+                    ),
+                    branch=branch or "context_compaction",
+                )
                 return {
                     "ok": False,
                     "end": "done",
                     "status": "discarded_concurrent_turn",
+                    "discard_reason": discard_reason,
+                    "lock_wait_seconds": lock_wait_s,
+                    "lock_attempts": lock_attempts,
+                    "consecutive_contention": streak,
+                    "backoff_until": backoff_out,
                     "compacted": False,
                     "epoch": new_epoch,
                     "emergency": emergency,
@@ -484,21 +769,28 @@ class MaintenanceEngine:
             with self._lock, file_lock(self._lock_path):
                 st = self._read_state_unlocked()
                 comp = st["compaction"]
-                comp["last_attempt_at"] = ts
-                comp["last_fill_ratio"] = after_fill
+                by_chat = comp.setdefault("by_chat", {})
+                slot = _compaction_slot_for(comp, chat_key)
+                slot["last_attempt_at"] = ts
+                slot["last_fill_ratio"] = after_fill
                 if needs_backoff and not emergency:
-                    n = int(comp.get("consecutive_no_gain") or 0) + 1
+                    n = int(slot.get("consecutive_no_gain") or 0) + 1
                     delay = min(_COMPACT_MAX_BACKOFF_SECONDS, _COMPACT_BASE_BACKOFF_SECONDS * (2 ** (n - 1)))
-                    comp["consecutive_no_gain"] = n
-                    comp["backoff_until"] = max(float(comp.get("backoff_until") or 0.0), ts + delay)
+                    slot["consecutive_no_gain"] = n
+                    slot["backoff_until"] = max(float(slot.get("backoff_until") or 0.0), ts + delay)
                 elif emergency and not real_reduction:
                     # C3: An emergency compaction that gained nothing MUST keep any armed backoff intact.
                     pass
                 else:
-                    comp["consecutive_no_gain"] = 0
-                    comp["backoff_until"] = 0.0
+                    slot["consecutive_no_gain"] = 0
+                    slot["consecutive_contention"] = 0
+                    slot["last_discard_reason"] = ""
+                    slot["backoff_until"] = 0.0
+                by_chat[chat_key] = slot
+                for k in ("last_attempt_at", "backoff_until", "consecutive_no_gain", "consecutive_contention", "last_discard_reason", "last_fill_ratio"):
+                    comp[k] = slot[k]
                 self._write_state_unlocked(st)
-                backoff_out = float(comp["backoff_until"])
+                backoff_out = float(slot["backoff_until"])
             ledger_status = "completed" if compacted else "handled"
             outcome = (
                 f"compacted {int(result.get('messages') or 0)} messages (epoch={new_epoch}, "
@@ -984,10 +1276,18 @@ class MaintenanceEngine:
             if not seqs or any(s not in on_disk_by_seq for s in seqs):
                 rejected.append({"name": name, "reason": "unanchored_source_event_seqs", "source_event_seqs": seqs})
                 continue
+            # I3 / G3: Repeated transport_receipt-only deliveries NEVER compile habits!
+            cited_rows = [on_disk_by_seq[s] for s in seqs]
+            if all(str(r.get("signal_kind") or "").strip().lower() == "transport_receipt" for r in cited_rows):
+                rejected.append({"name": name, "reason": "transport_receipt_only", "source_event_seqs": seqs})
+                continue
             # I4 / G2: Offline evolution NEVER self-promotes directly to active!
-            if str(cand.get("target_status") or "").strip().lower() == "active" and not cand.get("owner_approved"):
+            req_stage = str(cand.get("stage") or cand.get("target_status") or "shadow").strip().lower()
+            if req_stage == "active":
                 rejected.append({"name": name, "reason": "self_promotion_forbidden"})
                 continue
+            if req_stage not in ("proposed", "shadow"):
+                req_stage = "shadow"
             # I2: Hard invariant nodes are strictly immutable to offline maintenance.
             existing_node = self.life.tree.node(name) if name else None
             if existing_node is not None and existing_node.get("invariant") == "hard":
@@ -1015,15 +1315,26 @@ class MaintenanceEngine:
             if not self.life.experience.verify_epoch(epoch_read):
                 return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": staged, "rejected": rejected}
             cid = f"shd-{sha256(f'{name}|{op}|{seqs}')[:10]}"
+            has_ext_signal = bool(cand.get("has_external_signal", True)) and not bool(
+                cand.get("requires_owner_confirmation")
+            )
+            threshold = max(1, int(cand.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
+            proposed_action = _derive_proposed_action(cand, preview_kw)
             record = {
                 "id": cid,
                 "name": name,
                 "op": op,
                 "about": str(cand.get("about") or name),
                 "spec": preview_kw,
-                "status": "shadow",
+                "stage": req_stage,
+                "status": req_stage,
+                "has_external_signal": has_ext_signal,
+                "promotion_threshold": threshold,
+                "proposed_action": proposed_action,
                 "source_event_seqs": seqs,
                 "adoptions": [],
+                "adoption_event_ids": [],
+                "first_fire_reported": False,
                 "preview": {
                     "replayed": int(preview_res.get("replayed") or 0) if isinstance(preview_res, dict) else 0,
                 },
@@ -1067,3 +1378,451 @@ class MaintenanceEngine:
             "staged": staged,
             "rejected": rejected,
         }
+
+    def reconcile_shadow_adoption(
+        self,
+        *,
+        action: dict[str, Any] | None = None,
+        action_id: str | None = None,
+        action_seq: int | None = None,
+        source_event_id: str | None = None,
+        signal_kind: str | None = None,
+        signal_source: str = "host",
+        auto_promote: bool = True,
+        chat: str = MAIN,
+    ) -> dict[str, Any]:
+        """Host-matched shadow habit adoption counting (I4 / G2 / G9).
+
+        - Strictly verifies the executed action exists on disk in `ExperienceStream` as a
+          host-recorded `kind='self_action'`, `actor='self'`, `status='completed'` row.
+        - Rejects verbal model self-reports (`signal_source='model_self_report'`) and
+          `transport_receipt`-only entries (requires external `goal_completion`).
+        - Deduplicates adoptions idempotently by `source_event_id` (crash-safe, G9).
+        - Keeps habits with `has_external_signal=False` in `shadow` awaiting owner confirmation.
+        - Auto-promotes `has_external_signal=True` habits via the L4 `promote_shadow_candidate`
+          gate once `adoption_count >= promotion_threshold` (default 3)."""
+        clean_sig_src = str(signal_source or "host").strip().lower()
+        if clean_sig_src == "model_self_report":
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": "verbal_self_report_rejected",
+                "matched": [],
+                "promoted": [],
+            }
+
+        # Resolve canonical on-disk ActionLedger row strictly (A3: action_id + seq MUST co-match).
+        entries = self.life.experience.entries()
+        want_aid = str(action_id or (action.get("action_id") if isinstance(action, dict) else "") or "").strip()
+        want_seq = action_seq if action_seq is not None else (
+            action.get("seq") if isinstance(action, dict) and isinstance(action.get("seq"), int) else None
+        )
+        disk_row, resolve_err = _resolve_verified_action_row(
+            entries,
+            action_id=want_aid or None,
+            action_seq=want_seq,
+        )
+        if disk_row is None:
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": resolve_err or "unverified_action",
+                "matched": [],
+                "promoted": [],
+            }
+        if disk_row.get("kind") != "self_action" or disk_row.get("actor") != "self":
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": "verbal_self_report_rejected",
+                "matched": [],
+                "promoted": [],
+            }
+        if disk_row.get("status") != "completed":
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": "action_not_completed",
+                "matched": [],
+                "promoted": [],
+            }
+
+        # A2: Classify strictly from the verified on-disk ledger row.
+        # NEVER allow a caller-supplied `signal_kind='goal_completion'` argument to upgrade a
+        # `transport_receipt` or unclassified disk row!
+        disk_signal = classify_action_signal(disk_row)
+        if signal_kind is not None and str(signal_kind).strip().lower() == "transport_receipt":
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": "transport_receipt_not_goal_completion",
+                "signal_kind": "transport_receipt",
+                "matched": [],
+                "promoted": [],
+            }
+        if disk_signal != "goal_completion":
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": "transport_receipt_not_goal_completion" if disk_signal == "transport_receipt" else "missing_goal_completion",
+                "signal_kind": disk_signal,
+                "matched": [],
+                "promoted": [],
+            }
+
+        disk_seq = int(disk_row["seq"])
+        disk_aid = str(disk_row.get("action_id") or "").strip()
+        row_key = f"seq:{disk_seq}|{disk_aid}"
+        dedupe_id = str(
+            source_event_id
+            or disk_row.get("source_id")
+            or disk_aid
+            or f"seq:{disk_seq}"
+        ).strip()
+
+        matched: list[dict[str, Any]] = []
+        ready_to_promote: list[str] = []
+        now_ts = float(self.life.clock())
+
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            dirty = False
+            for cand in st["shadow_candidates"]:
+                if not isinstance(cand, dict):
+                    continue
+                stage = str(cand.get("stage") or cand.get("status") or "").strip().lower()
+                if stage not in ("proposed", "shadow"):
+                    continue
+                is_match, matched_by = _action_matches_candidate(disk_row, cand)
+                if not is_match:
+                    continue
+                cid = str(cand.get("id") or "")
+                adoptions = list(cand.get("adoptions") or ())
+                seen_ids = set(str(x) for x in (cand.get("adoption_event_ids") or ()))
+                seen_row_keys: set[str] = set()
+                seen_seqs: set[int] = set()
+                seen_aids: set[str] = set()
+                for a in adoptions:
+                    if not isinstance(a, dict):
+                        continue
+                    if a.get("source_event_id"):
+                        seen_ids.add(str(a["source_event_id"]))
+                    if a.get("row_key"):
+                        seen_row_keys.add(str(a["row_key"]))
+                    if isinstance(a.get("seq"), int):
+                        a_seq = int(a["seq"])
+                        a_aid = str(a.get("action_id") or "").strip()
+                        seen_seqs.add(a_seq)
+                        seen_row_keys.add(f"seq:{a_seq}|{a_aid}")
+                    if a.get("action_id"):
+                        seen_aids.add(str(a["action_id"]).strip())
+                has_ext = bool(cand.get("has_external_signal", True))
+                threshold = max(1, int(cand.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
+                if not has_ext:
+                    # I4/G2: Habits without external completion signals stay in shadow awaiting owner confirmation.
+                    if stage == "proposed":
+                        cand["stage"] = "shadow"
+                        cand["status"] = "shadow"
+                        dirty = True
+                    cand["awaiting_owner_confirmation"] = True
+                    matched.append({
+                        "id": cid,
+                        "name": cand.get("name"),
+                        "stage": "shadow",
+                        "adoption_count": len(adoptions),
+                        "required": threshold,
+                        "awaiting_owner_confirmation": True,
+                        "deduplicated": False,
+                    })
+                    continue
+                is_dup = (
+                    dedupe_id in seen_ids
+                    or row_key in seen_row_keys
+                    or disk_seq in seen_seqs
+                    or (bool(disk_aid) and disk_aid in seen_aids)
+                )
+                if is_dup:
+                    matched.append({
+                        "id": cid,
+                        "name": cand.get("name"),
+                        "stage": stage,
+                        "adoption_count": len(adoptions),
+                        "required": threshold,
+                        "deduplicated": True,
+                    })
+                    continue
+                adoptions.append({
+                    "source_event_id": dedupe_id,
+                    "row_key": row_key,
+                    "action_id": disk_aid,
+                    "seq": disk_seq,
+                    "signal_kind": "goal_completion",
+                    "host_verified": True,
+                    "matched_by": matched_by,
+                    "time": now_ts,
+                })
+                seen_ids.add(dedupe_id)
+                cand["adoptions"] = adoptions
+                cand["adoption_event_ids"] = sorted(seen_ids)
+                cand["stage"] = "shadow"
+                cand["status"] = "shadow"
+                dirty = True
+                matched.append({
+                    "id": cid,
+                    "name": cand.get("name"),
+                    "stage": "shadow",
+                    "adoption_count": len(adoptions),
+                    "required": threshold,
+                    "deduplicated": False,
+                })
+                if auto_promote and len(adoptions) >= threshold:
+                    ready_to_promote.append(cid)
+            if dirty:
+                self._write_state_unlocked(st)
+
+        promoted: list[dict[str, Any]] = []
+        for cid in ready_to_promote:
+            pres = self.promote_shadow_candidate(cid, authority="own", chat=chat)
+            if pres.get("ok") and pres.get("status") == "promoted":
+                promoted.append(pres)
+
+        return {
+            "ok": True,
+            "status": "reconciled",
+            "source_event_id": dedupe_id,
+            "matched": matched,
+            "promoted": promoted,
+        }
+
+    def promote_shadow_candidate(
+        self,
+        candidate_id_or_name: str,
+        *,
+        authority: str = "own",
+        confirm: bool = False,
+        chat: str = MAIN,
+    ) -> dict[str, Any]:
+        """L4 No-Self-Promotion Gate (I4 / G2 / A3 / A4): promote a `proposed`/`shadow` habit
+        candidate to `active` ONLY when either:
+        (a) `authority == 'owner'` explicitly confirms it, OR
+        (b) `has_external_signal` is True AND `>= promotion_threshold` (default 3) UNIQUE
+            on-disk host-verified `goal_completion` `ExperienceStream` rows matching the
+            candidate's current action/spec have been recorded.
+
+        Refuses fail-closed in all other cases."""
+        target = str(candidate_id_or_name or "").strip()
+        if not target:
+            return {"ok": False, "status": "refused", "reason": "missing_candidate_id"}
+        eff_auth = str(authority or "own").strip().lower()
+        is_owner_confirm = (eff_auth == "owner" and bool(confirm))
+
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            cand = next(
+                (
+                    c for c in st["shadow_candidates"]
+                    if isinstance(c, dict) and (c.get("id") == target or c.get("name") == target)
+                ),
+                None,
+            )
+            if cand is None:
+                return {"ok": False, "status": "refused", "reason": "candidate_not_found", "target": target}
+            cur_stage = str(cand.get("stage") or cand.get("status") or "shadow").strip().lower()
+            if cur_stage == "active":
+                return {
+                    "ok": True,
+                    "status": "already_active",
+                    "id": cand["id"],
+                    "name": cand["name"],
+                    "stage": "active",
+                }
+            cand_copy = dict(cand)
+
+        has_ext = bool(cand_copy.get("has_external_signal", True))
+        threshold = max(1, int(cand_copy.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
+        all_entries = self.life.experience.entries()
+
+        if is_owner_confirm:
+            promoted_by = "owner"
+        else:
+            if not has_ext:
+                return {
+                    "ok": False,
+                    "status": "refused",
+                    "reason": "requires_owner_confirmation",
+                    "id": cand_copy["id"],
+                    "name": cand_copy["name"],
+                    "stage": cur_stage,
+                }
+            # A3 defense-in-depth: re-verify every stored adoption strictly against on-disk
+            # ExperienceStream (strict action_id+seq co-match, goal_completion classification,
+            # live candidate action match, and unique canonical on-disk row identity!).
+            verified_ids: set[str] = set()
+            verified_row_keys: set[tuple[int, str]] = set()
+            verified_seqs: set[int] = set()
+            verified_aids: set[str] = set()
+            for ad in cand_copy.get("adoptions") or ():
+                if not isinstance(ad, dict) or not ad.get("host_verified"):
+                    continue
+                if str(ad.get("signal_kind") or "").strip().lower() != "goal_completion":
+                    continue
+                ev_id = str(ad.get("source_event_id") or "").strip()
+                if not ev_id or ev_id in verified_ids:
+                    continue
+                disk_row, _ = _resolve_verified_action_row(
+                    all_entries,
+                    action_id=str(ad.get("action_id") or "").strip() or None,
+                    action_seq=ad.get("seq") if isinstance(ad.get("seq"), int) else None,
+                )
+                if disk_row is None or disk_row.get("kind") != "self_action" or disk_row.get("actor") != "self":
+                    continue
+                if disk_row.get("status") != "completed":
+                    continue
+                if classify_action_signal(disk_row) != "goal_completion":
+                    continue
+                is_match, _ = _action_matches_candidate(disk_row, cand_copy)
+                if not is_match:
+                    continue
+                r_seq = int(disk_row["seq"])
+                r_aid = str(disk_row.get("action_id") or "").strip()
+                r_key = (r_seq, r_aid)
+                if r_key in verified_row_keys or r_seq in verified_seqs or (r_aid and r_aid in verified_aids):
+                    continue
+                verified_ids.add(ev_id)
+                verified_row_keys.add(r_key)
+                verified_seqs.add(r_seq)
+                if r_aid:
+                    verified_aids.add(r_aid)
+            if len(verified_row_keys) < threshold:
+                return {
+                    "ok": False,
+                    "status": "refused",
+                    "reason": "insufficient_goal_bound_adoptions",
+                    "id": cand_copy["id"],
+                    "name": cand_copy["name"],
+                    "stage": cur_stage,
+                    "adoption_count": len(verified_row_keys),
+                    "required": threshold,
+                }
+            promoted_by = "goal_completion"
+
+        # Compile candidate spec into live Behavior Tree with active stage & origin provenance.
+        spec = dict(cand_copy.get("spec") or {})
+        node_name = str(spec.get("name") or cand_copy.get("name") or "").strip()
+        op = str(cand_copy.get("op") or "add").strip().lower()
+        seqs = [int(s) for s in (cand_copy.get("source_event_seqs") or ()) if isinstance(s, int) and s > 0]
+        prov_vis, prov_room = _derive_provenance_audience(all_entries, seqs)
+        now_ts = float(self.life.clock())
+        origin_meta = {
+            "by": "owner" if promoted_by == "owner" else "agent",
+            "promoted_from": str(cand_copy["id"]),
+            "promoted_by": promoted_by,
+            "source_event_seqs": seqs,
+            "provenance_visibility": prov_vis,
+            **({"provenance_source_room": prov_room} if prov_room else {}),
+            "promoted_at": now_ts,
+        }
+        skills_map = {s["name"]: s for s in self.life.learning.skills()}
+        existing_node = self.life.tree.node(node_name) if node_name else None
+        if existing_node is not None and str(existing_node.get("stage") or "active") in ("proposed", "shadow"):
+            tree_res = self.life.tree.evolve(
+                authority="owner" if promoted_by == "owner" else "own",
+                op="edit",
+                name=node_name,
+                about=spec.get("about"),
+                when=spec.get("when"),
+                do=spec.get("do"),
+                kind=spec.get("kind"),
+                policy=spec.get("policy"),
+                decorator=spec.get("decorator"),
+                stage="active",
+                l4_verified_promotion=True,
+                skills=skills_map,
+                places=self.life.places,
+                origin=origin_meta,
+            )
+        else:
+            tree_res = self.life.tree.evolve(
+                authority="owner" if promoted_by == "owner" else "own",
+                op=op,
+                name=node_name,
+                when=spec.get("when"),
+                do=spec.get("do"),
+                parent=spec.get("parent"),
+                under=spec.get("under"),
+                before=spec.get("before"),
+                after=spec.get("after"),
+                order=spec.get("order"),
+                target=spec.get("target"),
+                about=spec.get("about") or cand_copy.get("about") or node_name,
+                kind=spec.get("kind"),
+                policy=spec.get("policy"),
+                decorator=spec.get("decorator"),
+                stage="active",
+                l4_verified_promotion=True,
+                ops=spec.get("ops"),
+                skills=skills_map,
+                places=self.life.places,
+                origin=origin_meta,
+            )
+
+        if node_name:
+            self.life.tree.mark_promoted_provenance(
+                node_name,
+                promoted_from=str(cand_copy["id"]),
+                promoted_by=promoted_by,
+                source_event_seqs=seqs,
+                visibility=prov_vis,
+                source_room=prov_room,
+            )
+
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            for c in st["shadow_candidates"]:
+                if isinstance(c, dict) and c.get("id") == cand_copy["id"]:
+                    c["stage"] = "active"
+                    c["status"] = "active"
+                    c["promoted_by"] = promoted_by
+                    c["promoted_at"] = now_ts
+                    c["provenance_visibility"] = prov_vis
+                    if prov_room:
+                        c["provenance_source_room"] = prov_room
+                    c["first_fire_reported"] = False
+                    c.pop("awaiting_owner_confirmation", None)
+                    break
+            self._write_state_unlocked(st)
+
+        self._record_maintenance_ledger(
+            chat=chat,
+            skill="builtin.evolve_tree",
+            status="completed",
+            outcome=f"promoted shadow habit {node_name!r} ({cand_copy['id']}) -> active via {promoted_by}",
+            source_event_seqs=seqs or None,
+            branch="tree_evolution",
+        )
+        return {
+            "ok": True,
+            "status": "promoted",
+            "id": cand_copy["id"],
+            "name": node_name,
+            "stage": "active",
+            "promoted_by": promoted_by,
+            "source_event_seqs": seqs,
+            "node": tree_res,
+        }
+
+    def mark_candidate_first_fire_reported(self, promoted_from: str) -> None:
+        """Record that a promoted shadow habit's first-fire provenance has been emitted (I5)."""
+        cid = str(promoted_from or "").strip()
+        if not cid:
+            return
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            changed = False
+            for c in st["shadow_candidates"]:
+                if isinstance(c, dict) and c.get("id") == cid and not c.get("first_fire_reported"):
+                    c["first_fire_reported"] = True
+                    changed = True
+                    break
+            if changed:
+                self._write_state_unlocked(st)

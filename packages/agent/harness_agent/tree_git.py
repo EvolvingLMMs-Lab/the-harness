@@ -206,6 +206,10 @@ def _canonical_node_payload(node: dict[str, Any]) -> dict[str, Any]:
         out["decorator"] = deepcopy(node["decorator"])
     if node.get("origin"):
         out["origin"] = deepcopy(node["origin"])
+    if node.get("stage") is not None:
+        stage = str(node.get("stage")).strip().lower()
+        if stage != "active":
+            out["stage"] = stage
     return out
 
 

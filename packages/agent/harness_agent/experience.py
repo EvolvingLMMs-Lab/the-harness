@@ -34,6 +34,42 @@ _VALID_ACTION_ORIGINS = ("habit", "deliberate")
 _VALID_ACTION_STATUSES = ("queued", "completed", "handled", "failed")
 _VALID_ACTION_KINDS = ("self_action", "maintenance")
 _VALID_VISIBILITIES = ("private", "shared")
+SIGNAL_KINDS = ("transport_receipt", "goal_completion")
+_VALID_SIGNAL_KINDS = frozenset(SIGNAL_KINDS)
+
+
+def classify_action_signal(entry: dict[str, Any]) -> str:
+    """Classify an experience/action entry as `'goal_completion'`, `'transport_receipt'`, or `'none'` (I3/G3).
+
+    Fail-closed invariants:
+    - Model verbal self-reports (`signal_source == 'model_self_report'`) NEVER qualify as
+      `'goal_completion'`.
+    - Non-completed actions (`status != 'completed'`) or non-`self_action` dialogue rows NEVER
+      qualify as `'goal_completion'`.
+    - Delivery/handoff receipts (`queued_receipt`, `commons.send`, `room.handoff`) without
+      verified external closure default to `'transport_receipt'`."""
+    if not isinstance(entry, dict):
+        return "none"
+    raw_sig = str(entry.get("signal_kind") or "").strip().lower()
+    sig_src = str(entry.get("signal_source") or "").strip().lower()
+    kind = str(entry.get("kind") or "").strip()
+    status = str(entry.get("status") or "").strip()
+    if sig_src == "model_self_report":
+        return "transport_receipt" if raw_sig == "transport_receipt" else "none"
+    if raw_sig == "transport_receipt":
+        return "transport_receipt"
+    if raw_sig == "goal_completion":
+        if kind == "self_action" and status == "completed":
+            return "goal_completion"
+        return "none"
+    if entry.get("goal_verified") is True and kind == "self_action" and status == "completed":
+        return "goal_completion"
+    trig = str(entry.get("trigger") or "").strip()
+    trig_ev = entry.get("trigger_event") if isinstance(entry.get("trigger_event"), dict) else {}
+    trig_kind = str(trig_ev.get("kind") or "").strip()
+    if entry.get("queued_receipt") or trig.startswith("commons.send(") or trig_kind in ("room.handoff", "commons.send"):
+        return "transport_receipt"
+    return "none"
 
 # Ordered from most structured / multiline to single-token patterns so multi-line PEM blocks
 # are replaced atomically before any generic key=value matcher runs.
@@ -332,6 +368,20 @@ def _format_self_action_line(entry: dict[str, Any], *, target_trust: str = "priv
             parts.append(f"outcome=skill output (unverified data): {outcome}")
         else:
             parts.append(f"outcome={outcome}")
+    sig_kind = str(entry.get("signal_kind") or "").strip()
+    if sig_kind in _VALID_SIGNAL_KINDS:
+        parts.append(f"signal={sig_kind}")
+    if str(target_trust or "private_owner").strip() == "private_owner":
+        ffp = entry.get("first_fire_provenance")
+        if isinstance(ffp, dict):
+            ff_tag = str(ffp.get("tag") or "").strip()
+            if not ff_tag:
+                pf = str(ffp.get("promoted_from") or "").strip()
+                seqs = ffp.get("source_event_seqs") or []
+                if pf or seqs:
+                    ff_tag = f"origin={pf} seqs={seqs}".strip()
+            if ff_tag:
+                parts.append(f"first_fire=({ff_tag})")
     detail = " | ".join(parts)
     return f"- [{ts} | {action_id} | {origin} | self @ {place}] {detail}"
 
@@ -544,6 +594,11 @@ class ExperienceStream:
         source_id: str | None = None,
         visibility: str | None = None,
         source_event_seqs: list[int] | None = None,
+        signal_kind: str | None = None,
+        signal_source: str | None = None,
+        goal_verified: bool | None = None,
+        commitment_id: str | None = None,
+        first_fire_provenance: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Host-only API: record a genuinely executed personal action (zero-model BT habit,
         substantive silent wake, delegated sub-window, Private->Room handoff, or builtin
@@ -566,6 +621,26 @@ class ExperienceStream:
         if clean_vis not in _VALID_VISIBILITIES:
             clean_vis = "private" if clean_kind == "maintenance" else "shared"
         clean_seqs = [int(s) for s in (source_event_seqs or ()) if isinstance(s, int) and s > 0]
+        clean_sig_source = _normalize_text(signal_source, 48).lower() if signal_source else ""
+        clean_sig_kind = str(signal_kind or "").strip().lower()
+        if clean_sig_kind not in _VALID_SIGNAL_KINDS:
+            clean_sig_kind = ""
+        eff_goal_verified = bool(goal_verified) if goal_verified is not None else None
+        # I3 / G2 fail-closed: verbal model self-reports NEVER record `goal_completion` or `goal_verified=True`.
+        if clean_sig_source == "model_self_report":
+            if clean_sig_kind == "goal_completion":
+                clean_sig_kind = "transport_receipt"
+            if eff_goal_verified:
+                eff_goal_verified = False
+        elif clean_sig_kind == "goal_completion" and clean_status != "completed":
+            clean_sig_kind = ""
+            eff_goal_verified = False
+        elif clean_sig_kind == "goal_completion" and eff_goal_verified is None:
+            eff_goal_verified = True
+        elif clean_sig_kind == "transport_receipt" and eff_goal_verified is None:
+            eff_goal_verified = False
+        clean_commitment_id = _normalize_text(commitment_id, 64) if commitment_id else ""
+        clean_ffp = _sanitize_compact_dict(first_fire_provenance, max_keys=6, max_val_chars=160) if first_fire_provenance else None
         clean_chat = str(chat or "main").strip() or "main"
         clean_place = str(place or clean_chat).strip() or clean_chat
         clean_trigger = _normalize_text(trigger, 200) if trigger else ""
@@ -619,6 +694,16 @@ class ExperienceStream:
                         updated["queued_receipt"] = clean_queued
                     if clean_outcome:
                         updated["outcome"] = clean_outcome
+                    if clean_sig_kind:
+                        updated["signal_kind"] = clean_sig_kind
+                    if clean_sig_source:
+                        updated["signal_source"] = clean_sig_source
+                    if eff_goal_verified is not None:
+                        updated["goal_verified"] = eff_goal_verified
+                    if clean_commitment_id:
+                        updated["commitment_id"] = clean_commitment_id
+                    if clean_ffp:
+                        updated["first_fire_provenance"] = clean_ffp
                     updated["text"] = clean_outcome or str(updated.get("text") or fallback_text)
                     rows.pop(idx)
                     rows.append(updated)
@@ -685,6 +770,16 @@ class ExperienceStream:
             }
             if clean_seqs:
                 entry["source_event_seqs"] = clean_seqs
+            if clean_sig_kind:
+                entry["signal_kind"] = clean_sig_kind
+            if clean_sig_source:
+                entry["signal_source"] = clean_sig_source
+            if eff_goal_verified is not None:
+                entry["goal_verified"] = eff_goal_verified
+            if clean_commitment_id:
+                entry["commitment_id"] = clean_commitment_id
+            if clean_ffp:
+                entry["first_fire_provenance"] = clean_ffp
             if trig_initiator:
                 entry["trigger_initiator"] = trig_initiator
             if trig_channel_trust:
