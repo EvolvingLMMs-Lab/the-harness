@@ -387,7 +387,8 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
             life._run(ROOM, Job("wake", ROOM, why=["handoff"], whose="own", node="named"))
 
         # Turn 3: room seat wakes again (retry) -> MUST receive `Your recent verified habits and actions`
-        # containing BOTH `main_act["action_id"]` AND `hid` (never swallowed by stale `_last_turn_context_body`).
+        # containing the explicit Commons handoff `hid` (never swallowed by stale `_last_turn_context_body`),
+        # while Unified Self v4 keeps unapproved private `main_act` out of the shared room.
         ev3 = {
             "kind": "commons.message",
             "scope": "world",
@@ -398,8 +399,8 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
         life._run(ROOM, Job("wake", ROOM, why=["astra spoke"], whose="own", node="named", trigger_events=[ev3]))
         turn3_messages = str(room_chat.calls[-1][1])
         self.assertIn("Your recent verified habits and actions", turn3_messages)
-        self.assertIn(main_act["action_id"], turn3_messages)
         self.assertIn(hid, turn3_messages)
+        self.assertNotIn(main_act["action_id"], turn3_messages)
 
         # Turn 4: manual `/compact` on Native API `TaskRun` re-anchors `last_experience_seq` AND
         # resets `_last_turn_context_body`, so the next wake re-injects the ledger cleanly.
@@ -587,11 +588,18 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
         self.assertEqual(e_own_cal.get("trigger_provenance"), "own", e_own_cal)
 
         # 4h. Rendered ledger visibly includes `trigger_initiator=` and `trigger_channel_trust=`
-        rendered = life._session(ROOM)._turn_context()
-        self.assertIn("trigger_initiator=own", rendered)
-        self.assertIn("trigger_initiator=owner", rendered)
-        self.assertIn("trigger_channel_trust=peer", rendered)
-        self.assertIn("trigger_channel_trust=private_owner", rendered)
+        # in private cross-place continuity, while shared room shows only explicit room handoffs.
+        priv_sibling = "place-proj-audit"
+        life.chats.ensure(priv_sibling, kind="place", title="Audit", place="audit")
+        priv_rendered = life._session(priv_sibling)._turn_context()
+        self.assertIn("trigger_initiator=own", priv_rendered)
+        self.assertIn("trigger_initiator=owner", priv_rendered)
+        self.assertIn("trigger_channel_trust=peer", priv_rendered)
+        self.assertIn("trigger_channel_trust=private_owner", priv_rendered)
+        room_rendered = life._session(ROOM)._turn_context()
+        self.assertIn("trigger_initiator=own", room_rendered)
+        self.assertIn("trigger_channel_trust=private_owner", room_rendered)
+        self.assertNotIn("self @ private]", room_rendered)
 
     # ── Deliverable 5: Handoff-Confirmed Room Receipt `completed_handoffs` ───────────────────
 

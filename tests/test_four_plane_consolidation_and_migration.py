@@ -172,11 +172,17 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         self.assertEqual(rows[0]["status"], "handled")
         still = [x.get("status") for x in life.intentions if x.get("id") == iid]
         self.assertEqual(still, ["active"])
-        room_ctx = life._session(room_chat)._turn_context()
-        matched_lines = [ln for ln in room_ctx.splitlines() if rows[0]["action_id"] in ln]
+        other_priv = "place-proj-other"
+        life.chats.ensure(other_priv, kind="place", title="Other Priv", place="other")
+        priv_ctx = life._session(other_priv)._turn_context()
+        matched_lines = [ln for ln in priv_ctx.splitlines() if rows[0]["action_id"] in ln]
         self.assertTrue(matched_lines)
         self.assertIn("status=handled", matched_lines[0])
         self.assertNotIn("status=completed", matched_lines[0])
+        # Unified Self v4: unapproved private deliberate action never leaks into shared rooms.
+        room_ctx = life._session(room_chat)._turn_context()
+        self.assertNotIn(rows[0]["action_id"], room_ctx)
+        self.assertNotIn("self @ private]", room_ctx)
 
     def test_04_i8_exposure_gate_and_mixed_source_curated_summary_split(self):
         """4a + 4b: Private-chat dialogue stays in private chats and never leaks into shared rooms;
@@ -703,14 +709,17 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         priv_ctx = life._session(other_priv)._turn_context()
         room_ctx = life._session(room_chat)._turn_context()
 
-        # Private chat retains full visibility; shared room `#lounge` drops all private tokens!
+        # Private chat retains full visibility; shared room `#lounge` drops all private tokens
+        # AND (Unified Self v4) emits zero `self @ private` existence/status shell for unapproved actions.
         for tok in ("OWNERWHAT", "OUTNOTE", "体检", "SECRETFILE_薪资.xlsx", "PROJNOTE"):
             self.assertIn(tok, priv_ctx)
             self.assertNotIn(tok, room_ctx, f"private token {tok!r} leaked into shared room")
-        # Structural status & action_id stay visible in shared room
-        self.assertIn(act_main["action_id"], room_ctx)
-        self.assertIn("status=handled", room_ctx)
-        self.assertIn(act_proj["action_id"], room_ctx)
+        self.assertIn(act_main["action_id"], priv_ctx)
+        self.assertIn("status=handled", priv_ctx)
+        self.assertIn(act_proj["action_id"], priv_ctx)
+        self.assertNotIn(act_main["action_id"], room_ctx)
+        self.assertNotIn(act_proj["action_id"], room_ctx)
+        self.assertNotIn("self @ private]", room_ctx)
 
     def test_16_idle_readonly_shell_and_read_steps_stay_out_of_ledger(self):
         """6a/6b + H3-shell: Silent idle wakes that only run a read-only shell command (`run`/`shell`/`bash`)

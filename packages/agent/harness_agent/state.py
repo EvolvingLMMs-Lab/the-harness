@@ -27,6 +27,7 @@ Identities of earlier versions (identity.json schema 1 with instructions, memory
 migrated on first opening; every original file is kept, and identity.json keeps schema 1
 and its instructions so an earlier version still opens it."""
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ import re
 import shutil
 import stat
 import sys
+import threading
 import time
 import uuid
 import tomllib
@@ -258,6 +260,97 @@ def _norm_memory_visibility(visibility=None) -> str:
     return value
 
 
+class SealedPayloadAccessError(PermissionError):
+    """Fail-closed L4 exception when non-private trust attempts to read a sealed payload."""
+
+
+class _SealedPayloadReadProbe:
+    """Thread-safe observer attached to the single `read_sealed_payload` gate for auditing."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.events: list[dict] = []
+
+    def record(self, event: dict) -> None:
+        with self._lock:
+            self.events.append(dict(event))
+
+    @property
+    def count(self) -> int:
+        with self._lock:
+            return len(self.events)
+
+
+_SEALED_READ_PROBES_LOCK = threading.RLock()
+_SEALED_READ_PROBES: list[_SealedPayloadReadProbe] = []
+
+
+@contextlib.contextmanager
+def sealed_payload_read_probe():
+    """Context manager attaching a read probe onto the single `read_sealed_payload` entry point."""
+    probe = _SealedPayloadReadProbe()
+    with _SEALED_READ_PROBES_LOCK:
+        _SEALED_READ_PROBES.append(probe)
+    try:
+        yield probe
+    finally:
+        with _SEALED_READ_PROBES_LOCK:
+            if probe in _SEALED_READ_PROBES:
+                _SEALED_READ_PROBES.remove(probe)
+
+
+def _entry_has_sealed_payload(entry: dict) -> bool:
+    """True when an entry holds an explicit `sealed_payload` or is a private confidential entry."""
+    if not isinstance(entry, dict):
+        return False
+    return bool(
+        entry.get("has_sealed_payload")
+        or str(entry.get("sealed_payload") or "")
+        or entry.get("visibility", "shared") == "private"
+    )
+
+
+def _entry_public_text(entry: dict) -> str | None:
+    """Return ONLY the clean-side pre-approved public text (`outline`, or `text` for unsealed
+    `visibility='shared'` entries). NEVER reads `sealed_payload` or calls `read_sealed_payload`."""
+    if not isinstance(entry, dict):
+        return None
+    outline = str(entry.get("outline") or "").strip()
+    if outline:
+        return outline
+    if entry.get("visibility", "shared") == "private" or bool(entry.get("has_sealed_payload")):
+        return None
+    text = str(entry.get("text") or "").strip()
+    return text or None
+
+
+def read_sealed_payload(entry: dict | None, *, trust: str) -> str | None:
+    """Single controlled read entry point for `sealed_payload` (Unified Self v4 L4 boundary).
+
+    - Allows reading ONLY when `trust == 'private_owner'`; fails closed with
+      `SealedPayloadAccessError` for any other trust level.
+    - Notifies active `sealed_payload_read_probe()` observers on every invocation so
+      all shared-room read paths can be audited to strictly 0 reads."""
+    clean_trust = str(trust or "").strip()
+    allowed = clean_trust == "private_owner"
+    key = str(entry.get("key") or "") if isinstance(entry, dict) else ""
+    with _SEALED_READ_PROBES_LOCK:
+        probes = list(_SEALED_READ_PROBES)
+    for probe in probes:
+        probe.record({"key": key, "trust": clean_trust, "allowed": allowed})
+    if not allowed:
+        raise SealedPayloadAccessError(f"sealed_payload read denied for trust={clean_trust!r}")
+    if not isinstance(entry, dict):
+        return None
+    explicit = entry.get("sealed_payload")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    if entry.get("visibility", "shared") == "private":
+        raw_text = str(entry.get("text") or "")
+        return raw_text or None
+    return None
+
+
 def _memory_target(scope, *, place=None, chat=None) -> str:
     if scope == "project":
         return str(place or "").strip()
@@ -281,6 +374,12 @@ def _entry_text(key, entry):
     head = {"key": key, "scope": scope, "source": entry.get("source"), "updated": entry.get("updated")}
     if vis == "private":
         head["visibility"] = "private"
+    outline = str(entry.get("outline") or "").strip()
+    if outline:
+        head["outline"] = outline
+    sealed_payload = entry.get("sealed_payload")
+    if isinstance(sealed_payload, str) and sealed_payload:
+        head["sealed_payload"] = sealed_payload
     if scope == "project" and entry.get("place"):
         head["place"] = entry["place"]
     if scope == "chat" and entry.get("chat"):
@@ -290,7 +389,7 @@ def _entry_text(key, entry):
     if entry.get("archive_reason"):
         head["archive_reason"] = entry["archive_reason"]
     return "---\n" + "".join(f"{name}: {json.dumps(value, ensure_ascii=False)}\n" for name, value in head.items()) \
-        + "---\n" + entry["text"].rstrip("\n") + "\n"
+        + "---\n" + str(entry.get("text") or "").rstrip("\n") + "\n"
 
 
 def _parse_entry(text):
@@ -312,6 +411,17 @@ def _parse_entry(text):
     entry["scope"] = "private" if raw_scope == "global" else (raw_scope if raw_scope in MEMORY_SCOPES else "private")
     raw_vis = str(entry.get("visibility") or "shared").strip().lower()
     entry["visibility"] = raw_vis if raw_vis in MEMORY_VISIBILITIES else "shared"
+    raw_outline = entry.get("outline")
+    if isinstance(raw_outline, str) and raw_outline.strip():
+        entry["outline"] = raw_outline.strip()
+    else:
+        entry.pop("outline", None)
+    raw_sealed = entry.get("sealed_payload")
+    if isinstance(raw_sealed, str) and raw_sealed:
+        entry["sealed_payload"] = raw_sealed
+    else:
+        entry.pop("sealed_payload", None)
+    entry["has_sealed_payload"] = bool(entry.get("sealed_payload") or entry["visibility"] == "private")
     entry["text"] = rest.rstrip("\n")
     return entry
 
@@ -352,7 +462,7 @@ def _entry_visible(
     allow_cross_project=False,
     allow_cross_chat=False,
 ) -> bool:
-    if not private and entry.get("visibility", "shared") == "private":
+    if not private and _entry_public_text(entry) is None:
         return False
     if chat is None and place is None:
         return True
@@ -683,7 +793,7 @@ class Identity:
                 tag = f"project:{row['place']}" if scope == "project" and row.get("place") else scope
                 if row.get("visibility", "shared") == "private":
                     tag = f"{tag}, private"
-                preview = _preview_line(row.get("text") or "", 240)
+                preview = _preview_line(row.get("outline") or row.get("text") or "", 240)
                 lines.append(f"- [{row['key']}](memory/{row['file']}) ({tag}) {preview}")
             if multiple_groups:
                 lines.append("")
@@ -821,7 +931,25 @@ class Identity:
             tier_rank = 1 if row.get("tier") != "archive" else 0
             scored.append((tier_rank, rank.get(row.get("scope", "private"), 0), float(row.get("updated") or 0), row))
         for _, _, _, row in sorted(scored, key=lambda item: (item[0], item[1], item[2])):
-            entries[row["key"]] = {name: value for name, value in row.items() if name not in ("key", "file")}
+            if not private:
+                pub = _entry_public_text(row)
+                if pub is None:
+                    continue
+                entries[row["key"]] = {
+                    name: value
+                    for name, value in row.items()
+                    if name not in ("key", "file", "sealed_payload", "has_sealed_payload")
+                }
+                entries[row["key"]]["text"] = pub
+            else:
+                item = {
+                    name: value
+                    for name, value in row.items()
+                    if name not in ("key", "file", "sealed_payload")
+                }
+                if row.get("sealed_payload"):
+                    item["sealed_payload"] = read_sealed_payload(row, trust="private_owner")
+                entries[row["key"]] = item
         return {"schema": 1, "revision": int(state.get("revision") or 0), "entries": entries}
 
     def memory_context(
@@ -856,14 +984,25 @@ class Identity:
         glob_rows = sorted((r for r in visible_active if r.get("scope") != "project"),
                            key=lambda r: float(r.get("updated") or 0), reverse=True)
 
+        def _ctx_text(r: dict) -> str:
+            if not private:
+                return _entry_public_text(r) or ""
+            base = str(r.get("text") or "")
+            if r.get("sealed_payload"):
+                sealed = read_sealed_payload(r, trust="private_owner")
+                if sealed and sealed not in base:
+                    return f"{base} [sealed: {sealed}]" if base else sealed
+            return base
+
         hot_limit = (global_chars + project_chars) if place is not None else global_chars
 
         def _pack(rows_list, cap):
             kept, spill, used = [], [], 0
             for r in rows_list:
-                cost = len(r["key"]) + len(r["text"]) + 8
+                disp = _ctx_text(r)
+                cost = len(r["key"]) + len(disp) + 8
                 if used + cost <= cap:
-                    kept.append(r)
+                    kept.append((r, disp))
                     used += cost
                 else:
                     spill.append(r)
@@ -889,14 +1028,15 @@ class Identity:
             hot_proj = []
             hot_glob, overflow, hot_chars = _pack(glob_rows, global_chars)
 
-        global_map = {r["key"]: r["text"] for r in hot_glob if r.get("scope") == "private"}
-        chat_map = {r["key"]: r["text"] for r in hot_glob if r.get("scope") == "chat"}
-        project_map = {r["key"]: r["text"] for r in hot_proj}
+        global_map = {r["key"]: disp for r, disp in hot_glob if r.get("scope") == "private"}
+        chat_map = {r["key"]: disp for r, disp in hot_glob if r.get("scope") == "chat"}
+        project_map = {r["key"]: disp for r, disp in hot_proj}
 
         more_lines, used_idx = [], 0
         for r in overflow:
             tag = "project" if r.get("scope") == "project" else ("chat" if r.get("scope") == "chat" else "global")
-            stub = f"[{tag}] {r['key']}: {_preview_line(r.get('text') or '', 80)}"
+            stub_src = _entry_public_text(r) if not private else (r.get("outline") or r.get("text") or "")
+            stub = f"[{tag}] {r['key']}: {_preview_line(stub_src or '', 80)}"
             if used_idx + len(stub) + 2 > index_chars:
                 break
             more_lines.append(stub)
@@ -964,7 +1104,21 @@ class Identity:
         hits = []
         for row in candidates:
             key_low = row["key"].casefold()
-            text_low = str(row.get("text") or "").casefold()
+            if not private:
+                pub_text = _entry_public_text(row)
+                if pub_text is None:
+                    continue
+                searchable_text = pub_text
+                sealed_val = None
+            else:
+                sealed_val = read_sealed_payload(row, trust="private_owner") if row.get("sealed_payload") else None
+                parts = [str(row.get("text") or "")]
+                if row.get("outline"):
+                    parts.append(str(row["outline"]))
+                if sealed_val:
+                    parts.append(sealed_val)
+                searchable_text = "\n".join(p for p in parts if p)
+            text_low = searchable_text.casefold()
             score = 0.0
             if q_low in key_low:
                 score += 3.0
@@ -972,7 +1126,7 @@ class Identity:
                 score += 1.5
             if q_tokens:
                 k_toks = _memory_tokens(row["key"])
-                t_toks = _memory_tokens(row.get("text") or "")
+                t_toks = _memory_tokens(searchable_text)
                 k_overlap = len(q_tokens & k_toks) / len(q_tokens)
                 t_overlap = len(q_tokens & t_toks) / len(q_tokens)
                 score += 2.5 * k_overlap + 1.5 * t_overlap
@@ -994,6 +1148,8 @@ class Identity:
                 **({"place": row["place"]} if row.get("place") else {}),
                 **({"chat": row["chat"]} if row.get("chat") else {}),
                 **({"source": row["source"]} if row.get("source") else {}),
+                **({"outline": row["outline"]} if row.get("outline") else {}),
+                **({"sealed_payload": sealed_val} if (private and sealed_val) else {}),
                 **(
                     {
                         "cross_chat": True,
@@ -1007,7 +1163,7 @@ class Identity:
                 "tier": row.get("tier", "core"),
                 "why_loaded": prov["why_loaded"],
                 "mounted_by": prov["mounted_by"],
-                "text": row.get("text") or "",
+                "text": (_entry_public_text(row) or "") if not private else (row.get("text") or ""),
                 "updated": row.get("updated"),
                 "score": final_score,
             })
@@ -1042,19 +1198,66 @@ class Identity:
         matches = [r for r in rows if r["key"] == key]
         return matches[0] if len(matches) == 1 else None
 
-    def remember(self, key, text, *, source, expected=None, scope="private", place=None, chat=None, visibility=None):
+    def read_sealed_payload(
+        self,
+        key: str,
+        *,
+        trust: str,
+        scope: str | None = None,
+        place: str | None = None,
+        chat: str | None = None,
+    ) -> str | None:
+        """Controlled identity-level lookup delegating to the single `read_sealed_payload` gate."""
+        entry = self.memory_entry(key, scope=scope, place=place, chat=chat)
+        return read_sealed_payload(entry, trust=trust)
+
+    def remember(
+        self,
+        key,
+        text=None,
+        *,
+        source,
+        expected=None,
+        scope="private",
+        place=None,
+        chat=None,
+        visibility=None,
+        outline=None,
+        sealed_payload=None,
+        trust="private_owner",
+    ):
         if not isinstance(key, str) or not key.strip() or len(key) > 160:
             raise ValueError("memory key must be 1-160 characters")
+        clean_trust = str(trust or "private_owner").strip()
+        is_private_trust = clean_trust == "private_owner"
+        if not is_private_trust:
+            if str(visibility or "").strip().lower() == "private":
+                raise ValueError("cannot write visibility='private' memory outside private_owner trust")
+            if outline is not None:
+                raise ValueError("outline authoring is only allowed in clean private_owner context")
+            if sealed_payload is not None:
+                raise ValueError("sealed_payload authoring is only allowed in clean private_owner context")
         if text is not None and not isinstance(text, str):
             raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters")
         if text is not None and len(text) > ENTRY_CHARS:
             raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters (got {len(text)}/{ENTRY_CHARS})")
+        if outline is not None:
+            if not isinstance(outline, str) or len(outline) > ENTRY_CHARS:
+                raise ValueError(f"memory outline must be a string of at most {ENTRY_CHARS} characters")
+        if sealed_payload is not None:
+            if not isinstance(sealed_payload, str) or len(sealed_payload) > ENTRY_CHARS:
+                raise ValueError(f"memory sealed_payload must be a string of at most {ENTRY_CHARS} characters")
+        is_delete = text is None and outline is None and sealed_payload is None
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
             active = self._all_entries(archived=False)
+            if not is_private_trust:
+                for row in active:
+                    if row.get("key") == key and _entry_has_sealed_payload(row):
+                        raise ValueError("cannot modify, downgrade, or remove a private/sealed memory from a shared room")
             changed_file = None
             removed_file = None
-            if text is None:
+            if is_delete:
                 found = self._find_entry_row(active, key, scope=scope if scope is not None else None, place=place, chat=chat)
                 if found is None and scope == "private" and (place is not None or chat is not None):
                     found = self._find_entry_row(active, key, scope=None, place=place, chat=chat)
@@ -1086,36 +1289,56 @@ class Identity:
                     expected=expected,
                     exists=(found is not None),
                 )
-                eff_vis = (
-                    _norm_memory_visibility(visibility)
-                    if visibility is not None
-                    else _norm_memory_visibility(found.get("visibility") if found is not None else "shared")
+                eff_outline = (
+                    str(outline).strip()
+                    if outline is not None
+                    else (str(found.get("outline") or "").strip() if found is not None else "")
                 )
+                eff_sealed = (
+                    str(sealed_payload)
+                    if sealed_payload is not None
+                    else (str(found.get("sealed_payload") or "") if found is not None else "")
+                )
+                eff_text = (
+                    text
+                    if text is not None
+                    else (eff_outline or (str(found.get("text") or "") if found is not None else ""))
+                )
+                if visibility is not None:
+                    eff_vis = _norm_memory_visibility(visibility)
+                elif found is not None:
+                    eff_vis = _norm_memory_visibility(found.get("visibility"))
+                elif eff_sealed:
+                    eff_vis = "private"
+                else:
+                    eff_vis = "shared"
                 path = self.directory / "memory" / filename
                 entry = {
-                    "text": text,
+                    "text": eff_text,
                     "source": source,
                     "updated": time.time(),
                     "scope": norm_scope,
                     "visibility": eff_vis,
                     "file": filename,
+                    **({"outline": eff_outline} if eff_outline else {}),
+                    **({"sealed_payload": eff_sealed} if eff_sealed else {}),
                     **({"place": str(place).strip()} if norm_scope == "project" else {}),
                     **({"chat": str(chat).strip()} if norm_scope == "chat" else {}),
                 }
                 projected = {r["file"]: r["text"] for r in active}
-                projected[filename] = text
+                projected[filename] = eff_text
                 if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
                     raise ValueError("memory capacity reached; consolidate or forget an entry")
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
                 changed_file = filename
             self._bump_and_index(
-                changed_key=None if text is None else key,
-                removed_key=key if text is None else None,
+                changed_key=None if is_delete else key,
+                removed_key=key if is_delete else None,
                 changed_file=changed_file,
                 removed_file=removed_file,
             )
-            return self.memory()
+            return self.memory(private=is_private_trust)
 
     def memory_entry(self, key: str, *, scope: str | None = None, place: str | None = None, chat: str | None = None) -> dict | None:
         """Read-only lookup of a single active memory entry matching `(key, scope, place, chat)`."""
@@ -1185,6 +1408,8 @@ class Identity:
                 "scope": eff_scope,
                 "visibility": eff_vis,
                 "file": filename,
+                **({"outline": str(before_entry["outline"]).strip()} if str(before_entry.get("outline") or "").strip() else {}),
+                **({"sealed_payload": str(before_entry["sealed_payload"])} if str(before_entry.get("sealed_payload") or "") else {}),
                 **({"place": str(eff_place).strip()} if eff_scope == "project" and eff_place else {}),
                 **({"chat": str(eff_chat).strip()} if eff_scope == "chat" and eff_chat else {}),
             }

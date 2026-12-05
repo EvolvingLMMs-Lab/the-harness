@@ -116,9 +116,48 @@ def _entry_visibility(row: dict[str, Any]) -> str:
     return "private" if str(row.get("trust") or "private_owner") == "private_owner" else "shared"
 
 
+def _is_commons_handoff_action(row: dict[str, Any]) -> bool:
+    trigger = str(row.get("trigger") or "").strip()
+    trig_ev = row.get("trigger_event") if isinstance(row.get("trigger_event"), dict) else {}
+    trig_kind = str(trig_ev.get("kind") or "").strip()
+    queued_receipt = str(row.get("queued_receipt") or "").strip()
+    return bool(
+        trigger.startswith("commons.send(")
+        or trig_kind in ("room.handoff", "commons.send")
+        or bool(queued_receipt)
+    )
+
+
+def _is_private_origin_action(row: dict[str, Any]) -> bool:
+    place = str(row.get("place") or "main").strip() or "main"
+    return bool(
+        str(row.get("trust") or "private_owner") == "private_owner"
+        or str(row.get("chat") or "") == "main"
+        or place == "main"
+        or place.startswith("project:")
+    )
+
+
+def _is_private_unapproved_action(row: dict[str, Any]) -> bool:
+    """True when a `self_action` originated in private space and was NOT explicitly approved
+    for shared-room visibility (no Commons handoff and no clean-side `outline`)."""
+    if str(row.get("kind") or "") != "self_action":
+        return False
+    origin = str(row.get("origin") or "deliberate").strip()
+    if origin != "deliberate":
+        return False
+    if not _is_private_origin_action(row):
+        return False
+    if _is_commons_handoff_action(row):
+        return False
+    if str(row.get("outline") or "").strip():
+        return False
+    return True
+
+
 def _allowed_by_exposure_gate(row: dict[str, Any], target_trust: str) -> bool:
-    """I8 Exposure Gate: private dialogue & maintenance entries are recalled in private chats
-    (`private_owner`) and NEVER auto-injected when a shared room (`local_commons`) opens."""
+    """I8 Exposure Gate + Unified Self v4: private dialogue, maintenance, and unapproved
+    private deliberate actions NEVER leak into shared rooms (`local_commons`)."""
     trust = str(target_trust or "external_shared").strip()
     if trust == "private_owner":
         return True
@@ -127,7 +166,11 @@ def _allowed_by_exposure_gate(row: dict[str, Any], target_trust: str) -> bool:
         if kind == "maintenance":
             return False
         if kind == "self_action":
-            return str(row.get("visibility") or "").strip().lower() != "private"
+            if str(row.get("visibility") or "").strip().lower() == "private":
+                return False
+            if _is_private_unapproved_action(row):
+                return False
+            return True
         # Dialogue / experience entries: private_owner or visibility=='private' stay out of shared rooms.
         if _entry_visibility(row) == "private":
             return False
@@ -135,7 +178,11 @@ def _allowed_by_exposure_gate(row: dict[str, Any], target_trust: str) -> bool:
             return False
         return True
     # external_shared goes through Projection B (_render_external_projection), which uses public_digest only.
-    return str(row.get("kind") or "") != "maintenance"
+    if str(row.get("kind") or "") == "maintenance":
+        return False
+    if _is_private_unapproved_action(row):
+        return False
+    return True
 
 
 def scrub_secrets(text: str) -> str:
@@ -306,41 +353,18 @@ def _format_self_action_line(entry: dict[str, Any], *, target_trust: str = "priv
     queued_receipt = str(entry.get("queued_receipt") or "").strip()
     outcome = str(entry.get("outcome") or "").strip()
 
-    trig_ev = entry.get("trigger_event") if isinstance(entry.get("trigger_event"), dict) else {}
-    trig_kind = str(trig_ev.get("kind") or "").strip()
-    is_commons_handoff = bool(
-        trigger.startswith("commons.send(")
-        or trig_kind in ("room.handoff", "commons.send")
-        or bool(queued_receipt)
-    )
-    is_private_origin = bool(
-        str(entry.get("trust") or "private_owner") == "private_owner"
-        or str(entry.get("chat") or "") == "main"
-        or place == "main"
-        or place.startswith("project:")
-    )
-    sanitize_private = bool(
+    is_commons_handoff = _is_commons_handoff_action(entry)
+    is_private_origin = _is_private_origin_action(entry)
+    if (
         str(target_trust or "private_owner").strip() != "private_owner"
         and is_private_origin
         and origin == "deliberate"
         and not is_commons_handoff
-    )
-    if sanitize_private:
-        safe_trigger = trig_kind or (trigger.split("(", 1)[0].strip() if "(" in trigger else trigger)
-        parts = []
-        if safe_trigger:
-            parts.append(f"trigger={safe_trigger}")
-        if trigger_initiator:
-            parts.append(f"trigger_initiator={trigger_initiator}")
-        if trigger_channel_trust:
-            parts.append(f"trigger_channel_trust={trigger_channel_trust}")
-        if trigger_provenance:
-            parts.append(f"trigger_provenance={trigger_provenance}")
-        if branch:
-            parts.append(f"branch={branch}")
-        parts.append(f"status={status}")
-        detail = " | ".join(parts)
-        return f"- [{ts} | {action_id} | {origin} | self @ private] {detail}"
+    ):
+        approved_outline = _normalize_text(str(entry.get("outline") or ""), 240)
+        if not approved_outline:
+            return ""
+        return f"- [{ts} | {action_id} | {origin}] {approved_outline} | status={status}"
 
     parts: list[str] = []
     if trigger:
@@ -599,6 +623,8 @@ class ExperienceStream:
         goal_verified: bool | None = None,
         commitment_id: str | None = None,
         first_fire_provenance: dict[str, Any] | None = None,
+        outline: str | None = None,
+        sealed_payload: str | None = None,
     ) -> dict[str, Any] | None:
         """Host-only API: record a genuinely executed personal action (zero-model BT habit,
         substantive silent wake, delegated sub-window, Private->Room handoff, or builtin
@@ -663,6 +689,8 @@ class ExperienceStream:
         clean_action = _normalize_text(action_summary, MAX_ACTION_SUMMARY_CHARS) if action_summary else ""
         clean_queued = _normalize_text(queued_receipt, 200) if queued_receipt else ""
         clean_outcome = _normalize_text(outcome, MAX_ENTRY_TEXT_CHARS) if outcome else ""
+        clean_outline = _normalize_text(outline, 240) if outline else ""
+        clean_sealed = _normalize_text(sealed_payload, MAX_ENTRY_TEXT_CHARS) if sealed_payload else ""
         clean_action_id = str(action_id or "").strip() or f"#act-{secrets.token_hex(3)}"
         clean_source_id = str(source_id).strip() if source_id else ""
         fallback_text = clean_outcome or clean_action or clean_queued or clean_skill or clean_trigger
@@ -802,6 +830,10 @@ class ExperienceStream:
                 entry["queued_receipt"] = clean_queued
             if clean_outcome:
                 entry["outcome"] = clean_outcome
+            if clean_outline:
+                entry["outline"] = clean_outline
+            if clean_sealed:
+                entry["sealed_payload"] = clean_sealed
             if clean_source_id:
                 entry["source_id"] = clean_source_id
             rows.append(entry)
@@ -872,6 +904,8 @@ class ExperienceStream:
         timestamp: float | None = None,
         source_id: str | None = None,
         visibility: str | None = None,
+        outline: str | None = None,
+        sealed_payload: str | None = None,
     ) -> dict[str, Any] | None:
         """Scrub secrets, dedupe, and atomically append one entry to `experience.jsonl`."""
         clean_text = _normalize_text(text, MAX_ENTRY_TEXT_CHARS)
@@ -890,6 +924,8 @@ class ExperienceStream:
         clean_place = str(place or clean_chat).strip() or clean_chat
         clean_speaker = str(speaker or clean_role).strip() or clean_role
         clean_action = _normalize_text(action_summary, MAX_ACTION_SUMMARY_CHARS) if action_summary else ""
+        clean_outline = _normalize_text(outline, 240) if outline else ""
+        clean_sealed = _normalize_text(sealed_payload, MAX_ENTRY_TEXT_CHARS) if sealed_payload else ""
         # Never allow verbatim private_owner text into `public_digest`.
         if clean_trust == "private_owner" or not public_digest:
             clean_digest = _neutral_public_digest(
@@ -938,6 +974,10 @@ class ExperienceStream:
             }
             if clean_action:
                 entry["action_summary"] = clean_action
+            if clean_outline:
+                entry["outline"] = clean_outline
+            if clean_sealed:
+                entry["sealed_payload"] = clean_sealed
             if clean_source_id:
                 entry["source_id"] = clean_source_id
             rows.append(entry)
@@ -1040,7 +1080,13 @@ class ExperienceStream:
             return ""
         budget = max(160, int(max_chars))
         cap = max(1, int(max_entries))
-        formatted = [_format_self_action_line(r, target_trust=target_trust) for r in actions]
+        formatted = [
+            ln
+            for ln in (_format_self_action_line(r, target_trust=target_trust) for r in actions)
+            if ln
+        ]
+        if not formatted:
+            return ""
         if len(actions) <= cap:
             candidate = "\n".join([_SELF_ACTION_LEDGER_HEADER, *formatted])
             if len(candidate) <= budget:
@@ -1158,10 +1204,29 @@ class ExperienceStream:
         return rows
 
     @staticmethod
-    def _summarize_source_rows(rows: list[dict[str, Any]], max_chars: int = 400) -> str:
-        """Build a concise, deterministic, provenance-preserving summary over a same-visibility batch."""
+    def _summarize_source_rows(rows: list[dict[str, Any]], max_chars: int = 400, *, shared_only: bool = False) -> str:
+        """Build a concise, deterministic, provenance-preserving summary over a same-visibility batch.
+
+        When `shared_only=True` (Unified Self v4 hard isolation), reads STRICTLY `outline` (or
+        public `text`/`outcome` of non-private unsealed rows) and NEVER touches `sealed_payload`
+        or raw private chat transcripts."""
         pieces: list[str] = []
         for r in rows:
+            if shared_only:
+                clean_outline = _normalize_text(str(r.get("outline") or ""), 120)
+                is_priv = _entry_visibility(r) == "private" or str(r.get("trust") or "") == "private_owner"
+                if clean_outline:
+                    # For private-origin rows with clean-side approved outline, omit private place labels.
+                    label = "self" if is_priv else _entry_provenance_label(r)
+                    pieces.append(f"[{label}] {clean_outline}")
+                    continue
+                if is_priv or bool(r.get("sealed_payload")):
+                    continue
+                prov = _entry_provenance_label(r)
+                txt = _normalize_text(str(r.get("text") or r.get("outcome") or ""), 120)
+                if txt:
+                    pieces.append(f"[{prov}] {txt}")
+                continue
             prov = _entry_provenance_label(r)
             txt = _normalize_text(str(r.get("text") or r.get("outcome") or ""), 120)
             if txt:
@@ -1221,6 +1286,7 @@ class ExperienceStream:
             shared_rows = [
                 r for r in resolved
                 if not (_entry_visibility(r) == "private" or str(r.get("trust") or "") == "private_owner")
+                or bool(str(r.get("outline") or "").strip())
             ]
             existing = self._read_curated_unlocked()
             written: list[dict[str, Any]] = []
@@ -1231,9 +1297,18 @@ class ExperienceStream:
                 if not bucket:
                     continue
                 seqs = [int(r["seq"]) for r in bucket]
-                places = sorted({str(r.get("place") or "") for r in bucket if r.get("place")})
+                if vis == "shared":
+                    places = sorted({
+                        str(r.get("place") or "")
+                        for r in bucket
+                        if r.get("place") and str(r.get("trust") or "") != "private_owner"
+                    })
+                    auto_text = self._summarize_source_rows(bucket, shared_only=True)
+                else:
+                    places = sorted({str(r.get("place") or "") for r in bucket if r.get("place")})
+                    auto_text = self._summarize_source_rows(bucket, shared_only=False)
                 text = _normalize_text(
-                    custom_text if (custom_text and str(custom_text).strip()) else self._summarize_source_rows(bucket),
+                    custom_text if (custom_text and str(custom_text).strip()) else auto_text,
                     600,
                 )
                 if not text:

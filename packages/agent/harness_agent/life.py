@@ -75,6 +75,7 @@ from .commons import (
 )
 from .experience import ExperienceStream
 from .feeds import FeedWatch
+from .task_board import TaskBoard
 from .learning import Learning
 from .maintenance import MAINTENANCE_SKILLS, MaintenanceEngine, arbitrate_tick
 from .policy_compiler import (
@@ -338,6 +339,7 @@ class Life:
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
         self.experience = ExperienceStream(identity.directory, clock=clock)
+        self.task_board = TaskBoard(identity, clock=clock)
         self.maintenance = MaintenanceEngine(self)
         self._experience_bootstrapped_v1 = bool(saved.get("experience_bootstrapped_v1"))
         self._pending_room_handoffs: dict[str, list[str]] = {}
@@ -2428,6 +2430,7 @@ class Life:
             "state", "send", "react", "set_presence", "intend", "note_parent", "chat",
             "norm", "persona", "place_policy", "reaction", "tree_evolve",
             "write_artifact", "open_preview", "app_update", "contribute",
+            "task", "inspect_evidence",
         }
         for hname in self.hooks:
             if hname.startswith("action:"):
@@ -3132,13 +3135,12 @@ class Life:
             blocks.append(f"- {txt}")
         if assembled["memory"]:
             try:
-                from .state import _entry_visible
+                from .state import _entry_public_text, _entry_visible
 
                 place_id = self.chats.meta(chat).get("place")
                 # Resolve across scoped (on-demand) + project + global + chat while enforcing
-                # L4 confidentiality (`private=not is_shared` blocks visibility='private' entries
-                # unconditionally in shared rooms). Prefer `scoped` when explicitly requested by
-                # an `inject.memory` leaf.
+                # L4 confidentiality (`private=not is_shared` blocks existence-hidden private
+                # entries and exposes ONLY clean-side `outline` for sealed entries in shared rooms).
                 rows = [
                     r for r in self.identity._all_entries(archived=False)
                     if _entry_visible(
@@ -3150,8 +3152,9 @@ class Life:
                 for r in rows:
                     k = str(r.get("key") or "")
                     p = prio.get(r.get("scope", "private"), 0)
-                    if k and (k not in lookup or p >= lookup[k][0]):
-                        lookup[k] = (p, str(r.get("text") or ""))
+                    disp = (_entry_public_text(r) or "") if is_shared else str(r.get("text") or "")
+                    if k and disp and (k not in lookup or p >= lookup[k][0]):
+                        lookup[k] = (p, disp)
                 mem_sources = assembled.get("memory_sources") or {}
                 for key in assembled["memory"]:
                     if key in lookup and lookup[key][1]:
@@ -5134,7 +5137,7 @@ class Life:
                               chats=self.chats, place=place, bound_place=meta.get("place"),
                               actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
                               runner_factory=bound_factory, mode=self._chat_mode(chat),
-                              experience=self.experience)
+                              experience=self.experience, task_board=self.task_board)
             session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
                 chat, job_kind=job_kind, native_agent=native_agent
             )
@@ -5167,7 +5170,9 @@ class Life:
                               "write_artifact": lambda request, chat=chat: self.write_artifact(chat, request),
                               "open_preview": lambda request, chat=chat: self.open_preview(chat, request),
                               "app_update": lambda request=None, chat=chat: self.app_update(chat, request),
-                              "contribute": lambda request=None, chat=chat: self.contribute(chat, request)}
+                              "contribute": lambda request=None, chat=chat: self.contribute(chat, request),
+                              "task": lambda request=None, chat=chat: self.task_board_action(chat, request),
+                              "inspect_evidence": lambda request=None, chat=chat: self.inspect_evidence(chat, request)}
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
@@ -6682,6 +6687,130 @@ class Life:
         if size > max_bytes:
             raise ValueError(f"{verb}: file exceeds maximum size of {max_bytes} bytes")
         return resolved
+
+    def task_board_action(self, chat: str, request: dict | None) -> dict:
+        """Manage the identity's unified Live Task Board (`tasks.json`) with L4 audience gating."""
+        req = dict(request) if isinstance(request, dict) else {}
+        op = str(req.get("op") or "list").strip().lower()
+        is_verified_private = (
+            self._is_verified_private_owner_audience(chat)
+            and self.levels.get(chat, "owner") != "other"
+        )
+        _, trust = self._experience_place_and_trust(chat)
+        room = self._commons_room_of(chat)
+        if op == "list":
+            tasks = self.task_board.project(
+                trust="private_owner" if is_verified_private else trust,
+                room=room,
+            )
+            return {"ok": True, "tasks": tasks}
+        if not is_verified_private:
+            return {"error": "task board mutations are denied outside authorized private owner contexts"}
+        if op == "remove":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for remove"}
+            removed = self.task_board.remove(tid)
+            return {"ok": True, "removed": removed, "task_id": tid}
+        if op == "update":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for update"}
+            if self.task_board.get(tid) is None:
+                return {"error": f"task not found: {tid!r}"}
+        elif op not in ("upsert", "add"):
+            return {"error": f"unknown task op {op!r}; expected list, upsert, update, or remove"}
+        meta = self.chats.meta(chat)
+        try:
+            rec = self.task_board.upsert(
+                task_id=req.get("task_id"),
+                task_name=req.get("task_name"),
+                audience=req.get("audience"),
+                state=req.get("state"),
+                auth_rev=req.get("auth_rev"),
+                outline=req.get("outline"),
+                last_progress=req.get("last_progress"),
+                heartbeat_stale_seconds=req.get("heartbeat_stale_seconds"),
+                exit_code=req.get("exit_code"),
+                raw_evidence_ref=req.get("raw_evidence_ref"),
+                origin_chat=chat,
+                origin_place=meta.get("place"),
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {"ok": True, "task": rec}
+
+    def inspect_evidence(self, chat: str, request: dict | None) -> dict:
+        """L4-gated raw evidence inspection (`ref_id` or `task_id`) for authorized private/project
+        contexts ONLY; unconditionally fail-closed in shared rooms or untrusted contexts."""
+        if not (
+            self._is_verified_private_owner_audience(chat)
+            and self.levels.get(chat, "owner") != "other"
+        ):
+            return {"error": "inspect_evidence is denied outside authorized private owner contexts"}
+        req = dict(request) if isinstance(request, dict) else {}
+        ref_id = str(req.get("ref_id") or "").strip()
+        if not ref_id:
+            return {"error": "inspect_evidence requires ref_id"}
+        try:
+            max_chars = max(256, min(int(req.get("max_chars") or 8000), 65536))
+        except (TypeError, ValueError):
+            max_chars = 8000
+
+        task_row = self.task_board.get(ref_id)
+        if task_row is not None:
+            raw_ref = str(task_row.get("raw_evidence_ref") or "").strip()
+            if not raw_ref:
+                return {"error": f"task {ref_id!r} has no raw_evidence_ref"}
+        else:
+            raw_ref = ref_id
+
+        if raw_ref.startswith("memory:"):
+            from .state import read_sealed_payload
+
+            mkey = raw_ref.split(":", 1)[1].strip()
+            if not mkey:
+                return {"error": "inspect_evidence memory ref requires a key"}
+            entry = self.identity.memory_entry(mkey)
+            if entry is None:
+                return {"error": f"memory entry not found: {mkey!r}"}
+            sealed = read_sealed_payload(entry, trust="private_owner")
+            content = sealed if sealed is not None else str(entry.get("text") or "")
+            return {
+                "ok": True,
+                "kind": "memory",
+                "ref_id": raw_ref,
+                "key": mkey,
+                "outline": str(entry.get("outline") or ""),
+                "content": content[:max_chars],
+                "truncated": len(content) > max_chars,
+            }
+
+        if raw_ref.startswith("experience:"):
+            ekey = raw_ref.split(":", 1)[1].strip()
+            for row in reversed(self.experience.entries()):
+                if str(row.get("action_id") or "") == ekey or str(row.get("seq") or "") == ekey:
+                    return {"ok": True, "kind": "experience", "ref_id": raw_ref, "entry": row}
+            return {"error": f"experience entry not found: {ekey!r}"}
+
+        try:
+            resolved = self._resolve_readable_file(
+                chat,
+                raw_ref,
+                verb="inspect_evidence",
+                max_bytes=max(65536, max_chars * 4),
+            )
+            content = resolved.read_text(encoding="utf-8", errors="replace")
+        except (ValueError, OSError) as exc:
+            return {"error": str(exc)}
+        return {
+            "ok": True,
+            "kind": "file",
+            "ref_id": raw_ref,
+            "path": str(resolved),
+            "content": content[:max_chars],
+            "truncated": len(content) > max_chars,
+        }
 
     def write_artifact(self, chat, request) -> dict:
         """Write a local Markdown doc, interactive HTML widget, or safe static image artifact
@@ -9093,6 +9222,10 @@ class Life:
             return op == "list"
         if verb == "chat":
             return op in ("list", "read")
+        if verb == "task":
+            return op == "list"
+        if verb == "inspect_evidence":
+            return True
         return False
 
     @staticmethod
@@ -9109,8 +9242,8 @@ class Life:
             "read", "read_file", "view_file", "view_file_outline", "view_code_item",
             "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
             "search_web", "stat", "ls", "cat", "head", "tail",
-            "end_turn_silent", "state", "recall", "history", "set_presence",
-            "life__state", "life__recall", "life__history", "life__set_presence",
+            "end_turn_silent", "state", "recall", "history", "set_presence", "inspect_evidence",
+            "life__state", "life__recall", "life__history", "life__set_presence", "life__inspect_evidence",
             "browser__read", "browser__look", "browser__elements",
         }
         if skill in readonly_skills:

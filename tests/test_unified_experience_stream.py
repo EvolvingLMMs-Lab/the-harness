@@ -604,10 +604,11 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         self.assertIn("self @ project:harness-policy]", main_ctx)
         self.assertIn("Implement PR 410", main_ctx)
         self.assertIn("Merged PR #410 with green CI.", main_ctx)
-        # Shared room sees only I8-sanitized ledger metadata (never private project title/outcome prose).
+        # Unified Self v4: unapproved private delegated sub-window actions NEVER leak existence,
+        # trigger, status, or outcome prose into shared rooms (no `self @ private]` shell).
         lounge_ctx = life._session(room_chat)._turn_context()
-        self.assertIn("self @ private]", lounge_ctx)
-        self.assertIn("status=completed", lounge_ctx)
+        self.assertNotIn("self @ private]", lounge_ctx)
+        self.assertNotIn("Implement PR 410", lounge_ctx)
         self.assertNotIn("Merged PR #410 with green CI.", lounge_ctx)
 
     def test_bounded_retention_dedupe_and_external_session_no_diary(self):
@@ -936,10 +937,11 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         main_ctx_after_sub = life._session(MAIN)._turn_context()
         self.assertIn("Delegated verification complete: all checks pass.", main_ctx_after_sub)
         self.assertIn("self @ project:harness-policy]", main_ctx_after_sub)
-        # I8 privacy (PR #416 L1/L2): shared room sees sanitized structural status, never private outcome prose.
+        # Unified Self v4: unapproved private delegated actions NEVER leak `self @ private]`,
+        # `trigger=delegated`, or private outcome prose into shared rooms.
         lounge_ctx = life._session(room_chat)._turn_context()
-        self.assertIn("trigger=delegated", lounge_ctx)
-        self.assertIn("self @ private]", lounge_ctx)
+        self.assertNotIn("trigger=delegated", lounge_ctx)
+        self.assertNotIn("self @ private]", lounge_ctx)
         self.assertNotIn("Delegated verification complete: all checks pass.", lounge_ctx)
 
         # Calling `_on_delegated_finished` right after must NOT duplicate the entry
