@@ -702,6 +702,28 @@ class CommonsSpace:
                 "members": self.members(),
             }
 
+    def verify_owner_message(self, room: str, message_id: str) -> dict[str, Any] | None:
+        """Look up `message_id` in `room`'s persisted log and return a host-verified receipt
+        ONLY when an exact matching message exists with `from_owner is True` (never spoofable
+        by peer message text or cross-room IDs). Returns `None` otherwise."""
+        slug = slugify_room(room)
+        target_id = str(message_id or "").strip()
+        if not target_id:
+            return None
+        with self._lock:
+            msgs = list(self._messages.get(slug) or ())
+        for m in reversed(msgs):
+            if str(m.get("id") or "") == target_id:
+                if m.get("from_owner") is True:
+                    return {
+                        "id": str(m["id"]),
+                        "seq": int(m.get("seq") or 0),
+                        "room": slug,
+                        "excerpt": self._reply_excerpt(str(m.get("text") or ""), limit=160),
+                    }
+                return None
+        return None
+
     def parse_mentions(self, text: str) -> list[str]:
         """Extract `@mention` targets from message text, resolving known members by id or display name."""
         raw_tokens = _MENTION_RE.findall(str(text or ""))

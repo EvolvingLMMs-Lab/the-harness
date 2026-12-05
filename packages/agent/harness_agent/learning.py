@@ -1129,10 +1129,59 @@ class Learning:
 
     def delete(self, name) -> dict:
         """Remove a skill for good (its folder too)."""
-        self.learner().remove(f"skills/{_slug(name)}.py", why="deleted by the owner")
-        shutil.rmtree(self.skills_root / _slug(name), ignore_errors=True)
-        self.life.chats.record(MAIN, "learned", kind="skill", name=name, evidence="deleted")
-        return {"deleted": name}
+        from .state import rmtree_force
+
+        slug = _slug(name)
+        self.learner().remove(f"skills/{slug}.py", why="deleted by the owner")
+        (self.identity.library / "archive" / "skills" / f"{slug}.py").unlink(missing_ok=True)
+        (self.identity.library / "archive" / "tests" / f"{slug}.py").unlink(missing_ok=True)
+        rmtree_force(self.skills_root / slug, ignore_errors=True)
+        self.life.chats.record(MAIN, "learned", kind="skill", name=slug, evidence="deleted")
+        return {"deleted": slug}
+
+    def forget_skill(self, chat, name) -> dict:
+        """Cleanly delete/retire a learned behavior or executable skill from disk and catalog,
+        disabling any dangling enabled soft Behavior Tree leaves that invoke it."""
+        from .state import rmtree_force
+
+        raw_name = str(name or "").strip()
+        if not raw_name:
+            return {"error": "forget_skill requires the skill name"}
+        slug = _slug(raw_name)
+        if slug.startswith("builtin"):
+            return {"error": "builtin lifecycle skills cannot be deleted"}
+        skill_dir = self.skills_root / slug
+        lib_file = self.identity.library / "skills" / f"{slug}.py"
+        cand_file = self.identity.library / "candidates" / "skills" / f"{slug}.py"
+        arch_file = self.identity.library / "archive" / "skills" / f"{slug}.py"
+        exists = skill_dir.exists() or lib_file.exists() or cand_file.exists() or arch_file.exists()
+        if not exists:
+            return {"error": f"no skill {raw_name!r} found"}
+        self.learner().remove(f"skills/{slug}.py", why="retired by agent")
+        arch_file.unlink(missing_ok=True)
+        (self.identity.library / "archive" / "tests" / f"{slug}.py").unlink(missing_ok=True)
+        rmtree_force(skill_dir, ignore_errors=True)
+        disabled_nodes: list[str] = []
+        tree = getattr(self.life, "tree", None)
+        if tree is not None:
+            for node in list(tree.data.get("nodes") or ()):
+                if not isinstance(node, dict) or not node.get("enabled", True):
+                    continue
+                if node.get("invariant") == "hard":
+                    continue
+                do = node.get("do")
+                if isinstance(do, dict) and str(do.get("skill") or "") == slug:
+                    try:
+                        tree.enable(node["name"], False, authority="own")
+                        disabled_nodes.append(str(node["name"]))
+                    except Exception:
+                        pass
+        self.life.chats.record(chat or MAIN, "learned", kind="skill", name=slug, evidence="deleted")
+        return {
+            "ok": True,
+            "removed": slug,
+            **({"disabled_nodes": disabled_nodes} if disabled_nodes else {}),
+        }
 
     def approve(self, name) -> dict:
         """With review_first: the owner lets a waiting skill take effect."""

@@ -541,6 +541,17 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "forget_skill": (
+        "Delete or retire an obsolete learned behavior or executable skill from this identity's library.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Learned skill or behavior name to remove."},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    ),
 }
 
 
@@ -566,6 +577,10 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
             "note": {
                 "type": "string",
                 "description": "Optional context or source message reference (e.g. room seq/id).",
+            },
+            "source_message_id": {
+                "type": "string",
+                "description": "Optional room message ID for host owner-provenance verification.",
             },
         },
         "required": ["what"],
@@ -680,6 +695,7 @@ SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
     "learn_skill",
     "run_skill",
     "read_skill",
+    "forget_skill",
     "place_policy",
     "reaction",
     "norm",
@@ -1199,7 +1215,7 @@ class Session:
         if "act" in registered and self.place is not None and bool(self.place.get("verbs")):
             items.append("connected place verbs (`life__act`)")
         skill_tools = [
-            t for t in ("learn_skill", "run_skill", "read_skill")
+            t for t in ("learn_skill", "run_skill", "read_skill", "forget_skill")
             if t in registered and (t != "read_skill" or self._has_identity_skills())
         ]
         if skill_tools:
@@ -1402,6 +1418,7 @@ class Session:
             ("read_skill", '- life.read_skill(name) -> {"skill": text}'),
             ("learn_skill", '- life.learn_skill(name, description, body="", code="", test="") -> learn a general behavior (code optional) or self-tested executable skill'),
             ("run_skill", '- life.run_skill(name, args=None, event=None) -> activate a learned behavior (triggering its Behavior Tree context branches) or run a program skill'),
+            ("forget_skill", '- life.forget_skill(name) -> delete/retire an obsolete learned behavior or skill'),
             ("act", "- life.act(verb, obj=None, args=None) -> execute a verb in this chat's connected space"),
         ]
         tool_lines: list[str] = []

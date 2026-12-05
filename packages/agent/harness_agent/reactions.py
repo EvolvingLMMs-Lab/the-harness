@@ -465,9 +465,11 @@ def holds(condition: dict, view: dict) -> bool:
             return False
         data = event.get("data") or {}
         for field_name, wanted in (condition.get("match") or {}).items():
-            # Host envelope `scope` is strictly trusted and NEVER read from untrusted event data.
+            # Host envelope `scope` and `own` are strictly trusted and NEVER read from untrusted event data.
             if field_name == "scope":
                 have = event.get("scope")
+            elif field_name == "own":
+                have = bool(event.get("own"))
             else:
                 have = _value(data, field_name)
                 if have is None and field_name in ("addressed", "place", "by", "source"):
@@ -1302,9 +1304,52 @@ class Tree:
                 return any(_has_clause(item, target) for item in expr)
             return False
 
+        def _patch_world_own(expr: Any) -> tuple[Any, bool]:
+            if expr == {"event": "*", "match": {"scope": "world"}}:
+                return {"event": "*", "match": {"scope": "world", "own": False}}, True
+            if isinstance(expr, dict):
+                out: dict[str, Any] = {}
+                did = False
+                for k, v in expr.items():
+                    nv, ch = _patch_world_own(v)
+                    out[k] = nv
+                    did = did or ch
+                return out, did
+            if isinstance(expr, list):
+                out_list = []
+                did = False
+                for item in expr:
+                    nv, ch = _patch_world_own(item)
+                    out_list.append(nv)
+                    did = did or ch
+                return out_list, did
+            return expr, False
+
+        def _node_ever_in_git_history(node_name: str) -> bool:
+            if self.git is not None and self.git.is_repo():
+                from .tree_git import _run_git
+                proc = _run_git(
+                    self.repo_dir,
+                    "log",
+                    "-n",
+                    "1",
+                    "--format=%H",
+                    "--",
+                    f"nodes/{node_name}.json",
+                    check=False,
+                )
+                return bool(proc.returncode == 0 and (proc.stdout or "").strip())
+            return node_name in self._stats
+
         for name, canon in CANONICAL_CONTROL_NODES.items():
             cur = updated_map.get(name)
             if not isinstance(cur, dict):
+                if name == "skill_escalated":
+                    parent_name = canon.get("parent")
+                    if parent_name in updated_map and not _node_ever_in_git_history(name):
+                        clean = _canonical_node_payload(deepcopy(canon))
+                        updated_map[name] = clean
+                        changed.append(clean)
                 continue
             cand = deepcopy(cur)
             modified = False
@@ -1369,6 +1414,10 @@ class Tree:
                     new_wake = dict(do_wake)
                     new_wake["reflex_miss"] = True
                     cand["do"] = {**cand["do"], "wake": new_wake}
+                    modified = True
+                patched_when, patched = _patch_world_own(cand.get("when"))
+                if patched:
+                    cand["when"] = patched_when
                     modified = True
 
             if modified:

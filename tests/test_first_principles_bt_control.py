@@ -125,14 +125,15 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         orig_wake = life.wake
         life.wake = lambda chat, why, **kw: wakes.append((chat, why, kw))
         try:
-            # Two consecutive runs immediately escalate twice because unhandled_world has no 120s lock
-            # and Python has no hidden SKILL_ESCALATE_COOLDOWN dict.
+            # Two consecutive runs immediately escalate twice via dedicated `skill_escalated`
+            # (zero hidden Python SKILL_ESCALATE_COOLDOWN dict).
             life.run_skill(MAIN, "ping_escalate", {}, {"kind": "x"}, {"node": "custom_node"})
             life.run_skill(MAIN, "ping_escalate", {}, {"kind": "x"}, {"node": "custom_node"})
             self.assertEqual(len(wakes), 2)
             self.assertIn("ping_escalate", wakes[0][1])
+            self.assertEqual(wakes[0][2].get("node"), "skill_escalated")
 
-            # Adding a standard BT Cooldown decorator on `unhandled_world` throttles escalation natively via the tree.
+            # A cooldown on `unhandled_world` MUST NOT drop `skill_escalated`!
             life.tree.evolve(
                 authority="owner",
                 op="edit",
@@ -141,7 +142,18 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
             )
             life.run_skill(MAIN, "ping_escalate", {}, {"kind": "x"}, {"node": "custom_node"})
             life.run_skill(MAIN, "ping_escalate", {}, {"kind": "x"}, {"node": "custom_node"})
-            self.assertEqual(len(wakes), 3)
+            self.assertEqual(len(wakes), 4)
+
+            # Adding a standard BT Cooldown decorator on `skill_escalated` itself throttles natively via the tree.
+            life.tree.evolve(
+                authority="owner",
+                op="edit",
+                name="skill_escalated",
+                decorator={"cooldown": 60.0},
+            )
+            life.run_skill(MAIN, "ping_escalate", {}, {"kind": "x"}, {"node": "custom_node"})
+            life.run_skill(MAIN, "ping_escalate", {}, {"kind": "x"}, {"node": "custom_node"})
+            self.assertEqual(len(wakes), 5)
         finally:
             life.wake = orig_wake
 

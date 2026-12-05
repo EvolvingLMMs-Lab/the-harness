@@ -117,9 +117,11 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
             self.assertEqual(skill_row["uses"], 5)
             self.assertEqual(skill_row["evidence"], "effective")
 
-            # 4. On-demand escalation routes through the Behavior Tree (respecting BT Cooldown decorators,
-            #    with zero hidden Python SKILL_ESCALATE_COOLDOWN dict)
+            # 4. On-demand escalation routes through dedicated `skill_escalated` in the Behavior Tree
+            #    (never dropped by `unhandled_world` cooldown; respects BT Cooldown on `skill_escalated`
+            #    itself, with zero hidden Python SKILL_ESCALATE_COOLDOWN dict)
             life.tree.evolve(authority="owner", op="edit", name="unhandled_world", decorator={"cooldown": 60.0})
+            life.tree.evolve(authority="owner", op="edit", name="skill_escalated", decorator={"cooldown": 60.0})
             out_esc1 = life.run_skill("place-repo", "inspect_event", {}, {"kind": "folder.changed", "data": {"alert": True}},
                                       {"node": "n_ro"})
             self.assertEqual(out_esc1["end"], "done")
@@ -127,6 +129,7 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
                                       {"node": "n_ro"})
             self.assertEqual(out_esc2["end"], "done")
             self.assertEqual(len(woken), 1)
+            self.assertEqual(woken[0][2], "skill_escalated")
             self.assertIn("critical alert detected", woken[0][1])
 
             clock.now += 61.0

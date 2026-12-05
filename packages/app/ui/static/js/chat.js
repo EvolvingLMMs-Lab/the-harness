@@ -45,7 +45,7 @@ function args(a) {
     return v.length ? JSON.stringify(a) : ''
 }
 const INTERNAL_META_VERBS = new Set([
-    'tree_evolve', 'learn_skill', 'remember', 'forget', 'intend', 'norm', 'persona', 'place_policy', 'note_parent', 'reaction',
+    'tree_evolve', 'learn_skill', 'forget_skill', 'remember', 'forget', 'intend', 'norm', 'persona', 'place_policy', 'note_parent', 'reaction',
 ])
 
 // Semantic tool-call label (Claude Code / Antigravity style): e.g. "Read src/app.py", "Run pytest", "Task ..."

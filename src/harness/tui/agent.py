@@ -699,7 +699,7 @@ def order_chat_tree(chats: list[dict]) -> list[tuple[dict, int]]:
 
 
 _INTERNAL_META_VERBS = frozenset({
-    "tree_evolve", "learn_skill", "remember", "forget", "intend", "norm", "persona", "place_policy", "note_parent", "reaction",
+    "tree_evolve", "learn_skill", "forget_skill", "remember", "forget", "intend", "norm", "persona", "place_policy", "note_parent", "reaction",
 })
 
 
