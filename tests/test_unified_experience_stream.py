@@ -981,7 +981,20 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         self.assertIn("(pending)", t1_ctx)
         self.assertNotIn("msg_id=", t1_ctx)
 
-        # T2: Room seat posts the actual message to #lounge
+        # Unrelated room reply BEFORE the room seat's handoff turn MUST NOT mark the handoff as sent!
+        unrelated_res = life.commons_action(
+            room_chat,
+            {"op": "send", "room": "lounge", "text": "Answering someone else first.", "force": True},
+        )
+        self.assertTrue(unrelated_res.get("ok"), unrelated_res)
+        still_queued = [e for e in life.experience.entries() if e.get("action_id") == action_id]
+        self.assertEqual(len(still_queued), 1)
+        self.assertEqual(still_queued[0]["status"], "queued")
+        self.assertEqual(still_queued[0].get("outcome") or "", "")
+
+        # T2: Room seat turn receives `room.handoff` (`_pending_handoff_action_ids`) and posts to #lounge
+        room_sess = life._session(room_chat)
+        room_sess._pending_handoff_action_ids = [action_id]
         post_res = life.commons_action(
             room_chat,
             {"op": "send", "room": "lounge", "text": "PR #411 is ready for review.", "force": True},
@@ -1006,6 +1019,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         # Also verify `life.send_message(room_chat, ...)` updates a linked handoff action_id cleanly!
         handoff2 = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "Second linked update."})
         aid2 = handoff2["action_id"]
+        room_sess._pending_handoff_action_ids = [aid2]
         send_res = life.send_message(room_chat, {"text": "Second linked update.", "force": True})
         self.assertTrue(send_res.get("ok"), send_res)
         t2_second = [e for e in life.experience.entries() if e.get("action_id") == aid2]

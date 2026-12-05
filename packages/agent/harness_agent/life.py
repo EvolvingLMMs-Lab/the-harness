@@ -45,6 +45,7 @@ stands, and the record says "interrupted". Stopped with `hold`, the owner's mess
 wait stay where they are until the queue is resumed. While the model writes a reply, what
 it has written so far is in `live` for the frontends to show."""
 import ast
+import copy
 import inspect
 import json
 import math
@@ -5078,8 +5079,48 @@ class Life:
         except Exception:
             pass
 
+    @classmethod
+    def _format_state_condition(cls, cond) -> str:
+        """Render a Standard Behavior Tree state predicate concisely for causal ledger provenance."""
+        if not isinstance(cond, dict):
+            return ""
+        if "always" in cond:
+            return "always" if cond["always"] else "never"
+        if "not" in cond:
+            inner = cls._format_state_condition(cond["not"])
+            return f"not({inner})" if inner else ""
+        if "all" in cond and isinstance(cond["all"], list):
+            parts = [p for p in (cls._format_state_condition(c) for c in cond["all"]) if p]
+            return " & ".join(parts)
+        if "any" in cond and isinstance(cond["any"], list):
+            parts = [p for p in (cls._format_state_condition(c) for c in cond["any"]) if p]
+            return " | ".join(parts)
+        if "fact" in cond:
+            fact = str(cond["fact"] or "").strip()
+            if not fact:
+                return ""
+            for op_key, sym in (
+                ("is", "="),
+                ("not_is", "!="),
+                ("gte", ">="),
+                ("lte", "<="),
+                ("above", ">"),
+                ("below", "<"),
+            ):
+                if op_key in cond:
+                    return f"{fact}{sym}{cond[op_key]!r}"
+            for op_key in ("in", "not_in", "has", "contains", "matches", "exists"):
+                if op_key in cond:
+                    return f"{fact} {op_key} {cond[op_key]!r}"
+            return fact
+        if "action" in cond:
+            return f"action={cond['action']!r}"
+        return ""
+
     def _format_trigger_label(self, event, taken=None) -> str:
-        """Build a concise, factual trigger label for the host-verified personal action ledger."""
+        """Build a concise, factual causal trigger label for the host-verified personal action
+        ledger. Preserves untrusted peer/external sender provenance and extracts real state
+        conditions for situation-triggered habits (never falling back to branch name alone)."""
         if isinstance(event, dict):
             kind = str(event.get("kind") or "").strip()
             data = event.get("data") if isinstance(event.get("data"), dict) else {}
@@ -5094,8 +5135,27 @@ class Life:
                 detail = str(data.get("id") or data.get("what") or "").strip()
                 return f"intention.due({detail[:60]})" if detail else "intention.due"
             if kind == "commons.message":
-                room = str(data.get("room") or "").strip()
+                room = str(data.get("room") or "").strip().lstrip("#")
+                is_owner = bool(data.get("owner") or data.get("from_owner"))
+                sender = str(data.get("sender") or data.get("name") or data.get("from") or "").strip()
+                if is_owner:
+                    who = "owner"
+                elif sender and not event.get("own"):
+                    who = f"peer:{sender}"
+                else:
+                    who = ""
+                untrusted_suffix = " | untrusted" if who.startswith("peer:") else ""
+                if who and room:
+                    return f"commons.message({who} @ #{room}{untrusted_suffix})"
+                if who:
+                    return f"commons.message({who}{untrusted_suffix})"
                 return f"commons.message(#{room})" if room else "commons.message"
+            if not event.get("own") and not (data.get("owner") or data.get("from_owner")):
+                ext_sender = str(data.get("sender") or data.get("from") or data.get("user") or "").strip()
+                if kind and ext_sender:
+                    place = str(event.get("place") or "").strip()
+                    loc = f" @ {place}" if place else ""
+                    return f"{kind}(external:{ext_sender}{loc} | untrusted)"
             file_detail = str(data.get("file") or data.get("path") or "").strip()
             if kind and file_detail:
                 return f"{kind}({file_detail})"
@@ -5104,30 +5164,57 @@ class Life:
                 return f"{kind}({place})"
             if kind:
                 return kind
-        if isinstance(taken, dict) and taken.get("node"):
-            return str(taken["node"])
-        return "behavior_tree"
+        if isinstance(taken, dict):
+            node_name = str(taken.get("node") or "").strip()
+            node_obj = self.tree.node(node_name) if node_name and getattr(self, "tree", None) is not None else None
+            cond_expr = self._format_state_condition((node_obj or {}).get("when"))
+            if cond_expr:
+                return f"state({cond_expr[:120]})"
+            about = str(taken.get("about") or "").strip()
+            if about and about != node_name:
+                return f"state({about[:120]})"
+        return "state(situation)"
 
-    def _compact_trigger_event(self, event, *, summary: str = "") -> dict | None:
+    def _compact_trigger_event(self, event, *, taken=None, summary: str = "") -> dict | None:
         """Extract a compact, secret-scrubbable causal `trigger_event` snapshot from a real
-        triggering event so both Arm B (ledger) and future True-C (native tool call history)
-        render from the same canonical causal pair."""
-        if not isinstance(event, dict):
-            return None
-        kind = str(event.get("kind") or "").strip()
-        if not kind:
-            return None
-        snap: dict = {"kind": kind}
-        place = str(event.get("place") or "").strip()
-        if place:
-            snap["place"] = place
-        ev_time = event.get("time")
-        if isinstance(ev_time, (int, float)):
-            snap["time"] = float(ev_time)
+        triggering event or matched BT state condition so both Arm B (ledger) and future
+        True-C (native tool call history) render from the same canonical causal pair."""
         clean_summary = str(summary or "").strip()
-        if clean_summary:
-            snap["summary"] = clean_summary[:160]
-        return snap
+        if isinstance(event, dict):
+            kind = str(event.get("kind") or "").strip()
+            if not kind:
+                return None
+            snap: dict = {"kind": kind}
+            place = str(event.get("place") or "").strip()
+            if place:
+                snap["place"] = place
+            ev_time = event.get("time")
+            if isinstance(ev_time, (int, float)):
+                snap["time"] = float(ev_time)
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if not event.get("own"):
+                is_owner = bool(data.get("owner") or data.get("from_owner"))
+                sender = str(data.get("sender") or data.get("from") or data.get("user") or "").strip()
+                if is_owner:
+                    snap["sender"] = "owner"
+                elif sender:
+                    prefix = "peer" if kind.startswith("commons.") else "external"
+                    snap["sender"] = f"{prefix}:{sender}"
+                    snap["untrusted_source"] = True
+            if clean_summary:
+                snap["summary"] = clean_summary[:160]
+            return snap
+        if isinstance(taken, dict):
+            node_name = str(taken.get("node") or "").strip()
+            node_obj = self.tree.node(node_name) if node_name and getattr(self, "tree", None) is not None else None
+            when_cond = (node_obj or {}).get("when")
+            snap = {"kind": "state"}
+            if isinstance(when_cond, dict):
+                snap["condition"] = copy.deepcopy(when_cond)
+            if clean_summary:
+                snap["summary"] = clean_summary[:160]
+            return snap
+        return None
 
     def _record_silent_wake_experience(
         self,
@@ -5188,7 +5275,9 @@ class Life:
                     shown = verbs[:12]
                     extra = f" (+{len(verbs) - len(shown)})" if len(verbs) > len(shown) else ""
                     action_summary = "tools: " + ", ".join(shown) + extra
-            if not has_substantive_work and not outcome_text and not action_summary:
+            # Host-verified ledger invariant: NEVER record a 0-tool model text self-claim into
+            # `self_action`; only turns with host-verified executed actions/side-effects enter.
+            if not has_substantive_work and not action_summary:
                 return
             entry_outcome = outcome_text or action_summary
             if not entry_outcome:
@@ -6171,16 +6260,29 @@ class Life:
         return {"ok": True, "presence": pres}
 
     def _complete_pending_room_handoffs(self, room_chat: str, slug: str, msg: dict) -> None:
-        """Link terminal room delivery (`sent to #<room> (msg_id=...)`) onto any queued
-        Private->Room handoff action ledger records for `room_chat`."""
+        """Link terminal room delivery (`sent to #<room> (msg_id=...)`) STRICTLY onto queued
+        Private->Room handoff action IDs that were delivered into the active room-seat turn
+        (`session._pending_handoff_action_ids`), never falsely completing queued handoffs from
+        an unrelated room reply."""
         try:
-            aids: list[str] = list(self._pending_room_handoffs.pop(room_chat, ()))
             sess = self.sessions.get(room_chat)
-            if sess is not None and getattr(sess, "_pending_handoff_action_ids", None):
-                for aid in list(sess._pending_handoff_action_ids):
-                    if aid not in aids:
-                        aids.append(aid)
+            aids: list[str] = (
+                list(getattr(sess, "_pending_handoff_action_ids", ()) or ())
+                if sess is not None
+                else []
+            )
+            if not aids:
+                return
+            if sess is not None and hasattr(sess, "_pending_handoff_action_ids"):
                 sess._pending_handoff_action_ids.clear()
+            queued = self._pending_room_handoffs.get(room_chat)
+            if queued:
+                aid_set = set(aids)
+                remaining = [qid for qid in queued if qid not in aid_set]
+                if remaining:
+                    self._pending_room_handoffs[room_chat] = remaining
+                else:
+                    self._pending_room_handoffs.pop(room_chat, None)
             msg_id = str((msg or {}).get("id") or "").strip()
             outcome = f"sent to #{slug} (msg_id={msg_id})" if msg_id else f"sent to #{slug}"
             ts = (msg or {}).get("time")
@@ -7323,7 +7425,7 @@ class Life:
                         trust=exp_trust,
                         origin="habit",
                         trigger=trigger_label,
-                        trigger_event=self._compact_trigger_event(event, summary=trigger_label),
+                        trigger_event=self._compact_trigger_event(event, taken=taken, summary=trigger_label),
                         branch=str((taken or {}).get("node") or "") or None,
                         skill=name,
                         tool_args=args if isinstance(args, dict) and args else None,
@@ -7348,6 +7450,11 @@ class Life:
             esc_taken = self.tree.judge(esc_view)
             if esc_taken is not None:
                 self._answer(chat, esc_taken, esc_ev, view=esc_view)
+            elif self.asleep_since or chat in self.busy:
+                self.waiting.setdefault(chat, []).append(
+                    {**esc_ev, **({"deferred": True} if self.asleep_since else {})}
+                )
+                self._persist()
         if outcome.get("end") in ("failed", "unknown") and not (isinstance(taken, dict) and taken.get("_suppress_fail_wake")):
             fail_ev = {"kind": "asp.outcome", "scope": "internal", "end": outcome["end"], "verb": f"skill.{name}",
                        "place": getattr(place, "id", None), "origin_whose": "own",
@@ -7865,8 +7972,7 @@ class Life:
                     for e in events
                     if isinstance(e, dict) and e.get("kind") == "room.handoff"
                 ]
-                if h_ids:
-                    session._pending_handoff_action_ids = [hid for hid in h_ids if hid]
+                session._pending_handoff_action_ids = [hid for hid in h_ids if hid]
                 try:
                     room_msgs = (self.commons_space.read_room(commons_room, limit=15) or {}).get("messages") or []
                 except Exception:
@@ -8070,6 +8176,8 @@ class Life:
                     self._record_wake_trace(chat, job, events, None, start_seq, error=exc, facts=turn_facts)
             raise
         finally:
+            if hasattr(session, "_pending_handoff_action_ids"):
+                session._pending_handoff_action_ids = []
             if is_review_only:
                 with self.learning._lock:
                     self.learning._reviewing = max(0, self.learning._reviewing - 1)

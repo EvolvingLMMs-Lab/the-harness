@@ -298,9 +298,40 @@ class ExperienceStream:
             return 0
         return max(0, int(visible[-keep]["seq"]) - 1)
 
+    def _prune_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Bounded chronological retention with dedicated habit-bucket cap so high-frequency
+        0-LLM habit runs can never evict owner messages or substantive dialogue/deliberate
+        entries while keeping total rows strictly <= `self.max_entries`."""
+        if len(rows) <= self.max_entries:
+            return rows
+        habit_indices = [
+            i for i, r in enumerate(rows)
+            if r.get("kind") == "self_action" and r.get("origin") == "habit"
+        ]
+        if not habit_indices:
+            return rows[-self.max_entries:]
+        non_habit_indices = [
+            i for i, r in enumerate(rows)
+            if not (r.get("kind") == "self_action" and r.get("origin") == "habit")
+        ]
+        habit_cap = max(1, self.max_entries // 2)
+        non_habit_cap = max(0, self.max_entries - habit_cap)
+        if len(non_habit_indices) <= non_habit_cap:
+            keep_non_habit = set(non_habit_indices)
+            avail_habit = max(0, self.max_entries - len(keep_non_habit))
+            keep_habit = set(habit_indices[-avail_habit:]) if avail_habit > 0 else set()
+        elif len(habit_indices) <= habit_cap:
+            keep_habit = set(habit_indices)
+            avail_non_habit = max(0, self.max_entries - len(keep_habit))
+            keep_non_habit = set(non_habit_indices[-avail_non_habit:]) if avail_non_habit > 0 else set()
+        else:
+            keep_non_habit = set(non_habit_indices[-non_habit_cap:]) if non_habit_cap > 0 else set()
+            keep_habit = set(habit_indices[-habit_cap:])
+        keep = keep_non_habit | keep_habit
+        return [r for i, r in enumerate(rows) if i in keep]
+
     def _write_rows_unlocked(self, rows: list[dict[str, Any]]) -> None:
-        if len(rows) > self.max_entries:
-            rows = rows[-self.max_entries:]
+        rows = self._prune_rows(rows)
         body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
         atomic_write(self.path, body, private=True)
 
