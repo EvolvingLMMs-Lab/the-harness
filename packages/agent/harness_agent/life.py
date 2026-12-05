@@ -5341,6 +5341,8 @@ class Life:
             return snap
         return None
 
+    _COMMITMENT_TRIGGER_KINDS = frozenset({"intention.due", "calendar.due", "room.handoff"})
+
     def _record_silent_wake_experience(
         self,
         chat: str,
@@ -5352,26 +5354,16 @@ class Life:
         has_substantive_work: bool,
     ) -> None:
         """Record a substantive silent autonomous wake (no explicit `send`/`answer`) into
-        the host-verified personal action ledger while skipping empty housekeeping no-ops
-        (`active_idle`, `quiet_review`)."""
+        the host-verified personal action ledger using a positive 3-clause gate:
+        (1) real writes/side effects, (2) host-verified tool/cell failures, or
+        (3) commitment-triggered wakes (`intention.due`, `calendar.due`, `room.handoff`)."""
         try:
             ev_kinds = {
-                str(e.get("kind") or "")
+                str(e.get("kind") or "").strip().lower()
                 for e in (events or ())
                 if isinstance(e, dict) and e.get("kind")
             }
-            why_tokens = [str(w or "").lower() for w in (job.data.get("why") or ())]
-            is_housekeeping = bool(
-                job.data.get("review_only")
-                or job.data.get("settle_on_quiet")
-                or (not events and job.data.get("whose") == "own")
-                or (ev_kinds and ev_kinds.issubset({"chat.quiet", "world.idle", "turn.settled", "learning.consolidate_ready"}))
-                or any(
-                    k in w
-                    for w in why_tokens
-                    for k in ("active_idle", "quiet_review", "quiet learning", "quiet dreaming")
-                )
-            )
+            is_commitment_trigger = bool(ev_kinds & self._COMMITMENT_TRIGGER_KINDS)
             # Inspect host-recorded tool outcomes for this turn: any non-success tool
             # outcome (including failed `task_step(kind="cell")` cells) MUST record
             # `status="failed"` with the real host failure reason(s), never trusting
@@ -5396,15 +5388,13 @@ class Life:
                     if st_raw and st_raw not in {"done", "ok", "completed", "success", "finished"}:
                         reason = str(row.get("output") or row.get("error") or "").strip()
                         failed_outcomes.append(f"python {st_raw}: {reason}" if reason else f"python {st_raw}")
-            # Three-rule host-verified ledger eligibility (never trusts model prose):
+            # Positive 3-clause host-verified ledger gate (never trusts model prose):
             # 1. Real writes / side effects (`has_substantive_work`), OR
             # 2. Any host-verified tool/cell failure (`failed_outcomes`), OR
-            # 3. Commitment/event-driven wakes (`not is_housekeeping`) that genuinely executed
-            #    a non-noise tool (including read-only `python` checks that close a due
-            #    intention, calendar entry, or handoff).
-            # Spontaneous idle/housekeeping patrols (`is_housekeeping`) that only looked
-            # around read-only with no side effects and no failures stay out of the ledger.
-            if is_housekeeping and not has_substantive_work and not failed_outcomes:
+            # 3. Commitment-triggered wake (`intention.due`, `calendar.due`, `room.handoff`).
+            # Spontaneous read-only looks (`active_idle`, `folder.changed`, `commons.message`,
+            # etc.) with no side effects and no failures stay out of the action ledger.
+            if not (has_substantive_work or failed_outcomes or is_commitment_trigger):
                 return
             has_executed_action = bool(
                 has_substantive_work
@@ -5454,10 +5444,23 @@ class Life:
                     extra = f" (+{len(verbs) - len(shown)})" if len(verbs) > len(shown) else ""
                     action_summary = "tools: " + ", ".join(shown) + extra
             # Host-verified ledger invariant: NEVER record a 0-tool model text self-claim into
-            # `self_action`; only turns with host-verified executed actions/side-effects enter.
+            # `self_action`. Non-commitment 0-tool turns are skipped; commitment-triggered
+            # 0-tool turns record a host-written objective closure note (never model prose).
             if not has_executed_action and not action_summary and not failed_outcomes:
-                return
-            if failed_outcomes:
+                if not is_commitment_trigger:
+                    return
+                commitment_kind = next(
+                    (
+                        str(e.get("kind") or "").strip().lower()
+                        for e in reversed(events or ())
+                        if isinstance(e, dict)
+                        and str(e.get("kind") or "").strip().lower() in self._COMMITMENT_TRIGGER_KINDS
+                    ),
+                    "commitment",
+                )
+                entry_status = "completed"
+                entry_outcome = f"{commitment_kind} reviewed silently (no tools executed)"
+            elif failed_outcomes:
                 entry_status = "failed"
                 entry_outcome = "; ".join(failed_outcomes)
             else:

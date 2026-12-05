@@ -265,6 +265,78 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
         life._run(MAIN, job_noop)
         self.assertEqual(len(self._self_actions(life)), 2)
 
+        # 1e. G1: Non-commitment world wakes (`folder.changed`, `commons.message`) that only
+        #     run a read-only `python` look-around (no side effects, no failures) MUST stay out.
+        for idx, ev_world in enumerate(
+            (
+                {"kind": "folder.changed", "scope": "world", "place": "p", "time": 1796446010.0, "data": {"files": ["a.py"]}},
+                {"kind": "commons.message", "scope": "world", "place": "commons", "time": 1796446020.0, "data": {"room": "lounge", "sender": "neon", "text": "chatter"}},
+            )
+        ):
+            main_sess.chat = _ScriptedNativeChat([
+                {
+                    "text": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call_g1_ro_{idx}",
+                            "type": "function",
+                            "function": {
+                                "name": "python",
+                                "arguments": json.dumps({"code": "print('read-only glance')"}),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "text": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call_g1_done_{idx}",
+                            "type": "function",
+                            "function": {
+                                "name": "end_turn_silent",
+                                "arguments": json.dumps({"reason": "Checked briefly, nothing to act on."}),
+                            },
+                        }
+                    ],
+                },
+            ])
+            job_g1 = Job("wake", MAIN, why=["new event"], whose="world", node="unhandled_world", trigger_events=[ev_world])
+            life._run(MAIN, job_g1)
+        self.assertEqual(len(self._self_actions(life)), 2)
+
+        # 1f. G2: A commitment-triggered wake (`intention.due`) that closes silently with 0 tools
+        #     MUST still record a closure row using a host-written objective outcome (never model prose).
+        main_sess.chat = _ScriptedNativeChat([
+            {
+                "text": "",
+                "tool_calls": [
+                    {
+                        "id": "call_g2_done",
+                        "type": "function",
+                        "function": {
+                            "name": "end_turn_silent",
+                            "arguments": json.dumps({"reason": "核对过，无需改动。"}),
+                        },
+                    }
+                ],
+            }
+        ])
+        ev_g2 = {
+            "kind": "intention.due",
+            "scope": "internal",
+            "time": 1796446030.0,
+            "data": {"id": "i_g2_zero_tool", "kind": "act", "status": "active", "what": "核对一下 #414"},
+        }
+        job_g2 = Job("wake", MAIN, why=["intention due"], whose="own", node="intention_due", trigger_events=[ev_g2])
+        life._run(MAIN, job_g2)
+        acts_after_g2 = self._self_actions(life)
+        self.assertEqual(len(acts_after_g2), 3, acts_after_g2)
+        g2_rec = acts_after_g2[-1]
+        self.assertEqual(g2_rec["status"], "completed", g2_rec)
+        self.assertNotIn("核对过", str(g2_rec.get("outcome") or ""), g2_rec)
+        self.assertIn("no tools executed", str(g2_rec.get("outcome") or ""), g2_rec)
+
     # ── Deliverable 2: Native API Injection-Side Ledger Parity ───────────────────────────────
 
     def test_2_native_api_room_seat_receives_ledger_across_error_retry_and_compact(self):
