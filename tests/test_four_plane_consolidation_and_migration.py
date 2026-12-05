@@ -949,15 +949,28 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             "HARNESS_HOME": str(self.root / "home"),
         }
 
-        # Subprocess #1: real upgrade paused right after copying the 1st live node file.
+        # Subprocess #1: real upgrade paused right after copying the 1st live node file via
+        # test-only monkeypatch of `shutil.copy2` (no production test env switches!).
         writer_code = (
+            "import shutil, time; from pathlib import Path; "
             "from harness_agent.state import Identity; "
             "from harness_agent import migration; "
-            "migration.upgrade(Identity('mig-sigkill'), dry_run=False)"
+            f"sentinel = Path({str(sentinel)!r}); "
+            "orig_copy2 = shutil.copy2; count = [0]\n"
+            "def paused_copy2(src, dst, *a, **kw):\n"
+            "    res = orig_copy2(src, dst, *a, **kw)\n"
+            "    if 'staging' in str(src) and 'nodes' in str(dst):\n"
+            "        count[0] += 1\n"
+            "        if count[0] == 1:\n"
+            "            sentinel.write_text('paused', encoding='utf-8')\n"
+            "            while sentinel.exists(): time.sleep(0.05)\n"
+            "    return res\n"
+            "migration.shutil.copy2 = paused_copy2\n"
+            "migration.upgrade(Identity('mig-sigkill'), dry_run=False)\n"
         )
         proc1 = subprocess.Popen(
             [sys.executable, "-c", writer_code],
-            env={**child_env, "HARNESS_UPGRADE_PAUSE_AFTER_FIRST_COPY": str(sentinel)},
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -1128,6 +1141,185 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         )
         self.assertFalse(ok)
         self.assertTrue(any("dry-run dispatch mismatch" in m for m in issues), issues)
+
+    def test_22_reader_first_holds_migration_lock_blocking_writer_until_complete_old_tree_read(self):
+        """Astra seq 771 #1: Reader enters `_reload_from_disk` first (holding `tree_migration_lock`),
+        pauses before finishing `load_nodes_from_dir`, while a concurrent writer starts `upgrade(dry_run=False)`.
+        Writer MUST block until reader finishes reading the complete old tree; reader never sees a mixed tree;
+        after reader releases the lock, writer completes cleanly."""
+        import subprocess
+
+        ident = Identity("mig-reader-first")
+        tree = Tree(ident)
+        tree_dir = ident.directory / "tree"
+        for name in (
+            "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
+            "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
+            "experience_context", "shadow_habits_ctx", "context_assembly",
+        ):
+            p = tree_dir / "nodes" / f"{name}.json"
+            if p.exists():
+                p.unlink()
+        for ctx_name in ("base_context", "wake_context", "wake_calendar_context", "plan_mode_context",
+                         "shared_space_context", "natural_voice", "conversational_presence",
+                         "action_before_reply", "commons_etiquette"):
+            p = tree_dir / "nodes" / f"{ctx_name}.json"
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                raw["parent"] = "root"
+                write_node_file(tree_dir, raw)
+        if tree.git.is_repo():
+            tree.git.commit_all("seed legacy for reader-first lock test", author="agent")
+
+        pre_node_hashes = migration._snapshot_tree_node_hashes(ident.directory)
+        sentinel = self.root / "reader_paused.sentinel"
+        py_paths = os.pathsep.join([
+            str(_ROOT / "src"),
+            str(_ROOT / "packages" / "agent"),
+            str(_ROOT / "packages" / "external-agents"),
+            str(_ROOT / "tests"),
+        ])
+        child_env = {
+            **os.environ,
+            "PYTHONPATH": py_paths,
+            "HARNESS_DATA": str(self.root / "data"),
+            "HARNESS_HOME": str(self.root / "home"),
+        }
+
+        reader_code = (
+            "import json, time; from pathlib import Path; "
+            "from harness_agent.state import Identity; "
+            "from harness_agent import reactions; "
+            f"sentinel = Path({str(sentinel)!r}); "
+            "orig_load = reactions.load_nodes_from_dir; paused_once = [False]\n"
+            "def paused_load(repo_dir):\n"
+            "    if not paused_once[0]:\n"
+            "        paused_once[0] = True\n"
+            "        sentinel.write_text('reader_in_lock', encoding='utf-8')\n"
+            "        while sentinel.exists(): time.sleep(0.05)\n"
+            "    return orig_load(repo_dir)\n"
+            "reactions.load_nodes_from_dir = paused_load\n"
+            "t = reactions.Tree(Identity('mig-reader-first'))\n"
+            "print(json.dumps({'has_ctx_plane': t.node('context_assembly') is not None, 'count': len(t.data['nodes'])}))\n"
+        )
+        writer_code = (
+            "import json; "
+            "from harness_agent.state import Identity; "
+            "from harness_agent import migration; "
+            "rep = migration.upgrade(Identity('mig-reader-first'), dry_run=False); "
+            "print(json.dumps({'ok': rep.get('ok'), 'changed': rep.get('changed')}))"
+        )
+
+        reader = subprocess.Popen(
+            [sys.executable, "-c", reader_code],
+            env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        writer = None
+        try:
+            deadline = time.monotonic() + 15.0
+            while not sentinel.is_file():
+                if reader.poll() is not None:
+                    out_r, err_r = reader.communicate(timeout=5)
+                    self.fail(f"reader exited early rc={reader.returncode}: {out_r} {err_r}")
+                if time.monotonic() > deadline:
+                    self.fail("reader never paused inside _reload_from_disk")
+                time.sleep(0.05)
+
+            # Launch writer while reader holds `tree_migration_lock` inside `_reload_from_disk`.
+            writer = subprocess.Popen(
+                [sys.executable, "-c", writer_code],
+                env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            time.sleep(0.45)
+            # Writer MUST still be waiting and live files MUST remain 100% untouched old tree!
+            self.assertIsNone(writer.poll(), "writer did not wait for reader holding tree_migration_lock")
+            self.assertEqual(migration._snapshot_tree_node_hashes(ident.directory), pre_node_hashes)
+            self.assertFalse((ident.directory / ".upgrade-pending.json").exists())
+
+            # Release reader -> reader finishes with complete OLD tree, then writer completes upgrade!
+            sentinel.unlink()
+            out_r, err_r = reader.communicate(timeout=15)
+            self.assertEqual(reader.returncode, 0, f"reader failed: {out_r}\n{err_r}")
+            r_res = json.loads(out_r.strip().splitlines()[-1])
+            self.assertFalse(r_res["has_ctx_plane"])
+            self.assertEqual(r_res["count"], len(pre_node_hashes))
+
+            out_w, err_w = writer.communicate(timeout=20)
+            self.assertEqual(writer.returncode, 0, f"writer failed: {out_w}\n{err_w}")
+            w_res = json.loads(out_w.strip().splitlines()[-1])
+            self.assertTrue(w_res["ok"])
+            self.assertTrue(w_res["changed"])
+            self.assertEqual(migration.doctor(ident)["status"], "current")
+        finally:
+            if sentinel.exists():
+                try:
+                    sentinel.unlink()
+                except OSError:
+                    pass
+            for p in (reader, writer):
+                if p is not None:
+                    if p.poll() is None:
+                        p.kill()
+                        try:
+                            p.wait(timeout=3)
+                        except Exception:
+                            pass
+                    for stream in (p.stdout, p.stderr):
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+
+    def test_23_fail_closed_on_corrupt_pending_upgrade_marker(self):
+        """Astra seq 771 #2: A corrupt `.upgrade-pending.json` MUST raise `RuntimeError` on both
+        `Tree(identity)` and `doctor(identity)` and MUST preserve `.upgrade-pending.json` on disk."""
+        ident = Identity("mig-corrupt-marker")
+        Tree(ident)
+        pending_path = ident.directory / ".upgrade-pending.json"
+        corrupt_body = "{not valid json"
+        pending_path.write_text(corrupt_body, encoding="utf-8")
+
+        with self.assertRaises(RuntimeError):
+            Tree(ident)
+        self.assertTrue(pending_path.is_file())
+        self.assertEqual(pending_path.read_text(encoding="utf-8"), corrupt_body)
+
+        with self.assertRaises(RuntimeError):
+            migration.doctor(ident)
+        self.assertTrue(pending_path.is_file())
+        self.assertEqual(pending_path.read_text(encoding="utf-8"), corrupt_body)
+
+    def test_24_fail_closed_on_missing_or_corrupt_backup_manifest(self):
+        """Astra seq 771 #2: A `.upgrade-pending.json` pointing to a missing backup dir, missing
+        `manifest.json`, or empty/invalid `files` map MUST raise `RuntimeError` and preserve
+        `.upgrade-pending.json` on disk (never silently deleting the marker after restoring 0 files)."""
+        ident = Identity("mig-missing-manifest")
+        Tree(ident)
+        pending_path = ident.directory / ".upgrade-pending.json"
+
+        # Case A: missing backup directory
+        marker_a = json.dumps({"backup_id": "999-missing", "backup_dir": str(ident.directory / "backups" / "upgrade-999-missing")})
+        pending_path.write_text(marker_a, encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            Tree(ident)
+        self.assertTrue(pending_path.is_file())
+        with self.assertRaises(RuntimeError):
+            migration.doctor(ident)
+        self.assertTrue(pending_path.is_file())
+
+        # Case B: backup directory exists, manifest.json has empty `files`
+        bdir = ident.directory / "backups" / "upgrade-999-empty"
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "manifest.json").write_text(json.dumps({"backup_id": "999-empty", "files": {}}), encoding="utf-8")
+        marker_b = json.dumps({"backup_id": "999-empty", "backup_dir": str(bdir)})
+        pending_path.write_text(marker_b, encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            Tree(ident)
+        self.assertTrue(pending_path.is_file())
+        with self.assertRaises(RuntimeError):
+            migration.doctor(ident)
+        self.assertTrue(pending_path.is_file())
 
 
 if __name__ == "__main__":

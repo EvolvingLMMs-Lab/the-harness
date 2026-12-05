@@ -50,6 +50,7 @@ from .tree_git import (
     init_tree_repo,
     load_nodes_from_dir,
     remove_node_file,
+    tree_migration_lock,
     write_node_file,
 )
 
@@ -972,22 +973,23 @@ class Tree:
         self.lit: list[str] = []
         self.git = TreeGitRepo(self.repo_dir)
 
-        if (identity.directory / ".upgrade-pending.json").is_file():
-            from .migration import recover_pending_upgrade
+        with tree_migration_lock(identity.directory):
+            if (identity.directory / ".upgrade-pending.json").is_file():
+                from .migration import _recover_pending_upgrade_locked
 
-            recover_pending_upgrade(identity.directory)
-        fresh = not (self.repo_dir / "manifest.json").exists()
-        if fresh:
-            init_tree_repo(self.repo_dir, initial_branch=initial_branch)
-        self._stats: dict[str, dict[str, Any]] = self._load_stats()
-        self._reload_from_disk()
-        self._seed_missing_situation_cooldowns()
-        if fresh and self.legacy_path.exists():
-            legacy = read(self.legacy_path, None)
-            if isinstance(legacy, dict) and legacy.get("nodes"):
-                self._migrate_legacy(legacy)
-        elif not fresh:
-            self._upgrade_legacy_control_nodes()
+                _recover_pending_upgrade_locked(identity.directory)
+            fresh = not (self.repo_dir / "manifest.json").exists()
+            if fresh:
+                init_tree_repo(self.repo_dir, initial_branch=initial_branch)
+            self._stats: dict[str, dict[str, Any]] = self._load_stats()
+            self._reload_from_disk()
+            self._seed_missing_situation_cooldowns()
+            if fresh and self.legacy_path.exists():
+                legacy = read(self.legacy_path, None)
+                if isinstance(legacy, dict) and legacy.get("nodes"):
+                    self._migrate_legacy(legacy)
+            elif not fresh:
+                self._upgrade_legacy_control_nodes()
 
     def clone_memory(self) -> "Tree":
         """Return a pure in-memory clone of this Behavior Tree for zero-side-effect
@@ -1161,20 +1163,21 @@ class Tree:
             }
             self._build()
             return
-        if (self.identity.directory / ".upgrade-pending.json").is_file():
-            from .migration import recover_pending_upgrade
+        with tree_migration_lock(self.identity.directory):
+            if (self.identity.directory / ".upgrade-pending.json").is_file():
+                from .migration import _recover_pending_upgrade_locked
 
-            recover_pending_upgrade(self.identity.directory)
-        manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
-        self._manifest = manifest
-        merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
-        self.data = {
-            "format": FORMAT,
-            "root": manifest.get("root", "root"),
-            "branch": self.git.current_branch(),
-            "head": self.git.head_sha(),
-            "nodes": merged,
-        }
+                _recover_pending_upgrade_locked(self.identity.directory)
+            manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
+            self._manifest = manifest
+            merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
+            self.data = {
+                "format": FORMAT,
+                "root": manifest.get("root", "root"),
+                "branch": self.git.current_branch(),
+                "head": self.git.head_sha(),
+                "nodes": merged,
+            }
         self._build()
 
     def _validate_loaded_nodes(self, nodes: dict[str, dict[str, Any]]) -> None:

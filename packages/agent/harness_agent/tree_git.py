@@ -19,6 +19,7 @@ gated by the caller-supplied Invariant Gate before taking effect.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -30,6 +31,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 
+from harness.core.procs import file_lock
 from harness.sdk import atomic_write
 
 FORMAT = 8
@@ -37,6 +39,56 @@ FORMAT = 8
 _GIT_BIN: str | None = shutil.which("git")
 _TEMPLATE_LOCK = threading.Lock()
 _TEMPLATE_DIR: Path | None = None
+_TREE_LOCK_GUARD = threading.Lock()
+_TREE_PROCESS_LOCKS: dict[str, threading.RLock] = {}
+_TREE_LOCK_DEPTH: dict[tuple[str, int], int] = {}
+
+
+def _tree_lock_path(identity_dir: Path) -> Path:
+    """Return a stable, never-unlinked cross-process lock file path OUTSIDE `identity_dir`
+    (`identity_dir.parent / '.locks' / 'tree-<sha24>.lock'`). Keeping the lock outside
+    `identity_dir` guarantees zero stray files during `doctor`/`--dry-run`/`--rollback` (3a),
+    and never unlinking it prevents POSIX `flock` inode replacement races (Astra seq 771)."""
+    resolved = os.path.realpath(str(identity_dir))
+    key = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:24]
+    lock_dir = Path(resolved).parent / ".locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    return lock_dir / f"tree-{key}.lock"
+
+
+@contextmanager
+def tree_migration_lock(identity_or_dir):
+    """Reentrant cross-thread + cross-process exclusive lock for Behavior Tree loads,
+    `doctor()`, `upgrade()`, `rollback()`, and crash recovery.
+
+    - Same thread re-entry increments a depth counter without re-acquiring the OS lock.
+    - Other threads in the same process serialize on the per-identity `threading.RLock`.
+    - Other processes serialize on the persistent OS `file_lock` inode."""
+    identity_dir = identity_or_dir.directory if hasattr(identity_or_dir, "directory") else Path(identity_or_dir)
+    resolved = os.path.realpath(str(identity_dir))
+    with _TREE_LOCK_GUARD:
+        rlock = _TREE_PROCESS_LOCKS.get(resolved)
+        if rlock is None:
+            rlock = threading.RLock()
+            _TREE_PROCESS_LOCKS[resolved] = rlock
+    depth_key = (resolved, threading.get_ident())
+    rlock.acquire()
+    try:
+        depth = _TREE_LOCK_DEPTH.get(depth_key, 0)
+        _TREE_LOCK_DEPTH[depth_key] = depth + 1
+        lock_path = _tree_lock_path(identity_dir)
+        if depth == 0:
+            with file_lock(lock_path, blocking=True):
+                yield lock_path
+        else:
+            yield lock_path
+    finally:
+        new_depth = _TREE_LOCK_DEPTH.get(depth_key, 1) - 1
+        if new_depth <= 0:
+            _TREE_LOCK_DEPTH.pop(depth_key, None)
+        else:
+            _TREE_LOCK_DEPTH[depth_key] = new_depth
+        rlock.release()
 
 
 def git_available() -> bool:
