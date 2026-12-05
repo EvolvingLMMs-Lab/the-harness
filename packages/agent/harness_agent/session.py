@@ -2039,6 +2039,8 @@ class Session:
                             "auth_rev_mismatch",
                             "auth_rev_required",
                             "task_revoked",
+                            "handoff_invalidated",
+                            "handoff_task_mismatch",
                         ):
                             return res
                         raise ValueError(str(res["error"]))
@@ -2073,7 +2075,15 @@ class Session:
                             return res
                         if tool_name == "commons" and (
                             res.get("stale") is True
-                            or res.get("error") in ("conflict", "stale", "auth_rev_mismatch", "auth_rev_required", "task_revoked")
+                            or res.get("error") in (
+                                "conflict",
+                                "stale",
+                                "auth_rev_mismatch",
+                                "auth_rev_required",
+                                "task_revoked",
+                                "handoff_invalidated",
+                                "handoff_task_mismatch",
+                            )
                         ):
                             return res
                         if tool_name == "task" and (

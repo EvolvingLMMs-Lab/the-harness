@@ -1012,6 +1012,243 @@ class TestUnifiedSelfPR2WriteCorrectness(unittest.TestCase):
         self.assertEqual(len(commons.read_room("lounge")["messages"]), 1)
         self.assertEqual(life.task_board.outbox.get("tsk-handoff-pin", 2)["state"], "committed")
 
+    def test_07_handoff_pinned_auth_rev_cannot_be_overridden_and_invalidates_on_drift(self):
+        """Regression suite for Opus's adversarial finding on ee965348:
+        1. Room seat cannot override host-pinned `meta.expected_auth_rev` by retrying with the
+           returned `current_auth_rev=2`; first `auth_rev_mismatch` immediately invalidates the
+           handoff (`status='failed'`, removed from `_pending_room_handoffs`, subsequent retries
+           via `send_message` and `commons_action` return `handoff_invalidated`).
+        2. Directly guessing `expected_auth_rev=2` on the very first delivery attempt via
+           `commons_action` is immediately rejected with `auth_rev_mismatch` and invalidated.
+        3. Supplying another untightened task's `task_id` with an existing `handoff_id` is
+           rejected with `handoff_task_mismatch`.
+        4. Across simulated process restart (clearing in-memory handoff tables), persisted
+           `experience.jsonl` preserves both invalidated tombstones (`handoff_invalidated`) and
+           queued handoff pinned `expected_auth_rev` (blocking post-restart override).
+        5. Positive control: issuing a fresh private handoff after re-reading `auth_rev=2`
+           delivers cleanly (exactly 1 message in `#lounge`)."""
+        life, _ident, commons, _, lounge, _ = self._make_world("handoff-pin-immutable")
+        life.levels[MAIN] = "owner"
+        main_tools = life._session(MAIN)._life_tools()
+        lounge_tools = life._session(lounge)._life_tools()
+
+        def _create_task(tid: str, name: str):
+            res = main_tools["task"](
+                op="upsert",
+                task_id=tid,
+                task_name=name,
+                audience="room:lounge",
+                place="harness-policy",
+                state="running",
+                outline=f"Outline for {tid}",
+                last_progress="Queued",
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["task"]["auth_rev"], 1)
+
+        def _queue_handoff(tid: str, text: str, step_seq: int = 1) -> str:
+            res = life.commons_action(
+                MAIN,
+                {
+                    "op": "send",
+                    "room": "lounge",
+                    "text": text,
+                    "task_id": tid,
+                    "step_seq": step_seq,
+                },
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["routed_to_room_seat"])
+            return res["action_id"]
+
+        # --- Case 1: auth_rev drift -> first attempt fails & invalidates -> retries with rev=2 fail closed ---
+        _create_task("tsk-pin-1", "Pinned handoff drift test 1")
+        hid1 = _queue_handoff("tsk-pin-1", "Handoff 1 queued at rev 1", step_seq=1)
+        bumped1 = main_tools["task"](op="bump_auth", task_id="tsk-pin-1", reason="Tighten task 1")
+        self.assertTrue(bumped1["ok"])
+        self.assertEqual(bumped1["task"]["auth_rev"], 2)
+
+        first_try = lounge_tools["send"](text="Handoff 1 queued at rev 1", handoff_id=hid1)
+        self.assertIs(first_try["ok"], False)
+        self.assertEqual(first_try["error"], "auth_rev_mismatch")
+        self.assertEqual(first_try["expected_auth_rev"], 1)
+        self.assertEqual(first_try["current_auth_rev"], 2)
+
+        # Retry via send_message AND commons_action supplying current_auth_rev=2 -> handoff_invalidated!
+        retry_send = lounge_tools["send"](
+            text="Handoff 1 queued at rev 1",
+            handoff_id=hid1,
+            expected_auth_rev=2,
+        )
+        self.assertIs(retry_send["ok"], False)
+        self.assertEqual(retry_send["error"], "handoff_invalidated")
+        self.assertEqual(retry_send["handoff_id"], hid1)
+        self.assertEqual(retry_send["invalidation_reason"], "auth_rev_mismatch")
+
+        retry_commons = lounge_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Handoff 1 queued at rev 1",
+            handoff_id=hid1,
+            expected_auth_rev=2,
+        )
+        self.assertIs(retry_commons["ok"], False)
+        self.assertEqual(retry_commons["error"], "handoff_invalidated")
+        self.assertEqual(retry_commons["handoff_id"], hid1)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # Verify persisted ledger marked hid1 failed and removed it from _pending_room_handoffs
+        self.assertNotIn(hid1, life._pending_room_handoffs.get(lounge, []))
+        hid1_rows = [
+            e for e in life.experience.entries()
+            if e.get("kind") == "self_action" and e.get("action_id") == hid1
+        ]
+        self.assertEqual(len(hid1_rows), 1)
+        self.assertEqual(hid1_rows[0]["status"], "failed")
+        self.assertIn("invalidated", str(hid1_rows[0].get("outcome") or ""))
+
+        # --- Case 2: Directly guessing expected_auth_rev=2 on first attempt via commons_action ---
+        _create_task("tsk-pin-2", "Pinned handoff direct guess test 2")
+        hid2 = _queue_handoff("tsk-pin-2", "Handoff 2 queued at rev 1", step_seq=1)
+        self.assertTrue(main_tools["task"](op="bump_auth", task_id="tsk-pin-2", reason="Tighten task 2")["ok"])
+
+        guess_try = lounge_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Handoff 2 queued at rev 1",
+            handoff_id=hid2,
+            expected_auth_rev=2,
+        )
+        self.assertIs(guess_try["ok"], False)
+        self.assertEqual(guess_try["error"], "auth_rev_mismatch")
+        self.assertEqual(guess_try["expected_auth_rev"], 1)
+        self.assertEqual(guess_try["current_auth_rev"], 2)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # Must also be immediately invalidated on follow-up
+        guess_retry = lounge_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Handoff 2 queued at rev 1",
+            handoff_id=hid2,
+            expected_auth_rev=2,
+        )
+        self.assertIs(guess_retry["ok"], False)
+        self.assertEqual(guess_retry["error"], "handoff_invalidated")
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # --- Case 3: Swapping task_id to another untightened task -> handoff_task_mismatch ---
+        _create_task("tsk-pin-3", "Pinned handoff task swap test 3")
+        _create_task("tsk-other", "Untightened other task")
+        hid3 = _queue_handoff("tsk-pin-3", "Handoff 3 queued at rev 1", step_seq=1)
+        self.assertTrue(main_tools["task"](op="bump_auth", task_id="tsk-pin-3", reason="Tighten task 3")["ok"])
+
+        swap_try = lounge_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Handoff 3 queued at rev 1",
+            handoff_id=hid3,
+            task_id="tsk-other",
+            expected_auth_rev=1,
+        )
+        self.assertIs(swap_try["ok"], False)
+        self.assertEqual(swap_try["error"], "handoff_task_mismatch")
+        self.assertEqual(swap_try["handoff_id"], hid3)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # --- Case 4: Cross-restart durability (clear in-memory handoff tables) ---
+        _create_task("tsk-pin-4", "Pinned handoff restart durability test 4")
+        hid4 = _queue_handoff("tsk-pin-4", "Handoff 4 queued at rev 1", step_seq=1)
+        self.assertTrue(main_tools["task"](op="bump_auth", task_id="tsk-pin-4", reason="Tighten task 4")["ok"])
+
+        # Simulate process restart: wipe in-memory handoff dicts
+        life._pending_handoff_meta.clear()
+        life._pending_room_handoffs.clear()
+
+        # 4a: Already-invalidated hid1 stays invalidated from experience.jsonl
+        post_restart_inv = lounge_tools["send"](
+            text="Handoff 1 queued at rev 1",
+            handoff_id=hid1,
+            expected_auth_rev=2,
+        )
+        self.assertIs(post_restart_inv["ok"], False)
+        self.assertEqual(post_restart_inv["error"], "handoff_invalidated")
+        self.assertEqual(post_restart_inv["invalidation_reason"], "auth_rev_mismatch")
+
+        # 4b: Still-queued hid4 recovers pinned expected_auth_rev=1 from experience.jsonl,
+        # blocking a direct expected_auth_rev=2 override after restart and invalidating it
+        post_restart_override = lounge_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Handoff 4 queued at rev 1",
+            handoff_id=hid4,
+            expected_auth_rev=2,
+        )
+        self.assertIs(post_restart_override["ok"], False)
+        self.assertEqual(post_restart_override["error"], "auth_rev_mismatch")
+        self.assertEqual(post_restart_override["expected_auth_rev"], 1)
+        self.assertEqual(post_restart_override["current_auth_rev"], 2)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # --- Case 4b: Undrifted task with mismatched req.expected_auth_rev -> fail-closed auth_rev_mismatch ---
+        hid_mismatch = _queue_handoff("tsk-other", "Undrifted handoff rev 1", step_seq=1)
+        bad_param = lounge_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Undrifted handoff rev 1",
+            handoff_id=hid_mismatch,
+            expected_auth_rev=2,
+        )
+        self.assertIs(bad_param["ok"], False)
+        self.assertEqual(bad_param["error"], "auth_rev_mismatch")
+        self.assertEqual(bad_param["expected_auth_rev"], 2)
+        self.assertEqual(bad_param["current_auth_rev"], 1)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # Revoking tsk-other invalidates hid_mismatch on first delivery attempt
+        self.assertTrue(main_tools["task"](op="revoke", task_id="tsk-other", reason="Owner stopped tsk-other")["ok"])
+        revoked_try = lounge_tools["send"](text="Undrifted handoff rev 1", handoff_id=hid_mismatch)
+        self.assertIs(revoked_try["ok"], False)
+        self.assertEqual(revoked_try["error"], "task_revoked")
+        revoked_retry = lounge_tools["send"](
+            text="Undrifted handoff rev 1",
+            handoff_id=hid_mismatch,
+            expected_auth_rev=2,
+        )
+        self.assertIs(revoked_retry["ok"], False)
+        self.assertEqual(revoked_retry["error"], "handoff_invalidated")
+        self.assertEqual(revoked_retry["invalidation_reason"], "task_revoked")
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # --- Case 5: Positive control — fresh private handoff at auth_rev=2 delivers cleanly ---
+        latest_rev = life.task_board.get("tsk-pin-1")["auth_rev"]
+        self.assertEqual(latest_rev, 2)
+        fresh_handoff = life.commons_action(
+            MAIN,
+            {
+                "op": "send",
+                "room": "lounge",
+                "text": "Fresh private handoff signed at auth_rev=2.",
+                "task_id": "tsk-pin-1",
+                "expected_auth_rev": latest_rev,
+                "step_seq": 2,
+            },
+        )
+        self.assertTrue(fresh_handoff["ok"], fresh_handoff)
+        self.assertTrue(fresh_handoff["routed_to_room_seat"])
+        hid_fresh = fresh_handoff["action_id"]
+
+        delivered = lounge_tools["send"](
+            text="Fresh private handoff signed at auth_rev=2.",
+            handoff_id=hid_fresh,
+        )
+        self.assertTrue(delivered["ok"], delivered)
+        self.assertIn(hid_fresh, delivered.get("completed_handoffs", []))
+        msgs = commons.read_room("lounge")["messages"]
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["text"], "Fresh private handoff signed at auth_rev=2.")
+        self.assertEqual(life.task_board.outbox.get("tsk-pin-1", 2)["state"], "committed")
+
 
 if __name__ == "__main__":
     unittest.main()

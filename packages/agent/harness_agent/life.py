@@ -7768,6 +7768,121 @@ class Life:
                 self._route(MAIN, ev)
                 self._intentions_on(ev)
 
+    def _resolve_handoff_auth_meta(self, clean_hid: str, slug: str) -> dict | None:
+        """Resolve host-pinned handoff authorization metadata from in-memory table or
+        persisted `experience.jsonl` (restart-safe, including invalidated tombstones)."""
+        hid = str(clean_hid or "").strip()
+        if not hid:
+            return None
+        meta = self._pending_handoff_meta.get(hid)
+        if isinstance(meta, dict):
+            return meta
+        try:
+            entries = self.experience.entries()
+        except Exception:
+            entries = []
+        for row in reversed(entries):
+            if row.get("kind") != "self_action" or str(row.get("action_id") or "").strip() != hid:
+                continue
+            targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
+            row_room = slugify_room(str(targs.get("room") or "")) if targs.get("room") else ""
+            status = str(row.get("status") or "").strip()
+            outcome = str(row.get("outcome") or "").strip()
+            task_id = str(targs.get("task_id") or "").strip() or None
+            exp_auth_raw = targs.get("expected_auth_rev")
+            exp_auth = None
+            if exp_auth_raw is not None and not isinstance(exp_auth_raw, bool):
+                try:
+                    exp_auth = int(exp_auth_raw)
+                except (TypeError, ValueError):
+                    exp_auth = None
+            step_seq_raw = targs.get("step_seq")
+            step_seq = None
+            if step_seq_raw is not None and not isinstance(step_seq_raw, bool):
+                try:
+                    step_seq = int(step_seq_raw)
+                except (TypeError, ValueError):
+                    step_seq = None
+            if status == "failed" and outcome.startswith("invalidated"):
+                inv_reason = None
+                if "(" in outcome and outcome.endswith(")"):
+                    inv_reason = outcome[outcome.index("(") + 1 : -1].strip() or None
+                cur_auth = None
+                if task_id:
+                    try:
+                        trow = self.task_board.get(task_id)
+                        if isinstance(trow, dict) and trow.get("auth_rev") is not None:
+                            cur_auth = int(trow["auth_rev"])
+                    except Exception:
+                        cur_auth = None
+                return {
+                    "invalidated": True,
+                    "invalidation_reason": inv_reason,
+                    "room": row_room or slug,
+                    **({"task_id": task_id} if task_id else {}),
+                    **({"expected_auth_rev": exp_auth} if exp_auth is not None else {}),
+                    **({"current_auth_rev": cur_auth} if cur_auth is not None else {}),
+                    **({"step_seq": step_seq} if step_seq is not None else {}),
+                }
+            if status == "queued":
+                recovered: dict = {"room": row_room or slug}
+                if task_id:
+                    recovered["task_id"] = task_id
+                if exp_auth is not None:
+                    recovered["expected_auth_rev"] = exp_auth
+                if step_seq is not None:
+                    recovered["step_seq"] = step_seq
+                return recovered
+            return None
+        return None
+
+    def _invalidate_pending_handoff(self, clean_hid: str, slug: str, err: TaskAuthError) -> None:
+        """Permanently invalidate a pending private->room handoff on task auth drift or
+        revocation so the room seat cannot retry or override it."""
+        hid = str(clean_hid or "").strip()
+        if not hid:
+            return
+        existing = self._pending_handoff_meta.get(hid)
+        existing = dict(existing) if isinstance(existing, dict) else {}
+        if not existing:
+            resolved = self._resolve_handoff_auth_meta(hid, slug)
+            if isinstance(resolved, dict):
+                existing = dict(resolved)
+        tombstone = {
+            "room": existing.get("room") or slug,
+            "invalidated": True,
+            "invalidation_reason": err.reason,
+            "current_auth_rev": err.current_auth_rev,
+            "expected_auth_rev": (
+                existing.get("expected_auth_rev")
+                if existing.get("expected_auth_rev") is not None
+                else err.expected_auth_rev
+            ),
+            "task_id": existing.get("task_id") or err.task_id,
+            **({"step_seq": existing["step_seq"]} if existing.get("step_seq") is not None else {}),
+        }
+        self._pending_handoff_meta[hid] = tombstone
+        for rchat in list(self._pending_room_handoffs.keys()):
+            queued = self._pending_room_handoffs.get(rchat)
+            if queued and hid in queued:
+                remaining = [qid for qid in queued if qid != hid]
+                if remaining:
+                    self._pending_room_handoffs[rchat] = remaining
+                else:
+                    self._pending_room_handoffs.pop(rchat, None)
+        for sess in list(self.sessions.values()):
+            pending_aids = getattr(sess, "_pending_handoff_action_ids", None)
+            if isinstance(pending_aids, list) and hid in pending_aids:
+                sess._pending_handoff_action_ids = [aid for aid in pending_aids if aid != hid]
+        try:
+            self.experience.update_action_outcome(
+                action_id=hid,
+                status="failed",
+                outcome=f"invalidated ({err.reason})",
+            )
+        except Exception:
+            pass
+
     def _prepare_task_commons_send(
         self,
         req: dict,
@@ -7778,17 +7893,50 @@ class Life:
         claim_outbox: bool = True,
     ) -> tuple[dict | None, dict | None]:
         """L4 fail-closed task auth CAS + atomic Outbox claim shared by `send_message` and `commons_action`."""
-        meta = self._pending_handoff_meta.get(str(handoff_id or "").strip()) if handoff_id else None
+        clean_hid = str(handoff_id or "").strip() or None
+        meta = self._resolve_handoff_auth_meta(clean_hid, slug) if clean_hid else None
         meta = meta if isinstance(meta, dict) else {}
 
-        task_id = str(req.get("task_id") or meta.get("task_id") or "").strip() or None
-        exp_auth = req.get("expected_auth_rev")
-        if exp_auth is None:
-            exp_auth = meta.get("expected_auth_rev")
-        step_seq = req.get("step_seq")
+        if clean_hid and meta.get("invalidated") is True:
+            return None, {
+                "ok": False,
+                "error": "handoff_invalidated",
+                "reason": "handoff_invalidated",
+                "handoff_id": clean_hid,
+                "invalidation_reason": meta.get("invalidation_reason"),
+                "task_id": meta.get("task_id"),
+                "expected_auth_rev": meta.get("expected_auth_rev"),
+                "current_auth_rev": meta.get("current_auth_rev"),
+            }
+
+        req_task_id = str(req.get("task_id") or "").strip() or None
+        meta_task_id = str(meta.get("task_id") or "").strip() or None
+        if clean_hid and meta_task_id:
+            if req_task_id and req_task_id != meta_task_id:
+                return None, {
+                    "ok": False,
+                    "error": "handoff_task_mismatch",
+                    "reason": "handoff_task_mismatch",
+                    "handoff_id": clean_hid,
+                    "task_id": req_task_id,
+                    "expected_task_id": meta_task_id,
+                }
+            task_id = meta_task_id
+        else:
+            task_id = req_task_id or meta_task_id
+
+        req_exp_auth = req.get("expected_auth_rev")
+        meta_auth_rev = meta.get("expected_auth_rev") if clean_hid else None
+        exp_auth = meta_auth_rev if meta_auth_rev is not None else req_exp_auth
+
+        step_seq = meta.get("step_seq") if (clean_hid and meta.get("step_seq") is not None) else req.get("step_seq")
         if step_seq is None:
             step_seq = meta.get("step_seq")
-        idem_key = req.get("idempotency_key")
+        idem_key = (
+            meta.get("idempotency_key")
+            if (clean_hid and meta.get("idempotency_key") is not None)
+            else req.get("idempotency_key")
+        )
         if idem_key is None:
             idem_key = meta.get("idempotency_key")
 
@@ -7803,6 +7951,8 @@ class Life:
             try:
                 task_row = self.task_board.assert_authorized(task_id, expected_auth_rev=exp_auth)
             except TaskAuthError as err:
+                if clean_hid:
+                    self._invalidate_pending_handoff(clean_hid, slug, err)
                 return None, err.to_dict()
             except ValueError as err:
                 return None, {"ok": False, "error": str(err)}
@@ -7811,6 +7961,22 @@ class Life:
                 if exp_auth is not None
                 else max(1, int((task_row or {}).get("auth_rev") or 1))
             )
+            if clean_hid and meta_auth_rev is not None and req_exp_auth is not None:
+                if isinstance(req_exp_auth, bool):
+                    return None, {"ok": False, "error": "expected_auth_rev must be a positive integer"}
+                try:
+                    req_exp_auth_int = int(req_exp_auth)
+                except (TypeError, ValueError):
+                    return None, {"ok": False, "error": "expected_auth_rev must be a positive integer"}
+                if req_exp_auth_int != int(meta_auth_rev):
+                    return None, TaskAuthError(
+                        task_id,
+                        reason="auth_rev_mismatch",
+                        expected_auth_rev=req_exp_auth_int,
+                        current_auth_rev=max(1, int((task_row or {}).get("auth_rev") or 1)),
+                        revoked=bool((task_row or {}).get("revoked")),
+                        revocation_reason=(task_row or {}).get("revocation_reason"),
+                    ).to_dict()
             if step_seq is not None and claim_outbox:
                 try:
                     claimed_step = self.task_board.outbox.claim(
@@ -7823,7 +7989,11 @@ class Life:
                         payload_summary=text[:200],
                         idempotency_key=idem_key,
                     )
-                except (TaskAuthError, OutboxTransitionError) as err:
+                except TaskAuthError as err:
+                    if clean_hid:
+                        self._invalidate_pending_handoff(clean_hid, slug, err)
+                    return None, err.to_dict()
+                except OutboxTransitionError as err:
                     return None, err.to_dict()
                 except ValueError as err:
                     return None, {"ok": False, "error": str(err)}
@@ -8212,11 +8382,18 @@ class Life:
         Returns the list of matched action IDs transitioned `queued -> completed`."""
         try:
             sess = self.sessions.get(room_chat)
-            turn_aids: list[str] = (
-                list(getattr(sess, "_pending_handoff_action_ids", ()) or ())
-                if sess is not None
-                else []
-            )
+            turn_aids: list[str] = [
+                aid
+                for aid in (
+                    list(getattr(sess, "_pending_handoff_action_ids", ()) or ())
+                    if sess is not None
+                    else []
+                )
+                if not (
+                    isinstance(self._pending_handoff_meta.get(aid), dict)
+                    and self._pending_handoff_meta[aid].get("invalidated") is True
+                )
+            ]
             explicit_ids = self._parse_explicit_handoff_ids(explicit_handoff_id)
             extra_aids: list[str] = []
             if explicit_ids:
@@ -8225,6 +8402,8 @@ class Life:
                     clean_qid = str(qid or "").strip()
                     if clean_qid and clean_qid not in seen_ids:
                         meta = self._pending_handoff_meta.get(clean_qid)
+                        if isinstance(meta, dict) and meta.get("invalidated") is True:
+                            continue
                         meta_room = slugify_room(str((meta or {}).get("room") or "")) if isinstance(meta, dict) and meta.get("room") else slug
                         if meta_room == slug:
                             extra_aids.append(clean_qid)
@@ -8236,6 +8415,8 @@ class Life:
                         continue
                     aid = str(row.get("action_id") or "").strip()
                     if not aid or aid in seen_ids or aid not in explicit_ids:
+                        continue
+                    if isinstance(self._pending_handoff_meta.get(aid), dict) and self._pending_handoff_meta[aid].get("invalidated") is True:
                         continue
                     targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
                     row_room = slugify_room(str(targs.get("room") or "")) if targs.get("room") else ""
@@ -8594,7 +8775,18 @@ class Life:
                     trigger_initiator="own",
                     trigger_channel_trust="private_owner",
                     skill="commons",
-                    tool_args={"op": "send", "room": slug, **({"reply_to": reply_to} if reply_to else {})},
+                    tool_args={
+                        "op": "send",
+                        "room": slug,
+                        **({"reply_to": reply_to} if reply_to else {}),
+                        **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
+                        **(
+                            {"expected_auth_rev": guard_ctx["expected_auth_rev"]}
+                            if guard_ctx.get("expected_auth_rev") is not None
+                            else {}
+                        ),
+                        **({"step_seq": guard_ctx["step_seq"]} if guard_ctx.get("step_seq") is not None else {}),
+                    },
                     action_summary=f"handoff to #{slug}: {text[:120]}",
                     status="queued",
                     queued_receipt="queued_for_room_seat",
@@ -10256,13 +10448,25 @@ class Life:
                         edata = e.get("data") if isinstance(e.get("data"), dict) else {}
                         hid = str(edata.get("handoff_action_id") or "").strip()
                         if hid:
+                            existing_meta = self._resolve_handoff_auth_meta(hid, commons_room)
+                            if isinstance(existing_meta, dict) and existing_meta.get("invalidated") is True:
+                                continue
                             h_ids.append(hid)
                             if hid not in self._pending_handoff_meta:
-                                self._pending_handoff_meta[hid] = {
+                                meta_entry = {
                                     "text": str(edata.get("text") or ""),
                                     "reply_to": str(edata.get("reply_to") or "").strip() or None,
                                     "room": str(edata.get("room") or commons_room),
                                 }
+                                if edata.get("idempotency_key") is not None:
+                                    meta_entry["idempotency_key"] = edata.get("idempotency_key")
+                                if edata.get("task_id"):
+                                    meta_entry["task_id"] = str(edata.get("task_id")).strip()
+                                if edata.get("expected_auth_rev") is not None:
+                                    meta_entry["expected_auth_rev"] = int(edata.get("expected_auth_rev"))
+                                if edata.get("step_seq") is not None:
+                                    meta_entry["step_seq"] = int(edata.get("step_seq"))
+                                self._pending_handoff_meta[hid] = meta_entry
                 session._pending_handoff_action_ids = h_ids
                 try:
                     room_msgs = (self.commons_space.read_room(commons_room, limit=15) or {}).get("messages") or []
