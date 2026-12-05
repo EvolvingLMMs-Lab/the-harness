@@ -883,8 +883,10 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         self.assertIsNotNone(life.tree.node("safety"))
 
         # 3. LIFO eviction rollback: when `evict_oldest_maintenance` evicts an older maintenance key
-        #    to write a new key near hot_limit, full G4a rollback removes the new key FIRST and then
-        #    restores the evicted maintenance key cleanly!
+        #    to write a new key near hard `MEMORY_CHARS`, rollback MUST be strictly LIFO (removing
+        #    `new_maint` BEFORE restoring `old_maint`). Prove order sensitivity directly: attempting
+        #    non-LIFO restore of `old_maint` while `new_maint` still occupies memory MUST fail
+        #    `restore_memory_entry`'s `MEMORY_CHARS` check, while LIFO rollback succeeds cleanly!
         life2, ident2, _, _ = self._make_life("g04c-evict")
         ev2 = life2.experience.append(
             chat=MAIN,
@@ -894,32 +896,55 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
             speaker_role="owner",
             text="Eviction LIFO seed",
         )
-        # Seed an old maintenance entry, then fill hot_budget with owner entries so evict_oldest_maintenance triggers.
-        ident2.remember("old_maint", "X" * 900, source="builtin.update_memory", scope="private", visibility="private")
-        stats0 = ident2.memory_state_stats()
-        hot_limit = int(stats0["hot_limit"])
-        # Fill up to leave room for replacement only after evicting old_maint.
+        # Seed an old maintenance entry, then fill memory near hard MEMORY_CHARS with owner entries
+        # so that (a) `new_maint` (1000 chars) only fits after evicting `old_maint` (1200 chars),
+        # and (b) after `new_maint` lands, remaining capacity < 1200 chars so restoring `old_maint`
+        # before removing `new_maint` overflows MEMORY_CHARS!
+        ident2.remember("old_maint", "X" * 1200, source="builtin.update_memory", scope="private", visibility="private")
         idx = 0
-        while int(ident2.memory_state_stats()["hot_chars"]) + 800 <= hot_limit:
-            chunk = min(ENTRY_CHARS - 20, hot_limit - int(ident2.memory_state_stats()["hot_chars"]) - 400)
+        while True:
+            cur_rows = ident2._all_entries(archived=False)
+            cur_len = len(json.dumps({r["file"]: r["text"] for r in cur_rows}, ensure_ascii=False))
+            rem = MEMORY_CHARS - cur_len
+            if rem <= 700:
+                break
+            chunk = min(ENTRY_CHARS - 20, rem - 350)
             if chunk < 50:
                 break
             ident2.remember(f"owner_pad_{idx}", "P" * chunk, source="owner", scope="private", visibility="private")
             idx += 1
         evict_res = life2.maintenance.run_update_memory(
             MAIN,
-            proposals=[{"key": "new_maint", "text": "N" * 700, "source_event_seqs": [ev2["seq"]]}],
+            proposals=[{"key": "new_maint", "text": "N" * 1000, "source_event_seqs": [ev2["seq"]]}],
             capacity_policy="evict_oldest_maintenance",
         )
         self.assertTrue(evict_res["ok"], evict_res)
         self.assertNotIn("old_maint", ident2.memory(private=True)["entries"])
         self.assertIn("new_maint", ident2.memory(private=True)["entries"])
 
+        # Counter-example proof of order sensitivity: restoring `old_maint` BEFORE deleting
+        # `new_maint` MUST fail `restore_memory_entry`'s hard `MEMORY_CHARS` capacity check!
+        evict_batch = life2.get_consolidation_batch(evict_res["batch_id"])
+        self.assertIsNotNone(evict_batch)
+        self.assertEqual(
+            [op["target_id"] for op in evict_batch["operations"]],
+            ["private:old_maint", "private:new_maint"],
+        )
+        old_maint_before = evict_batch["operations"][0]["before"]
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            ident2.restore_memory_entry("old_maint", old_maint_before, scope="private")
+
+        # True LIFO rollback removes `private:new_maint` FIRST, then restores `private:old_maint`!
         rb_evict = life2.rollback_consolidation_batch(evict_res["batch_id"], authority="owner")
         self.assertTrue(rb_evict["ok"], rb_evict)
         self.assertEqual(rb_evict["status"], "rolled_back")
+        self.assertEqual(
+            [op["target_id"] for op in rb_evict["rolled_back_ops"]],
+            ["private:new_maint", "private:old_maint"],
+            "rollback must unwind eviction in strict LIFO order (delete new_maint before restoring old_maint)",
+        )
         self.assertNotIn("new_maint", ident2.memory(private=True)["entries"])
-        self.assertEqual(ident2.memory(private=True)["entries"]["old_maint"]["text"], "X" * 900)
+        self.assertEqual(ident2.memory(private=True)["entries"]["old_maint"]["text"], "X" * 1200)
 
     # ── G5: Concurrent epoch CAS & L4 emergency overflow preemption ──
 
@@ -1379,9 +1404,10 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
     # ── G11: Cross-backend context_assembly parity & real room relevance ──
 
     def test_g11_cross_backend_context_assembly_parity_and_real_room_relevance(self):
-        """G11: Native API (TaskRun) and ACP backends (AGY, Claude, Codex via AcpConversationRun)
-        consume the exact same Plane 2 `context_assembly` turn_context SSOT and receive byte-identical
-        turn context payloads; entering a shared room delivers ONLY recent relevant exposure-gated slice."""
+        """G11: `Session._ensure_run()` wires the live `sess._turn_context` callable (unstubbed)
+        into BOTH Native API (`TaskRun`) and ACP backends (AGY, Claude, Codex via `AcpConversationRun`),
+        so `AcpConversationRun._build_prompt_blocks()` invokes the real `sess._turn_context()` and
+        matches Native `TaskRun.turn_context()` byte-for-byte with exposure-gated room relevance."""
         fixed_clock = lambda: 1796530000.0  # noqa: E731
         life, ident, _, room_chat = self._make_life("g11-parity", clock=fixed_clock)
         ident.remember("priv_note", "PRIVATE_1TO1_RAW_TABLE", source="owner", scope="private", visibility="private")
@@ -1414,40 +1440,81 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         life.maintenance.run_curate_experience(MAIN)
 
         sess_room = life._session(room_chat)
-        canonical_tctx = sess_room._turn_context()
-        self.assertIn("LOUNGE_RECENT_TOPIC", canonical_tctx)
-        self.assertIn("LOUNGE_OPEN_COMMITMENT", canonical_tctx)
-        self.assertNotIn("PRIVATE_1TO1_SECRET_LINE", canonical_tctx)
-        self.assertNotIn("PRIVATE_1TO1_RAW_TABLE", canonical_tctx)
+        # Match production structured-tool Native API models so Native TaskRun and ACP runs
+        # both exercise the structured-tool Plane 2 `context_assembly` path without stubbing.
+        sess_room.chat.uses_native_tools = True
 
-        # Verify all 3 ACP backends (AGY, Claude, Codex) receive identical `[Turn context]` from SSOT!
-        backend_turn_contexts: dict[str, str] = {}
-        for backend_key in ("agy", "claude", "codex"):
-            cfg = SimpleNamespace(
-                main={"agent": backend_key},
-                runtime={"shared_room": True},
-            )
-            run = AcpConversationRun(
-                cfg,
-                self.root / f"acp-run-{backend_key}",
-                [backend_key],
-                cwd=self.root,
-                authority="peer",
-            )
-            run.turn_context = lambda s=canonical_tctx: s
-            blocks = run._build_prompt_blocks("hello room", [])
-            text_block = blocks[0]["text"]
-            self.assertIn("[Turn context]\n" + canonical_tctx, text_block)
-            backend_turn_contexts[backend_key] = run._turn_context_sent
+        def _teardown_session_run(sess):
+            old_run = sess._task_run
+            old_thread = sess._task_thread
+            sess._task_run = None
+            sess._task_thread = None
+            if old_run is not None:
+                try:
+                    old_run.close()
+                except Exception:
+                    pass
+            if old_thread is not None and old_thread.is_alive():
+                old_thread.join(timeout=3.0)
 
-        # Verify Native API (`TaskRun`) created by Session._ensure_run receives the EXACT same turn_context!
+        # 1. Native API (`TaskRun`) wired directly by `Session._ensure_run()`.
         native_run = sess_room._ensure_run()
-        self.assertTrue(callable(native_run.turn_context))
+        self.assertFalse(bool(getattr(native_run, "native_agent", False)))
+        self.assertEqual(native_run.turn_context, sess_room._turn_context)
         resolved_native = str(native_run.turn_context() or "").strip()
-        backend_turn_contexts["native_api"] = resolved_native
+        self.assertIn("LOUNGE_RECENT_TOPIC", resolved_native)
+        self.assertIn("LOUNGE_OPEN_COMMITMENT", resolved_native)
+        self.assertNotIn("PRIVATE_1TO1_SECRET_LINE", resolved_native)
+        self.assertNotIn("PRIVATE_1TO1_RAW_TABLE", resolved_native)
+        _teardown_session_run(sess_room)
 
-        self.assertEqual(len(set(backend_turn_contexts.values())), 1, "All 4 backends must receive identical turn_context")
-        self.assertEqual(backend_turn_contexts["native_api"], canonical_tctx)
+        # 2. ACP backends (AGY, Claude, Codex): wire real `AcpConversationRun` through
+        #    `Session._ensure_run()` with NO stubbing of `turn_context`; only `_open_session`
+        #    is bypassed so no external CLI process is spawned.
+        backend_turn_contexts: dict[str, str] = {"native_api": resolved_native}
+        for backend_key in ("agy", "claude", "codex"):
+            def _make_acp_factory(bkey: str):
+                def _factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+                    cfg = SimpleNamespace(
+                        main={"agent": bkey},
+                        runtime={"shared_room": True},
+                    )
+                    acp_run = AcpConversationRun(
+                        cfg,
+                        self.root / f"acp-run-{bkey}",
+                        [bkey],
+                        cwd=self.root,
+                        authority=authority,
+                    )
+                    acp_run._open_session = lambda: (False, None)
+                    return acp_run, (lambda: None), (lambda: None)
+                return _factory
+
+            sess_room.runner_factory = _make_acp_factory(backend_key)
+            acp_run = sess_room._ensure_run()
+            try:
+                self.assertIsInstance(acp_run, AcpConversationRun)
+                self.assertEqual(
+                    acp_run.turn_context,
+                    sess_room._turn_context,
+                    f"Session._ensure_run must wire live sess._turn_context into {backend_key}",
+                )
+                blocks = acp_run._build_prompt_blocks("hello room", ())
+                text_block = blocks[0]["text"]
+                self.assertIn("[Turn context]\n" + resolved_native, text_block)
+                backend_turn_contexts[backend_key] = acp_run._turn_context_sent
+            finally:
+                _teardown_session_run(sess_room)
+        sess_room.runner_factory = None
+
+        self.assertEqual(
+            len(set(backend_turn_contexts.values())),
+            1,
+            "Native API and all 3 ACP backends must receive byte-identical live turn_context",
+        )
+        self.assertEqual(backend_turn_contexts["agy"], resolved_native)
+        self.assertEqual(backend_turn_contexts["claude"], resolved_native)
+        self.assertEqual(backend_turn_contexts["codex"], resolved_native)
 
     # ── G12: Four-skill liveness, compaction debounce, ledger isomorphism & MCP schema cap ──
 

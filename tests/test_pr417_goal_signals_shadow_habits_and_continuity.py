@@ -1841,3 +1841,69 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         # Second fire does NOT repeat!
         out_folder2 = lf_pos.run_skill("place-reg-folder", taken_pos["answer"]["skill"], {}, ev_pos, taken_pos)
         self.assertIsNone(out_folder2.get("first_fire_provenance"))
+
+    def test_20_chat_of_aligns_space_kind_and_preserves_channel_private_dm(self):
+        """PR #417 follow-up: `_chat_of` treats `kind in ('commons', 'space')` consistently with
+        `_is_shared_chat` (`others=True` for shared spaces including top-level events & non-channel
+        private sub-things), while preserving `others=False` for channel `private:` DMs and folders."""
+        from harness_agent.places import Place
+
+        life, _, _, _ = self._make_life("pr417-chat-of")
+        life.places["myspace"] = Place(
+            {"id": "myspace", "kind": "space", "title": "My Space", "proactive": "do"},
+            lambda *a, **k: None,
+        )
+        life.places["legacy_comm"] = Place(
+            {"id": "legacy_comm", "kind": "commons", "title": "Legacy Commons", "proactive": "do"},
+            lambda *a, **k: None,
+        )
+        life.places["tg_chan"] = Place(
+            {"id": "tg_chan", "kind": "space", "channel": "telegram", "title": "Telegram", "proactive": "do"},
+            lambda *a, **k: None,
+        )
+        life.places["proj_dir"] = Place(
+            {"id": "proj_dir", "kind": "folder", "title": "Project", "proactive": "do"},
+            lambda *a, **k: None,
+        )
+
+        # 1. Generic `kind='space'` top-level event (no `chat` thing) -> `others=True`!
+        chat_sp, how_sp = life._chat_of("myspace", {"data": {}})
+        self.assertEqual(chat_sp, "place-myspace")
+        self.assertTrue(how_sp["others"])
+        self.assertTrue(life._is_shared_chat(chat_sp))
+
+        # 2. Non-channel `kind='space'` with `private:` sub-thing -> still shared (`others=True`)!
+        chat_sp_priv, how_sp_priv = life._chat_of("myspace", {"data": {"chat": "private:side", "owner": False}})
+        self.assertTrue(how_sp_priv["others"])
+        self.assertTrue(life._is_shared_chat(chat_sp_priv))
+
+        # 3. Legacy `kind='commons'` -> `others=True`.
+        _, how_leg = life._chat_of("legacy_comm", {"data": {}})
+        self.assertTrue(how_leg["others"])
+
+        # 4. Channel `kind='space'` with `private:` DM:
+        #    - owner DM routes to MAIN with `others=False`
+        #    - non-owner 1:1 DM preserves `others=False` (matching `_is_shared_chat`)
+        #    - group chat routes with `others=True`
+        chat_dm_owner, how_dm_owner = life._chat_of(
+            "tg_chan", {"data": {"chat": "private:owner", "owner": True}}
+        )
+        self.assertEqual(chat_dm_owner, MAIN)
+        self.assertFalse(how_dm_owner["others"])
+
+        chat_dm_peer, how_dm_peer = life._chat_of(
+            "tg_chan", {"data": {"chat": "private:alice", "owner": False, "name": "Alice"}}
+        )
+        self.assertFalse(how_dm_peer["others"])
+        self.assertFalse(life._is_shared_chat(chat_dm_peer))
+
+        chat_grp, how_grp = life._chat_of(
+            "tg_chan", {"data": {"chat": "group:dev", "group_name": "Dev"}}
+        )
+        self.assertTrue(how_grp["others"])
+        self.assertTrue(life._is_shared_chat(chat_grp))
+
+        # 5. Registered `kind='folder'` -> `others=False`.
+        chat_dir, how_dir = life._chat_of("proj_dir", {"data": {}})
+        self.assertFalse(how_dir["others"])
+        self.assertFalse(life._is_shared_chat(chat_dir))

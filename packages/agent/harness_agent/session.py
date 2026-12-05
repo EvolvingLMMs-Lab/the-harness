@@ -1086,7 +1086,12 @@ class Session:
 
     def _registered_life_tools(self) -> set[str]:
         """Exact set of `life` host tool names currently registered for this session."""
-        return set(self._life_tools().keys())
+        names = set(self._life_tools().keys())
+        # ACP (`native_agent=True`) mounts `end_turn_silent` as a top-level host MCP control tool
+        # rather than under `life__*`, so reflect it here for cross-backend `Capabilities:` parity.
+        if bool(getattr(self._task_run, "native_agent", False)):
+            names.add("end_turn_silent")
+        return names
 
     def _capability_header(self) -> str:
         """One-line live runtime capability summary (prefers Life's `SpaceTable + Cap ∩ Norm` SSOT)."""

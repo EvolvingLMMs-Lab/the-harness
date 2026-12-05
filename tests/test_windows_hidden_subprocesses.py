@@ -108,39 +108,14 @@ def _expr_suppresses_window(node: ast.AST | None) -> bool:
     return False
 
 
-def _collect_safe_vars(scope_node: ast.AST, module_helpers: set[str]) -> set[str]:
-    """Collect local variable names assigned or updated with window-suppressing expressions."""
-    safe: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(scope_node):
-            # var = <expr>  or  var: T = <expr>
-            if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                tgt = node.targets[0]
-                if isinstance(tgt, ast.Name):
-                    if _expr_suppresses_window(node.value) or _calls_helper(node.value, module_helpers):
-                        if tgt.id not in safe:
-                            safe.add(tgt.id)
-                            changed = True
-                elif isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Name):
-                    if _expr_suppresses_window(node.value):
-                        if tgt.value.id not in safe:
-                            safe.add(tgt.value.id)
-                            changed = True
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                if _expr_suppresses_window(node.value) or _calls_helper(node.value, module_helpers):
-                    if node.target.id not in safe:
-                        safe.add(node.target.id)
-                        changed = True
-            # var.update(hidden_window_kwargs(...))
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update":
-                if isinstance(node.func.value, ast.Name):
-                    if any(_expr_suppresses_window(a) or _calls_helper(a, module_helpers) for a in node.args):
-                        if node.func.value.id not in safe:
-                            safe.add(node.func.value.id)
-                            changed = True
-    return safe
+def _iter_scope_nodes(scope_node: ast.AST):
+    """Yield AST nodes belonging directly to `scope_node`, never descending into nested defs/classes."""
+    stack = list(ast.iter_child_nodes(scope_node))
+    while stack:
+        cur = stack.pop()
+        yield cur
+        if not isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(cur))
 
 
 def _calls_helper(node: ast.AST | None, module_helpers: set[str]) -> bool:
@@ -152,13 +127,102 @@ def _calls_helper(node: ast.AST | None, module_helpers: set[str]) -> bool:
     return False
 
 
+def _expr_uses_safe_var(node: ast.AST | None, safe: set[str]) -> bool:
+    if node is None or not safe:
+        return False
+    return any(isinstance(sub, ast.Name) and sub.id in safe for sub in ast.walk(node))
+
+
+def _collect_safe_vars(scope_node: ast.AST, module_helpers: set[str]) -> set[str]:
+    """Collect local variable names in `scope_node` (excluding nested scopes) assigned or updated
+    with window-suppressing expressions."""
+    safe: set[str] = set()
+    scope_nodes = list(_iter_scope_nodes(scope_node))
+    changed = True
+    while changed:
+        changed = False
+        for node in scope_nodes:
+            # var = <expr>  or  var["creationflags"] = <expr>
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                tgt = node.targets[0]
+                if isinstance(tgt, ast.Name):
+                    if (
+                        _expr_suppresses_window(node.value)
+                        or _calls_helper(node.value, module_helpers)
+                        or _expr_uses_safe_var(node.value, safe)
+                    ):
+                        if tgt.id not in safe:
+                            safe.add(tgt.id)
+                            changed = True
+                elif (
+                    isinstance(tgt, ast.Subscript)
+                    and isinstance(tgt.value, ast.Name)
+                    and isinstance(tgt.slice, ast.Constant)
+                    and tgt.slice.value == "creationflags"
+                ):
+                    if _expr_suppresses_window(node.value) or _expr_uses_safe_var(node.value, safe):
+                        if tgt.value.id not in safe:
+                            safe.add(tgt.value.id)
+                            changed = True
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if (
+                    _expr_suppresses_window(node.value)
+                    or _calls_helper(node.value, module_helpers)
+                    or _expr_uses_safe_var(node.value, safe)
+                ):
+                    if node.target.id not in safe:
+                        safe.add(node.target.id)
+                        changed = True
+            # var.update(hidden_window_kwargs(...))
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update":
+                if isinstance(node.func.value, ast.Name):
+                    if any(
+                        _expr_suppresses_window(a) or _calls_helper(a, module_helpers) or _expr_uses_safe_var(a, safe)
+                        for a in node.args
+                    ):
+                        if node.func.value.id not in safe:
+                            safe.add(node.func.value.id)
+                            changed = True
+    return safe
+
+
 def _module_safe_helpers(tree: ast.Module) -> set[str]:
-    """Return top-level function names in `tree` whose body references window suppression."""
+    """Return top-level function names in `tree` that actually RETURN window-suppressing flags."""
     helpers: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and _expr_suppresses_window(node):
-            helpers.add(node.name)
+    changed = True
+    while changed:
+        changed = False
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef) or node.name in helpers:
+                continue
+            local_safe = _collect_safe_vars(node, helpers)
+            for sub in _iter_scope_nodes(node):
+                if isinstance(sub, ast.Return) and sub.value is not None:
+                    if (
+                        _expr_suppresses_window(sub.value)
+                        or _calls_helper(sub.value, helpers)
+                        or _expr_uses_safe_var(sub.value, local_safe)
+                    ):
+                        helpers.add(node.name)
+                        changed = True
+                        break
     return helpers
+
+
+def _collect_subprocess_imports(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Collect module aliases for `subprocess` and directly imported `subprocess.<fn>` names."""
+    module_aliases: set[str] = {"subprocess"}
+    direct_funcs: set[str] = {"Popen", "check_output", "check_call"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    module_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in _SUBPROCESS_FUNCS:
+                    direct_funcs.add(alias.asname or alias.name)
+    return module_aliases, direct_funcs
 
 
 def _call_is_suppressed(call: ast.Call, safe_vars: set[str], module_helpers: set[str]) -> bool:
@@ -177,14 +241,59 @@ def _call_is_suppressed(call: ast.Call, safe_vars: set[str], module_helpers: set
     return False
 
 
-def _is_subprocess_call(node: ast.Call) -> str | None:
+def _is_subprocess_call(
+    node: ast.Call,
+    module_aliases: set[str] | None = None,
+    direct_funcs: set[str] | None = None,
+) -> str | None:
+    aliases = module_aliases if module_aliases is not None else {"subprocess"}
+    directs = direct_funcs if direct_funcs is not None else {"Popen", "check_output", "check_call"}
     fn = node.func
     if isinstance(fn, ast.Attribute) and fn.attr in _SUBPROCESS_FUNCS:
-        if isinstance(fn.value, ast.Name) and fn.value.id == "subprocess":
+        if isinstance(fn.value, ast.Name) and fn.value.id in aliases:
             return f"subprocess.{fn.attr}"
-    if isinstance(fn, ast.Name) and fn.id in ("Popen", "check_output", "check_call"):
+    if isinstance(fn, ast.Name) and fn.id in directs:
         return fn.id
     return None
+
+
+def _scan_module_for_violations(
+    tree: ast.Module,
+    rel_path: str,
+    *,
+    exempt: dict[tuple[str, str], str] | None = None,
+) -> tuple[list[str], set[tuple[str, str]]]:
+    violations: list[str] = []
+    seen_exempt: set[tuple[str, str]] = set()
+    exempt_map = EXEMPT_SUBPROCESS_CALLS if exempt is None else exempt
+    helpers = _module_safe_helpers(tree)
+    module_aliases, direct_funcs = _collect_subprocess_imports(tree)
+
+    def visit(node: ast.AST, stack: tuple[str, ...], scope: ast.AST):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            next_stack = (*stack, node.name)
+            next_scope = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else scope
+            for child in ast.iter_child_nodes(node):
+                visit(child, next_stack, next_scope)
+            return
+
+        if isinstance(node, ast.Call):
+            call_name = _is_subprocess_call(node, module_aliases, direct_funcs)
+            if call_name is not None:
+                qual = ".".join(stack) or "<module>"
+                safe_vars = _collect_safe_vars(scope, helpers)
+                if not _call_is_suppressed(node, safe_vars, helpers):
+                    key = (rel_path, qual)
+                    if key in exempt_map:
+                        seen_exempt.add(key)
+                    else:
+                        violations.append(f"{rel_path}:{node.lineno} ({qual}) -> {call_name}")
+
+        for child in ast.iter_child_nodes(node):
+            visit(child, stack, scope)
+
+    visit(tree, (), tree)
+    return violations, seen_exempt
 
 
 class HiddenWindowHelperTests(unittest.TestCase):
@@ -345,34 +454,91 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
             f"registry._quiet missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
         )
 
+    def test_harness_app_shell_focus_and_version_pass_create_no_window_stdlib_only(self):
+        from harness_app import shell
+
+        with mock.patch.object(shell.os, "name", "nt"):
+            self.assertEqual(shell._hidden_window_kwargs(), {"creationflags": WIN32_CREATE_NO_WINDOW})
+        with mock.patch.object(shell.os, "name", "posix"):
+            self.assertEqual(shell._hidden_window_kwargs(), {})
+
+        captured_focus: dict = {}
+
+        def fake_focus_run(cmd, **kwargs):
+            captured_focus["cmd"] = cmd
+            captured_focus["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with (
+            mock.patch.object(shell.os, "name", "nt"),
+            mock.patch.object(shell, "find", return_value=Path("the-harness.exe")),
+            mock.patch.object(shell.subprocess, "run", side_effect=fake_focus_run),
+        ):
+            self.assertTrue(shell.focus())
+        self.assertTrue(captured_focus["kwargs"].get("creationflags", 0) & WIN32_CREATE_NO_WINDOW)
+
+        captured_ver: dict = {}
+
+        def fake_ver_run(cmd, **kwargs):
+            captured_ver["cmd"] = cmd
+            captured_ver["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, "the-harness 0.88.0\n", "")
+
+        shell._versions.clear()
+        with (
+            mock.patch.object(shell.os, "name", "nt"),
+            mock.patch.object(shell.subprocess, "run", side_effect=fake_ver_run),
+        ):
+            self.assertEqual(shell._version(Path("fake-harness.exe")), "0.88.0")
+        self.assertTrue(captured_ver["kwargs"].get("creationflags", 0) & WIN32_CREATE_NO_WINDOW)
+
 
 class StaticSubprocessContractTests(unittest.TestCase):
+    def test_ast_contract_catches_alias_direct_import_scope_bleed_and_decoy_helpers(self):
+        cases = {
+            "aliased_subprocess": (
+                "import subprocess as sp\n"
+                "def f():\n"
+                "    sp.run(['echo', 'hi'])\n"
+            ),
+            "direct_from_import_run": (
+                "from subprocess import run\n"
+                "def f():\n"
+                "    run(['echo', 'hi'])\n"
+            ),
+            "nested_scope_bleed": (
+                "import subprocess\n"
+                "def outer():\n"
+                "    def inner():\n"
+                "        flags = {'creationflags': subprocess.CREATE_NO_WINDOW}\n"
+                "        return flags\n"
+                "    flags = {}\n"
+                "    subprocess.run(['echo'], **flags)\n"
+            ),
+            "non_returning_decoy_helper": (
+                "import subprocess\n"
+                "def decoy():\n"
+                "    _ = subprocess.CREATE_NO_WINDOW\n"
+                "    return {}\n"
+                "def f():\n"
+                "    subprocess.run(['echo'], **decoy())\n"
+            ),
+            "non_creationflags_subscript": (
+                "import subprocess\n"
+                "def f():\n"
+                "    flags = {}\n"
+                "    flags['env'] = 'CREATE_NO_WINDOW'\n"
+                "    subprocess.run(['echo'], **flags)\n"
+            ),
+        }
+        for label, src in cases.items():
+            tree = ast.parse(src, filename=f"{label}.py")
+            violations, _ = _scan_module_for_violations(tree, f"{label}.py", exempt={})
+            self.assertEqual(len(violations), 1, f"AST contract missed {label}: {violations}")
+
     def test_all_python_background_subprocesses_suppress_windows_console(self):
         violations: list[str] = []
         seen_exempt: set[tuple[str, str]] = set()
-
-        def visit(node: ast.AST, rel_path: str, module_helpers: set[str], stack: tuple[str, ...], scope: ast.AST):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                next_stack = (*stack, node.name)
-                next_scope = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else scope
-                for child in ast.iter_child_nodes(node):
-                    visit(child, rel_path, module_helpers, next_stack, next_scope)
-                return
-
-            if isinstance(node, ast.Call):
-                call_name = _is_subprocess_call(node)
-                if call_name is not None:
-                    qual = ".".join(stack) or "<module>"
-                    safe_vars = _collect_safe_vars(scope, module_helpers)
-                    if not _call_is_suppressed(node, safe_vars, module_helpers):
-                        key = (rel_path, qual)
-                        if key in EXEMPT_SUBPROCESS_CALLS:
-                            seen_exempt.add(key)
-                        else:
-                            violations.append(f"{rel_path}:{node.lineno} ({qual}) -> {call_name}")
-
-            for child in ast.iter_child_nodes(node):
-                visit(child, rel_path, module_helpers, stack, scope)
 
         for root_dir in (ROOT / "src" / "harness", ROOT / "packages"):
             for py_path in sorted(root_dir.rglob("*.py")):
@@ -380,8 +546,9 @@ class StaticSubprocessContractTests(unittest.TestCase):
                     continue
                 rel = py_path.relative_to(ROOT).as_posix()
                 tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=rel)
-                helpers = _module_safe_helpers(tree)
-                visit(tree, rel, helpers, (), tree)
+                mod_violations, mod_exempt = _scan_module_for_violations(tree, rel)
+                violations.extend(mod_violations)
+                seen_exempt.update(mod_exempt)
 
         self.assertEqual(
             violations,

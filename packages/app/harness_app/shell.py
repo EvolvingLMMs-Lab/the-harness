@@ -65,6 +65,15 @@ _TEXT, _EXPANDED_TEXT = 1, 2
 # Seconds another install's answer to --version stands (the About page asks often).
 VERSION_SECONDS = 60.0
 _versions: dict = {}
+_WIN32_CREATE_NO_WINDOW = 0x08000000
+
+
+def _hidden_window_kwargs() -> dict[str, int]:
+    """Stdlib-only equivalent of `harness.core.procs.hidden_window_kwargs()` (this module
+    runs with bundled Python before harness packages are installed)."""
+    if os.name != "nt":
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", _WIN32_CREATE_NO_WINDOW)}
 
 
 def _is_cli_launcher(path: Path) -> bool:
@@ -140,10 +149,9 @@ def focus() -> bool:
     shell = find()
     if shell is None:
         return False
-    flags = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if os.name == "nt" else {}
     try:
         done = subprocess.run([str(shell), "--focus"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=10, **flags)
+                              stderr=subprocess.DEVNULL, timeout=10, **_hidden_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
@@ -313,10 +321,9 @@ def _version(file: Path) -> str | None:
     if kept and time.monotonic() - kept[0] < VERSION_SECONDS:
         return kept[1]
     env = {name: value for name, value in os.environ.items() if not name.upper().startswith("PYTHON")}
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         done = subprocess.run([str(file), "--version"], capture_output=True, text=True, errors="replace", timeout=20,
-                              stdin=subprocess.DEVNULL, env=env, **flags)
+                              stdin=subprocess.DEVNULL, env=env, **_hidden_window_kwargs())
         words = (done.stdout or "").split()
         found = words[min(1, len(words) - 1)] if done.returncode == 0 and words else None
     except (OSError, subprocess.SubprocessError):

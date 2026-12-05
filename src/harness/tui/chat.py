@@ -1993,7 +1993,11 @@ class Chat(Commands):
             try:
                 from ..core.procs import hidden_window_kwargs
 
-                done = subprocess.run(line, shell=True, capture_output=True, text=True, encoding=locale.getpreferredencoding(False),
+                # Detach stdin (`DEVNULL`) so background `!cmd` never competes with the TUI's
+                # raw-mode terminal input or blocks on inherited non-console stdin handles
+                # (direct `CONIN$` opens on Windows still obey `timeout=600`).
+                done = subprocess.run(line, shell=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      encoding=locale.getpreferredencoding(False),
                                       errors="replace", timeout=600, **hidden_window_kwargs())
                 output = (done.stdout + done.stderr).rstrip() + ("" if done.returncode == 0 else f"\n(exit {done.returncode})")
             except subprocess.TimeoutExpired:

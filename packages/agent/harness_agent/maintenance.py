@@ -41,6 +41,11 @@ MAINTENANCE_SKILLS: tuple[str, ...] = (
     "builtin.evolve_tree",
 )
 _MAINTENANCE_ORDER: dict[str, int] = {name: idx for idx, name in enumerate(MAINTENANCE_SKILLS)}
+_MAINTENANCE_CURSOR_KEYS: tuple[str, ...] = (
+    "curate_experience",
+    "update_memory",
+    "evolve_tree",
+)
 
 # L4 Red-Line targets strictly immune to offline maintenance mutations (I2).
 PROTECTED_REDLINE_TARGETS: frozenset[str] = frozenset({
@@ -356,11 +361,7 @@ def _compaction_slot_for(comp: dict[str, Any], chat: str | None) -> dict[str, An
 
 def _default_state() -> dict[str, Any]:
     return {
-        "cursors": {
-            "curate_experience": 0,
-            "update_memory": 0,
-            "evolve_tree": 0,
-        },
+        "cursors": {k: 0 for k in _MAINTENANCE_CURSOR_KEYS},
         "processed_event_ids": [],
         "compaction": {
             **_default_compaction_slot(),
@@ -545,7 +546,15 @@ def _canonical_tree_node_fields(node: dict[str, Any] | None) -> dict[str, Any] |
 
 
 class MaintenanceEngine:
-    """Host-owned orthogonal self-maintenance engine attached to a `Life` instance."""
+    """Host-owned orthogonal self-maintenance engine attached to a `Life` instance.
+
+    Lock-ordering invariant (strictly acyclic):
+      `MaintenanceEngine._lock` -> `file_lock(.maintenance.lock)` -> leaf store locks
+      (`Identity` `.memory.lock`, `ExperienceStream` `.experience.lock`,
+      `Tree` `tree_migration_lock` -> `Tree._lock`, or atomic `intentions.json` writes).
+    Leaf stores, `migration`, `Life._lock`, and `Learning._lock` never acquire
+    `MaintenanceEngine._lock` or `.maintenance.lock`, preventing reverse-order deadlocks.
+    """
 
     def __init__(self, life):
         self.life = life
@@ -607,7 +616,8 @@ class MaintenanceEngine:
         return f"cb-{prefix}-{sha256(f'{prefix}|{salt}|{time.time_ns()}')[:10]}"
 
     def _upsert_batch_and_verify_unlocked(self, st: dict[str, Any], batch: dict[str, Any]) -> dict[str, Any]:
-        """Atomically persist a tamper-evident ConsolidationBatch and read-back verify on disk."""
+        """Journal-level atomic persistence of a tamper-evident ConsolidationBatch with disk
+        read-back verification (not cross-store 2PC; store writes occur before batch journal commit)."""
         sealed = _seal_batch(batch)
         bid = sealed["batch_id"]
         batches = list(st.get("batches") or ())
@@ -1331,6 +1341,69 @@ class MaintenanceEngine:
             "written": written,
         }
 
+    def _evict_oldest_maintenance_entry(
+        self,
+        *,
+        exclude_key: str,
+        scope: str,
+        place: str | None,
+        target_chat: str | None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Evict the oldest `builtin.update_memory`-authored entry in `scope` (excluding `exclude_key`).
+
+        Returns `(evicted_ok, delete_op_or_none)` preserving exact inverse-patch recording.
+        """
+        all_entries = self.identity.memory(private=True).get("entries") or {}
+        maint_keys = sorted(
+            (
+                (float(v.get("updated") or v.get("created") or 0.0), k)
+                for k, v in all_entries.items()
+                if isinstance(v, dict)
+                and str(v.get("source") or "") == "builtin.update_memory"
+                and str(v.get("scope") or "private") == scope
+                and k != exclude_key
+            ),
+            key=lambda pair: pair[0],
+        )
+        if not maint_keys:
+            return False, None
+        evict_key = maint_keys[0][1]
+        evict_before = _memory_snapshot_row(
+            self.identity.memory_entry(evict_key, scope=scope, place=place, chat=target_chat),
+            key=evict_key,
+        )
+        try:
+            self.identity.remember(
+                evict_key,
+                None,
+                source="builtin.update_memory",
+                scope=scope,
+                place=place,
+                chat=target_chat,
+            )
+        except Exception:
+            return False, None
+        delete_op: dict[str, Any] | None = None
+        if evict_before is not None and self.identity.memory_entry(
+            evict_key, scope=scope, place=place, chat=target_chat
+        ) is None:
+            delete_op = {
+                "target_kind": "memory",
+                "target_id": f"{scope}:{evict_key}",
+                "action": "delete",
+                "meta": {
+                    "key": evict_key,
+                    "scope": scope,
+                    "place": place,
+                    "chat": target_chat,
+                    "file": evict_before.get("file", ""),
+                    "reason": "evict_oldest_maintenance",
+                },
+                "before": evict_before,
+                "after": None,
+            }
+        return True, delete_op
+
     def run_update_memory(
         self,
         chat: str,
@@ -1496,53 +1569,14 @@ class MaintenanceEngine:
                     projected_hot = int(hot_chars) - prev_len + len(text)
                     if int(hot_chars) >= hot_limit or projected_hot > hot_limit:
                         if capacity_policy == "evict_oldest_maintenance":
-                            all_entries = self.identity.memory(private=True).get("entries") or {}
-                            maint_keys = sorted(
-                                (
-                                    (float(v.get("updated") or v.get("created") or 0.0), k)
-                                    for k, v in all_entries.items()
-                                    if isinstance(v, dict)
-                                    and str(v.get("source") or "") == "builtin.update_memory"
-                                    and str(v.get("scope") or "private") == scope
-                                    and k != key
-                                ),
-                                key=lambda pair: pair[0],
+                            _, evict_op = self._evict_oldest_maintenance_entry(
+                                exclude_key=key,
+                                scope=scope,
+                                place=place,
+                                target_chat=target_chat,
                             )
-                            if maint_keys:
-                                evict_key = maint_keys[0][1]
-                                evict_before = _memory_snapshot_row(
-                                    self.identity.memory_entry(evict_key, scope=scope, place=place, chat=target_chat),
-                                    key=evict_key,
-                                )
-                                try:
-                                    self.identity.remember(
-                                        evict_key,
-                                        None,
-                                        source="builtin.update_memory",
-                                        scope=scope,
-                                        place=place,
-                                        chat=target_chat,
-                                    )
-                                    if evict_before is not None and self.identity.memory_entry(
-                                        evict_key, scope=scope, place=place, chat=target_chat
-                                    ) is None:
-                                        evicted_ops_for_prop.append({
-                                            "target_kind": "memory",
-                                            "target_id": f"{scope}:{evict_key}",
-                                            "action": "delete",
-                                            "meta": {
-                                                "key": evict_key,
-                                                "scope": scope,
-                                                "place": place,
-                                                "chat": target_chat,
-                                                "file": evict_before.get("file", ""),
-                                                "reason": "evict_oldest_maintenance",
-                                            },
-                                            "before": evict_before,
-                                            "after": None,
-                                        })
-                                except Exception:
-                                    pass
+                            if evict_op is not None:
+                                evicted_ops_for_prop.append(evict_op)
                             mstats2 = self.identity.memory_state_stats()
                             hot_chars2 = int(mstats2.get("hot_chars") or 0)
                             if hot_chars2 >= hot_limit or hot_chars2 - prev_len + len(text) > hot_limit:
@@ -1588,54 +1622,16 @@ class MaintenanceEngine:
                         and ("capacity" in msg.lower() or "full" in msg.lower() or "limit" in msg.lower())
                     ):
                         # Evict oldest maintenance-authored entry in same scope and retry once.
-                        all_entries = self.identity.memory(private=True).get("entries") or {}
-                        maint_keys = sorted(
-                            (
-                                (float(v.get("updated") or v.get("created") or 0.0), k)
-                                for k, v in all_entries.items()
-                                if isinstance(v, dict)
-                                and str(v.get("source") or "") == "builtin.update_memory"
-                                and str(v.get("scope") or "private") == scope
-                                and k != key
-                            ),
-                            key=lambda pair: pair[0],
+                        evicted_ok, evict_op = self._evict_oldest_maintenance_entry(
+                            exclude_key=key,
+                            scope=scope,
+                            place=place,
+                            target_chat=target_chat,
                         )
-                        if maint_keys:
-                            evict_key = maint_keys[0][1]
-                            evict_before = _memory_snapshot_row(
-                                self.identity.memory_entry(evict_key, scope=scope, place=place, chat=target_chat),
-                                key=evict_key,
-                            )
-                            try:
-                                self.identity.remember(
-                                    evict_key,
-                                    None,
-                                    source="builtin.update_memory",
-                                    scope=scope,
-                                    place=place,
-                                    chat=target_chat,
-                                )
-                                if evict_before is not None and self.identity.memory_entry(
-                                    evict_key, scope=scope, place=place, chat=target_chat
-                                ) is None:
-                                    evicted_ops_for_prop.append({
-                                        "target_kind": "memory",
-                                        "target_id": f"{scope}:{evict_key}",
-                                        "action": "delete",
-                                        "meta": {
-                                            "key": evict_key,
-                                            "scope": scope,
-                                            "place": place,
-                                            "chat": target_chat,
-                                            "file": evict_before.get("file", ""),
-                                            "reason": "evict_oldest_maintenance",
-                                        },
-                                        "before": evict_before,
-                                        "after": None,
-                                    })
-                                continue
-                            except Exception:
-                                pass
+                        if evict_op is not None:
+                            evicted_ops_for_prop.append(evict_op)
+                        if evicted_ok:
+                            continue
                     write_err = msg
                     break
 
@@ -2611,7 +2607,10 @@ class MaintenanceEngine:
         force: bool = False,
         chat: str = MAIN,
     ) -> dict[str, Any]:
-        """Dual-mode atomic rollback for a persisted `ConsolidationBatch` (I6 / G4a + G4b).
+        """Dual-mode rollback for a persisted `ConsolidationBatch` (I6 / G4a + G4b).
+
+        Atomicity model: journal-level atomic commit + surgical inverse patches (not cross-store
+        2PC; target store writes occur before batch journal commit).
 
         - **L4 Authority & Red-Line Immunity (`I2`)**: Strictly requires `authority == 'owner'`.
           Refuses peer/own/untrusted callers fail-closed. NEVER mutates `SOUL.md`, `USER.md`,
@@ -2969,7 +2968,7 @@ class MaintenanceEngine:
             c_after = batch.get("cursors_after") if isinstance(batch.get("cursors_after"), dict) else {}
             cursors_advanced = any(
                 int(st["cursors"].get(k) or 0) > int(c_after.get(k) or 0)
-                for k in ("curate_experience", "update_memory", "evolve_tree")
+                for k in _MAINTENANCE_CURSOR_KEYS
             )
 
             cursors_restored = False
@@ -2981,7 +2980,7 @@ class MaintenanceEngine:
             elif cursors_advanced:
                 cursors_preserved_reason = "cursors_advanced_after_batch"
             else:
-                for k in ("curate_experience", "update_memory", "evolve_tree"):
+                for k in _MAINTENANCE_CURSOR_KEYS:
                     if k in c_before:
                         st["cursors"][k] = int(c_before[k] or 0)
                 batch_sids = set(str(x) for x in (batch.get("source_event_ids") or ()) if x)

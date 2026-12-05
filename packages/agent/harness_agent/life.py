@@ -1753,10 +1753,18 @@ class Life:
         if chat is None:
             chat = f"place-{place}" + (f"-{str(thing).replace(':', '-')}" if thing else "")
             self.chats.ensure(chat, kind="place", title=title, place=place, thing=thing)
+        row_kind = str(row.get("kind") or "").strip().lower()
+        is_channel_place = bool(
+            place in self.channel_kinds
+            or bool(row.get("channel"))
+            or row_kind == "channel"
+        )
+        is_private_dm = bool(thing and str(thing).startswith("private:"))
+        is_shared_space = row_kind in ("commons", "space") and not (is_channel_place and is_private_dm)
         return chat, {
-            "others": bool(thing and not str(thing).startswith("private:"))
+            "others": bool(thing and not is_private_dm)
             or bool(data.get("others"))
-            or row.get("kind") == "commons"
+            or is_shared_space
         }
 
     def _own(self, place, entry) -> bool:
@@ -8244,7 +8252,9 @@ class Life:
         force: bool = False,
         chat: str = MAIN,
     ) -> dict:
-        """Owner-gated dual-mode atomic rollback for a persisted ConsolidationBatch (I6 / G4a + G4b)."""
+        """Owner-gated dual-mode rollback for a persisted ConsolidationBatch (I6 / G4a + G4b):
+        journal-level atomic commit + surgical inverse patches (not cross-store 2PC; store writes
+        occur before batch journal commit)."""
         return self.maintenance.rollback_consolidation_batch(
             batch_id,
             authority=authority,

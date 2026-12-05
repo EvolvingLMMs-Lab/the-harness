@@ -104,7 +104,9 @@ class SessionTests(unittest.TestCase):
     def test_shell_result_goes_to_origin_after_switch(self):
         entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
         origin, other = object(), object()
+        captured_kwargs = {}
         def run(*args, **kwargs):
+            captured_kwargs.update(kwargs)
             entered.set()
             release.wait(2)
             return SimpleNamespace(stdout='original output', stderr='', returncode=0)
@@ -120,6 +122,8 @@ class SessionTests(unittest.TestCase):
             release.set()
             self.assertTrue(delivered.wait(2))
         self.assertIs(found.sent[0][1], origin)
+        import subprocess as _sp
+        self.assertIs(captured_kwargs.get('stdin'), _sp.DEVNULL)
 
     def test_lost_host_invalidates_reference_and_resume_reconnects(self):
         old, replacement = object(), object()
