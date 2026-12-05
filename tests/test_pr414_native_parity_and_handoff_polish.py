@@ -333,7 +333,7 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
         acts_after_g2 = self._self_actions(life)
         self.assertEqual(len(acts_after_g2), 3, acts_after_g2)
         g2_rec = acts_after_g2[-1]
-        self.assertEqual(g2_rec["status"], "completed", g2_rec)
+        self.assertEqual(g2_rec["status"], "handled", g2_rec)
         self.assertNotIn("核对过", str(g2_rec.get("outcome") or ""), g2_rec)
         self.assertIn("no tools executed", str(g2_rec.get("outcome") or ""), g2_rec)
 
