@@ -88,6 +88,14 @@ class SessionEventsAndContextFillTests(unittest.TestCase):
             experience=self.life.experience,
         )
         sess.on_compacted = lambda payload, c=chat_id: self.life._emit_session_compacted(c, payload)
+        sess.on_model_changed = lambda payload, c=chat_id: self.life.notify_model_changed(
+            c,
+            old_model=payload.get("old_model"),
+            new_model=payload.get("new_model"),
+            old_effort=payload.get("old_effort"),
+            new_effort=payload.get("new_effort"),
+            change_scope=str(payload.get("change_scope") or "acp"),
+        )
         if messages is not None:
             sess.state["messages"] = list(messages)
             sess._save()
@@ -657,6 +665,383 @@ class SessionEventsAndContextFillTests(unittest.TestCase):
         res_rep = self.life.tree.judge(self.life._view(ev, chat="fill-gate"))
         self.assertIsNotNone(res_rep)
         self.assertEqual(res_rep["node"], "reported_fill_guard")
+
+    # ------------------------------------------------------------------
+    # 6. ACP `config_option_update` & `session/resume` -> `session.model_changed`
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _acp_config_options(
+        *,
+        model: str | None = "opus",
+        effort: str | None = "high",
+        context: str | None = "200k",
+        mode: str | None = "default",
+    ) -> list[dict]:
+        opts: list[dict] = []
+        if model is not None:
+            opts.append({
+                "id": "model",
+                "category": "model",
+                "currentValue": model,
+                "options": [
+                    {"value": "opus", "name": "Opus"},
+                    {"value": "sonnet", "name": "Sonnet"},
+                    {"value": "fable", "name": "Fable"},
+                    {"value": "haiku", "name": "Haiku"},
+                ],
+            })
+        if effort is not None:
+            opts.append({
+                "id": "reasoning_effort",
+                "category": "thought_level",
+                "currentValue": effort,
+                "options": [
+                    {"value": "low", "name": "Low"},
+                    {"value": "medium", "name": "Medium"},
+                    {"value": "high", "name": "High"},
+                ],
+            })
+        if context is not None:
+            opts.append({
+                "id": "context",
+                "currentValue": context,
+                "options": [
+                    {"value": "200k", "name": "200K"},
+                    {"value": "1m", "name": "1M"},
+                ],
+            })
+        if mode is not None:
+            opts.append({
+                "id": "mode",
+                "category": "mode",
+                "currentValue": mode,
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "plan", "name": "Plan"},
+                ],
+            })
+        return opts
+
+    def _make_fake_acp_pool(
+        self,
+        *,
+        session_id: str = "sid-acp",
+        new_options: list[dict] | None = None,
+        resume_options: list[dict] | None = None,
+        emit_update_on_set: bool = False,
+        supports_resume: bool = True,
+    ):
+        class _ImmediateFuture:
+            def __init__(self, value):
+                self._value = value
+
+            def result(self, _timeout=None):
+                return self._value
+
+        class _FakeSharedPeer:
+            def __init__(self):
+                self.capabilities = (
+                    {"sessionCapabilities": {"resume": {}}} if supports_resume else {}
+                )
+                self.available_commands: list[dict] = []
+                self.handlers: dict[str, object] = {}
+                self._options = [dict(o) for o in (new_options or [])]
+                self._resume_options = [dict(o) for o in (resume_options if resume_options is not None else self._options)]
+                self._peer = self
+                self.closed = False
+                self.requests: list[tuple[str, dict]] = []
+
+            def ensure_peer(self):
+                return self
+
+            def register(self, sid, handler):
+                self.handlers[sid] = handler
+
+            def unregister(self, sid, *, close_remote=False):
+                self.handlers.pop(sid, None)
+
+            def request(self, method: str, params: dict):
+                self.requests.append((method, dict(params)))
+                if method == "session/new":
+                    return _ImmediateFuture({
+                        "sessionId": session_id,
+                        "configOptions": [dict(o) for o in self._options],
+                        "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]},
+                    })
+                if method in ("session/resume", "session/load"):
+                    self._options = [dict(o) for o in self._resume_options]
+                    return _ImmediateFuture({
+                        "sessionId": params["sessionId"],
+                        "configOptions": [dict(o) for o in self._options],
+                        "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]},
+                    })
+                if method == "session/set_config_option":
+                    cid = params["configId"]
+                    val = params["value"]
+                    self._options = [
+                        {**o, "currentValue": val} if o.get("id") == cid else dict(o)
+                        for o in self._options
+                    ]
+                    if emit_update_on_set:
+                        handler = self.handlers.get(params["sessionId"])
+                        if handler is not None and hasattr(handler, "on_acp_update"):
+                            handler.on_acp_update({
+                                "sessionUpdate": "config_option_update",
+                                "configOptions": [dict(o) for o in self._options],
+                            })
+                    return _ImmediateFuture({"configOptions": [dict(o) for o in self._options]})
+                return _ImmediateFuture({})
+
+        shared = _FakeSharedPeer()
+
+        class _FakePool:
+            def get(self, *_args, **_kwargs):
+                return shared
+
+            def release(self, *_args, **_kwargs):
+                pass
+
+        return _FakePool(), shared
+
+    def test_acp_session_new_initialization_does_not_emit_model_changed(self):
+        sess = self._make_session("acp-new-init", native_agent=True)
+        pool, _shared = self._make_fake_acp_pool(
+            session_id="sid-init",
+            new_options=self._acp_config_options(model="sonnet", effort="medium", context="200k"),
+            emit_update_on_set=True,
+        )
+        cfg = SimpleNamespace(
+            main={"agent": "claude-acp", "model": "opus", "reasoning_effort": "high"},
+            runtime={},
+        )
+        run = AcpConversationRun(cfg, sess.run_dir, ["fake-acp"], cwd=self.root, peer_pool=pool)
+        run.trace.subscribe(sess._on_trace)
+        sess._task_run = run
+        try:
+            resumed, _ = run._open_session()
+            self.assertFalse(resumed)
+            # Host setup switching sonnet->opus + async config_option_update during configure_session
+            # MUST NOT emit a false `session.model_changed` event.
+            self.assertEqual(_drain_internal_events(self.life), [])
+            saved = json.loads((sess.run_dir / "conversation.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["backend_session"]["observed_model"], "opus")
+            self.assertEqual(saved["backend_session"]["observed_effort"], "high")
+        finally:
+            run._teardown(close_remote=False)
+
+    def test_acp_live_config_option_update_emits_model_changed_and_resets_compaction_baseline(self):
+        sess = self._make_session("acp-live-switch", native_agent=True)
+        pool, _shared = self._make_fake_acp_pool(
+            session_id="sid-live",
+            new_options=self._acp_config_options(model="opus", effort="high", context="200k"),
+        )
+        cfg = SimpleNamespace(main={"agent": "claude-acp", "model": "default"}, runtime={})
+        run = AcpConversationRun(cfg, sess.run_dir, ["fake-acp"], cwd=self.root, peer_pool=pool)
+        run.trace.subscribe(sess._on_trace)
+        sess._task_run = run
+        try:
+            run._open_session()
+            self.assertEqual(_drain_internal_events(self.life), [])
+
+            # Build context usage up to 140k / 200k before the external switch.
+            run._apply_usage_update({"size": 200_000, "used": 140_000}, emit=True)
+            self.assertEqual(_drain_internal_events(self.life), [])
+
+            # Live ACP `config_option_update` (e.g. `/model fable` inside Claude Code ACP).
+            run.on_acp_update({
+                "sessionUpdate": "config_option_update",
+                "configOptions": self._acp_config_options(model="fable", effort="medium", context="1m"),
+            })
+            evs = _drain_internal_events(self.life)
+            self.assertEqual(len(evs), 1)
+            chat_id, ev = evs[0]
+            self.assertEqual(chat_id, "acp-live-switch")
+            self.assertEqual(ev["kind"], "session.model_changed")
+            self.assertEqual(ev["scope"], "internal")
+            self.assertFalse(ev["own"])
+            self.assertEqual(ev["data"]["change_scope"], "acp")
+            self.assertEqual(ev["data"]["old_model"], "opus")
+            self.assertEqual(ev["data"]["new_model"], "fable")
+            self.assertEqual(ev["data"]["old_effort"], "high")
+            self.assertEqual(ev["data"]["new_effort"], "medium")
+            self.assertEqual(run._window, 1_000_000)
+            self.assertEqual(sess.state["context"]["model"], "fable")
+            self.assertEqual(sess.state["context"]["window"], 1_000_000)
+
+            # Compaction baseline was reset: a lower usage report right after model switch
+            # must NOT false-trigger `acp_inferred_drop`.
+            run._apply_usage_update({"size": 1_000_000, "used": 25_000}, emit=True)
+            self.assertEqual(_drain_internal_events(self.life), [])
+
+            # Repeating the same model/effort (or mode-only partial update) emits ZERO events.
+            run.on_acp_update({
+                "sessionUpdate": "config_option_update",
+                "configOptions": self._acp_config_options(model="fable", effort="medium", context="1m"),
+            })
+            run.on_acp_update({
+                "sessionUpdate": "config_option_update",
+                "configOptions": self._acp_config_options(model=None, effort=None, context=None, mode="plan"),
+            })
+            self.assertEqual(_drain_internal_events(self.life), [])
+
+            # Effort-only change emits once.
+            run.on_acp_update({
+                "sessionUpdate": "config_option_update",
+                "configOptions": self._acp_config_options(model="fable", effort="low", context="1m"),
+            })
+            evs_eff = _drain_internal_events(self.life)
+            self.assertEqual(len(evs_eff), 1)
+            self.assertEqual(evs_eff[0][1]["data"]["old_model"], "fable")
+            self.assertEqual(evs_eff[0][1]["data"]["new_model"], "fable")
+            self.assertEqual(evs_eff[0][1]["data"]["old_effort"], "medium")
+            self.assertEqual(evs_eff[0][1]["data"]["new_effort"], "low")
+
+            # Switching to a model with no `thought_level` option clears observed effort cleanly.
+            run.on_acp_update({
+                "sessionUpdate": "config_option_update",
+                "configOptions": self._acp_config_options(model="haiku", effort=None, context="200k"),
+            })
+            evs_haiku = _drain_internal_events(self.life)
+            self.assertEqual(len(evs_haiku), 1)
+            self.assertEqual(evs_haiku[0][1]["data"]["old_model"], "fable")
+            self.assertEqual(evs_haiku[0][1]["data"]["new_model"], "haiku")
+            self.assertEqual(evs_haiku[0][1]["data"]["old_effort"], "low")
+            self.assertIsNone(evs_haiku[0][1]["data"]["new_effort"])
+        finally:
+            run._teardown(close_remote=False)
+
+    def test_acp_session_resume_emits_model_changed_only_on_external_change(self):
+        sess = self._make_session("acp-resume-switch", native_agent=True)
+        saved_restore = {
+            "messages": [{"role": "user", "content": "hi"}],
+            "turns": 1,
+            "backend_session": {
+                "agent": "claude-acp",
+                "id": "sid-res",
+                "cwd": str(self.root),
+                "window": 200_000,
+                "context_used": 150_000,
+                "observed_model": "opus",
+                "observed_effort": "high",
+                "cost": 0.1,
+            },
+        }
+
+        # (a) Same remote model on resume -> NO event
+        pool_same, _ = self._make_fake_acp_pool(
+            session_id="sid-res",
+            resume_options=self._acp_config_options(model="opus", effort="high", context="200k"),
+        )
+        cfg_default = SimpleNamespace(main={"agent": "claude-acp", "model": "default"}, runtime={})
+        run_same = AcpConversationRun(
+            cfg_default, sess.run_dir, ["fake-acp"], cwd=self.root, restore=saved_restore, peer_pool=pool_same
+        )
+        run_same.trace.subscribe(sess._on_trace)
+        sess._task_run = run_same
+        try:
+            resumed, _ = run_same._open_session()
+            self.assertTrue(resumed)
+            self.assertEqual(_drain_internal_events(self.life), [])
+        finally:
+            run_same._teardown(close_remote=False)
+
+        # (b) Host-initiated switch on resume (remote still opus, host configure_session sets fable) -> NO duplicate event
+        pool_host, _ = self._make_fake_acp_pool(
+            session_id="sid-res",
+            resume_options=self._acp_config_options(model="opus", effort="high", context="200k"),
+            emit_update_on_set=True,
+        )
+        cfg_host = SimpleNamespace(main={"agent": "claude-acp", "model": "fable"}, runtime={})
+        run_host = AcpConversationRun(
+            cfg_host, sess.run_dir, ["fake-acp"], cwd=self.root, restore=saved_restore, peer_pool=pool_host
+        )
+        run_host.trace.subscribe(sess._on_trace)
+        sess._task_run = run_host
+        try:
+            resumed, _ = run_host._open_session()
+            self.assertTrue(resumed)
+            self.assertEqual(_drain_internal_events(self.life), [])
+        finally:
+            run_host._teardown(close_remote=False)
+
+        # (c) Out-of-band external model switch observed on `session/resume` -> emits ONCE & resets compaction baseline
+        pool_ext, _ = self._make_fake_acp_pool(
+            session_id="sid-res",
+            resume_options=self._acp_config_options(model="fable", effort="medium", context="1m"),
+        )
+        run_ext = AcpConversationRun(
+            cfg_default, sess.run_dir, ["fake-acp"], cwd=self.root, restore=saved_restore, peer_pool=pool_ext
+        )
+        run_ext.trace.subscribe(sess._on_trace)
+        sess._task_run = run_ext
+        try:
+            resumed, _ = run_ext._open_session()
+            self.assertTrue(resumed)
+            evs = _drain_internal_events(self.life)
+            self.assertEqual(len(evs), 1)
+            chat_id, ev = evs[0]
+            self.assertEqual(chat_id, "acp-resume-switch")
+            self.assertEqual(ev["kind"], "session.model_changed")
+            self.assertEqual(ev["scope"], "internal")
+            self.assertFalse(ev["own"])
+            self.assertEqual(ev["data"]["change_scope"], "acp")
+            self.assertEqual(ev["data"]["old_model"], "opus")
+            self.assertEqual(ev["data"]["new_model"], "fable")
+            self.assertEqual(ev["data"]["old_effort"], "high")
+            self.assertEqual(ev["data"]["new_effort"], "medium")
+            self.assertEqual(run_ext._window, 1_000_000)
+
+            # Compaction baseline reset prevents false `acp_inferred_drop` right after resumed switch.
+            run_ext._apply_usage_update({"size": 1_000_000, "used": 20_000}, emit=True)
+            self.assertEqual(_drain_internal_events(self.life), [])
+
+            persisted = json.loads((sess.run_dir / "conversation.json").read_text(encoding="utf-8"))
+            self.assertEqual(persisted["backend_session"]["observed_model"], "fable")
+            self.assertEqual(persisted["backend_session"]["observed_effort"], "medium")
+        finally:
+            run_ext._teardown(close_remote=False)
+
+        # (d) Subsequent resume with persisted `"fable"` baseline -> NO duplicate event
+        pool_ext2, _ = self._make_fake_acp_pool(
+            session_id="sid-res",
+            resume_options=self._acp_config_options(model="fable", effort="medium", context="1m"),
+        )
+        run_ext2 = AcpConversationRun(
+            cfg_default, sess.run_dir, ["fake-acp"], cwd=self.root, restore=persisted, peer_pool=pool_ext2
+        )
+        run_ext2.trace.subscribe(sess._on_trace)
+        sess._task_run = run_ext2
+        try:
+            resumed, _ = run_ext2._open_session()
+            self.assertTrue(resumed)
+            self.assertEqual(_drain_internal_events(self.life), [])
+        finally:
+            run_ext2._teardown(close_remote=False)
+
+    def test_life_session_wires_acp_model_changed_to_bt(self):
+        fake_chat = SimpleNamespace(model="claude-acp/default", backend="acp", context_window=200_000)
+        with mock.patch.object(self.life, "_model", return_value=fake_chat):
+            sess = self.life._session(MAIN)
+        self.assertTrue(callable(sess.on_model_changed))
+        sess._on_trace({
+            "event": "model_changed",
+            "old_model": "opus",
+            "new_model": "fable",
+            "old_effort": "high",
+            "new_effort": "medium",
+            "change_scope": "acp",
+            "context_window": 1_000_000,
+        })
+        evs = _drain_internal_events(self.life)
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0][0], MAIN)
+        self.assertEqual(evs[0][1]["kind"], "session.model_changed")
+        self.assertEqual(evs[0][1]["scope"], "internal")
+        self.assertFalse(evs[0][1]["own"])
+        self.assertEqual(evs[0][1]["data"]["change_scope"], "acp")
+        self.assertEqual(evs[0][1]["data"]["old_model"], "opus")
+        self.assertEqual(evs[0][1]["data"]["new_model"], "fable")
 
 
 if __name__ == "__main__":

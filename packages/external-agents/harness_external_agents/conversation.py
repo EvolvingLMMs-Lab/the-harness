@@ -35,7 +35,14 @@ from typing import Any
 
 from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
-from .acp_runtime import PEERS, SharedAcpPeer, configure_session, resume_method
+from .acp_runtime import (
+    PEERS,
+    SharedAcpPeer,
+    configure_session,
+    extract_context_window,
+    extract_model_and_effort,
+    resume_method,
+)
 from .tool_bridge import ConnectorBridgeServer, HostToolServer, session_meta
 
 CONVERSATION_FILE = "conversation.json"
@@ -437,6 +444,16 @@ class AcpConversationRun:
         self._connector_bridge: ConnectorBridgeServer | None = None
         self._session_options: list[dict] = []
         self._session_modes: dict[str, Any] = {}
+        raw_obs_model = (self._backend_session or {}).get("observed_model")
+        self._observed_model: str | None = (
+            raw_obs_model.strip() if isinstance(raw_obs_model, str) and raw_obs_model.strip() else None
+        )
+        raw_obs_effort = (self._backend_session or {}).get("observed_effort")
+        self._observed_effort: str | None = (
+            raw_obs_effort.strip() if isinstance(raw_obs_effort, str) and raw_obs_effort.strip() else None
+        )
+        self._config_baseline_ready: bool = False
+        self._configuring_session: bool = False
         self._replaying = False
         self._replay_buffer: list[dict[str, Any]] = []
         self._next_prompt: tuple[str, tuple[str, ...]] | None = None
@@ -520,6 +537,8 @@ class AcpConversationRun:
                 "cwd": str(self.cwd),
                 "window": self._window,
                 **({"context_used": self._context_used} if self._context_used is not None else {}),
+                **({"observed_model": self._observed_model} if self._observed_model else {}),
+                **({"observed_effort": self._observed_effort} if self._observed_effort else {}),
                 "cost": float(self._cost or 0.0),
             }
         if self._backend_session is not None:
@@ -597,6 +616,57 @@ class AcpConversationRun:
                 auto=True,
             )
 
+    def _apply_config_option_update(self, update: dict, *, emit: bool = True) -> None:
+        raw_options = update.get("configOptions")
+        if not isinstance(raw_options, list):
+            return
+        options = [dict(row) for row in raw_options if isinstance(row, dict)]
+        new_model, new_effort = extract_model_and_effort(options)
+        new_window = extract_context_window(options)
+        emit_context = False
+        emit_model_change: dict[str, Any] | None = None
+        with self._lock:
+            self._session_options = options
+            if new_window is not None and new_window != self._window:
+                self._window = new_window
+                emit_context = emit
+            if not self._configuring_session:
+                old_model = self._observed_model
+                old_effort = self._observed_effort
+                model_changed = bool(old_model is not None and new_model is not None and new_model != old_model)
+                effort_changed = bool(old_effort is not None and new_effort is not None and new_effort != old_effort)
+                if new_model is not None:
+                    self._observed_model = new_model
+                    if model_changed:
+                        self._observed_effort = new_effort
+                    elif new_effort is not None:
+                        self._observed_effort = new_effort
+                elif new_effort is not None:
+                    self._observed_effort = new_effort
+                if emit and self._config_baseline_ready and (model_changed or effort_changed):
+                    self._compaction_baseline_used = None
+                    self._compaction_baseline_session_id = self._session_id
+                    emit_model_change = {
+                        "old_model": old_model,
+                        "new_model": self._observed_model,
+                        "old_effort": old_effort,
+                        "new_effort": self._observed_effort,
+                        "change_scope": "acp",
+                        **({"context_window": self._window} if self._window is not None else {}),
+                    }
+                if new_model is not None or new_effort is not None:
+                    self._config_baseline_ready = True
+            ctx_used, ctx_win = self._context_used, self._window
+        if emit_context and (ctx_used is not None or ctx_win is not None):
+            self.trace.emit(
+                "context_update",
+                context_tokens=ctx_used,
+                context_window=ctx_win,
+                source="reported" if ctx_used is not None else "unknown",
+            )
+        if emit_model_change is not None:
+            self.trace.emit("model_changed", **emit_model_change)
+
     def on_acp_update(self, update: dict) -> None:
         if self._replaying:
             self._replay_buffer.append(update)
@@ -604,6 +674,9 @@ class AcpConversationRun:
         su = update.get("sessionUpdate")
         if su == "usage_update":
             self._apply_usage_update(update, emit=True)
+            return
+        if su == "config_option_update":
+            self._apply_config_option_update(update, emit=True)
             return
         if su == "session_info_update":
             title = str(update.get("title") or "").strip()
@@ -1260,6 +1333,17 @@ class AcpConversationRun:
         session_answer: dict = {}
         saved_meta = self._backend_session
         saved_sid = (saved_meta or {}).get("id")
+        prev_observed_model = (
+            str(saved_meta.get("observed_model") or "").strip() or None
+            if isinstance(saved_meta, dict)
+            else None
+        )
+        prev_observed_effort = (
+            str(saved_meta.get("observed_effort") or "").strip() or None
+            if isinstance(saved_meta, dict)
+            else None
+        )
+        replayed_options: list[dict] | None = None
         method = resume_method(shared.capabilities)
 
         if (
@@ -1292,8 +1376,13 @@ class AcpConversationRun:
             finally:
                 if resumed:
                     for replayed in list(self._replay_buffer):
-                        if isinstance(replayed, dict) and replayed.get("sessionUpdate") == "usage_update":
+                        if not isinstance(replayed, dict):
+                            continue
+                        rsu = replayed.get("sessionUpdate")
+                        if rsu == "usage_update":
                             self._apply_usage_update(replayed, emit=False)
+                        elif rsu == "config_option_update" and isinstance(replayed.get("configOptions"), list):
+                            replayed_options = [dict(row) for row in replayed["configOptions"] if isinstance(row, dict)]
                 self._replaying = False
                 self._replay_buffer.clear()
 
@@ -1313,31 +1402,82 @@ class AcpConversationRun:
             self._session_id = str(ans["sessionId"])
             with self._lock:
                 self._compaction_baseline_session_id = self._session_id
+                self._configuring_session = True
             session_answer = ans if isinstance(ans, dict) else {}
             shared.register(self._session_id, self)
         else:
             with self._lock:
                 self._compaction_baseline_session_id = self._session_id
                 self._compaction_baseline_used = self._context_used
+                self._configuring_session = True
+
+        raw_resumed_options = (
+            list(session_answer.get("configOptions") or ())
+            if isinstance(session_answer, dict) and isinstance(session_answer.get("configOptions"), list)
+            else (list(replayed_options) if replayed_options is not None else [])
+        )
+        remote_model, remote_effort = extract_model_and_effort(raw_resumed_options) if resumed else (None, None)
 
         restricted = self._is_restricted_session()
         asking_modes = RESTRICTED_MODES if restricted else ()
-        updated_options, window = configure_session(
-            peer,
-            self._session_id,
-            session_answer,
-            agent=self.agent,
-            model=self.model,
-            effort=self.effort,
-            model_options=self.model_options,
-            mode=(None if restricted else self.mode),
-            asking_modes=asking_modes,
+        configure_input = (
+            {**session_answer, "configOptions": replayed_options}
+            if (replayed_options is not None and not session_answer.get("configOptions"))
+            else session_answer
         )
+        try:
+            updated_options, window = configure_session(
+                peer,
+                self._session_id,
+                configure_input,
+                agent=self.agent,
+                model=self.model,
+                effort=self.effort,
+                model_options=self.model_options,
+                mode=(None if restricted else self.mode),
+                asking_modes=asking_modes,
+            )
+        finally:
+            with self._lock:
+                self._configuring_session = False
+
+        final_model, final_effort = extract_model_and_effort(updated_options)
+        resumed_model_changed = bool(
+            resumed
+            and prev_observed_model is not None
+            and remote_model is not None
+            and final_model is not None
+            and remote_model != prev_observed_model
+            and final_model != prev_observed_model
+        )
+        resumed_effort_changed = bool(
+            resumed
+            and prev_observed_effort is not None
+            and remote_effort is not None
+            and final_effort is not None
+            and remote_effort != prev_observed_effort
+            and final_effort != prev_observed_effort
+        )
+        resumed_change_payload: dict[str, Any] | None = None
         with self._lock:
             self._session_options = list(updated_options or ())
             self._session_modes = dict(session_answer.get("modes") or {}) if isinstance(session_answer, dict) else {}
-            if self._window is None and window is not None:
+            if window is not None and (self._window is None or resumed_model_changed):
                 self._window = window
+            self._observed_model = final_model
+            self._observed_effort = final_effort
+            self._config_baseline_ready = True
+            if resumed_model_changed or resumed_effort_changed:
+                self._compaction_baseline_used = None
+                self._compaction_baseline_session_id = self._session_id
+                resumed_change_payload = {
+                    "old_model": prev_observed_model,
+                    "new_model": final_model,
+                    "old_effort": prev_observed_effort,
+                    "new_effort": final_effort,
+                    "change_scope": "acp",
+                    **({"context_window": self._window} if self._window is not None else {}),
+                }
             ctx_used, ctx_win = self._context_used, self._window
         if ctx_used is not None or ctx_win is not None:
             self.trace.emit(
@@ -1346,6 +1486,8 @@ class AcpConversationRun:
                 context_window=ctx_win,
                 source="reported" if ctx_used is not None else "unknown",
             )
+        if resumed_change_payload is not None:
+            self.trace.emit("model_changed", **resumed_change_payload)
 
         self._resumed_remote = resumed
         self._save()
@@ -1950,21 +2092,31 @@ class AcpConversationRun:
         self._session_id = str(ans["sessionId"])
         with self._lock:
             self._compaction_baseline_session_id = self._session_id
+            self._configuring_session = True
         shared.register(self._session_id, self)
         restricted = self._is_restricted_session()
         asking_modes = RESTRICTED_MODES if restricted else ()
-        _, window = configure_session(
-            peer,
-            self._session_id,
-            ans,
-            agent=self.agent,
-            model=self.model,
-            effort=self.effort,
-            model_options=self.model_options,
-            mode=(None if restricted else self.mode),
-            asking_modes=asking_modes,
-        )
+        try:
+            updated_options, window = configure_session(
+                peer,
+                self._session_id,
+                ans,
+                agent=self.agent,
+                model=self.model,
+                effort=self.effort,
+                model_options=self.model_options,
+                mode=(None if restricted else self.mode),
+                asking_modes=asking_modes,
+            )
+        finally:
+            with self._lock:
+                self._configuring_session = False
+        final_model, final_effort = extract_model_and_effort(updated_options)
         with self._lock:
+            self._session_options = list(updated_options or ())
+            self._observed_model = final_model
+            self._observed_effort = final_effort
+            self._config_baseline_ready = True
             if self._window is None and window is not None:
                 self._window = window
             ctx_used, ctx_win = self._context_used, self._window
@@ -2123,6 +2275,9 @@ class AcpConversationRun:
             self._context_used = None
             self._compaction_baseline_used = None
             self._compaction_baseline_session_id = None
+            self._observed_model = None
+            self._observed_effort = None
+            self._config_baseline_ready = False
             self._resumed_remote = False
             self._history_seeded = False
             self._context_sent = ""

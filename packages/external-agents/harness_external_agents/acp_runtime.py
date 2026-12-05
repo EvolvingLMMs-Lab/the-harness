@@ -81,6 +81,34 @@ def extract_context_window(options: list[dict] | None) -> int | None:
     return int(float(match.group(1)) * scale)
 
 
+def extract_model_and_effort(options: list[dict] | None) -> tuple[str | None, str | None]:
+    """Extract current `(model, thought_level)` values from standard ACP v1 `configOptions`."""
+    opts = [row for row in (options or ()) if isinstance(row, dict)]
+    model_opt = next((row for row in opts if row.get("category") == "model"), None)
+    raw_model = (model_opt or {}).get("currentValue")
+    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+
+    tl_candidates = [row for row in opts if row.get("category") == "thought_level"]
+    if len(tl_candidates) > 1:
+        tl_opt = next(
+            (
+                row
+                for row in tl_candidates
+                if row.get("type") != "boolean"
+                and not (
+                    len(flat_option_values(row)) == 2
+                    and set(v.lower() for v in flat_option_values(row)) & {"false", "off", "0"}
+                )
+            ),
+            tl_candidates[0],
+        )
+    else:
+        tl_opt = tl_candidates[0] if tl_candidates else None
+    raw_effort = (tl_opt or {}).get("currentValue")
+    effort = raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else None
+    return model, effort
+
+
 def configure_session(
     peer: Peer,
     session_id: str,

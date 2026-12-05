@@ -889,6 +889,7 @@ class Session:
         self.on_live_step = None
         self.on_trace_step = None
         self.on_compacted = None
+        self.on_model_changed = None
         self._in_explicit_compact = False
         self.make_checkpoint = None
         self.resolve_mentions = None
@@ -999,6 +1000,30 @@ class Session:
             payload["window"] = int(window)
         try:
             cb(payload)
+        except Exception:
+            pass
+
+    def _notify_model_changed(
+        self,
+        *,
+        old_model: str | None,
+        new_model: str | None,
+        old_effort: str | None = None,
+        new_effort: str | None = None,
+        change_scope: str = "acp",
+    ) -> None:
+        cb = self.on_model_changed
+        if not callable(cb):
+            return
+        try:
+            cb({
+                "chat": self.id,
+                "old_model": old_model,
+                "new_model": new_model,
+                "old_effort": old_effort,
+                "new_effort": new_effort,
+                "change_scope": str(change_scope or "acp"),
+            })
         except Exception:
             pass
 
@@ -2437,6 +2462,35 @@ class Session:
                         **({"seconds": sec} if isinstance(sec, (int, float)) and not isinstance(sec, bool) else {}),
                         run_seq=row.get("seq"),
                     )
+            return
+        if ev == "model_changed":
+            old_model = row.get("old_model")
+            new_model = row.get("new_model")
+            old_effort = row.get("old_effort")
+            new_effort = row.get("new_effort")
+            change_scope = str(row.get("change_scope") or "acp")
+            raw_win = row.get("context_window")
+            win_val = (
+                int(raw_win)
+                if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and raw_win > 0
+                else None
+            )
+            prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+            if (isinstance(new_model, str) and new_model.strip()) or win_val is not None:
+                self.state["context"] = {
+                    **prev_ctx,
+                    **({"model": new_model.strip()} if isinstance(new_model, str) and new_model.strip() else {}),
+                    **({"window": win_val} if win_val is not None else {}),
+                    "time": time.time(),
+                }
+                self._save()
+            self._notify_model_changed(
+                old_model=old_model,
+                new_model=new_model,
+                old_effort=old_effort,
+                new_effort=new_effort,
+                change_scope=change_scope,
+            )
             return
         if ev == "context_update":
             prev = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}

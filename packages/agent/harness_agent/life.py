@@ -5200,6 +5200,14 @@ class Life:
             session.on_live_step = lambda step, chat=chat: self._set_live_step(chat, step)
             session.on_trace_step = self.task_rows(chat)
             session.on_compacted = lambda payload, chat=chat: self._emit_session_compacted(chat, payload)
+            session.on_model_changed = lambda payload, chat=chat: self.notify_model_changed(
+                chat,
+                old_model=payload.get("old_model"),
+                new_model=payload.get("new_model"),
+                old_effort=payload.get("old_effort"),
+                new_effort=payload.get("new_effort"),
+                change_scope=str(payload.get("change_scope") or "acp"),
+            )
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
             session.approval_handler = self._session_approval(chat, row)
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
