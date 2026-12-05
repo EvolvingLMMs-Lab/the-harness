@@ -5532,6 +5532,13 @@ class Life:
                     if st_raw and st_raw not in {"done", "ok", "completed", "success", "finished"}:
                         reason = str(row.get("output") or row.get("error") or "").strip()
                         failed_outcomes.append(f"python {st_raw}: {reason}" if reason else f"python {st_raw}")
+                elif row.get("event") == "task_step" and row.get("kind") == "skill":
+                    st_raw = str(row.get("status") or "").strip().lower()
+                    if row.get("ok") is False or (st_raw and st_raw not in {"done", "ok", "completed", "success", "finished"}):
+                        sk = str(row.get("skill") or "skill").strip()
+                        reason = str(row.get("error") or row.get("output") or "").strip()
+                        state_lbl = st_raw or "failed"
+                        failed_outcomes.append(f"{sk} {state_lbl}: {reason}" if reason else f"{sk} {state_lbl}")
             # Positive 3-clause host-verified ledger gate (never trusts model prose):
             # 1. Real writes / side effects (`has_substantive_work`), OR
             # 2. Any host-verified tool/cell failure (`failed_outcomes`), OR
@@ -5547,7 +5554,11 @@ class Life:
                     isinstance(r, dict)
                     and (
                         (r.get("event") == "action" and not self._is_readonly_quiet_action(r, ended_silently=False))
-                        or (r.get("event") == "task_step" and r.get("kind") == "skill")
+                        or (
+                            r.get("event") == "task_step"
+                            and r.get("kind") == "skill"
+                            and not self._is_readonly_quiet_task_step(r, ended_silently=False)
+                        )
                     )
                     for r in (turn_rows or ())
                 )
@@ -8286,11 +8297,19 @@ class Life:
     @staticmethod
     def _is_readonly_quiet_action(row: dict, *, ended_silently: bool = False) -> bool:
         """True when an `action` record is purely read-only inspection or passive status
-        (so checking around during an idle wake and ending silently still latches `_idle_settled`)."""
+        (or a silent shell/python execution whose side effects are judged objectively by
+        `_workspace_snapshot`), so checking around during an idle wake and ending silently
+        does not fabricate action-ledger rows or block `_idle_settled` (H3 / 6a / 6b)."""
         verb = str(row.get("verb") or "").strip().lower()
-        always_quiet = {"end_turn_silent", "state", "recall", "history", "set_presence"}
+        always_quiet = {
+            "end_turn_silent", "state", "recall", "history", "set_presence",
+            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
+            "search_web", "stat", "ls", "cat", "head", "tail",
+            "browser__read", "browser__look", "browser__elements",
+        }
         if ended_silently:
-            always_quiet.add("python")
+            always_quiet.update({"python", "shell", "run", "bash", "run_command", "exec", "terminal"})
         if verb in always_quiet:
             return True
         args = row.get("args") if isinstance(row.get("args"), dict) else {}
@@ -8309,6 +8328,30 @@ class Life:
             return op == "list"
         if verb == "chat":
             return op in ("list", "read")
+        return False
+
+    @staticmethod
+    def _is_readonly_quiet_task_step(row: dict, *, ended_silently: bool = False) -> bool:
+        """True when a `task_step(kind='skill')` record is purely read-only inspection (e.g.
+        `read`, `read_file`, `grep`, `list_dir`, `search`) or a silent shell/python execution
+        whose workspace side effects are judged objectively by `_workspace_snapshot` (6a/6b/H3)."""
+        skill = str(row.get("skill") or "").strip().lower()
+        if not skill:
+            return False
+        if row.get("ok") is False or str(row.get("status") or "").strip().lower() in ("error", "failed", "refused"):
+            return False
+        readonly_skills = {
+            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
+            "search_web", "stat", "ls", "cat", "head", "tail",
+            "end_turn_silent", "state", "recall", "history", "set_presence",
+            "life__state", "life__recall", "life__history", "life__set_presence",
+            "browser__read", "browser__look", "browser__elements",
+        }
+        if skill in readonly_skills:
+            return True
+        if ended_silently and skill in ("run", "run_command", "shell", "bash", "exec", "terminal", "python", "cell"):
+            return True
         return False
 
     @classmethod
@@ -8722,7 +8765,19 @@ class Life:
                     )
                 except Exception:
                     pass
-            decision = self._record_wake_trace(chat, job, events, answer, start_seq, facts=turn_facts)
+            ended_silently_pre = bool(not answer and getattr(session, "_silent_tool_note", None))
+            folder_mutated = bool(is_folder_turn and before_snap is not None and bound_place_obj._snapshot() != before_snap)
+            workspace_mutated = bool(ws_before_snap is not None and self._workspace_snapshot(chat) != ws_before_snap)
+            decision = self._record_wake_trace(
+                chat,
+                job,
+                events,
+                answer,
+                start_seq,
+                facts=turn_facts,
+                ended_silently=ended_silently_pre,
+                workspace_mutated=bool(folder_mutated or workspace_mutated),
+            )
             turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
             # Auto-writeback outcome onto any due agent calendar blocks executed in this wake,
             # preserving any richer outcome the agent already wrote via life.calendar(op="update").
@@ -8741,16 +8796,19 @@ class Life:
             # Distinguish silent substantive work (mutating tools, files, calendar/memory/intention
             # writes, explicit messages/reactions/showcase) from read-only inspection + silent exit
             # or passive presence updates so idle checks reliably latch `_idle_settled = True`.
-            ended_silently = bool(getattr(session, "_silent_tool_note", None) or decision == "silent_done")
-            workspace_mutated = bool(ws_before_snap is not None and self._workspace_snapshot(chat) != ws_before_snap)
+            ended_silently = bool(ended_silently_pre or decision == "silent_done")
             has_substantive_work = bool(
                 answer
                 or decision not in ("silent_done", "error")
-                or (is_folder_turn and before_snap is not None and bound_place_obj._snapshot() != before_snap)
+                or folder_mutated
                 or workspace_mutated
                 or any(
                     r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase")
-                    or (r.get("event") == "task_step" and r.get("kind") == "skill")
+                    or (
+                        r.get("event") == "task_step"
+                        and r.get("kind") == "skill"
+                        and not self._is_readonly_quiet_task_step(r, ended_silently=ended_silently)
+                    )
                     or (
                         r.get("event") == "action"
                         and not self._is_readonly_quiet_action(r, ended_silently=ended_silently)
@@ -8920,6 +8978,8 @@ class Life:
         *,
         error: BaseException | None = None,
         facts: dict | None = None,
+        ended_silently: bool = False,
+        workspace_mutated: bool = False,
     ) -> str:
         """Record a 0-LLM decision trace entry for System 2 -> System 1 PolicyCompiler."""
         decision = "error" if error is not None else "silent_done"
@@ -8933,25 +8993,32 @@ class Life:
             from harness.sdk import approval as approval_ssot
 
             used_skills: set[str] = set()
+            substantive_skills: set[str] = set()
             verbs_set: set[str] = set()
+            silent_no_mutation = bool(ended_silently or (not answer and not workspace_mutated))
             for r in rows:
                 ev_kind_row = r.get("event")
                 if ev_kind_row == "task_step" and r.get("kind") == "skill" and r.get("skill"):
                     skill_name = str(r["skill"])
                     if not approval_ssot.is_host_bridge_tool(skill_name):
                         used_skills.add(skill_name)
+                        if not self._is_readonly_quiet_task_step(r, ended_silently=silent_no_mutation):
+                            substantive_skills.add(skill_name)
                 elif ev_kind_row == "action" and r.get("verb"):
                     verb = str(r["verb"])
                     verbs_set.add(verb)
                     if verb == "read_skill" and isinstance(r.get("args"), dict) and r["args"].get("name"):
                         used_skills.add(str(r["args"]["name"]))
+                        substantive_skills.add(str(r["args"]["name"]))
                     elif verb in learned_names:
                         used_skills.add(verb)
+                        substantive_skills.add(verb)
                 elif ev_kind_row == "outcome" and isinstance(r.get("verb"), str) and r["verb"].startswith("skill "):
                     if r.get("end") == "done":
                         sname = r["verb"][6:].strip()
                         if sname:
                             used_skills.add(sname)
+                            substantive_skills.add(sname)
             skills_used = sorted(used_skills)
             verbs_used = sorted(verbs_set)
             # Introspective/meta-only and purely read-only inspection verbs (plus passive
@@ -8964,19 +9031,19 @@ class Life:
                 if r.get("event") == "action"
                 and r.get("verb")
                 and str(r["verb"]) not in _internal_verbs
-                and not self._is_readonly_quiet_action(r)
+                and not self._is_readonly_quiet_action(r, ended_silently=silent_no_mutation)
             })
             err_row = next((r for r in reversed(rows) if r.get("event") == "error"), None)
             error_kind: str | None = None
             if error is not None:
                 decision = "error"
                 error_kind = classify_error_kind(error)
-            elif not answer and err_row is not None and not skills_used and not external_verbs:
+            elif not answer and err_row is not None and not substantive_skills and not external_verbs and not workspace_mutated:
                 decision = "error"
                 error_kind = classify_error_kind(err_row.get("error"), code=err_row.get("code"))
             elif answer:
                 decision = "replied"
-            elif skills_used or external_verbs:
+            elif workspace_mutated or substantive_skills or external_verbs:
                 decision = "acted"
             else:
                 decision = "silent_done"

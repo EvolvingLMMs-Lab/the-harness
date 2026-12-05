@@ -6,22 +6,38 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
-import helpers  # noqa: F401
-from harness_agent.chats import MAIN
-from harness_agent.commons import CommonsSpace
-from harness_agent.experience import ExperienceStream
-from harness_agent.life import Job, Life
-from harness_agent.maintenance import MAINTENANCE_SKILLS, arbitrate_tick
-from harness_agent import migration
-from harness_agent.reactions import PRIVATE_CONTEXT_PROVIDERS, Tree
-from harness_agent.state import Identity
-from harness_agent.tree_git import write_node_file
-from test_unified_experience_stream import _StubChat
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (
+    str(_ROOT / "tests"),
+    str(_ROOT / "src"),
+    str(_ROOT / "packages" / "agent"),
+    str(_ROOT / "packages" / "external-agents"),
+    str(_ROOT / "packages" / "workspace"),
+    str(_ROOT / "packages" / "computer"),
+    str(_ROOT / "packages" / "browser"),
+    str(_ROOT / "packages" / "app"),
+):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import helpers  # noqa: F401, E402
+from harness_agent.chats import MAIN  # noqa: E402
+from harness_agent.commons import CommonsSpace  # noqa: E402
+from harness_agent.experience import ExperienceStream  # noqa: E402
+from harness_agent.life import Job, Life  # noqa: E402
+from harness_agent.maintenance import MAINTENANCE_SKILLS, arbitrate_tick  # noqa: E402
+from harness_agent import migration  # noqa: E402
+from harness_agent.reactions import PRIVATE_CONTEXT_PROVIDERS, Tree  # noqa: E402
+from harness_agent.state import Identity  # noqa: E402
+from harness_agent.tree_git import write_node_file  # noqa: E402
+from test_unified_experience_stream import _StubChat  # noqa: E402
 
 
 class FourPlaneConsolidationAndMigrationTests(TestCase):
@@ -546,3 +562,307 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         data2 = json.loads(buf2.getvalue())
         self.assertTrue(data2["ok"])
         self.assertFalse(data2["changed"])
+
+    # ── 5. Adversarial Review Regression Tests (B1, C3, G3, E3, L1/L2, 6a/6b, 3a/3b, Astra #1-#3) ──
+
+    def test_13_b1_lock_free_compaction_and_c3_emergency_preserves_backoff(self):
+        """B1: Slow LLM summarization during Session.compact() does NOT hold `.turn.lock`, so
+        concurrent owner messages succeed immediately with zero BlockingIOError; C3: no-gain
+        emergency compaction does NOT clear already-armed exponential backoff."""
+        t = [1796451000.0]
+        compact_entered = threading.Event()
+        slow_compact_on = [False]
+
+        class _CompactOnlySlowChat(_StubChat):
+            def complete(self, system, messages, **_kw):
+                joined = str(system or "") + " " + " ".join(
+                    str(m.get("content", "")) for m in (messages or []) if isinstance(m, dict)
+                )
+                if slow_compact_on[0] and "are you there" not in joined:
+                    compact_entered.set()
+                    time.sleep(0.8)
+                return super().complete(system, messages, **_kw)
+
+        ident = Identity("b1-c3")
+        ident.set_setting("daily_budget", 0.0)
+        life = Life(
+            ident,
+            model=lambda *_a, **_k: _CompactOnlySlowChat(["ok"] * 24),
+            clock=lambda: t[0],
+            orient_on_start=False,
+        )
+        life.start()
+        life.paused = True
+        self._closers.append(life.close)
+
+        for i in range(6):
+            life.say(MAIN, f"turn {i} " + ("x" * 300), wait=True)
+
+        slow_compact_on[0] = True
+        compact_out: dict = {}
+
+        def _run_compact():
+            compact_out["res"] = life.maintenance.run_compact_context(MAIN, fill_ratio=0.80, now=t[0])
+
+        th = threading.Thread(target=_run_compact)
+        th.start()
+        self.assertTrue(compact_entered.wait(timeout=3.0), "compaction never entered slow LLM phase")
+
+        t0 = time.monotonic()
+        owner_res = life.say(MAIN, "owner: are you there?", wait=True)
+        owner_lat = time.monotonic() - t0
+        th.join(timeout=5.0)
+
+        self.assertEqual(owner_res.get("answer"), "ok")
+        self.assertLess(owner_lat, 0.5, f"owner turn was blocked by compaction lock: {owner_lat:.3f}s")
+        err_rows = [
+            r for r in life.chats.read(MAIN)
+            if r.get("event") == "error" or "locked" in str(r).lower() or "blockingio" in str(r).lower()
+        ]
+        self.assertEqual(err_rows, [], f"unexpected lock/error rows: {err_rows}")
+        self.assertTrue(
+            compact_out.get("res", {}).get("result", {}).get("discarded_concurrent_turn")
+            or compact_out.get("res", {}).get("status") == "discarded_concurrent_turn",
+            compact_out,
+        )
+
+        # C3: Arm backoff with a no-gain regular compaction, then run a no-gain emergency compaction.
+        sess = life._session(MAIN)
+        with mock.patch.object(sess, "compact", return_value={"compacted": True, "messages": 1, "summary": "s"}):
+            c1 = life.maintenance.run_compact_context(MAIN, fill_ratio=0.82, post_fill_ratio=0.79, now=t[0])
+            armed_until = c1["backoff_until"]
+            self.assertGreater(armed_until, t[0])
+            em = life.maintenance.run_compact_context(
+                MAIN, fill_ratio=0.92, post_fill_ratio=0.90, emergency=True, now=t[0] + 5.0
+            )
+        self.assertGreaterEqual(em["backoff_until"], armed_until)
+        self.assertFalse(life.maintenance.blackboard_facts(t[0] + 10.0)["compact_backoff_ok"])
+
+    def test_14_g3_and_e3_maintenance_memory_hygiene_and_hot_budget_rejection(self):
+        """G3: `update_memory` writes do NOT inflate `learning.facts()['memory_delta_count']`;
+        E3: When hot memory already exceeds `hot_limit` (4000 chars), hot proposals reject honestly."""
+        life, ident, _, _ = self._make_life("g3-e3")
+        ev = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Build target uses Python 3.11",
+        )
+        before_delta = life._view(chat=MAIN)["facts"]["memory_delta_count"]
+        res = life.maintenance.run_update_memory(
+            MAIN,
+            proposals=[{"key": "py_target", "text": "Python 3.11", "source_event_seqs": [ev["seq"]]}],
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "committed")
+        after_delta = life._view(chat=MAIN)["facts"]["memory_delta_count"]
+        self.assertEqual(after_delta, before_delta)
+
+        # E3: Fill hot memory past 4000-char hot_limit without hitting hard MEMORY_CHARS.
+        for i in range(10):
+            ident.remember(f"hot_seed_{i}", "A" * 420, scope="global", source="main", expected=ident.memory()["revision"])
+        e3 = life.maintenance.run_update_memory(
+            MAIN,
+            proposals=[{"key": "hot_overflow", "text": "B" * 200, "scope": "global", "source_event_seqs": [ev["seq"]]}],
+        )
+        self.assertFalse(e3["ok"])
+        self.assertEqual(e3["status"], "failed")
+        self.assertEqual(e3["rejected"][0]["reason"], "hot_budget_exceeded")
+
+    def test_15_l1_l2_private_deliberate_actions_do_not_leak_into_shared_room(self):
+        """L1/L2: Deliberate `self_action` rows in private `main` or `project:*` chats NEVER leak
+        owner intention text, private outcome prose, or private filenames into `#lounge`."""
+        life, _, _, room_chat = self._make_life("l1-l2-leak")
+        other_priv = "place-proj-other"
+        life.chats.ensure(other_priv, kind="place", title="Other Priv", place="other")
+        act_main = life.experience.record_self_action(
+            chat=MAIN,
+            place="main",
+            trust="private_owner",
+            origin="deliberate",
+            trigger="intention.due(OWNERWHAT 体检预约)",
+            trigger_event={"kind": "intention.due", "initiator": "owner", "channel_trust": "private_owner"},
+            trigger_initiator="owner",
+            trigger_channel_trust="private_owner",
+            status="handled",
+            outcome="OUTNOTE 体检已改期到周五",
+        )
+        act_proj = life.experience.record_self_action(
+            chat="place-proj-hr",
+            place="project:hr",
+            trust="private_owner",
+            origin="deliberate",
+            trigger="write_file(SECRETFILE_薪资.xlsx)",
+            trigger_event={"kind": "tool.write", "initiator": "owner", "channel_trust": "private_owner"},
+            trigger_initiator="owner",
+            trigger_channel_trust="private_owner",
+            status="completed",
+            outcome="PROJNOTE updated SECRETFILE_薪资.xlsx",
+        )
+        priv_ctx = life._session(other_priv)._turn_context()
+        room_ctx = life._session(room_chat)._turn_context()
+
+        # Private chat retains full visibility; shared room `#lounge` drops all private tokens!
+        for tok in ("OWNERWHAT", "OUTNOTE", "体检", "SECRETFILE_薪资.xlsx", "PROJNOTE"):
+            self.assertIn(tok, priv_ctx)
+            self.assertNotIn(tok, room_ctx, f"private token {tok!r} leaked into shared room")
+        # Structural status & action_id stay visible in shared room
+        self.assertIn(act_main["action_id"], room_ctx)
+        self.assertIn("status=handled", room_ctx)
+        self.assertIn(act_proj["action_id"], room_ctx)
+
+    def test_16_idle_readonly_shell_and_read_steps_stay_out_of_ledger(self):
+        """6a/6b + H3-shell: Silent idle wakes that only run a read-only shell command (`run`/`shell`/`bash`)
+        or read a file (`read`) book ZERO action ledger rows; a shell command that writes a workspace file
+        or fails DOES book an action ledger row."""
+        life, ident, _, _ = self._make_life("idle-ro-6ab")
+        sess = life._session(MAIN)
+        ws = ident.workspace_dir()
+        ws.mkdir(parents=True, exist_ok=True)
+
+        for step_ev, step_kwargs in (
+            (None, {}),
+            ("task_step", {"kind": "skill", "skill": "run", "label": "Run wc -l", "ok": True, "args": {"command": "wc -l x"}}),
+            ("task_step", {"kind": "skill", "skill": "read", "label": "Read notes.md", "ok": True, "args": {"path": "notes.md"}}),
+            ("action", {"verb": "shell", "args": {"command": "wc -l experience.jsonl"}}),
+            ("action", {"verb": "bash", "args": {"command": "ls -la"}}),
+        ):
+            def _fake_wake(*_a, _ev=step_ev, _kw=step_kwargs, **_k):
+                if _ev:
+                    life.chats.record(MAIN, _ev, **_kw)
+                sess._silent_tool_note = "looked, nothing to do"
+                return None
+
+            with mock.patch.object(sess, "wake", side_effect=_fake_wake):
+                res = life._run(MAIN, Job("wake", MAIN, why=["open quiet time"], whose="own", settle_on_quiet=True))
+            self.assertFalse(res.get("substantive"), (_ev := step_ev, step_kwargs))
+            self.assertEqual([e for e in life.experience.entries() if e.get("kind") == "self_action"], [])
+
+        # Shell command that ACTUALLY writes a file in workspace MUST be booked (`workspace_mutated=True`)!
+        def _fake_shell_write(*_a, **_k):
+            (ws / "from_shell.txt").write_text("shell wrote this\n", encoding="utf-8")
+            life.chats.record(MAIN, "task_step", kind="skill", skill="run", ok=True, args={"command": "echo hi > from_shell.txt"})
+            sess._silent_tool_note = "wrote file via shell"
+            return None
+
+        with mock.patch.object(sess, "wake", side_effect=_fake_shell_write):
+            res_w = life._run(MAIN, Job("wake", MAIN, why=["open quiet time"], whose="own", settle_on_quiet=True))
+        self.assertTrue(res_w.get("substantive"))
+        acts_w = [e for e in life.experience.entries() if e.get("kind") == "self_action"]
+        self.assertEqual(len(acts_w), 1)
+        self.assertEqual(acts_w[0]["status"], "completed")
+
+        # Failed shell command MUST still be booked!
+        def _fake_fail(*_a, **_k):
+            life.chats.record(MAIN, "task_step", kind="skill", skill="run", ok=False, error="exit 1")
+            sess._silent_tool_note = "command failed"
+            return None
+
+        with mock.patch.object(sess, "wake", side_effect=_fake_fail):
+            life._run(MAIN, Job("wake", MAIN, why=["open quiet time"], whose="own", settle_on_quiet=True))
+        acts = [e for e in life.experience.entries() if e.get("kind") == "self_action"]
+        self.assertEqual(len(acts), 2)
+        self.assertEqual(acts[-1]["status"], "failed")
+
+    def test_17_migration_zero_stray_rollback_force_guard_collision_and_crash_recovery(self):
+        """3a/3b + Astra #1/#2/#3: rollback leaves zero stray `.experience.lock`; post-upgrade edit
+        causes default rollback refusal (`force=False`) + pre-rollback safety snapshot and succeeds
+        with `force=True`; plane collision aborts loudly; mid-apply crash auto-recovers cleanly."""
+        ident = Identity("mig-hardening")
+        tree = Tree(ident)
+        tree_dir = ident.directory / "tree"
+        for name in (
+            "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
+            "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
+            "experience_context", "shadow_habits_ctx", "context_assembly",
+        ):
+            p = tree_dir / "nodes" / f"{name}.json"
+            if p.exists():
+                p.unlink()
+        for ctx_name in ("base_context", "wake_context", "wake_calendar_context", "plan_mode_context",
+                         "shared_space_context", "natural_voice", "conversational_presence",
+                         "action_before_reply", "commons_etiquette"):
+            p = tree_dir / "nodes" / f"{ctx_name}.json"
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                raw["parent"] = "root"
+                write_node_file(tree_dir, raw)
+        if tree.git.is_repo():
+            tree.git.commit_all("seed legacy for hardening", author="agent")
+
+        def _non_backup_files() -> set[str]:
+            return {
+                p.relative_to(ident.directory).as_posix()
+                for p in ident.directory.rglob("*")
+                if p.is_file()
+                and not p.relative_to(ident.directory).as_posix().startswith(("tree/.git/", "backups/"))
+            }
+
+        before_files = _non_backup_files()
+        # Astra #2: Simulate a mid-apply crash during node swap -> automatic crash recovery restores exact files!
+        real_copy2 = migration.shutil.copy2
+        copy_count = [0]
+
+        def _flaky_copy2(src, dst, *a, **kw):
+            if "staging" in str(src):
+                copy_count[0] += 1
+                if copy_count[0] == 2:
+                    raise OSError("simulated mid-swap disk error")
+            return real_copy2(src, dst, *a, **kw)
+
+        with mock.patch.object(migration.shutil, "copy2", side_effect=_flaky_copy2):
+            with self.assertRaises(OSError):
+                migration.upgrade(ident, dry_run=False)
+        self.assertEqual(_non_backup_files(), before_files)
+        self.assertEqual(migration.doctor(ident)["status"], "upgrade_available")
+
+        # Clean apply -> add post-upgrade node `c_later` -> default rollback MUST refuse & preserve `c_later` (3b)!
+        applied = migration.upgrade(ident, dry_run=False)
+        write_node_file(tree_dir, {
+            "name": "c_later",
+            "parent": "dispatch",
+            "order": 350.0,
+            "kind": "leaf",
+            "invariant": "soft",
+            "enabled": True,
+            "about": "added after upgrade",
+            "when": {"event": "later.ping"},
+            "do": {"nothing": True},
+        })
+        if tree.git.is_repo():
+            tree.git.commit_all("add c_later after upgrade", author="agent")
+
+        with self.assertRaises(ValueError) as ctx:
+            migration.rollback(ident, applied["backup_id"], force=False)
+        self.assertIn("c_later", str(ctx.exception))
+        self.assertTrue((tree_dir / "nodes" / "c_later.json").is_file())
+        # Pre-rollback safety snapshot tag was created!
+        tags = tree.git.list_tags() if hasattr(tree.git, "list_tags") else []
+        if tags:
+            self.assertTrue(any("pre-rollback" in tg for tg in tags), tags)
+
+        # Explicit `force=True` rolls back cleanly with ZERO stray files (including no `.experience.lock` — 3a)!
+        rb = migration.rollback(ident, applied["backup_id"], force=True)
+        self.assertTrue(rb["ok"])
+        self.assertFalse((tree_dir / "nodes" / "c_later.json").exists())
+        self.assertEqual(_non_backup_files(), before_files)
+
+        # Astra #1: Plane name collision (`context_assembly` as leaf) is flagged in doctor() and rejected in upgrade().
+        write_node_file(tree_dir, {
+            "name": "context_assembly",
+            "parent": "root",
+            "order": 360.0,
+            "kind": "leaf",
+            "invariant": "soft",
+            "enabled": True,
+            "about": "colliding user leaf",
+            "when": {"event": "collision.ping"},
+            "do": {"nothing": True},
+        })
+        doc_col = migration.doctor(ident)
+        self.assertTrue(any(c.get("node") == "context_assembly" for c in doc_col.get("plane_conflicts", [])))
+        with self.assertRaises(ValueError):
+            migration.upgrade(ident, dry_run=True)
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

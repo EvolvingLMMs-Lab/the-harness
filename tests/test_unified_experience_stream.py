@@ -596,10 +596,16 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
 
         room_chat = "place-commons-room-lounge"
         life.chats.ensure(room_chat, kind="place", title="Commons · lounge", place="commons", thing="room:lounge")
+        # Private main chat recalls full sub-window title and outcome prose.
+        main_ctx = life._session(MAIN)._turn_context()
+        self.assertIn("self @ project:harness-policy]", main_ctx)
+        self.assertIn("Implement PR 410", main_ctx)
+        self.assertIn("Merged PR #410 with green CI.", main_ctx)
+        # Shared room sees only I8-sanitized ledger metadata (never private project title/outcome prose).
         lounge_ctx = life._session(room_chat)._turn_context()
-        self.assertIn("self @ project:harness-policy]", lounge_ctx)
-        self.assertIn("Implement PR 410", lounge_ctx)
-        self.assertIn("Merged PR #410 with green CI.", lounge_ctx)
+        self.assertIn("self @ private]", lounge_ctx)
+        self.assertIn("status=completed", lounge_ctx)
+        self.assertNotIn("Merged PR #410 with green CI.", lounge_ctx)
 
     def test_bounded_retention_dedupe_and_external_session_no_diary(self):
         ident = Identity("neon-ret")
@@ -922,9 +928,14 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         sub_sess = life._session(sub_chat)
         sub_sess.chat = _StubChat(["Delegated verification complete: all checks pass."])
         sub_sess.turn("Run delegated checks", from_owner=False, sender="Neon", from_chat=MAIN)
+        main_ctx_after_sub = life._session(MAIN)._turn_context()
+        self.assertIn("Delegated verification complete: all checks pass.", main_ctx_after_sub)
+        self.assertIn("self @ project:harness-policy]", main_ctx_after_sub)
+        # I8 privacy (PR #416 L1/L2): shared room sees sanitized structural status, never private outcome prose.
         lounge_ctx = life._session(room_chat)._turn_context()
-        self.assertIn("Delegated verification complete: all checks pass.", lounge_ctx)
-        self.assertIn("self @ project:harness-policy]", lounge_ctx)
+        self.assertIn("trigger=delegated", lounge_ctx)
+        self.assertIn("self @ private]", lounge_ctx)
+        self.assertNotIn("Delegated verification complete: all checks pass.", lounge_ctx)
 
         # Calling `_on_delegated_finished` right after must NOT duplicate the entry
         count_after_sub = len(life.experience.entries())

@@ -350,7 +350,12 @@ class Learning:
                 return 0, float(hot_ratio or 0.0)
             key_revs = stats.get("key_revs")
             if isinstance(key_revs, dict):
-                delta = sum(1 for r in key_revs.values() if int(r or 0) > last_rev)
+                maint_revs = self.state.get("maintenance_memory_revs") or {}
+                delta = sum(
+                    1
+                    for k, r in key_revs.items()
+                    if int(r or 0) > last_rev and int(r or 0) != int(maint_revs.get(k) or -1)
+                )
                 return int(delta), float(hot_ratio or 0.0)
         else:
             mem_rev = self._memory_revision()

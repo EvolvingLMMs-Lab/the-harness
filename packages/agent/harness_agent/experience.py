@@ -246,9 +246,15 @@ def _format_entry_line(entry: dict[str, Any]) -> str:
     return f"- [{ts} | {prov}] {text}"
 
 
-def _format_self_action_line(entry: dict[str, Any]) -> str:
+def _format_self_action_line(entry: dict[str, Any], *, target_trust: str = "private_owner") -> str:
     """Format a host-verified personal action ledger entry for Projection A (2nd-person
-    System/Turn-Context framing; keeps `[... | self @ place]` provenance readable)."""
+    System/Turn-Context framing; keeps `[... | self @ place]` provenance readable).
+
+    Enforces I8 privacy sanitization (L1/L2): when rendering into a shared room
+    (`target_trust != 'private_owner'`), deliberate actions originating in private chats or
+    private projects (excluding explicit Commons room handoffs) NEVER leak owner intention text,
+    private outcome prose, or private project filenames — only safe structural status metadata
+    (`action_id`, `origin`, safe event kind, provenance tags, `branch`, `status`)."""
     ts = _format_clock(entry.get("time"))
     action_id = str(entry.get("action_id") or "").strip() or "#act"
     origin = str(entry.get("origin") or "deliberate").strip()
@@ -263,6 +269,42 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
     action_summary = str(entry.get("action_summary") or "").strip()
     queued_receipt = str(entry.get("queued_receipt") or "").strip()
     outcome = str(entry.get("outcome") or "").strip()
+
+    trig_ev = entry.get("trigger_event") if isinstance(entry.get("trigger_event"), dict) else {}
+    trig_kind = str(trig_ev.get("kind") or "").strip()
+    is_commons_handoff = bool(
+        trigger.startswith("commons.send(")
+        or trig_kind in ("room.handoff", "commons.send")
+        or bool(queued_receipt)
+    )
+    is_private_origin = bool(
+        str(entry.get("trust") or "private_owner") == "private_owner"
+        or str(entry.get("chat") or "") == "main"
+        or place == "main"
+        or place.startswith("project:")
+    )
+    sanitize_private = bool(
+        str(target_trust or "private_owner").strip() != "private_owner"
+        and is_private_origin
+        and origin == "deliberate"
+        and not is_commons_handoff
+    )
+    if sanitize_private:
+        safe_trigger = trig_kind or (trigger.split("(", 1)[0].strip() if "(" in trigger else trigger)
+        parts = []
+        if safe_trigger:
+            parts.append(f"trigger={safe_trigger}")
+        if trigger_initiator:
+            parts.append(f"trigger_initiator={trigger_initiator}")
+        if trigger_channel_trust:
+            parts.append(f"trigger_channel_trust={trigger_channel_trust}")
+        if trigger_provenance:
+            parts.append(f"trigger_provenance={trigger_provenance}")
+        if branch:
+            parts.append(f"branch={branch}")
+        parts.append(f"status={status}")
+        detail = " | ".join(parts)
+        return f"- [{ts} | {action_id} | {origin} | self @ private] {detail}"
 
     parts: list[str] = []
     if trigger:
@@ -345,9 +387,11 @@ class ExperienceStream:
         atomic_write(self.meta_path, json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", private=True)
 
     def epoch(self) -> int:
-        """Return the current monotonically increasing stream epoch (I7 CAS version)."""
-        with file_lock(self._lock_path):
-            return int(self._read_meta_unlocked()["epoch"])
+        """Return the current monotonically increasing stream epoch (I7 CAS version).
+        Lock-free atomic read so read-only checks (`doctor`, `--dry-run`) never create `.experience.lock`."""
+        if not self.meta_path.exists():
+            return 1
+        return int(self._read_meta_unlocked()["epoch"])
 
     def bump_epoch(self, reason: str = "") -> int:
         """Atomically increment the monotonic stream epoch (called on compaction & L4 overflow preemption)."""
@@ -364,11 +408,15 @@ class ExperienceStream:
 
     def verify_epoch(self, expected_epoch: int) -> bool:
         """Return True iff the current persisted stream epoch matches `expected_epoch`."""
-        with file_lock(self._lock_path):
-            return int(self._read_meta_unlocked()["epoch"]) == int(expected_epoch)
+        return self.epoch() == int(expected_epoch)
 
     def read_snapshot(self) -> tuple[int, int, list[dict[str, Any]]]:
         """Atomically capture `(epoch, max_seq, rows)` from disk for snapshot-isolated maintenance (I1/I7)."""
+        if not self._lock_path.exists():
+            ep = int(self._read_meta_unlocked()["epoch"])
+            rows = list(self._read_entries_unlocked())
+            max_seq = int(rows[-1]["seq"]) if rows else 0
+            return ep, max_seq, rows
         with file_lock(self._lock_path):
             ep = int(self._read_meta_unlocked()["epoch"])
             rows = list(self._read_entries_unlocked())
@@ -409,13 +457,16 @@ class ExperienceStream:
 
     def entries(self) -> list[dict[str, Any]]:
         """Read a snapshot of all retained experience entries in chronological order."""
+        if not self.path.exists():
+            return []
+        if not self._lock_path.exists():
+            return list(self._read_entries_unlocked())
         with file_lock(self._lock_path):
             return list(self._read_entries_unlocked())
 
     def latest_seq(self) -> int:
-        with file_lock(self._lock_path):
-            rows = self._read_entries_unlocked()
-            return int(rows[-1]["seq"]) if rows else 0
+        rows = self.entries()
+        return int(rows[-1]["seq"]) if rows else 0
 
     def reanchor_cursor(self, *, for_chat: str, keep_entries: int = 12) -> int:
         """Return the `seq` cursor strictly before the last `keep_entries` visible entries
@@ -887,13 +938,14 @@ class ExperienceStream:
         *,
         max_entries: int,
         max_chars: int,
+        target_trust: str = "private_owner",
     ) -> str:
         """Render host-verified `self_action` entries under 2nd-person framing within budget."""
         if not actions or max_chars <= 0:
             return ""
         budget = max(160, int(max_chars))
         cap = max(1, int(max_entries))
-        formatted = [_format_self_action_line(r) for r in actions]
+        formatted = [_format_self_action_line(r, target_trust=target_trust) for r in actions]
         if len(actions) <= cap:
             candidate = "\n".join([_SELF_ACTION_LEDGER_HEADER, *formatted])
             if len(candidate) <= budget:
@@ -999,8 +1051,13 @@ class ExperienceStream:
 
     def curated_summaries(self, *, visibility: str | None = None) -> list[dict[str, Any]]:
         """Read persisted curated cross-place experience summaries (optionally filtered by visibility)."""
-        with file_lock(self._lock_path):
+        if not self.curated_path.exists():
+            rows: list[dict[str, Any]] = []
+        elif not self._lock_path.exists():
             rows = list(self._read_curated_unlocked())
+        else:
+            with file_lock(self._lock_path):
+                rows = list(self._read_curated_unlocked())
         if visibility in _VALID_VISIBILITIES:
             return [r for r in rows if r.get("visibility") == visibility]
         return rows
@@ -1245,11 +1302,15 @@ class ExperienceStream:
 
         body = ""
         if self_actions and not dialogue:
-            body = self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget)
+            body = self._render_self_actions_section(
+                self_actions, max_entries=entry_cap, max_chars=budget, target_trust=trust
+            )
         elif dialogue and not self_actions:
             body = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
         elif self_actions and dialogue:
-            action_full = self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget)
+            action_full = self._render_self_actions_section(
+                self_actions, max_entries=entry_cap, max_chars=budget, target_trust=trust
+            )
             dialogue_full = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
             if len(action_full) + 2 + len(dialogue_full) <= budget:
                 body = f"{action_full}\n\n{dialogue_full}"
@@ -1257,7 +1318,7 @@ class ExperienceStream:
                 action_budget = min(len(action_full), max(240, int(budget * 0.4)))
                 dialogue_budget = max(240, budget - action_budget - 2)
                 action_sec = self._render_self_actions_section(
-                    self_actions, max_entries=max(1, entry_cap // 2), max_chars=action_budget
+                    self_actions, max_entries=max(1, entry_cap // 2), max_chars=action_budget, target_trust=trust
                 )
                 dialogue_sec = self._render_dialogue_section(
                     dialogue, max_entries=entry_cap, max_chars=dialogue_budget

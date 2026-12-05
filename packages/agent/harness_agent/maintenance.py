@@ -436,6 +436,8 @@ class MaintenanceEngine:
         with self._lock:
             if self._compacting and not emergency:
                 return {"ok": False, "end": "refused", "status": "already_compacting"}
+            if not emergency and chat in getattr(self.life, "busy", ()):
+                return {"ok": False, "end": "refused", "status": "chat_busy"}
             with file_lock(self._lock_path):
                 st = self._read_state_unlocked()
                 backoff_until = float(st["compaction"].get("backoff_until") or 0.0)
@@ -456,6 +458,15 @@ class MaintenanceEngine:
             )
             sess = self.life._session(chat)
             result = sess.compact(instructions)
+            if result.get("discarded_concurrent_turn"):
+                return {
+                    "ok": False,
+                    "end": "done",
+                    "status": "discarded_concurrent_turn",
+                    "compacted": False,
+                    "epoch": new_epoch,
+                    "emergency": emergency,
+                }
             compacted = bool(result.get("compacted"))
             after_fill = (
                 float(post_fill_ratio)
@@ -469,6 +480,7 @@ class MaintenanceEngine:
                 (not compacted)
                 or (pre_fill >= _COMPACT_THRESHOLD and (after_fill >= _COMPACT_THRESHOLD or gain < _COMPACT_MIN_GAIN))
             )
+            real_reduction = bool(compacted and gain >= _COMPACT_MIN_GAIN and after_fill < _COMPACT_THRESHOLD)
             with self._lock, file_lock(self._lock_path):
                 st = self._read_state_unlocked()
                 comp = st["compaction"]
@@ -478,7 +490,10 @@ class MaintenanceEngine:
                     n = int(comp.get("consecutive_no_gain") or 0) + 1
                     delay = min(_COMPACT_MAX_BACKOFF_SECONDS, _COMPACT_BASE_BACKOFF_SECONDS * (2 ** (n - 1)))
                     comp["consecutive_no_gain"] = n
-                    comp["backoff_until"] = ts + delay
+                    comp["backoff_until"] = max(float(comp.get("backoff_until") or 0.0), ts + delay)
+                elif emergency and not real_reduction:
+                    # C3: An emergency compaction that gained nothing MUST keep any armed backoff intact.
+                    pass
                 else:
                     comp["consecutive_no_gain"] = 0
                     comp["backoff_until"] = 0.0
@@ -720,9 +735,71 @@ class MaintenanceEngine:
                     "rejected": rejected,
                 }
 
-            # I5 / G10: Explicit capacity policy + mandatory write read-back verification.
+            # I5 / G10 + E3: Explicit capacity policy (hard MEMORY_CHARS cap + hot-budget cap) +
+            # mandatory write read-back verification.
             place = prop.get("place") if scope == "project" else None
+            # Check hard capacity first so hard-limit overflows report `capacity_reached` (E1),
+            # while hot-budget overflows on non-full memory report `hot_budget_exceeded` (E3).
+            hard_cap_projected = False
+            try:
+                from .state import MEMORY_CHARS
+                active_rows = self.identity._all_entries(archived=False)
+                projected_map = {r["file"]: r["text"] for r in active_rows}
+                projected_map[f"__probe_{key}"] = text
+                hard_cap_projected = len(json.dumps(projected_map, ensure_ascii=False)) > MEMORY_CHARS
+            except Exception:
+                hard_cap_projected = False
+
+            if not hard_cap_projected and scope in ("private", "project", "chat") and hasattr(self.identity, "memory_state_stats"):
+                try:
+                    mstats = self.identity.memory_state_stats()
+                except Exception:
+                    mstats = {}
+                hot_chars = mstats.get("hot_chars")
+                hot_limit = int(mstats.get("hot_limit") or 0)
+                if isinstance(hot_chars, (int, float)) and hot_limit > 0:
+                    prev_len = len(str(prev_entry.get("text") or "")) if isinstance(prev_entry, dict) else 0
+                    projected_hot = int(hot_chars) - prev_len + len(text)
+                    if int(hot_chars) >= hot_limit or projected_hot > hot_limit:
+                        if capacity_policy == "evict_oldest_maintenance":
+                            all_entries = self.identity.memory(private=True).get("entries") or {}
+                            maint_keys = sorted(
+                                (
+                                    (float(v.get("updated") or v.get("created") or 0.0), k)
+                                    for k, v in all_entries.items()
+                                    if isinstance(v, dict)
+                                    and str(v.get("source") or "") == "builtin.update_memory"
+                                    and str(v.get("scope") or "private") == scope
+                                    and k != key
+                                ),
+                                key=lambda pair: pair[0],
+                            )
+                            if maint_keys:
+                                try:
+                                    self.identity.forget(maint_keys[0][1], scope=scope)
+                                except Exception:
+                                    pass
+                            mstats2 = self.identity.memory_state_stats()
+                            hot_chars2 = int(mstats2.get("hot_chars") or 0)
+                            if hot_chars2 >= hot_limit or hot_chars2 - prev_len + len(text) > hot_limit:
+                                rejected.append({
+                                    "key": key,
+                                    "reason": "hot_budget_exceeded",
+                                    "hot_chars": hot_chars2,
+                                    "hot_limit": hot_limit,
+                                })
+                                continue
+                        else:
+                            rejected.append({
+                                "key": key,
+                                "reason": "hot_budget_exceeded",
+                                "hot_chars": int(hot_chars),
+                                "hot_limit": hot_limit,
+                            })
+                            continue
+
             write_err: str | None = None
+            rev_before_write = int(self.identity.memory(private=True).get("revision") or 0)
             for attempt in range(2):
                 try:
                     rev = int(self.identity.memory(private=True).get("revision") or 0)
@@ -777,11 +854,26 @@ class MaintenanceEngine:
                 continue
 
             # Mandatory read-back verification (I5 / G10): verify exact persisted entry on disk.
-            verified_entries = self.identity.memory(private=True).get("entries") or {}
+            mem_after = self.identity.memory(private=True)
+            verified_entries = mem_after.get("entries") or {}
             landed = verified_entries.get(key)
             if not isinstance(landed, dict) or str(landed.get("text") or "").strip() != text:
                 rejected.append({"key": key, "reason": "readback_mismatch"})
                 continue
+
+            # G3 anti-self-loop: maintenance memory writes MUST NOT increment `memory_delta_count`
+            # and falsely re-trigger dreaming.
+            rev_after_write = int(mem_after.get("revision") or 0)
+            learning = getattr(self.life, "learning", None)
+            if learning is not None and isinstance(getattr(learning, "state", None), dict):
+                with learning._lock:
+                    maint_revs = dict(learning.state.get("maintenance_memory_revs") or {})
+                    maint_revs[key] = rev_after_write
+                    learning.state["maintenance_memory_revs"] = maint_revs
+                    last_c_rev = learning.state.get("last_consolidated_memory_rev")
+                    if last_c_rev is not None and int(last_c_rev) == rev_before_write:
+                        learning.state["last_consolidated_memory_rev"] = rev_after_write
+                    learning._save()
 
             touched_seqs.extend(seqs)
             written.append({
@@ -805,7 +897,7 @@ class MaintenanceEngine:
             self._write_state_unlocked(st)
 
         has_hard_failure = any(
-            r.get("reason") in ("capacity_reached", "refused", "readback_mismatch", "blocked_redline", "unanchored_source_event_seqs")
+            r.get("reason") in ("capacity_reached", "hot_budget_exceeded", "refused", "readback_mismatch", "blocked_redline", "unanchored_source_event_seqs")
             for r in rejected
         )
         status_out = "failed" if (has_hard_failure and not written) else ("partial" if has_hard_failure else "committed")

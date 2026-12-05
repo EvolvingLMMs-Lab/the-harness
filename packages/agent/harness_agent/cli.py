@@ -167,6 +167,7 @@ def _parser(prog: str = "the-harness ghost"):
     up_mode.add_argument("--dry-run", action="store_true", help="preview changes without writing")
     up_mode.add_argument("--apply", action="store_true", help="apply lossless upgrade with immutable backup")
     up_mode.add_argument("--rollback", metavar="BACKUP_ID", help="restore byte-for-byte from a pre-upgrade backup")
+    up.add_argument("--force", action="store_true", help="with --rollback: discard post-upgrade edits after saving a pre-rollback snapshot")
     _take_parsers(commands, common)
     chat = argparse.ArgumentParser(prog=prog, parents=[top, dialogue])
     chat.add_argument("--show-memory", action="store_true", help=argparse.SUPPRESS)
@@ -255,7 +256,7 @@ def _run(args):
         identity = open_identity(args.identity)
         try:
             if args.rollback:
-                res = migration.rollback(identity, args.rollback)
+                res = migration.rollback(identity, args.rollback, force=bool(getattr(args, "force", False)))
                 _print(args, res, f"✓ rolled back {res['identity']} to {res['backup_id']} ({len(res['restored_files'])} files, sha256 verified)")
                 return 0
             dry = not bool(args.apply)
