@@ -1163,6 +1163,77 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
             room_sess.wake(["handoff from private workspace for #lounge"], [handoff_ev])
         self.assertEqual(len(seen_prompts), 1)
         self.assertIn("id=#handoff-abc123", seen_prompts[0])
+        self.assertIn("handoff_id='#handoff-abc123'", seen_prompts[0])
+        self.assertIn("final one", seen_prompts[0])
+        self.assertIn("do not write the raw ID", seen_prompts[0])
+
+    def test_19_k2_explicit_handoff_id_on_send_and_commons_completes_paraphrased_and_split_deliveries(self):
+        life, _ident, _stub, commons = self._make_life("k2-explicit-hid", with_commons=True)
+        assert commons is not None
+        commons.ensure_room("lounge", title="Lounge")
+        room_chat = "place-commons-room-lounge"
+        life.chats.ensure(room_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+        life.paused = True
+
+        # 1. Full paraphrase delivered via `life__send` tool wrapper (`_call_send`) with `handoff_id`:
+        h_para = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "复审完了，结论是可以合并。"})
+        aid_para = h_para["action_id"]
+        room_sess = life._session(room_chat)
+        room_sess._pending_handoff_action_ids = [aid_para]
+
+        tools = room_sess._life_tools()
+        res_send = tools["send"](text="我看完了，没发现问题，合吧。", handoff_id=aid_para, force=True)
+        self.assertTrue(res_send.get("ok"), res_send)
+        entry_para = next(e for e in life.experience.entries() if e.get("action_id") == aid_para)
+        self.assertEqual(entry_para["status"], "completed")
+        self.assertIn(res_send["id"], entry_para["outcome"])
+        self.assertEqual(room_sess._pending_handoff_action_ids, [])
+        # Visible room message must NOT contain the raw handoff ID.
+        msgs = commons.read_room("lounge")["messages"]
+        self.assertFalse(any(aid_para in m["text"] for m in msgs))
+
+        # 2. Split multi-message delivery via `life__commons(op="send")`:
+        #    first half without `handoff_id` stays queued; final half with `handoff_id` completes it.
+        h_split = life.commons_action(
+            MAIN,
+            {"op": "send", "room": "lounge", "text": "复审完 7854ff96：三个共享脚本都过。K2 判定太松，M1 到 M3 不过，建议只认递条编号或原文。"},
+        )
+        aid_split = h_split["action_id"]
+        room_sess._pending_handoff_action_ids = [aid_split]
+
+        part1 = tools["commons"](op="send", room="lounge", text="复审完 7854ff96：三个共享脚本都过。", force=True)
+        self.assertTrue(part1.get("ok"), part1)
+        still_q = next(e for e in life.experience.entries() if e.get("action_id") == aid_split)
+        self.assertEqual(still_q["status"], "queued")
+        self.assertEqual(room_sess._pending_handoff_action_ids, [aid_split])
+
+        part2 = tools["commons"](
+            op="send",
+            room="lounge",
+            text="K2 判定太松，M1 到 M3 不过，建议只认递条编号或原文。",
+            handoff_id=aid_split,
+            force=True,
+        )
+        self.assertTrue(part2.get("ok"), part2)
+        done_split = next(e for e in life.experience.entries() if e.get("action_id") == aid_split)
+        self.assertEqual(done_split["status"], "completed")
+        self.assertIn(part2["message"]["id"], done_split["outcome"])
+        self.assertEqual(room_sess._pending_handoff_action_ids, [])
+        msgs = commons.read_room("lounge")["messages"]
+        self.assertFalse(any(aid_split in m["text"] for m in msgs))
+
+        # 3. Combined message delivering two handoffs at once via comma-separated `handoff_id`:
+        h_a = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "更新一：分支已推。"})
+        h_b = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "更新二：CI 全绿。"})
+        aid_a, aid_b = h_a["action_id"], h_b["action_id"]
+        room_sess._pending_handoff_action_ids = [aid_a, aid_b]
+        combined = tools["send"](text="都推上去并跑绿了。", handoff_id=f"{aid_a},{aid_b}", force=True)
+        self.assertTrue(combined.get("ok"), combined)
+        for aid in (aid_a, aid_b):
+            ent = next(e for e in life.experience.entries() if e.get("action_id") == aid)
+            self.assertEqual(ent["status"], "completed")
+            self.assertIn(combined["id"], ent["outcome"])
+        self.assertEqual(room_sess._pending_handoff_action_ids, [])
 
     def test_17_k3_habit_skill_output_tagged_unverified_and_trigger_provenance_rendered(self):
         life, _ident, _stub, commons = self._make_life("k3-skill-output", with_commons=True)

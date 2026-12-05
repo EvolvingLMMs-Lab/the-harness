@@ -6425,8 +6425,17 @@ class Life:
         clean_sent = str(sent_text or "").strip()
         if not clean_sent:
             return False
-        if explicit_handoff_id and str(explicit_handoff_id).strip() == clean_aid:
-            return True
+        if explicit_handoff_id:
+            if isinstance(explicit_handoff_id, (list, tuple, set)):
+                explicit_ids = {str(x).strip() for x in explicit_handoff_id if str(x).strip()}
+            else:
+                explicit_ids = {
+                    part.strip()
+                    for part in re.split(r"[\s,;]+", str(explicit_handoff_id))
+                    if part.strip()
+                }
+            if clean_aid and clean_aid in explicit_ids:
+                return True
         if clean_aid and clean_aid in clean_sent:
             return True
         clean_handoff = str(handoff_text or "").strip()
