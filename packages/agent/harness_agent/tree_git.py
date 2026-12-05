@@ -187,9 +187,20 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "base_context",
+        "name": "context_assembly",
         "parent": "root",
         "order": 200.0,
+        "kind": "parallel",
+        "policy": "collect",
+        "invariant": "soft",
+        "about": "Plane 2: working memory, exposure-gated cross-place experience, and shadow habits assembly",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "base_context",
+        "parent": "context_assembly",
+        "order": 100.0,
         "kind": "leaf",
         "invariant": "soft",
         "about": "private cognitive entry -> assemble lightweight places and norms",
@@ -198,6 +209,46 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
             {"action": ["respond", "wake"]},
         ]},
         "do": {"inject": {"providers": ["places", "norms"]}},
+    },
+    {
+        "name": "experience_context",
+        "parent": "context_assembly",
+        "order": 150.0,
+        "kind": "selector",
+        "invariant": "soft",
+        "about": "exposure-gated action ledger, cross-place experience, and open commitments",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "shared_room_exp",
+        "parent": "experience_context",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "shared room -> inject exposure-gated action ledger, shared curated experience, and shared open commitments",
+        "when": {"fact": "chat_others", "is": True},
+        "do": {"inject": {"providers": ["action_ledger", "curated_experience_shared", "open_commitments_shared"]}},
+    },
+    {
+        "name": "private_exp",
+        "parent": "experience_context",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "private chat -> inject personal action ledger, full cross-place experience, and open commitments",
+        "when": {"fact": "chat_others", "is": False},
+        "do": {"inject": {"providers": ["action_ledger", "experience", "open_commitments"]}},
+    },
+    {
+        "name": "shadow_habits_ctx",
+        "parent": "context_assembly",
+        "order": 180.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "private chat -> surface proposed/shadow habit hints for waking reconciliation",
+        "when": {"fact": "chat_others", "is": False},
+        "do": {"inject": {"providers": ["shadow_habits"]}},
     },
     {
         "name": "dispatch",
@@ -319,7 +370,7 @@ EXT_CHANNELS_NODES: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "shared_space_context",
-        "parent": "root",
+        "parent": "context_assembly",
         "order": 250.0,
         "kind": "leaf",
         "invariant": "hard",
@@ -356,7 +407,7 @@ EXT_CALENDAR_NODES: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "wake_calendar_context",
-        "parent": "root",
+        "parent": "context_assembly",
         "order": 220.0,
         "kind": "leaf",
         "invariant": "soft",
@@ -372,7 +423,7 @@ EXT_CALENDAR_NODES: tuple[dict[str, Any], ...] = (
 EXT_PLAN_MODE_NODES: tuple[dict[str, Any], ...] = (
     {
         "name": "plan_mode_context",
-        "parent": "root",
+        "parent": "context_assembly",
         "order": 230.0,
         "kind": "leaf",
         "invariant": "soft",
@@ -447,6 +498,84 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
         ]},
         "do": {"skill": "builtin.review"},
     },
+    {
+        "name": "self_maintenance",
+        "parent": "root",
+        "order": 400.0,
+        "kind": "parallel",
+        "policy": "collect",
+        "invariant": "soft",
+        "about": "Plane 4: orthogonal self-maintenance skills governed by L4 same-tick arbitration",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "context_compaction",
+        "parent": "self_maintenance",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "active conversation window >= 70% full (with backoff circuit-breaker) -> compact context",
+        "when": {"all": [
+            {"fact": "context_fill_ratio", "gte": 0.70},
+            {"fact": "compacting", "is": False},
+            {"fact": "compact_backoff_ok", "is": True},
+        ]},
+        "do": {"skill": "builtin.compact_context"},
+    },
+    {
+        "name": "own_consolidation",
+        "parent": "self_maintenance",
+        "order": 200.0,
+        "kind": "parallel",
+        "policy": "collect",
+        "invariant": "soft",
+        "about": "awake & learning enabled -> orthogonal read-only-stream maintenance skills",
+        "when": {"all": [
+            {"fact": "asleep", "is": False},
+            {"fact": "learning_mode", "in": ["on", "review_first", "replay_always"]},
+        ]},
+        "do": None,
+    },
+    {
+        "name": "experience_curation",
+        "parent": "own_consolidation",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "decorator": {"cooldown": 60.0},
+        "about": "uncurated non-maintenance experience >= 6 -> write visibility-split curated summaries",
+        "when": {"fact": "uncurated_experience", "gte": 6},
+        "do": {"skill": "builtin.curate_experience"},
+    },
+    {
+        "name": "memory_consolidation",
+        "parent": "own_consolidation",
+        "order": 200.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "decorator": {"cooldown": 300.0},
+        "about": "chat quiet >= 300s with unconsolidated turns -> consolidate declarative facts & open commitments",
+        "when": {"all": [
+            {"fact": "chat_quiet_seconds", "gte": 300},
+            {"fact": "unconsolidated_turns", "gte": 1},
+        ]},
+        "do": {"skill": "builtin.update_memory"},
+    },
+    {
+        "name": "tree_evolution",
+        "parent": "own_consolidation",
+        "order": 300.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "decorator": {"cooldown": 1800.0},
+        "about": "idle >= 1800s with anchored habit evidence -> stage proposed/shadow tree candidates",
+        "when": {"all": [
+            {"fact": "idle_seconds", "gte": 1800},
+            {"fact": "habit_evidence_ready", "is": True},
+        ]},
+        "do": {"skill": "builtin.evolve_tree"},
+    },
 )
 
 # ── Autonomous Rule Branch Additions ──
@@ -454,7 +583,7 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
 RULE_AUTONOMOUS_NODES: tuple[dict[str, Any], ...] = (
     {
         "name": "wake_context",
-        "parent": "root",
+        "parent": "context_assembly",
         "order": 210.0,
         "kind": "leaf",
         "invariant": "soft",
@@ -542,7 +671,7 @@ PRACTICE_DUE_NODE: dict[str, Any] = {
 
 NATURAL_VOICE_NODE: dict[str, Any] = {
     "name": "natural_voice",
-    "parent": "root",
+    "parent": "context_assembly",
     "order": 230.0,
     "kind": "leaf",
     "invariant": "soft",
@@ -562,7 +691,7 @@ NATURAL_VOICE_NODE: dict[str, Any] = {
 
 CONVERSATIONAL_PRESENCE_NODE: dict[str, Any] = {
     "name": "conversational_presence",
-    "parent": "root",
+    "parent": "context_assembly",
     "order": 232.0,
     "kind": "leaf",
     "invariant": "soft",
@@ -583,7 +712,7 @@ CONVERSATIONAL_PRESENCE_NODE: dict[str, Any] = {
 
 ACTION_BEFORE_REPLY_NODE: dict[str, Any] = {
     "name": "action_before_reply",
-    "parent": "root",
+    "parent": "context_assembly",
     "order": 235.0,
     "kind": "leaf",
     "invariant": "soft",
@@ -619,7 +748,7 @@ COMMONS_SIDEBAR_QUIET_NODE: dict[str, Any] = {
 
 COMMONS_ETIQUETTE_NODE: dict[str, Any] = {
     "name": "commons_etiquette",
-    "parent": "root",
+    "parent": "context_assembly",
     "order": 255.0,
     "kind": "leaf",
     "invariant": "soft",
@@ -721,6 +850,7 @@ def _build_seed_template() -> Path:
             for node in T_MIN_NODES:
                 write_node_file(tmp, node)
             _run_git(tmp, "init", "-q", "-b", "t_min")
+            _run_git(tmp, "config", "core.autocrlf", "false")
             _run_git(tmp, "add", "manifest.json", "nodes")
             _run_git(tmp, "commit", "-q", "-m", "T_min: universal minimal complete root behavior tree")
             _run_git(tmp, "tag", "seed/t_min")
@@ -1201,6 +1331,28 @@ class TreeGitRepo:
                 _run_git(self.dir, "reset", "--hard", prev_sha, check=False)
                 raise ValueError(f"invariant gate rejected revert of {commit_ref!r}: {err}") from None
         return {"ok": True, "reverted": commit_ref, "head": self.head_sha()}
+
+    def create_tag(self, tag_name: str, message: str = "") -> dict[str, Any]:
+        """Create an immutable Git tag pointing at current HEAD (used for pre-upgrade backups)."""
+        clean_tag = str(tag_name or "").strip()
+        if not clean_tag:
+            raise ValueError("tag_name is required")
+        if not self.is_repo():
+            return {"ok": False, "git": False, "tag": clean_tag}
+        args = ["tag", "-a", clean_tag, "-m", message or f"backup {clean_tag}"] if message else ["tag", clean_tag]
+        res = _run_git(self.dir, *args, check=False)
+        if res.returncode != 0:
+            raise ValueError((res.stderr or res.stdout).strip())
+        return {"ok": True, "git": True, "tag": clean_tag, "head": self.head_sha()}
+
+    def list_tags(self, prefix: str = "") -> list[str]:
+        if not self.is_repo():
+            return []
+        args = ["tag", "--list"] + ([f"{prefix}*"] if prefix else [])
+        res = _run_git(self.dir, *args, check=False)
+        if res.returncode != 0:
+            return []
+        return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
 
     def reset(
         self,

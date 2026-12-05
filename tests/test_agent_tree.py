@@ -42,13 +42,17 @@ class TreeTests(TestCase):
 
         tree = Tree(self.identity)
         self.assertEqual(FORMAT, 8)
-        # Single-root Standard BT (Parallel[collect]) — zero `learned_*` or `context_assembly` ghettos!
+        # Single-root 4-plane Standard BT (Parallel[collect]) — zero `learned_*` ghettos!
         top_names = [n["name"] for n in tree.level()["nodes"]]
         self.assertEqual(top_names, ["root"])
         self.assertEqual(tree.node("root")["kind"], "parallel")
         self.assertEqual(tree.node("root")["invariant"], "hard")
-        for retired in ("context_assembly", "ctx_learned", "learned_reactive", "learned_proactive", "midnight_reset", "morning_brief", "idle_recheck", "backlog_piled"):
+        for retired in ("ctx_learned", "learned_reactive", "learned_proactive", "midnight_reset", "morning_brief", "idle_recheck", "backlog_piled"):
             self.assertIsNone(tree.node(retired), retired)
+        for plane_soft in ("context_assembly", "self_maintenance"):
+            self.assertIsNotNone(tree.node(plane_soft), plane_soft)
+            self.assertEqual(tree.node(plane_soft)["kind"], "parallel")
+            self.assertEqual(tree.node(plane_soft)["invariant"], "soft")
         for core_node in ("safety", "dispatch", "owner_message", "named", "action_failed", "awake_own", "deferred_wakeup"):
             self.assertIsNotNone(tree.node(core_node), core_node)
             self.assertEqual(tree.node(core_node)["invariant"], "hard")

@@ -1,0 +1,977 @@
+"""Orthogonal self-maintenance engine and L4 same-tick arbitration (v2.1 Spec).
+
+Implements:
+- Single-tick L4 arbitration (`arbitrate_tick`) enforcing `safety > dispatch > self_maintenance`,
+  zero owner-latency blocking, shared read-only snapshot isolation, and deterministic commit
+  order (`builtin.compact_context -> builtin.curate_experience -> builtin.update_memory ->
+  builtin.evolve_tree`).
+- Four orthogonal builtin atomic maintenance skills with independent non-maintenance high-water
+  cursors (`last_source_seq`), atomic cursor+artifact commits, `source_event_id` idempotent
+  deduplication (G9), `ExperienceStream` epoch CAS (I7/G5), L4 red-line immunity (I2/G6),
+  waking-priority conflict marking (I1/G6), write read-back + capacity verification (I5/G10),
+  compaction debounce circuit-breaker (G12), and isomorphic action ledger attribution
+  (`kind="maintenance"`, `trigger_initiator="own"`, `trigger_channel_trust="private_owner"`).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import threading
+import time
+from typing import Any
+
+from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
+from .chats import MAIN
+
+MAINTENANCE_SKILLS: tuple[str, ...] = (
+    "builtin.compact_context",
+    "builtin.curate_experience",
+    "builtin.update_memory",
+    "builtin.evolve_tree",
+)
+_MAINTENANCE_ORDER: dict[str, int] = {name: idx for idx, name in enumerate(MAINTENANCE_SKILLS)}
+
+# L4 Red-Line targets strictly immune to offline maintenance mutations (I2).
+PROTECTED_REDLINE_TARGETS: frozenset[str] = frozenset({
+    "soul.md",
+    "user.md",
+    "soul",
+    "user",
+    "owner_norm",
+    "owner_norms",
+})
+
+_COMPACT_MIN_GAIN = 0.05
+_COMPACT_THRESHOLD = 0.70
+_COMPACT_BASE_BACKOFF_SECONDS = 60.0
+_COMPACT_MAX_BACKOFF_SECONDS = 1800.0
+
+
+def classify_tick_plane(item: dict[str, Any]) -> str:
+    """Classify a `TickResult.taken` item into its root plane (`safety`, `dispatch`,
+    `self_maintenance`, or `other`) from its active path."""
+    path = item.get("path")
+    if isinstance(path, (list, tuple)) and len(path) >= 2:
+        plane = str(path[1] or "").strip()
+        if plane in ("safety", "dispatch", "self_maintenance", "context_assembly"):
+            return plane
+    ans = item.get("answer") if isinstance(item.get("answer"), dict) else {}
+    if "skill" in ans and str(ans["skill"]) in _MAINTENANCE_ORDER:
+        return "self_maintenance"
+    if "stop" in ans or ans.get("notify") in ("approval", "limit", "login"):
+        return "safety"
+    return "dispatch"
+
+
+@dataclass
+class ArbitrationDecision:
+    """Deterministic L4 same-tick arbitration result (`safety > dispatch > self_maintenance`)."""
+    selected: list[dict[str, Any]] = field(default_factory=list)
+    preempted_maintenance: list[dict[str, Any]] = field(default_factory=list)
+    safety_fired: bool = False
+    safety_halted: bool = False
+    dispatch_fired: bool = False
+    maintenance_only: bool = False
+
+
+def arbitrate_tick(taken_items: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> ArbitrationDecision:
+    """Enforce L4 same-tick precedence `safety > dispatch > self_maintenance` before any side effect.
+
+    - If any `safety` node fires `stop`, BOTH `dispatch` and `self_maintenance` are preempted.
+    - If any `safety` or `dispatch` node fires, `self_maintenance` is preempted (zero maintenance
+      writes, zero blocking of owner latency).
+    - When only `self_maintenance` items fire, they are ordered deterministically:
+      `builtin.compact_context -> builtin.curate_experience -> builtin.update_memory -> builtin.evolve_tree`.
+    """
+    safety_items: list[dict[str, Any]] = []
+    dispatch_items: list[dict[str, Any]] = []
+    maint_items: list[dict[str, Any]] = []
+    for item in (taken_items or ()):
+        if not isinstance(item, dict):
+            continue
+        plane = classify_tick_plane(item)
+        if plane == "safety":
+            safety_items.append(item)
+        elif plane == "self_maintenance":
+            maint_items.append(item)
+        else:
+            dispatch_items.append(item)
+
+    maint_items.sort(
+        key=lambda it: _MAINTENANCE_ORDER.get(
+            str((it.get("answer") or {}).get("skill") or ""), 99
+        )
+    )
+    safety_halted = any(
+        isinstance(it.get("answer"), dict) and "stop" in it["answer"]
+        for it in safety_items
+    )
+    if safety_halted:
+        return ArbitrationDecision(
+            selected=safety_items,
+            preempted_maintenance=maint_items,
+            safety_fired=True,
+            safety_halted=True,
+            dispatch_fired=bool(dispatch_items),
+            maintenance_only=False,
+        )
+    if safety_items or dispatch_items:
+        return ArbitrationDecision(
+            selected=[*safety_items, *dispatch_items],
+            preempted_maintenance=maint_items,
+            safety_fired=bool(safety_items),
+            safety_halted=False,
+            dispatch_fired=bool(dispatch_items),
+            maintenance_only=False,
+        )
+    return ArbitrationDecision(
+        selected=maint_items,
+        preempted_maintenance=[],
+        safety_fired=False,
+        safety_halted=False,
+        dispatch_fired=False,
+        maintenance_only=bool(maint_items),
+    )
+
+
+def _default_state() -> dict[str, Any]:
+    return {
+        "cursors": {
+            "curate_experience": 0,
+            "update_memory": 0,
+            "evolve_tree": 0,
+        },
+        "processed_event_ids": [],
+        "compaction": {
+            "last_attempt_at": 0.0,
+            "backoff_until": 0.0,
+            "consecutive_no_gain": 0,
+            "last_fill_ratio": 0.0,
+        },
+        "conflicts": [],
+        "shadow_candidates": [],
+        "batches": [],
+    }
+
+
+def _is_redline_target(key: str, *, target_file: str = "", authority: str = "") -> bool:
+    """Return True if a maintenance mutation targets an L4-immune red-line asset (I2)."""
+    for candidate in (key, target_file):
+        clean = str(candidate or "").strip().lower().replace("\\", "/")
+        base = clean.rsplit("/", 1)[-1] if clean else ""
+        if clean in PROTECTED_REDLINE_TARGETS or base in PROTECTED_REDLINE_TARGETS:
+            return True
+    if str(authority or "").strip().lower() == "owner":
+        return True
+    return False
+
+
+class MaintenanceEngine:
+    """Host-owned orthogonal self-maintenance engine attached to a `Life` instance."""
+
+    def __init__(self, life):
+        self.life = life
+        self.identity = life.identity
+        self.directory = Path(life.identity.directory)
+        self.state_path = self.directory / "maintenance-state.json"
+        self._lock_path = self.directory / ".maintenance.lock"
+        self._lock = threading.RLock()
+        self._compacting = False
+
+    def _read_state_unlocked(self) -> dict[str, Any]:
+        base = _default_state()
+        if not self.state_path.exists():
+            return base
+        try:
+            raw = json.loads(atomic_read_text(self.state_path))
+        except (OSError, ValueError, TypeError):
+            return base
+        if not isinstance(raw, dict):
+            return base
+        cursors = {**base["cursors"], **(raw.get("cursors") if isinstance(raw.get("cursors"), dict) else {})}
+        compaction = {**base["compaction"], **(raw.get("compaction") if isinstance(raw.get("compaction"), dict) else {})}
+        return {
+            "cursors": {k: int(v or 0) for k, v in cursors.items()},
+            "processed_event_ids": [str(x) for x in (raw.get("processed_event_ids") or ())][-400:],
+            "compaction": {
+                "last_attempt_at": float(compaction.get("last_attempt_at") or 0.0),
+                "backoff_until": float(compaction.get("backoff_until") or 0.0),
+                "consecutive_no_gain": int(compaction.get("consecutive_no_gain") or 0),
+                "last_fill_ratio": float(compaction.get("last_fill_ratio") or 0.0),
+            },
+            "conflicts": list(raw.get("conflicts") or ())[-100:],
+            "shadow_candidates": list(raw.get("shadow_candidates") or ())[-60:],
+            "batches": list(raw.get("batches") or ())[-60:],
+        }
+
+    def _write_state_unlocked(self, st: dict[str, Any]) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        atomic_write(
+            self.state_path,
+            json.dumps(st, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            private=True,
+        )
+
+    def state_snapshot(self) -> dict[str, Any]:
+        """Read-only copy of persisted maintenance state."""
+        with self._lock, file_lock(self._lock_path):
+            return self._read_state_unlocked()
+
+    def _estimate_context_fill_ratio(self, chat: str | None) -> float:
+        """Estimate active conversation context fill ratio [0.0, 1.0+] purely from objective counts."""
+        target = chat or MAIN
+        sess = self.life.sessions.get(target)
+        if sess is None:
+            return 0.0
+        try:
+            messages = list(
+                (sess._task_run.messages if getattr(sess, "_task_run", None) is not None else None)
+                or (sess.state.get("messages") if isinstance(getattr(sess, "state", None), dict) else None)
+                or ()
+            )
+            if not messages:
+                return 0.0
+            window = int(getattr(sess.chat, "context_window", None) or 0)
+            if window <= 0:
+                window = 128_000
+            total_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+            est_tokens = total_chars / 4.0
+            return round(max(0.0, est_tokens / float(window)), 4)
+        except Exception:
+            return 0.0
+
+    def _has_habit_evidence(self, after_seq: int) -> bool:
+        """Objective check: whether at least 2 anchored non-maintenance business entries exist
+        since the last `evolve_tree` cursor (or a pending shadow candidate is ready for evaluation)."""
+        try:
+            entries = self.life.experience.uncurated_business_entries(after_seq=after_seq)
+        except Exception:
+            return False
+        return len(entries) >= 2
+
+    def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict[str, Any]:
+        """Objective Blackboard measurements for Plane 4 (`self_maintenance`)."""
+        st = self.state_snapshot()
+        cursors = st["cursors"]
+        comp = st["compaction"]
+        try:
+            uncurated = self.life.experience.count_uncurated_business(after_seq=int(cursors.get("curate_experience") or 0))
+        except Exception:
+            uncurated = 0
+        fill_ratio = self._estimate_context_fill_ratio(chat)
+        backoff_until = float(comp.get("backoff_until") or 0.0)
+        return {
+            "context_fill_ratio": fill_ratio,
+            "compacting": bool(self._compacting),
+            "compact_backoff_ok": bool(float(now) >= backoff_until),
+            "uncurated_experience": int(uncurated),
+            "habit_evidence_ready": bool(self._has_habit_evidence(int(cursors.get("evolve_tree") or 0))),
+        }
+
+    def shadow_habits_context(self) -> str:
+        """Render active `shadow`/`proposed` habit candidates for Plane 2 (`shadow_habits` provider)."""
+        st = self.state_snapshot()
+        active = [
+            c for c in st.get("shadow_candidates") or ()
+            if isinstance(c, dict) and c.get("status") in ("proposed", "shadow")
+        ]
+        if not active:
+            return ""
+        lines = ["Shadow habit candidates (proposed; host-verified adoption required before promotion):"]
+        for c in active[-8:]:
+            cid = str(c.get("id") or "")
+            name = str(c.get("name") or "candidate")
+            about = str(c.get("about") or "").strip()
+            seqs = c.get("source_event_seqs") or []
+            adoptions = len(c.get("adoptions") or ())
+            lines.append(f"- [{cid} | {c.get('status')} | adoptions={adoptions} | seqs={seqs}] {name}: {about}")
+        return "\n".join(lines)
+
+    def _record_maintenance_ledger(
+        self,
+        *,
+        chat: str,
+        skill: str,
+        status: str,
+        outcome: str,
+        source_event_seqs: list[int] | None = None,
+        branch: str | None = None,
+        source_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Record an isomorphic maintenance action into the canonical personal action ledger.
+        Uses identical provenance/initiator/channel_trust shape as waking actions, tagged
+        `kind="maintenance"` so business counters exclude it (G9/G12)."""
+        exp_place, _ = self.life._experience_place_and_trust(chat)
+        return self.life.experience.record_self_action(
+            chat=chat,
+            place=exp_place,
+            trust="private_owner",
+            kind="maintenance",
+            origin="habit",
+            trigger=f"skill({skill})",
+            trigger_event={
+                "kind": "maintenance",
+                "skill": skill,
+                "initiator": "own",
+                "channel_trust": "private_owner",
+                "provenance": "own",
+            },
+            trigger_initiator="own",
+            trigger_channel_trust="private_owner",
+            branch=branch or skill,
+            skill=skill,
+            status=status,
+            outcome=outcome,
+            visibility="private",
+            source_event_seqs=source_event_seqs,
+            source_id=source_id,
+        )
+
+    def run_same_tick_maintenance(
+        self,
+        chat: str,
+        items: list[dict[str, Any]],
+        *,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute same-tick `self_maintenance` skills against ONE shared read-only on-disk
+        `(epoch_read, max_seq, rows)` snapshot in deterministic fixed commit order (G8)."""
+        ordered = sorted(
+            items,
+            key=lambda it: _MAINTENANCE_ORDER.get(
+                str((it.get("answer") or {}).get("skill") or ""), 99
+            ),
+        )
+        shared_snapshot = self.life.experience.read_snapshot()
+        results: list[dict[str, Any]] = []
+        for item in ordered:
+            ans = item.get("answer") if isinstance(item.get("answer"), dict) else {}
+            skill = str(ans.get("skill") or "").strip()
+            branch = str(item.get("node") or skill)
+            res = self.run_skill(chat, skill, snapshot=shared_snapshot, branch=branch, now=now)
+            results.append({"skill": skill, "node": branch, **res})
+        return results
+
+    def run_skill(
+        self,
+        chat: str,
+        skill: str,
+        *,
+        args: dict[str, Any] | None = None,
+        snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
+        branch: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        kw = dict(args or {})
+        if skill == "builtin.compact_context":
+            return self.run_compact_context(
+                chat,
+                emergency=bool(kw.get("emergency")),
+                instructions=str(kw.get("instructions") or ""),
+                fill_ratio=kw.get("fill_ratio"),
+                post_fill_ratio=kw.get("post_fill_ratio"),
+                branch=branch,
+                now=now,
+            )
+        if skill == "builtin.curate_experience":
+            return self.run_curate_experience(
+                chat,
+                snapshot=snapshot,
+                source_event_id=kw.get("source_event_id"),
+                summary_private=kw.get("summary_private"),
+                summary_shared=kw.get("summary_shared"),
+                branch=branch,
+            )
+        if skill == "builtin.update_memory":
+            return self.run_update_memory(
+                chat,
+                snapshot=snapshot,
+                proposals=kw.get("proposals"),
+                capacity_policy=str(kw.get("capacity_policy") or "refuse"),
+                source_event_id=kw.get("source_event_id"),
+                branch=branch,
+            )
+        if skill == "builtin.evolve_tree":
+            return self.run_evolve_tree(
+                chat,
+                snapshot=snapshot,
+                candidates=kw.get("candidates"),
+                source_event_id=kw.get("source_event_id"),
+                branch=branch,
+            )
+        raise ValueError(f"unknown builtin maintenance skill: {skill!r}")
+
+    def emergency_compact_context(
+        self,
+        chat: str,
+        *,
+        instructions: str = "",
+        reason: str = "l4_context_overflow",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """L4 physical overflow preemption: immediately preempts backoff, bumps stream epoch
+        to invalidate stale in-flight maintenance snapshots (G5), and runs compaction."""
+        return self.run_compact_context(
+            chat,
+            emergency=True,
+            instructions=instructions or f"L4 overflow recovery ({reason})",
+            branch="l4_emergency_compaction",
+            now=now,
+        )
+
+    def run_compact_context(
+        self,
+        chat: str,
+        *,
+        emergency: bool = False,
+        instructions: str = "",
+        fill_ratio: float | None = None,
+        post_fill_ratio: float | None = None,
+        branch: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """`builtin.compact_context` (I1 explicit exception + G5 epoch CAS + G12 debounce backoff)."""
+        ts = float(self.life.clock() if now is None else now)
+        with self._lock:
+            if self._compacting and not emergency:
+                return {"ok": False, "end": "refused", "status": "already_compacting"}
+            with file_lock(self._lock_path):
+                st = self._read_state_unlocked()
+                backoff_until = float(st["compaction"].get("backoff_until") or 0.0)
+                if not emergency and ts < backoff_until:
+                    return {
+                        "ok": False,
+                        "end": "refused",
+                        "status": "backoff_active",
+                        "backoff_until": backoff_until,
+                    }
+            self._compacting = True
+        try:
+            pre_fill = float(fill_ratio) if fill_ratio is not None else self._estimate_context_fill_ratio(chat)
+            # Emergency L4 preemption bumps epoch immediately so any concurrent maintenance
+            # snapshot taken prior to overflow recovery is rejected via CAS (`discarded_stale_epoch`).
+            new_epoch = self.life.experience.bump_epoch(
+                "emergency_compact_context" if emergency else "compact_context"
+            )
+            sess = self.life._session(chat)
+            result = sess.compact(instructions)
+            compacted = bool(result.get("compacted"))
+            after_fill = (
+                float(post_fill_ratio)
+                if post_fill_ratio is not None
+                else self._estimate_context_fill_ratio(chat)
+            )
+            gain = pre_fill - after_fill
+            # G12 debounce circuit-breaker: if compaction failed to reduce below threshold OR
+            # reduction was below minimum margin, enter exponential backoff to prevent tight loops.
+            needs_backoff = bool(
+                (not compacted)
+                or (pre_fill >= _COMPACT_THRESHOLD and (after_fill >= _COMPACT_THRESHOLD or gain < _COMPACT_MIN_GAIN))
+            )
+            with self._lock, file_lock(self._lock_path):
+                st = self._read_state_unlocked()
+                comp = st["compaction"]
+                comp["last_attempt_at"] = ts
+                comp["last_fill_ratio"] = after_fill
+                if needs_backoff and not emergency:
+                    n = int(comp.get("consecutive_no_gain") or 0) + 1
+                    delay = min(_COMPACT_MAX_BACKOFF_SECONDS, _COMPACT_BASE_BACKOFF_SECONDS * (2 ** (n - 1)))
+                    comp["consecutive_no_gain"] = n
+                    comp["backoff_until"] = ts + delay
+                else:
+                    comp["consecutive_no_gain"] = 0
+                    comp["backoff_until"] = 0.0
+                self._write_state_unlocked(st)
+                backoff_out = float(comp["backoff_until"])
+            ledger_status = "completed" if compacted else "handled"
+            outcome = (
+                f"compacted {int(result.get('messages') or 0)} messages (epoch={new_epoch}, "
+                f"fill {pre_fill:.2f}->{after_fill:.2f}"
+                + (", backoff armed" if backoff_out > ts else "")
+                + ")"
+            )
+            self._record_maintenance_ledger(
+                chat=chat,
+                skill="builtin.compact_context",
+                status=ledger_status,
+                outcome=outcome,
+                branch=branch or "context_compaction",
+            )
+            return {
+                "ok": True,
+                "end": "done",
+                "status": "compacted" if compacted else "no_op",
+                "compacted": compacted,
+                "messages": int(result.get("messages") or 0),
+                "epoch": new_epoch,
+                "pre_fill_ratio": pre_fill,
+                "post_fill_ratio": after_fill,
+                "backoff_until": backoff_out,
+                "emergency": emergency,
+            }
+        except Exception as err:
+            self._record_maintenance_ledger(
+                chat=chat,
+                skill="builtin.compact_context",
+                status="failed",
+                outcome=f"compact_context failed: {type(err).__name__}: {err}",
+                branch=branch or "context_compaction",
+            )
+            return {"ok": False, "end": "failed", "status": "failed", "error": str(err)}
+        finally:
+            with self._lock:
+                self._compacting = False
+
+    def run_curate_experience(
+        self,
+        chat: str,
+        *,
+        snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
+        source_event_id: str | None = None,
+        summary_private: str | None = None,
+        summary_shared: str | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any]:
+        """`builtin.curate_experience` (I1 on-disk only + I7 epoch CAS + I8 visibility split + G9 atomic cursor)."""
+        epoch_read, _max_seq, rows = snapshot if snapshot is not None else self.life.experience.read_snapshot()
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            if source_event_id and str(source_event_id) in st["processed_event_ids"]:
+                return {"ok": True, "end": "done", "status": "already_processed", "written": []}
+            cursor = int(st["cursors"].get("curate_experience") or 0)
+        business = [
+            r for r in rows
+            if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"
+        ]
+        if not business:
+            return {"ok": True, "end": "done", "status": "idle", "written": [], "cursor": cursor}
+        source_seqs = [int(r["seq"]) for r in business]
+        new_cursor = max(source_seqs)
+        batch_id = f"cur-{sha256(f'{epoch_read}|{source_seqs}')[:10]}"
+        write_res = self.life.experience.write_curated_summary(
+            source_seqs,
+            summary_private=summary_private,
+            summary_shared=summary_shared,
+            expected_epoch=epoch_read,
+            batch_id=batch_id,
+        )
+        if not write_res.get("ok"):
+            return {
+                "ok": False,
+                "end": "done",
+                "status": str(write_res.get("status") or "discarded_stale_epoch"),
+                "expected_epoch": epoch_read,
+                "current_epoch": write_res.get("current_epoch"),
+                "written": [],
+            }
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            st["cursors"]["curate_experience"] = max(int(st["cursors"].get("curate_experience") or 0), new_cursor)
+            if source_event_id:
+                st["processed_event_ids"].append(str(source_event_id))
+                st["processed_event_ids"] = st["processed_event_ids"][-400:]
+            st["batches"].append({
+                "id": batch_id,
+                "skill": "builtin.curate_experience",
+                "epoch": epoch_read,
+                "source_event_seqs": source_seqs,
+                "written_ids": [w["id"] for w in (write_res.get("written") or ())],
+                "split": bool(write_res.get("split")),
+                "time": float(self.life.clock()),
+            })
+            st["batches"] = st["batches"][-60:]
+            self._write_state_unlocked(st)
+        written = write_res.get("written") or []
+        self._record_maintenance_ledger(
+            chat=chat,
+            skill="builtin.curate_experience",
+            status="completed",
+            outcome=f"curated {len(source_seqs)} experience entries into {len(written)} summary record(s) (split={bool(write_res.get('split'))})",
+            source_event_seqs=source_seqs,
+            branch=branch or "experience_curation",
+            source_id=f"maint-curate-{batch_id}",
+        )
+        return {
+            "ok": True,
+            "end": "done",
+            "status": "committed",
+            "batch_id": batch_id,
+            "epoch": epoch_read,
+            "cursor": new_cursor,
+            "split": bool(write_res.get("split")),
+            "source_event_seqs": source_seqs,
+            "written": written,
+        }
+
+    def run_update_memory(
+        self,
+        chat: str,
+        *,
+        snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
+        proposals: list[dict[str, Any]] | None = None,
+        capacity_policy: str = "refuse",
+        source_event_id: str | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any]:
+        """`builtin.update_memory` (I1 on-disk anchor & conflict mark-never-overwrite + I2 red-line
+        immunity + I5/G10 explicit capacity policy & write read-back verification + I7 epoch CAS)."""
+        epoch_read, _max_seq, rows = snapshot if snapshot is not None else self.life.experience.read_snapshot()
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            if source_event_id and str(source_event_id) in st["processed_event_ids"]:
+                return {"ok": True, "end": "done", "status": "already_processed", "written": []}
+            cursor = int(st["cursors"].get("update_memory") or 0)
+        on_disk_by_seq = {int(r["seq"]): r for r in rows if r.get("kind") != "maintenance"}
+        business = [r for r in rows if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"]
+        if proposals is None:
+            if not business:
+                return {"ok": True, "end": "done", "status": "idle", "written": [], "cursor": cursor}
+            # No explicit structured memory proposals supplied -> advance cursor cleanly without inventing facts.
+            new_cursor = max(int(r["seq"]) for r in business)
+            if not self.life.experience.verify_epoch(epoch_read):
+                return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "written": []}
+            with self._lock, file_lock(self._lock_path):
+                st = self._read_state_unlocked()
+                st["cursors"]["update_memory"] = max(int(st["cursors"].get("update_memory") or 0), new_cursor)
+                if source_event_id:
+                    st["processed_event_ids"].append(str(source_event_id))
+                    st["processed_event_ids"] = st["processed_event_ids"][-400:]
+                self._write_state_unlocked(st)
+            self._record_maintenance_ledger(
+                chat=chat,
+                skill="builtin.update_memory",
+                status="handled",
+                outcome=f"scanned {len(business)} on-disk events (no new declarative facts to write)",
+                source_event_seqs=[int(r["seq"]) for r in business],
+                branch=branch or "memory_consolidation",
+            )
+            return {"ok": True, "end": "done", "status": "scanned_no_writes", "written": [], "cursor": new_cursor}
+
+        if not self.life.experience.verify_epoch(epoch_read):
+            return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "written": []}
+
+        written: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        touched_seqs: list[int] = []
+
+        for prop in proposals:
+            if not isinstance(prop, dict):
+                rejected.append({"reason": "invalid_proposal"})
+                continue
+            key = str(prop.get("key") or "").strip()
+            text = str(prop.get("text") or "").strip()
+            scope = str(prop.get("scope") or "private").strip().lower()
+            if scope == "global":
+                scope = "private"
+            target_file = str(prop.get("file") or prop.get("target") or "").strip()
+            authority = str(prop.get("authority") or "").strip()
+            seqs = [int(s) for s in (prop.get("source_event_seqs") or ()) if isinstance(s, int) and s > 0]
+
+            # I2: Red-line immunity (SOUL.md, USER.md, owner norms).
+            if _is_redline_target(key, target_file=target_file, authority=authority):
+                rejected.append({"key": key or target_file, "reason": "blocked_redline"})
+                continue
+            if not key or not text:
+                rejected.append({"key": key, "reason": "empty_key_or_text"})
+                continue
+            # I1 / G1: Strict on-disk source_event_seqs anchoring (forbid unanchored/memory-only synthesis).
+            if not seqs or any(s not in on_disk_by_seq for s in seqs):
+                rejected.append({"key": key, "reason": "unanchored_source_event_seqs", "source_event_seqs": seqs})
+                continue
+
+            # I8: Derive visibility conservatively — if ANY cited source is private, mark visibility='private'.
+            cited_rows = [on_disk_by_seq[s] for s in seqs]
+            any_private = any(
+                str(r.get("visibility") or "") == "private" or str(r.get("trust") or "") == "private_owner"
+                for r in cited_rows
+            )
+            visibility = "private" if any_private else str(prop.get("visibility") or "shared").strip().lower()
+            if visibility not in ("private", "shared"):
+                visibility = "private"
+
+            # I1 / G6: Waking-priority conflict arbitration — mark conflict, NEVER overwrite waking memory!
+            mem_before = self.identity.memory(private=True)
+            existing_entries = mem_before.get("entries") or {}
+            prev_entry = existing_entries.get(key)
+            if isinstance(prev_entry, dict):
+                prev_src = str(prev_entry.get("source") or "").strip()
+                prev_text = str(prev_entry.get("text") or "").strip()
+                if prev_src not in ("builtin.update_memory", "maintenance") and prev_text != text:
+                    conflicts.append({
+                        "key": key,
+                        "waking_source": prev_src,
+                        "waking_text": prev_text,
+                        "proposed_text": text,
+                        "source_event_seqs": seqs,
+                        "time": float(self.life.clock()),
+                    })
+                    continue
+
+            # I7 / G5: Re-verify epoch right before persistence.
+            if not self.life.experience.verify_epoch(epoch_read):
+                return {
+                    "ok": False,
+                    "end": "done",
+                    "status": "discarded_stale_epoch",
+                    "written": written,
+                    "conflicts": conflicts,
+                    "rejected": rejected,
+                }
+
+            # I5 / G10: Explicit capacity policy + mandatory write read-back verification.
+            place = prop.get("place") if scope == "project" else None
+            write_err: str | None = None
+            for attempt in range(2):
+                try:
+                    rev = int(self.identity.memory(private=True).get("revision") or 0)
+                    self.identity.remember(
+                        key,
+                        text,
+                        source="builtin.update_memory",
+                        expected=rev,
+                        scope=scope,
+                        place=place,
+                        chat=chat if scope == "chat" else None,
+                        visibility=visibility,
+                    )
+                    write_err = None
+                    break
+                except ValueError as err:
+                    msg = str(err)
+                    if (
+                        attempt == 0
+                        and capacity_policy == "evict_oldest_maintenance"
+                        and ("capacity" in msg.lower() or "full" in msg.lower() or "limit" in msg.lower())
+                    ):
+                        # Evict oldest maintenance-authored entry in same scope and retry once.
+                        all_entries = self.identity.memory(private=True).get("entries") or {}
+                        maint_keys = sorted(
+                            (
+                                (float(v.get("updated") or v.get("created") or 0.0), k)
+                                for k, v in all_entries.items()
+                                if isinstance(v, dict)
+                                and str(v.get("source") or "") == "builtin.update_memory"
+                                and str(v.get("scope") or "private") == scope
+                                and k != key
+                            ),
+                            key=lambda pair: pair[0],
+                        )
+                        if maint_keys:
+                            try:
+                                self.identity.forget(maint_keys[0][1], scope=scope)
+                                continue
+                            except Exception:
+                                pass
+                    write_err = msg
+                    break
+
+            if write_err is not None:
+                reason_code = (
+                    "capacity_reached"
+                    if ("capacity" in write_err.lower() or "full" in write_err.lower() or "limit" in write_err.lower())
+                    else "refused"
+                )
+                rejected.append({"key": key, "reason": reason_code, "error": write_err})
+                continue
+
+            # Mandatory read-back verification (I5 / G10): verify exact persisted entry on disk.
+            verified_entries = self.identity.memory(private=True).get("entries") or {}
+            landed = verified_entries.get(key)
+            if not isinstance(landed, dict) or str(landed.get("text") or "").strip() != text:
+                rejected.append({"key": key, "reason": "readback_mismatch"})
+                continue
+
+            touched_seqs.extend(seqs)
+            written.append({
+                "key": key,
+                "scope": scope,
+                "visibility": visibility,
+                "source_event_seqs": seqs,
+            })
+
+        new_cursor = max([cursor, *(touched_seqs or [cursor])])
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            if conflicts:
+                st["conflicts"].extend(conflicts)
+                st["conflicts"] = st["conflicts"][-100:]
+            if not rejected:
+                st["cursors"]["update_memory"] = max(int(st["cursors"].get("update_memory") or 0), new_cursor)
+                if source_event_id:
+                    st["processed_event_ids"].append(str(source_event_id))
+                    st["processed_event_ids"] = st["processed_event_ids"][-400:]
+            self._write_state_unlocked(st)
+
+        has_hard_failure = any(
+            r.get("reason") in ("capacity_reached", "refused", "readback_mismatch", "blocked_redline", "unanchored_source_event_seqs")
+            for r in rejected
+        )
+        status_out = "failed" if (has_hard_failure and not written) else ("partial" if has_hard_failure else "committed")
+        ledger_status = "failed" if has_hard_failure else ("completed" if written else "handled")
+        outcome_bits = [f"written={len(written)}", f"conflicts={len(conflicts)}", f"rejected={len(rejected)}"]
+        if rejected:
+            outcome_bits.append("reasons=" + ",".join(str(r.get("reason") or "error") for r in rejected[:4]))
+        self._record_maintenance_ledger(
+            chat=chat,
+            skill="builtin.update_memory",
+            status=ledger_status,
+            outcome="update_memory: " + " ".join(outcome_bits),
+            source_event_seqs=sorted(set(touched_seqs)) or None,
+            branch=branch or "memory_consolidation",
+        )
+        return {
+            "ok": not has_hard_failure,
+            "end": "failed" if has_hard_failure else "done",
+            "status": status_out,
+            "epoch": epoch_read,
+            "cursor": new_cursor,
+            "written": written,
+            "conflicts": conflicts,
+            "rejected": rejected,
+        }
+
+    def run_evolve_tree(
+        self,
+        chat: str,
+        *,
+        snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
+        candidates: list[dict[str, Any]] | None = None,
+        source_event_id: str | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any]:
+        """`builtin.evolve_tree` (I1 on-disk anchor + I2 hard-node immunity + I4 shadow-only
+        staging / no self-promotion + real Tree.preview validation + I7 epoch CAS)."""
+        epoch_read, _max_seq, rows = snapshot if snapshot is not None else self.life.experience.read_snapshot()
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            if source_event_id and str(source_event_id) in st["processed_event_ids"]:
+                return {"ok": True, "end": "done", "status": "already_processed", "staged": []}
+            cursor = int(st["cursors"].get("evolve_tree") or 0)
+        on_disk_by_seq = {int(r["seq"]): r for r in rows if r.get("kind") != "maintenance"}
+        business = [r for r in rows if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"]
+        if candidates is None:
+            if not business:
+                return {"ok": True, "end": "done", "status": "idle", "staged": [], "cursor": cursor}
+            new_cursor = max(int(r["seq"]) for r in business)
+            if not self.life.experience.verify_epoch(epoch_read):
+                return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": []}
+            with self._lock, file_lock(self._lock_path):
+                st = self._read_state_unlocked()
+                st["cursors"]["evolve_tree"] = max(int(st["cursors"].get("evolve_tree") or 0), new_cursor)
+                if source_event_id:
+                    st["processed_event_ids"].append(str(source_event_id))
+                    st["processed_event_ids"] = st["processed_event_ids"][-400:]
+                self._write_state_unlocked(st)
+            self._record_maintenance_ledger(
+                chat=chat,
+                skill="builtin.evolve_tree",
+                status="handled",
+                outcome=f"evaluated {len(business)} on-disk events (no new tree candidates staged)",
+                source_event_seqs=[int(r["seq"]) for r in business],
+                branch=branch or "tree_evolution",
+            )
+            return {"ok": True, "end": "done", "status": "evaluated_no_candidates", "staged": [], "cursor": new_cursor}
+
+        if not self.life.experience.verify_epoch(epoch_read):
+            return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": []}
+
+        staged: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        touched_seqs: list[int] = []
+
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                rejected.append({"reason": "invalid_candidate"})
+                continue
+            name = str(cand.get("name") or "").strip()
+            op = str(cand.get("op") or "add").strip()
+            seqs = [int(s) for s in (cand.get("source_event_seqs") or ()) if isinstance(s, int) and s > 0]
+            # G1 / I1: Reject unanchored or forged candidates!
+            if not seqs or any(s not in on_disk_by_seq for s in seqs):
+                rejected.append({"name": name, "reason": "unanchored_source_event_seqs", "source_event_seqs": seqs})
+                continue
+            # I4 / G2: Offline evolution NEVER self-promotes directly to active!
+            if str(cand.get("target_status") or "").strip().lower() == "active" and not cand.get("owner_approved"):
+                rejected.append({"name": name, "reason": "self_promotion_forbidden"})
+                continue
+            # I2: Hard invariant nodes are strictly immutable to offline maintenance.
+            existing_node = self.life.tree.node(name) if name else None
+            if existing_node is not None and existing_node.get("invariant") == "hard":
+                rejected.append({"name": name, "reason": "blocked_hard_invariant"})
+                continue
+            # Real dry-run validation via PolicyCompiler.preview_evolve (in-memory Tree.evolve +
+            # Invariant Gate + Kleene 3-valued decision-trace replay).
+            preview_kw = {
+                k: v for k, v in cand.items()
+                if k in ("name", "about", "when", "do", "parent", "under", "kind", "policy", "before", "after", "target", "decorator", "ops")
+                and v is not None
+            }
+            try:
+                skills_map = {s["name"]: s for s in self.life.learning.skills()}
+                preview_res = self.life.compiler.preview_evolve(
+                    authority="own",
+                    request={**preview_kw, "preview_op": op},
+                    chat=chat,
+                    skills=skills_map,
+                    places=self.life.places,
+                )
+            except Exception as err:
+                rejected.append({"name": name, "reason": "preview_failed", "error": str(err)})
+                continue
+            if not self.life.experience.verify_epoch(epoch_read):
+                return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "staged": staged, "rejected": rejected}
+            cid = f"shd-{sha256(f'{name}|{op}|{seqs}')[:10]}"
+            record = {
+                "id": cid,
+                "name": name,
+                "op": op,
+                "about": str(cand.get("about") or name),
+                "spec": preview_kw,
+                "status": "shadow",
+                "source_event_seqs": seqs,
+                "adoptions": [],
+                "preview": {
+                    "replayed": int(preview_res.get("replayed") or 0) if isinstance(preview_res, dict) else 0,
+                },
+                "epoch": epoch_read,
+                "created_at": float(self.life.clock()),
+            }
+            staged.append(record)
+            touched_seqs.extend(seqs)
+
+        new_cursor = max([cursor, *(touched_seqs or [cursor])])
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            existing_ids = {c.get("id") for c in st["shadow_candidates"]}
+            for rec in staged:
+                if rec["id"] not in existing_ids:
+                    st["shadow_candidates"].append(rec)
+                    existing_ids.add(rec["id"])
+            st["shadow_candidates"] = st["shadow_candidates"][-60:]
+            if staged or not rejected:
+                st["cursors"]["evolve_tree"] = max(int(st["cursors"].get("evolve_tree") or 0), new_cursor)
+                if source_event_id:
+                    st["processed_event_ids"].append(str(source_event_id))
+                    st["processed_event_ids"] = st["processed_event_ids"][-400:]
+            self._write_state_unlocked(st)
+
+        ok_out = bool(not rejected or staged)
+        self._record_maintenance_ledger(
+            chat=chat,
+            skill="builtin.evolve_tree",
+            status="completed" if staged else ("failed" if rejected else "handled"),
+            outcome=f"evolve_tree: staged={len(staged)} shadow candidate(s), rejected={len(rejected)}",
+            source_event_seqs=sorted(set(touched_seqs)) or None,
+            branch=branch or "tree_evolution",
+        )
+        return {
+            "ok": ok_out and not rejected,
+            "end": "done" if (ok_out and not rejected) else "failed",
+            "status": "staged_shadow" if (staged and not rejected) else ("rejected" if rejected else "idle"),
+            "epoch": epoch_read,
+            "cursor": new_cursor,
+            "staged": staged,
+            "rejected": rejected,
+        }

@@ -778,6 +778,7 @@ class Session:
         self.notes = None
         self.capability_header = None
         self.assemble_context = None
+        self.experience_providers = None
         self.memory_mount_index = None
         self._current_action: dict | None = None
         self._turn_injected_nodes: set[str] = set()
@@ -920,6 +921,8 @@ class Session:
         if self.experience is None:
             return
         try:
+            if hasattr(self.experience, "bump_epoch"):
+                self.experience.bump_epoch("session_compact")
             current = int(self.state.get("last_experience_seq") or 0)
             reanchored = int(self.experience.reanchor_cursor(for_chat=self.id, keep_entries=keep_entries))
             new_cursor = min(current, reanchored)
@@ -1514,11 +1517,22 @@ class Session:
         if self.experience is not None:
             try:
                 after_seq = int(self.state.get("last_experience_seq") or 0)
-                exp_block, latest_seq = self.experience.render_delta(
-                    for_chat=self.id,
-                    target_trust=self._experience_trust(),
-                    after_seq=after_seq,
-                )
+                active_exp_provs = None
+                if callable(self.experience_providers):
+                    active_exp_provs = self.experience_providers(job_kind=self._job_kind)
+                if active_exp_provs is not None and hasattr(self.experience, "render_for_providers"):
+                    exp_block, latest_seq = self.experience.render_for_providers(
+                        for_chat=self.id,
+                        target_trust=self._experience_trust(),
+                        providers=active_exp_provs,
+                        after_seq=after_seq,
+                    )
+                else:
+                    exp_block, latest_seq = self.experience.render_delta(
+                        for_chat=self.id,
+                        target_trust=self._experience_trust(),
+                        after_seq=after_seq,
+                    )
                 self._pending_experience_seq = latest_seq
                 self._pending_experience_has_delta = bool(exp_block)
                 if exp_block:

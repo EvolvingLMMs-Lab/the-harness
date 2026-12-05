@@ -188,12 +188,13 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         main_sess = life._session(MAIN)
         main_sess.turn("Let's ship Phase 2 Unified-Self experience stream today.")
 
-        # 2. #Lounge sees [owner @ main] and [self @ main] in `_turn_context()`, NOT duplicated.
+        # 2. Under I8 Exposure Gate, private `main` dialogue MUST NOT auto-leak into `#Lounge`
+        # (`local_commons`), while remaining fully visible in private project chats (checked in #4).
         lounge_sess = life._session(room_chat)
         lounge_ctx_1 = lounge_sess._turn_context()
-        self.assertIn("owner @ main]", lounge_ctx_1)
-        self.assertIn("Let's ship Phase 2 Unified-Self experience stream today.", lounge_ctx_1)
-        self.assertIn("self @ main]", lounge_ctx_1)
+        self.assertNotIn("owner @ main]", lounge_ctx_1)
+        self.assertNotIn("Let's ship Phase 2 Unified-Self experience stream today.", lounge_ctx_1)
+        self.assertNotIn("self @ main]", lounge_ctx_1)
         # `_turn_context()` alone is pure and does NOT advance persisted cursor before a clean turn.
         self.assertEqual(int(lounge_sess.state.get("last_experience_seq") or 0), 0)
 
@@ -360,10 +361,16 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         self.assertNotIn("SuperSecretPass99!", disk_text)
         self.assertNotIn("ghp_1234567890abcdefABCDEF123456", disk_text)
 
-        block, _ = stream.render_delta(for_chat="place-commons-room-lounge", target_trust="local_commons", after_seq=0)
-        self.assertIn("[REDACTED_SECRET]", block)
-        self.assertNotIn("sk-proj-AbCdEf1234567890xyz", block)
-        self.assertNotIn("SuperSecretPass99!", block)
+        # Private chat sees scrubbed placeholder (never raw secrets); shared room sees nothing (I8).
+        priv_block, _ = stream.render_delta(for_chat="place-harness-policy", target_trust="private_owner", after_seq=0)
+        self.assertIn("[REDACTED_SECRET]", priv_block)
+        self.assertNotIn("sk-proj-AbCdEf1234567890xyz", priv_block)
+        self.assertNotIn("SuperSecretPass99!", priv_block)
+
+        room_block, _ = stream.render_delta(for_chat="place-commons-room-lounge", target_trust="local_commons", after_seq=0)
+        self.assertEqual(room_block, "")
+        self.assertNotIn("sk-proj-AbCdEf1234567890xyz", room_block)
+        self.assertNotIn("SuperSecretPass99!", room_block)
 
     def test_compaction_proof_provenance_in_rollup_and_compaction_prompts(self):
         ident = Identity("neon-compact")

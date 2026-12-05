@@ -702,6 +702,25 @@ class CommonsSpace:
                 "members": self.members(),
             }
 
+    def get_message(self, message_id: str, *, room: str | None = None) -> dict[str, Any] | None:
+        """Look up a persisted room message by exact `message_id` (optionally scoped to `room`).
+        Host-verified read-only lookup for trigger attribution and provenance."""
+        target_id = str(message_id or "").strip()
+        if not target_id:
+            return None
+        with self._lock:
+            if room:
+                slugs = [slugify_room(room)]
+            else:
+                slugs = list(self._messages.keys())
+            for slug in slugs:
+                for m in reversed(self._messages.get(slug) or ()):
+                    if str(m.get("id") or "") == target_id:
+                        row = dict(m)
+                        row.setdefault("room", slug)
+                        return row
+        return None
+
     def verify_owner_message(self, room: str, message_id: str) -> dict[str, Any] | None:
         """Look up `message_id` in `room`'s persisted log and return a host-verified receipt
         ONLY when an exact matching message exists with `from_owner is True` (never spoofable

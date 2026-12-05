@@ -31,7 +31,9 @@ REDACTED_SECRET = "[REDACTED_SECRET]"
 _VALID_TRUSTS = ("private_owner", "local_commons", "external_shared")
 _VALID_ROLES = ("owner", "self", "peer", "external")
 _VALID_ACTION_ORIGINS = ("habit", "deliberate")
-_VALID_ACTION_STATUSES = ("queued", "completed", "failed")
+_VALID_ACTION_STATUSES = ("queued", "completed", "handled", "failed")
+_VALID_ACTION_KINDS = ("self_action", "maintenance")
+_VALID_VISIBILITIES = ("private", "shared")
 
 # Ordered from most structured / multiline to single-token patterns so multi-line PEM blocks
 # are replaced atomically before any generic key=value matcher runs.
@@ -60,6 +62,44 @@ _PROJECTION_B_HEADER = (
     "Recent general activity across your other settings "
     "(sanitized continuity only; no private transcripts):"
 )
+_CURATED_EXPERIENCE_HEADER = (
+    "Curated cross-place experience summaries "
+    "(anchored to persisted events; visibility-gated):"
+)
+
+
+def _entry_visibility(row: dict[str, Any]) -> str:
+    """Resolve canonical visibility ('private' | 'shared') for an experience row (I8 Exposure Gate)."""
+    raw = str(row.get("visibility") or "").strip().lower()
+    if raw in _VALID_VISIBILITIES:
+        return raw
+    if row.get("kind") == "maintenance":
+        return "private"
+    if row.get("kind") == "self_action":
+        return "shared"
+    return "private" if str(row.get("trust") or "private_owner") == "private_owner" else "shared"
+
+
+def _allowed_by_exposure_gate(row: dict[str, Any], target_trust: str) -> bool:
+    """I8 Exposure Gate: private dialogue & maintenance entries are recalled in private chats
+    (`private_owner`) and NEVER auto-injected when a shared room (`local_commons`) opens."""
+    trust = str(target_trust or "external_shared").strip()
+    if trust == "private_owner":
+        return True
+    if trust == "local_commons":
+        kind = str(row.get("kind") or "")
+        if kind == "maintenance":
+            return False
+        if kind == "self_action":
+            return str(row.get("visibility") or "").strip().lower() != "private"
+        # Dialogue / experience entries: private_owner or visibility=='private' stay out of shared rooms.
+        if _entry_visibility(row) == "private":
+            return False
+        if str(row.get("trust") or "") == "private_owner":
+            return False
+        return True
+    # external_shared goes through Projection B (_render_external_projection), which uses public_digest only.
+    return str(row.get("kind") or "") != "maintenance"
 
 
 def scrub_secrets(text: str) -> str:
@@ -256,7 +296,7 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
 
 def _is_visible_to_chat(row: dict[str, Any], target_chat: str) -> bool:
     """Determine whether an entry should be projected into `target_chat`."""
-    if row.get("kind") == "self_action":
+    if row.get("kind") in ("self_action", "maintenance"):
         if str(row.get("origin") or "") == "habit":
             return True
         if str(row.get("status") or "") == "queued":
@@ -281,10 +321,71 @@ class ExperienceStream:
     ):
         self.directory = Path(directory)
         self.path = self.directory / "experience.jsonl"
+        self.meta_path = self.directory / "experience-meta.json"
+        self.curated_path = self.directory / "curated-experience.jsonl"
         self._lock_path = self.directory / ".experience.lock"
         self.clock = clock
         self.max_entries = max(1, int(max_entries))
         self.dedupe_window_seconds = max(0.0, float(dedupe_window_seconds))
+
+    def _read_meta_unlocked(self) -> dict[str, Any]:
+        if not self.meta_path.exists():
+            return {"epoch": 1}
+        try:
+            raw = json.loads(atomic_read_text(self.meta_path))
+            if isinstance(raw, dict):
+                ep = int(raw.get("epoch") or 1)
+                return {**raw, "epoch": max(1, ep)}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {"epoch": 1}
+
+    def _write_meta_unlocked(self, meta: dict[str, Any]) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        atomic_write(self.meta_path, json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", private=True)
+
+    def epoch(self) -> int:
+        """Return the current monotonically increasing stream epoch (I7 CAS version)."""
+        with file_lock(self._lock_path):
+            return int(self._read_meta_unlocked()["epoch"])
+
+    def bump_epoch(self, reason: str = "") -> int:
+        """Atomically increment the monotonic stream epoch (called on compaction & L4 overflow preemption)."""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._lock_path):
+            meta = self._read_meta_unlocked()
+            new_epoch = int(meta["epoch"]) + 1
+            meta["epoch"] = new_epoch
+            meta["updated_at"] = float(self.clock())
+            if reason:
+                meta["last_reason"] = str(reason)[:120]
+            self._write_meta_unlocked(meta)
+            return new_epoch
+
+    def verify_epoch(self, expected_epoch: int) -> bool:
+        """Return True iff the current persisted stream epoch matches `expected_epoch`."""
+        with file_lock(self._lock_path):
+            return int(self._read_meta_unlocked()["epoch"]) == int(expected_epoch)
+
+    def read_snapshot(self) -> tuple[int, int, list[dict[str, Any]]]:
+        """Atomically capture `(epoch, max_seq, rows)` from disk for snapshot-isolated maintenance (I1/I7)."""
+        with file_lock(self._lock_path):
+            ep = int(self._read_meta_unlocked()["epoch"])
+            rows = list(self._read_entries_unlocked())
+            max_seq = int(rows[-1]["seq"]) if rows else 0
+            return ep, max_seq, rows
+
+    def uncurated_business_entries(self, after_seq: int = 0) -> list[dict[str, Any]]:
+        """Return persisted non-maintenance entries strictly newer than `after_seq` (G9 anti-self-loop)."""
+        cursor = int(after_seq or 0)
+        return [
+            r for r in self.entries()
+            if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"
+        ]
+
+    def count_uncurated_business(self, after_seq: int = 0) -> int:
+        """Count persisted non-maintenance entries strictly newer than `after_seq`."""
+        return len(self.uncurated_business_entries(after_seq=after_seq))
 
     def _read_entries_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -374,6 +475,7 @@ class ExperienceStream:
         chat: str,
         place: str,
         trust: str = "private_owner",
+        kind: str = "self_action",
         origin: str = "deliberate",
         trigger: str = "",
         trigger_event: dict[str, Any] | None = None,
@@ -389,12 +491,17 @@ class ExperienceStream:
         action_id: str | None = None,
         timestamp: float | None = None,
         source_id: str | None = None,
+        visibility: str | None = None,
+        source_event_seqs: list[int] | None = None,
     ) -> dict[str, Any] | None:
         """Host-only API: record a genuinely executed personal action (zero-model BT habit,
-        substantive silent wake, delegated sub-window, or Private->Room handoff) into the
-        canonical action ledger with its causal pair (`trigger` / `trigger_event` ->
-        `branch` / `skill` / `tool_args` -> `queued_receipt` / `outcome` / `status`).
-        Never callable for peer or untrusted external text."""
+        substantive silent wake, delegated sub-window, Private->Room handoff, or builtin
+        maintenance skill) into the canonical action ledger with its causal pair (`trigger` /
+        `trigger_event` -> `branch` / `skill` / `tool_args` -> `queued_receipt` / `outcome` /
+        `status`). Never callable for peer or untrusted external text."""
+        clean_kind = str(kind or "self_action").strip()
+        if clean_kind not in _VALID_ACTION_KINDS:
+            clean_kind = "self_action"
         clean_origin = str(origin or "deliberate").strip()
         if clean_origin not in _VALID_ACTION_ORIGINS:
             clean_origin = "deliberate"
@@ -404,6 +511,10 @@ class ExperienceStream:
         clean_trust = str(trust or "private_owner").strip()
         if clean_trust not in _VALID_TRUSTS:
             clean_trust = "private_owner"
+        clean_vis = str(visibility or "").strip().lower()
+        if clean_vis not in _VALID_VISIBILITIES:
+            clean_vis = "private" if clean_kind == "maintenance" else "shared"
+        clean_seqs = [int(s) for s in (source_event_seqs or ()) if isinstance(s, int) and s > 0]
         clean_chat = str(chat or "main").strip() or "main"
         clean_place = str(place or clean_chat).strip() or clean_chat
         clean_trigger = _normalize_text(trigger, 200) if trigger else ""
@@ -505,7 +616,7 @@ class ExperienceStream:
                 "seq": next_seq,
                 "time": ts,
                 "created_at": ts,
-                "kind": "self_action",
+                "kind": clean_kind,
                 "actor": "self",
                 "provenance": "own",
                 "action_id": clean_action_id,
@@ -514,12 +625,15 @@ class ExperienceStream:
                 "chat": clean_chat,
                 "place": clean_place,
                 "trust": clean_trust,
+                "visibility": clean_vis,
                 "speaker": "self",
                 "speaker_role": "self",
                 "text": fallback_text,
                 "public_digest": clean_digest,
                 "text_hash": text_hash,
             }
+            if clean_seqs:
+                entry["source_event_seqs"] = clean_seqs
             if trig_initiator:
                 entry["trigger_initiator"] = trig_initiator
             if trig_channel_trust:
@@ -611,6 +725,7 @@ class ExperienceStream:
         action_summary: str | None = None,
         timestamp: float | None = None,
         source_id: str | None = None,
+        visibility: str | None = None,
     ) -> dict[str, Any] | None:
         """Scrub secrets, dedupe, and atomically append one entry to `experience.jsonl`."""
         clean_text = _normalize_text(text, MAX_ENTRY_TEXT_CHARS)
@@ -619,6 +734,9 @@ class ExperienceStream:
         clean_trust = str(trust or "private_owner").strip()
         if clean_trust not in _VALID_TRUSTS:
             clean_trust = "private_owner"
+        clean_vis = str(visibility or "").strip().lower()
+        if clean_vis not in _VALID_VISIBILITIES:
+            clean_vis = "private" if clean_trust == "private_owner" else "shared"
         clean_role = str(speaker_role or "self").strip()
         if clean_role not in _VALID_ROLES:
             clean_role = "self"
@@ -664,6 +782,7 @@ class ExperienceStream:
                 "chat": clean_chat,
                 "place": clean_place,
                 "trust": clean_trust,
+                "visibility": clean_vis,
                 "speaker": clean_speaker,
                 "speaker_role": clean_role,
                 "provenance": role_prov,
@@ -853,6 +972,304 @@ class ExperienceStream:
         out = "\n".join(parts)
         return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
 
+    def _read_curated_unlocked(self) -> list[dict[str, Any]]:
+        if not self.curated_path.exists():
+            return []
+        try:
+            raw = atomic_read_text(self.curated_path)
+        except OSError:
+            return []
+        out: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("id") and row.get("visibility") in _VALID_VISIBILITIES:
+                out.append(row)
+        return out
+
+    def _write_curated_unlocked(self, rows: list[dict[str, Any]]) -> None:
+        rows = rows[-120:]
+        body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + ("\n" if rows else "")
+        atomic_write(self.curated_path, body, private=True)
+
+    def curated_summaries(self, *, visibility: str | None = None) -> list[dict[str, Any]]:
+        """Read persisted curated cross-place experience summaries (optionally filtered by visibility)."""
+        with file_lock(self._lock_path):
+            rows = list(self._read_curated_unlocked())
+        if visibility in _VALID_VISIBILITIES:
+            return [r for r in rows if r.get("visibility") == visibility]
+        return rows
+
+    @staticmethod
+    def _summarize_source_rows(rows: list[dict[str, Any]], max_chars: int = 400) -> str:
+        """Build a concise, deterministic, provenance-preserving summary over a same-visibility batch."""
+        pieces: list[str] = []
+        for r in rows:
+            prov = _entry_provenance_label(r)
+            txt = _normalize_text(str(r.get("text") or r.get("outcome") or ""), 120)
+            if txt:
+                pieces.append(f"[{prov}] {txt}")
+        joined = "; ".join(pieces)
+        if len(joined) <= max_chars:
+            return joined
+        return joined[: max(1, max_chars - 1)].rstrip() + "…"
+
+    def write_curated_summary(
+        self,
+        sources: list[dict[str, Any]] | list[int],
+        *,
+        summary_private: str | None = None,
+        summary_shared: str | None = None,
+        expected_epoch: int | None = None,
+        batch_id: str | None = None,
+        timestamp: float | None = None,
+    ) -> dict[str, Any]:
+        """Persist curated cross-place experience summary record(s) anchored to on-disk
+        `source_event_seqs`, enforcing I8 mixed-source visibility splitting and I7 epoch CAS.
+
+        If `sources` mixes `private_owner`/`visibility='private'` rows with shared-room rows,
+        ALWAYS emits two separate records (`visibility='private'` citing only private seqs, and
+        `visibility='shared'` citing only shared seqs) so private text NEVER enters shared rooms."""
+        if not sources:
+            raise ValueError("curated summary requires at least one source event")
+        requested_seqs: list[int] = []
+        for item in sources:
+            if isinstance(item, int):
+                requested_seqs.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("seq"), int):
+                requested_seqs.append(int(item["seq"]))
+            else:
+                raise ValueError("curated summary sources must be persisted experience entries or integer seqs")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        ts = float(self.clock() if timestamp is None else timestamp)
+        with file_lock(self._lock_path):
+            cur_epoch = int(self._read_meta_unlocked()["epoch"])
+            if expected_epoch is not None and cur_epoch != int(expected_epoch):
+                return {
+                    "ok": False,
+                    "status": "discarded_stale_epoch",
+                    "expected_epoch": int(expected_epoch),
+                    "current_epoch": cur_epoch,
+                    "written": [],
+                }
+            on_disk = {int(r["seq"]): r for r in self._read_entries_unlocked()}
+            missing = [s for s in requested_seqs if s not in on_disk]
+            if missing:
+                raise ValueError(f"unanchored source_event_seqs not found on disk: {missing}")
+            resolved = [on_disk[s] for s in dict.fromkeys(requested_seqs)]
+            private_rows = [
+                r for r in resolved
+                if _entry_visibility(r) == "private" or str(r.get("trust") or "") == "private_owner"
+            ]
+            shared_rows = [
+                r for r in resolved
+                if not (_entry_visibility(r) == "private" or str(r.get("trust") or "") == "private_owner")
+            ]
+            existing = self._read_curated_unlocked()
+            written: list[dict[str, Any]] = []
+            for vis, bucket, custom_text in (
+                ("private", private_rows, summary_private),
+                ("shared", shared_rows, summary_shared),
+            ):
+                if not bucket:
+                    continue
+                seqs = [int(r["seq"]) for r in bucket]
+                places = sorted({str(r.get("place") or "") for r in bucket if r.get("place")})
+                text = _normalize_text(
+                    custom_text if (custom_text and str(custom_text).strip()) else self._summarize_source_rows(bucket),
+                    600,
+                )
+                if not text:
+                    continue
+                dedupe_key = sha256(f"{vis}|{seqs}")[:12]
+                rec_id = f"cur-{dedupe_key}"
+                if any(r.get("id") == rec_id for r in existing):
+                    continue
+                rec: dict[str, Any] = {
+                    "id": rec_id,
+                    "time": ts,
+                    "visibility": vis,
+                    "source_event_seqs": seqs,
+                    "places": places,
+                    "text": text,
+                    "epoch": cur_epoch,
+                }
+                if batch_id:
+                    rec["batch_id"] = str(batch_id)
+                existing.append(rec)
+                written.append(dict(rec))
+            if written:
+                self._write_curated_unlocked(existing)
+            return {
+                "ok": True,
+                "status": "committed",
+                "epoch": cur_epoch,
+                "split": bool(private_rows and shared_rows),
+                "written": written,
+            }
+
+    def render_curated_summaries(
+        self,
+        *,
+        target_trust: str,
+        max_entries: int = 8,
+        max_chars: int = 1600,
+    ) -> str:
+        """Render visibility-gated curated cross-place summaries (I8 Exposure Gate)."""
+        trust = str(target_trust or "external_shared").strip()
+        if trust == "external_shared":
+            return ""
+        summaries = self.curated_summaries()
+        if not summaries:
+            return ""
+        if trust == "local_commons":
+            summaries = [s for s in summaries if s.get("visibility") == "shared"]
+        if not summaries:
+            return ""
+        budget = max(160, int(max_chars or 1600))
+        cap = max(1, int(max_entries or 8))
+        lines: list[str] = []
+        used = len(_CURATED_EXPERIENCE_HEADER) + 1
+        for rec in reversed(summaries[-cap:]):
+            ts = _format_clock(rec.get("time"))
+            vis = str(rec.get("visibility") or "shared")
+            seqs = rec.get("source_event_seqs") or []
+            seq_tag = f"seqs={seqs[0]}..{seqs[-1]}" if len(seqs) > 1 else (f"seq={seqs[0]}" if seqs else "")
+            line = f"- [{ts} | {vis}" + (f" | {seq_tag}" if seq_tag else "") + f"] {rec.get('text', '')}"
+            add = len(line) + (1 if lines else 0)
+            if used + add > budget and lines:
+                break
+            lines.append(line)
+            used += add
+        if not lines:
+            return ""
+        lines.reverse()
+        out = "\n".join([_CURATED_EXPERIENCE_HEADER, *lines])
+        return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
+
+    def render_for_providers(
+        self,
+        *,
+        for_chat: str,
+        target_trust: str,
+        providers: set[str] | frozenset[str] | list[str] | tuple[str, ...],
+        after_seq: int = 0,
+        max_entries: int = 24,
+        max_chars: int = 6000,
+    ) -> tuple[str, int]:
+        """Render experience & action-ledger sections strictly according to active Behavior Tree
+        `context_assembly` providers (`action_ledger`, `experience`, `curated_experience_shared`).
+
+        Guarantees byte-for-byte parity with `render_delta()` when matching providers are active,
+        and enforces I8 Exposure Gate unconditionally when `target_trust != 'private_owner'`."""
+        prov_set = {str(p).strip() for p in (providers or ()) if str(p).strip()}
+        include_ledger = "action_ledger" in prov_set
+        trust = str(target_trust or "external_shared").strip()
+        if trust == "private_owner":
+            include_dialogue = "experience" in prov_set or "curated_experience_shared" in prov_set
+        else:
+            include_dialogue = "curated_experience_shared" in prov_set
+        if not include_ledger and not include_dialogue:
+            return "", int(after_seq or 0)
+        return self._render_delta_core(
+            for_chat=for_chat,
+            target_trust=trust,
+            after_seq=after_seq,
+            max_entries=max_entries,
+            max_chars=max_chars,
+            include_ledger=include_ledger,
+            include_dialogue=include_dialogue,
+            include_curated=include_dialogue,
+        )
+
+    def _render_delta_core(
+        self,
+        *,
+        for_chat: str,
+        target_trust: str,
+        after_seq: int = 0,
+        max_entries: int = 24,
+        max_chars: int = 6000,
+        include_ledger: bool = True,
+        include_dialogue: bool = True,
+        include_curated: bool = True,
+    ) -> tuple[str, int]:
+        cursor = int(after_seq or 0)
+        rows = self.entries()
+        latest = max(cursor, int(rows[-1]["seq"])) if rows else cursor
+        target_chat = str(for_chat or "")
+        trust = str(target_trust or "external_shared").strip()
+        curated_sec = (
+            self.render_curated_summaries(target_trust=trust, max_entries=8, max_chars=min(1600, max(240, max_chars // 3)))
+            if include_curated
+            else ""
+        )
+        if not rows:
+            return curated_sec, cursor
+        visible = [
+            r for r in rows
+            if int(r.get("seq") or 0) > cursor
+            and _is_visible_to_chat(r, target_chat)
+            and _allowed_by_exposure_gate(r, trust)
+        ]
+        if not visible:
+            return curated_sec, latest
+        # Preserve exact chronological ordering even when upgrade backfills append older-timestamp
+        # entries with newer `seq` numbers.
+        visible.sort(key=lambda r: (float(r.get("time") or 0.0), int(r.get("seq") or 0)))
+
+        if trust == "external_shared":
+            if not include_dialogue:
+                return "", latest
+            return self._render_external_projection(visible, max_chars=max_chars), latest
+
+        # Strictly separate host-verified personal action ledger (2nd-person framing) from
+        # exposure-gated cross-place dialogue continuity.
+        budget = max(240, int(max_chars or 6000))
+        entry_cap = max(1, int(max_entries or 24))
+        self_actions = (
+            [r for r in visible if r.get("kind") in ("self_action", "maintenance")]
+            if include_ledger
+            else []
+        )
+        dialogue = (
+            [r for r in visible if r.get("kind") not in ("self_action", "maintenance")]
+            if include_dialogue
+            else []
+        )
+
+        body = ""
+        if self_actions and not dialogue:
+            body = self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget)
+        elif dialogue and not self_actions:
+            body = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
+        elif self_actions and dialogue:
+            action_full = self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget)
+            dialogue_full = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
+            if len(action_full) + 2 + len(dialogue_full) <= budget:
+                body = f"{action_full}\n\n{dialogue_full}"
+            else:
+                action_budget = min(len(action_full), max(240, int(budget * 0.4)))
+                dialogue_budget = max(240, budget - action_budget - 2)
+                action_sec = self._render_self_actions_section(
+                    self_actions, max_entries=max(1, entry_cap // 2), max_chars=action_budget
+                )
+                dialogue_sec = self._render_dialogue_section(
+                    dialogue, max_entries=entry_cap, max_chars=dialogue_budget
+                )
+                body = "\n\n".join(p for p in (action_sec, dialogue_sec) if p)
+
+        parts = [p for p in (body, curated_sec) if p]
+        out = "\n\n".join(parts)
+        if len(out) > budget:
+            out = out[: max(1, budget - 1)].rstrip() + "…"
+        return out, latest
+
     def render_delta(
         self,
         *,
@@ -862,58 +1279,18 @@ class ExperienceStream:
         max_entries: int = 24,
         max_chars: int = 6000,
     ) -> tuple[str, int]:
-        """Render unseen personal action ledger & cross-place experience entries since `after_seq`
-        for `for_chat`.
+        """Render unseen personal action ledger & exposure-gated cross-place experience entries
+        since `after_seq` for `for_chat`.
 
-        Returns `(rendered_block, latest_seq)`. Never duplicates dialogue originating in `for_chat`.
-        """
-        cursor = int(after_seq or 0)
-        rows = self.entries()
-        if not rows:
-            return "", cursor
-        latest = max(cursor, int(rows[-1]["seq"]))
-        target_chat = str(for_chat or "")
-        visible = [
-            r for r in rows
-            if int(r.get("seq") or 0) > cursor and _is_visible_to_chat(r, target_chat)
-        ]
-        if not visible:
-            return "", latest
-        # Preserve exact chronological ordering even when upgrade backfills append older-timestamp
-        # entries with newer `seq` numbers.
-        visible.sort(key=lambda r: (float(r.get("time") or 0.0), int(r.get("seq") or 0)))
-
-        trust = str(target_trust or "external_shared").strip()
-        if trust == "external_shared":
-            return self._render_external_projection(visible, max_chars=max_chars), latest
-
-        # Projection A (`private_owner` + `local_commons`): strictly separate host-verified
-        # personal action ledger (2nd-person framing) from cross-place dialogue continuity.
-        budget = max(240, int(max_chars or 6000))
-        entry_cap = max(1, int(max_entries or 24))
-        self_actions = [r for r in visible if r.get("kind") == "self_action"]
-        dialogue = [r for r in visible if r.get("kind") != "self_action"]
-
-        if self_actions and not dialogue:
-            return self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget), latest
-        if dialogue and not self_actions:
-            return self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget), latest
-
-        # Both sections present: render verbatim if both fit, otherwise split budget cleanly.
-        action_full = self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget)
-        dialogue_full = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
-        if len(action_full) + 2 + len(dialogue_full) <= budget:
-            return f"{action_full}\n\n{dialogue_full}", latest
-
-        action_budget = min(len(action_full), max(240, int(budget * 0.4)))
-        dialogue_budget = max(240, budget - action_budget - 2)
-        action_sec = self._render_self_actions_section(
-            self_actions, max_entries=max(1, entry_cap // 2), max_chars=action_budget
+        Returns `(rendered_block, latest_seq)`. Never duplicates dialogue originating in `for_chat`
+        and never leaks `private_owner`/`visibility='private'` dialogue into shared rooms (I8)."""
+        return self._render_delta_core(
+            for_chat=for_chat,
+            target_trust=target_trust,
+            after_seq=after_seq,
+            max_entries=max_entries,
+            max_chars=max_chars,
+            include_ledger=True,
+            include_dialogue=True,
+            include_curated=True,
         )
-        dialogue_sec = self._render_dialogue_section(
-            dialogue, max_entries=entry_cap, max_chars=dialogue_budget
-        )
-        out = "\n\n".join(p for p in (action_sec, dialogue_sec) if p)
-        if len(out) > budget:
-            out = out[: max(1, budget - 1)].rstrip() + "…"
-        return out, latest

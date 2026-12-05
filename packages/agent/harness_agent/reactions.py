@@ -80,8 +80,14 @@ CONTEXT_PROVIDERS = (
     "tree_outline",
     "place_verbs",
     "plan_contract",
+    "action_ledger",
+    "experience",
+    "curated_experience_shared",
+    "open_commitments",
+    "open_commitments_shared",
+    "shadow_habits",
 )
-# Providers restricted by L4 safety boundary when `chat_others == True` (Theorem 3.1 defense-in-depth).
+# Providers restricted by L4 safety boundary when `chat_others == True` (Theorem 3.1 + I8 defense-in-depth).
 PRIVATE_CONTEXT_PROVIDERS = frozenset({
     "wake_envelope",
     "budget",
@@ -91,6 +97,9 @@ PRIVATE_CONTEXT_PROVIDERS = frozenset({
     "places",
     "norms",
     "tree_outline",
+    "experience",
+    "open_commitments",
+    "shadow_habits",
 })
 
 # Canonical core facts documented for convenience; Blackboard fact paths are open-ended
@@ -150,6 +159,11 @@ FACTS = (
     "idle_settled",
     "fault_backoff_active",
     "idle_backoff_ok",
+    "context_fill_ratio",
+    "compacting",
+    "compact_backoff_ok",
+    "uncurated_experience",
+    "habit_evidence_ready",
 )
 
 PROTECTED_EVENTS = frozenset({
@@ -201,7 +215,6 @@ _LEGACY_BUILTIN_MAP = {
 _LEGACY_DROPPED_SLOTS = frozenset({
     "midnight_reset",
     "morning_brief",
-    "context_assembly",
     "ctx_private",
     "ctx_learned",
     "learned_reactive",
@@ -1273,7 +1286,7 @@ class Tree:
                 do = row.get("do")
                 is_inject = isinstance(do, dict) and "inject" in do
                 if old_under in ("context_assembly", "ctx_private", "ctx_learned") or (is_inject and old_under in (None, "learned_reactive", "learned_proactive")):
-                    parent = "root"
+                    parent = "context_assembly" if "context_assembly" in disk_nodes else "root"
                     order = next_ctx_order
                     next_ctx_order += 10.0
                 elif old_under == "learned_reactive":
@@ -2368,7 +2381,7 @@ class Tree:
                     raise ValueError(f"after={after!r} names no node in the tree")
                 parent = ref.get("parent")
             elif isinstance(do, dict) and "inject" in do:
-                parent = "root"
+                parent = "context_assembly" if _lookup("context_assembly") is not None else "root"
             else:
                 parent = "dispatch"
 

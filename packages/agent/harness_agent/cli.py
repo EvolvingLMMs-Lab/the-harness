@@ -39,7 +39,7 @@ from . import state
 from .state import Identity, IdentityError
 from .session import Session
 
-COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact")
+COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "memory", "chats", "queue", "stop", "compact", "doctor", "upgrade")
 # Taking it with you (take.py).
 TAKE = ("share", "adopt", "backup", "restore", "retire", "unretire", "import")
 COMMANDS += TAKE
@@ -161,6 +161,12 @@ def _parser(prog: str = "the-harness ghost"):
     delete.add_argument("id")
     delete.add_argument("--yes", action="store_true", help="do not ask")
     commands.add_parser("memory", parents=[common], help="its memory entries")
+    commands.add_parser("doctor", parents=[common], help="check Behavior Tree and state schema health")
+    up = commands.add_parser("upgrade", parents=[common], help="upgrade or roll back Behavior Tree schema")
+    up_mode = up.add_mutually_exclusive_group()
+    up_mode.add_argument("--dry-run", action="store_true", help="preview changes without writing")
+    up_mode.add_argument("--apply", action="store_true", help="apply lossless upgrade with immutable backup")
+    up_mode.add_argument("--rollback", metavar="BACKUP_ID", help="restore byte-for-byte from a pre-upgrade backup")
     _take_parsers(commands, common)
     chat = argparse.ArgumentParser(prog=prog, parents=[top, dialogue])
     chat.add_argument("--show-memory", action="store_true", help=argparse.SUPPRESS)
@@ -223,6 +229,56 @@ def _print(args, value, text):
 
 def _run(args):
     command = args.command
+    if command == "doctor":
+        from . import migration
+
+        identity = open_identity(args.identity)
+        report = migration.doctor(identity)
+        lines = [
+            f"{report['identity']}  status={report['status']}  schema={report['schema_version']}  custom={report['custom_node_count']}",
+        ]
+        if report["missing_planes"]:
+            lines.append("missing planes: " + ", ".join(report["missing_planes"]))
+        if report["missing_nodes"]:
+            lines.append("missing nodes: " + ", ".join(report["missing_nodes"]))
+        if report["misplaced_context_nodes"]:
+            lines.append("misplaced context nodes: " + ", ".join(report["misplaced_context_nodes"]))
+        if report["ambiguous_selector_nodes"]:
+            lines.append("pending review selector nodes: " + ", ".join(x["node"] for x in report["ambiguous_selector_nodes"]))
+        if report["backups"]:
+            lines.append("backups: " + ", ".join(b["backup_id"] for b in report["backups"]))
+        _print(args, report, "\n".join(lines))
+        return 0
+    if command == "upgrade":
+        from . import migration
+
+        identity = open_identity(args.identity)
+        try:
+            if args.rollback:
+                res = migration.rollback(identity, args.rollback)
+                _print(args, res, f"✓ rolled back {res['identity']} to {res['backup_id']} ({len(res['restored_files'])} files, sha256 verified)")
+                return 0
+            dry = not bool(args.apply)
+            res = migration.upgrade(identity, dry_run=dry)
+            if dry:
+                _print(
+                    args,
+                    res,
+                    f"dry-run {res['identity']}: changed={res['changed']} added={len(res['added_nodes'])} "
+                    f"moved={len(res['moved_nodes'])} custom={len(res['preserved_custom_nodes'])} "
+                    f"selector_ok={res['selector_equivalent']} parity_ok={res['render_parity_ok']}",
+                )
+            else:
+                _print(
+                    args,
+                    res,
+                    f"✓ upgraded {res['identity']} ({res['schema_version']}) added={len(res['added_nodes'])} "
+                    f"moved={len(res['moved_nodes'])} backup={res.get('backup_id', 'none')}",
+                )
+            return 0
+        except ValueError as error:
+            print(f"the-harness agent upgrade: {error}", file=sys.stderr)
+            return 2
     if command == "new":
         from . import presets
 
