@@ -1991,8 +1991,10 @@ class Chat(Commands):
 
         def run():
             try:
+                from ..core.procs import hidden_window_kwargs
+
                 done = subprocess.run(line, shell=True, capture_output=True, text=True, encoding=locale.getpreferredencoding(False),
-                                      errors="replace", timeout=600)
+                                      errors="replace", timeout=600, **hidden_window_kwargs())
                 output = (done.stdout + done.stderr).rstrip() + ("" if done.returncode == 0 else f"\n(exit {done.returncode})")
             except subprocess.TimeoutExpired:
                 output = "(stopped after 600 s)"

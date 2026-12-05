@@ -267,8 +267,10 @@ def signed_in(path: str, agent) -> bool | None:
     if not agent.status:
         return None
     try:
+        from harness.core.procs import hidden_window_kwargs
+
         ran = subprocess.run([path, *agent.status], capture_output=True, timeout=20, stdin=subprocess.DEVNULL,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                             **hidden_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return None
     return ran.returncode == 0

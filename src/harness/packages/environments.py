@@ -42,7 +42,7 @@ import time
 import tomllib
 
 from ..core import format as formats
-from ..core.procs import file_lock, service_environment
+from ..core.procs import file_lock, hidden_window_kwargs, service_environment
 from ..paths import ROOT, home, third_party
 
 
@@ -176,7 +176,7 @@ def _git(*args, cwd=None, log=None):
     # Large files in git LFS (images of READMEs, sample data) are not code: never fetched.
     base = service_environment(log=(lambda line: log.write(line + "\n")) if log else None)
     result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
-                            env={**base, "GIT_LFS_SKIP_SMUDGE": "1"})
+                            env={**base, "GIT_LFS_SKIP_SMUDGE": "1"}, **hidden_window_kwargs())
     if log:
         log.write(f"$ git {' '.join(args)}\n{result.stdout}{result.stderr}")
     if result.returncode != 0:
@@ -427,7 +427,8 @@ def _install(environment: Environment, out, *, log=lambda message: None) -> None
         out.write(f"$ {' '.join(argv)}\n")
         out.flush()
         start = out.tell()
-        result = subprocess.run(argv, cwd=cwd, env=env or run_env, stdout=out, stderr=subprocess.STDOUT)
+        result = subprocess.run(argv, cwd=cwd, env=env or run_env, stdout=out, stderr=subprocess.STDOUT,
+                                **hidden_window_kwargs())
         if result.returncode != 0:
             raise _InstallFailure(f"{argv[0]} {' '.join(argv[1:4])} ...", result.returncode, _output_tail(out, start))
 

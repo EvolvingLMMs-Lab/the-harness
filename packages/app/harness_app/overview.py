@@ -12,13 +12,14 @@ Combines real existing backend state for a chat into a single collapsible Overvi
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import threading
 import time
+
+from harness.sdk import hidden_window_kwargs
 
 _PR_CACHE_TTL = 60.0
 _PR_CACHE: dict[str, tuple[float, list[dict]]] = {}
@@ -48,7 +49,6 @@ def _truthy(val) -> bool:
 
 
 def _git_quick(folder: Path, *args: str, timeout: float = 2.5) -> subprocess.CompletedProcess | None:
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         return subprocess.run(
             ["git", "-C", str(folder), *args],
@@ -58,7 +58,7 @@ def _git_quick(folder: Path, *args: str, timeout: float = 2.5) -> subprocess.Com
             errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,
-            **flags,
+            **hidden_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -161,7 +161,6 @@ def _cached_git_info(folder: Path | None, *, force: bool = False) -> tuple[dict,
 def _fetch_prs_sync(folder: Path) -> list[dict]:
     if not shutil.which("gh"):
         return []
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         res = subprocess.run(
             ["gh", "pr", "list", "--limit", "20", "--json", "number,title,state,isDraft,url,headRefName"],
@@ -172,7 +171,7 @@ def _fetch_prs_sync(folder: Path) -> list[dict]:
             errors="replace",
             timeout=4.0,
             stdin=subprocess.DEVNULL,
-            **flags,
+            **hidden_window_kwargs(),
         )
         if res.returncode != 0 or not res.stdout.strip():
             return []

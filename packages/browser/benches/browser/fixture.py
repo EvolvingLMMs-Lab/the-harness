@@ -12,7 +12,7 @@ import sys
 import time
 import tomllib
 
-from harness.sdk import sha256
+from harness.sdk import hidden_window_kwargs, sha256
 
 
 PYTHON = "/opt/fixture-python/bin/python"
@@ -223,7 +223,7 @@ def observe(config, actions, root, budget):
         (root / "dev" / device).touch()
     budget.remaining(reserve=1)
     process = subprocess.Popen(_command(root), env=env, stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, **hidden_window_kwargs())
     try:
         while True:
             try:

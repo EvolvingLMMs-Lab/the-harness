@@ -601,10 +601,11 @@ def harness_window(window) -> bool:
 
 def _run(command, seconds=2.0):
     import subprocess
+    from harness.sdk import hidden_window_kwargs
 
     try:
         return subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=seconds).stdout.strip()
+                              errors="replace", timeout=seconds, **hidden_window_kwargs()).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
 

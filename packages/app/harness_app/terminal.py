@@ -352,12 +352,13 @@ class TerminalSession:
                 return
             except Exception:
                 self._conpty = None
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            from harness.sdk import hidden_window_kwargs
+
             pipe_cmd = [shutil.which("cmd.exe") or "cmd.exe"]
             self.shell = Path(pipe_cmd[0]).name
             self._proc = subprocess.Popen(
                 pipe_cmd, cwd=self.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, bufsize=0, creationflags=flags,
+                stderr=subprocess.STDOUT, bufsize=0, **hidden_window_kwargs(),
             )
             threading.Thread(target=self._read_pipe, name=f"pipe-{self.id}", daemon=True).start()
             return

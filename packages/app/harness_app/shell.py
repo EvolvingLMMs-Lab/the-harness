@@ -140,9 +140,10 @@ def focus() -> bool:
     shell = find()
     if shell is None:
         return False
+    flags = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if os.name == "nt" else {}
     try:
         done = subprocess.run([str(shell), "--focus"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=10)
+                              stderr=subprocess.DEVNULL, timeout=10, **flags)
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0

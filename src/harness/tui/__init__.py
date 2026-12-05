@@ -15,6 +15,7 @@ from importlib import metadata
 import subprocess
 import sys
 
+from ..core.procs import hidden_window_kwargs
 from ..packages import environments
 
 LIBRARIES = ["prompt_toolkit==3.0.52", "rich==15.0.0"]
@@ -52,7 +53,8 @@ def load(*, log=print) -> None:
     env = environments.on_first_use(environment(), "prompt_toolkit and rich for the terminal chat", log=log)
     packages = subprocess.run([str(env.python), "-I", "-X", "utf8", "-c",
                                "import sysconfig; print(sysconfig.get_path('purelib'))"],
-                              capture_output=True, encoding="utf-8", check=True).stdout.strip()
+                              capture_output=True, encoding="utf-8", check=True,
+                              **hidden_window_kwargs()).stdout.strip()
     # The managed versions must precede incompatible importable libraries in the
     # host interpreter. Appending would leave the incompatible copies selected.
     sys.path.insert(0, packages)

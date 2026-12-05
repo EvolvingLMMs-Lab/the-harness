@@ -50,7 +50,7 @@ import re
 import secrets
 import shutil
 
-from harness.sdk import pid_alive
+from harness.sdk import hidden_window_kwargs, pid_alive
 import signal
 import socket
 import subprocess
@@ -314,7 +314,7 @@ class VM:
                    "programs": programs(self.system), "user": self.settings.get("vm_user") or "admin",
                    "password": os.environ.get(OVERRIDES["password"]) or "admin",
                    "helper": helper_path() if self.hypervisor == "vz" else None}
-        flags = {"creationflags": 0x08000000 | 0x00000200} if self.system == "win32" else {"start_new_session": True}
+        flags = hidden_window_kwargs(new_process_group=True) if self.system == "win32" else {"start_new_session": True}
         log = open(directory / "guard.log", "ab")
         try:
             self._guard = subprocess.Popen([sys.executable, "-m", "harness_computer.desktop.vm"], stdin=subprocess.PIPE,
@@ -590,7 +590,8 @@ def _alive(pid: int) -> bool:
 def _kill_tree(process) -> None:
     try:
         if sys.platform == "win32":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=15)
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=15,
+                           **hidden_window_kwargs())
         else:
             os.killpg(process.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -760,7 +761,8 @@ def _start_qemu(request: dict, directory: Path, children: list) -> dict:
     if disk["format"] != "iso":
         layer = str(directory / "disk.qcow2")
         made = subprocess.run([found["qemu_img"], "create", "-q", "-f", "qcow2", "-b", disk["path"], "-F",
-                               disk["format"], layer], capture_output=True, encoding="utf-8", errors="replace")
+                               disk["format"], layer], capture_output=True, encoding="utf-8", errors="replace",
+                              **hidden_window_kwargs())
         if made.returncode:
             raise RuntimeError(f"qemu-img could not layer {disk['path']}: {made.stderr.strip()}")
     firmware = _firmware(found["qemu"], directory) if disk.get("firmware") == "efi" else None
@@ -771,7 +773,7 @@ def _start_qemu(request: dict, directory: Path, children: list) -> dict:
     command = qemu_command(found["qemu"], disk, layer, request["size"], request["memory"], request["cpus"],
                            request["accel"], accelerator_name, qmp, firmware)
     log = open(directory / "qemu.log", "ab")
-    flags = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+    flags = hidden_window_kwargs() if sys.platform == "win32" else {}
     if sys.platform.startswith("linux"):
         # QEMU ends with its guard however the guard ends (the job object's part on Linux).
         flags["preexec_fn"] = _end_with_parent

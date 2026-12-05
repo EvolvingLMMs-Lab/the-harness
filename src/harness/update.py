@@ -177,8 +177,10 @@ def main(arguments=None) -> int:
     if subprocess.run(command).returncode != 0:
         return 1
     # The new version's own process: it knows which package versions work with it.
+    from .core.procs import hidden_window_kwargs
+
     after = subprocess.run([sys.executable, "-c", "import harness; print(harness.__version__)"], capture_output=True,
-                           text=True).stdout.strip() or before
+                           text=True, **hidden_window_kwargs()).stdout.strip() or before
     print(f"+ the-harness install --update", flush=True)
     packages = subprocess.run([sys.executable, "-m", "harness", "install", "--update"]).returncode
     try:

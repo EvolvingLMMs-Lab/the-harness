@@ -17,9 +17,13 @@ POWERSHELL_IMAGE = ("$f = Get-Clipboard -Format FileDropList; if ($f) { 'file:' 
                     "[System.Drawing.Imaging.ImageFormat]::Png); 'saved' }")
 
 
+from ..core.procs import hidden_window_kwargs
+
+
 def _run(command, *, text=None, timeout=15):
     return subprocess.run(command, input=text, capture_output=True, timeout=timeout,
-                          **({"encoding": "utf-8"} if text is not None else {}))
+                          **({"encoding": "utf-8"} if text is not None else {}),
+                          **hidden_window_kwargs())
 
 
 def copier(platform=None, environ=None):

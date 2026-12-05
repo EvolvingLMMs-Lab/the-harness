@@ -1024,7 +1024,8 @@ def _default_spawn(target: str, port: int | None) -> subprocess.Popen:
     if port:
         cmd += ["-p", str(port)]
     cmd += [target, _REMOTE_BOOTSTRAP]
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    from .procs import hidden_window_kwargs
+
     return subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -1034,7 +1035,7 @@ def _default_spawn(target: str, port: int | None) -> subprocess.Popen:
         encoding="utf-8",
         errors="replace",
         bufsize=1,
-        **flags,
+        **hidden_window_kwargs(),
     )
 
 

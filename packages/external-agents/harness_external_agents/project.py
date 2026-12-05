@@ -4,14 +4,14 @@ import os
 from pathlib import Path
 import subprocess
 
-from harness.sdk import home
+from harness.sdk import hidden_window_kwargs, home
 
 
 def git(directory, *arguments, codes=(0,)):
     environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     result = subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-C", str(directory), *arguments],
                             capture_output=True, encoding="utf-8", errors="replace", env=environment, timeout=30,
-                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                            **hidden_window_kwargs())
     if result.returncode not in codes:
         raise ValueError(result.stderr.strip() or f"git {arguments[0]} failed")
     return result.stdout

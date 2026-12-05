@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 
+from ..core.procs import hidden_window_kwargs
 from . import archive
 from .versions import check_range
 
@@ -140,7 +141,7 @@ def _git(source: Source, into: Path, timeout: float, log) -> tuple[Path, str]:
 
     def run(*args, cwd=None):
         result = subprocess.run([git, *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
-                                timeout=timeout)
+                                timeout=timeout, **hidden_window_kwargs())
         if result.returncode:
             raise ValueError(f"git {args[0]} failed: {(result.stderr or result.stdout).strip()[-300:]}")
         return result.stdout.strip()

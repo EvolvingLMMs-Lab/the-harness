@@ -32,8 +32,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 
-from harness.core.procs import file_lock
-from harness.sdk import atomic_write
+from harness.sdk import atomic_write, file_lock, hidden_window_kwargs
 
 FORMAT = 8
 
@@ -107,6 +106,7 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
                 capture_output=True,
                 timeout=5,
                 check=False,
+                **hidden_window_kwargs(),
             )
         except Exception:
             pass
@@ -150,7 +150,7 @@ def _run_git(
         "env": env,
     }
     if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        popen_kwargs.update(hidden_window_kwargs(new_process_group=True))
     else:
         popen_kwargs["start_new_session"] = True
     proc = subprocess.Popen(cmd, **popen_kwargs)

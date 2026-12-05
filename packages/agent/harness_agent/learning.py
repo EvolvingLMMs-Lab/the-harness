@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from harness.sdk import SpendingLimit, atomic_write
+from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs
 from .chats import MAIN
 from .state import ENTRY_CHARS, read, save
 
@@ -210,7 +210,7 @@ def run_test(code, test, *, name=None, folder=None) -> dict:
         started = time.time()
         try:
             done = subprocess.run([sys.executable, "-E", "-s", "check.py"], cwd=root, capture_output=True, text=True,
-                                  timeout=TEST_SECONDS, encoding="utf-8", errors="replace")
+                                  timeout=TEST_SECONDS, encoding="utf-8", errors="replace", **hidden_window_kwargs())
             ok, output = done.returncode == 0, (done.stdout + done.stderr)[-2000:]
         except subprocess.TimeoutExpired:
             ok, output = False, "the test ran out of time"

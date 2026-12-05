@@ -9,6 +9,7 @@ import threading
 from time import time
 
 from . import atomic_write, sha256
+from .procs import hidden_window_kwargs
 
 
 def write_json(path: Path, data) -> None:
@@ -20,7 +21,7 @@ def git_revision(root) -> dict:
     each None where git cannot say (no git, not a checkout)."""
     def git(*args):
         result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, encoding="utf-8",
-                                errors="replace")
+                                errors="replace", **hidden_window_kwargs())
         return result.stdout.strip() if result.returncode == 0 else None
     try:
         commit, status = git("rev-parse", "HEAD"), git("status", "--porcelain")

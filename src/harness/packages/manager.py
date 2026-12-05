@@ -29,7 +29,7 @@ import tempfile
 import threading
 
 from ..core import tree_hash
-from ..core.procs import file_lock
+from ..core.procs import file_lock, hidden_window_kwargs
 from ..paths import data as data_dir
 from . import archive, sources, state
 from .addons import find_skills
@@ -619,7 +619,8 @@ class Packages:
             interpreter = python() if callable(python) else python
             result = subprocess.run([interpreter or sys.executable, "-X", "utf8", "-m", "pip", "install", "--quiet",
                                      "--disable-pip-version-check", "--target", str(path.parent / ".deps"), *wanted],
-                                    capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=1800,
+                                    **hidden_window_kwargs())
             if result.returncode:
                 shutil.rmtree(path.parent / ".deps", ignore_errors=True)
                 raise ValueError(f"{path.parent.name}: its requirements did not install: "

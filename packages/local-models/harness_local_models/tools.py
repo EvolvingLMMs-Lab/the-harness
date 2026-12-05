@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 
+from harness.sdk import hidden_window_kwargs
 from harness_local_models import deploy as deploys
 from harness_local_models.supervisor import status
 
@@ -18,7 +19,7 @@ def gpus() -> list[dict] | None:
     try:
         proc = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.used,memory.total",
                                "--format=csv,noheader,nounits"], check=False, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=20)
+                              errors="replace", timeout=20, **hidden_window_kwargs())
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:

@@ -34,7 +34,7 @@ import time
 from types import SimpleNamespace
 
 from harness.sdk import (KERNEL_PYTHON_ENV, ROOT, RemoteEnvironment, atomic_write, file_lock, format as formats,
-                         free_ports, python_path, scripted_models, sha256, toml_dumps, version)
+                         free_ports, hidden_window_kwargs, python_path, scripted_models, sha256, toml_dumps, version)
 from harness_eval.bench import bench_table, load_bench
 from harness_eval.run import run_program_episode
 from harness_eval.runs import RUNNING, inspect_suite, running_entry, running_processes
@@ -143,7 +143,7 @@ def _own_group() -> dict:
     (POSIX), or, on Windows, where a process without a console cannot signal another, a
     stdin it serves until it closes (`harness serve --exit-with-stdin`)."""
     if os.name == "nt":
-        return {"stdin": subprocess.PIPE, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        return {"stdin": subprocess.PIPE, **hidden_window_kwargs(new_process_group=True)}
     return {"start_new_session": True}
 
 
