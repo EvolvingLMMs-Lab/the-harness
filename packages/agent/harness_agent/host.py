@@ -810,7 +810,8 @@ def new_chat(server, body):
             found.chats.update(chat, mode=body["mode"])
         if body.get("model") or body.get("effort") or body.get("model_options"):
             found.chat_change(chat, "model", model=body.get("model"),
-                              effort=body.get("effort"), model_options=body.get("model_options"))
+                              effort=body.get("effort"), model_options=body.get("model_options"),
+                              emit_event=False)
         if target_place:
             found.work_in(chat, target_place, body.get("isolation"),
                           base_branch=body.get("base_branch"), worktree_path=body.get("worktree_path"))
@@ -1079,6 +1080,7 @@ def settings(server, body):
                 spaces[place]["proactive"] = value
             identity.set_section("spaces", {name: row for name, row in spaces.items() if row})
         else:
+            prev_model = identity.model_entry() if (section, key) == ("agent", "model") else None
             try:
                 identity.set_setting(key, value, section)
                 if (section, key) == ("agent", "workspace_path"):
@@ -1089,6 +1091,15 @@ def settings(server, body):
                             old_main.close()
                         except Exception:
                             pass
+                elif (section, key) == ("agent", "model"):
+                    new_model = identity.model_entry()
+                    if new_model != prev_model:
+                        found.notify_model_changed(
+                            "main",
+                            old_model=prev_model,
+                            new_model=new_model,
+                            change_scope="identity",
+                        )
             except ValueError as error:
                 spec = (settings_schema.get(section) or {}).get(key)
                 raise Problem(str(error), "" if spec is None else

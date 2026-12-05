@@ -56,6 +56,8 @@ TRACE_SNAPSHOT_FACTS = (
     "room_addressed",
     "room_addressed_other",
     "room_from_owner",
+    "context_fill_ratio",
+    "context_fill_source",
 )
 
 # Unchanged builtin dispatch containers whose gate facts are historically implied when replaying

@@ -570,11 +570,12 @@ class Life:
             return problems.explain(error)
         return onboarding.refused(entry, onboarding.source_name(entry["provider"]), error)
 
-    def compact(self, chat, instructions="", *, wait=True, timeout=600):
+    def compact(self, chat, instructions="", *, wait=True, timeout=600, how: str = "manual"):
         """Compact a chat's context now, in its turn: what was said before its last messages
         becomes a summary the model goes on from (`instructions`: what the summary should
         keep). With `wait` {compacted, messages, summary}; else {queued, chat}."""
-        job = Job("compact", self._chat(chat), instructions=str(instructions or ""), queued=self.clock())
+        job = Job("compact", self._chat(chat), instructions=str(instructions or ""),
+                  how=str(how or "manual"), queued=self.clock())
         self._submit(job)
         if wait:
             job.done.wait(timeout)
@@ -1599,7 +1600,7 @@ class Life:
 
     def chat_change(self, chat, action, *, title=None, model=None, effort=None, model_options=None,
                     place=None, isolation=None, base_branch=None, worktree_path=None,
-                    mode=None, seq=None, restore_files=False):
+                    mode=None, seq=None, restore_files=False, emit_event: bool = True):
         """What the owner does to a chat in the list: rename (to `title`), pin, unpin,
         archive, unarchive, delete, rewind (to before `seq`, optionally restoring its git checkpoint),
         place (work_in: where a chat the owner started works), mode (plan, ask, auto or full),
@@ -1653,8 +1654,9 @@ class Life:
         elif action == "model":
             from harness.sdk import data, model_list
 
+            default_entry_key = self.identity.model_entry()
             try:
-                entry = model_list.select(data(), str(model) if model else self.identity.model_entry(), native=True)
+                entry = model_list.select(data(), str(model) if model else default_entry_key, native=True)
             except ValueError as error:
                 raise Problem(str(error), "the model list has the entries (the-harness model, Settings > Model)",
                               code="no_model") from None
@@ -1668,9 +1670,36 @@ class Life:
                 raise Problem(str(error), "choose one of the model's declared option values",
                               code="no_model_option") from None
             target = self._chat(chat)
-            self.chats.update(target, model=(entry["id"] if entry and model else None),
-                              effort=effort or None, model_options=clean_options or None)
+            prev_meta = dict(self.chats.meta(target))
+            default_resolved = default_entry_key
+            if not prev_meta.get("model") or not model:
+                if not model and entry and entry.get("id"):
+                    default_resolved = entry["id"]
+                else:
+                    try:
+                        def_entry = model_list.select(data(), default_entry_key, native=True)
+                        if def_entry and def_entry.get("id"):
+                            default_resolved = def_entry["id"]
+                    except ValueError:
+                        pass
+            old_model = prev_meta.get("model") or default_resolved
+            old_effort = prev_meta.get("effort") or None
+            old_options = prev_meta.get("model_options") or None
+            stored_model = entry["id"] if entry and model else None
+            new_model = stored_model or default_resolved
+            new_effort = effort or None
+            new_options = clean_options or None
+            self.chats.update(target, model=stored_model, effort=new_effort, model_options=new_options)
             self.chats.notify(target)
+            if emit_event and (old_model != new_model or old_effort != new_effort or old_options != new_options):
+                self.notify_model_changed(
+                    target,
+                    old_model=old_model,
+                    new_model=new_model,
+                    old_effort=old_effort,
+                    new_effort=new_effort,
+                    change_scope="chat",
+                )
         elif action in ("pin", "unpin"):
             self.chats.pin(chat, action == "pin")
         elif action in ("archive", "unarchive"):
@@ -1722,6 +1751,8 @@ class Life:
                     self._maybe_orient()
                 elif item[0] == "turn_settled":
                     self._handle_turn_settled(item[1], item[2])
+                elif item[0] == "internal_event":
+                    self._handle_internal_event(item[1], item[2])
                 elif item[0] == "chat_quiet":
                     q_chat = item[1]
                     if not self.paused and q_chat in self.learning.reviews and q_chat not in self.busy:
@@ -2060,6 +2091,8 @@ class Life:
         "commons.file_updated",
         "room.handoff",
         "skill.escalated",
+        "session.model_changed",
+        "session.compacted",
     })
 
     def _event_scope(self, place, kind: str, entry: dict) -> str:
@@ -3168,6 +3201,13 @@ class Life:
             return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
         if kind == "turn.settled":
             return "continuing my train of thought"
+        if kind == "session.model_changed":
+            old_m = data.get("old_model") or "default"
+            new_m = data.get("new_model") or "default"
+            return f"model changed from {old_m} to {new_m}"
+        if kind == "session.compacted":
+            how = data.get("how") or ("acp_inferred_drop" if data.get("inferred") else "compacted")
+            return f"session context compacted ({how})"
         wake_cfg = (taken.get("answer") or {}).get("wake")
         if isinstance(wake_cfg, dict) and wake_cfg.get("settle_on_quiet") and event is None:
             return "open quiet time"
@@ -3291,7 +3331,13 @@ class Life:
             if event and event.get("kind") == "calendar.due" and data.get("id"):
                 extra["entry"] = data["id"]
             if isinstance(event, dict) and (
-                event.get("kind") in ("turn.settled", "skill.escalated", "intention.due")
+                event.get("kind") in (
+                    "turn.settled",
+                    "skill.escalated",
+                    "intention.due",
+                    "session.model_changed",
+                    "session.compacted",
+                )
                 or (event.get("own") and event.get("kind") == "folder.changed")
             ):
                 extra["trigger_events"] = [event]
@@ -3345,6 +3391,88 @@ class Life:
     def _route_waiting(self, chat) -> None:
         for event in list(self.waiting.get(chat) or ()):
             self._route(chat, event)
+
+    def _emit_internal_event(
+        self,
+        chat: str,
+        kind: str,
+        data: dict | None = None,
+        *,
+        place: str | None = None,
+    ) -> dict | None:
+        """Thread-safely enqueue an internal host lifecycle BT event (`scope='internal'`, `own=False`)
+        for asynchronous evaluation on the `_loop` thread without blocking HTTP or worker threads."""
+        if self.closing.is_set() or self.paused:
+            return None
+        target = chat or MAIN
+        resolved_place = place
+        if resolved_place is None:
+            try:
+                resolved_place = self.chats.meta(target).get("place")
+            except Exception:
+                resolved_place = None
+        ev: dict = {
+            "kind": str(kind),
+            "scope": "internal",
+            "own": False,
+            "chat": target,
+            "time": self.clock(),
+            **({"place": resolved_place} if resolved_place else {}),
+            "data": dict(data or {}),
+        }
+        self.inbox.put(("internal_event", target, ev))
+        return ev
+
+    def _handle_internal_event(self, chat: str, event: dict) -> dict | None:
+        """Route a queued internal lifecycle event (`session.model_changed`, `session.compacted`, etc.)
+        through the Behavior Tree on the `_loop` thread (`scope='internal'` never hits `unhandled_world`)."""
+        if self.closing.is_set() or self.paused:
+            return None
+        return self._route(chat, event)
+
+    def notify_model_changed(
+        self,
+        chat: str,
+        *,
+        old_model: str | None,
+        new_model: str | None,
+        old_effort: str | None = None,
+        new_effort: str | None = None,
+        change_scope: str = "chat",
+    ) -> dict | None:
+        """Reset affected ACP compaction baselines and emit internal BT event `session.model_changed`."""
+        target = chat or MAIN
+        if change_scope == "identity":
+            for cid, sess in list(self.sessions.items()):
+                try:
+                    if not self.chats.meta(cid).get("model"):
+                        sess.reset_compaction_baseline()
+                except Exception:
+                    pass
+        else:
+            live_sess = self.sessions.get(target)
+            if live_sess is not None and callable(getattr(live_sess, "reset_compaction_baseline", None)):
+                live_sess.reset_compaction_baseline()
+        return self._emit_internal_event(
+            target,
+            "session.model_changed",
+            {
+                "chat": target,
+                "change_scope": str(change_scope or "chat"),
+                "old_model": old_model,
+                "new_model": new_model,
+                "old_effort": old_effort,
+                "new_effort": new_effort,
+            },
+        )
+
+    def _emit_session_compacted(self, chat: str, payload: dict) -> dict | None:
+        """Emit internal BT event `session.compacted` (`scope='internal'`, `own=False`) after
+        explicit compaction or inferred ACP silent self-compaction."""
+        target = chat or MAIN
+        data = dict(payload or {})
+        data.setdefault("chat", target)
+        return self._emit_internal_event(target, "session.compacted", data)
 
     def _emit_turn_settled(self, chat: str, source: str) -> None:
         """Enqueue a pure causal `turn.settled` event after a substantive turn in `main`
@@ -4882,6 +5010,7 @@ class Life:
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)
             session.on_live_step = lambda step, chat=chat: self._set_live_step(chat, step)
             session.on_trace_step = self.task_rows(chat)
+            session.on_compacted = lambda payload, chat=chat: self._emit_session_compacted(chat, payload)
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
             session.approval_handler = self._session_approval(chat, row)
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
@@ -5322,6 +5451,7 @@ class Life:
                     "model",
                     model=req.get("model"),
                     effort=req.get("effort"),
+                    emit_event=False,
                 )
             if target_place:
                 self.work_in(
@@ -8062,9 +8192,22 @@ class Life:
                                     compacted_ok = False
                                     if session is not None and hasattr(session, "compact"):
                                         try:
-                                            comp_res = session.compact(
+                                            compact_fn = session.compact
+                                            sig_target = getattr(compact_fn, "side_effect", None)
+                                            sig_target = sig_target if callable(sig_target) else compact_fn
+                                            compact_kw = {}
+                                            try:
+                                                compact_params = inspect.signature(sig_target).parameters
+                                                if "how" in compact_params or any(
+                                                    p.kind == inspect.Parameter.VAR_KEYWORD for p in compact_params.values()
+                                                ):
+                                                    compact_kw["how"] = "wake_overflow"
+                                            except (TypeError, ValueError):
+                                                pass
+                                            comp_res = compact_fn(
                                                 "Emergency context compaction after context-length overflow; "
-                                                "preserve active goals, decisions, and unresolved work."
+                                                "preserve active goals, decisions, and unresolved work.",
+                                                **compact_kw,
                                             )
                                             compacted_ok = bool(isinstance(comp_res, dict) and comp_res.get("compacted"))
                                         except Exception:
@@ -8921,7 +9064,22 @@ class Life:
         session.authority = self.levels[chat]
         if job.kind == "compact":
             try:
-                return {**session.compact(job.data.get("instructions") or ""), "chat": chat}
+                compact_fn = session.compact
+                sig_target = getattr(compact_fn, "side_effect", None)
+                sig_target = sig_target if callable(sig_target) else compact_fn
+                compact_kw = {}
+                try:
+                    compact_params = inspect.signature(sig_target).parameters
+                    if "how" in compact_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in compact_params.values()
+                    ):
+                        compact_kw["how"] = str(job.data.get("how") or "manual")
+                except (TypeError, ValueError):
+                    pass
+                return {
+                    **compact_fn(job.data.get("instructions") or "", **compact_kw),
+                    "chat": chat,
+                }
             except Interrupted as stopped:
                 return {"interrupted": str(stopped), "compacted": False, "chat": chat}
         turn_row = self.chats.record(chat, "turn_started", job=job.id, whose=session.whose)

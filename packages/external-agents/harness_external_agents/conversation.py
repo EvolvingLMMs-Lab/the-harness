@@ -400,6 +400,10 @@ class AcpConversationRun:
         self._history_seeded = False
         self._window: int | None = _parse_pos_int((self._backend_session or {}).get("window"))
         self._context_used: int | None = _parse_nonneg_int((self._backend_session or {}).get("context_used"))
+        self._compaction_baseline_used: int | None = None
+        self._compaction_baseline_session_id: str | None = None
+        self._explicit_compacting: bool = False
+        self._usage_update_seq: int = 0
         self._cost: float = float((self._backend_session or {}).get("cost") or 0.0)
         self._in_turn = False
         self._cancelling = False
@@ -503,7 +507,15 @@ class AcpConversationRun:
 
     # -- SharedAcpPeer callbacks ---------------------------------------------------------
 
+    def reset_compaction_baseline(self) -> None:
+        """Reset inferred-compaction tracking baseline (e.g. after model switch, explicit
+        compaction, rewind, or session reset)."""
+        with self._lock:
+            self._compaction_baseline_used = None
+            self._compaction_baseline_session_id = self._session_id
+
     def _apply_usage_update(self, update: dict, *, emit: bool = True) -> None:
+        inferred_drop: dict[str, Any] | None = None
         with self._lock:
             changed = False
             size = _parse_pos_int(update.get("size"))
@@ -511,9 +523,29 @@ class AcpConversationRun:
                 self._window = size
                 changed = True
             used = _parse_nonneg_int(update.get("used"))
-            if used is not None and used != self._context_used:
-                self._context_used = used
-                changed = True
+            if used is not None:
+                self._usage_update_seq += 1
+                cur_sid = self._session_id
+                if cur_sid != self._compaction_baseline_session_id:
+                    self._compaction_baseline_session_id = cur_sid
+                    self._compaction_baseline_used = None
+                prev_used = self._compaction_baseline_used
+                if emit and not self._explicit_compacting and prev_used is not None:
+                    min_prev = max(16_000, int(0.15 * self._window) if self._window else 16_000)
+                    if (
+                        prev_used >= min_prev
+                        and used <= int(prev_used * 0.60)
+                        and (prev_used - used) >= 8_000
+                    ):
+                        inferred_drop = {
+                            "tokens_before": prev_used,
+                            "tokens_after": used,
+                            "window": self._window,
+                        }
+                self._compaction_baseline_used = used
+                if used != self._context_used:
+                    self._context_used = used
+                    changed = True
             amount = update.get("cost") or {}
             if (
                 amount.get("currency") == "USD"
@@ -528,6 +560,17 @@ class AcpConversationRun:
                 context_tokens=ctx_used,
                 context_window=ctx_win,
                 source="reported" if ctx_used is not None else "unknown",
+            )
+        if inferred_drop is not None:
+            self.trace.emit(
+                "compaction",
+                action="done",
+                how="acp_inferred_drop",
+                inferred=True,
+                tokens_before=inferred_drop["tokens_before"],
+                tokens_after=inferred_drop["tokens_after"],
+                **({"window": inferred_drop["window"]} if inferred_drop["window"] is not None else {}),
+                auto=True,
             )
 
     def on_acp_update(self, update: dict) -> None:
@@ -1230,6 +1273,8 @@ class AcpConversationRun:
         if not resumed:
             with self._lock:
                 self._context_used = None
+                self._compaction_baseline_used = None
+                self._compaction_baseline_session_id = None
             ans = peer.request(
                 "session/new",
                 {
@@ -1239,8 +1284,14 @@ class AcpConversationRun:
                 },
             ).result(60)
             self._session_id = str(ans["sessionId"])
+            with self._lock:
+                self._compaction_baseline_session_id = self._session_id
             session_answer = ans if isinstance(ans, dict) else {}
             shared.register(self._session_id, self)
+        else:
+            with self._lock:
+                self._compaction_baseline_session_id = self._session_id
+                self._compaction_baseline_used = self._context_used
 
         restricted = self._is_restricted_session()
         asking_modes = RESTRICTED_MODES if restricted else ()
@@ -1856,6 +1907,8 @@ class AcpConversationRun:
             self._session_id = None
         with self._lock:
             self._context_used = None
+            self._compaction_baseline_used = None
+            self._compaction_baseline_session_id = None
         peer = shared.ensure_peer()
         mcp_servers = self._mcp_server_specs()
         session_meta = self._session_meta()
@@ -1868,6 +1921,8 @@ class AcpConversationRun:
             },
         ).result(60)
         self._session_id = str(ans["sessionId"])
+        with self._lock:
+            self._compaction_baseline_session_id = self._session_id
         shared.register(self._session_id, self)
         restricted = self._is_restricted_session()
         asking_modes = RESTRICTED_MODES if restricted else ()
@@ -1940,9 +1995,15 @@ class AcpConversationRun:
         try:
             compacted = self._handle_compact("")
             if compacted.get("compacted"):
+                tokens_after = compacted.get("tokens_after")
                 self.trace.emit(
                     "compaction",
                     action="done",
+                    how="auto",
+                    inferred=False,
+                    tokens_before=used,
+                    **({"tokens_after": tokens_after} if tokens_after is not None else {}),
+                    **({"window": self._window} if self._window is not None else {}),
                     summary=str(compacted.get("summary") or ""),
                     native=bool(compacted.get("native")),
                     auto=True,
@@ -2033,6 +2094,8 @@ class AcpConversationRun:
             self._session_id = None
             self._backend_session = None
             self._context_used = None
+            self._compaction_baseline_used = None
+            self._compaction_baseline_session_id = None
             self._resumed_remote = False
             self._history_seeded = False
             self._context_sent = ""
@@ -2104,6 +2167,10 @@ class AcpConversationRun:
         advertised, otherwise summarize on the same live ACP session and roll to a clean
         successor `session/new` carrying the summary."""
         self.status = "RUNNING"
+        with self._lock:
+            self._explicit_compacting = True
+            self._compaction_baseline_used = None
+            pre_usage_seq = self._usage_update_seq
         try:
             advertised = {
                 str(row.get("name") or "").lstrip("/").lower()
@@ -2114,8 +2181,20 @@ class AcpConversationRun:
             if "compact" in advertised:
                 cmd = f"/compact {extra}".strip() if extra else "/compact"
                 summary = self._prompt_plain(cmd)
+                with self._lock:
+                    tokens_after = (
+                        self._context_used
+                        if self._usage_update_seq > pre_usage_seq and self._context_used is not None
+                        else None
+                    )
+                    self._compaction_baseline_used = None
                 self._save()
-                return {"compacted": True, "native": True, "summary": summary}
+                return {
+                    "compacted": True,
+                    "native": True,
+                    "summary": summary,
+                    **({"tokens_after": tokens_after} if tokens_after is not None else {}),
+                }
 
             prompt = (
                 "Summarize our conversation so far for continuation. Preserve goals, decisions, "
@@ -2130,6 +2209,8 @@ class AcpConversationRun:
             self._reset_session_for_compaction(summary)
             return {"compacted": True, "native": False, "summary": summary}
         finally:
+            with self._lock:
+                self._explicit_compacting = False
             if not self._closing:
                 self.status = "IDLE"
 

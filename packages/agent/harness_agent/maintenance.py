@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -773,12 +774,36 @@ class MaintenanceEngine:
             "recent_batches": recent,
         }
 
-    def _estimate_context_fill_ratio(self, chat: str | None) -> float:
-        """Estimate active conversation context fill ratio [0.0, 1.0+] purely from objective counts."""
+    def _context_fill_measurement(self, chat: str | None) -> tuple[float, str]:
+        """Measure active conversation context fill ratio [0.0, 1.0+] and its provenance
+        (`reported` from live model/ACP occupancy telemetry, or `estimated` from message chars)."""
         target = chat or MAIN
+        ctx: dict[str, Any] = {}
+        try:
+            _, ctx, _ = self.life._context_state(target)
+        except Exception:
+            ctx = {}
+        raw_window = ctx.get("window") if isinstance(ctx, dict) else None
+        ctx_window = (
+            int(raw_window)
+            if isinstance(raw_window, (int, float)) and not isinstance(raw_window, bool) and raw_window > 0
+            else None
+        )
+        if (
+            isinstance(ctx, dict)
+            and ctx.get("source") == "reported"
+            and ctx.get("context_tokens") is not None
+            and not isinstance(ctx.get("context_tokens"), bool)
+            and ctx_window is not None
+        ):
+            try:
+                ratio = float(ctx["context_tokens"]) / float(ctx_window)
+                return round(max(0.0, ratio), 4), "reported"
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
         sess = self.life.sessions.get(target)
         if sess is None:
-            return 0.0
+            return 0.0, "estimated"
         try:
             messages = list(
                 (sess._task_run.messages if getattr(sess, "_task_run", None) is not None else None)
@@ -786,15 +811,19 @@ class MaintenanceEngine:
                 or ()
             )
             if not messages:
-                return 0.0
-            window = int(getattr(sess.chat, "context_window", None) or 0)
+                return 0.0, "estimated"
+            window = ctx_window or int(getattr(sess.chat, "context_window", None) or 0)
             if window <= 0:
                 window = 128_000
             total_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
             est_tokens = total_chars / 4.0
-            return round(max(0.0, est_tokens / float(window)), 4)
+            return round(max(0.0, est_tokens / float(window)), 4), "estimated"
         except Exception:
-            return 0.0
+            return 0.0, "estimated"
+
+    def _estimate_context_fill_ratio(self, chat: str | None) -> float:
+        """Return active conversation context fill ratio [0.0, 1.0+] (reported if available, else estimated)."""
+        return self._context_fill_measurement(chat)[0]
 
     def _has_habit_evidence(self, after_seq: int) -> bool:
         """Objective check: whether at least 2 anchored non-maintenance business entries exist
@@ -818,11 +847,12 @@ class MaintenanceEngine:
             uncurated = self.life.experience.count_uncurated_business(after_seq=int(cursors.get("curate_experience") or 0))
         except Exception:
             uncurated = 0
-        fill_ratio = self._estimate_context_fill_ratio(chat)
+        fill_ratio, fill_source = self._context_fill_measurement(chat)
         slot = _compaction_slot_for(comp, chat)
         backoff_until = float(slot.get("backoff_until") or 0.0)
         return {
             "context_fill_ratio": fill_ratio,
+            "context_fill_source": fill_source,
             "compacting": bool(self._compacting),
             "compact_backoff_ok": bool(float(now) >= backoff_until),
             "uncurated_experience": int(uncurated),
@@ -1072,7 +1102,17 @@ class MaintenanceEngine:
                 "emergency_compact_context" if emergency else "compact_context"
             )
             sess = self.life._session(chat)
-            result = sess.compact(instructions)
+            compact_fn = sess.compact
+            sig_target = getattr(compact_fn, "side_effect", None)
+            sig_target = sig_target if callable(sig_target) else compact_fn
+            compact_kw: dict[str, Any] = {}
+            try:
+                params = inspect.signature(sig_target).parameters
+                if "how" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                    compact_kw["how"] = "emergency_maintenance" if emergency else "maintenance"
+            except (TypeError, ValueError):
+                pass
+            result = compact_fn(instructions, **compact_kw)
             if result.get("discarded_concurrent_turn"):
                 discard_reason = str(result.get("discard_reason") or "concurrent_turn")
                 lock_wait_s = float(result.get("lock_wait_seconds") or 0.0)

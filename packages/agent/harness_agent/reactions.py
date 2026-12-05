@@ -162,6 +162,7 @@ FACTS = (
     "fault_backoff_active",
     "idle_backoff_ok",
     "context_fill_ratio",
+    "context_fill_source",
     "compacting",
     "compact_backoff_ok",
     "uncurated_experience",

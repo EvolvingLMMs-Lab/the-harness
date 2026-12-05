@@ -793,6 +793,8 @@ class Session:
         self.on_live = None
         self.on_live_step = None
         self.on_trace_step = None
+        self.on_compacted = None
+        self._in_explicit_compact = False
         self.make_checkpoint = None
         self.resolve_mentions = None
         self.explain = None
@@ -853,6 +855,55 @@ class Session:
 
     def _save(self):
         save(self.directory / "state.json", self.state)
+
+    def reset_compaction_baseline(self) -> None:
+        """Reset any live runner's inferred-compaction tracking baseline."""
+        run = self._task_run
+        if run is not None and callable(getattr(run, "reset_compaction_baseline", None)):
+            try:
+                run.reset_compaction_baseline()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _opt_nonneg_int(value) -> int | None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            return int(value)
+        return None
+
+    def _notify_compacted(
+        self,
+        *,
+        how: str,
+        inferred: bool = False,
+        tokens_before: int | None = None,
+        tokens_after: int | None = None,
+        messages_before: int | None = None,
+        messages_after: int | None = None,
+        window: int | None = None,
+    ) -> None:
+        cb = self.on_compacted
+        if not callable(cb):
+            return
+        payload: dict = {
+            "chat": self.id,
+            "how": str(how or ("acp_inferred_drop" if inferred else "manual")),
+            "inferred": bool(inferred),
+        }
+        if tokens_before is not None:
+            payload["tokens_before"] = int(tokens_before)
+        if tokens_after is not None:
+            payload["tokens_after"] = int(tokens_after)
+        if messages_before is not None:
+            payload["messages_before"] = int(messages_before)
+        if messages_after is not None:
+            payload["messages_after"] = int(messages_after)
+        if window is not None and int(window) > 0:
+            payload["window"] = int(window)
+        try:
+            cb(payload)
+        except Exception:
+            pass
 
     def _load_memory(self) -> dict:
         return self.identity.memory_context(chat=self.id, place=self.bound_place, private=self._private())
@@ -2194,18 +2245,42 @@ class Session:
             summary = str(row.get("summary") or "").strip()
             if summary:
                 self.state["summary"] = summary
-            before = int(row.get("messages_before") or 0)
-            after = int(row.get("messages") or 0)
-            compacted_count = max(0, before - after) if before >= after else after
+            inferred = bool(row.get("inferred", False))
+            how = str(row.get("how") or ("acp_inferred_drop" if inferred else "auto"))
+            before = self._opt_nonneg_int(row.get("messages_before"))
+            after = self._opt_nonneg_int(row.get("messages_after"))
+            if after is None:
+                after = self._opt_nonneg_int(row.get("messages"))
+            b_val = before or 0
+            a_val = after or 0
+            compacted_count = max(0, b_val - a_val) if b_val >= a_val else a_val
             self._event(
                 "compacted",
                 summary=summary,
                 messages=compacted_count,
                 auto=True,
-                **({"how": str(row["how"])} if row.get("how") else {}),
+                **({"how": how} if how else {}),
+                **({"inferred": True} if inferred else {}),
             )
             prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
-            if prev_ctx:
+            tokens_before = self._opt_nonneg_int(row.get("tokens_before"))
+            if tokens_before is None:
+                tokens_before = self._opt_nonneg_int(row.get("tokens"))
+            if tokens_before is None:
+                tokens_before = self._opt_nonneg_int(prev_ctx.get("context_tokens"))
+            tokens_after = self._opt_nonneg_int(row.get("tokens_after"))
+            raw_win = row.get("window") or prev_ctx.get("window") or getattr(self.chat, "context_window", None)
+            win_val = int(raw_win) if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and raw_win > 0 else None
+            if tokens_after is not None:
+                self.state["context"] = {
+                    **prev_ctx,
+                    "context_tokens": tokens_after,
+                    "input_tokens": tokens_after,
+                    **({"window": win_val} if win_val is not None else {}),
+                    "source": "reported",
+                    "time": time.time(),
+                }
+            elif prev_ctx:
                 self.state["context"] = {
                     **prev_ctx,
                     "context_tokens": None,
@@ -2216,6 +2291,16 @@ class Session:
             self._sync_state_messages()
             self._reanchor_experience_after_compaction()
             self._save()
+            if not self._in_explicit_compact:
+                self._notify_compacted(
+                    how=how,
+                    inferred=inferred,
+                    tokens_before=tokens_before,
+                    tokens_after=tokens_after,
+                    messages_before=before,
+                    messages_after=after,
+                    window=win_val,
+                )
             return
         if ev in ("span_start", "span_update", "span_end", "mcp_submitted", "mcp_dispatched"):
             if ev == "span_start":
@@ -2833,6 +2918,17 @@ class Session:
             return f"[Wake: new message in #{room}]" if room else "[Wake: new message in shared room]"
         if "feed.new_item" in kinds:
             return "[Wake: new feed item]"
+        if "session.model_changed" in kinds:
+            mc = next((e for e in reversed(ev_list) if e.get("kind") == "session.model_changed"), {})
+            mc_data = mc.get("data") if isinstance(mc.get("data"), dict) else {}
+            old_m = mc_data.get("old_model") or "default"
+            new_m = mc_data.get("new_model") or "default"
+            return f"[Wake: model changed ({old_m} -> {new_m})]"
+        if "session.compacted" in kinds:
+            sc = next((e for e in reversed(ev_list) if e.get("kind") == "session.compacted"), {})
+            sc_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
+            how = sc_data.get("how") or ("acp_inferred_drop" if sc_data.get("inferred") else "compacted")
+            return f"[Wake: session context compacted ({how})]"
         other_kind = next((k for k in kinds if k and k != "turn.settled"), "")
         if other_kind:
             return f"[Wake: new event ({other_kind})]"
@@ -3052,7 +3148,7 @@ class Session:
         elif not self._ready_event.is_set():
             self._ready_event.set()
 
-    def compact(self, instructions="") -> dict:
+    def compact(self, instructions="", *, how: str = "manual") -> dict:
         """Compact the conversation history into a summary (on-demand /compact).
 
         Preserves tool-call pairing on the kept tail, switches to bounded chunked summarization
@@ -3149,7 +3245,15 @@ class Session:
                     else self._ensure_run()
                 )
                 if getattr(run, "native_agent", False) and hasattr(run, "compact"):
-                    compacted = run.compact(instructions)
+                    prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+                    tokens_before = self._opt_nonneg_int(prev_ctx.get("context_tokens"))
+                    self._in_explicit_compact = True
+                    try:
+                        compacted = run.compact(instructions)
+                    finally:
+                        self._in_explicit_compact = False
+                    if not isinstance(compacted, dict) or not compacted.get("compacted", True):
+                        return {"compacted": False, "messages": 0, "summary": ""}
                     summary = str(compacted.get("summary") or "").strip()
                     self.state["summary"] = summary
                     self._event(
@@ -3160,9 +3264,36 @@ class Session:
                         **({"instructions": str(instructions)[:2000]} if instructions else {}),
                         **({"native": True} if compacted.get("native") else {}),
                     )
+                    tokens_after = self._opt_nonneg_int(compacted.get("tokens_after"))
+                    cur_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+                    if tokens_after is not None:
+                        self.state["context"] = {
+                            **cur_ctx,
+                            "context_tokens": tokens_after,
+                            "input_tokens": tokens_after,
+                            "source": "reported",
+                            "time": time.time(),
+                        }
+                    elif cur_ctx:
+                        self.state["context"] = {
+                            **cur_ctx,
+                            "context_tokens": None,
+                            "input_tokens": None,
+                            "source": "unknown",
+                            "time": time.time(),
+                        }
                     self._sync_state_messages()
                     self._reanchor_experience_after_compaction()
                     self._save()
+                    self._notify_compacted(
+                        how=str(how or "manual"),
+                        inferred=False,
+                        tokens_before=tokens_before,
+                        tokens_after=tokens_after,
+                        messages_before=pre_msg_count,
+                        messages_after=len(self.state.get("messages") or ()),
+                        window=int(ctx_win) if isinstance(ctx_win, (int, float)) and not isinstance(ctx_win, bool) and ctx_win > 0 else None,
+                    )
                     return {
                         "compacted": True,
                         "messages": len(prefix),
@@ -3292,6 +3423,7 @@ class Session:
             else:
                 self.state["messages"] = list(new_tail)
             prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
+            tokens_before = self._opt_nonneg_int(prev_ctx.get("context_tokens"))
             if prev_ctx:
                 self.state["context"] = {
                     **prev_ctx,
@@ -3300,9 +3432,19 @@ class Session:
                     "source": "unknown",
                     "time": time.time(),
                 }
+            self.reset_compaction_baseline()
             self._sync_state_messages()
             self._reanchor_experience_after_compaction()
             self._save()
+            self._notify_compacted(
+                how=str(how or "manual"),
+                inferred=False,
+                tokens_before=tokens_before,
+                tokens_after=None,
+                messages_before=len(cur_messages),
+                messages_after=len(new_tail),
+                window=int(ctx_win) if isinstance(ctx_win, (int, float)) and not isinstance(ctx_win, bool) and ctx_win > 0 else None,
+            )
             return {"compacted": True, "messages": len(prefix), "summary": summary}
         finally:
             lock_ctx.__exit__(None, None, None)
