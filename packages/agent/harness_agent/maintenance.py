@@ -152,6 +152,81 @@ def _action_matches_candidate(action_row: dict[str, Any], cand: dict[str, Any]) 
     return True, ",".join(matched_parts)
 
 
+def _resolve_verified_action_row(
+    entries: list[dict[str, Any]],
+    *,
+    action_id: str | None = None,
+    action_seq: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Strictly resolve an on-disk `ExperienceStream` row by `action_id` and/or `action_seq` (A3).
+
+    When BOTH `action_id` and `action_seq` are supplied, they MUST identify the exact same
+    on-disk row; any mismatch fails closed with `reason='action_identity_mismatch'`."""
+    want_aid = str(action_id or "").strip()
+    want_seq: int | None = None
+    if action_seq is not None and not isinstance(action_seq, bool):
+        try:
+            want_seq = int(action_seq)
+        except (TypeError, ValueError):
+            return None, "unverified_action"
+    if not want_aid and want_seq is None:
+        return None, "unverified_action"
+
+    by_aid: dict[str, dict[str, Any]] = {}
+    by_seq: dict[int, dict[str, Any]] = {}
+    for row in entries:
+        if not isinstance(row, dict):
+            continue
+        aid = str(row.get("action_id") or "").strip()
+        if aid:
+            by_aid[aid] = row
+        if isinstance(row.get("seq"), int):
+            by_seq[int(row["seq"])] = row
+
+    if want_aid and want_seq is not None:
+        row_seq = by_seq.get(want_seq)
+        row_aid = by_aid.get(want_aid)
+        if row_seq is None or row_aid is None or row_seq is not row_aid:
+            return None, "action_identity_mismatch"
+        return row_seq, None
+    if want_aid:
+        row = by_aid.get(want_aid)
+        return (row, None) if row is not None else (None, "unverified_action")
+    row = by_seq.get(want_seq) if want_seq is not None else None
+    return (row, None) if row is not None else (None, "unverified_action")
+
+
+def _derive_provenance_audience(
+    entries: list[dict[str, Any]],
+    source_event_seqs: list[int] | tuple[int, ...],
+) -> tuple[str, str]:
+    """Derive fail-closed `(visibility, source_room)` for a promoted habit's first-fire provenance (A4).
+
+    Defaults to `('private', '')`. Returns `('shared', room)` ONLY if `source_event_seqs` is
+    non-empty, every cited seq exists on disk with `visibility == 'shared'` and
+    `trust != 'private_owner'`, AND all cited rows belong to the exact same `#room`."""
+    seqs = [int(s) for s in (source_event_seqs or ()) if isinstance(s, int) and s > 0]
+    if not seqs:
+        return "private", ""
+    by_seq = {int(r["seq"]): r for r in entries if isinstance(r, dict) and isinstance(r.get("seq"), int)}
+    rooms: set[str] = set()
+    for s in seqs:
+        row = by_seq.get(s)
+        if row is None:
+            return "private", ""
+        if str(row.get("visibility") or "").strip().lower() != "shared":
+            return "private", ""
+        if str(row.get("trust") or "").strip() == "private_owner":
+            return "private", ""
+        place = str(row.get("place") or "").strip()
+        if not place.startswith("#") or len(place) <= 1:
+            return "private", ""
+        rooms.add(place[1:])
+    if len(rooms) != 1:
+        return "private", ""
+    return "shared", next(iter(rooms))
+
+
 def classify_tick_plane(item: dict[str, Any]) -> str:
     """Classify a `TickResult.taken` item into its root plane (`safety`, `dispatch`,
     `self_maintenance`, or `other`) from its active path."""
@@ -1288,25 +1363,22 @@ class MaintenanceEngine:
                 "promoted": [],
             }
 
-        # Resolve canonical on-disk ActionLedger row (never trust unpersisted in-memory claims).
+        # Resolve canonical on-disk ActionLedger row strictly (A3: action_id + seq MUST co-match).
         entries = self.life.experience.entries()
         want_aid = str(action_id or (action.get("action_id") if isinstance(action, dict) else "") or "").strip()
-        want_seq = int(action_seq) if action_seq is not None else (
-            int(action["seq"]) if isinstance(action, dict) and isinstance(action.get("seq"), int) else None
+        want_seq = action_seq if action_seq is not None else (
+            action.get("seq") if isinstance(action, dict) and isinstance(action.get("seq"), int) else None
         )
-        disk_row: dict[str, Any] | None = None
-        for row in reversed(entries):
-            if want_aid and str(row.get("action_id") or "") == want_aid:
-                disk_row = row
-                break
-            if want_seq is not None and int(row.get("seq") or 0) == want_seq:
-                disk_row = row
-                break
+        disk_row, resolve_err = _resolve_verified_action_row(
+            entries,
+            action_id=want_aid or None,
+            action_seq=want_seq,
+        )
         if disk_row is None:
             return {
                 "ok": False,
                 "status": "rejected",
-                "reason": "unverified_action",
+                "reason": resolve_err or "unverified_action",
                 "matched": [],
                 "promoted": [],
             }
@@ -1327,28 +1399,37 @@ class MaintenanceEngine:
                 "promoted": [],
             }
 
-        eff_signal = classify_action_signal(disk_row)
-        if signal_kind is not None:
-            override_sig = str(signal_kind).strip().lower()
-            if override_sig == "transport_receipt":
-                eff_signal = "transport_receipt"
-            elif override_sig == "goal_completion" and str(disk_row.get("signal_source") or "").strip().lower() != "model_self_report":
-                eff_signal = "goal_completion"
-        if eff_signal != "goal_completion":
+        # A2: Classify strictly from the verified on-disk ledger row.
+        # NEVER allow a caller-supplied `signal_kind='goal_completion'` argument to upgrade a
+        # `transport_receipt` or unclassified disk row!
+        disk_signal = classify_action_signal(disk_row)
+        if signal_kind is not None and str(signal_kind).strip().lower() == "transport_receipt":
             return {
                 "ok": False,
                 "status": "rejected",
-                "reason": "transport_receipt_not_goal_completion" if eff_signal == "transport_receipt" else "missing_goal_completion",
-                "signal_kind": eff_signal,
+                "reason": "transport_receipt_not_goal_completion",
+                "signal_kind": "transport_receipt",
+                "matched": [],
+                "promoted": [],
+            }
+        if disk_signal != "goal_completion":
+            return {
+                "ok": False,
+                "status": "rejected",
+                "reason": "transport_receipt_not_goal_completion" if disk_signal == "transport_receipt" else "missing_goal_completion",
+                "signal_kind": disk_signal,
                 "matched": [],
                 "promoted": [],
             }
 
+        disk_seq = int(disk_row["seq"])
+        disk_aid = str(disk_row.get("action_id") or "").strip()
+        row_key = f"seq:{disk_seq}|{disk_aid}"
         dedupe_id = str(
             source_event_id
             or disk_row.get("source_id")
-            or disk_row.get("action_id")
-            or f"seq:{disk_row['seq']}"
+            or disk_aid
+            or f"seq:{disk_seq}"
         ).strip()
 
         matched: list[dict[str, Any]] = []
@@ -1370,11 +1451,23 @@ class MaintenanceEngine:
                 cid = str(cand.get("id") or "")
                 adoptions = list(cand.get("adoptions") or ())
                 seen_ids = set(str(x) for x in (cand.get("adoption_event_ids") or ()))
-                seen_ids.update(
-                    str(a.get("source_event_id") or "")
-                    for a in adoptions
-                    if isinstance(a, dict) and a.get("source_event_id")
-                )
+                seen_row_keys: set[str] = set()
+                seen_seqs: set[int] = set()
+                seen_aids: set[str] = set()
+                for a in adoptions:
+                    if not isinstance(a, dict):
+                        continue
+                    if a.get("source_event_id"):
+                        seen_ids.add(str(a["source_event_id"]))
+                    if a.get("row_key"):
+                        seen_row_keys.add(str(a["row_key"]))
+                    if isinstance(a.get("seq"), int):
+                        a_seq = int(a["seq"])
+                        a_aid = str(a.get("action_id") or "").strip()
+                        seen_seqs.add(a_seq)
+                        seen_row_keys.add(f"seq:{a_seq}|{a_aid}")
+                    if a.get("action_id"):
+                        seen_aids.add(str(a["action_id"]).strip())
                 has_ext = bool(cand.get("has_external_signal", True))
                 threshold = max(1, int(cand.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
                 if not has_ext:
@@ -1394,7 +1487,13 @@ class MaintenanceEngine:
                         "deduplicated": False,
                     })
                     continue
-                if dedupe_id in seen_ids:
+                is_dup = (
+                    dedupe_id in seen_ids
+                    or row_key in seen_row_keys
+                    or disk_seq in seen_seqs
+                    or (bool(disk_aid) and disk_aid in seen_aids)
+                )
+                if is_dup:
                     matched.append({
                         "id": cid,
                         "name": cand.get("name"),
@@ -1406,8 +1505,9 @@ class MaintenanceEngine:
                     continue
                 adoptions.append({
                     "source_event_id": dedupe_id,
-                    "action_id": str(disk_row.get("action_id") or ""),
-                    "seq": int(disk_row["seq"]),
+                    "row_key": row_key,
+                    "action_id": disk_aid,
+                    "seq": disk_seq,
                     "signal_kind": "goal_completion",
                     "host_verified": True,
                     "matched_by": matched_by,
@@ -1454,12 +1554,12 @@ class MaintenanceEngine:
         confirm: bool = False,
         chat: str = MAIN,
     ) -> dict[str, Any]:
-        """L4 No-Self-Promotion Gate (I4 / G2): promote a `proposed`/`shadow` habit candidate
-        to `active` ONLY when either:
+        """L4 No-Self-Promotion Gate (I4 / G2 / A3 / A4): promote a `proposed`/`shadow` habit
+        candidate to `active` ONLY when either:
         (a) `authority == 'owner'` explicitly confirms it, OR
-        (b) `has_external_signal` is True AND `>= promotion_threshold` (default 3) distinct
-            host-verified `goal_completion` adoptions backed by on-disk `ExperienceStream` entries
-            have been recorded.
+        (b) `has_external_signal` is True AND `>= promotion_threshold` (default 3) UNIQUE
+            on-disk host-verified `goal_completion` `ExperienceStream` rows matching the
+            candidate's current action/spec have been recorded.
 
         Refuses fail-closed in all other cases."""
         target = str(candidate_id_or_name or "").strip()
@@ -1492,6 +1592,7 @@ class MaintenanceEngine:
 
         has_ext = bool(cand_copy.get("has_external_signal", True))
         threshold = max(1, int(cand_copy.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
+        all_entries = self.life.experience.entries()
 
         if is_owner_confirm:
             promoted_by = "owner"
@@ -1505,15 +1606,13 @@ class MaintenanceEngine:
                     "name": cand_copy["name"],
                     "stage": cur_stage,
                 }
-            # Defense-in-depth: re-verify every stored adoption against on-disk ExperienceStream!
-            entries_by_aid: dict[str, dict[str, Any]] = {}
-            entries_by_seq: dict[int, dict[str, Any]] = {}
-            for row in self.life.experience.entries():
-                if row.get("action_id"):
-                    entries_by_aid[str(row["action_id"])] = row
-                if isinstance(row.get("seq"), int):
-                    entries_by_seq[int(row["seq"])] = row
+            # A3 defense-in-depth: re-verify every stored adoption strictly against on-disk
+            # ExperienceStream (strict action_id+seq co-match, goal_completion classification,
+            # live candidate action match, and unique canonical on-disk row identity!).
             verified_ids: set[str] = set()
+            verified_row_keys: set[tuple[int, str]] = set()
+            verified_seqs: set[int] = set()
+            verified_aids: set[str] = set()
             for ad in cand_copy.get("adoptions") or ():
                 if not isinstance(ad, dict) or not ad.get("host_verified"):
                     continue
@@ -1522,8 +1621,10 @@ class MaintenanceEngine:
                 ev_id = str(ad.get("source_event_id") or "").strip()
                 if not ev_id or ev_id in verified_ids:
                     continue
-                disk_row = entries_by_aid.get(str(ad.get("action_id") or "")) or (
-                    entries_by_seq.get(int(ad["seq"])) if isinstance(ad.get("seq"), int) else None
+                disk_row, _ = _resolve_verified_action_row(
+                    all_entries,
+                    action_id=str(ad.get("action_id") or "").strip() or None,
+                    action_seq=ad.get("seq") if isinstance(ad.get("seq"), int) else None,
                 )
                 if disk_row is None or disk_row.get("kind") != "self_action" or disk_row.get("actor") != "self":
                     continue
@@ -1531,8 +1632,20 @@ class MaintenanceEngine:
                     continue
                 if classify_action_signal(disk_row) != "goal_completion":
                     continue
+                is_match, _ = _action_matches_candidate(disk_row, cand_copy)
+                if not is_match:
+                    continue
+                r_seq = int(disk_row["seq"])
+                r_aid = str(disk_row.get("action_id") or "").strip()
+                r_key = (r_seq, r_aid)
+                if r_key in verified_row_keys or r_seq in verified_seqs or (r_aid and r_aid in verified_aids):
+                    continue
                 verified_ids.add(ev_id)
-            if len(verified_ids) < threshold:
+                verified_row_keys.add(r_key)
+                verified_seqs.add(r_seq)
+                if r_aid:
+                    verified_aids.add(r_aid)
+            if len(verified_row_keys) < threshold:
                 return {
                     "ok": False,
                     "status": "refused",
@@ -1540,7 +1653,7 @@ class MaintenanceEngine:
                     "id": cand_copy["id"],
                     "name": cand_copy["name"],
                     "stage": cur_stage,
-                    "adoption_count": len(verified_ids),
+                    "adoption_count": len(verified_row_keys),
                     "required": threshold,
                 }
             promoted_by = "goal_completion"
@@ -1550,12 +1663,15 @@ class MaintenanceEngine:
         node_name = str(spec.get("name") or cand_copy.get("name") or "").strip()
         op = str(cand_copy.get("op") or "add").strip().lower()
         seqs = [int(s) for s in (cand_copy.get("source_event_seqs") or ()) if isinstance(s, int) and s > 0]
+        prov_vis, prov_room = _derive_provenance_audience(all_entries, seqs)
         now_ts = float(self.life.clock())
         origin_meta = {
             "by": "owner" if promoted_by == "owner" else "agent",
             "promoted_from": str(cand_copy["id"]),
             "promoted_by": promoted_by,
             "source_event_seqs": seqs,
+            "provenance_visibility": prov_vis,
+            **({"provenance_source_room": prov_room} if prov_room else {}),
             "promoted_at": now_ts,
         }
         skills_map = {s["name"]: s for s in self.life.learning.skills()}
@@ -1608,6 +1724,8 @@ class MaintenanceEngine:
                 promoted_from=str(cand_copy["id"]),
                 promoted_by=promoted_by,
                 source_event_seqs=seqs,
+                visibility=prov_vis,
+                source_room=prov_room,
             )
 
         with self._lock, file_lock(self._lock_path):
@@ -1618,6 +1736,9 @@ class MaintenanceEngine:
                     c["status"] = "active"
                     c["promoted_by"] = promoted_by
                     c["promoted_at"] = now_ts
+                    c["provenance_visibility"] = prov_vis
+                    if prov_room:
+                        c["provenance_source_room"] = prov_room
                     c["first_fire_reported"] = False
                     c.pop("awaiting_owner_confirmation", None)
                     break

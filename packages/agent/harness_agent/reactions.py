@@ -877,6 +877,15 @@ def validate_tree_invariants(
         check_answer(node.get("do"))
         if node.get("decorator") is not None:
             check_decorator(node.get("decorator"))
+        raw_stage = node.get("stage")
+        if raw_stage is not None:
+            clean_stage = str(raw_stage).strip().lower()
+            if clean_stage not in HABIT_STAGES:
+                raise ValueError(f"node {name!r} has invalid stage {raw_stage!r}")
+            if node.get("invariant") == "hard" and clean_stage != "active":
+                raise ValueError(
+                    f"hard invariant node {name!r} cannot have non-active stage {raw_stage!r}"
+                )
         parent = node.get("parent")
         if name != "root" and parent is None:
             raise ValueError(f"non-root node {name!r} cannot have parent=None (single-root invariant)")
@@ -896,6 +905,10 @@ def validate_tree_invariants(
             raise ValueError(f"hard kernel node {hard_name!r} kind was altered")
         if actual.get("when") != expected["when"] or actual.get("do") != expected["do"]:
             raise ValueError(f"hard kernel node {hard_name!r} condition or action was altered")
+        if actual.get("stage") is not None and str(actual.get("stage") or "").strip().lower() != "active":
+            raise ValueError(
+                f"hard kernel node {hard_name!r} cannot have non-active stage {actual.get('stage')!r}"
+            )
         if authority in ("git", "own") and not actual.get("enabled", True):
             raise ValueError(f"hard kernel node {hard_name!r} cannot be disabled under {authority!r} gate")
 
@@ -1187,14 +1200,27 @@ class Tree:
         promoted_from: str,
         promoted_by: str,
         source_event_seqs: list[int] | tuple[int, ...] = (),
+        visibility: str = "private",
+        source_room: str = "",
     ) -> None:
-        """Persist provenance metadata for a newly promoted habit so its first fire carries
-        concise origin + source_event_seqs attribution (I5)."""
+        """Persist provenance metadata for a newly promoted habit so its first authorized-audience
+        disclosure carries concise origin + source_event_seqs attribution (I5 / A4)."""
+        clean_vis = str(visibility or "private").strip().lower()
+        if clean_vis not in ("private", "shared"):
+            clean_vis = "private"
+        clean_room = str(source_room or "").strip().lstrip("#") if clean_vis == "shared" else ""
+        if clean_vis == "shared" and not clean_room:
+            clean_vis = "private"
         with self._lock:
             st = self._node_stats(name)
             st["promoted_from"] = str(promoted_from)
             st["promoted_by"] = str(promoted_by)
             st["source_event_seqs"] = [int(s) for s in source_event_seqs if isinstance(s, int) and s > 0]
+            st["provenance_visibility"] = clean_vis
+            if clean_room:
+                st["provenance_source_room"] = clean_room
+            else:
+                st.pop("provenance_source_room", None)
             st["first_fire_reported"] = False
             st["promoted_at"] = time.time()
             node = self.node(name)
@@ -1202,47 +1228,90 @@ class Tree:
                 node["promoted_from"] = st["promoted_from"]
                 node["promoted_by"] = st["promoted_by"]
                 node["source_event_seqs"] = list(st["source_event_seqs"])
+                node["provenance_visibility"] = clean_vis
+                if clean_room:
+                    node["provenance_source_room"] = clean_room
                 node["first_fire_reported"] = False
             self._save_stats()
 
+    def _build_first_fire_provenance_unlocked(self, name: str) -> dict[str, Any] | None:
+        st = self._stats.get(name)
+        node = self.node(name)
+        origin = (node.get("origin") or {}) if isinstance(node, dict) else {}
+        promoted_from = str(
+            (st.get("promoted_from") if isinstance(st, dict) else None)
+            or origin.get("promoted_from")
+            or ""
+        ).strip()
+        if not promoted_from:
+            return None
+        if isinstance(st, dict) and st.get("first_fire_reported") is True:
+            return None
+        promoted_by = str(
+            (st.get("promoted_by") if isinstance(st, dict) else None)
+            or origin.get("promoted_by")
+            or "goal_completion"
+        ).strip()
+        raw_seqs = (
+            (st.get("source_event_seqs") if isinstance(st, dict) else None)
+            or origin.get("source_event_seqs")
+            or []
+        )
+        seqs = [int(s) for s in raw_seqs if isinstance(s, int) and s > 0]
+        raw_vis = str(
+            (st.get("provenance_visibility") if isinstance(st, dict) else None)
+            or origin.get("provenance_visibility")
+            or "private"
+        ).strip().lower()
+        vis = raw_vis if raw_vis in ("private", "shared") else "private"
+        src_room = str(
+            (st.get("provenance_source_room") if isinstance(st, dict) else None)
+            or origin.get("provenance_source_room")
+            or ""
+        ).strip().lstrip("#")
+        if vis == "shared" and not src_room:
+            vis = "private"
+        seq_str = ",".join(str(s) for s in seqs)
+        tag = f"origin={promoted_from} ({promoted_by})" + (f" seqs=[{seq_str}]" if seq_str else "")
+        return {
+            "node": name,
+            "promoted_from": promoted_from,
+            "promoted_by": promoted_by,
+            "source_event_seqs": seqs,
+            "visibility": vis,
+            **({"source_room": src_room} if src_room else {}),
+            "tag": tag,
+        }
+
+    def peek_first_fire_provenance(self, name: str) -> dict[str, Any] | None:
+        """Read-only inspection of pending first-fire provenance (NEVER mutates `first_fire_reported`).
+        Used by audience gates (A4) so firing in an unauthorized room never burns the owner's
+        one-time disclosure."""
+        with self._lock:
+            return self._build_first_fire_provenance_unlocked(name)
+
     def consume_first_fire_provenance(self, name: str) -> dict[str, Any] | None:
         """Idempotently consume first-fire provenance on a newly promoted habit (I5).
-        Returns concise provenance metadata on the very first fire and persists
+        Returns concise provenance metadata on the very first authorized disclosure and persists
         `first_fire_reported=True` in `tree-stats.json`; returns `None` on all subsequent fires."""
         with self._lock:
-            st = self._stats.get(name)
-            node = self.node(name)
-            origin = (node.get("origin") or {}) if isinstance(node, dict) else {}
-            promoted_from = str(
-                (st.get("promoted_from") if isinstance(st, dict) else None)
-                or origin.get("promoted_from")
-                or ""
-            ).strip()
-            if not promoted_from:
-                return None
-            if isinstance(st, dict) and st.get("first_fire_reported") is True:
+            prov = self._build_first_fire_provenance_unlocked(name)
+            if prov is None:
                 return None
             st = self._node_stats(name)
-            promoted_by = str(st.get("promoted_by") or origin.get("promoted_by") or "goal_completion").strip()
-            raw_seqs = st.get("source_event_seqs") or origin.get("source_event_seqs") or []
-            seqs = [int(s) for s in raw_seqs if isinstance(s, int) and s > 0]
-            st["promoted_from"] = promoted_from
-            st["promoted_by"] = promoted_by
-            st["source_event_seqs"] = seqs
+            st["promoted_from"] = prov["promoted_from"]
+            st["promoted_by"] = prov["promoted_by"]
+            st["source_event_seqs"] = list(prov["source_event_seqs"])
+            st["provenance_visibility"] = prov["visibility"]
+            if prov.get("source_room"):
+                st["provenance_source_room"] = prov["source_room"]
             st["first_fire_reported"] = True
             st["first_fired_at"] = time.time()
+            node = self.node(name)
             if isinstance(node, dict):
                 node["first_fire_reported"] = True
             self._save_stats()
-            seq_str = ",".join(str(s) for s in seqs)
-            tag = f"origin={promoted_from} ({promoted_by})" + (f" seqs=[{seq_str}]" if seq_str else "")
-            return {
-                "node": name,
-                "promoted_from": promoted_from,
-                "promoted_by": promoted_by,
-                "source_event_seqs": seqs,
-                "tag": tag,
-            }
+            return prov
 
     def _reload_from_disk(self) -> None:
         if getattr(self, "_in_memory", False):
@@ -1282,6 +1351,16 @@ class Tree:
                     self._stats = self._load_stats()
                     reloaded_stats = True
                 manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
+                for nname, nraw in raw_nodes.items():
+                    if (
+                        nraw.get("invariant") == "hard"
+                        and nraw.get("stage") is not None
+                        and str(nraw.get("stage") or "").strip().lower() != "active"
+                    ):
+                        raise ValueError(
+                            f"hard invariant node {nname!r} on disk has forbidden non-active stage "
+                            f"{nraw.get('stage')!r}"
+                        )
                 self._manifest = manifest
                 merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
                 self.data = {
@@ -1834,7 +1913,7 @@ class Tree:
         if not node.get("enabled", True):
             self._halt_subtree(name, halted_out, on_halt)
             return FAILURE
-        if str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
+        if node.get("invariant") != "hard" and str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
             self._halt_subtree(name, halted_out, on_halt)
             return FAILURE
 
@@ -2777,6 +2856,17 @@ class Tree:
                 if node is None:
                     raise ValueError(f"batch ops[{idx}]: no node {sub_name!r}")
                 _guard_existing(node, "edit")
+                if spec.get("stage") is not None:
+                    req_s = str(spec["stage"]).strip().lower()
+                    if req_s not in HABIT_STAGES:
+                        raise ValueError(f"batch ops[{idx}]: stage must be one of {', '.join(HABIT_STAGES)}")
+                    if node.get("invariant") == "hard" and req_s != "active":
+                        raise ValueError(f"batch ops[{idx}]: hard invariant node {sub_name!r} stage cannot be {req_s!r}")
+                    cur_s = str(node.get("stage") or "active").strip().lower()
+                    if cur_s in ("proposed", "shadow") and req_s == "active" and authority != "owner":
+                        raise ValueError(
+                            f"batch ops[{idx}]: cannot self-promote {cur_s} habit {sub_name!r} to active"
+                        )
                 updated = _canonical_node_payload(node)
                 if spec.get("about") is not None:
                     updated["about"] = str(spec["about"]).strip() or sub_name
@@ -3065,6 +3155,8 @@ class Tree:
                 s = str(stage).strip().lower()
                 if s not in HABIT_STAGES:
                     raise ValueError(f"stage must be one of {', '.join(HABIT_STAGES)}")
+                if invariant == "hard" and s != "active":
+                    raise ValueError(f"hard invariant node {name!r} cannot have non-active stage {s!r}")
                 eff_stage = s
             node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
             candidate = _canonical_node_payload({
@@ -3222,6 +3314,10 @@ class Tree:
                 raise ValueError(f"no node {name!r}")
             if node.get("invariant") == "hard" and (when is not None or do is not None or kind is not None):
                 raise ValueError("a hard invariant node's condition, kind, and action cannot be changed")
+            if node.get("invariant") == "hard" and stage is not None and str(stage).strip().lower() != "active":
+                raise ValueError(
+                    f"hard invariant node {name!r} cannot be set to non-active stage {stage!r}"
+                )
             updated = _canonical_node_payload(node)
             if stage is not None:
                 s = str(stage).strip().lower()

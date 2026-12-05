@@ -240,11 +240,24 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         self.assertEqual(bad_close["reason"], "verbal_self_report_rejected")
         self.assertTrue(any(r.get("id") == cid for r in life.intentions))
 
-        # Genuine external goal_completion closes the commitment and records verified action row.
+        # Unverified goal_completion without host_verified=True / owner / verified_action MUST fail closed (A2)!
+        unver_close = life.record_commitment_signal(
+            cid,
+            signal_kind="goal_completion",
+            signal_source="external_check",
+            evidence="claimed without host verification",
+        )
+        self.assertFalse(unver_close["ok"])
+        self.assertFalse(unver_close["closed"])
+        self.assertEqual(unver_close["reason"], "unverified_goal_completion")
+        self.assertTrue(any(r.get("id") == cid for r in life.intentions))
+
+        # Genuine host-verified external goal_completion closes the commitment and records verified action row.
         good_close = life.record_commitment_signal(
             cid,
             signal_kind="goal_completion",
             signal_source="external_check",
+            host_verified=True,
             evidence="GitHub Actions 3/3 SUCCESS",
             source_event_id="ci-pass-417",
         )
@@ -905,3 +918,493 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         self.assertIn("breakpoint", _LIFE_TOOL_METADATA["intend"][1]["properties"])
         self.assertIn("visibility", _LIFE_TOOL_METADATA["intend"][1]["properties"])
         self.assertIn("breakpoint", sschema["properties"])
+
+    # ── Hardening Regressions (A1–A5 from #Lounge tri-party static review) ──
+
+    def test_11_a1_hard_invariant_stage_protection_runtime_and_load_time(self):
+        """A1: Legacy trees omitting `stage` on hard nodes load and fire normally; setting
+        non-active `stage` on hard invariants via edit/add/batch/tree_evolve/disk-load is
+        rejected fail-closed, and `_eval_node` never skips hard nodes."""
+        from harness_agent.reactions import validate_tree_invariants
+
+        life, ident, _, _ = self._make_life("a1-hard-stage")
+
+        # 1. Positive legacy control: disk hard nodes without `stage` load & fire normally.
+        owner_msg_file = ident.directory / "tree" / "nodes" / "owner_message.json"
+        raw_om = json.loads(owner_msg_file.read_text(encoding="utf-8"))
+        self.assertNotIn("stage", raw_om)
+        reloaded_ok = Tree(Identity(ident.id))
+        self.assertEqual(reloaded_ok.node("owner_message")["stage"], "active")
+        ev = {"kind": "owner.message", "scope": "world", "data": {"owner": True, "text": "hi"}}
+        taken = reloaded_ok.judge(life._view(ev, chat=MAIN))
+        self.assertIsNotNone(taken)
+        self.assertEqual(taken["node"], "owner_message")
+
+        # 2. Runtime mutation guards (both owner and own authority, edit/add/batch/tree_evolve).
+        for auth in ("owner", "own"):
+            life.levels[MAIN] = auth
+            res_ev = life.tree_evolve(MAIN, {"op": "edit", "name": "desktop_yield", "stage": "shadow"})
+            self.assertIn("error", res_ev)
+            with self.assertRaises(ValueError):
+                life.tree.edit("owner_message", stage="shadow", authority=auth)
+            with self.assertRaises(ValueError):
+                life.tree.edit("owner_message", stage="proposed", authority=auth)
+            with self.assertRaises(ValueError):
+                life.tree.evolve(
+                    authority=auth,
+                    op="batch",
+                    ops=[{"op": "edit", "name": "owner_message", "stage": "shadow"}],
+                )
+        with self.assertRaises(ValueError):
+            life.tree.add(
+                "custom_hard_shadow",
+                when={"always": True},
+                do={"nothing": True},
+                parent="dispatch",
+                invariant="hard",
+                stage="shadow",
+                authority="owner",
+            )
+        # Hard invariant still fires!
+        taken_after = life.tree.judge(life._view(ev, chat=MAIN))
+        self.assertEqual(taken_after["node"], "owner_message")
+
+        # 3. Defense-in-depth in `_eval_node`: even an in-memory hard node with stage='shadow' executes.
+        mem = life.tree.clone_memory()
+        mem.node("owner_message")["stage"] = "shadow"
+        self.assertEqual(mem.judge(life._view(ev, chat=MAIN))["node"], "owner_message")
+
+        # 4. Load-time & validate_tree_invariants guard against external tampered Git tree on disk.
+        raw_nodes = life.tree._raw_nodes_map()
+        raw_nodes["desktop_yield"]["stage"] = "shadow"
+        with self.assertRaises(ValueError):
+            validate_tree_invariants(raw_nodes, authority="git")
+        dy_file = ident.directory / "tree" / "nodes" / "desktop_yield.json"
+        dy_orig = dy_file.read_text(encoding="utf-8")
+        try:
+            dy_tampered = json.loads(dy_orig)
+            dy_tampered["stage"] = "shadow"
+            dy_file.write_text(json.dumps(dy_tampered, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                Tree(Identity(ident.id))
+        finally:
+            dy_file.write_text(dy_orig, encoding="utf-8")
+
+    def test_12_a2_host_verified_completion_evidence_and_no_signal_kind_override(self):
+        """A2: `reconcile_shadow_adoption()` strictly classifies from verified disk rows and
+        NEVER lets caller `signal_kind='goal_completion'` upgrade a transport_receipt or
+        unclassified row; `record_commitment_signal(goal_completion)` requires owner,
+        verified on-disk goal_completion action, or host_verified=True + trusted source."""
+        life, _, _, _ = self._make_life("a2-evidence")
+        e1 = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Verify builds before push",
+        )
+        st = life.maintenance.run_evolve_tree(
+            MAIN,
+            candidates=[
+                {
+                    "name": "habit_a2_verify",
+                    "op": "add",
+                    "parent": "context_assembly",
+                    "about": "verify builds",
+                    "when": {"all": [{"fact": "chat_others", "is": False}, {"action": "respond"}]},
+                    "do": {"inject": {"text": "Run tests before push."}},
+                    "proposed_action": {"skill": "run_tests"},
+                    "source_event_seqs": [e1["seq"]],
+                }
+            ],
+        )
+        self.assertTrue(st["ok"])
+
+        # 1. Caller passing signal_kind='goal_completion' MUST NOT upgrade a transport_receipt disk row!
+        tr_row = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="run_tests",
+            status="completed", outcome="sent message",
+            signal_kind="transport_receipt",
+        )
+        r_up1 = life.maintenance.reconcile_shadow_adoption(
+            action=tr_row,
+            signal_kind="goal_completion",
+            source_event_id="try-upgrade-tr",
+        )
+        self.assertFalse(r_up1["ok"])
+        self.assertEqual(r_up1["reason"], "transport_receipt_not_goal_completion")
+
+        # 2. Caller passing signal_kind='goal_completion' MUST NOT upgrade an unclassified disk row!
+        plain_row = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="run_tests",
+            status="completed", outcome="ran something",
+        )
+        r_up2 = life.maintenance.reconcile_shadow_adoption(
+            action=plain_row,
+            signal_kind="goal_completion",
+            source_event_id="try-upgrade-plain",
+        )
+        self.assertFalse(r_up2["ok"])
+        self.assertEqual(r_up2["reason"], "missing_goal_completion")
+
+        # 3. record_commitment_signal(goal_completion) rejects default/unverified calls & mismatched action refs.
+        cid = life.intend(
+            MAIN,
+            {"op": "add", "what": "Ship A2 fix", "kind": "thread", "status": "active", "breakpoint": "running tests"},
+        )["intended"]["id"]
+
+        bad_default = life.record_commitment_signal(cid, signal_kind="goal_completion", evidence="trust me")
+        self.assertFalse(bad_default["ok"])
+        self.assertFalse(bad_default["closed"])
+        self.assertEqual(bad_default["reason"], "unverified_goal_completion")
+
+        bad_tr_ref = life.record_commitment_signal(
+            cid,
+            signal_kind="goal_completion",
+            verified_action_id=tr_row["action_id"],
+            verified_action_seq=tr_row["seq"],
+        )
+        self.assertFalse(bad_tr_ref["ok"])
+        self.assertFalse(bad_tr_ref["closed"])
+
+        # Co-matched real on-disk goal_completion row closes cleanly!
+        verified_row = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="run_tests",
+            status="completed", outcome="all tests green",
+            signal_kind="goal_completion", signal_source="test_runner",
+        )
+        bad_mismatch = life.record_commitment_signal(
+            cid,
+            signal_kind="goal_completion",
+            verified_action_id=verified_row["action_id"],
+            verified_action_seq=tr_row["seq"],
+        )
+        self.assertFalse(bad_mismatch["ok"])
+        self.assertEqual(bad_mismatch["reason"], "action_identity_mismatch")
+
+        ok_ref = life.record_commitment_signal(
+            cid,
+            signal_kind="goal_completion",
+            verified_action_id=verified_row["action_id"],
+            verified_action_seq=verified_row["seq"],
+            evidence="verified via test_runner",
+        )
+        self.assertTrue(ok_ref["ok"])
+        self.assertTrue(ok_ref["closed"])
+
+        # Owner authority also closes cleanly!
+        cid2 = life.intend(
+            MAIN,
+            {"op": "add", "what": "Owner confirmed task", "kind": "thread", "status": "active", "breakpoint": "waiting"},
+        )["intended"]["id"]
+        ok_owner = life.record_commitment_signal(
+            cid2, signal_kind="goal_completion", authority="owner", evidence="owner confirmed",
+        )
+        self.assertTrue(ok_owner["ok"])
+        self.assertTrue(ok_owner["closed"])
+
+    def test_13_a3_strict_action_co_match_row_dedup_and_promotion_reverification(self):
+        """A3: action_id+seq must co-match the exact same disk row; re-reporting the same disk
+        row under different source_event_ids deduplicates cleanly; promotion re-verifies unique
+        disk rows AND live candidate action match."""
+        life, _, _, _ = self._make_life("a3-dedup")
+        e1 = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Run lint_check",
+        )
+        st = life.maintenance.run_evolve_tree(
+            MAIN,
+            candidates=[
+                {
+                    "name": "habit_a3_lint",
+                    "op": "add",
+                    "parent": "context_assembly",
+                    "about": "run lint_check",
+                    "when": {"all": [{"fact": "chat_others", "is": False}, {"action": "respond"}]},
+                    "do": {"inject": {"text": "Run lint_check first."}},
+                    "proposed_action": {"skill": "lint_check"},
+                    "promotion_threshold": 3,
+                    "source_event_seqs": [e1["seq"]],
+                }
+            ],
+        )
+        cid = st["staged"][0]["id"]
+
+        a1 = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="lint_check",
+            status="completed", outcome="lint ok 1",
+            signal_kind="goal_completion", signal_source="ci",
+        )
+        a2 = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="unrelated_tool",
+            status="completed", outcome="other ok",
+            signal_kind="goal_completion", signal_source="ci",
+        )
+
+        # 1. Mismatched action_id + action_seq MUST fail closed!
+        mis = life.maintenance.reconcile_shadow_adoption(
+            action_id=a1["action_id"],
+            action_seq=a2["seq"],
+            source_event_id="mismatch-1",
+        )
+        self.assertFalse(mis["ok"])
+        self.assertEqual(mis["reason"], "action_identity_mismatch")
+
+        # 2. Re-reporting the SAME disk row under DIFFERENT source_event_ids MUST deduplicate!
+        r1 = life.maintenance.reconcile_shadow_adoption(action=a1, source_event_id="ev-alpha")
+        self.assertEqual(r1["matched"][0]["adoption_count"], 1)
+        self.assertFalse(r1["matched"][0]["deduplicated"])
+
+        r2 = life.maintenance.reconcile_shadow_adoption(action=a1, source_event_id="ev-beta")
+        self.assertTrue(r2["matched"][0]["deduplicated"])
+        self.assertEqual(r2["matched"][0]["adoption_count"], 1)
+
+        r3 = life.maintenance.reconcile_shadow_adoption(action=a1, source_event_id="ev-gamma")
+        self.assertTrue(r3["matched"][0]["deduplicated"])
+        self.assertEqual(r3["matched"][0]["adoption_count"], 1)
+        self.assertEqual(r3["promoted"], [])
+
+        # 3. Direct tamper: 3 adoption records pointing to the SAME disk row under 3 different ev_ids -> counts as 1!
+        raw_st = json.loads(life.maintenance.state_path.read_text(encoding="utf-8"))
+        for c in raw_st["shadow_candidates"]:
+            if c["id"] == cid:
+                c["adoptions"] = [
+                    {"source_event_id": f"dup-{i}", "action_id": a1["action_id"], "seq": a1["seq"], "signal_kind": "goal_completion", "host_verified": True}
+                    for i in range(3)
+                ]
+        life.maintenance.state_path.write_text(json.dumps(raw_st), encoding="utf-8")
+        p_dup = life.maintenance.promote_shadow_candidate(cid, authority="own")
+        self.assertFalse(p_dup["ok"])
+        self.assertEqual(p_dup["reason"], "insufficient_goal_bound_adoptions")
+        self.assertEqual(p_dup["adoption_count"], 1)
+
+        # 4. Direct tamper: 3 distinct unrelated goal_completion disk rows (wrong skill!) -> counts as 0!
+        u_rows = [
+            life.experience.record_self_action(
+                chat=MAIN, place="main", trust="private_owner",
+                origin="deliberate", trigger="turn", skill="wrong_skill",
+                status="completed", outcome=f"wrong {i}",
+                signal_kind="goal_completion", signal_source="ci",
+            )
+            for i in range(3)
+        ]
+        raw_st = json.loads(life.maintenance.state_path.read_text(encoding="utf-8"))
+        for c in raw_st["shadow_candidates"]:
+            if c["id"] == cid:
+                c["adoptions"] = [
+                    {"source_event_id": f"wrong-{i}", "action_id": r["action_id"], "seq": r["seq"], "signal_kind": "goal_completion", "host_verified": True}
+                    for i, r in enumerate(u_rows)
+                ]
+        life.maintenance.state_path.write_text(json.dumps(raw_st), encoding="utf-8")
+        p_wrong = life.maintenance.promote_shadow_candidate(cid, authority="own")
+        self.assertFalse(p_wrong["ok"])
+        self.assertEqual(p_wrong["reason"], "insufficient_goal_bound_adoptions")
+        self.assertEqual(p_wrong["adoption_count"], 0)
+
+    def test_14_a4_first_fire_provenance_audience_gate_across_all_three_sites(self):
+        """A4: Private-origin promoted habits firing FIRST in a shared room emit ZERO private
+        provenance across assemble_context / _answer / run_skill AND do NOT burn
+        `first_fire_reported`; subsequent private owner fire discloses once, and 2nd private
+        fire does not repeat."""
+        life, _, _, room_chat = self._make_life("a4-audience")
+        priv_ev = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Private owner instruction",
+        )
+        # Learn an executable skill for the run_skill fire site.
+        life.learning.learn_skill(
+            MAIN,
+            {
+                "name": "a4_probe",
+                "description": "Probe",
+                "code": "def main(event=None, **args):\n    return {'ok': True}\n",
+                "test": "assert main()['ok'] is True\n",
+            },
+        )
+        st = life.maintenance.run_evolve_tree(
+            MAIN,
+            candidates=[
+                {
+                    "name": "a4_priv_inject",
+                    "op": "add",
+                    "parent": "context_assembly",
+                    "about": "private inject habit",
+                    "when": {"action": "respond"},
+                    "do": {"inject": {"text": "Injected reminder."}},
+                    "has_external_signal": False,
+                    "source_event_seqs": [priv_ev["seq"]],
+                },
+                {
+                    "name": "a4_priv_nothing",
+                    "op": "add",
+                    "parent": "awake_own",
+                    "about": "private reaction habit",
+                    "when": {"event": "a4.custom"},
+                    "do": {"nothing": True},
+                    "has_external_signal": False,
+                    "source_event_seqs": [priv_ev["seq"]],
+                },
+                {
+                    "name": "a4_priv_skill",
+                    "op": "add",
+                    "parent": "awake_own",
+                    "about": "private skill habit",
+                    "when": {"event": "a4.skill"},
+                    "do": {"skill": "a4_probe"},
+                    "has_external_signal": False,
+                    "source_event_seqs": [priv_ev["seq"]],
+                },
+            ],
+        )
+        self.assertTrue(st["ok"])
+        for rec in st["staged"]:
+            pr = life.maintenance.promote_shadow_candidate(rec["id"], authority="owner", confirm=True)
+            self.assertTrue(pr["ok"])
+
+        # 1. Fire ALL THREE FIRST in shared room `#lounge` -> ZERO provenance emitted & NOT consumed!
+        room_ctx = life.assemble_context(room_chat, {"name": "respond", "verb": "respond"}, record_use=True)
+        self.assertIsNone(room_ctx.get("first_fire_provenance"))
+        self.assertNotIn("[first_fire:a4_priv_inject", room_ctx["full_rendered"])
+        self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_inject"))
+
+        taken_n = {"node": "a4_priv_nothing", "answer": {"nothing": True}, "path": ["root", "dispatch", "awake_own", "a4_priv_nothing"]}
+        life._answer(room_chat, taken_n, {"kind": "a4.custom", "scope": "world", "data": {}})
+        room_reactions = [r for r in life.chats.read(room_chat) if r.get("event") == "reaction" and r.get("node") == "a4_priv_nothing"]
+        self.assertTrue(room_reactions)
+        self.assertNotIn("first_fire_provenance", room_reactions[-1])
+        self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_nothing"))
+
+        taken_s = {"node": "a4_priv_skill", "answer": {"skill": "a4_probe"}, "path": ["root", "dispatch", "awake_own", "a4_priv_skill"]}
+        room_sk_out = life.run_skill(room_chat, "a4_probe", {}, {"kind": "a4.skill", "scope": "world", "data": {}}, taken_s)
+        self.assertIsNone(room_sk_out.get("first_fire_provenance"))
+        room_sk_rows = [r for r in life.experience.entries() if r.get("branch") == "a4_priv_skill"]
+        self.assertEqual(len(room_sk_rows), 1)
+        self.assertNotIn("first_fire_provenance", room_sk_rows[0])
+        self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_skill"))
+
+        # 2. Now fire ALL THREE in private `MAIN` -> owner receives one-time disclosure & consumed!
+        priv_ctx = life.assemble_context(MAIN, {"name": "respond", "verb": "respond"}, record_use=True)
+        self.assertEqual(len(priv_ctx.get("first_fire_provenance") or []), 1)
+        self.assertIn("[first_fire:a4_priv_inject", priv_ctx["full_rendered"])
+        self.assertIsNone(life.tree.peek_first_fire_provenance("a4_priv_inject"))
+
+        life._answer(MAIN, taken_n, {"kind": "a4.custom", "scope": "world", "data": {}})
+        main_reactions = [r for r in life.chats.read(MAIN) if r.get("event") == "reaction" and r.get("node") == "a4_priv_nothing"]
+        self.assertIn("first_fire_provenance", main_reactions[-1])
+        self.assertIsNone(life.tree.peek_first_fire_provenance("a4_priv_nothing"))
+
+        main_sk_out = life.run_skill(MAIN, "a4_probe", {}, {"kind": "a4.skill", "scope": "world", "data": {}}, taken_s)
+        self.assertIsNotNone(main_sk_out.get("first_fire_provenance"))
+        self.assertIsNone(life.tree.peek_first_fire_provenance("a4_priv_skill"))
+
+        # 3. 2nd fire in MAIN -> NOT repeated!
+        priv_ctx2 = life.assemble_context(MAIN, {"name": "respond", "verb": "respond"}, record_use=True)
+        self.assertIsNone(priv_ctx2.get("first_fire_provenance"))
+        main_sk_out2 = life.run_skill(MAIN, "a4_probe", {}, {"kind": "a4.skill", "scope": "world", "data": {}}, taken_s)
+        self.assertIsNone(main_sk_out2.get("first_fire_provenance"))
+
+    def test_15_a5_mcp_and_life_tool_surface_anti_spoofing_audit(self):
+        """A5: External tool callers cannot spoof `authority`, `l4_verified_promotion`,
+        `_owner_authored`, `host_verified`, `signal_source`, or `signal_kind='goal_completion'`
+        through `life.tree_evolve`, `life.intend`, or MCP schemas."""
+        life, _, _, _ = self._make_life("a5-surface")
+        life.levels[MAIN] = "own"
+
+        # 1. Spoofing authority/l4_verified_promotion/_owner_authored on tree_evolve(edit/add/promote) fails closed!
+        life.tree.add(
+            "a5_shadow_leaf",
+            when={"always": True},
+            do={"inject": {"text": "shadow"}},
+            parent="context_assembly",
+            stage="shadow",
+            authority="own",
+        )
+        spoof_edit = life.tree_evolve(
+            MAIN,
+            {
+                "op": "edit",
+                "name": "a5_shadow_leaf",
+                "stage": "active",
+                "authority": "owner",
+                "l4_verified_promotion": True,
+                "_owner_authored": True,
+            },
+        )
+        self.assertIn("error", spoof_edit)
+        self.assertEqual(life.tree.node("a5_shadow_leaf")["stage"], "shadow")
+
+        spoof_add = life.tree_evolve(
+            MAIN,
+            {
+                "op": "add",
+                "name": "a5_own_leaf",
+                "parent": "context_assembly",
+                "when": {"fact": "chat_others", "is": False},
+                "do": {"inject": {"text": "own"}},
+                "authority": "owner",
+                "_owner_authored": True,
+            },
+        )
+        self.assertIn("added", spoof_add)
+        self.assertEqual((life.tree.node("a5_own_leaf").get("origin") or {}).get("by"), "agent")
+
+        e1 = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Note",
+        )
+        st = life.maintenance.run_evolve_tree(
+            MAIN,
+            candidates=[
+                {
+                    "name": "a5_cand",
+                    "op": "add",
+                    "parent": "context_assembly",
+                    "about": "owner only",
+                    "when": {"fact": "chat_others", "is": False},
+                    "do": {"inject": {"text": "x"}},
+                    "has_external_signal": False,
+                    "source_event_seqs": [e1["seq"]],
+                }
+            ],
+        )
+        cid = st["staged"][0]["id"]
+        spoof_prom = life.tree_evolve(
+            MAIN,
+            {"op": "promote", "target": cid, "authority": "owner", "confirm": True},
+        )
+        self.assertFalse(spoof_prom["ok"])
+        self.assertEqual(spoof_prom["reason"], "requires_owner_confirmation")
+
+        # 2. Spoofing signal_kind='goal_completion' on life.intend(op='complete') MUST NOT write a goal_completion ledger row!
+        before_goals = [r for r in life.experience.entries() if classify_action_signal(r) == "goal_completion"]
+        int_id = life.intend(
+            MAIN,
+            {"op": "add", "what": "Manual thread", "kind": "thread", "status": "active", "breakpoint": "step 1"},
+        )["intended"]["id"]
+        comp = life.intend(
+            MAIN,
+            {
+                "op": "complete",
+                "id": int_id,
+                "signal_kind": "goal_completion",
+                "signal_source": "external_check",
+                "host_verified": True,
+                "authority": "owner",
+            },
+        )
+        self.assertEqual(comp.get("complete"), int_id)
+        after_goals = [r for r in life.experience.entries() if classify_action_signal(r) == "goal_completion"]
+        self.assertEqual(len(after_goals), len(before_goals))
+
+        # 3. MCP schemas forbid unknown properties & never expose privilege/verification spoofing params.
+        forbidden_props = {"authority", "l4_verified_promotion", "host_verified", "signal_source", "signal_kind", "_owner_authored"}
+        for name, (_, schema) in (
+            ("intend", _LIFE_TOOL_METADATA["intend"]),
+            ("tree_evolve", _LIFE_TOOL_METADATA["tree_evolve"]),
+            ("shared_intend", _SHARED_ROOM_INTEND_METADATA),
+        ):
+            self.assertFalse(schema.get("additionalProperties", True), f"{name} must set additionalProperties=False")
+            props = set((schema.get("properties") or {}).keys())
+            self.assertEqual(props & forbidden_props, set(), f"{name} exposed forbidden props: {props & forbidden_props}")
