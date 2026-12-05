@@ -1073,39 +1073,74 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         life.chats.ensure(room_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
         life.paused = True
 
-        h1 = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "复审结论：K1 不过"})
-        h2 = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "PR #413 CI checks are green."})
-        aid1, aid2 = h1["action_id"], h2["action_id"]
+        source_msg = commons.post_message("lounge", "source msg", sender_id="neon", sender_name="Neon")
+        h1 = life.commons_action(
+            MAIN,
+            {"op": "send", "room": "lounge", "text": "复审完 7854ff96：三个脚本都过，K2 的匹配太松，先别合。"},
+        )
+        h2 = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "K1 不过"})
+        h3 = life.commons_action(
+            MAIN,
+            {"op": "send", "room": "lounge", "text": "结论：可以合。", "reply_to": source_msg["id"]},
+        )
+        h4 = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "复审完 7854ff96：三个脚本都过，可以合。"})
+        aid1, aid2, aid3, aid4 = h1["action_id"], h2["action_id"], h3["action_id"], h4["action_id"]
 
         room_sess = life._session(room_chat)
-        room_sess._pending_handoff_action_ids = [aid1, aid2]
+        room_sess._pending_handoff_action_ids = [aid1, aid2, aid3, aid4]
 
-        # 1. Answering an unrelated peer in the SAME turn MUST keep both handoffs `queued`!
-        other = life.commons_action(
+        # 1. M1/M2/M3 adversarial counterexamples MUST leave all handoffs `queued`:
+        #    - M1: shares two common words ("脚本", "复审")
+        #    - M2: shares one word ("不过") of a two-token handoff ("K1 不过")
+        #    - M3: replies to the SAME `reply_to` message ID with unrelated content
+        for txt, rto in (
+            ("@astra 你那个最小例子我晚点看", None),
+            ("这个脚本我复审过了，astra 的例子没问题。", None),
+            ("这个不过是个小问题，晚点再说。", None),
+            ("顺便问一下，今晚谁去做真机验收？", source_msg["id"]),
+        ):
+            res = life.commons_action(
+                room_chat,
+                {"op": "send", "room": "lounge", "text": txt, "force": True, **({"reply_to": rto} if rto else {})},
+            )
+            self.assertTrue(res.get("ok"), res)
+        for aid in (aid1, aid2, aid3, aid4):
+            entry = next(e for e in life.experience.entries() if e.get("action_id") == aid)
+            self.assertEqual(entry["status"], "queued", f"{aid} should stay queued")
+        self.assertEqual(room_sess._pending_handoff_action_ids, [aid1, aid2, aid3, aid4])
+
+        # 2. M4a (lightly reworded high-fidelity delivery) completes ONLY aid4!
+        deliver4 = life.commons_action(
             room_chat,
-            {"op": "send", "room": "lounge", "text": "@astra 你那个最小例子我晚点看", "force": True},
+            {"op": "send", "room": "lounge", "text": "@Neon 复审完 7854ff96，三个脚本都过，可以合。", "force": True},
         )
-        self.assertTrue(other.get("ok"), other)
-        e1 = next(e for e in life.experience.entries() if e.get("action_id") == aid1)
-        e2 = next(e for e in life.experience.entries() if e.get("action_id") == aid2)
-        self.assertEqual(e1["status"], "queued")
-        self.assertEqual(e2["status"], "queued")
+        self.assertTrue(deliver4.get("ok"), deliver4)
+        e4 = next(e for e in life.experience.entries() if e.get("action_id") == aid4)
+        self.assertEqual(e4["status"], "completed")
+        self.assertIn(deliver4["message"]["id"], e4["outcome"])
+        self.assertEqual(room_sess._pending_handoff_action_ids, [aid1, aid2, aid3])
+
+        # 3. M4b (verbatim delivery) completes ONLY aid3!
+        deliver3 = life.commons_action(
+            room_chat,
+            {"op": "send", "room": "lounge", "text": "结论：可以合。", "force": True},
+        )
+        self.assertTrue(deliver3.get("ok"), deliver3)
+        e3 = next(e for e in life.experience.entries() if e.get("action_id") == aid3)
+        self.assertEqual(e3["status"], "completed")
         self.assertEqual(room_sess._pending_handoff_action_ids, [aid1, aid2])
 
-        # 2. A paraphrased delivery of h1 completes ONLY aid1 and leaves aid2 queued!
+        # 4. Explicit `handoff_id` parameter completes aid1 even when freely reworded!
         deliver1 = life.commons_action(
             room_chat,
-            {"op": "send", "room": "lounge", "text": "@opus 复审完了，K1 这条不过，我立刻修", "force": True},
+            {"op": "send", "room": "lounge", "text": "先暂缓合入，K2 还在收紧。", "handoff_id": aid1, "force": True},
         )
         self.assertTrue(deliver1.get("ok"), deliver1)
         e1 = next(e for e in life.experience.entries() if e.get("action_id") == aid1)
-        e2 = next(e for e in life.experience.entries() if e.get("action_id") == aid2)
         self.assertEqual(e1["status"], "completed")
-        self.assertIn(deliver1["message"]["id"], e1["outcome"])
-        self.assertEqual(e2["status"], "queued")
         self.assertEqual(room_sess._pending_handoff_action_ids, [aid2])
 
-        # 3. Clearing in-memory metadata (simulating restart) and referencing explicit action_id still completes aid2.
+        # 5. Restart fallback (`_pending_handoff_meta` cleared) + explicit action_id in message text completes aid2.
         life._pending_handoff_meta.clear()
         deliver2 = life.commons_action(
             room_chat,
@@ -1116,6 +1151,18 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         self.assertEqual(e2["status"], "completed")
         self.assertIn(deliver2["message"]["id"], e2["outcome"])
         self.assertEqual(room_sess._pending_handoff_action_ids, [])
+
+        # 6. `room.handoff` wake prompt surfaces `id=#handoff-...` to the room seat so explicit ID confirmation works.
+        seen_prompts: list[str] = []
+        handoff_ev = {
+            "kind": "room.handoff",
+            "time": time.time(),
+            "data": {"room": "lounge", "handoff_action_id": "#handoff-abc123", "text": "结论：可以合。"},
+        }
+        with mock.patch.object(room_sess, "_execute_turn", side_effect=lambda p, **k: seen_prompts.append(p) or "ok"):
+            room_sess.wake(["handoff from private workspace for #lounge"], [handoff_ev])
+        self.assertEqual(len(seen_prompts), 1)
+        self.assertIn("id=#handoff-abc123", seen_prompts[0])
 
     def test_17_k3_habit_skill_output_tagged_unverified_and_trigger_provenance_rendered(self):
         life, _ident, _stub, commons = self._make_life("k3-skill-output", with_commons=True)

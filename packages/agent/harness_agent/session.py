@@ -179,6 +179,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "properties": {
                 "text": {"type": "string", "description": "Message text to send to this conversation."},
                 "reply_to": {"type": "string", "description": "Optional target message ID to reply to (in Commons rooms)."},
+                "handoff_id": {"type": "string", "description": "Optional handoff ID delivered by this message."},
                 "force": {"type": "boolean", "description": "Optional: send even if new messages arrived in a Commons room while drafting."},
             },
             "required": ["text"],
@@ -198,16 +199,17 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "title": {"type": "string", "description": "Room title."},
                 "text": {"type": "string", "description": "Message text (send; use reply_to)."},
                 "reply_to": {"type": "string", "description": "Reply target ID."},
-                "force": {"type": "boolean", "description": "Bypass stale check."},
-                "message_id": {"type": "string", "description": "Target message ID (react)."},
-                "target_seq": {"type": "integer", "description": "Target seq (react)."},
+                "handoff_id": {"type": "string", "description": "Handoff ID."},
+                "force": {"type": "boolean", "description": "Bypass stale."},
+                "message_id": {"type": "string", "description": "Message ID (react)."},
+                "target_seq": {"type": "integer", "description": "Seq (react)."},
                 "reaction": {"type": "string", "description": "Reaction glyph."},
                 "limit": {"type": "integer", "description": "Message limit."},
                 "path": {"type": "string", "description": "Shared file path."},
                 "prefix": {"type": "string", "description": "Folder prefix."},
-                "content": {"type": "string", "description": "UTF-8 body (write_file)."},
+                "content": {"type": "string", "description": "Body (write_file)."},
                 "append": {"type": "boolean", "description": "Append mode."},
-                "expected_sha": {"type": "string", "description": "Required sha256 to overwrite existing file."},
+                "expected_sha": {"type": "string", "description": "Required sha256 for overwrite."},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -2910,8 +2912,11 @@ class Session:
                     h_text = str(h_data.get("text") or "").strip()
                     h_room = str(h_data.get("room") or "").strip()
                     h_reply = str(h_data.get("reply_to") or "").strip()
+                    h_id = str(h_data.get("handoff_action_id") or "").strip()
                     h_at = str(handoff.get("at") or "").strip()
                     meta_bits = []
+                    if h_id:
+                        meta_bits.append(f"id={h_id}")
                     if h_room:
                         meta_bits.append(f"room=#{h_room}")
                     if h_reply:

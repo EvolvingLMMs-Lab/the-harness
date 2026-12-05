@@ -6372,32 +6372,36 @@ class Life:
         "had", "her", "his", "one", "our", "out", "has", "its", "now", "just", "also",
         "into", "about", "there", "their", "then", "than", "them", "they", "what",
         "when", "where", "which", "who", "why", "how", "more", "some", "very", "here",
-        "ok", "hi", "hey", "hello", "yes", "no",
-    })
-    _HANDOFF_CJK_STOP_BIGRAMS = frozenset({
-        "我们", "你们", "他们", "这个", "那个", "一个", "一下", "已经", "可以", "因为",
-        "所以", "但是", "如果", "就是", "还是", "或者", "没有", "不是", "现在", "今天",
-        "这里", "那里", "什么", "怎么", "知道", "觉得", "应该", "需要", "直接", "继续",
+        "ok", "hi", "hey", "hello", "yes", "no", "is", "to", "of", "in", "on", "at",
+        "it", "be", "as", "or", "an", "we", "my", "me",
     })
 
     @classmethod
-    def _extract_handoff_tokens(cls, text: str) -> tuple[set[str], set[str]]:
-        raw = str(text or "")
-        mentions = {m.lower() for m in re.findall(r"@([A-Za-z0-9_.-]+)", raw)}
-        body = re.sub(r"@[A-Za-z0-9_.-]+", " ", raw)
-        ascii_tokens = {
-            tok for tok in re.findall(r"[A-Za-z0-9]+", body.lower())
-            if len(tok) >= 2 and tok not in cls._HANDOFF_EN_STOPWORDS
+    def _compact_handoff_body(cls, text: str) -> str:
+        """Strip `@mentions`, whitespace, and punctuation for high-fidelity containment checks."""
+        body = re.sub(r"@[A-Za-z0-9_.-]+", " ", str(text or ""))
+        return "".join(re.findall(r"[a-z0-9\u4e00-\u9fff]+", body.lower()))
+
+    @classmethod
+    def _extract_handoff_units(cls, text: str) -> tuple[set[str], set[str]]:
+        """Extract `(all_units, id_tokens)` from `text` after stripping `@mentions`.
+        `id_tokens` captures alphanumeric identifiers/numbers (e.g. `k1`, `7854ff96`, `411`)
+        that a faithful delivery must preserve."""
+        body = re.sub(r"@[A-Za-z0-9_.-]+", " ", str(text or ""))
+        raw_ascii = re.findall(r"[a-z0-9]+", body.lower())
+        ascii_units = {
+            tok for tok in raw_ascii
+            if (len(tok) >= 2 and tok not in cls._HANDOFF_EN_STOPWORDS) or tok.isdigit()
         }
-        cjk_bigrams: set[str] = set()
+        id_tokens = {tok for tok in ascii_units if any(ch.isdigit() for ch in tok)}
+        cjk_units: set[str] = set()
         for run in re.findall(r"[\u4e00-\u9fff]+", body):
-            if len(run) < 2:
-                continue
-            for idx in range(len(run) - 1):
-                bg = run[idx : idx + 2]
-                if bg not in cls._HANDOFF_CJK_STOP_BIGRAMS:
-                    cjk_bigrams.add(bg)
-        return ascii_tokens | cjk_bigrams, mentions
+            if len(run) == 1:
+                cjk_units.add(run)
+            else:
+                for idx in range(len(run) - 1):
+                    cjk_units.add(run[idx : idx + 2])
+        return ascii_units | cjk_units, id_tokens
 
     @classmethod
     def _handoff_message_covers(
@@ -6410,9 +6414,13 @@ class Life:
         sent_reply_to: str | None,
         explicit_handoff_id: str | None = None,
     ) -> bool:
-        """Return True only when an outgoing room message genuinely delivers the queued
-        Private->Room handoff (by explicit ID, direct/paraphrased content overlap, or
-        matching `reply_to` target without addressing an unrelated peer)."""
+        """Return True ONLY on two principled proofs of delivery:
+        1. Explicit handoff ID match (`explicit_handoff_id == action_id` or `action_id` cited in `sent_text`).
+        2. High-fidelity delivery of the handoff body: direct normalized containment (ignoring
+           `@mentions`, whitespace, and punctuation) OR >= 75% semantic-unit coverage (100%
+           for short <=2-unit handoffs) with every numeric/alphanumeric identifier preserved.
+        Never marks a handoff delivered based solely on shared `reply_to` or 1–2 common words."""
+        del handoff_reply_to, sent_reply_to
         clean_aid = str(action_id or "").strip()
         clean_sent = str(sent_text or "").strip()
         if not clean_sent:
@@ -6422,36 +6430,24 @@ class Life:
         if clean_aid and clean_aid in clean_sent:
             return True
         clean_handoff = str(handoff_text or "").strip()
-        norm_handoff = " ".join(clean_handoff.lower().split())
-        norm_sent = " ".join(clean_sent.lower().split())
-        if norm_handoff and (
-            norm_handoff in norm_sent or (len(norm_sent) >= 6 and norm_sent in norm_handoff)
-        ):
-            return True
-        h_tokens, h_mentions = cls._extract_handoff_tokens(clean_handoff)
-        s_tokens, _ = cls._extract_handoff_tokens(clean_sent)
-        leading_mention = re.match(r"^\s*@([A-Za-z0-9_.-]+)", clean_sent)
-        addressed_unrelated_peer = bool(
-            leading_mention and leading_mention.group(1).lower() not in h_mentions
-        )
-        if (
-            handoff_reply_to
-            and sent_reply_to
-            and str(handoff_reply_to).strip() == str(sent_reply_to).strip()
-            and not addressed_unrelated_peer
-        ):
-            return True
-        if not h_tokens:
+        if not clean_handoff:
             return False
-        overlap = h_tokens & s_tokens
-        if not overlap:
+        compact_h = cls._compact_handoff_body(clean_handoff)
+        compact_s = cls._compact_handoff_body(clean_sent)
+        if not compact_h or not compact_s:
             return False
-        ratio = len(overlap) / len(h_tokens)
-        if addressed_unrelated_peer:
-            return len(overlap) >= 2 and ratio >= 0.4
-        if len(h_tokens) <= 2:
-            return len(overlap) >= 1
-        return len(overlap) >= 2 or ratio >= 0.35
+        if compact_h in compact_s:
+            return True
+        h_units, h_ids = cls._extract_handoff_units(clean_handoff)
+        if not h_units:
+            return False
+        s_units, _ = cls._extract_handoff_units(clean_sent)
+        if h_ids and not h_ids.issubset(s_units):
+            return False
+        overlap = h_units & s_units
+        if len(h_units) <= 2:
+            return len(overlap) == len(h_units)
+        return (len(overlap) / len(h_units)) >= 0.75
 
     def _handoff_meta_for(self, action_id: str, slug: str) -> tuple[str, str | None]:
         """Resolve queued handoff text & optional `reply_to` from in-memory metadata or
