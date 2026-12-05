@@ -605,7 +605,8 @@ def pending_upgrade_remediation(
         )
         steps.append(
             f"No verified complete backup archive was found under {identity_dir / 'backups'} "
-            f"(unverified backup(s): {reasons}). "
+            f"(verified backups require a manifest.sha256 digest and an annotated Git tag anchor "
+            f"under refs/tags/backup/pre-upgrade-*; unverified backup(s): {reasons}). "
             f"Do not run rollback against an unverified archive; if you need to restore from a "
             f"legacy backup or pre-upgrade Git tag (git -C {identity_dir / 'tree'} tag -l 'backup/*') "
             f"using the version that created it, first copy the entire identity directory "
@@ -614,7 +615,9 @@ def pending_upgrade_remediation(
         )
     else:
         steps.append(
-            f"No verified complete backup archive was found under {identity_dir / 'backups'}. "
+            f"No verified complete backup archive was found under {identity_dir / 'backups'} "
+            f"(verified backups require a manifest.sha256 digest and an annotated Git tag anchor "
+            f"under refs/tags/backup/pre-upgrade-*). "
             f"Before attempting any manual restore or rollback from pre-upgrade Git tags "
             f"(git -C {identity_dir / 'tree'} tag -l 'backup/*') or an external backup copy, first "
             f"copy the entire identity directory ({identity_dir}) and verify tree and state file "
@@ -911,8 +914,8 @@ def doctor(identity) -> dict[str, Any]:
         elif git_timeout_cache:
             git_status = {
                 "git": True,
-                "branch": git_repo.current_branch(timeout=_BACKUP_VERIFY_GIT_TIMEOUT),
-                "head": git_repo.head_sha(timeout=_BACKUP_VERIFY_GIT_TIMEOUT),
+                "branch": "",
+                "head": "",
                 "clean": False,
                 "dirty": [],
                 "error": git_timeout_cache[0],

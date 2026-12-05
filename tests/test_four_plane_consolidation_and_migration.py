@@ -1968,14 +1968,20 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             )
 
     def test_31_backup_verify_git_timeout_fail_closed_and_non_verify_git_unaffected(self):
-        """Astra seq 851 + Opus v7:
-        1. Backup verification passes explicit bounded `timeout=_BACKUP_VERIFY_GIT_TIMEOUT` to
+        """Astra seq 851/853 + Opus v7 (G1a/b/c, G2):
+        1. `_run_git` defaults to `timeout=None` so non-verification git operations are never cut off
+           by the verification timeout.
+        2. Backup verification passes explicit bounded `timeout=_BACKUP_VERIFY_GIT_TIMEOUT` to
            `_run_git`; when `git` hangs, `doctor()` and startup `Tree()` fail closed cleanly
-           within the timeout, kill & reap the hanging subprocess tree, release `tree_migration_lock`,
-           and leave `.upgrade-pending.json` and all live files untouched.
-        2. Non-verification `_run_git` calls keep their default 30s timeout and are NOT cut off
-           by `_BACKUP_VERIFY_GIT_TIMEOUT`."""
+           within the timeout, kill & reap the hanging subprocess tree (zero orphan grandchildren),
+           release `tree_migration_lock`, and leave `.upgrade-pending.json` and all live files untouched."""
+        import inspect
         from harness_agent import tree_git
+
+        self.assertIsNone(
+            inspect.signature(tree_git._run_git).parameters["timeout"].default,
+            "_run_git default timeout must be None so non-verification git calls are not truncated",
+        )
 
         ident = self._make_legacy_identity("mig-git-timeout")
         (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
@@ -1987,13 +1993,20 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         marker.write_text(marker_body, encoding="utf-8")
         live_before = migration._snapshot_rollback_target_hashes(ident.directory)
 
-        # Build a real stub executable that sleeps 30s (for hang test) or 0.9s (for non-verify control).
+        # Build a real stub executable that records grandchild PID & sleeps 30s (hang test) or 0.8s (control).
         stub_dir = self.root / "fake_git_bin"
         stub_dir.mkdir(parents=True, exist_ok=True)
+        pid_log = stub_dir / "child_pids.txt"
+        hang_py = (
+            f"import os, pathlib, time; "
+            f"p = pathlib.Path({str(pid_log)!r}); "
+            f"p.open('a', encoding='utf-8').write(str(os.getpid()) + '\\n'); "
+            f"time.sleep(30)"
+        )
         if os.name == "nt":
             hang_stub = stub_dir / "git_hang.cmd"
             hang_stub.write_text(
-                f'@echo off\r\n"{sys.executable}" -c "import time; time.sleep(30)"\r\n',
+                f'@echo off\r\n"{sys.executable}" -c "{hang_py}"\r\n',
                 encoding="utf-8",
             )
             slow_stub = stub_dir / "git_slow.cmd"
@@ -2004,7 +2017,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         else:
             hang_stub = stub_dir / "git_hang"
             hang_stub.write_text(
-                f'#!/bin/sh\n"{sys.executable}" -c "import time; time.sleep(30)"\n',
+                f'#!/bin/sh\n"{sys.executable}" -c "{hang_py}"\n',
                 encoding="utf-8",
             )
             hang_stub.chmod(0o755)
@@ -2015,13 +2028,31 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             )
             slow_stub.chmod(0o755)
 
+        def _pid_alive(pid: int) -> bool:
+            if os.name == "nt":
+                import ctypes
+                handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+                if not handle:
+                    return False
+                try:
+                    code = ctypes.c_ulong(0)
+                    ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                    return code.value == 259  # STILL_ACTIVE
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(handle)
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                return False
+
         orig_git_bin = tree_git._GIT_BIN
         orig_timeout = migration._BACKUP_VERIFY_GIT_TIMEOUT
         try:
             migration._BACKUP_VERIFY_GIT_TIMEOUT = 0.35
             tree_git._GIT_BIN = str(hang_stub)
 
-            # 1. doctor() times out fail-closed quickly, returns ok=False, leaves files untouched, releases lock
+            # 1. doctor() times out fail-closed quickly, returns ok=False, leaves files untouched, kills child tree
             t0 = time.monotonic()
             doc = migration.doctor(ident)
             dt_doc = time.monotonic() - t0
@@ -2033,7 +2064,7 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
             self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
 
-            # 2. startup Tree() fails closed quickly, preserves marker & live files, releases lock
+            # 2. startup Tree() fails closed quickly, preserves marker & live files, kills child tree
             t1 = time.monotonic()
             with self.assertRaises(RuntimeError) as ctx:
                 Tree(Identity(ident.id))
@@ -2042,6 +2073,12 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             self.assertIn("timed out", str(ctx.exception).lower())
             self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
             self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+            # 2b. Zero orphan grandchild processes left alive (G1c)
+            recorded_pids = [int(ln.strip()) for ln in pid_log.read_text(encoding="utf-8").splitlines() if ln.strip().isdigit()]
+            self.assertGreaterEqual(len(recorded_pids), 2)
+            for cpid in recorded_pids:
+                self.assertFalse(_pid_alive(cpid), f"hanging git grandchild pid {cpid} still alive after timeout")
 
             # 3. Migration lock MUST be released immediately
             with tree_git.tree_migration_lock(ident.directory):
@@ -2101,10 +2138,13 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         rem_text = "\n".join(doc_stuck.get("remediation") or [])
         rem_low = rem_text.lower()
         self.assertIn("manifest.sha256", rem_low)
+        self.assertIn("annotated", rem_low)
+        self.assertIn("anchor", rem_low)
         self.assertIn("absent_files", rem_low)
         self.assertIn("copy", rem_low)
         self.assertIn("backup", rem_low)
         self.assertIn("restore", rem_low)
+        self.assertNotIn("--rollback", rem_low)
         self.assertNotIn("--force", rem_low)
         self.assertNotIn("delete", rem_low)
         self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)

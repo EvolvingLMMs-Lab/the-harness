@@ -127,7 +127,7 @@ def _run_git(
     check: bool = True,
     author_name: str = "Harness Agent",
     author_email: str = "agent@harness.local",
-    timeout: float | None = 30.0,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     if not _GIT_BIN:
         raise RuntimeError("git executable not found on PATH")
