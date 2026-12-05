@@ -2342,15 +2342,23 @@ class Life:
         if chat == MAIN:
             return False
         meta = self.chats.meta(chat)
-        if meta.get("thing") and not str(meta["thing"]).startswith("private:"):
+        thing = str(meta.get("thing") or "").strip()
+        if thing and not thing.startswith("private:"):
             return True
         place_id = meta.get("place")
         if place_id:
             if str(place_id) == "commons":
                 return True
             p = self.places.get(place_id)
-            if p is not None and p.kind == "commons":
-                return True
+            p_kind = str(getattr(p, "kind", "") or "").strip().lower() if p is not None else ""
+            if p_kind in ("commons", "space"):
+                is_channel_place = bool(
+                    place_id in self.channel_kinds
+                    or bool(getattr(p, "row", None) and p.row.get("channel"))
+                    or p_kind == "channel"
+                )
+                if not (is_channel_place and thing.startswith("private:")):
+                    return True
         return False
 
     def _registered_life_tools_for(self, chat: str) -> set[str]:
@@ -2831,13 +2839,17 @@ class Life:
             return ""
         return ""
 
-    def _is_verified_private_owner_audience(self, target_chat: str) -> bool:
-        """Positive whitelist for verified private owner chats (I5 / I8 / H9).
+    _PRIVATE_OWNER_PLACE_KINDS = frozenset({"folder", "ssh", "browser", "desktop"})
 
-        NEVER treats an unknown or unregistered chat ID as private owner merely because
-        `not is_shared` — requires `MAIN` or a host-registered private chat with on-disk
-        `meta.json` (`kind in {'main', 'new', 'place'}`), non-shared/non-channel, non-`other`
-        authority, and `private_owner` trust."""
+    def _is_verified_private_owner_audience(self, target_chat: str) -> bool:
+        """Positive whitelist for verified private owner chats (I5 / I8 / H9 / H11).
+
+        NEVER treats an unknown/unregistered chat ID, an unregistered/disconnected place,
+        a non-Commons `space`, a messaging channel, or an unrecognized place kind as private
+        owner — requires `MAIN` or a host-registered private chat with on-disk `meta.json`
+        (`kind in {'main', 'new', 'place'}`), non-shared/non-`other` authority, `private_owner`
+        trust, and (for any place-bound or `kind == 'place'` chat) a currently registered place
+        whose kind is in `_PRIVATE_OWNER_PLACE_KINDS`."""
         chat_id = str(target_chat or "").strip()
         if not chat_id:
             return False
@@ -2856,19 +2868,25 @@ class Life:
             return False
         if self.levels.get(chat_id) == "other" or meta.get("authority") == "other":
             return False
-        place_id = meta.get("place")
-        thing = str(meta.get("thing") or "").strip()
-        if place_id == "commons":
+        place_id = str(meta.get("place") or "").strip()
+        if meta.get("kind") == "place" and not place_id:
             return False
-        is_channel_place = bool(
-            place_id
-            and (
+        if place_id:
+            if place_id == "commons":
+                return False
+            place_obj = self.places.get(place_id)
+            if place_obj is None:
+                return False
+            p_kind = str(getattr(place_obj, "kind", "") or "").strip().lower()
+            is_channel_place = bool(
                 place_id in self.channel_kinds
-                or (self.places.get(place_id) is not None and self.places[place_id].kind == "channel")
+                or bool(getattr(place_obj, "row", None) and place_obj.row.get("channel"))
+                or p_kind == "channel"
             )
-        )
-        if is_channel_place and not thing.startswith("private:"):
-            return False
+            if is_channel_place:
+                return False
+            if p_kind not in self._PRIVATE_OWNER_PLACE_KINDS:
+                return False
         _, trust = self._experience_place_and_trust(chat_id)
         return trust == "private_owner"
 

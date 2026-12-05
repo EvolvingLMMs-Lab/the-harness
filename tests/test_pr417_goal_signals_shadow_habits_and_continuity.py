@@ -1716,3 +1716,128 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         self.assertEqual(snap_after["compaction"]["by_chat"][room_chat]["consecutive_contention"], 1)
         self.assertFalse(life.maintenance.blackboard_facts(now + 1.5, chat=room_chat)["compact_backoff_ok"])
         self.assertTrue(life.maintenance.blackboard_facts(now + 1.5, chat=MAIN)["compact_backoff_ok"])
+
+    def test_19_h11_place_kind_and_registration_fail_closed_whitelist(self):
+        """H11 / C11 / C12: `_is_verified_private_owner_audience()` fails closed on unregistered
+        places (H11a, including missing place_id), registered non-Commons `kind='space'` (H11b),
+        registered unknown `kind='mystery'` (H11c), and `kind='new'` chats bound to unregistered
+        or `space` places; positively accepts registered `{folder, ssh, browser, desktop}` places
+        (C11/C12) and discloses once in a registered `folder` place."""
+        from harness_agent.places import Place
+
+        def _setup_promoted(tag: str):
+            lf, _, _, _ = self._make_life(tag)
+            priv_ev = lf.experience.append(
+                chat=MAIN, place="main", trust="private_owner",
+                speaker="owner", speaker_role="owner", text=f"Private rule {tag}",
+            )
+            lf.learning.learn_skill(
+                MAIN,
+                {
+                    "name": f"h11_probe_{tag}",
+                    "description": "Probe",
+                    "code": "def main(event=None, **args):\n    return {'ok': True}\n",
+                    "test": "assert main()['ok'] is True\n",
+                },
+            )
+            st = lf.maintenance.run_evolve_tree(
+                MAIN,
+                candidates=[
+                    {
+                        "name": f"h11_habit_{tag}",
+                        "op": "add",
+                        "parent": "awake_own",
+                        "about": "private skill habit",
+                        "when": {"event": f"h11.{tag}"},
+                        "do": {"skill": f"h11_probe_{tag}"},
+                        "has_external_signal": False,
+                        "source_event_seqs": [priv_ev["seq"]],
+                    }
+                ],
+            )
+            self.assertTrue(st["ok"])
+            cid = st["staged"][0]["id"]
+            self.assertTrue(lf.maintenance.promote_shadow_candidate(cid, authority="owner", confirm=True)["ok"])
+            taken = {
+                "node": f"h11_habit_{tag}",
+                "answer": {"skill": f"h11_probe_{tag}"},
+                "path": ["root", "dispatch", "awake_own", f"h11_habit_{tag}"],
+            }
+            ev = {"kind": f"h11.{tag}", "scope": "world", "data": {}}
+            return lf, taken, ev, cid
+
+        # 1. H11a: kind='place' with unregistered place_id & missing place_id -> fail-closed,
+        # skill runs (`end=='done'`), zero leak, flag stays False, then MAIN discloses once.
+        lf_a, taken_a, ev_a, cid_a = _setup_promoted("h11a")
+        lf_a.chats.ensure("place-ghost", kind="place", title="Ghost", place="ghostplace")
+        lf_a.chats.ensure("place-missing", kind="place", title="Missing", place=None)
+        self.assertFalse(lf_a._is_verified_private_owner_audience("place-ghost"))
+        self.assertFalse(lf_a._is_verified_private_owner_audience("place-missing"))
+        out_ghost = lf_a.run_skill("place-ghost", taken_a["answer"]["skill"], {}, ev_a, taken_a)
+        self.assertEqual(out_ghost.get("end"), "done")
+        self.assertIsNone(out_ghost.get("first_fire_provenance"))
+        self.assertFalse((lf_a.tree._stats.get(taken_a["node"]) or {}).get("first_fire_reported", False))
+        out_missing = lf_a.run_skill("place-missing", taken_a["answer"]["skill"], {}, ev_a, taken_a)
+        self.assertEqual(out_missing.get("end"), "done")
+        self.assertIsNone(out_missing.get("first_fire_provenance"))
+        self.assertFalse((lf_a.tree._stats.get(taken_a["node"]) or {}).get("first_fire_reported", False))
+        # MAIN still receives the one-time disclosure!
+        out_main = lf_a.run_skill(MAIN, taken_a["answer"]["skill"], {}, ev_a, taken_a)
+        self.assertEqual((out_main.get("first_fire_provenance") or {}).get("promoted_from"), cid_a)
+        self.assertTrue((lf_a.tree._stats.get(taken_a["node"]) or {}).get("first_fire_reported", False))
+
+        # 2. H11b: registered non-Commons kind='space' -> treated as shared & fail-closed.
+        lf_b, taken_b, ev_b, _ = _setup_promoted("h11b")
+        lf_b.places["probespace"] = Place(
+            {"id": "probespace", "kind": "space", "title": "Probe Space", "proactive": "do"},
+            lambda *a, **k: None,
+        )
+        lf_b.chats.ensure("place-probespace", kind="place", title="Probe Space", place="probespace")
+        self.assertTrue(lf_b._is_shared_chat("place-probespace"))
+        self.assertFalse(lf_b._is_verified_private_owner_audience("place-probespace"))
+        out_space = lf_b.run_skill("place-probespace", taken_b["answer"]["skill"], {}, ev_b, taken_b)
+        self.assertEqual(out_space.get("end"), "done")
+        self.assertIsNone(out_space.get("first_fire_provenance"))
+        self.assertFalse((lf_b.tree._stats.get(taken_b["node"]) or {}).get("first_fire_reported", False))
+
+        # 3. H11c: registered unknown kind='mystery' -> fail-closed.
+        lf_c, taken_c, ev_c, _ = _setup_promoted("h11c")
+        lf_c.places["probeodd"] = Place(
+            {"id": "probeodd", "kind": "mystery", "title": "Probe Mystery", "proactive": "do"},
+            lambda *a, **k: None,
+        )
+        lf_c.chats.ensure("place-probeodd", kind="place", title="Probe Mystery", place="probeodd")
+        self.assertFalse(lf_c._is_verified_private_owner_audience("place-probeodd"))
+        out_odd = lf_c.run_skill("place-probeodd", taken_c["answer"]["skill"], {}, ev_c, taken_c)
+        self.assertEqual(out_odd.get("end"), "done")
+        self.assertIsNone(out_odd.get("first_fire_provenance"))
+        self.assertFalse((lf_c.tree._stats.get(taken_c["node"]) or {}).get("first_fire_reported", False))
+
+        # 4. kind='new' chats bound to an unregistered place or non-Commons space -> fail-closed.
+        lf_b.chats.ensure("new-ghost", kind="new", title="New Ghost", place="ghostplace")
+        lf_b.chats.ensure("new-space", kind="new", title="New Space", place="probespace")
+        lf_b.chats.ensure("new-plain", kind="new", title="New Plain", place=None)
+        self.assertFalse(lf_b._is_verified_private_owner_audience("new-ghost"))
+        self.assertFalse(lf_b._is_verified_private_owner_audience("new-space"))
+        self.assertTrue(lf_b._is_verified_private_owner_audience("new-plain"))
+
+        # 5. C11 / C12 positive controls: registered folder/ssh/browser/desktop places accepted,
+        # and registered folder discloses once and flips first_fire_reported=True.
+        lf_pos, taken_pos, ev_pos, cid_pos = _setup_promoted("c11")
+        for kind in ("folder", "ssh", "browser", "desktop"):
+            pid = f"reg-{kind}"
+            cid_chat = f"place-reg-{kind}"
+            lf_pos.places[pid] = Place(
+                {"id": pid, "kind": kind, "title": f"Reg {kind}", "proactive": "do"},
+                lambda *a, **k: None,
+            )
+            lf_pos.chats.ensure(cid_chat, kind="place", title=f"Reg {kind}", place=pid)
+            self.assertFalse(lf_pos._is_shared_chat(cid_chat))
+            self.assertTrue(lf_pos._is_verified_private_owner_audience(cid_chat), f"{kind} must be accepted")
+        out_folder = lf_pos.run_skill("place-reg-folder", taken_pos["answer"]["skill"], {}, ev_pos, taken_pos)
+        self.assertEqual(out_folder.get("end"), "done")
+        self.assertEqual((out_folder.get("first_fire_provenance") or {}).get("promoted_from"), cid_pos)
+        self.assertTrue((lf_pos.tree._stats.get(taken_pos["node"]) or {}).get("first_fire_reported", False))
+        # Second fire does NOT repeat!
+        out_folder2 = lf_pos.run_skill("place-reg-folder", taken_pos["answer"]["skill"], {}, ev_pos, taken_pos)
+        self.assertIsNone(out_folder2.get("first_fire_provenance"))
