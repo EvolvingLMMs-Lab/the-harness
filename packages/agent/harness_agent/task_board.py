@@ -879,6 +879,8 @@ class TaskBoard:
                 }
                 if existing and existing.get("revoked_at") is not None:
                     record["revoked_at"] = existing["revoked_at"]
+                if existing and isinstance(existing.get("worker_receipts"), list) and existing["worker_receipts"]:
+                    record["worker_receipts"] = [dict(r) for r in existing["worker_receipts"][-20:]]
                 if eff_origin_chat:
                     record["origin_chat"] = eff_origin_chat
                 if eff_origin_place:
@@ -892,6 +894,70 @@ class TaskBoard:
                     rows.append(record)
                 self._write_unlocked(rows)
                 return dict(record)
+
+    def attach_worker_receipt(
+        self,
+        task_id: str,
+        receipt: dict[str, Any],
+        *,
+        expected_auth_rev: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically link a host-minted, unverified (`verified=False`) `worker_receipt` to a task
+        after verifying `TaskAuth.auth_rev` CAS fail-closed. Never leaks into shared projections."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required")
+        exp_auth = _parse_optional_int(expected_auth_rev, name="expected_auth_rev", minimum=1)
+        now = float(self.clock())
+        compact = {
+            "receipt_id": str(receipt.get("receipt_id") or ""),
+            "kind": "worker_receipt",
+            "verified": False,
+            "tainted": bool(receipt.get("tainted", False)),
+            "worker_id": str(receipt.get("worker_id") or ""),
+            "exit_status": str(receipt.get("exit_status") or "completed"),
+            "raw_evidence_ref": str(receipt.get("raw_evidence_ref") or ""),
+            "created_at": float(receipt.get("created_at") or now),
+        }
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                rows = self._read_unlocked()
+                idx = next((i for i, r in enumerate(rows) if str(r.get("task_id") or "") == tid), None)
+                if idx is None:
+                    raise ValueError(f"task not found: {tid!r}")
+                rec = dict(rows[idx])
+                cur_auth = max(1, int(rec.get("auth_rev") or 1))
+                if rec.get("revoked") is True:
+                    raise TaskAuthError(
+                        tid,
+                        reason="task_revoked",
+                        expected_auth_rev=exp_auth,
+                        current_auth_rev=cur_auth,
+                        revoked=True,
+                        revocation_reason=rec.get("revocation_reason"),
+                    )
+                if exp_auth is not None and cur_auth != exp_auth:
+                    raise TaskAuthError(
+                        tid,
+                        reason="auth_rev_mismatch",
+                        expected_auth_rev=exp_auth,
+                        current_auth_rev=cur_auth,
+                        revoked=False,
+                    )
+                existing_receipts = [
+                    dict(item) for item in (rec.get("worker_receipts") or ())
+                    if isinstance(item, dict)
+                ]
+                existing_receipts.append(compact)
+                rec["worker_receipts"] = existing_receipts[-20:]
+                if compact["raw_evidence_ref"]:
+                    rec["raw_evidence_ref"] = compact["raw_evidence_ref"]
+                rec["version"] = max(1, int(rec.get("version") or 1)) + 1
+                rec["updated_at"] = now
+                rows[idx] = rec
+                self._write_unlocked(rows)
+                return dict(rec)
 
     def update(self, task_id: str, **kwargs: Any) -> dict[str, Any]:
         """Update an existing task (raises ValueError if missing); supports `expected_version` and `expected_auth_rev`."""
@@ -1075,6 +1141,8 @@ class TaskBoard:
                 projected["heartbeat_stale_seconds"] = stale_sec
                 if row.get("raw_evidence_ref"):
                     projected["raw_evidence_ref"] = str(row["raw_evidence_ref"])
+                if isinstance(row.get("worker_receipts"), list) and row["worker_receipts"]:
+                    projected["worker_receipts"] = [dict(r) for r in row["worker_receipts"]]
                 if row.get("origin_place"):
                     projected["origin_place"] = str(row["origin_place"])
                 if row.get("place"):

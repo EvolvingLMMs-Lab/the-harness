@@ -390,24 +390,29 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "chat": (
-        "Coordinate visible new/sub windows (open/send/read/list/stop/archive).",
+        "Coordinate visible new/sub/worker windows (open/send/read/list/stop/archive).",
         {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["open", "send", "read", "list", "stop", "archive"]},
-                "relation": {"type": "string", "enum": ["sub", "new"]},
+                "relation": {"type": "string", "enum": ["sub", "new", "worker"]},
+                "worker": {"type": "boolean"},
                 "chat": {"type": "string", "description": "Chat ID."},
                 "title": {"type": "string", "description": "Title (open)."},
                 "prompt": {"type": "string", "description": "Prompt/message."},
                 "context": {"type": "string", "enum": ["fresh", "fork"]},
                 "place": {"type": "string", "description": "Place ID/title."},
-                "isolation": {"type": "string", "enum": ["auto", "folder", "worktree"]},
+                "isolation": {"type": "string", "enum": ["auto", "folder", "worktree", "read_only"]},
                 "base_branch": {"type": "string", "description": "Base branch."},
                 "mode": {"type": "string", "enum": ["plan", "ask", "auto", "full"]},
                 "model": {"type": "string"},
                 "effort": {"type": "string"},
                 "notify_parent": {"type": "string", "enum": ["on_all_done", "on_done", "note", "none"]},
                 "batch_id": {"type": "string", "description": "Batch key."},
+                "task_id": {"type": "string"},
+                "expected_auth_rev": {"type": "integer"},
+                "max_calls": {"type": "integer"},
+                "max_seconds": {"type": "number"},
                 "limit": {"type": "integer", "description": "Read limit."},
                 "include_archived": {"type": "boolean"},
             },
@@ -579,7 +584,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         {
             "type": "object",
             "properties": {
-                "ref_id": {"type": "string", "description": "Task ID, file path, 'memory:<key>', or 'experience:<id>'."},
+                "ref_id": {"type": "string", "description": "Task ID, file path, 'memory:<key>', 'experience:<id>', or 'worker_evidence:<id>'."},
                 "max_chars": {"type": "integer", "description": "Max characters to return (default 8000)."},
             },
             "required": ["ref_id"],
@@ -1006,7 +1011,34 @@ class Session:
             raise ValueError("session schema or identity mismatch")
         self.memory = self._load_memory()
 
+    def _worker_meta(self) -> dict:
+        try:
+            meta = self.chats.meta(self.id)
+            return meta if isinstance(meta, dict) else {}
+        except Exception:
+            return {}
+
+    def _is_worker(self) -> bool:
+        meta = self._worker_meta()
+        return bool(meta.get("worker") is True or meta.get("worker_id") or meta.get("kind") == "worker")
+
+    def _worker_ceiling(self) -> dict | None:
+        meta = self._worker_meta()
+        raw = meta.get("capability_ceiling")
+        return dict(raw) if isinstance(raw, dict) else None
+
+    def _worker_tainted(self) -> bool:
+        meta = self._worker_meta()
+        if meta.get("tainted") is True:
+            return True
+        ceil = self._worker_ceiling()
+        return bool(ceil and ceil.get("tainted") is True)
+
     def _private(self) -> bool:
+        if self._is_worker():
+            ceil = self._worker_ceiling() or {}
+            if self._worker_tainted() or str(ceil.get("trust") or "") != "private_owner":
+                return False
         return not self._is_shared_room() and self.authority != "other"
 
     def _is_shared_room(self) -> bool:
@@ -1022,6 +1054,12 @@ class Session:
         return False
 
     def _experience_trust(self) -> str:
+        if self._is_worker():
+            ceil = self._worker_ceiling() or {}
+            t = str(ceil.get("trust") or "").strip()
+            if t in ("external_shared", "local_commons", "private_owner"):
+                return t
+            return "external_shared"
         if not self._is_shared_room() and self.authority != "other":
             return "private_owner"
         if self._is_local_trusted_commons():
@@ -1768,97 +1806,130 @@ class Session:
 
     # -- host-owned life.* tools ---------------------------------------------------------
 
-    def _life_tools(self) -> dict:
-        def remember(key, text=None, scope=None, visibility=None, outline=None, sealed_payload=None):
-            from .state import _entry_has_sealed_payload
+    def remember(self, key, text=None, scope=None, visibility=None, outline=None, sealed_payload=None):
+        """Host-owned memory write primitive (fail-closed for workers and shared-room boundaries)."""
+        from .state import _entry_has_sealed_payload
+        from .worker import WorkerPolicyError
 
-            expected = self.memory["revision"]
-            in_shared = self._is_shared_room() or self.authority == "other"
-            local_trusted = self._is_local_trusted_commons()
-            if scope is None:
-                eff_scope = "chat" if in_shared else ("project" if self.bound_place else "private")
-            else:
+        if self._is_worker():
+            raise WorkerPolicyError(
+                "workers have zero identity write authority (remember denied)",
+                reason="worker_identity_write_denied",
+                action="remember",
+                worker_id=str(self._worker_meta().get("worker_id") or "") or None,
+            )
+        expected = self.memory["revision"]
+        in_shared = self._is_shared_room() or self.authority == "other"
+        local_trusted = self._is_local_trusted_commons()
+        if scope is None:
+            eff_scope = "chat" if in_shared else ("project" if self.bound_place else "private")
+        else:
+            norm = str(scope).strip().lower()
+            eff_scope = "private" if norm == "global" else norm
+        if eff_scope not in ("private", "project", "chat", "scoped"):
+            raise ValueError("scope is global (private), project, chat, or scoped")
+        if in_shared:
+            if str(visibility or "").strip().lower() == "private":
+                raise ValueError("cannot write visibility='private' memory from a shared room")
+            if outline is not None:
+                raise ValueError("outline authoring and sensitivity classification are only allowed in private owner chats")
+            if sealed_payload is not None:
+                raise ValueError("cannot write sealed_payload from a shared room")
+            for row in self.identity._all_entries(archived=False):
+                if row.get("key") == key and _entry_has_sealed_payload(row):
+                    raise ValueError("cannot modify or downgrade a private/sealed memory entry from a shared room")
+            if eff_scope != "chat":
+                if not local_trusted:
+                    raise ValueError("what other people say here can only be remembered for this chat")
+                if eff_scope == "project":
+                    raise ValueError("in local Commons, use scope='global', 'scoped', or 'chat'")
+                if visibility is None:
+                    visibility = "shared"
+        if eff_scope == "project" and not self.bound_place:
+            eff_scope = "private"
+        mem_place = self.bound_place if eff_scope == "project" else None
+        try:
+            self.identity.remember(
+                key,
+                text,
+                source=self.id,
+                expected=expected,
+                scope=eff_scope,
+                place=mem_place,
+                chat=self.id,
+                visibility=visibility,
+                outline=outline,
+                sealed_payload=sealed_payload,
+                trust=self._experience_trust(),
+            )
+        except ValueError:
+            self.memory = self._load_memory()
+            raise
+        self.memory = self._load_memory()
+        return self.memory
+
+    def forget(self, key, scope=None):
+        """Host-owned memory deletion primitive (fail-closed for workers and shared-room boundaries)."""
+        from .state import _entry_has_sealed_payload
+        from .worker import WorkerPolicyError
+
+        if self._is_worker():
+            raise WorkerPolicyError(
+                "workers have zero identity write authority (forget denied)",
+                reason="worker_identity_write_denied",
+                action="forget",
+                worker_id=str(self._worker_meta().get("worker_id") or "") or None,
+            )
+        expected = self.memory["revision"]
+        in_shared = self._is_shared_room() or self.authority == "other"
+        local_trusted = self._is_local_trusted_commons()
+        if in_shared:
+            for row in self.identity._all_entries(archived=False):
+                if row.get("key") == key and _entry_has_sealed_payload(row):
+                    raise ValueError("cannot remove a private/sealed memory entry from a shared room")
+            if local_trusted and scope is not None:
                 norm = str(scope).strip().lower()
                 eff_scope = "private" if norm == "global" else norm
-            if eff_scope not in ("private", "project", "chat", "scoped"):
-                raise ValueError("scope is global (private), project, chat, or scoped")
-            if in_shared:
-                if str(visibility or "").strip().lower() == "private":
-                    raise ValueError("cannot write visibility='private' memory from a shared room")
-                if outline is not None:
-                    raise ValueError("outline authoring and sensitivity classification are only allowed in private owner chats")
-                if sealed_payload is not None:
-                    raise ValueError("cannot write sealed_payload from a shared room")
-                for row in self.identity._all_entries(archived=False):
-                    if row.get("key") == key and _entry_has_sealed_payload(row):
-                        raise ValueError("cannot modify or downgrade a private/sealed memory entry from a shared room")
-                if eff_scope != "chat":
-                    if not local_trusted:
-                        raise ValueError("what other people say here can only be remembered for this chat")
-                    if eff_scope == "project":
-                        raise ValueError("in local Commons, use scope='global', 'scoped', or 'chat'")
-                    if visibility is None:
-                        visibility = "shared"
-            if eff_scope == "project" and not self.bound_place:
-                eff_scope = "private"
-            mem_place = self.bound_place if eff_scope == "project" else None
-            try:
-                self.identity.remember(
-                    key,
-                    text,
-                    source=self.id,
-                    expected=expected,
-                    scope=eff_scope,
-                    place=mem_place,
-                    chat=self.id,
-                    visibility=visibility,
-                    outline=outline,
-                    sealed_payload=sealed_payload,
-                    trust=self._experience_trust(),
-                )
-            except ValueError:
-                self.memory = self._load_memory()
-                raise
+            else:
+                eff_scope = "chat"
+        elif scope is not None:
+            norm = str(scope).strip().lower()
+            eff_scope = "private" if norm == "global" else norm
+        else:
+            eff_scope = None
+        mem_place = self.bound_place if eff_scope in (None, "project") else None
+        try:
+            self.identity.remember(
+                key,
+                None,
+                source=self.id,
+                expected=expected,
+                scope=eff_scope,
+                place=mem_place,
+                chat=self.id,
+                trust=self._experience_trust(),
+            )
+        except ValueError:
             self.memory = self._load_memory()
-            return self.memory
+            raise
+        self.memory = self._load_memory()
+        return self.memory
+
+    def _life_tools(self) -> dict:
+        from .worker import WORKER_ALLOWED_LIFE_TOOLS
+
+        def remember(key, text=None, scope=None, visibility=None, outline=None, sealed_payload=None):
+            return self.remember(
+                key,
+                text=text,
+                scope=scope,
+                visibility=visibility,
+                outline=outline,
+                sealed_payload=sealed_payload,
+            )
 
         def forget(key, scope=None):
-            from .state import _entry_has_sealed_payload
-
-            expected = self.memory["revision"]
-            in_shared = self._is_shared_room() or self.authority == "other"
-            local_trusted = self._is_local_trusted_commons()
-            if in_shared:
-                for row in self.identity._all_entries(archived=False):
-                    if row.get("key") == key and _entry_has_sealed_payload(row):
-                        raise ValueError("cannot remove a private/sealed memory entry from a shared room")
-                if local_trusted and scope is not None:
-                    norm = str(scope).strip().lower()
-                    eff_scope = "private" if norm == "global" else norm
-                else:
-                    eff_scope = "chat"
-            elif scope is not None:
-                norm = str(scope).strip().lower()
-                eff_scope = "private" if norm == "global" else norm
-            else:
-                eff_scope = None
-            mem_place = self.bound_place if eff_scope in (None, "project") else None
-            try:
-                self.identity.remember(
-                    key,
-                    None,
-                    source=self.id,
-                    expected=expected,
-                    scope=eff_scope,
-                    place=mem_place,
-                    chat=self.id,
-                    trust=self._experience_trust(),
-                )
-            except ValueError:
-                self.memory = self._load_memory()
-                raise
-            self.memory = self._load_memory()
-            return self.memory
+            return self.forget(key, scope=scope)
 
         def recall(query, limit=8, include_archive=True):
             q = str(query or "").strip()
@@ -2007,6 +2078,8 @@ class Session:
 
             tools[name] = _make_extra(name, fn)
 
+        if self._is_worker():
+            tools = {k: v for k, v in tools.items() if k in WORKER_ALLOWED_LIFE_TOOLS}
         if self.authority == "other" or self._is_shared_room():
             tools = {k: v for k, v in tools.items() if k in SHARED_ROOM_ALLOWED_LIFE_TOOLS}
         if self.authority != "owner" or self.id != "main":
@@ -2045,7 +2118,7 @@ class Session:
         out: dict = {"life": self._life_tools()}
         target_run = run if run is not None else self._task_run
         acquirer = getattr(target_run, "browser_acquirer", None) if target_run is not None else None
-        if self.authority != "other" and not self._is_shared_room() and callable(acquirer):
+        if not self._is_worker() and self.authority != "other" and not self._is_shared_room() and callable(acquirer):
             from harness.sdk import environment_tools
 
             read_only = str(getattr(self, "mode", "") or "").lower() == "plan"
@@ -2155,6 +2228,7 @@ class Session:
                     self._task_run.turn_whose = self.whose
                     self._task_run.authority = self.authority
                     self._task_run.shared_room = self._is_shared_room()
+                    self._task_run.is_worker = self._is_worker()
                     self._task_run.allow_native_python = not in_shared
                     self._task_run.host_tools = self._host_tools(self._task_run)
                     return self._task_run
@@ -2218,6 +2292,7 @@ class Session:
             run.chat_mode = self.mode
             in_shared = self._is_shared_room() or self.authority == "other"
             run.shared_room = self._is_shared_room()
+            run.is_worker = self._is_worker()
             run.allow_native_python = not in_shared
             run.spending_source = {"kind": "chat", "id": self.id}
             run.system_extra = self._static_system

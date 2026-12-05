@@ -89,6 +89,17 @@ _OTHER_AUTHORITY_HOST_TOOL_RE = re.compile(
     r"(?:^|[^a-z0-9]|_)(" + "|".join(re.escape(n) for n in sorted(OTHER_AUTHORITY_HOST_TOOLS)) + r")(?:$|[^a-z0-9_])",
     re.I,
 )
+# Strictly read-only host tools allowed inside an isolated WorkerRun (zero identity write authority).
+WORKER_HOST_TOOLS = frozenset({
+    "end_turn_silent",
+    "life__recall",
+    "life__state",
+    "life__read_skill",
+})
+_WORKER_HOST_TOOL_RE = re.compile(
+    r"(?:^|[^a-z0-9]|_)(" + "|".join(re.escape(n) for n in sorted(WORKER_HOST_TOOLS)) + r")(?:$|[^a-z0-9_])",
+    re.I,
+)
 
 
 _strip_clock_header = strip_clock_header
@@ -417,6 +428,7 @@ class AcpConversationRun:
         self._pending_permissions: set[Any] = set()
         self._turn_refusals: list[dict[str, str]] = []
         self._host_tools: dict[str, Any] = {}
+        self.is_worker: bool = False
         # The workspace it works in, where that is no folder: its tools, and the line that says so.
         self._workspace_tools_handle = None
         self.workspace_tools: dict[str, Any] = {}
@@ -457,10 +469,22 @@ class AcpConversationRun:
             merged: dict[str, Any] = {}
             raw_life = self._host_tools.get("life")
             if isinstance(raw_life, dict):
+                allowed_set = WORKER_HOST_TOOLS if self.is_worker else OTHER_AUTHORITY_HOST_TOOLS
                 allowed_life = {
                     k: v
                     for k, v in raw_life.items()
-                    if k != "end_turn_silent" and f"life__{k}" in OTHER_AUTHORITY_HOST_TOOLS
+                    if k != "end_turn_silent" and f"life__{k}" in allowed_set
+                }
+                if allowed_life:
+                    merged["life"] = allowed_life
+        elif self.is_worker:
+            merged = {**self.workspace_tools}
+            raw_life = self._host_tools.get("life")
+            if isinstance(raw_life, dict):
+                allowed_life = {
+                    k: v
+                    for k, v in raw_life.items()
+                    if k != "end_turn_silent" and f"life__{k}" in WORKER_HOST_TOOLS
                 }
                 if allowed_life:
                     merged["life"] = allowed_life
@@ -797,6 +821,9 @@ class AcpConversationRun:
         """
         if not self._is_host_bridge_permission(tool):
             return False, False
+        if self.is_worker:
+            candidates = self._host_tool_candidates(tool)
+            return True, bool(candidates and _WORKER_HOST_TOOL_RE.search(candidates))
         if self._is_restricted_session():
             candidates = self._host_tool_candidates(tool)
             return True, bool(candidates and _OTHER_AUTHORITY_HOST_TOOL_RE.search(candidates))

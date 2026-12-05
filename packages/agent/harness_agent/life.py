@@ -82,6 +82,14 @@ from .task_board import (
     TaskBoard,
     TaskStaleError,
 )
+from .worker import (
+    WORKER_ALLOWED_LIFE_TOOLS,
+    CapabilityCeiling,
+    WorkerEscalationError,
+    WorkerPolicyError,
+    WorkerRegistry,
+    derive_child_ceiling,
+)
 from .learning import Learning
 from .maintenance import MAINTENANCE_SKILLS, MaintenanceEngine, arbitrate_tick
 from .policy_compiler import (
@@ -346,6 +354,7 @@ class Life:
         self.commons_space: CommonsSpace | None = commons_space
         self.experience = ExperienceStream(identity.directory, clock=clock)
         self.task_board = TaskBoard(identity, clock=clock)
+        self.worker_registry = WorkerRegistry(identity, task_board=self.task_board, clock=clock)
         self.maintenance = MaintenanceEngine(self)
         self._experience_bootstrapped_v1 = bool(saved.get("experience_bootstrapped_v1"))
         self._pending_room_handoffs: dict[str, list[str]] = {}
@@ -2441,6 +2450,8 @@ class Life:
         for hname in self.hooks:
             if hname.startswith("action:"):
                 names.add(hname[7:])
+        if self._is_worker_chat(chat):
+            names &= set(WORKER_ALLOWED_LIFE_TOOLS)
         if level == "other" or is_shared:
             names &= set(SHARED_ROOM_ALLOWED_LIFE_TOOLS)
         if level != "owner" or chat != MAIN:
@@ -2913,6 +2924,8 @@ class Life:
             return False
         meta = self.chats.meta(chat_id)
         if not isinstance(meta, dict) or meta.get("kind") not in ("main", "new", "place"):
+            return False
+        if self._is_worker_chat(chat_id):
             return False
         if self._is_shared_chat(chat_id) or meta.get("others") or self._commons_room_of(chat_id):
             return False
@@ -4125,6 +4138,9 @@ class Life:
         provenance, and for local-Commons room seats performs a rate-limited, BT-governed
         gentle wake of `main` with a self-proving `wake_status` receipt."""
         op = str(request.get("op") or "add").lower()
+        denied = self._deny_if_worker(chat, "intend")
+        if denied is not None:
+            return denied
         shared = self._is_shared_chat(chat) or self.levels.get(chat) == "other"
         if shared:
             if op != "add":
@@ -4601,6 +4617,9 @@ class Life:
         `action='deny'` on specific effects) may be recorded on owner or own turns; lifting
         or relaxing (`op='lift'`, `mode='allow_autonomous'`, `action='allow'`) requires
         `authority == 'owner'` so an autonomous turn can never self-elevate past owner bounds."""
+        denied = self._deny_if_worker(chat, "norm")
+        if denied is not None:
+            return denied
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot modify scoped autonomy norms"}
@@ -5149,11 +5168,25 @@ class Life:
                         authority=authority, mode=self._chat_mode(_chat_id),
                     )
                 bound_factory = _make_runner
-            session = Session(self.identity, self._model(chat), session=chat,
-                              chats=self.chats, place=place, bound_place=meta.get("place"),
-                              actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
-                              runner_factory=bound_factory, mode=self._chat_mode(chat),
-                              experience=self.experience, task_board=self.task_board)
+            session_kwargs: dict = {
+                "session": chat,
+                "chats": self.chats,
+                "place": place,
+                "bound_place": meta.get("place"),
+                "actor": (lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
+                "runner_factory": bound_factory,
+                "mode": self._chat_mode(chat),
+                "experience": self.experience,
+                "task_board": self.task_board,
+            }
+            if meta.get("worker") is True and isinstance(meta.get("worker_limits"), dict):
+                try:
+                    w_calls = int(meta["worker_limits"].get("max_calls") or 0)
+                    if w_calls > 0:
+                        session_kwargs["max_calls"] = w_calls
+                except (TypeError, ValueError):
+                    pass
+            session = Session(self.identity, self._model(chat), **session_kwargs)
             session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
                 chat, job_kind=job_kind, native_agent=native_agent
             )
@@ -5253,6 +5286,9 @@ class Life:
         update into its immediate parent scope whenever the agent itself judges it worthwhile.
         Zero forced reporting policy; never triggers a recursive wake; L4-refused from external
         or shared chats."""
+        denied = self._deny_if_worker(chat, "note_parent")
+        if denied is not None:
+            return denied
         text = str((request or {}).get("text") or "").strip()
         if not text:
             return {"error": "note_parent needs non-empty text"}
@@ -5328,23 +5364,207 @@ class Life:
             return "worktree", None
         return None, None
 
+    def _is_worker_chat(self, chat: str) -> bool:
+        """True when `chat` is an isolated temporary worker (`WorkerRun`) session."""
+        cid = str(chat or "").strip()
+        if not cid or cid == MAIN:
+            return False
+        try:
+            meta = self.chats.meta(cid)
+        except Exception:
+            return False
+        if not isinstance(meta, dict):
+            return False
+        return bool(meta.get("worker") is True or meta.get("worker_id") or meta.get("kind") == "worker")
+
+    def _deny_if_worker(self, chat: str, action: str) -> dict | None:
+        """Fail-closed L4 guard: workers have zero identity/state write authority."""
+        if not self._is_worker_chat(chat):
+            return None
+        meta = self.chats.meta(chat)
+        wid = str(meta.get("worker_id") or "").strip() or None
+        return WorkerPolicyError(
+            f"worker cannot perform identity or state mutation ({action})",
+            reason="worker_identity_write_denied",
+            action=action,
+            worker_id=wid,
+        ).to_dict()
+
+    def _is_turn_tainted(self, chat: str) -> bool:
+        """Monotonic taint detector for the active turn on `chat` (Opus 1185)."""
+        meta = self.chats.meta(chat) if chat else {}
+        if isinstance(meta, dict):
+            if meta.get("tainted") is True:
+                return True
+            ceil = meta.get("capability_ceiling")
+            if isinstance(ceil, dict) and ceil.get("tainted") is True:
+                return True
+        if self._is_shared_chat(chat) or self.levels.get(chat) == "other":
+            return True
+        cur_job = self.current.get(chat)
+        if cur_job is not None and isinstance(cur_job.data, dict):
+            if cur_job.data.get("tainted") is True or cur_job.data.get("untrusted_source") is True:
+                return True
+            trig = cur_job.data.get("trigger_events") or ()
+            for ev in trig:
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("others") is True or ev.get("untrusted_source") is True:
+                    return True
+                prov = str(ev.get("provenance") or "").strip().lower()
+                if prov in ("peer", "external", "shared_room"):
+                    return True
+                ev_data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+                if ev_data.get("untrusted_source") is True or str(ev_data.get("provenance") or "").strip().lower() in ("peer", "external", "shared_room"):
+                    return True
+        return False
+
+    def _turn_capability_ceiling(self, chat: str) -> CapabilityCeiling:
+        """Compute the live monotonic `CapabilityCeiling` of the active turn on `chat`."""
+        meta = self.chats.meta(chat) if chat else {}
+        is_worker = self._is_worker_chat(chat)
+        mode = self._chat_mode(chat)
+        authority = str(self.levels.get(chat, "own") or "own").strip().lower()
+        if authority not in ("other", "own", "owner"):
+            authority = "other"
+        _, trust = self._experience_place_and_trust(chat, authority=authority)
+        tainted = self._is_turn_tainted(chat)
+        live = CapabilityCeiling(
+            mode=mode,
+            authority=authority,
+            trust=trust,
+            tainted=tainted,
+            allow_spawn=not is_worker,
+            allow_identity_write=not is_worker,
+        )
+        if isinstance(meta, dict) and isinstance(meta.get("capability_ceiling"), dict):
+            stored = CapabilityCeiling.from_dict(meta["capability_ceiling"])
+            live = live.intersect(stored)
+        return live
+
+    def spawn_worker(
+        self,
+        parent_chat: str,
+        *,
+        title: str,
+        prompt: str = "",
+        mode: str | None = None,
+        authority: str | None = None,
+        trust: str | None = None,
+        tainted: bool | None = None,
+        place: str | None = None,
+        isolation: str = "auto",
+        task_id: str | None = None,
+        expected_auth_rev: int | None = None,
+        max_calls: int | None = None,
+        max_seconds: float | None = None,
+        notify_parent: str = "note",
+    ) -> dict:
+        """Programmatic host entrypoint to spawn an isolated `WorkerRun` under L4 invariants."""
+        req: dict = {
+            "op": "open",
+            "relation": "worker",
+            "worker": True,
+            "title": title,
+            "isolation": isolation,
+            "notify_parent": notify_parent,
+        }
+        if prompt:
+            req["prompt"] = prompt
+        if mode is not None:
+            req["mode"] = mode
+        if authority is not None:
+            req["authority"] = authority
+        if trust is not None:
+            req["trust"] = trust
+        if tainted is not None:
+            req["tainted"] = tainted
+        if place is not None:
+            req["place"] = place
+        if task_id is not None:
+            req["task_id"] = task_id
+        if expected_auth_rev is not None:
+            req["expected_auth_rev"] = expected_auth_rev
+        if max_calls is not None:
+            req["max_calls"] = max_calls
+        if max_seconds is not None:
+            req["max_seconds"] = max_seconds
+        return self.chat_action(parent_chat, req)
+
+    def submit_worker_receipt(
+        self,
+        worker_id: str,
+        *,
+        exit_status: str = "completed",
+        raw_output: str = "",
+        summary: str = "",
+    ) -> dict:
+        """Host-verified worker completion entrypoint: writes ONLY an unverified `worker_receipt`
+        plus private `raw_evidence_ref` after verifying `TaskAuth.auth_rev` CAS fail-closed."""
+        try:
+            receipt = self.worker_registry.record_receipt(
+                worker_id,
+                exit_status=exit_status,
+                raw_output=raw_output,
+                summary=summary,
+            )
+        except TaskAuthError as err:
+            return err.to_dict()
+        except WorkerPolicyError as err:
+            return err.to_dict()
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "receipt": receipt}
+
     def chat_action(self, chat: str, request: dict) -> dict:
         """Unified host tool (`life__chat`) allowing the agent to open and coordinate visible
-        independent windows (`relation='new'`) and nested sub-windows (`relation='sub'`).
+        independent windows (`relation='new'`), nested sub-windows (`relation='sub'`), and
+        isolated temporary workers (`relation='worker'` / `worker=True`).
 
         Enforces L4 guardrails:
-          1. External / shared (`other`) chats are strictly refused.
-          2. Max nesting depth (`CHAT_SPAWN_MAX_DEPTH = 1`) prevents recursive fork bombs.
-          3. Concurrent active window caps (tighter during autonomous wakes).
-          4. Monotonic permission mode attenuation (`child.mode <= parent.mode`) and target place
-             proactive policy enforcement on autonomous wakes.
-          5. Agent may never hard-delete chats or auto-archive windows the owner has joined.
+          1. Workers (`WorkerRun`) can NEVER spawn nested windows or mutate identity state.
+          2. Monotonic capability & taint ceiling (`Cap(child) <= Cap(spawning_turn)`).
+          3. External / shared (`other`) chats are strictly refused from opening private windows.
+          4. Max nesting depth (`CHAT_SPAWN_MAX_DEPTH = 1`) prevents recursive fork bombs.
+          5. Concurrent active window caps (tighter during autonomous wakes).
+          6. Agent may never hard-delete chats or auto-archive windows the owner has joined.
         """
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "").strip().lower()
+        if self._is_worker_chat(chat):
+            return WorkerEscalationError(
+                "workers cannot open or manage child windows",
+                reason="worker_cannot_spawn",
+                field="allow_spawn",
+                parent_value=False,
+                requested_value=True,
+            ).to_dict()
         src = self.scope(chat)
         actor_level = self.levels.get(chat, "own")
-        if src.domain != "private" or actor_level == "other":
+        if op == "open":
+            raw_relation = str(req.get("relation") or ("worker" if req.get("worker") else "sub")).strip().lower()
+            is_worker_req = bool(req.get("worker")) or raw_relation == "worker"
+            parent_ceiling = self._turn_capability_ceiling(chat)
+            try:
+                _pre_ceiling = derive_child_ceiling(
+                    parent_ceiling,
+                    mode=req.get("mode"),
+                    authority=req.get("authority"),
+                    trust=req.get("trust"),
+                    tainted=req.get("tainted") if "tainted" in req else None,
+                    worker=is_worker_req,
+                )
+            except WorkerEscalationError as err:
+                return err.to_dict()
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if src.domain != "private" or actor_level == "other":
+                return {
+                    "ok": False,
+                    "error": "external or shared chats cannot open or manage private windows",
+                    "reason": "shared_or_other_spawn_denied",
+                }
+        elif src.domain != "private" or actor_level == "other":
             return {"error": "external or shared chats cannot open or manage private windows"}
 
         if op == "list":
@@ -5495,9 +5715,12 @@ class Life:
         if op != "open":
             return {"error": f"unknown op {op!r} (expected open, send, read, list, stop, or archive)"}
 
-        relation = str(req.get("relation") or "sub").strip().lower()
-        if relation not in ("sub", "new"):
-            return {"error": f"unknown relation {relation!r} (expected 'sub' or 'new')"}
+        relation = str(req.get("relation") or ("worker" if req.get("worker") else "sub")).strip().lower()
+        is_worker = bool(req.get("worker")) or relation == "worker"
+        if is_worker:
+            relation = "worker"
+        if relation not in ("sub", "new", "worker"):
+            return {"error": f"unknown relation {relation!r} (expected 'sub', 'new', or 'worker')"}
         title = " ".join(str(req.get("title") or "").split()).strip()
         if not title:
             return {"error": "open requires a concise non-empty title"}
@@ -5505,9 +5728,11 @@ class Life:
         context_mode = str(req.get("context") or "fresh").strip().lower()
         if context_mode not in ("fresh", "fork"):
             return {"error": f"unknown context {context_mode!r} (expected 'fresh' or 'fork')"}
+        if is_worker and context_mode == "fork":
+            context_mode = "fresh"
 
-        parent_chat = chat if relation == "sub" else None
-        if relation == "sub":
+        parent_chat = chat if relation in ("sub", "worker") else None
+        if relation in ("sub", "worker"):
             if nesting_depth(chat, self.chats.meta) >= CHAT_SPAWN_MAX_DEPTH:
                 return {
                     "error": (
@@ -5539,7 +5764,7 @@ class Life:
         if parent_chat and active_for_parent >= CHAT_SPAWN_MAX_CONCURRENT_CHILDREN:
             return {"error": f"concurrent sub-window limit for this chat reached ({active_for_parent}/{CHAT_SPAWN_MAX_CONCURRENT_CHILDREN})"}
 
-        # Resolve target place (sub-windows inherit current chat's place by default).
+        # Resolve target place (sub-windows and workers inherit current chat's place by default).
         raw_place = str(req.get("place") or "").strip()
         target_place = None
         if raw_place:
@@ -5548,17 +5773,26 @@ class Life:
                 known = sorted(self.places)
                 return {"error": f"unknown connected place {raw_place!r}; connected: {', '.join(known) or 'none'}"}
             target_place = resolved_pid
-        elif relation == "sub":
+        elif relation in ("sub", "worker"):
             target_place = self.chats.meta(chat).get("place")
 
-        # Monotonic mode attenuation: child can never exceed parent's mode.
-        parent_mode = self._chat_mode(chat)
+        # Monotonic capability ceiling & taint inheritance (Cap(child) <= Cap(spawning_turn)).
+        parent_ceiling = self._turn_capability_ceiling(chat)
         req_mode = str(req.get("mode") or "").strip().lower() or None
-        if req_mode and req_mode not in _CHAT_MODE_RANK:
-            return {"error": f"unknown mode {req_mode!r} (expected plan, ask, auto, or full)"}
-        mode = req_mode or parent_mode
-        if _CHAT_MODE_RANK.get(mode, 2) > _CHAT_MODE_RANK.get(parent_mode, 2):
-            return {"error": f"cannot escalate child window mode from {parent_mode!r} to {mode!r}"}
+        try:
+            child_ceiling = derive_child_ceiling(
+                parent_ceiling,
+                mode=req_mode,
+                authority=req.get("authority"),
+                trust=req.get("trust"),
+                tainted=req.get("tainted") if "tainted" in req else None,
+                worker=is_worker,
+            )
+        except WorkerEscalationError as err:
+            return err.to_dict()
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        mode = child_ceiling.mode
 
         # Autonomous place policy gate.
         if is_autonomous and target_place:
@@ -5570,19 +5804,47 @@ class Life:
                 if req_mode and req_mode != "plan":
                     return {"error": f"place {target_place!r} proactive policy is 'learn' (read-only); only mode='plan' is allowed autonomously"}
                 mode = "plan"
+                child_ceiling = derive_child_ceiling(
+                    parent_ceiling,
+                    mode="plan",
+                    authority=child_ceiling.authority,
+                    trust=child_ceiling.trust,
+                    tainted=child_ceiling.tainted,
+                    worker=is_worker,
+                )
 
-        req_iso = str(req.get("isolation") or "auto").strip().lower()
-        chosen_iso, iso_err = self._choose_spawn_isolation(
-            chat,
-            target_place,
-            req_iso,
-            mode=mode,
-            is_autonomous=is_autonomous,
-        )
+        raw_iso = str(req.get("isolation") or "auto").strip().lower()
+        if raw_iso == "read_only":
+            mode = "plan"
+            child_ceiling = derive_child_ceiling(
+                parent_ceiling,
+                mode="plan",
+                authority=child_ceiling.authority,
+                trust=child_ceiling.trust,
+                tainted=child_ceiling.tainted,
+                worker=is_worker,
+            )
+            chosen_iso, iso_err = self._choose_spawn_isolation(
+                chat,
+                target_place,
+                "folder",
+                mode="plan",
+                is_autonomous=is_autonomous,
+            )
+            worker_iso = "read_only"
+        else:
+            chosen_iso, iso_err = self._choose_spawn_isolation(
+                chat,
+                target_place,
+                raw_iso,
+                mode=mode,
+                is_autonomous=(is_autonomous or is_worker),
+            )
+            worker_iso = chosen_iso or ("read_only" if mode == "plan" else "ephemeral")
         if iso_err:
             return {"error": iso_err}
 
-        default_notify = "on_all_done" if relation == "sub" else "none"
+        default_notify = "note" if is_worker else ("on_all_done" if relation == "sub" else "none")
         notify_parent = str(req.get("notify_parent") or default_notify).strip().lower()
         if notify_parent not in ("on_all_done", "on_done", "note", "none"):
             return {"error": f"unknown notify_parent {notify_parent!r} (expected on_all_done, on_done, note, or none)"}
@@ -5590,7 +5852,30 @@ class Life:
             notify_parent = "none"
 
         cur_job = self.current.get(chat)
-        batch_id = str(req.get("batch_id") or (cur_job.id if (relation == "sub" and cur_job is not None) else "")).strip() or None
+        batch_id = str(req.get("batch_id") or (cur_job.id if (relation in ("sub", "worker") and cur_job is not None) else "")).strip() or None
+
+        worker_rec: dict | None = None
+        if is_worker:
+            try:
+                worker_rec = self.worker_registry.register(
+                    parent_chat=chat,
+                    parent_ceiling=parent_ceiling,
+                    title=title,
+                    mode=child_ceiling.mode,
+                    authority=child_ceiling.authority,
+                    trust=child_ceiling.trust,
+                    tainted=child_ceiling.tainted,
+                    max_calls=req.get("max_calls"),
+                    max_seconds=req.get("max_seconds"),
+                    isolation=worker_iso,
+                    place=target_place,
+                    task_id=req.get("task_id"),
+                    expected_auth_rev=req.get("expected_auth_rev"),
+                )
+            except (TaskAuthError, WorkerEscalationError, WorkerPolicyError) as err:
+                return err.to_dict()
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
 
         new_id = self.chats.new(
             title,
@@ -5603,7 +5888,20 @@ class Life:
             batch_id=batch_id,
         )
         try:
-            self.chats.update(new_id, mode=mode)
+            meta_updates: dict = {
+                "mode": mode,
+                "capability_ceiling": child_ceiling.to_dict(),
+                "tainted": bool(child_ceiling.tainted),
+            }
+            if is_worker and worker_rec is not None:
+                meta_updates["worker"] = True
+                meta_updates["worker_id"] = worker_rec["worker_id"]
+                meta_updates["worker_limits"] = dict(worker_rec["limits"])
+                if worker_rec.get("task_id"):
+                    meta_updates["worker_task_id"] = worker_rec["task_id"]
+                if worker_rec.get("expected_auth_rev") is not None:
+                    meta_updates["worker_auth_rev"] = worker_rec["expected_auth_rev"]
+            self.chats.update(new_id, **meta_updates)
             if req.get("model") or req.get("effort"):
                 self.chat_change(
                     new_id,
@@ -5612,6 +5910,7 @@ class Life:
                     effort=req.get("effort"),
                     emit_event=False,
                 )
+            worker_ws_path: str | None = None
             if target_place:
                 self.work_in(
                     new_id,
@@ -5619,6 +5918,11 @@ class Life:
                     chosen_iso,
                     base_branch=str(req.get("base_branch") or "").strip() or None,
                 )
+            elif is_worker and worker_rec is not None:
+                ephemeral_dir = self.identity.directory / "workspace" / "workers" / worker_rec["worker_id"]
+                ephemeral_dir.mkdir(parents=True, exist_ok=True)
+                worker_ws_path = str(ephemeral_dir)
+                self.chats.update(new_id, worker_workspace=worker_ws_path)
             if context_mode == "fork":
                 self.chats.seed_fork_context(chat, new_id)
             self.chats.update(new_id, workspace_locked=True)
@@ -5631,6 +5935,15 @@ class Life:
 
         new_meta = self.chats.meta(new_id)
         branch = (new_meta.get("copy") or {}).get("branch")
+        copy_folder = (new_meta.get("copy") or {}).get("folder")
+        if is_worker and worker_rec is not None:
+            ws_bound = copy_folder or new_meta.get("worker_workspace")
+            worker_rec = self.worker_registry.bind_chat(
+                worker_rec["worker_id"],
+                chat_id=new_id,
+                workspace_path=ws_bound,
+                branch=branch,
+            )
         self.chats.record(
             chat,
             "child_chat",
@@ -5640,13 +5953,14 @@ class Life:
             title=new_meta.get("title") or title,
             relation=relation,
             place=target_place,
-            isolation=new_meta.get("isolation"),
+            isolation=new_meta.get("isolation") or (worker_iso if is_worker else None),
+            **({"worker_id": worker_rec["worker_id"]} if worker_rec else {}),
             **({"branch": branch} if branch else {}),
             **({"batch_id": batch_id} if batch_id else {}),
             **({"prompt": prompt[:240]} if prompt else {}),
         )
         if prompt:
-            whose = "owner" if actor_level == "owner" else "own"
+            whose = "owner" if (actor_level == "owner" and not is_worker) else "own"
             job = Job(
                 "delegated",
                 new_id,
@@ -5655,25 +5969,38 @@ class Life:
                 sender=self.identity.name,
                 whose=whose,
                 queued=self.clock(),
+                **({"tainted": True} if child_ceiling.tainted else {}),
+                **({"worker_id": worker_rec["worker_id"]} if worker_rec else {}),
                 **({"batch_id": batch_id} if batch_id else {}),
             )
             self._submit(job)
         self.chats.notify()
-        return {
+        out = {
             "ok": True,
             "chat": new_id,
             "title": new_meta.get("title") or title,
             "relation": relation,
             "parent_chat": parent_chat,
             "place": target_place,
-            "isolation": new_meta.get("isolation"),
+            "isolation": new_meta.get("isolation") or (worker_iso if is_worker else None),
             **({"branch": branch} if branch else {}),
             "mode": mode,
+            "ceiling": child_ceiling.to_dict(),
+            "tainted": bool(child_ceiling.tainted),
             "context": context_mode,
             "started": bool(prompt),
             "notify_parent": notify_parent,
             **({"batch_id": batch_id} if batch_id else {}),
         }
+        if is_worker and worker_rec is not None:
+            out["worker"] = True
+            out["worker_id"] = worker_rec["worker_id"]
+            out["limits"] = dict(worker_rec["limits"])
+            out["workspace_path"] = worker_rec.get("workspace_path")
+            if worker_rec.get("task_id"):
+                out["task_id"] = worker_rec["task_id"]
+                out["expected_auth_rev"] = worker_rec.get("expected_auth_rev")
+        return out
 
     def _experience_place_and_trust(self, chat: str, *, authority: str | None = None) -> tuple[str, str]:
         """Canonical `(place_label, trust)` for Unified-Self `ExperienceStream` entries."""
@@ -6350,14 +6677,71 @@ class Life:
         res = job.result if isinstance(job.result, dict) else {}
         if had_error:
             status = "failed"
-            summary = str(res.get("error") or "failed").strip()[:500]
+            raw_output = str(res.get("error") or "failed").strip()
+            summary = raw_output[:500]
         elif res.get("interrupted"):
             status = "interrupted"
-            summary = f"interrupted: {res.get('interrupted')}"[:500]
+            raw_output = f"interrupted: {res.get('interrupted')}"
+            summary = raw_output[:500]
         else:
             status = "done"
-            summary = str(res.get("answer") or "").strip()[:800]
+            raw_output = str(res.get("answer") or "").strip()
+            summary = raw_output[:800]
         title = meta.get("title") or chat
+        if self._is_worker_chat(chat):
+            wid = str(meta.get("worker_id") or "").strip()
+            if wid:
+                try:
+                    receipt = self.worker_registry.record_receipt(
+                        wid,
+                        exit_status="completed" if status == "done" else status,
+                        raw_output=raw_output,
+                        summary=(
+                            f"Worker '{title}' finished ({'completed' if status == 'done' else status}); "
+                            "inspect raw_evidence_ref in private space."
+                        ),
+                    )
+                except TaskAuthError as err:
+                    self.chats.record(
+                        chat,
+                        "outcome",
+                        verb="worker_receipt",
+                        end="rejected",
+                        reason=err.reason,
+                        worker_id=wid,
+                    )
+                    return
+                except Exception:
+                    return
+                if (
+                    parent
+                    and parent in self.chats.ids()
+                    and notify != "none"
+                    and self._is_verified_private_owner_audience(parent)
+                ):
+                    branch = (meta.get("copy") or {}).get("branch")
+                    batch_id = job.data.get("batch_id") or meta.get("batch_id")
+                    self.chats.record(
+                        parent,
+                        "child_chat",
+                        quiet=True,
+                        state=status,
+                        child=chat,
+                        title=title,
+                        relation="worker",
+                        kind="worker_receipt",
+                        verified=False,
+                        tainted=bool(receipt.get("tainted")),
+                        worker_id=wid,
+                        receipt_id=receipt["receipt_id"],
+                        raw_evidence_ref=receipt["raw_evidence_ref"],
+                        place=meta.get("place"),
+                        isolation=meta.get("isolation"),
+                        **({"branch": branch} if branch else {}),
+                        **({"batch_id": batch_id} if batch_id else {}),
+                        summary=receipt["summary"],
+                    )
+            return
         child_place = meta.get("place")
         exp_place = f"project:{child_place}" if child_place else "main"
         exp_text = f"Sub-window '{title}' ({status}): {summary}" if summary else f"Sub-window '{title}' ({status})"
@@ -6721,6 +7105,9 @@ class Life:
             )
             return {"ok": True, "tasks": tasks}
         if not is_verified_private:
+            denied = self._deny_if_worker(chat, "task")
+            if denied is not None:
+                return denied
             return {"error": "task board mutations are denied outside authorized private owner contexts"}
         if op == "outbox":
             return {"ok": True, "steps": self.task_board.outbox.list_steps(req.get("task_id"))}
@@ -6863,6 +7250,16 @@ class Life:
                 "truncated": len(content) > max_chars,
             }
 
+        if raw_ref.startswith("worker_evidence:") or raw_ref.startswith("worker_receipt:") or raw_ref.startswith("wrc-"):
+            try:
+                return self.worker_registry.read_raw_evidence(
+                    raw_ref,
+                    trust="private_owner",
+                    max_chars=max_chars,
+                )
+            except (WorkerPolicyError, ValueError) as exc:
+                return {"error": str(exc)}
+
         if raw_ref.startswith("experience:"):
             ekey = raw_ref.split(":", 1)[1].strip()
             for row in reversed(self.experience.entries()):
@@ -6906,6 +7303,9 @@ class Life:
         )
         from harness.sdk import atomic_write
 
+        denied = self._deny_if_worker(chat, "write_artifact")
+        if denied is not None:
+            return denied
         raw_path = str(request.get("path") or "").strip()
         content = request.get("content")
         text_for_title = ""
@@ -6960,6 +7360,9 @@ class Life:
         """Open an http(s) URL (such as a local dev server or web page) in this chat's in-app browser preview."""
         from urllib.parse import urlsplit
 
+        denied = self._deny_if_worker(chat, "open_preview")
+        if denied is not None:
+            return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "open_preview is only available in private owner-scoped chats"}
 
@@ -6989,6 +7392,9 @@ class Life:
 
     def app_update(self, chat, request) -> dict:
         """L4-guarded desktop self-update control (`life__app_update`, private chats only)."""
+        denied = self._deny_if_worker(chat, "app_update")
+        if denied is not None:
+            return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "app_update is only available in private owner-scoped chats"}
         if self.app_update_handler is None:
@@ -7009,6 +7415,9 @@ class Life:
 
     def contribute(self, chat, request) -> dict:
         """L4-guarded opt-in Agent Experience Improvement Program (`life__contribute`, private chats only)."""
+        denied = self._deny_if_worker(chat, "contribute")
+        if denied is not None:
+            return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "contribute is only available in private owner-scoped chats"}
         from .contribute import handle_contribute
@@ -7441,6 +7850,9 @@ class Life:
         """Explicitly send a visible message to `chat` (decouples thinking from overt speech)."""
         from .session import _format_clock
 
+        denied = self._deny_if_worker(chat, "send")
+        if denied is not None:
+            return denied
         session = self.sessions.get(chat)
         if session is not None and getattr(session, "_silent_only", False):
             return {"error": "this quiet review turn does not send messages"}
@@ -7573,6 +7985,10 @@ class Life:
         """Attach a lightweight non-turn-taking reaction onto a message in `chat`."""
         from .session import _format_clock
 
+        if not from_owner:
+            denied = self._deny_if_worker(chat, "react")
+            if denied is not None:
+                return denied
         session = self.sessions.get(chat)
         if not from_owner and session is not None and getattr(session, "_silent_only", False):
             return {"error": "this quiet review turn does not react to messages"}
@@ -7631,6 +8047,9 @@ class Life:
 
     def set_presence(self, chat, request) -> dict:
         """Update or clear the identity's peripheral ambient status (outside the chat feed)."""
+        denied = self._deny_if_worker(chat, "set_presence")
+        if denied is not None:
+            return denied
         if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "shared rooms and other participants cannot change your presence"}
         req = request if isinstance(request, dict) else {"text": request}
@@ -7873,6 +8292,9 @@ class Life:
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
         op='rooms' | 'read' | 'send' | 'react' | 'create_room' | 'files' | 'read_file' | 'write_file' | 'delete_file'."""
+        denied = self._deny_if_worker(chat, "commons")
+        if denied is not None:
+            return denied
         if self.commons_space is None:
             return {"error": "local Commons space is not attached"}
         session = self.sessions.get(chat)
@@ -8267,6 +8689,9 @@ class Life:
     def feeds_action(self, chat, request) -> dict:
         """Manage zero-domain-prior world subscriptions:
         op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'poll'."""
+        denied = self._deny_if_worker(chat, "feeds")
+        if denied is not None:
+            return denied
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
         if op == "list":
@@ -8300,6 +8725,9 @@ class Life:
     def showcase_action(self, chat, request) -> dict:
         """Manage passive private-space Showcase works (never spams chat):
         op='list' | 'publish' | 'read' | 'remove'."""
+        denied = self._deny_if_worker(chat, "showcase")
+        if denied is not None:
+            return denied
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
         if op == "list":
@@ -8340,6 +8768,9 @@ class Life:
         Supports mode='append' (default) or mode='replace' for clean SOUL.md revision."""
         from harness.sdk import atomic_write
 
+        denied = self._deny_if_worker(chat, "persona")
+        if denied is not None:
+            return denied
         if chat != MAIN or self.levels.get(chat) != "owner":
             return {"error": "only your owner, in the main conversation, decides your name and persona"}
         mode = str(request.get("mode") or "append").strip().lower()
@@ -8367,6 +8798,9 @@ class Life:
         - Downgrades (`do -> learn -> off`) or no-ops apply immediately.
         - Upward escalations (`off -> learn`, `learn -> do`, `off -> do`) ALWAYS require
           explicit owner approval via `approvals.ask`, preventing silent privilege escalation."""
+        denied = self._deny_if_worker(chat, "place_policy")
+        if denied is not None:
+            return denied
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot change place autonomy policies"}
@@ -8425,6 +8859,9 @@ class Life:
         """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
         wrap | enable | disable | remove | batch | preview | git_*), backed by native Git with
         Invariant Gate."""
+        denied = self._deny_if_worker(chat, "tree_evolve")
+        if denied is not None:
+            return denied
         authority = self.levels.get(chat, "own")
         op = str(request.get("op") or "add").lower()
         if op.startswith("git_"):
@@ -9207,6 +9644,9 @@ class Life:
         """Agent-facing host tool `life__learn_skill` / `life.learn_skill`: author and admit a
         reusable behavior (`SKILL.md`, no code required) or self-tested executable skill
         (`SKILL.md`, `program.py`, `test.py`) into the identity's library."""
+        denied = self._deny_if_worker(chat, "learn_skill")
+        if denied is not None:
+            return denied
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot create or modify identity skills"}
@@ -9220,6 +9660,9 @@ class Life:
     def _run_skill_action(self, chat, request) -> dict:
         """Agent-facing host tool `life__run_skill` / `life.run_skill`: execute a verified learned
         skill in the chat's bound place, recording real uses toward promotion and BT compilation."""
+        denied = self._deny_if_worker(chat, "run_skill")
+        if denied is not None:
+            return denied
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot execute identity skills directly"}
@@ -9245,6 +9688,9 @@ class Life:
     def _forget_skill_action(self, chat, request) -> dict:
         """Agent-facing host tool `life__forget_skill` / `life.forget_skill`: delete or retire
         an obsolete learned behavior or executable skill from this identity's library."""
+        denied = self._deny_if_worker(chat, "forget_skill")
+        if denied is not None:
+            return denied
         authority = self.levels.get(chat, "own")
         if authority == "other":
             return {"error": "other participants cannot delete or modify identity skills"}
@@ -9320,6 +9766,9 @@ class Life:
     def _calendar_action(self, chat, request) -> dict:
         """Manage shared calendar entries: list (read-only), add (default), update, or remove.
         Agent (`own`) authority may only update or remove entries it created (`by == 'agent'`)."""
+        denied = self._deny_if_worker(chat, "calendar")
+        if denied is not None:
+            return denied
         op = str(request.get("op") or "add").lower()
         level = self.levels.get(chat, "own")
         if op == "list":
