@@ -1181,8 +1181,18 @@ class Tree:
             row["evidence"] = "owner"
         else:
             row["evidence"] = "proposed"
-        raw_stage = str(raw_node.get("stage") or "").strip().lower()
-        row["stage"] = raw_stage if raw_stage in ("proposed", "shadow") else "active"
+        raw_stage_val = raw_node.get("stage")
+        if raw_stage_val is not None:
+            clean_stage = str(raw_stage_val).strip().lower()
+            if clean_stage not in HABIT_STAGES:
+                raise ValueError(f"node {row['name']!r} has invalid stage {raw_stage_val!r}")
+            if (row.get("invariant") == "hard" or row.get("name") in T_MIN_HARD_NODES) and clean_stage != "active":
+                raise ValueError(
+                    f"hard invariant node {row['name']!r} cannot have non-active stage {raw_stage_val!r}"
+                )
+            row["stage"] = clean_stage
+        else:
+            row["stage"] = "active"
         if st.get("promoted_from"):
             row["promoted_from"] = st["promoted_from"]
         if st.get("promoted_by"):
@@ -1352,15 +1362,17 @@ class Tree:
                     reloaded_stats = True
                 manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
                 for nname, nraw in raw_nodes.items():
-                    if (
-                        nraw.get("invariant") == "hard"
-                        and nraw.get("stage") is not None
-                        and str(nraw.get("stage") or "").strip().lower() != "active"
-                    ):
-                        raise ValueError(
-                            f"hard invariant node {nname!r} on disk has forbidden non-active stage "
-                            f"{nraw.get('stage')!r}"
-                        )
+                    if nraw.get("stage") is not None:
+                        clean_s = str(nraw.get("stage")).strip().lower()
+                        if clean_s not in HABIT_STAGES:
+                            raise ValueError(
+                                f"node {nname!r} on disk has invalid stage {nraw.get('stage')!r}"
+                            )
+                        if (nraw.get("invariant") == "hard" or nname in T_MIN_HARD_NODES) and clean_s != "active":
+                            raise ValueError(
+                                f"hard invariant node {nname!r} on disk has forbidden non-active stage "
+                                f"{nraw.get('stage')!r}"
+                            )
                 self._manifest = manifest
                 merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
                 self.data = {

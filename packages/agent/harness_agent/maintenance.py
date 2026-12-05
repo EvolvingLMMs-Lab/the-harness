@@ -314,6 +314,43 @@ def arbitrate_tick(taken_items: list[dict[str, Any]] | tuple[dict[str, Any], ...
     )
 
 
+def _default_compaction_slot() -> dict[str, Any]:
+    return {
+        "last_attempt_at": 0.0,
+        "backoff_until": 0.0,
+        "consecutive_no_gain": 0,
+        "consecutive_contention": 0,
+        "last_discard_reason": "",
+        "last_fill_ratio": 0.0,
+    }
+
+
+def _normalize_compaction_slot(raw: Any) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "last_attempt_at": float(src.get("last_attempt_at") or 0.0),
+        "backoff_until": float(src.get("backoff_until") or 0.0),
+        "consecutive_no_gain": int(src.get("consecutive_no_gain") or 0),
+        "consecutive_contention": int(src.get("consecutive_contention") or 0),
+        "last_discard_reason": str(src.get("last_discard_reason") or ""),
+        "last_fill_ratio": float(src.get("last_fill_ratio") or 0.0),
+    }
+
+
+def _compaction_slot_for(comp: dict[str, Any], chat: str | None) -> dict[str, Any]:
+    """Read-only per-chat compaction backoff lookup (C6).
+
+    Uses `comp['by_chat'][target_chat]` whenever per-chat tracking is active so one busy room's
+    lock contention or no-gain backoff NEVER delays private `MAIN` (or another chat's) compaction.
+    Falls back to top-level legacy fields ONLY when `by_chat` is empty."""
+    target = str(chat or MAIN)
+    by_chat = comp.get("by_chat")
+    if isinstance(by_chat, dict) and by_chat:
+        slot = by_chat.get(target)
+        return _normalize_compaction_slot(slot) if isinstance(slot, dict) else _default_compaction_slot()
+    return _normalize_compaction_slot(comp)
+
+
 def _default_state() -> dict[str, Any]:
     return {
         "cursors": {
@@ -323,12 +360,8 @@ def _default_state() -> dict[str, Any]:
         },
         "processed_event_ids": [],
         "compaction": {
-            "last_attempt_at": 0.0,
-            "backoff_until": 0.0,
-            "consecutive_no_gain": 0,
-            "consecutive_contention": 0,
-            "last_discard_reason": "",
-            "last_fill_ratio": 0.0,
+            **_default_compaction_slot(),
+            "by_chat": {},
         },
         "conflicts": [],
         "shadow_candidates": [],
@@ -372,16 +405,17 @@ class MaintenanceEngine:
             return base
         cursors = {**base["cursors"], **(raw.get("cursors") if isinstance(raw.get("cursors"), dict) else {})}
         compaction = {**base["compaction"], **(raw.get("compaction") if isinstance(raw.get("compaction"), dict) else {})}
+        raw_by_chat = compaction.get("by_chat") if isinstance(compaction.get("by_chat"), dict) else {}
+        by_chat: dict[str, dict[str, Any]] = {}
+        for cid, cslot in list(raw_by_chat.items())[-64:]:
+            if isinstance(cid, str) and cid and isinstance(cslot, dict):
+                by_chat[cid] = _normalize_compaction_slot(cslot)
         return {
             "cursors": {k: int(v or 0) for k, v in cursors.items()},
             "processed_event_ids": [str(x) for x in (raw.get("processed_event_ids") or ())][-400:],
             "compaction": {
-                "last_attempt_at": float(compaction.get("last_attempt_at") or 0.0),
-                "backoff_until": float(compaction.get("backoff_until") or 0.0),
-                "consecutive_no_gain": int(compaction.get("consecutive_no_gain") or 0),
-                "consecutive_contention": int(compaction.get("consecutive_contention") or 0),
-                "last_discard_reason": str(compaction.get("last_discard_reason") or ""),
-                "last_fill_ratio": float(compaction.get("last_fill_ratio") or 0.0),
+                **_normalize_compaction_slot(compaction),
+                "by_chat": by_chat,
             },
             "conflicts": list(raw.get("conflicts") or ())[-100:],
             "shadow_candidates": list(raw.get("shadow_candidates") or ())[-60:],
@@ -447,7 +481,8 @@ class MaintenanceEngine:
         except Exception:
             uncurated = 0
         fill_ratio = self._estimate_context_fill_ratio(chat)
-        backoff_until = float(comp.get("backoff_until") or 0.0)
+        slot = _compaction_slot_for(comp, chat)
+        backoff_until = float(slot.get("backoff_until") or 0.0)
         return {
             "context_fill_ratio": fill_ratio,
             "compacting": bool(self._compacting),
@@ -630,6 +665,7 @@ class MaintenanceEngine:
     ) -> dict[str, Any]:
         """`builtin.compact_context` (I1 explicit exception + G5 epoch CAS + G12 debounce backoff)."""
         ts = float(self.life.clock() if now is None else now)
+        chat_key = str(chat or MAIN)
         with self._lock:
             if self._compacting and not emergency:
                 return {"ok": False, "end": "refused", "status": "already_compacting"}
@@ -637,7 +673,8 @@ class MaintenanceEngine:
                 return {"ok": False, "end": "refused", "status": "chat_busy"}
             with file_lock(self._lock_path):
                 st = self._read_state_unlocked()
-                backoff_until = float(st["compaction"].get("backoff_until") or 0.0)
+                slot = _compaction_slot_for(st["compaction"], chat_key)
+                backoff_until = float(slot.get("backoff_until") or 0.0)
                 if not emergency and ts < backoff_until:
                     return {
                         "ok": False,
@@ -662,18 +699,24 @@ class MaintenanceEngine:
                 with self._lock, file_lock(self._lock_path):
                     st = self._read_state_unlocked()
                     comp = st["compaction"]
-                    comp["last_attempt_at"] = ts
-                    comp["last_discard_reason"] = discard_reason
-                    streak = int(comp.get("consecutive_contention") or 0) + 1
-                    comp["consecutive_contention"] = streak
+                    by_chat = comp.setdefault("by_chat", {})
+                    slot = _compaction_slot_for(comp, chat_key)
+                    slot["last_attempt_at"] = ts
+                    slot["last_discard_reason"] = discard_reason
+                    streak = int(slot.get("consecutive_contention") or 0) + 1
+                    slot["consecutive_contention"] = streak
                     if not emergency:
                         delay = min(
                             _COMPACT_CONTENTION_MAX_BACKOFF,
                             _COMPACT_CONTENTION_BASE_BACKOFF * (2 ** min(streak - 1, 4)),
                         )
-                        comp["backoff_until"] = max(float(comp.get("backoff_until") or 0.0), ts + delay)
+                        slot["backoff_until"] = max(float(slot.get("backoff_until") or 0.0), ts + delay)
+                    by_chat[chat_key] = slot
+                    # Mirror latest slot onto top-level compaction fields for backward-compat observability.
+                    for k in ("last_attempt_at", "backoff_until", "consecutive_no_gain", "consecutive_contention", "last_discard_reason", "last_fill_ratio"):
+                        comp[k] = slot[k]
                     self._write_state_unlocked(st)
-                    backoff_out = float(comp["backoff_until"])
+                    backoff_out = float(slot["backoff_until"])
                 _LOG.info(
                     "compact_context discarded (%s) chat=%s epoch=%s wait=%.4fs attempts=%d streak=%d backoff_until=%.1f",
                     discard_reason,
@@ -726,23 +769,28 @@ class MaintenanceEngine:
             with self._lock, file_lock(self._lock_path):
                 st = self._read_state_unlocked()
                 comp = st["compaction"]
-                comp["last_attempt_at"] = ts
-                comp["last_fill_ratio"] = after_fill
+                by_chat = comp.setdefault("by_chat", {})
+                slot = _compaction_slot_for(comp, chat_key)
+                slot["last_attempt_at"] = ts
+                slot["last_fill_ratio"] = after_fill
                 if needs_backoff and not emergency:
-                    n = int(comp.get("consecutive_no_gain") or 0) + 1
+                    n = int(slot.get("consecutive_no_gain") or 0) + 1
                     delay = min(_COMPACT_MAX_BACKOFF_SECONDS, _COMPACT_BASE_BACKOFF_SECONDS * (2 ** (n - 1)))
-                    comp["consecutive_no_gain"] = n
-                    comp["backoff_until"] = max(float(comp.get("backoff_until") or 0.0), ts + delay)
+                    slot["consecutive_no_gain"] = n
+                    slot["backoff_until"] = max(float(slot.get("backoff_until") or 0.0), ts + delay)
                 elif emergency and not real_reduction:
                     # C3: An emergency compaction that gained nothing MUST keep any armed backoff intact.
                     pass
                 else:
-                    comp["consecutive_no_gain"] = 0
-                    comp["consecutive_contention"] = 0
-                    comp["last_discard_reason"] = ""
-                    comp["backoff_until"] = 0.0
+                    slot["consecutive_no_gain"] = 0
+                    slot["consecutive_contention"] = 0
+                    slot["last_discard_reason"] = ""
+                    slot["backoff_until"] = 0.0
+                by_chat[chat_key] = slot
+                for k in ("last_attempt_at", "backoff_until", "consecutive_no_gain", "consecutive_contention", "last_discard_reason", "last_fill_ratio"):
+                    comp[k] = slot[k]
                 self._write_state_unlocked(st)
-                backoff_out = float(comp["backoff_until"])
+                backoff_out = float(slot["backoff_until"])
             ledger_status = "completed" if compacted else "handled"
             outcome = (
                 f"compacted {int(result.get('messages') or 0)} messages (epoch={new_epoch}, "
@@ -1566,7 +1614,7 @@ class MaintenanceEngine:
         if not target:
             return {"ok": False, "status": "refused", "reason": "missing_candidate_id"}
         eff_auth = str(authority or "own").strip().lower()
-        is_owner_confirm = eff_auth == "owner" and bool(confirm or eff_auth == "owner")
+        is_owner_confirm = (eff_auth == "owner" and bool(confirm))
 
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()

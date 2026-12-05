@@ -1123,6 +1123,7 @@ def _assert_confined_ancestors(
 _IMMUTABLE_GIT_OBJECT_RE = re.compile(
     r"objects/[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})"
     r"|objects/pack/pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|rev|bitmap|keep)"
+    r"|objects/pack/multi-pack-index-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:bitmap|rev)"
 )
 _HARDLINK_COMPAT_GIT_INFO_RELS = frozenset({
     "objects/info/packs",
@@ -1138,9 +1139,10 @@ _FORBIDDEN_NON_SELF_CONTAINED_GIT_RELS = (
 
 def _is_hardlink_allowed_git_rel(rel_in_git: str) -> bool:
     """Return True ONLY for Git's strictly immutable object/pack files (exact SHA-1/SHA-256 hex
-    lengths, including `.keep` lock markers) and the exact `git clone --local` hardlinked index
-    files (`objects/info/packs`, `objects/info/commit-graph`, `objects/pack/multi-pack-index`)
-    that Git replaces via lockfile+rename (Option A / W4)."""
+    lengths, including `.keep` lock markers and `multi-pack-index-<hex>.(bitmap|rev)`) and the
+    exact `git clone --local` hardlinked index files (`objects/info/packs`,
+    `objects/info/commit-graph`, `objects/pack/multi-pack-index`) that Git replaces via
+    lockfile+rename (Option A / W4)."""
     return rel_in_git in _HARDLINK_COMPAT_GIT_INFO_RELS or bool(
         _IMMUTABLE_GIT_OBJECT_RE.fullmatch(rel_in_git)
     )

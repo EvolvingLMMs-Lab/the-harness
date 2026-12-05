@@ -982,11 +982,14 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         dy_file = ident.directory / "tree" / "nodes" / "desktop_yield.json"
         dy_orig = dy_file.read_text(encoding="utf-8")
         try:
-            dy_tampered = json.loads(dy_orig)
-            dy_tampered["stage"] = "shadow"
-            dy_file.write_text(json.dumps(dy_tampered, indent=2) + "\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                Tree(Identity(ident.id))
+            for bad_stage in ("shadow", "proposed", "bogus"):
+                dy_tampered = json.loads(dy_orig)
+                dy_tampered["stage"] = bad_stage
+                dy_file.write_text(json.dumps(dy_tampered, indent=2) + "\n", encoding="utf-8")
+                with self.assertRaises(ValueError, msg=f"hard node stage={bad_stage!r} must fail closed at load"):
+                    Tree(Identity(ident.id))
+                with self.assertRaises(ValueError, msg=f"_merge_runtime_view must reject hard stage={bad_stage!r}"):
+                    life.tree._merge_runtime_view(dy_tampered)
         finally:
             dy_file.write_text(dy_orig, encoding="utf-8")
 
@@ -1408,3 +1411,240 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
             self.assertFalse(schema.get("additionalProperties", True), f"{name} must set additionalProperties=False")
             props = set((schema.get("properties") or {}).keys())
             self.assertEqual(props & forbidden_props, set(), f"{name} exposed forbidden props: {props & forbidden_props}")
+
+    def test_16_opus_confirm_false_never_triggers_owner_confirmation(self):
+        """Opus addendum #2: `promote_shadow_candidate(cid, authority='owner', confirm=False)` MUST
+        NOT trigger owner confirmation (fixing dead `bool(confirm or eff_auth == 'owner')` branch)."""
+        life, _ident, _, _ = self._make_life("opus-confirm-false")
+        s1 = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Remember style rule 1",
+        )["seq"]
+        s2 = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner",
+            speaker="owner", speaker_role="owner", text="Remember style rule 2",
+        )["seq"]
+
+        ev = life.maintenance.run_evolve_tree(
+            MAIN,
+            candidates=[
+                {
+                    "name": "style_confirm_guard",
+                    "op": "add",
+                    "parent": "context_assembly",
+                    "about": "style habit requiring explicit confirm=True",
+                    "when": {"all": [{"fact": "chat_others", "is": False}, {"action": "respond"}]},
+                    "do": {"inject": {"text": "keep replies crisp"}},
+                    "has_external_signal": False,
+                    "source_event_seqs": [s1, s2],
+                }
+            ],
+            source_event_id="ev-confirm-false-1",
+        )
+        self.assertTrue(ev["ok"])
+        cid = ev["staged"][0]["id"]
+
+        # authority='owner' with confirm=False MUST fail closed (NOT silently confirm!).
+        refused = life.maintenance.promote_shadow_candidate(cid, authority="owner", confirm=False)
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["status"], "refused")
+        self.assertEqual(refused["reason"], "requires_owner_confirmation")
+        self.assertIsNone(life.tree.node("style_confirm_guard"))
+
+        # Default confirm=False with authority='owner' ALSO refuses!
+        refused_default = life.maintenance.promote_shadow_candidate(cid, authority="owner")
+        self.assertFalse(refused_default["ok"])
+        self.assertEqual(refused_default["reason"], "requires_owner_confirmation")
+        self.assertIsNone(life.tree.node("style_confirm_guard"))
+
+        # Explicit authority='owner' + confirm=True succeeds.
+        ok = life.maintenance.promote_shadow_candidate(cid, authority="owner", confirm=True)
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["status"], "promoted")
+        self.assertEqual(ok["promoted_by"], "owner")
+        self.assertIsNotNone(life.tree.node("style_confirm_guard"))
+
+    def test_17_opus_multi_pack_index_p2_hardlink_break_and_bitmap_rev_regex(self):
+        """Opus addendum #3: Empirically verify P2 premise — `git multi-pack-index write --bitmap`
+        on a `git clone --local` repo breaks hardlinks cleanly (`nlink` 2 -> 1) without mutating
+        source `multi-pack-index` or `multi-pack-index-<hex>.bitmap` SHA-256, and lock exact
+        `_is_hardlink_allowed_git_rel` positive/negative regex boundaries for 40/64-hex bitmap/rev."""
+        import hashlib
+        from harness_agent.migration import _assert_subtree_no_links, _is_hardlink_allowed_git_rel
+
+        def _sha256(p: Path) -> str:
+            return hashlib.sha256(p.read_bytes()).hexdigest()
+
+        # 1. Exact regex positive & negative boundary controls (40-hex SHA-1, 64-hex SHA-256).
+        hex40 = "a" * 40
+        hex64 = "b" * 64
+        for good in (
+            "objects/pack/multi-pack-index",
+            f"objects/pack/multi-pack-index-{hex40}.bitmap",
+            f"objects/pack/multi-pack-index-{hex40}.rev",
+            f"objects/pack/multi-pack-index-{hex64}.bitmap",
+            f"objects/pack/multi-pack-index-{hex64}.rev",
+        ):
+            self.assertTrue(_is_hardlink_allowed_git_rel(good), f"expected allowed: {good}")
+        for bad in (
+            f"objects/pack/multi-pack-index-{'a' * 39}.bitmap",
+            f"objects/pack/multi-pack-index-{'a' * 41}.bitmap",
+            f"objects/pack/multi-pack-index-{'b' * 63}.rev",
+            f"objects/pack/multi-pack-index-{'b' * 65}.rev",
+            f"objects/pack/multi-pack-index-{hex40}.lock",
+            f"objects/pack/multi-pack-index-{hex40}.pack",
+            f"objects/pack/multi-pack-index-{hex40}.tmp",
+            "objects/pack/multi-pack-index.lock",
+            f"objects/pack/multi-pack-index-{'g' * 40}.bitmap",
+            f"objects/pack/multi-pack-index-{hex40.upper()}.bitmap",
+        ):
+            self.assertFalse(_is_hardlink_allowed_git_rel(bad), f"expected rejected: {bad}")
+
+        # 2. Real Git empirical P2 proof: clone --local hardlinks multi-pack-index + bitmap,
+        # passes `_assert_subtree_no_links`, and rewriting breaks hardlinks without touching source.
+        src = Path(self.tmp.name) / "p2-midx-src"
+        dst_parent = Path(self.tmp.name) / "p2-midx-ident"
+        dst = dst_parent / "tree"
+        src.mkdir(parents=True)
+        dst_parent.mkdir(parents=True)
+        subprocess.run(["git", "init", "-b", "main"], cwd=src, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "p2@test.local"], cwd=src, check=True)
+        subprocess.run(["git", "config", "user.name", "P2"], cwd=src, check=True)
+        for i in range(3):
+            (src / f"f{i}.txt").write_text(f"payload {i}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=src, check=True)
+            subprocess.run(["git", "commit", "-m", f"c{i}"], cwd=src, check=True, capture_output=True)
+        subprocess.run(["git", "repack", "-ad"], cwd=src, check=True, capture_output=True)
+        r_midx = subprocess.run(
+            ["git", "multi-pack-index", "write", "--bitmap"],
+            cwd=src,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r_midx.returncode, 0, r_midx.stderr)
+        src_pack = src / ".git" / "objects" / "pack"
+        src_midx = src_pack / "multi-pack-index"
+        self.assertTrue(src_midx.is_file())
+        src_bitmaps = sorted(src_pack.glob("multi-pack-index-*.bitmap"))
+        self.assertGreaterEqual(len(src_bitmaps), 1)
+
+        subprocess.run(["git", "clone", "--local", str(src), str(dst)], check=True, capture_output=True)
+        dst_pack = dst / ".git" / "objects" / "pack"
+        dst_midx = dst_pack / "multi-pack-index"
+        self.assertTrue(dst_midx.is_file())
+        self.assertEqual(os.stat(dst_midx).st_nlink, 2)
+        self.assertTrue(os.path.samefile(src_midx, dst_midx))
+        dst_orig_bitmap = dst_pack / src_bitmaps[0].name
+        self.assertTrue(dst_orig_bitmap.is_file())
+        self.assertEqual(os.stat(dst_orig_bitmap).st_nlink, 2)
+        self.assertTrue(os.path.samefile(src_bitmaps[0], dst_orig_bitmap))
+
+        # Confinement check accepts the real clone --local repo with hardlinked MIDX + bitmap!
+        _assert_subtree_no_links(dst_parent.resolve(), dst_parent, dst / ".git")
+
+        src_midx_sha = _sha256(src_midx)
+        src_bitmap_sha = _sha256(src_bitmaps[0])
+
+        # Mutate clone, repack, and rewrite multi-pack-index --bitmap.
+        (dst / "extra.txt").write_text("diverged clone data\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=dst, check=True)
+        subprocess.run(["git", "commit", "-m", "extra"], cwd=dst, check=True, capture_output=True)
+        subprocess.run(["git", "repack", "-d"], cwd=dst, check=True, capture_output=True)
+        r_rewrite = subprocess.run(
+            ["git", "multi-pack-index", "write", "--bitmap"],
+            cwd=dst,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r_rewrite.returncode, 0, r_rewrite.stderr)
+
+        # Hardlink broken cleanly (`nlink` 2 -> 1); source files completely untouched!
+        self.assertEqual(os.stat(dst_midx).st_nlink, 1)
+        self.assertFalse(os.path.samefile(src_midx, dst_midx))
+        self.assertEqual(_sha256(src_midx), src_midx_sha)
+        self.assertEqual(os.stat(src_midx).st_nlink, 1)
+        self.assertTrue(src_bitmaps[0].is_file())
+        self.assertEqual(_sha256(src_bitmaps[0]), src_bitmap_sha)
+        self.assertEqual(os.stat(src_bitmaps[0]).st_nlink, 1)
+
+    def test_18_opus_c6_per_chat_compaction_backoff_isolation(self):
+        """Opus addendum #4 (C6): Compaction backoff is scoped per `chat_id` under
+        `st['compaction']['by_chat'][chat]`, so CAS lock contention in a busy shared room
+        NEVER delays private `MAIN` compaction or flips `MAIN`'s `compact_backoff_ok`."""
+        life, _ident, _, _ = self._make_life("opus-c6-per-chat")
+        now = 1796460000.0
+        room_chat = "commons-lounge"
+
+        class _ContendedRoomSession:
+            def __init__(self):
+                self.calls = 0
+
+            def compact(self, _instructions: str = "") -> dict:
+                self.calls += 1
+                return {
+                    "compacted": False,
+                    "discarded_concurrent_turn": True,
+                    "discard_reason": "phase1_lock_contention",
+                    "lock_wait_seconds": 0.5,
+                    "lock_attempts": 4,
+                    "messages": 10,
+                }
+
+        class _HealthyMainSession:
+            def __init__(self):
+                self.calls = 0
+
+            def compact(self, _instructions: str = "") -> dict:
+                self.calls += 1
+                return {"compacted": True, "messages": 4}
+
+        room_sess = _ContendedRoomSession()
+        main_sess = _HealthyMainSession()
+        orig_session = life._session
+
+        def _fake_session(chat_id: str):
+            if chat_id == room_chat:
+                return room_sess
+            if chat_id == MAIN:
+                return main_sess
+            return orig_session(chat_id)
+
+        life._session = _fake_session
+
+        # 1. Room hits CAS lock contention -> arms backoff ONLY for `room_chat`.
+        r_room = life.maintenance.run_compact_context(room_chat, now=now)
+        self.assertEqual(r_room["status"], "discarded_concurrent_turn")
+        self.assertGreater(r_room["backoff_until"], now)
+
+        # Verify persisted per-chat slot.
+        snap = life.maintenance.state_snapshot()
+        self.assertIn(room_chat, snap["compaction"]["by_chat"])
+        self.assertEqual(snap["compaction"]["by_chat"][room_chat]["consecutive_contention"], 1)
+        self.assertEqual(snap["compaction"]["by_chat"][room_chat]["last_discard_reason"], "phase1_lock_contention")
+
+        # 2. Room's own blackboard & retry are throttled during backoff...
+        bb_room = life.maintenance.blackboard_facts(now + 1.0, chat=room_chat)
+        self.assertFalse(bb_room["compact_backoff_ok"])
+        r_room_throttled = life.maintenance.run_compact_context(room_chat, now=now + 1.0)
+        self.assertEqual(r_room_throttled["status"], "backoff_active")
+        self.assertEqual(room_sess.calls, 1)
+
+        # 3. ...while private MAIN's blackboard stays `compact_backoff_ok=True` and MAIN compacts immediately!
+        bb_main = life.maintenance.blackboard_facts(now + 1.0, chat=MAIN)
+        self.assertTrue(bb_main["compact_backoff_ok"])
+        r_main = life.maintenance.run_compact_context(
+            MAIN,
+            fill_ratio=0.90,
+            post_fill_ratio=0.35,
+            now=now + 1.0,
+        )
+        self.assertTrue(r_main["ok"])
+        self.assertEqual(r_main["status"], "compacted")
+        self.assertEqual(main_sess.calls, 1)
+
+        # 4. MAIN succeeding MUST NOT clear `room_chat`'s active backoff!
+        snap_after = life.maintenance.state_snapshot()
+        self.assertEqual(snap_after["compaction"]["by_chat"][room_chat]["backoff_until"], r_room["backoff_until"])
+        self.assertEqual(snap_after["compaction"]["by_chat"][room_chat]["consecutive_contention"], 1)
+        self.assertFalse(life.maintenance.blackboard_facts(now + 1.5, chat=room_chat)["compact_backoff_ok"])
+        self.assertTrue(life.maintenance.blackboard_facts(now + 1.5, chat=MAIN)["compact_backoff_ok"])
