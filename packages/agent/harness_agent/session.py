@@ -179,21 +179,26 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "send": (
-        "Send a visible message to this conversation (used during autonomous wakes when you deliberately choose to speak; plain-text wrap-up during wakes stays private).",
+        "Send a visible message to this conversation (autonomous wakes stay private unless send is called).",
         {
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "Message text to send to this conversation."},
-                "reply_to": {"type": "string", "description": "Optional target message ID to reply to (in Commons rooms)."},
-                "handoff_id": {"type": "string", "description": "Optional handoff ID delivered by this message."},
-                "force": {"type": "boolean", "description": "Optional: send even if new messages arrived in a Commons room while drafting."},
+                "text": {"type": "string", "description": "Message text."},
+                "reply_to": {"type": "string", "description": "Reply target ID."},
+                "handoff_id": {"type": "string", "description": "Handoff ID."},
+                "force": {"type": "boolean", "description": "Bypass stale check."},
+                "idempotency_key": {"type": "string", "description": "Server dedup key."},
+                "expected_seq": {"type": "integer", "description": "Expected room seq."},
+                "task_id": {"type": "string", "description": "Task ID for auth CAS/outbox."},
+                "expected_auth_rev": {"type": "integer", "description": "Expected task auth_rev."},
+                "step_seq": {"type": "integer", "description": "Outbox step sequence."},
             },
             "required": ["text"],
             "additionalProperties": False,
         },
     ),
     "commons": (
-        "Local Commons rooms & shared files (private send hands off to room seat; overwrite needs expected_sha or append=true).",
+        "Local Commons rooms & files (private send hands off to room seat; overwrite needs expected_sha or append=true).",
         {
             "type": "object",
             "properties": {
@@ -201,144 +206,149 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                     "type": "string",
                     "enum": ["rooms", "read", "send", "react", "create_room", "files", "read_file", "write_file", "delete_file"],
                 },
-                "room": {"type": "string", "description": "Room slug (default 'lounge')."},
-                "title": {"type": "string", "description": "Room title."},
-                "text": {"type": "string", "description": "Message text (send; use reply_to)."},
-                "reply_to": {"type": "string", "description": "Reply target ID."},
-                "handoff_id": {"type": "string", "description": "Handoff ID."},
-                "force": {"type": "boolean", "description": "Bypass stale."},
-                "message_id": {"type": "string", "description": "Message ID (react)."},
-                "target_seq": {"type": "integer", "description": "Seq (react)."},
-                "reaction": {"type": "string", "description": "Reaction glyph."},
-                "limit": {"type": "integer", "description": "Message limit."},
-                "path": {"type": "string", "description": "Shared file path."},
-                "prefix": {"type": "string", "description": "Folder prefix."},
-                "content": {"type": "string", "description": "Body (write_file)."},
-                "append": {"type": "boolean", "description": "Append mode."},
-                "expected_sha": {"type": "string", "description": "Required sha256 for overwrite."},
+                "room": {"type": "string"},
+                "title": {"type": "string"},
+                "text": {"type": "string"},
+                "reply_to": {"type": "string"},
+                "handoff_id": {"type": "string"},
+                "force": {"type": "boolean"},
+                "idempotency_key": {"type": "string"},
+                "expected_seq": {"type": "integer"},
+                "task_id": {"type": "string"},
+                "expected_auth_rev": {"type": "integer"},
+                "step_seq": {"type": "integer"},
+                "message_id": {"type": "string"},
+                "target_seq": {"type": "integer"},
+                "reaction": {"type": "string"},
+                "limit": {"type": "integer"},
+                "path": {"type": "string"},
+                "prefix": {"type": "string"},
+                "content": {"type": "string"},
+                "append": {"type": "boolean"},
+                "expected_sha": {"type": "string"},
             },
             "required": ["op"],
             "additionalProperties": False,
         },
     ),
     "feeds": (
-        "Manage zero-domain-prior world subscriptions (list, subscribe, unsubscribe, read, poll).",
+        "Manage world subscriptions (list/subscribe/unsubscribe/read/poll).",
         {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["list", "subscribe", "unsubscribe", "read", "poll"]},
-                "url": {"type": "string", "description": "HTTP/HTTPS feed or webpage URL for subscribe."},
-                "title": {"type": "string", "description": "Optional feed title."},
-                "id": {"type": "string", "description": "Feed ID for unsubscribe/read/poll."},
-                "interval_seconds": {"type": "number", "description": "Poll interval in seconds."},
-                "limit": {"type": "integer", "description": "Max items for op='read'."},
-                "seed_existing": {"type": "boolean", "description": "Mark current items as seen on subscribe."},
+                "url": {"type": "string"},
+                "title": {"type": "string"},
+                "id": {"type": "string"},
+                "interval_seconds": {"type": "number"},
+                "limit": {"type": "integer"},
+                "seed_existing": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
     ),
     "showcase": (
-        "Publish or manage works in your passive private Showcase (list, publish, read, remove; never spams chat).",
+        "Manage works in passive private Showcase (list/publish/read/remove).",
         {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["list", "publish", "read", "remove"]},
-                "id": {"type": "string", "description": "Showcase item ID for read/remove/update."},
-                "title": {"type": "string", "description": "Work title for publish."},
-                "summary": {"type": "string", "description": "Short summary for publish."},
-                "content": {"type": "string", "description": "Work text/Markdown/HTML/SVG content for publish."},
-                "path": {"type": "string", "description": "Workspace file path to publish."},
-                "name": {"type": "string", "description": "Filename with extension (e.g. piece.md, viz.html, sketch.svg)."},
+                "id": {"type": "string"},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "content": {"type": "string"},
+                "path": {"type": "string"},
+                "name": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
             },
             "additionalProperties": False,
         },
     ),
     "react": (
-        "Attach a lightweight non-turn-taking reaction (e.g. an emoji like '👌', '👍', '😂') onto a message in this conversation without sending a full reply.",
+        "Attach a lightweight reaction onto a message without sending a full reply.",
         {
             "type": "object",
             "properties": {
-                "reaction": {"type": "string", "description": "Short reaction token (1-16 chars, e.g. '👌', '👍', '😂')."},
-                "target_seq": {"type": "integer", "description": "Optional message seq to react to (defaults to the latest message here)."},
-                "message_id": {"type": "string", "description": "Optional target message ID to react to (in Commons rooms)."},
+                "reaction": {"type": "string", "description": "1-16 char glyph."},
+                "target_seq": {"type": "integer"},
+                "message_id": {"type": "string"},
             },
             "required": ["reaction"],
             "additionalProperties": False,
         },
     ),
     "set_presence": (
-        "Update or clear your peripheral ambient status line (shown passively outside the chat message stream; pass empty string to clear).",
+        "Update or clear ambient presence status (empty string clears).",
         {
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "Short ambient status line (max 120 chars; empty string clears it)."},
+                "text": {"type": "string", "description": "Max 120 chars."},
             },
             "additionalProperties": False,
         },
     ),
     "write_artifact": (
-        "Publish a Markdown doc (.md), interactive HTML widget (.html), or static image (.png/.jpg/.webp/.svg) to this chat's Artifact panel.",
+        "Publish Markdown (.md), HTML widget (.html), or image to this chat's Artifact panel.",
         {
             "type": "object",
             "properties": {
-                "content": {"type": "string", "description": "Markdown, self-contained HTML (host CSS vars --bg/--fg/--accent), or SVG body."},
-                "path": {"type": "string", "description": "Readable workspace file path to publish (PNG/JPG/WEBP/SVG/MD/HTML)."},
-                "name": {"type": "string", "description": "Plain filename (.md, .html, .png, .jpg, .webp, .svg)."},
-                "title": {"type": "string", "description": "Short title."},
-                "summary": {"type": "string", "description": "1-2 sentence summary."},
-                "display": {"type": "string", "enum": ["inline", "card"], "description": "Placement for HTML/images: 'inline' (default) or 'card'."},
-                "request_approval": {"type": "boolean", "description": "Request owner approval."},
+                "content": {"type": "string"},
+                "path": {"type": "string"},
+                "name": {"type": "string", "description": "Filename (.md/.html/.png/.svg)."},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "display": {"type": "string", "enum": ["inline", "card"]},
+                "request_approval": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
     ),
     "open_preview": (
-        "Open an http(s) URL (such as a local dev server or web page) in this chat's in-app side-panel browser preview.",
+        "Open an http(s) URL in this chat's side-panel browser preview.",
         {
             "type": "object",
             "properties": {
-                "url": {"type": "string", "description": "Valid http:// or https:// URL to preview in-app."},
-                "title": {"type": "string", "description": "Optional short label for the preview strip."},
-                "new_tab": {"type": "boolean", "description": "Open in a new browser tab instead of reusing the current preview tab."},
+                "url": {"type": "string"},
+                "title": {"type": "string"},
+                "new_tab": {"type": "boolean"},
             },
             "required": ["url"],
             "additionalProperties": False,
         },
     ),
     "intend": (
-        "Manage persistent open loops, threads, ideas, and scheduled intentions (op='add'|'update'|'complete'|'drop'|'cancel').",
+        "Manage persistent open loops, threads, ideas, and scheduled intentions.",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["add", "update", "complete", "drop", "cancel"], "description": "Operation (default 'add')."},
-                "what": {"type": "string", "description": "Open thread, idea, or commitment."},
-                "note": {"type": "string", "description": "Brief note or judgment."},
-                "breakpoint": {"type": "string", "description": "Resumable breakpoint context."},
-                "visibility": {"type": "string", "enum": ["private", "shared"], "description": "Exposure scope ('private' default)."},
-                "at": {"type": "string", "description": "Due time (HH:MM or ISO-8601)."},
-                "in_minutes": {"type": "number", "description": "Delay in minutes."},
-                "after_event": {"type": "string", "description": "Triggering event kind."},
-                "kind": {"type": "string", "enum": ["thread", "idea", "act", "practice"], "description": "Intention kind."},
-                "status": {"type": "string", "enum": ["incubating", "active", "deferred"], "description": "Lifecycle state."},
-                "place": {"type": "string", "description": "Target place ID."},
-                "id": {"type": "string", "description": "Intention ID (update/complete/drop/cancel)."},
+                "op": {"type": "string", "enum": ["add", "update", "complete", "drop", "cancel"]},
+                "what": {"type": "string"},
+                "note": {"type": "string"},
+                "breakpoint": {"type": "string"},
+                "visibility": {"type": "string", "enum": ["private", "shared"]},
+                "at": {"type": "string"},
+                "in_minutes": {"type": "number"},
+                "after_event": {"type": "string"},
+                "kind": {"type": "string", "enum": ["thread", "idea", "act", "practice"]},
+                "status": {"type": "string", "enum": ["incubating", "active", "deferred"]},
+                "place": {"type": "string"},
+                "id": {"type": "string"},
             },
             "additionalProperties": False,
         },
     ),
     "norm": (
-        "Set, lift, or list per-place scoped collaboration norms (Norm_t(e)): op='set' (mode='no_autonomous_write'|'propose_only'|'allow_autonomous'|'custom', optional action='deny'|'allow' and effects=[...]), op='lift' (owner-only), op='list'. Tightening may be recorded anytime; lifting or granting autonomous allow norms requires owner authority.",
+        "Set, lift (owner-only), or list per-place scoped collaboration norms (Norm_t(e)).",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["set", "lift", "list"], "description": "Operation."},
-                "place": {"type": "string", "description": "Target connected place ID or title."},
-                "rule": {"type": "string", "description": "Concise human-readable boundary rule."},
-                "mode": {"type": "string", "enum": ["no_autonomous_write", "propose_only", "allow_autonomous", "custom"], "description": "Enforcement mode."},
-                "action": {"type": "string", "enum": ["deny", "allow"], "description": "Whether this norm tightens ('deny', default) or grants ('allow', owner-only) the specified effects."},
-                "effects": {"type": "array", "items": {"type": "string", "enum": ["change", "send", "delete", "publish", "pay", "irreversible"]}, "description": "Optional canonical effects targeted by this norm."},
-                "id": {"type": "string", "description": "Optional norm ID when lifting."},
+                "op": {"type": "string", "enum": ["set", "lift", "list"]},
+                "place": {"type": "string"},
+                "rule": {"type": "string"},
+                "mode": {"type": "string", "enum": ["no_autonomous_write", "propose_only", "allow_autonomous", "custom"]},
+                "action": {"type": "string", "enum": ["deny", "allow"]},
+                "effects": {"type": "array", "items": {"type": "string", "enum": ["change", "send", "delete", "publish", "pay", "irreversible"]}},
+                "id": {"type": "string"},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -536,20 +546,29 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "task": (
-        "Manage the identity's Live Task Board (list/upsert/update/remove). Shared rooms receive read-only projections automatically.",
+        "Manage Live Task Board & Outbox (list/upsert/update/revoke/bump_auth/remove/resolve_unverified/outbox).",
         {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["list", "upsert", "update", "remove"], "description": "Operation."},
-                "task_id": {"type": "string", "description": "Task ID (optional on upsert; required on update/remove)."},
-                "task_name": {"type": "string", "description": "Short task name."},
-                "audience": {"type": "string", "description": "Audience: 'private' (default), 'shared', or 'room:<slug>'."},
+                "op": {
+                    "type": "string",
+                    "enum": ["list", "upsert", "update", "revoke", "bump_auth", "remove", "resolve_unverified", "outbox"],
+                },
+                "task_id": {"type": "string"},
+                "task_name": {"type": "string"},
+                "audience": {"type": "string", "description": "'private'|'shared'|'room:<slug>'."},
                 "state": {"type": "string", "enum": ["queued", "running", "blocked", "completed", "failed", "cancelled"]},
-                "outline": {"type": "string", "description": "Approved public outline (never raw logs/secrets)."},
-                "last_progress": {"type": "string", "description": "Latest concise progress note."},
-                "heartbeat_stale_seconds": {"type": "number", "description": "Staleness threshold in seconds (default 120)."},
-                "exit_code": {"type": "integer", "description": "Optional exit code."},
-                "raw_evidence_ref": {"type": "string", "description": "Private evidence handle (never projected to rooms)."},
+                "outline": {"type": "string"},
+                "last_progress": {"type": "string"},
+                "heartbeat_stale_seconds": {"type": "number"},
+                "exit_code": {"type": "integer"},
+                "raw_evidence_ref": {"type": "string"},
+                "place": {"type": "string"},
+                "expected_version": {"type": "integer"},
+                "expected_auth_rev": {"type": "integer"},
+                "reason": {"type": "string"},
+                "step_seq": {"type": "integer"},
+                "outcome": {"type": "string", "enum": ["committed", "failed"]},
             },
             "required": ["op"],
             "additionalProperties": False,
@@ -1888,7 +1907,18 @@ class Session:
                 continue
 
             if name == "send":
-                def _call_send(text="", reply_to=None, handoff_id=None, force=False, _fn=fn):
+                def _call_send(
+                    text="",
+                    reply_to=None,
+                    handoff_id=None,
+                    force=False,
+                    idempotency_key=None,
+                    expected_seq=None,
+                    task_id=None,
+                    expected_auth_rev=None,
+                    step_seq=None,
+                    _fn=fn,
+                ):
                     payload = {"text": text}
                     if reply_to is not None:
                         payload["reply_to"] = reply_to
@@ -1896,8 +1926,24 @@ class Session:
                         payload["handoff_id"] = handoff_id
                     if force:
                         payload["force"] = True
+                    if idempotency_key is not None:
+                        payload["idempotency_key"] = idempotency_key
+                    if expected_seq is not None:
+                        payload["expected_seq"] = expected_seq
+                    if task_id is not None:
+                        payload["task_id"] = task_id
+                    if expected_auth_rev is not None:
+                        payload["expected_auth_rev"] = expected_auth_rev
+                    if step_seq is not None:
+                        payload["step_seq"] = step_seq
                     res = _fn(payload)
                     if isinstance(res, dict) and res.get("error"):
+                        if res.get("stale") is True or res.get("error") in (
+                            "stale",
+                            "auth_rev_mismatch",
+                            "task_revoked",
+                        ):
+                            return res
                         raise ValueError(str(res["error"]))
                     return res
                 tools[name] = _call_send
@@ -1928,7 +1974,23 @@ class Session:
                     if isinstance(res, dict) and res.get("error"):
                         if tool_name == "tree_evolve" and res.get("preview") is True:
                             return res
-                        if tool_name == "commons" and res.get("error") == "conflict":
+                        if tool_name == "commons" and (
+                            res.get("stale") is True
+                            or res.get("error") in ("conflict", "stale", "auth_rev_mismatch", "task_revoked")
+                        ):
+                            return res
+                        if tool_name == "task" and (
+                            res.get("stale") is True
+                            or res.get("error") in (
+                                "stale",
+                                "auth_rev_mismatch",
+                                "task_revoked",
+                                "task_has_unverified_steps",
+                                "outcome_unverified_requires_verification",
+                                "cannot_commit_unverified_step",
+                                "non_idempotent_claim_interrupted",
+                            )
+                        ):
                             return res
                         if tool_name == "tree_evolve" and len(res) > 1:
                             raise ValueError(json.dumps(res, ensure_ascii=False))

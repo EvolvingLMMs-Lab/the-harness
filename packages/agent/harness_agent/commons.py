@@ -93,6 +93,8 @@ VOCABULARY: dict[str, Any] = {
                     "room": {"type": "string", "minLength": 1, "maxLength": 64},
                     "text": {"type": "string", "minLength": 1, "maxLength": MESSAGE_MAX_LEN},
                     "reply_to": {"type": "string"},
+                    "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "expected_seq": {"type": "integer", "minimum": 0},
                     "sender_id": {"type": "string"},
                     "sender_name": {"type": "string"},
                 },
@@ -313,6 +315,60 @@ class CommonsFileConflict(ValueError):
         return out
 
 
+class CommonsStaleConflict(ValueError):
+    """Raised when optimistic room sequence (`expected_seq`) does not match current room head."""
+
+    def __init__(
+        self,
+        room: str,
+        *,
+        expected_seq: int,
+        current_seq: int,
+        new_messages: list[dict[str, Any]] | None = None,
+        hint: str = "",
+    ):
+        self.room = str(room)
+        self.expected_seq = int(expected_seq)
+        self.current_seq = int(current_seq)
+        self.new_messages = list(new_messages or ())
+        self.hint = str(
+            hint
+            or (
+                f"room #{self.room} moved from seq {self.expected_seq} to {self.current_seq}; "
+                "read newer messages before retrying or pass force=True"
+            )
+        )
+        super().__init__(
+            f"stale send to #{self.room}: expected_seq={self.expected_seq}, current_seq={self.current_seq}"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "error": "stale",
+            "stale": True,
+            "room": self.room,
+            "expected_seq": self.expected_seq,
+            "current_seq": self.current_seq,
+            "new_messages": list(self.new_messages),
+            "hint": self.hint,
+        }
+
+
+def normalize_idempotency_key(raw: Any) -> str | None:
+    """Validate and normalize an optional idempotency key (1..128 printable chars)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("idempotency_key must be a string")
+    clean = raw.strip()
+    if not clean:
+        return None
+    if len(clean) > 128 or any(ord(ch) < 32 for ch in clean):
+        raise ValueError("idempotency_key must be 1..128 printable characters without control characters")
+    return clean
+
+
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
@@ -330,6 +386,7 @@ class CommonsSpace:
         self._lock = threading.RLock()
         self._rooms: dict[str, dict[str, Any]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
+        self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated}
         self._presence_map: dict[str, tuple[str, str]] = {}  # asp presence -> (sender_id, sender_name)
@@ -397,6 +454,7 @@ class CommonsSpace:
                 self._rooms[slug] = {"id": slug, "title": slug.capitalize(), "created": self.clock()}
             msgs: list[dict[str, Any]] = []
             by_id: dict[str, dict[str, Any]] = {}
+            by_idem: dict[str, dict[str, Any]] = {}
             try:
                 for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
                     if not line.strip():
@@ -412,6 +470,9 @@ class CommonsSpace:
                         row.setdefault("reactions", [])
                         msgs.append(row)
                         by_id[str(row["id"])] = row
+                        ik = str(row.get("idempotency_key") or "").strip()
+                        if ik and ik not in by_idem:
+                            by_idem[ik] = row
                     elif rec_type == "reaction" and row.get("message_id") in by_id:
                         by_id[str(row["message_id"])].setdefault("reactions", []).append({
                             "reaction": row.get("reaction") or "",
@@ -422,6 +483,7 @@ class CommonsSpace:
             except OSError:
                 pass
             self._messages[slug] = msgs
+            self._idempotency_index[slug] = by_idem
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
@@ -448,6 +510,14 @@ class CommonsSpace:
         self._locks_dir.mkdir(parents=True, exist_ok=True)
         lock_key = hashlib.sha256(str(rel).encode("utf-8")).hexdigest()[:24]
         with file_lock(self._locks_dir / f"file-{lock_key}.lock"):
+            yield
+
+    @contextlib.contextmanager
+    def _room_lock(self, slug: str):
+        """Per-room cross-process lock serializing appends and idempotency checks."""
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        lock_key = hashlib.sha256(str(slug).encode("utf-8")).hexdigest()[:24]
+        with file_lock(self._locks_dir / f"room-{lock_key}.lock"):
             yield
 
     def _append_room_row(self, room: str, row: dict[str, Any]) -> None:
@@ -776,6 +846,16 @@ class CommonsSpace:
             return clean
         return clean[: limit - 1].rstrip() + "…"
 
+    def find_by_idempotency_key(self, room: str, idempotency_key: str | None) -> dict[str, Any] | None:
+        """Look up a previously persisted message in `room` by server-side `idempotency_key`."""
+        idem_key = normalize_idempotency_key(idempotency_key)
+        if not idem_key:
+            return None
+        slug = slugify_room(room)
+        with self._lock:
+            existing = (self._idempotency_index.get(slug) or {}).get(idem_key)
+            return dict(existing) if existing is not None else None
+
     def post_message(
         self,
         room: str,
@@ -786,6 +866,8 @@ class CommonsSpace:
         from_owner: bool = False,
         source: str | None = None,
         reply_to: str | None = None,
+        idempotency_key: str | None = None,
+        expected_seq: int | None = None,
     ) -> dict[str, Any]:
         slug = slugify_room(room)
         body = str(text or "").strip()
@@ -793,12 +875,49 @@ class CommonsSpace:
             raise ValueError("message text must be non-empty")
         if len(body) > MESSAGE_MAX_LEN:
             body = body[:MESSAGE_MAX_LEN]
+        idem_key = normalize_idempotency_key(idempotency_key)
+        exp_seq: int | None = None
+        if expected_seq is not None:
+            if isinstance(expected_seq, bool):
+                raise ValueError("expected_seq must be a non-negative integer")
+            try:
+                exp_seq = int(expected_seq)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"invalid expected_seq {expected_seq!r}") from exc
+            if exp_seq < 0:
+                raise ValueError("expected_seq must be >= 0")
         reply_id = str(reply_to or "").strip() or None
         mentions = self.parse_mentions(body)
-        with self._lock:
+        with self._lock, self._room_lock(slug):
             if slug not in self._rooms:
                 self.ensure_room(slug)
             msgs = self._messages.setdefault(slug, [])
+            idem_map = self._idempotency_index.setdefault(slug, {})
+            if idem_key is not None:
+                existing = idem_map.get(idem_key)
+                if existing is not None:
+                    dedup_row = dict(existing)
+                    dedup_row["deduplicated"] = True
+                    return dedup_row
+            current_seq = int(msgs[-1]["seq"]) if msgs else 0
+            if exp_seq is not None and current_seq != exp_seq:
+                newer = [
+                    {
+                        "seq": int(m.get("seq") or 0),
+                        "id": str(m.get("id") or ""),
+                        "sender": str(m.get("name") or m.get("sender") or ""),
+                        "from_owner": bool(m.get("from_owner")),
+                        "text": str(m.get("text") or "")[:600],
+                    }
+                    for m in msgs
+                    if int(m.get("seq") or 0) > exp_seq
+                ][-6:]
+                raise CommonsStaleConflict(
+                    slug,
+                    expected_seq=exp_seq,
+                    current_seq=current_seq,
+                    new_messages=newer,
+                )
             reply_preview = None
             if reply_id is not None:
                 target = next((m for m in reversed(msgs) if str(m.get("id")) == reply_id), None)
@@ -811,7 +930,7 @@ class CommonsSpace:
                     "name": str(target.get("name") or target.get("sender") or ""),
                     "excerpt": self._reply_excerpt(str(target.get("text") or "")),
                 }
-            seq = (int(msgs[-1]["seq"]) + 1) if msgs else 1
+            seq = (current_seq + 1) if msgs else 1
             now_ts = self.clock()
             existing_ids = {str(m.get("id") or "") for m in msgs}
             while True:
@@ -831,8 +950,11 @@ class CommonsSpace:
                 "mentions": mentions,
                 "reactions": [],
                 **({"reply_to": reply_id, "reply_preview": reply_preview} if reply_id and reply_preview else {}),
+                **({"idempotency_key": idem_key} if idem_key is not None else {}),
             }
             msgs.append(row)
+            if idem_key is not None:
+                idem_map[idem_key] = row
             self._append_room_row(slug, row)
             self.register_member(sender_id, sender_name or sender_id, online=True)
         # Broadcast over ASP v0 so every connected identity's SpacePlace perceives it immediately.
@@ -1226,7 +1348,11 @@ class CommonsSpace:
                 sender_name=sname,
                 source=src,
                 reply_to=args.get("reply_to"),
+                idempotency_key=args.get("idempotency_key"),
+                expected_seq=args.get("expected_seq"),
             )
+        except CommonsStaleConflict as conflict:
+            return {"result": conflict.to_dict()}
         except ValueError as exc:
             raise Refused("commons.unknown_message", str(exc)) from None
         return {
@@ -1237,6 +1363,7 @@ class CommonsSpace:
                 "room": msg["room"],
                 "mentions": msg.get("mentions") or [],
                 **({"reply_to": msg["reply_to"]} if msg.get("reply_to") else {}),
+                **({"deduplicated": True} if msg.get("deduplicated") else {}),
                 "time": asp_now(),
             }
         }

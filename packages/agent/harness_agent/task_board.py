@@ -1,8 +1,13 @@
-"""Unified Live Task Board (`tasks.json`) — Push-over-Ask read-only projections (Unified Self v4).
+"""Unified Live Task Board (`tasks.json`) & Outbox (`task_outbox.json`) — Unified Self v4.
 
-Stores per-identity live tasks in `<identity>/tasks.json` using atomic writes plus thread +
-file locks (zero SQLite handles), and computes audience-filtered, read-only projections with
-live heartbeat staleness (`heartbeat_stale`) at read time.
+Stores per-identity live tasks in `<identity>/tasks.json` and step-level outbox claims in
+`<identity>/task_outbox.json` using atomic writes plus thread + file locks (zero SQLite
+handles). Provides:
+  - Read-only audience-filtered projections with live heartbeat staleness (`heartbeat_stale`).
+  - Optimistic version CAS (`version` / `expected_version` -> `stale`).
+  - Task-level authorization version CAS (`auth_rev` / `expected_auth_rev` / `revoked`).
+  - Atomic Outbox `Claim(task_id:step_seq)` with idempotent replay and crash recovery
+    that forces interrupted non-idempotent steps into `outcome_unverified`.
 """
 from __future__ import annotations
 
@@ -21,8 +26,11 @@ from .experience import scrub_secrets
 TASK_STATES = ("queued", "running", "blocked", "completed", "failed", "cancelled")
 _VALID_TASK_STATES = frozenset(TASK_STATES)
 _ACTIVE_TASK_STATES = frozenset({"queued", "running", "blocked"})
+OUTBOX_STATES = ("claimed", "committed", "outcome_unverified", "failed")
+_VALID_OUTBOX_STATES = frozenset(OUTBOX_STATES)
 DEFAULT_HEARTBEAT_STALE_SECONDS = 120.0
 MAX_TASKS = 200
+MAX_OUTBOX_STEPS = 500
 _ROOM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 
@@ -36,6 +44,121 @@ _SHARED_PROJECTION_FIELDS = (
     "heartbeat_stale",
     "exit_code",
 )
+
+
+class TaskStaleError(ValueError):
+    """Raised when optimistic task version CAS (`expected_version`) detects concurrent drift."""
+
+    def __init__(
+        self,
+        task_id: str,
+        *,
+        expected_version: int,
+        current_version: int,
+        current_state: str = "",
+        auth_rev: int = 1,
+    ) -> None:
+        self.task_id = str(task_id)
+        self.expected_version = int(expected_version)
+        self.current_version = int(current_version)
+        self.current_state = str(current_state or "")
+        self.auth_rev = int(auth_rev)
+        super().__init__(
+            f"stale task update for {self.task_id!r}: expected_version={self.expected_version}, "
+            f"current_version={self.current_version} (state={self.current_state or 'unknown'})"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "error": "stale",
+            "stale": True,
+            "task_id": self.task_id,
+            "expected_version": self.expected_version,
+            "current_version": self.current_version,
+            "current_state": self.current_state,
+            "auth_rev": self.auth_rev,
+        }
+
+
+class TaskAuthError(ValueError):
+    """Raised when task-level authorization CAS (`expected_auth_rev` / `revoked`) fails closed."""
+
+    def __init__(
+        self,
+        task_id: str,
+        *,
+        reason: str = "auth_rev_mismatch",
+        expected_auth_rev: int | None = None,
+        current_auth_rev: int = 1,
+        revoked: bool = False,
+        revocation_reason: str | None = None,
+    ) -> None:
+        self.task_id = str(task_id)
+        self.reason = str(reason or "auth_rev_mismatch")
+        self.expected_auth_rev = int(expected_auth_rev) if expected_auth_rev is not None else None
+        self.current_auth_rev = int(current_auth_rev)
+        self.revoked = bool(revoked)
+        self.revocation_reason = str(revocation_reason or "").strip() or None
+        if self.reason == "task_revoked":
+            detail = f" ({self.revocation_reason})" if self.revocation_reason else ""
+            msg = f"task {self.task_id!r} authorization revoked (auth_rev={self.current_auth_rev}){detail}"
+        else:
+            msg = (
+                f"task {self.task_id!r} auth_rev mismatch: expected_auth_rev={self.expected_auth_rev}, "
+                f"current_auth_rev={self.current_auth_rev}"
+            )
+        super().__init__(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "ok": False,
+            "error": self.reason,
+            "reason": self.reason,
+            "task_id": self.task_id,
+            "expected_auth_rev": self.expected_auth_rev,
+            "current_auth_rev": self.current_auth_rev,
+            "revoked": self.revoked,
+        }
+        if self.revocation_reason:
+            out["revocation_reason"] = self.revocation_reason
+        return out
+
+
+class OutboxTransitionError(ValueError):
+    """Raised when an outbox step or parent task attempts an illegal state transition."""
+
+    def __init__(
+        self,
+        task_id: str,
+        step_seq: int,
+        *,
+        state: str,
+        reason: str,
+        idempotency_key: str | None = None,
+    ) -> None:
+        self.task_id = str(task_id)
+        self.step_seq = int(step_seq)
+        self.state = str(state)
+        self.reason = str(reason)
+        self.idempotency_key = str(idempotency_key or "").strip() or None
+        super().__init__(
+            f"outbox transition denied for {self.task_id}:{self.step_seq} "
+            f"(state={self.state}, reason={self.reason})"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "ok": False,
+            "error": self.reason,
+            "reason": self.reason,
+            "task_id": self.task_id,
+            "step_seq": self.step_seq,
+            "state": self.state,
+        }
+        if self.idempotency_key:
+            out["idempotency_key"] = self.idempotency_key
+        return out
 
 
 def normalize_audience(audience: str | None) -> str:
@@ -61,6 +184,20 @@ def normalize_state(state: str | None) -> str:
     return raw
 
 
+def _parse_optional_int(raw: Any, *, name: str, minimum: int = 0) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer >= {minimum}") from exc
+    if val < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return val
+
+
 def _clean_text(value: Any, max_chars: int) -> str:
     scrubbed = scrub_secrets(str(value or ""))
     collapsed = " ".join(scrubbed.split()).strip()
@@ -71,6 +208,395 @@ def _clean_text(value: Any, max_chars: int) -> str:
 
 def _format_hms(ts: float) -> str:
     return time.strftime("%H:%M:%S", time.localtime(float(ts)))
+
+
+def _normalize_step_key(task_id: str, step_seq: int) -> tuple[str, int, str]:
+    clean_tid = str(task_id or "").strip()
+    if not clean_tid or not _TASK_ID_RE.fullmatch(clean_tid):
+        raise ValueError("task_id must be 1-64 alphanumeric/underscore/hyphen/colon/dot characters")
+    seq = _parse_optional_int(step_seq, name="step_seq", minimum=1)
+    assert seq is not None
+    return clean_tid, seq, f"{clean_tid}:{seq}"
+
+
+class TaskOutbox:
+    """Persistent atomic Outbox for task steps (`<identity>/task_outbox.json`, zero SQLite handles).
+
+    Enforces:
+      - Unique `(task_id, step_seq)` claim before side-effect execution with stable `idempotency_key`.
+      - Idempotent steps (`idempotent=True`) safely reclaim/replay using the identical `idempotency_key`.
+      - Non-idempotent steps (`idempotent=False`) found still `claimed` after crash/restart transition
+        automatically into `outcome_unverified` and refuse silent retries or direct completion until
+        explicitly verified via `resolve_unverified(...)`.
+    """
+
+    def __init__(
+        self,
+        identity_or_dir: Any,
+        *,
+        task_board: TaskBoard | None = None,
+        clock=time.time,
+        auto_recover: bool = True,
+    ) -> None:
+        if hasattr(identity_or_dir, "directory"):
+            self.directory = Path(identity_or_dir.directory)
+        else:
+            self.directory = Path(identity_or_dir)
+        self.path = self.directory / "task_outbox.json"
+        self._lock_path = self.directory / ".task_outbox.lock"
+        self._lock = threading.RLock()
+        self.clock = clock
+        self.task_board = task_board
+        self.epoch = secrets.token_hex(6)
+        if auto_recover and self.path.exists():
+            self.recover_inflight()
+
+    def _read_unlocked(self) -> list[dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        try:
+            raw = json.loads(atomic_read_text(self.path))
+        except (OSError, ValueError):
+            return []
+        if isinstance(raw, dict) and isinstance(raw.get("steps"), list):
+            return [dict(item) for item in raw["steps"] if isinstance(item, dict) and item.get("step_key")]
+        return []
+
+    def _write_unlocked(self, steps: list[dict[str, Any]]) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        trimmed = steps[-MAX_OUTBOX_STEPS:]
+        payload = {"schema": 1, "steps": trimmed}
+        atomic_write(
+            self.path,
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            private=True,
+        )
+
+    def _snapshot(self) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self.path.exists():
+                return []
+            if not self._lock_path.exists():
+                return self._read_unlocked()
+            with file_lock(self._lock_path):
+                return self._read_unlocked()
+
+    def get(self, task_id: str, step_seq: int) -> dict[str, Any] | None:
+        _, _, key = _normalize_step_key(task_id, step_seq)
+        for row in self._snapshot():
+            if str(row.get("step_key") or "") == key:
+                return dict(row)
+        return None
+
+    def list_steps(self, task_id: str | None = None) -> list[dict[str, Any]]:
+        clean_tid = str(task_id or "").strip()
+        rows = self._snapshot()
+        if clean_tid:
+            rows = [r for r in rows if str(r.get("task_id") or "") == clean_tid]
+        return [dict(r) for r in rows]
+
+    def has_unverified(self, task_id: str) -> bool:
+        clean_tid = str(task_id or "").strip()
+        if not clean_tid:
+            return False
+        return any(
+            str(r.get("task_id") or "") == clean_tid and str(r.get("state") or "") == "outcome_unverified"
+            for r in self._snapshot()
+        )
+
+    def _check_task_auth(self, task_id: str, expected_auth_rev: int | None) -> int:
+        exp_rev = _parse_optional_int(expected_auth_rev, name="expected_auth_rev", minimum=1)
+        if self.task_board is None:
+            return exp_rev if exp_rev is not None else 1
+        row = self.task_board.assert_authorized(
+            task_id,
+            expected_auth_rev=exp_rev,
+            allow_missing=(exp_rev is None),
+        )
+        if row is None:
+            return 1
+        return max(1, int(row.get("auth_rev") or 1))
+
+    def claim(
+        self,
+        task_id: str,
+        step_seq: int,
+        *,
+        kind: str = "action",
+        idempotent: bool = True,
+        expected_auth_rev: int | None = None,
+        target: str = "",
+        payload_summary: str = "",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically claim `(task_id, step_seq)` before executing a side-effecting step."""
+        clean_tid, seq, step_key = _normalize_step_key(task_id, step_seq)
+        eff_auth_rev = self._check_task_auth(clean_tid, expected_auth_rev)
+        if idempotency_key is not None:
+            if not isinstance(idempotency_key, str):
+                raise ValueError("idempotency_key must be a string")
+            eff_idem_key = idempotency_key.strip() or step_key
+        else:
+            eff_idem_key = step_key
+        if len(eff_idem_key) > 128 or any(ord(ch) < 32 for ch in eff_idem_key):
+            raise ValueError("idempotency_key must be 1..128 printable characters")
+        is_idempotent = bool(idempotent)
+        now = float(self.clock())
+
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                steps = self._read_unlocked()
+                idx = next((i for i, r in enumerate(steps) if str(r.get("step_key") or "") == step_key), None)
+                if idx is not None:
+                    existing = dict(steps[idx])
+                    cur_state = str(existing.get("state") or "claimed")
+                    existing_idem = str(existing.get("idempotency_key") or step_key)
+                    if cur_state == "committed":
+                        out = dict(existing)
+                        out["already_committed"] = True
+                        return out
+                    if cur_state == "outcome_unverified":
+                        raise OutboxTransitionError(
+                            clean_tid,
+                            seq,
+                            state="outcome_unverified",
+                            reason="outcome_unverified_requires_verification",
+                            idempotency_key=existing_idem,
+                        )
+                    if cur_state == "claimed":
+                        if existing.get("idempotent") is True and is_idempotent:
+                            existing["attempts"] = int(existing.get("attempts") or 1) + 1
+                            existing["claim_epoch"] = self.epoch
+                            existing["auth_rev"] = eff_auth_rev
+                            existing["updated_at"] = now
+                            steps[idx] = existing
+                            self._write_unlocked(steps)
+                            out = dict(existing)
+                            out["reclaimed"] = True
+                            return out
+                        # Non-idempotent step left in-flight: force into outcome_unverified and refuse retry.
+                        existing["state"] = "outcome_unverified"
+                        existing["error"] = (
+                            "non-idempotent step interrupted while in-flight; "
+                            "outcome unverified — explicit verification required"
+                        )
+                        existing["updated_at"] = now
+                        steps[idx] = existing
+                        self._write_unlocked(steps)
+                        raise OutboxTransitionError(
+                            clean_tid,
+                            seq,
+                            state="outcome_unverified",
+                            reason="non_idempotent_claim_interrupted",
+                            idempotency_key=existing_idem,
+                        )
+                    if cur_state == "failed":
+                        if existing.get("idempotent") is True and is_idempotent:
+                            existing["state"] = "claimed"
+                            existing["attempts"] = int(existing.get("attempts") or 1) + 1
+                            existing["claim_epoch"] = self.epoch
+                            existing["auth_rev"] = eff_auth_rev
+                            existing["error"] = None
+                            existing["updated_at"] = now
+                            steps[idx] = existing
+                            self._write_unlocked(steps)
+                            out = dict(existing)
+                            out["reclaimed"] = True
+                            return out
+                        raise OutboxTransitionError(
+                            clean_tid,
+                            seq,
+                            state="failed",
+                            reason="non_idempotent_step_already_failed",
+                            idempotency_key=existing_idem,
+                        )
+
+                record: dict[str, Any] = {
+                    "step_key": step_key,
+                    "task_id": clean_tid,
+                    "step_seq": seq,
+                    "idempotency_key": eff_idem_key,
+                    "kind": _clean_text(kind or "action", 80) or "action",
+                    "idempotent": is_idempotent,
+                    "state": "claimed",
+                    "auth_rev": eff_auth_rev,
+                    "target": _clean_text(target, 160),
+                    "payload_summary": _clean_text(payload_summary, 240),
+                    "claim_epoch": self.epoch,
+                    "attempts": 1,
+                    "receipt": None,
+                    "error": None,
+                    "verified_by": None,
+                    "verification_note": None,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                steps.append(record)
+                self._write_unlocked(steps)
+                return dict(record)
+
+    def commit(
+        self,
+        task_id: str,
+        step_seq: int,
+        *,
+        expected_auth_rev: int | None = None,
+        receipt: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Mark a `claimed` step as `committed` (fail-closed on revoked/mismatched auth_rev or unverified state)."""
+        clean_tid, seq, step_key = _normalize_step_key(task_id, step_seq)
+        self._check_task_auth(clean_tid, expected_auth_rev)
+        now = float(self.clock())
+
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                steps = self._read_unlocked()
+                idx = next((i for i, r in enumerate(steps) if str(r.get("step_key") or "") == step_key), None)
+                if idx is None:
+                    raise ValueError(f"outbox step not found: {step_key!r}")
+                existing = dict(steps[idx])
+                cur_state = str(existing.get("state") or "")
+                existing_idem = str(existing.get("idempotency_key") or step_key)
+                if cur_state == "committed":
+                    return dict(existing)
+                if cur_state == "outcome_unverified":
+                    raise OutboxTransitionError(
+                        clean_tid,
+                        seq,
+                        state="outcome_unverified",
+                        reason="cannot_commit_unverified_step",
+                        idempotency_key=existing_idem,
+                    )
+                if cur_state != "claimed":
+                    raise OutboxTransitionError(
+                        clean_tid,
+                        seq,
+                        state=cur_state,
+                        reason=f"cannot_commit_from_{cur_state}",
+                        idempotency_key=existing_idem,
+                    )
+                existing["state"] = "committed"
+                existing["receipt"] = dict(receipt) if isinstance(receipt, dict) else receipt
+                existing["error"] = None
+                existing["updated_at"] = now
+                steps[idx] = existing
+                self._write_unlocked(steps)
+                return dict(existing)
+
+    def fail(self, task_id: str, step_seq: int, *, error: str) -> dict[str, Any]:
+        """Record a confirmed pre-execution or explicit rejection failure on a `claimed` step."""
+        clean_tid, seq, step_key = _normalize_step_key(task_id, step_seq)
+        now = float(self.clock())
+
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                steps = self._read_unlocked()
+                idx = next((i for i, r in enumerate(steps) if str(r.get("step_key") or "") == step_key), None)
+                if idx is None:
+                    raise ValueError(f"outbox step not found: {step_key!r}")
+                existing = dict(steps[idx])
+                cur_state = str(existing.get("state") or "")
+                if cur_state in ("committed", "outcome_unverified"):
+                    raise OutboxTransitionError(
+                        clean_tid,
+                        seq,
+                        state=cur_state,
+                        reason=f"cannot_fail_from_{cur_state}",
+                        idempotency_key=existing.get("idempotency_key"),
+                    )
+                existing["state"] = "failed"
+                existing["error"] = _clean_text(error, 240)
+                existing["updated_at"] = now
+                steps[idx] = existing
+                self._write_unlocked(steps)
+                return dict(existing)
+
+    def recover_inflight(self, *, include_current_epoch: bool = False) -> dict[str, list[dict[str, Any]]]:
+        """Crash/restart recovery scan over persisted `claimed` steps.
+
+        - Idempotent steps (`idempotent=True`) stay `claimed` and are returned in `replayable`
+          with their original `idempotency_key`.
+        - Non-idempotent steps (`idempotent=False`) transition immediately to `outcome_unverified`
+          and are returned in `marked_unverified` (never silently retried or marked completed).
+        """
+        now = float(self.clock())
+        replayable: list[dict[str, Any]] = []
+        marked_unverified: list[dict[str, Any]] = []
+
+        with self._lock:
+            if not self.path.exists():
+                return {"replayable": [], "marked_unverified": []}
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                steps = self._read_unlocked()
+                changed = False
+                for idx, row in enumerate(steps):
+                    if str(row.get("state") or "") != "claimed":
+                        continue
+                    if not include_current_epoch and str(row.get("claim_epoch") or "") == self.epoch:
+                        continue
+                    if row.get("idempotent") is True:
+                        replayable.append(dict(row))
+                    else:
+                        updated = dict(row)
+                        updated["state"] = "outcome_unverified"
+                        updated["error"] = (
+                            "interrupted while in-flight; outcome unverified — "
+                            "explicit private/owner verification required before closure"
+                        )
+                        updated["updated_at"] = now
+                        steps[idx] = updated
+                        marked_unverified.append(dict(updated))
+                        changed = True
+                if changed:
+                    self._write_unlocked(steps)
+        return {"replayable": replayable, "marked_unverified": marked_unverified}
+
+    def resolve_unverified(
+        self,
+        task_id: str,
+        step_seq: int,
+        *,
+        outcome: str,
+        verified_by: str = "owner",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Explicitly close an `outcome_unverified` step after real-world/owner verification."""
+        clean_tid, seq, step_key = _normalize_step_key(task_id, step_seq)
+        clean_outcome = str(outcome or "").strip().lower()
+        if clean_outcome not in ("committed", "failed"):
+            raise ValueError("resolve_unverified outcome must be 'committed' or 'failed'")
+        now = float(self.clock())
+
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                steps = self._read_unlocked()
+                idx = next((i for i, r in enumerate(steps) if str(r.get("step_key") or "") == step_key), None)
+                if idx is None:
+                    raise ValueError(f"outbox step not found: {step_key!r}")
+                existing = dict(steps[idx])
+                cur_state = str(existing.get("state") or "")
+                if cur_state != "outcome_unverified":
+                    raise OutboxTransitionError(
+                        clean_tid,
+                        seq,
+                        state=cur_state,
+                        reason="step_is_not_outcome_unverified",
+                        idempotency_key=existing.get("idempotency_key"),
+                    )
+                existing["state"] = clean_outcome
+                existing["verified_by"] = _clean_text(verified_by or "owner", 80) or "owner"
+                existing["verification_note"] = _clean_text(note, 240)
+                if clean_outcome == "committed":
+                    existing["error"] = None
+                existing["updated_at"] = now
+                steps[idx] = existing
+                self._write_unlocked(steps)
+                return dict(existing)
 
 
 class TaskBoard:
@@ -85,6 +611,7 @@ class TaskBoard:
         self._lock_path = self.directory / ".tasks.lock"
         self._lock = threading.RLock()
         self.clock = clock
+        self.outbox = TaskOutbox(self.directory, task_board=self, clock=clock, auto_recover=True)
 
     def _read_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -94,7 +621,15 @@ class TaskBoard:
         except (OSError, ValueError):
             return []
         if isinstance(raw, dict) and isinstance(raw.get("tasks"), list):
-            return [dict(item) for item in raw["tasks"] if isinstance(item, dict) and item.get("task_id")]
+            out: list[dict[str, Any]] = []
+            for item in raw["tasks"]:
+                if isinstance(item, dict) and item.get("task_id"):
+                    row = dict(item)
+                    row.setdefault("version", 1)
+                    row.setdefault("auth_rev", 1)
+                    row.setdefault("revoked", False)
+                    out.append(row)
+            return out
         return []
 
     def _write_unlocked(self, tasks: list[dict[str, Any]]) -> None:
@@ -125,6 +660,43 @@ class TaskBoard:
                 return dict(row)
         return None
 
+    def assert_authorized(
+        self,
+        task_id: str,
+        *,
+        expected_auth_rev: int | None = None,
+        allow_missing: bool = False,
+    ) -> dict[str, Any] | None:
+        """L4 fail-closed authorization check for a task's `auth_rev` and revocation state."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required")
+        exp_rev = _parse_optional_int(expected_auth_rev, name="expected_auth_rev", minimum=1)
+        row = self.get(tid)
+        if row is None:
+            if allow_missing:
+                return None
+            raise ValueError(f"task not found: {tid!r}")
+        cur_rev = max(1, int(row.get("auth_rev") or 1))
+        if row.get("revoked") is True:
+            raise TaskAuthError(
+                tid,
+                reason="task_revoked",
+                expected_auth_rev=exp_rev,
+                current_auth_rev=cur_rev,
+                revoked=True,
+                revocation_reason=row.get("revocation_reason"),
+            )
+        if exp_rev is not None and cur_rev != exp_rev:
+            raise TaskAuthError(
+                tid,
+                reason="auth_rev_mismatch",
+                expected_auth_rev=exp_rev,
+                current_auth_rev=cur_rev,
+                revoked=False,
+            )
+        return row
+
     def upsert(
         self,
         *,
@@ -133,6 +705,8 @@ class TaskBoard:
         audience: str | None = None,
         state: str | None = None,
         auth_rev: int | None = None,
+        expected_version: int | None = None,
+        expected_auth_rev: int | None = None,
         outline: str | None = None,
         last_progress: str | None = None,
         last_reported_at: float | None = None,
@@ -141,8 +715,9 @@ class TaskBoard:
         raw_evidence_ref: str | None = None,
         origin_chat: str | None = None,
         origin_place: str | None = None,
+        place: str | None = None,
     ) -> dict[str, Any]:
-        """Create or update a task on the unified Live Task Board atomically."""
+        """Create or update a task on the unified Live Task Board atomically with version + auth CAS."""
         now = float(self.clock())
         clean_tid = str(task_id or "").strip()
         if clean_tid:
@@ -151,12 +726,63 @@ class TaskBoard:
         else:
             clean_tid = f"tsk-{secrets.token_hex(4)}"
 
+        exp_ver = _parse_optional_int(expected_version, name="expected_version", minimum=0)
+        exp_auth = _parse_optional_int(expected_auth_rev, name="expected_auth_rev", minimum=1)
+
         with self._lock:
             self.directory.mkdir(parents=True, exist_ok=True)
             with file_lock(self._lock_path):
                 rows = self._read_unlocked()
                 existing_idx = next((i for i, r in enumerate(rows) if str(r.get("task_id") or "") == clean_tid), None)
                 existing = dict(rows[existing_idx]) if existing_idx is not None else None
+
+                if existing is not None:
+                    cur_auth = max(1, int(existing.get("auth_rev") or 1))
+                    cur_ver = max(1, int(existing.get("version") or 1))
+                    if existing.get("revoked") is True:
+                        raise TaskAuthError(
+                            clean_tid,
+                            reason="task_revoked",
+                            expected_auth_rev=exp_auth,
+                            current_auth_rev=cur_auth,
+                            revoked=True,
+                            revocation_reason=existing.get("revocation_reason"),
+                        )
+                    if exp_auth is not None and cur_auth != exp_auth:
+                        raise TaskAuthError(
+                            clean_tid,
+                            reason="auth_rev_mismatch",
+                            expected_auth_rev=exp_auth,
+                            current_auth_rev=cur_auth,
+                            revoked=False,
+                        )
+                    if exp_ver is not None and cur_ver != exp_ver:
+                        raise TaskStaleError(
+                            clean_tid,
+                            expected_version=exp_ver,
+                            current_version=cur_ver,
+                            current_state=str(existing.get("state") or ""),
+                            auth_rev=cur_auth,
+                        )
+                    next_version = cur_ver + 1
+                else:
+                    if exp_auth is not None and exp_auth != 1:
+                        raise TaskAuthError(
+                            clean_tid,
+                            reason="auth_rev_mismatch",
+                            expected_auth_rev=exp_auth,
+                            current_auth_rev=0,
+                            revoked=False,
+                        )
+                    if exp_ver is not None and exp_ver != 0:
+                        raise TaskStaleError(
+                            clean_tid,
+                            expected_version=exp_ver,
+                            current_version=0,
+                            current_state="missing",
+                            auth_rev=0,
+                        )
+                    next_version = 1
 
                 eff_name = (
                     _clean_text(task_name, 140)
@@ -176,10 +802,19 @@ class TaskBoard:
                     if state is not None
                     else (normalize_state(existing.get("state")) if existing else "queued")
                 )
+                if eff_state == "completed" and self.outbox.has_unverified(clean_tid):
+                    raise OutboxTransitionError(
+                        clean_tid,
+                        0,
+                        state="outcome_unverified",
+                        reason="task_has_unverified_steps",
+                    )
+
+                existing_auth = max(1, int(existing.get("auth_rev") or 1)) if existing else 1
                 eff_auth_rev = (
-                    max(1, int(auth_rev))
+                    max(existing_auth, int(auth_rev))
                     if auth_rev is not None
-                    else max(1, int(existing.get("auth_rev") or 1) if existing else 1)
+                    else existing_auth
                 )
                 eff_outline = (
                     _clean_text(outline, 300)
@@ -218,13 +853,21 @@ class TaskBoard:
                     if origin_place is not None
                     else (str(existing.get("origin_place") or "").strip() if existing else "")
                 )
+                eff_place = (
+                    str(place).strip()
+                    if place is not None
+                    else (str(existing.get("place") or "").strip() if existing else "")
+                )
 
                 record: dict[str, Any] = {
                     "task_id": clean_tid,
                     "task_name": eff_name,
                     "audience": eff_audience,
                     "state": eff_state,
+                    "version": next_version,
                     "auth_rev": eff_auth_rev,
+                    "revoked": bool(existing.get("revoked", False)) if existing else False,
+                    "revocation_reason": existing.get("revocation_reason") if existing else None,
                     "outline": eff_outline,
                     "last_progress": eff_progress,
                     "last_reported_at": eff_reported_at,
@@ -234,10 +877,14 @@ class TaskBoard:
                     "created_at": float(existing.get("created_at") or now) if existing else now,
                     "updated_at": now,
                 }
+                if existing and existing.get("revoked_at") is not None:
+                    record["revoked_at"] = existing["revoked_at"]
                 if eff_origin_chat:
                     record["origin_chat"] = eff_origin_chat
                 if eff_origin_place:
                     record["origin_place"] = eff_origin_place
+                if eff_place:
+                    record["place"] = eff_place
 
                 if existing_idx is not None:
                     rows[existing_idx] = record
@@ -246,18 +893,131 @@ class TaskBoard:
                 self._write_unlocked(rows)
                 return dict(record)
 
-    def remove(self, task_id: str) -> bool:
+    def update(self, task_id: str, **kwargs: Any) -> dict[str, Any]:
+        """Update an existing task (raises ValueError if missing); supports `expected_version` and `expected_auth_rev`."""
         tid = str(task_id or "").strip()
         if not tid:
-            return False
+            raise ValueError("task_id is required for update")
+        if self.get(tid) is None:
+            raise ValueError(f"task not found: {tid!r}")
+        return self.upsert(task_id=tid, **kwargs)
+
+    def revoke(self, task_id: str, *, reason: str = "", cancel: bool = True) -> dict[str, Any]:
+        """Revoke task authorization, increment `auth_rev` + `version`, and cancel if active."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required for revoke")
+        now = float(self.clock())
+        clean_reason = _clean_text(reason, 240) or "revoked by owner"
         with self._lock:
             self.directory.mkdir(parents=True, exist_ok=True)
             with file_lock(self._lock_path):
                 rows = self._read_unlocked()
-                kept = [r for r in rows if str(r.get("task_id") or "") != tid]
-                if len(kept) == len(rows):
+                idx = next((i for i, r in enumerate(rows) if str(r.get("task_id") or "") == tid), None)
+                if idx is None:
+                    raise ValueError(f"task not found: {tid!r}")
+                rec = dict(rows[idx])
+                rec["auth_rev"] = max(1, int(rec.get("auth_rev") or 1)) + 1
+                rec["version"] = max(1, int(rec.get("version") or 1)) + 1
+                rec["revoked"] = True
+                rec["revocation_reason"] = clean_reason
+                rec["revoked_at"] = now
+                if cancel and str(rec.get("state") or "") in _ACTIVE_TASK_STATES:
+                    rec["state"] = "cancelled"
+                rec["updated_at"] = now
+                rows[idx] = rec
+                self._write_unlocked(rows)
+                return dict(rec)
+
+    def bump_auth(self, task_id: str, *, reason: str = "") -> dict[str, Any]:
+        """Increment a task's `auth_rev` + `version` without marking it revoked."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required for bump_auth")
+        now = float(self.clock())
+        clean_reason = _clean_text(reason, 240)
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                rows = self._read_unlocked()
+                idx = next((i for i, r in enumerate(rows) if str(r.get("task_id") or "") == tid), None)
+                if idx is None:
+                    raise ValueError(f"task not found: {tid!r}")
+                rec = dict(rows[idx])
+                rec["auth_rev"] = max(1, int(rec.get("auth_rev") or 1)) + 1
+                rec["version"] = max(1, int(rec.get("version") or 1)) + 1
+                if clean_reason:
+                    rec["auth_bump_reason"] = clean_reason
+                rec["updated_at"] = now
+                rows[idx] = rec
+                self._write_unlocked(rows)
+                return dict(rec)
+
+    def bump_auth_for_place(self, place_id: str | None, *, reason: str = "") -> list[dict[str, Any]]:
+        """Increment `auth_rev` + `version` on every active task bound to `place_id`
+        (or all active tasks when `place_id` is empty/global). Preserves local norm isolation."""
+        target = str(place_id or "").strip().casefold()
+        now = float(self.clock())
+        clean_reason = _clean_text(reason, 240)
+        bumped: list[dict[str, Any]] = []
+        with self._lock:
+            if not self.path.exists():
+                return []
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                rows = self._read_unlocked()
+                changed = False
+                for idx, row in enumerate(rows):
+                    if str(row.get("state") or "") not in _ACTIVE_TASK_STATES:
+                        continue
+                    row_place = str(row.get("place") or "").strip().casefold()
+                    row_origin = str(row.get("origin_place") or "").strip().casefold()
+                    row_aud = str(row.get("audience") or "private").strip().casefold()
+                    matches = (
+                        not target
+                        or row_place == target
+                        or row_origin == target
+                        or (target == "commons" and (row_aud == "shared" or row_aud.startswith("room:")))
+                    )
+                    if not matches:
+                        continue
+                    rec = dict(row)
+                    rec["auth_rev"] = max(1, int(rec.get("auth_rev") or 1)) + 1
+                    rec["version"] = max(1, int(rec.get("version") or 1)) + 1
+                    if clean_reason:
+                        rec["auth_bump_reason"] = clean_reason
+                    rec["updated_at"] = now
+                    rows[idx] = rec
+                    bumped.append(dict(rec))
+                    changed = True
+                if changed:
+                    self._write_unlocked(rows)
+        return bumped
+
+    def remove(self, task_id: str, *, expected_version: int | None = None) -> bool:
+        tid = str(task_id or "").strip()
+        if not tid:
+            return False
+        exp_ver = _parse_optional_int(expected_version, name="expected_version", minimum=1)
+        with self._lock:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_path):
+                rows = self._read_unlocked()
+                idx = next((i for i, r in enumerate(rows) if str(r.get("task_id") or "") == tid), None)
+                if idx is None:
                     return False
-                self._write_unlocked(kept)
+                if exp_ver is not None:
+                    cur_ver = max(1, int(rows[idx].get("version") or 1))
+                    if cur_ver != exp_ver:
+                        raise TaskStaleError(
+                            tid,
+                            expected_version=exp_ver,
+                            current_version=cur_ver,
+                            current_state=str(rows[idx].get("state") or ""),
+                            auth_rev=max(1, int(rows[idx].get("auth_rev") or 1)),
+                        )
+                del rows[idx]
+                self._write_unlocked(rows)
                 return True
 
     def project(
@@ -307,12 +1067,25 @@ class TaskBoard:
                 projected["stale_note"] = f"最后一次上报于 {_format_hms(last_rep)}"
             if is_private:
                 projected["audience"] = aud
-                projected["auth_rev"] = int(row.get("auth_rev") or 1)
+                projected["version"] = max(1, int(row.get("version") or 1))
+                projected["auth_rev"] = max(1, int(row.get("auth_rev") or 1))
+                projected["revoked"] = bool(row.get("revoked", False))
+                if row.get("revocation_reason"):
+                    projected["revocation_reason"] = str(row["revocation_reason"])
                 projected["heartbeat_stale_seconds"] = stale_sec
                 if row.get("raw_evidence_ref"):
                     projected["raw_evidence_ref"] = str(row["raw_evidence_ref"])
                 if row.get("origin_place"):
                     projected["origin_place"] = str(row["origin_place"])
+                if row.get("place"):
+                    projected["place"] = str(row["place"])
+                unverified = sum(
+                    1
+                    for s in self.outbox.list_steps(str(row.get("task_id") or ""))
+                    if str(s.get("state") or "") == "outcome_unverified"
+                )
+                if unverified > 0:
+                    projected["unverified_steps"] = unverified
             else:
                 # Defensive whitelist enforcement: never leak raw_evidence_ref or private metadata.
                 projected = {
@@ -361,6 +1134,8 @@ class TaskBoard:
                 details.append(f"heartbeat_stale=true ({item.get('stale_note') or ('最后一次上报于 ' + _format_hms(last_rep))})")
             elif last_rep > 0:
                 details.append(f"last_reported={_format_hms(last_rep)}")
+            if is_private and item.get("unverified_steps"):
+                details.append(f"outcome_unverified={item['unverified_steps']}")
             if is_private and item.get("raw_evidence_ref"):
                 details.append(f"evidence_ref={item['raw_evidence_ref']}")
             suffix = " | " + " | ".join(details) if details else ""

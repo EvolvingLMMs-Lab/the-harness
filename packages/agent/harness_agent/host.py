@@ -1350,6 +1350,8 @@ def commons(server, body):
         info = space.ensure_room(room or str(body.get("title") or "room"), str(body.get("title") or ""))
         return {"ok": True, "room": info, "rooms": space.list_rooms()}
     if action == "send":
+        from .commons import CommonsStaleConflict
+
         text = str(body.get("text") or "").strip()
         if not text:
             raise Problem("message text is required", "type a message to post in Commons", code="empty_message")
@@ -1362,10 +1364,18 @@ def commons(server, body):
                 sender_name=owner_name,
                 from_owner=True,
                 reply_to=body.get("reply_to"),
+                idempotency_key=body.get("idempotency_key"),
+                expected_seq=body.get("expected_seq"),
             )
+        except CommonsStaleConflict as conflict:
+            return conflict.to_dict()
         except ValueError as err:
             raise Problem(str(err), "pick an existing message to reply to", code="bad_reply") from None
-        return {"ok": True, "message": msg}
+        return {
+            "ok": True,
+            **({"deduplicated": True} if msg.get("deduplicated") else {}),
+            "message": msg,
+        }
     if action == "react":
         owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:

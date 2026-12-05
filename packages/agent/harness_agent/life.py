@@ -69,13 +69,19 @@ from .calendar import Calendar, iso as calendar_iso
 from .commons import (
     CommonsFileConflict,
     CommonsSpace,
+    CommonsStaleConflict,
     DEFAULT_ROOM as COMMONS_DEFAULT_ROOM,
     parse_bool_flag,
     slugify_room,
 )
 from .experience import ExperienceStream
 from .feeds import FeedWatch
-from .task_board import TaskBoard
+from .task_board import (
+    OutboxTransitionError,
+    TaskAuthError,
+    TaskBoard,
+    TaskStaleError,
+)
 from .learning import Learning
 from .maintenance import MAINTENANCE_SKILLS, MaintenanceEngine, arbitrate_tick
 from .policy_compiler import (
@@ -4682,7 +4688,17 @@ class Life:
                 self.norms = [*self.norms, row][-NORMS_MAX:]
             save(self.identity.directory / "norms.json", self.norms)
             self.chats.record(chat, "norm", op="set", **{k: v for k, v in row.items() if k != "updated"})
-            return {"ok": True, "norm": row}
+            bumped_tasks: list[dict] = []
+            if action == "deny":
+                bumped_tasks = self.task_board.bump_auth_for_place(
+                    place_id,
+                    reason=f"norm tightened on {place_id or 'all'}: {rule[:120]}",
+                )
+            return {
+                "ok": True,
+                "norm": row,
+                **({"auth_bumped_tasks": [t["task_id"] for t in bumped_tasks]} if bumped_tasks else {}),
+            }
         return {"error": f"unknown norm op {op!r}"}
 
     def _dispatch_intentions(self, rows) -> None:
@@ -6689,7 +6705,7 @@ class Life:
         return resolved
 
     def task_board_action(self, chat: str, request: dict | None) -> dict:
-        """Manage the identity's unified Live Task Board (`tasks.json`) with L4 audience gating."""
+        """Manage the identity's unified Live Task Board (`tasks.json`) & Outbox with L4 gating."""
         req = dict(request) if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
         is_verified_private = (
@@ -6706,11 +6722,61 @@ class Life:
             return {"ok": True, "tasks": tasks}
         if not is_verified_private:
             return {"error": "task board mutations are denied outside authorized private owner contexts"}
+        if op == "outbox":
+            return {"ok": True, "steps": self.task_board.outbox.list_steps(req.get("task_id"))}
+        if op == "revoke":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for revoke"}
+            try:
+                rec = self.task_board.revoke(
+                    tid,
+                    reason=str(req.get("reason") or ""),
+                    cancel=bool(req.get("cancel", True)),
+                )
+            except ValueError as exc:
+                return {"error": str(exc)}
+            return {"ok": True, "task": rec}
+        if op == "bump_auth":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for bump_auth"}
+            try:
+                rec = self.task_board.bump_auth(tid, reason=str(req.get("reason") or ""))
+            except ValueError as exc:
+                return {"error": str(exc)}
+            return {"ok": True, "task": rec}
+        if op == "resolve_unverified":
+            if self.levels.get(chat, "owner") != "owner":
+                return {"error": "only owner authority can verify and resolve outcome_unverified steps"}
+            tid = str(req.get("task_id") or "").strip()
+            step_seq = req.get("step_seq")
+            outcome = str(req.get("outcome") or "").strip().lower()
+            if not tid or step_seq is None or not outcome:
+                return {"error": "resolve_unverified requires task_id, step_seq, and outcome ('committed'|'failed')"}
+            try:
+                step = self.task_board.outbox.resolve_unverified(
+                    tid,
+                    int(step_seq),
+                    outcome=outcome,
+                    verified_by="owner",
+                    note=str(req.get("reason") or req.get("note") or ""),
+                )
+            except OutboxTransitionError as err:
+                return err.to_dict()
+            except ValueError as exc:
+                return {"error": str(exc)}
+            return {"ok": True, "step": step}
         if op == "remove":
             tid = str(req.get("task_id") or "").strip()
             if not tid:
                 return {"error": "task_id is required for remove"}
-            removed = self.task_board.remove(tid)
+            try:
+                removed = self.task_board.remove(tid, expected_version=req.get("expected_version"))
+            except TaskStaleError as err:
+                return err.to_dict()
+            except ValueError as exc:
+                return {"error": str(exc)}
             return {"ok": True, "removed": removed, "task_id": tid}
         if op == "update":
             tid = str(req.get("task_id") or "").strip()
@@ -6719,7 +6785,14 @@ class Life:
             if self.task_board.get(tid) is None:
                 return {"error": f"task not found: {tid!r}"}
         elif op not in ("upsert", "add"):
-            return {"error": f"unknown task op {op!r}; expected list, upsert, update, or remove"}
+            return {
+                "error": (
+                    f"unknown task op {op!r}; expected list, upsert, update, "
+                    "revoke, bump_auth, remove, resolve_unverified, or outbox"
+                )
+            }
+        if "auth_rev" in req and req.get("auth_rev") is not None:
+            return {"error": "auth_rev cannot be set directly; use op='revoke' or op='bump_auth'"}
         meta = self.chats.meta(chat)
         try:
             rec = self.task_board.upsert(
@@ -6727,7 +6800,8 @@ class Life:
                 task_name=req.get("task_name"),
                 audience=req.get("audience"),
                 state=req.get("state"),
-                auth_rev=req.get("auth_rev"),
+                expected_version=req.get("expected_version"),
+                expected_auth_rev=req.get("expected_auth_rev"),
                 outline=req.get("outline"),
                 last_progress=req.get("last_progress"),
                 heartbeat_stale_seconds=req.get("heartbeat_stale_seconds"),
@@ -6735,7 +6809,10 @@ class Life:
                 raw_evidence_ref=req.get("raw_evidence_ref"),
                 origin_chat=chat,
                 origin_place=meta.get("place"),
+                place=req.get("place"),
             )
+        except (TaskStaleError, TaskAuthError, OutboxTransitionError) as err:
+            return err.to_dict()
         except ValueError as exc:
             return {"error": str(exc)}
         return {"ok": True, "task": rec}
@@ -7274,6 +7351,92 @@ class Life:
                 self._route(MAIN, ev)
                 self._intentions_on(ev)
 
+    def _prepare_task_commons_send(
+        self,
+        req: dict,
+        slug: str,
+        text: str,
+        *,
+        handoff_id: str | None = None,
+        claim_outbox: bool = True,
+    ) -> tuple[dict | None, dict | None]:
+        """L4 fail-closed task auth CAS + atomic Outbox claim shared by `send_message` and `commons_action`."""
+        meta = self._pending_handoff_meta.get(str(handoff_id or "").strip()) if handoff_id else None
+        meta = meta if isinstance(meta, dict) else {}
+
+        task_id = str(req.get("task_id") or meta.get("task_id") or "").strip() or None
+        exp_auth = req.get("expected_auth_rev")
+        if exp_auth is None:
+            exp_auth = meta.get("expected_auth_rev")
+        step_seq = req.get("step_seq")
+        if step_seq is None:
+            step_seq = meta.get("step_seq")
+        idem_key = req.get("idempotency_key")
+        if idem_key is None:
+            idem_key = meta.get("idempotency_key")
+
+        if exp_auth is not None and not task_id:
+            return None, {"ok": False, "error": "expected_auth_rev requires task_id"}
+        if step_seq is not None and not task_id:
+            return None, {"ok": False, "error": "step_seq requires task_id"}
+
+        claimed_step = None
+        if task_id:
+            try:
+                self.task_board.assert_authorized(task_id, expected_auth_rev=exp_auth)
+            except TaskAuthError as err:
+                return None, err.to_dict()
+            except ValueError as err:
+                return None, {"ok": False, "error": str(err)}
+            if step_seq is not None and claim_outbox:
+                try:
+                    claimed_step = self.task_board.outbox.claim(
+                        task_id,
+                        step_seq,
+                        kind="commons.send",
+                        idempotent=True,
+                        expected_auth_rev=exp_auth,
+                        target=f"room:{slug}",
+                        payload_summary=text[:200],
+                        idempotency_key=idem_key,
+                    )
+                except (TaskAuthError, OutboxTransitionError) as err:
+                    return None, err.to_dict()
+                except ValueError as err:
+                    return None, {"ok": False, "error": str(err)}
+                idem_key = claimed_step.get("idempotency_key") or idem_key
+
+        return {
+            "task_id": task_id,
+            "expected_auth_rev": exp_auth,
+            "step_seq": step_seq,
+            "idempotency_key": idem_key,
+            "claimed_step": claimed_step,
+        }, None
+
+    def _commit_task_commons_send(self, guard_ctx: dict | None, slug: str, msg: dict) -> None:
+        """Commit an outbox step after Commons server-side persistence succeeds."""
+        if not isinstance(guard_ctx, dict):
+            return
+        task_id = guard_ctx.get("task_id")
+        step_seq = guard_ctx.get("step_seq")
+        if not task_id or step_seq is None:
+            return
+        try:
+            self.task_board.outbox.commit(
+                task_id,
+                step_seq,
+                expected_auth_rev=guard_ctx.get("expected_auth_rev"),
+                receipt={
+                    "message_id": msg.get("id"),
+                    "seq": msg.get("seq"),
+                    "room": slug,
+                    "deduplicated": bool(msg.get("deduplicated")),
+                },
+            )
+        except Exception:
+            pass
+
     def send_message(self, chat, request) -> dict:
         """Explicitly send a visible message to `chat` (decouples thinking from overt speech)."""
         from .session import _format_clock
@@ -7281,7 +7444,8 @@ class Life:
         session = self.sessions.get(chat)
         if session is not None and getattr(session, "_silent_only", False):
             return {"error": "this quiet review turn does not send messages"}
-        text = str((request or {}).get("text") or "").strip() if isinstance(request, dict) else str(request or "").strip()
+        req = request if isinstance(request, dict) else {}
+        text = str(req.get("text") or "").strip() if isinstance(request, dict) else str(request or "").strip()
         if not text:
             return {"error": "send requires non-empty text"}
         commons_room = self._commons_room_of(chat)
@@ -7295,14 +7459,33 @@ class Life:
             )
             if denied:
                 return {"error": denied}
-            force = bool(request.get("force")) if isinstance(request, dict) else False
-            stale = self._check_commons_freshness(chat, commons_room, force=force)
-            if stale is not None:
-                return stale
+            explicit_hid = req.get("handoff_id") or req.get("action_id")
+            guard_ctx, guard_err = self._prepare_task_commons_send(
+                req,
+                commons_room,
+                text,
+                handoff_id=explicit_hid,
+                claim_outbox=True,
+            )
+            if guard_err is not None:
+                return guard_err
+            assert guard_ctx is not None
+            idem_key = guard_ctx.get("idempotency_key")
+            force = bool(req.get("force"))
+            already_committed = None
+            if idem_key:
+                try:
+                    already_committed = self.commons_space.find_by_idempotency_key(commons_room, idem_key)
+                except ValueError as err:
+                    return {"error": str(err)}
+            if already_committed is None:
+                stale = self._check_commons_freshness(chat, commons_room, force=force)
+                if stale is not None:
+                    return stale
             place_obj = self.places.get("commons")
             presence = getattr(place_obj, "presence", None)
             src = f"presence/{presence}" if presence else None
-            reply_to = request.get("reply_to") if isinstance(request, dict) else None
+            reply_to = req.get("reply_to")
             try:
                 msg = self.commons_space.post_message(
                     commons_room,
@@ -7311,18 +7494,29 @@ class Life:
                     sender_name=self.identity.name,
                     source=src,
                     reply_to=reply_to,
+                    idempotency_key=idem_key,
+                    expected_seq=None if force else req.get("expected_seq"),
                 )
+            except CommonsStaleConflict as conflict:
+                return conflict.to_dict()
             except ValueError as err:
                 return {"error": str(err)}
-            row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
-            explicit_hid = (
-                (request.get("handoff_id") or request.get("action_id"))
-                if isinstance(request, dict)
-                else None
-            )
+            self._commit_task_commons_send(guard_ctx, commons_room, msg)
             completed_handoffs = self._complete_pending_room_handoffs(
                 chat, commons_room, msg, explicit_handoff_id=explicit_hid
             )
+            is_dedup = bool(msg.get("deduplicated"))
+            if is_dedup:
+                return {
+                    "ok": True,
+                    "deduplicated": True,
+                    "id": msg["id"],
+                    "room": commons_room,
+                    "seq": msg["seq"],
+                    "time": _format_clock(msg.get("time")),
+                    **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
+                }
+            row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
             try:
                 self.experience.append(
                     chat=chat,
@@ -7844,10 +8038,30 @@ class Life:
             )
             if denied:
                 return {"error": denied}
+            explicit_hid = req.get("handoff_id") or req.get("action_id")
+            guard_ctx, guard_err = self._prepare_task_commons_send(
+                req,
+                slug,
+                text,
+                handoff_id=explicit_hid,
+                claim_outbox=True,
+            )
+            if guard_err is not None:
+                return guard_err
+            assert guard_ctx is not None
+            idem_key = guard_ctx.get("idempotency_key")
             if current_room == slug:
-                stale = self._check_commons_freshness(chat, slug, force=bool(req.get("force")))
-                if stale is not None:
-                    return stale
+                force = bool(req.get("force"))
+                already_committed = None
+                if idem_key:
+                    try:
+                        already_committed = self.commons_space.find_by_idempotency_key(slug, idem_key)
+                    except ValueError as err:
+                        return {"error": str(err)}
+                if already_committed is None:
+                    stale = self._check_commons_freshness(chat, slug, force=force)
+                    if stale is not None:
+                        return stale
                 try:
                     msg = self.commons_space.post_message(
                         slug,
@@ -7856,15 +8070,27 @@ class Life:
                         sender_name=self.identity.name,
                         source=src,
                         reply_to=req.get("reply_to"),
+                        idempotency_key=idem_key,
+                        expected_seq=None if force else req.get("expected_seq"),
                     )
+                except CommonsStaleConflict as conflict:
+                    return conflict.to_dict()
                 except ValueError as err:
                     return {"error": str(err)}
+                self._commit_task_commons_send(guard_ctx, slug, msg)
                 completed_handoffs = self._complete_pending_room_handoffs(
                     chat,
                     slug,
                     msg,
-                    explicit_handoff_id=req.get("handoff_id") or req.get("action_id"),
+                    explicit_handoff_id=explicit_hid,
                 )
+                if msg.get("deduplicated"):
+                    return {
+                        "ok": True,
+                        "deduplicated": True,
+                        "message": msg,
+                        **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
+                    }
                 try:
                     self.experience.append(
                         chat=chat,
@@ -7906,6 +8132,10 @@ class Life:
                 "handoff_action_id": action_id,
                 "text": text,
                 **({"reply_to": reply_to} if reply_to else {}),
+                **({"idempotency_key": idem_key} if idem_key else {}),
+                **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
+                **({"expected_auth_rev": guard_ctx["expected_auth_rev"]} if guard_ctx.get("expected_auth_rev") is not None else {}),
+                **({"step_seq": guard_ctx["step_seq"]} if guard_ctx.get("step_seq") is not None else {}),
             }
             room_chat, how = self._chat_of("commons", {"type": "room.handoff", "data": handoff_data})
             try:
@@ -7940,6 +8170,10 @@ class Life:
                     "text": text,
                     "reply_to": reply_to,
                     "room": slug,
+                    **({"idempotency_key": idem_key} if idem_key else {}),
+                    **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
+                    **({"expected_auth_rev": guard_ctx["expected_auth_rev"]} if guard_ctx.get("expected_auth_rev") is not None else {}),
+                    **({"step_seq": guard_ctx["step_seq"]} if guard_ctx.get("step_seq") is not None else {}),
                 }
             except Exception:
                 pass
