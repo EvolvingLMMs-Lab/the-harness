@@ -4,8 +4,12 @@ Stores per-identity live tasks in `<identity>/tasks.json` and step-level outbox 
 `<identity>/task_outbox.json` using atomic writes plus thread + file locks (zero SQLite
 handles). Provides:
   - Read-only audience-filtered projections with live heartbeat staleness (`heartbeat_stale`).
+    Both `outline` and `last_progress` are projected verbatim to shared rooms for room-visible
+    tasks (`shared` / `room:<slug>`), so neither field may carry sensitive raw text or local paths.
   - Optimistic version CAS (`version` / `expected_version` -> `stale`).
-  - Task-level authorization version CAS (`auth_rev` / `expected_auth_rev` / `revoked`).
+  - Fail-closed task-level authorization CAS (`auth_rev` / `expected_auth_rev` / `revoked`):
+    once a task's `auth_rev > 1` (tightened via `bump_auth` or scoped norm changes), omitting
+    `expected_auth_rev` fails closed with `auth_rev_required`.
   - Atomic Outbox `Claim(task_id:step_seq)` with idempotent replay and crash recovery
     that forces interrupted non-idempotent steps into `outcome_unverified`.
 """
@@ -34,6 +38,9 @@ MAX_OUTBOX_STEPS = 500
 _ROOM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 
+# Whitelisted fields projected verbatim into shared-room contexts for `shared` / `room:<slug>` tasks.
+# NOTE: `last_progress` has the exact same public exposure level as `outline`; never write
+# sensitive raw content, secrets, or local filesystem paths into either field.
 _SHARED_PROJECTION_FIELDS = (
     "task_id",
     "task_name",
@@ -103,6 +110,11 @@ class TaskAuthError(ValueError):
         if self.reason == "task_revoked":
             detail = f" ({self.revocation_reason})" if self.revocation_reason else ""
             msg = f"task {self.task_id!r} authorization revoked (auth_rev={self.current_auth_rev}){detail}"
+        elif self.reason == "auth_rev_required":
+            msg = (
+                f"task {self.task_id!r} requires explicit expected_auth_rev "
+                f"(current_auth_rev={self.current_auth_rev} > 1 after authorization tightening)"
+            )
         else:
             msg = (
                 f"task {self.task_id!r} auth_rev mismatch: expected_auth_rev={self.expected_auth_rev}, "
@@ -217,6 +229,44 @@ def _normalize_step_key(task_id: str, step_seq: int) -> tuple[str, int, str]:
     seq = _parse_optional_int(step_seq, name="step_seq", minimum=1)
     assert seq is not None
     return clean_tid, seq, f"{clean_tid}:{seq}"
+
+
+def _assert_row_authorized(task_id: str, row: dict[str, Any], expected_auth_rev: int | None) -> int:
+    """Shared fail-closed L4 task authorization CAS check.
+
+    - Revoked tasks always raise `TaskAuthError(reason="task_revoked")`.
+    - Tightened tasks (`auth_rev > 1`) fail closed with `auth_rev_required` when
+      `expected_auth_rev` is omitted (`None`).
+    - Any explicit `expected_auth_rev` mismatch raises `auth_rev_mismatch`.
+    - Unrevoked baseline tasks (`auth_rev == 1`) still permit omitting `expected_auth_rev`.
+    """
+    cur_rev = max(1, int(row.get("auth_rev") or 1))
+    if row.get("revoked") is True:
+        raise TaskAuthError(
+            task_id,
+            reason="task_revoked",
+            expected_auth_rev=expected_auth_rev,
+            current_auth_rev=cur_rev,
+            revoked=True,
+            revocation_reason=row.get("revocation_reason"),
+        )
+    if expected_auth_rev is None and cur_rev > 1:
+        raise TaskAuthError(
+            task_id,
+            reason="auth_rev_required",
+            expected_auth_rev=None,
+            current_auth_rev=cur_rev,
+            revoked=False,
+        )
+    if expected_auth_rev is not None and cur_rev != expected_auth_rev:
+        raise TaskAuthError(
+            task_id,
+            reason="auth_rev_mismatch",
+            expected_auth_rev=expected_auth_rev,
+            current_auth_rev=cur_rev,
+            revoked=False,
+        )
+    return cur_rev
 
 
 class TaskOutbox:
@@ -677,24 +727,7 @@ class TaskBoard:
             if allow_missing:
                 return None
             raise ValueError(f"task not found: {tid!r}")
-        cur_rev = max(1, int(row.get("auth_rev") or 1))
-        if row.get("revoked") is True:
-            raise TaskAuthError(
-                tid,
-                reason="task_revoked",
-                expected_auth_rev=exp_rev,
-                current_auth_rev=cur_rev,
-                revoked=True,
-                revocation_reason=row.get("revocation_reason"),
-            )
-        if exp_rev is not None and cur_rev != exp_rev:
-            raise TaskAuthError(
-                tid,
-                reason="auth_rev_mismatch",
-                expected_auth_rev=exp_rev,
-                current_auth_rev=cur_rev,
-                revoked=False,
-            )
+        _assert_row_authorized(tid, row, exp_rev)
         return row
 
     def upsert(
@@ -717,7 +750,12 @@ class TaskBoard:
         origin_place: str | None = None,
         place: str | None = None,
     ) -> dict[str, Any]:
-        """Create or update a task on the unified Live Task Board atomically with version + auth CAS."""
+        """Create or update a task on the unified Live Task Board atomically with version + auth CAS.
+
+        Note: For shared/room-visible tasks (`audience` in `shared` or `room:<slug>`), both
+        `outline` and `last_progress` are projected verbatim into shared-room context; never write
+        sensitive raw text, secrets, or local filesystem paths into either field.
+        """
         now = float(self.clock())
         clean_tid = str(task_id or "").strip()
         if clean_tid:
@@ -737,25 +775,8 @@ class TaskBoard:
                 existing = dict(rows[existing_idx]) if existing_idx is not None else None
 
                 if existing is not None:
-                    cur_auth = max(1, int(existing.get("auth_rev") or 1))
+                    cur_auth = _assert_row_authorized(clean_tid, existing, exp_auth)
                     cur_ver = max(1, int(existing.get("version") or 1))
-                    if existing.get("revoked") is True:
-                        raise TaskAuthError(
-                            clean_tid,
-                            reason="task_revoked",
-                            expected_auth_rev=exp_auth,
-                            current_auth_rev=cur_auth,
-                            revoked=True,
-                            revocation_reason=existing.get("revocation_reason"),
-                        )
-                    if exp_auth is not None and cur_auth != exp_auth:
-                        raise TaskAuthError(
-                            clean_tid,
-                            reason="auth_rev_mismatch",
-                            expected_auth_rev=exp_auth,
-                            current_auth_rev=cur_auth,
-                            revoked=False,
-                        )
                     if exp_ver is not None and cur_ver != exp_ver:
                         raise TaskStaleError(
                             clean_tid,
@@ -927,24 +948,7 @@ class TaskBoard:
                 if idx is None:
                     raise ValueError(f"task not found: {tid!r}")
                 rec = dict(rows[idx])
-                cur_auth = max(1, int(rec.get("auth_rev") or 1))
-                if rec.get("revoked") is True:
-                    raise TaskAuthError(
-                        tid,
-                        reason="task_revoked",
-                        expected_auth_rev=exp_auth,
-                        current_auth_rev=cur_auth,
-                        revoked=True,
-                        revocation_reason=rec.get("revocation_reason"),
-                    )
-                if exp_auth is not None and cur_auth != exp_auth:
-                    raise TaskAuthError(
-                        tid,
-                        reason="auth_rev_mismatch",
-                        expected_auth_rev=exp_auth,
-                        current_auth_rev=cur_auth,
-                        revoked=False,
-                    )
+                _assert_row_authorized(tid, rec, exp_auth)
                 existing_receipts = [
                     dict(item) for item in (rec.get("worker_receipts") or ())
                     if isinstance(item, dict)

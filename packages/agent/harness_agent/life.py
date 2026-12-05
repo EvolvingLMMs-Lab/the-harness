@@ -7798,13 +7798,19 @@ class Life:
             return None, {"ok": False, "error": "step_seq requires task_id"}
 
         claimed_step = None
+        pinned_auth_rev = exp_auth
         if task_id:
             try:
-                self.task_board.assert_authorized(task_id, expected_auth_rev=exp_auth)
+                task_row = self.task_board.assert_authorized(task_id, expected_auth_rev=exp_auth)
             except TaskAuthError as err:
                 return None, err.to_dict()
             except ValueError as err:
                 return None, {"ok": False, "error": str(err)}
+            pinned_auth_rev = (
+                int(exp_auth)
+                if exp_auth is not None
+                else max(1, int((task_row or {}).get("auth_rev") or 1))
+            )
             if step_seq is not None and claim_outbox:
                 try:
                     claimed_step = self.task_board.outbox.claim(
@@ -7812,7 +7818,7 @@ class Life:
                         step_seq,
                         kind="commons.send",
                         idempotent=True,
-                        expected_auth_rev=exp_auth,
+                        expected_auth_rev=pinned_auth_rev,
                         target=f"room:{slug}",
                         payload_summary=text[:200],
                         idempotency_key=idem_key,
@@ -7825,7 +7831,7 @@ class Life:
 
         return {
             "task_id": task_id,
-            "expected_auth_rev": exp_auth,
+            "expected_auth_rev": pinned_auth_rev,
             "step_seq": step_seq,
             "idempotency_key": idem_key,
             "claimed_step": claimed_step,

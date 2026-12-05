@@ -755,6 +755,263 @@ class TestUnifiedSelfPR2WriteCorrectness(unittest.TestCase):
         self.assertTrue(h_stale["stale"])
         self.assertEqual(h_stale["error"], "stale")
 
+    def test_06_auth_rev_gt1_fail_closed_when_omitted_and_handoff_baseline_pinning(self):
+        """Regression suite for Opus's adversarial finding:
+        - Scenario A: After `bump_auth` / `norm(op='set')` raises `auth_rev > 1` (without revoking),
+          omitting `expected_auth_rev` fails closed with `auth_rev_required` across TaskBoard,
+          Outbox claim/commit, Commons send/handoff, send_message, and WorkerRegistry.register.
+        - Scenario B: Private `commons(op='send')` handoff at `auth_rev=1` omitting `expected_auth_rev`
+          automatically pins `expected_auth_rev=1` into `handoff_data` and `_pending_handoff_meta`;
+          subsequent `bump_auth` / `norm` tightening to `auth_rev=2` blocks delivery with
+          `auth_rev_mismatch` and leaves `#lounge` empty.
+        - Scenario C: Re-reading latest `auth_rev=2` and passing `expected_auth_rev=2` succeeds."""
+        life, _ident, commons, _, lounge, _ = self._make_world("auth-rev-fail-closed")
+        life.levels[MAIN] = "owner"
+        main_tools = life._session(MAIN)._life_tools()
+
+        # --- Scenario A: auth_rev=2 (not revoked) + omitted expected_auth_rev -> auth_rev_required ---
+        created = main_tools["task"](
+            op="upsert",
+            task_id="tsk-tight",
+            task_name="Tightened task",
+            audience="room:lounge",
+            place="harness-policy",
+            state="running",
+            outline="Public outline",
+            last_progress="Initial step",
+        )
+        self.assertTrue(created["ok"])
+        self.assertEqual(created["task"]["auth_rev"], 1)
+
+        # Claim step 1 while auth_rev is still 1 so we can also verify outbox.commit fail-closed later.
+        claimed = life.task_board.outbox.claim(
+            "tsk-tight",
+            1,
+            kind="commons.send",
+            idempotent=True,
+            target="room:lounge",
+            payload_summary="Step 1 claim",
+        )
+        self.assertEqual(claimed["state"], "claimed")
+
+        # Bump auth_rev to 2 without revoking.
+        bumped = main_tools["task"](op="bump_auth", task_id="tsk-tight", reason="Tighten policy")
+        self.assertTrue(bumped["ok"])
+        self.assertEqual(bumped["task"]["auth_rev"], 2)
+        self.assertFalse(bumped["task"]["revoked"])
+
+        # 1. task(op="update") omitting expected_auth_rev -> auth_rev_required
+        upd_res = main_tools["task"](
+            op="update",
+            task_id="tsk-tight",
+            last_progress="Should not land without expected_auth_rev",
+        )
+        self.assertIs(upd_res["ok"], False)
+        self.assertEqual(upd_res["error"], "auth_rev_required")
+        self.assertIsNone(upd_res["expected_auth_rev"])
+        self.assertEqual(upd_res["current_auth_rev"], 2)
+        self.assertFalse(upd_res["revoked"])
+        self.assertEqual(life.task_board.get("tsk-tight")["last_progress"], "Initial step")
+
+        # 2. TaskBoard.upsert omitting expected_auth_rev -> TaskAuthError(auth_rev_required)
+        with self.assertRaises(TaskAuthError) as upsert_err:
+            life.task_board.upsert(task_id="tsk-tight", last_progress="Direct upsert bypass")
+        self.assertEqual(upsert_err.exception.reason, "auth_rev_required")
+        self.assertEqual(upsert_err.exception.current_auth_rev, 2)
+
+        # 3. TaskBoard.attach_worker_receipt omitting expected_auth_rev -> TaskAuthError(auth_rev_required)
+        with self.assertRaises(TaskAuthError) as receipt_err:
+            life.task_board.attach_worker_receipt(
+                "tsk-tight",
+                {
+                    "receipt_id": "rcpt-omit",
+                    "worker_id": "wrk-omit",
+                    "exit_status": "completed",
+                    "raw_evidence_ref": "worker_evidence:rcpt-omit",
+                },
+            )
+        self.assertEqual(receipt_err.exception.reason, "auth_rev_required")
+        self.assertIsNone(life.task_board.get("tsk-tight").get("raw_evidence_ref"))
+
+        # 4. outbox.claim omitting expected_auth_rev -> TaskAuthError(auth_rev_required)
+        with self.assertRaises(TaskAuthError) as claim_err:
+            life.task_board.outbox.claim(
+                "tsk-tight",
+                2,
+                kind="commons.send",
+                idempotent=True,
+                target="room:lounge",
+            )
+        self.assertEqual(claim_err.exception.reason, "auth_rev_required")
+
+        # 5. outbox.commit omitting expected_auth_rev -> TaskAuthError(auth_rev_required)
+        with self.assertRaises(TaskAuthError) as commit_err:
+            life.task_board.outbox.commit("tsk-tight", 1, receipt={"seq": 99})
+        self.assertEqual(commit_err.exception.reason, "auth_rev_required")
+        self.assertEqual(life.task_board.outbox.get("tsk-tight", 1)["state"], "claimed")
+
+        # 6. commons_action(op="send") from room seat & private handoff omitting expected_auth_rev -> auth_rev_required
+        room_commons_res = life.commons_action(
+            lounge,
+            {
+                "op": "send",
+                "room": "lounge",
+                "text": "Should fail closed without expected_auth_rev",
+                "task_id": "tsk-tight",
+            },
+        )
+        self.assertIs(room_commons_res["ok"], False)
+        self.assertEqual(room_commons_res["error"], "auth_rev_required")
+        self.assertEqual(room_commons_res["current_auth_rev"], 2)
+
+        priv_commons_res = main_tools["commons"](
+            op="send",
+            room="lounge",
+            text="Private handoff should fail closed without expected_auth_rev",
+            task_id="tsk-tight",
+        )
+        self.assertIs(priv_commons_res["ok"], False)
+        self.assertEqual(priv_commons_res["error"], "auth_rev_required")
+        self.assertEqual(priv_commons_res["current_auth_rev"], 2)
+
+        # 7. send_message from room seat omitting expected_auth_rev -> auth_rev_required
+        send_res = life.send_message(
+            lounge,
+            {
+                "text": "send_message should fail closed without expected_auth_rev",
+                "task_id": "tsk-tight",
+            },
+        )
+        self.assertIs(send_res["ok"], False)
+        self.assertEqual(send_res["error"], "auth_rev_required")
+        self.assertEqual(send_res["current_auth_rev"], 2)
+
+        # 8. worker_registry.register & life.spawn_worker omitting expected_auth_rev -> auth_rev_required
+        from harness_agent.worker import CapabilityCeiling
+
+        with self.assertRaises(TaskAuthError) as wrk_err:
+            life.worker_registry.register(
+                parent_chat=MAIN,
+                parent_ceiling=CapabilityCeiling(mode="full", authority="owner", trust="private_owner"),
+                title="Omitted auth rev worker",
+                chat_id="worker-omit-test",
+                mode="plan",
+                isolation="read_only",
+                task_id="tsk-tight",
+            )
+        self.assertEqual(wrk_err.exception.reason, "auth_rev_required")
+        spawn_res = life.spawn_worker(
+            MAIN,
+            title="Omitted auth rev spawn",
+            mode="plan",
+            task_id="tsk-tight",
+        )
+        self.assertIs(spawn_res["ok"], False)
+        self.assertEqual(spawn_res["error"], "auth_rev_required")
+        self.assertEqual(spawn_res["current_auth_rev"], 2)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # --- Scenario B: Private handoff at auth_rev=1 omitting expected_auth_rev pins baseline=1 ---
+        created_b = main_tools["task"](
+            op="upsert",
+            task_id="tsk-handoff-pin",
+            task_name="Handoff baseline pin test",
+            audience="room:lounge",
+            place="harness-policy",
+            state="running",
+            outline="Testing handoff baseline pinning",
+            last_progress="Queued",
+        )
+        self.assertTrue(created_b["ok"])
+        self.assertEqual(created_b["task"]["auth_rev"], 1)
+
+        # Omit expected_auth_rev on private -> room handoff while auth_rev == 1
+        handoff_res = life.commons_action(
+            MAIN,
+            {
+                "op": "send",
+                "room": "lounge",
+                "text": "Queued while auth_rev was 1 without explicit expected_auth_rev",
+                "task_id": "tsk-handoff-pin",
+                "step_seq": 1,
+            },
+        )
+        self.assertTrue(handoff_res["ok"], handoff_res)
+        self.assertTrue(handoff_res["routed_to_room_seat"])
+        hid = handoff_res["action_id"]
+
+        # Verify both _pending_handoff_meta and the queued room.handoff event recorded expected_auth_rev=1
+        self.assertEqual(life._pending_handoff_meta[hid].get("expected_auth_rev"), 1)
+        queued_evs = [
+            ev for ev in life.waiting.get(lounge, [])
+            if ev.get("kind") == "room.handoff" and (ev.get("data") or {}).get("handoff_action_id") == hid
+        ]
+        self.assertEqual(len(queued_evs), 1)
+        self.assertEqual(queued_evs[0]["data"].get("expected_auth_rev"), 1)
+
+        # Tighten scoped norm on harness-policy -> bumps tsk-handoff-pin to auth_rev=2
+        norm_res = main_tools["norm"](
+            op="set",
+            place="harness-policy",
+            mode="no_autonomous_write",
+            rule="Tighten harness-policy while handoff is in flight",
+        )
+        self.assertTrue(norm_res["ok"])
+        self.assertIn("tsk-handoff-pin", norm_res.get("auth_bumped_tasks", []))
+        self.assertEqual(life.task_board.get("tsk-handoff-pin")["auth_rev"], 2)
+
+        # Room seat attempting to deliver that in-flight handoff MUST fail closed with auth_rev_mismatch!
+        blocked_delivery = life.send_message(
+            lounge,
+            {
+                "text": "Queued while auth_rev was 1 without explicit expected_auth_rev",
+                "handoff_id": hid,
+            },
+        )
+        self.assertIs(blocked_delivery["ok"], False)
+        self.assertEqual(blocked_delivery["error"], "auth_rev_mismatch")
+        self.assertEqual(blocked_delivery["expected_auth_rev"], 1)
+        self.assertEqual(blocked_delivery["current_auth_rev"], 2)
+        self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+        # --- Scenario C: Re-reading latest auth_rev and passing explicit expected_auth_rev succeeds ---
+        latest_rev = life.task_board.get("tsk-handoff-pin")["auth_rev"]
+        self.assertEqual(latest_rev, 2)
+
+        ok_upd = main_tools["task"](
+            op="update",
+            task_id="tsk-handoff-pin",
+            expected_auth_rev=latest_rev,
+            last_progress="Refreshed after norm check",
+        )
+        self.assertTrue(ok_upd["ok"], ok_upd)
+        self.assertEqual(ok_upd["task"]["last_progress"], "Refreshed after norm check")
+
+        ok_claim = life.task_board.outbox.claim(
+            "tsk-handoff-pin",
+            2,
+            kind="commons.send",
+            idempotent=True,
+            expected_auth_rev=latest_rev,
+            target="room:lounge",
+        )
+        self.assertEqual(ok_claim["state"], "claimed")
+
+        ok_send = life.commons_action(
+            lounge,
+            {
+                "op": "send",
+                "room": "lounge",
+                "text": "Authorized update after re-reading auth_rev=2.",
+                "task_id": "tsk-handoff-pin",
+                "expected_auth_rev": latest_rev,
+                "step_seq": 2,
+            },
+        )
+        self.assertTrue(ok_send["ok"], ok_send)
+        self.assertEqual(len(commons.read_room("lounge")["messages"]), 1)
+        self.assertEqual(life.task_board.outbox.get("tsk-handoff-pin", 2)["state"], "committed")
+
 
 if __name__ == "__main__":
     unittest.main()

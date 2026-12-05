@@ -564,7 +564,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "audience": {"type": "string", "description": "'private'|'shared'|'room:<slug>'."},
                 "state": {"type": "string", "enum": ["queued", "running", "blocked", "completed", "failed", "cancelled"]},
                 "outline": {"type": "string"},
-                "last_progress": {"type": "string"},
+                "last_progress": {"type": "string", "description": "Public progress (room-projected like outline; no secrets)."},
                 "heartbeat_stale_seconds": {"type": "number"},
                 "exit_code": {"type": "integer"},
                 "raw_evidence_ref": {"type": "string"},
@@ -2037,6 +2037,7 @@ class Session:
                         if res.get("stale") is True or res.get("error") in (
                             "stale",
                             "auth_rev_mismatch",
+                            "auth_rev_required",
                             "task_revoked",
                         ):
                             return res
@@ -2072,7 +2073,7 @@ class Session:
                             return res
                         if tool_name == "commons" and (
                             res.get("stale") is True
-                            or res.get("error") in ("conflict", "stale", "auth_rev_mismatch", "task_revoked")
+                            or res.get("error") in ("conflict", "stale", "auth_rev_mismatch", "auth_rev_required", "task_revoked")
                         ):
                             return res
                         if tool_name == "task" and (
@@ -2080,6 +2081,7 @@ class Session:
                             or res.get("error") in (
                                 "stale",
                                 "auth_rev_mismatch",
+                                "auth_rev_required",
                                 "task_revoked",
                                 "task_has_unverified_steps",
                                 "outcome_unverified_requires_verification",
