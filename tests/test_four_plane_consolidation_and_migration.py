@@ -1613,6 +1613,197 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         self.assertEqual(rc_ok, 0)
         self.assertEqual(json.loads(buf_ok.getvalue())["status"], "upgrade_available")
 
+    def test_28_backup_archive_completeness_three_layer_ssot_and_entry_parity(self):
+        """Regression for backup-completeness 3-layer SSOT (`_verify_backup_archive`) across all
+        3 entry points (`doctor`, `rollback(force=True)`, startup `Tree()`/`recover_pending_upgrade`):
+        - Layer 1 (X1/X2): manifest entry dropped while file stays in `files/` (even with recomputed `manifest.sha256`)
+        - Layer 2 (X3/X3n): file + manifest entry removed together (`maintenance-state.json` or `tree/nodes/*.json`)
+        - Layer 3 (X6): `maintenance-state.json` relabelled to `absent_files`, copy deleted, `manifest.sha256` recomputed
+        - Layer 3 (X7/X7b/lightweight): tag deleted, replaced with lightweight tag, or re-pointed to post-upgrade HEAD
+          (even with intact backup files and copied tag body)
+        - Layer 3 (X8/X8b): `.git/HEAD` removed or Git binary unavailable (`_GIT_BIN = None`) with intact backup files.
+        Every single case MUST be refused by all 3 entry points with `.upgrade-pending.json` and live files unchanged."""
+        import hashlib
+        from harness_agent import tree_git
+
+        def _recompute_digest(bdir: Path) -> None:
+            mp = bdir / "manifest.json"
+            sha = hashlib.sha256(mp.read_bytes()).hexdigest()
+            (bdir / "manifest.sha256").write_text(f"{sha}  manifest.json\n", encoding="utf-8")
+
+        def _edit_manifest(bdir: Path, mutator) -> dict:
+            mp = bdir / "manifest.json"
+            m = json.loads(mp.read_text(encoding="utf-8"))
+            mutator(m)
+            mp.write_text(json.dumps(m, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            _recompute_digest(bdir)
+            return m
+
+        def _setup_upgraded(name: str):
+            ident = self._make_legacy_identity(name)
+            (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
+            up = migration.upgrade(ident, dry_run=False)
+            self.assertTrue(up["ok"] and up["changed"])
+            bid = up["backup_id"]
+            bdir = ident.directory / "backups" / f"upgrade-{bid}"
+            self.assertTrue((bdir / "manifest.sha256").is_file())
+            return ident, bid, bdir
+
+        def _assert_all_three_refuse(ident: Identity, bid: str, bdir: Path, label: str, expected_err_substr: str = ""):
+            marker = ident.directory / ".upgrade-pending.json"
+            marker_body = json.dumps({
+                "backup_id": bid,
+                "backup_dir": str(bdir),
+                "git_tag": None,
+                "pid": 0,
+            })
+            marker.write_text(marker_body, encoding="utf-8")
+            (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": "POST"}), encoding="utf-8")
+            live_before = migration._snapshot_rollback_target_hashes(ident.directory)
+
+            # 1. doctor() must not list backup as verified or recommend it with --force
+            doc = migration.doctor(ident)
+            self.assertFalse(doc["ok"], f"{label}: doctor must report ok=False")
+            self.assertEqual(doc["status"], "upgrade_interrupted", f"{label}: doctor status")
+            self.assertNotIn(bid, doc.get("verified_backups") or [], f"{label}: damaged backup must not be verified")
+            self.assertFalse(
+                any(bid in r and "--force" in r for r in (doc.get("remediation") or [])),
+                f"{label}: doctor must not recommend damaged backup",
+            )
+            self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+            # 2. startup Tree() and recover_pending_upgrade() must fail closed
+            with self.assertRaises(RuntimeError) as startup_ctx:
+                Tree(Identity(ident.id))
+            if expected_err_substr:
+                self.assertIn(expected_err_substr, str(startup_ctx.exception).lower(), f"{label}: startup error")
+            self.assertTrue(marker.is_file(), f"{label}: startup must preserve marker")
+            self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+            # 3. rollback(force=True) must refuse before touching live files or marker
+            with self.assertRaises((ValueError, RuntimeError)) as rb_ctx:
+                migration.rollback(Identity(ident.id), bid, force=True)
+            if expected_err_substr:
+                self.assertIn(expected_err_substr, str(rb_ctx.exception).lower(), f"{label}: rollback error")
+            self.assertTrue(marker.is_file(), f"{label}: rollback --force must preserve marker")
+            self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+        # X1: drop maintenance-state.json from manifest, keep file, recompute manifest.sha256
+        ident, bid, bdir = _setup_upgraded("mig-bc-x1")
+        _edit_manifest(bdir, lambda m: m["files"].pop("maintenance-state.json"))
+        _assert_all_three_refuse(ident, bid, bdir, "X1", "mismatch")
+
+        # X2: drop one tree/nodes/*.json from manifest, keep file, recompute manifest.sha256
+        ident, bid, bdir = _setup_upgraded("mig-bc-x2")
+        m2 = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        nk2 = sorted(k for k in m2["files"] if k.startswith("tree/nodes/"))[0]
+        _edit_manifest(bdir, lambda m: m["files"].pop(nk2))
+        _assert_all_three_refuse(ident, bid, bdir, "X2", "mismatch")
+
+        # X3: remove maintenance-state.json from both files/ and manifest["files"]
+        ident, bid, bdir = _setup_upgraded("mig-bc-x3")
+        _edit_manifest(bdir, lambda m: m["files"].pop("maintenance-state.json"))
+        (bdir / "files" / "maintenance-state.json").unlink()
+        _assert_all_three_refuse(ident, bid, bdir, "X3", "rollback scope incomplete")
+
+        # X3n: remove a tree/nodes/*.json from both files/ and manifest["files"]
+        ident, bid, bdir = _setup_upgraded("mig-bc-x3n")
+        m3n = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        nk3n = sorted(k for k in m3n["files"] if k.startswith("tree/nodes/"))[-1]
+        _edit_manifest(bdir, lambda m: m["files"].pop(nk3n))
+        (bdir / "files" / nk3n).unlink()
+        _assert_all_three_refuse(ident, bid, bdir, "X3n", "inventory_sha256 mismatch")
+
+        # X6: relabel maintenance-state.json into absent_files, delete backup copy, recompute manifest.sha256
+        ident, bid, bdir = _setup_upgraded("mig-bc-x6")
+        def _to_absent(m):
+            m["files"].pop("maintenance-state.json", None)
+            m["absent_files"] = sorted(set(m.get("absent_files") or []) | {"maintenance-state.json"})
+        _edit_manifest(bdir, _to_absent)
+        (bdir / "files" / "maintenance-state.json").unlink()
+        _assert_all_three_refuse(ident, bid, bdir, "X6", "inventory_sha256 mismatch")
+
+        # X7 / lightweight / X7b (WITH 100% INTACT BACKUP DIR — pure Layer-3 anchor attacks!)
+        ident, bid, bdir = _setup_upgraded("mig-bc-x7-pure")
+        td = ident.directory / "tree"
+        tag = f"backup/pre-upgrade-{bid}"
+        orig_cat = tree_git._run_git(td, "cat-file", "tag", f"refs/tags/{tag}").stdout
+        _, _, orig_body = orig_cat.partition("\n\n")
+        post_head = tree_git._run_git(td, "rev-parse", "HEAD").stdout.strip()
+        pre_head = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))["pre_upgrade_head"]
+        self.assertNotEqual(post_head, pre_head)
+
+        # X7 pure: tag deleted
+        tree_git._run_git(td, "tag", "-d", tag)
+        _assert_all_three_refuse(ident, bid, bdir, "X7-pure-deleted-tag", "annotated tag")
+
+        # Lightweight tag pointing at pre_head (must be rejected; only annotated tag objects carry inventory_sha256)
+        tree_git._run_git(td, "tag", tag, pre_head)
+        _assert_all_three_refuse(ident, bid, bdir, "X7-lightweight-tag", "annotated tag")
+
+        # X7b pure: annotated tag re-pointed at post_head WITH copied original tag body!
+        tree_git._run_git(td, "tag", "-f", "-a", tag, post_head, "-m", orig_body.strip())
+        _assert_all_three_refuse(ident, bid, bdir, "X7b-repointed-copied-body", "commit mismatch")
+
+        # X8b pure: intact backup dir, corrupted tree/.git/HEAD
+        ident_g, bid_g, bdir_g = _setup_upgraded("mig-bc-x8-pure")
+        head_file = ident_g.directory / "tree" / ".git" / "HEAD"
+        saved_head = head_file.read_bytes()
+        try:
+            head_file.unlink()
+            _assert_all_three_refuse(ident_g, bid_g, bdir_g, "X8b-corrupted-git-head", "corrupted or unavailable")
+        finally:
+            head_file.write_bytes(saved_head)
+
+        # X8 pure: intact backup dir, git binary unavailable (`tree_git._GIT_BIN = None`)
+        orig_git_bin = tree_git._GIT_BIN
+        try:
+            tree_git._GIT_BIN = None
+            _assert_all_three_refuse(ident_g, bid_g, bdir_g, "X8-git-unavailable", "unavailable")
+        finally:
+            tree_git._GIT_BIN = orig_git_bin
+
+    def test_29_x5_never_existed_sidecar_control_and_remediation_details(self):
+        """X5 control + remediation UX: an identity that never had `maintenance-state.json`
+        records it in `absent_files`, stays listed in `doctor()["verified_backups"]`, shows the
+        backup's UTC timestamp and `pre-rollback` safety-snapshot notice in `remediation`, and
+        restores cleanly via `rollback(..., force=True)`."""
+        ident = self._make_legacy_identity("mig-bc-x5-control")
+        ms = ident.directory / "maintenance-state.json"
+        if ms.exists():
+            ms.unlink()
+
+        up = migration.upgrade(ident, dry_run=False)
+        self.assertTrue(up["ok"] and up["changed"])
+        bid = up["backup_id"]
+        bdir = ident.directory / "backups" / f"upgrade-{bid}"
+        meta = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("maintenance-state.json", meta["files"])
+        self.assertIn("maintenance-state.json", meta["absent_files"])
+
+        pending = ident.directory / ".upgrade-pending.json"
+        pending.write_text('{"backup_id": "x", trunc', encoding="utf-8")
+
+        doc = migration.doctor(ident)
+        self.assertFalse(doc["ok"])
+        self.assertEqual(doc["status"], "upgrade_interrupted")
+        self.assertIn(bid, doc.get("verified_backups") or [])
+        rem_joined = "\n".join(doc.get("remediation") or [])
+        self.assertIn(bid, rem_joined)
+        self.assertIn("pre-rollback", rem_joined)
+        self.assertRegex(rem_joined, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+        self.assertNotIn("delete", rem_joined.lower())
+
+        rb = migration.rollback(ident, bid, force=True)
+        self.assertTrue(rb["ok"])
+        self.assertTrue(rb["verified_sha256"])
+        self.assertFalse(pending.exists())
+        self.assertFalse(ms.exists())
+        self.assertEqual(Tree(Identity(ident.id)).node("wake_context")["parent"], "root")
+
 
 if __name__ == "__main__":
     import unittest

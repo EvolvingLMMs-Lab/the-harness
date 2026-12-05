@@ -200,18 +200,274 @@ def _known_trace_facts(identity_dir: Path) -> set[str]:
     return facts
 
 
-def _backup_is_verified(backup_dir: Path, meta: dict[str, Any]) -> bool:
-    """Read-only SHA-256 integrity check for a backup directory and its manifest."""
-    files_map = meta.get("files")
-    if not isinstance(files_map, dict) or not files_map:
-        return False
+def _normalize_backup_rel(rel: str) -> str:
+    """Validate a backup relative POSIX path (forbids traversal, drive prefixes, and absolute paths)."""
+    if not isinstance(rel, str):
+        raise ValueError(f"invalid backup path entry: {rel!r}")
+    norm = rel.replace("\\", "/").strip()
+    if not norm or norm != rel or norm.startswith("/") or ":" in norm:
+        raise ValueError(f"unsafe backup path {rel!r}")
+    parts = norm.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"unsafe backup path {rel!r}")
+    return norm
+
+
+def _backup_inventory_digest(meta: dict[str, Any]) -> str:
+    """Canonical SHA-256 digest over the immutable pre-upgrade backup inventory
+    (`backup_id`, `identity`, `schema_version`, `git_tag`, `pre_upgrade_head`, `files`, `absent_files`).
+
+    Invariant across post-upgrade metadata updates (`post_upgrade_*`, `created_sidecars`)
+    while changing whenever ANY backed-up file, hash, `absent_files` entry, `git_tag`, or
+    `pre_upgrade_head` is added, removed, or modified."""
+    files_raw = meta.get("files") if isinstance(meta.get("files"), dict) else {}
+    absent_raw = meta.get("absent_files") if isinstance(meta.get("absent_files"), list) else []
+    canonical = {
+        "backup_id": str(meta.get("backup_id") or ""),
+        "identity": str(meta.get("identity") or ""),
+        "schema_version": str(meta.get("schema_version") or ""),
+        "git_tag": meta.get("git_tag"),
+        "pre_upgrade_head": str(meta.get("pre_upgrade_head") or ""),
+        "files": {str(k): str(v) for k, v in sorted(files_raw.items())},
+        "absent_files": sorted(str(x) for x in absent_raw),
+    }
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _write_manifest_with_digest(backup_dir: Path, manifest_payload: dict[str, Any]) -> str:
+    """Atomically write `manifest.json` and its companion `manifest.sha256` digest."""
+    manifest_path = backup_dir / "manifest.json"
+    atomic_write(
+        manifest_path,
+        json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        private=True,
+    )
+    manifest_sha = _file_sha256(manifest_path)
+    atomic_write(
+        backup_dir / "manifest.sha256",
+        f"{manifest_sha}  manifest.json\n",
+        private=True,
+    )
+    return manifest_sha
+
+
+def _verify_backup_archive(
+    identity_dir: Path,
+    backup_dir: Path,
+    *,
+    expected_backup_id: str | None = None,
+    expected_git_tag: str | None = None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Single-source-of-truth (SSOT) read-only backup archive integrity verification consumed
+    identically by `doctor()`, `rollback()`, `_inspect_pending_upgrade_locked()`, and startup
+    `recover_pending_upgrade()`.
+
+    Enforces three fail-closed layers before any caller trusts or restores a backup:
+      1. `manifest.sha256` byte digest + bidirectional `backup_dir/files` <-> `manifest["files"]`
+         path equality (no extra, missing, or traversal files) + per-file SHA-256 verification.
+      2. Explicit rollback-scope accounting: every fixed state file in `_STATE_SIDECAR_FILENAMES`
+         (`tree-stats.json`, `experience-meta.json`, `maintenance-state.json`) MUST appear in
+         strictly one of `files` XOR `absent_files` (distinguishing never-existed from dropped),
+         and `tree/manifest.json` + at least one `tree/nodes/*.json` MUST be backed up.
+      3. External immutable Git anchor: `tree/.git` MUST be available (fail-closed when Git is
+         unavailable), `refs/tags/<git_tag>` MUST be an annotated `tag` object whose body records
+         matching `backup_id=` and `inventory_sha256=`, and `git ls-tree` on that tag MUST match
+         the backed-up `tree/manifest.json` + `tree/nodes/*.json` set."""
+    if not backup_dir.is_dir():
+        raise ValueError(f"backup directory missing at {backup_dir}")
+    manifest_path = backup_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"missing upgrade backup manifest at {manifest_path}")
+
+    digest_path = backup_dir / "manifest.sha256"
+    if not digest_path.is_file():
+        raise ValueError(f"missing backup manifest digest at {digest_path}")
+    try:
+        digest_raw = digest_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError(f"unreadable backup manifest digest at {digest_path}: {exc}") from exc
+    expected_manifest_sha = digest_raw.split()[0].lower() if digest_raw else ""
+    actual_manifest_sha = _file_sha256(manifest_path)
+    if not expected_manifest_sha or actual_manifest_sha != expected_manifest_sha:
+        raise ValueError(f"backup manifest.sha256 mismatch at {digest_path}")
+
+    try:
+        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"corrupt upgrade backup manifest at {manifest_path}: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"corrupt upgrade backup manifest at {manifest_path}: expected JSON object")
+
+    meta_bid = str(meta.get("backup_id") or "").strip()
+    if not meta_bid:
+        raise ValueError(f"backup manifest at {manifest_path} missing backup_id")
+    if expected_backup_id and meta_bid != expected_backup_id:
+        raise ValueError(
+            f"backup_id mismatch in {manifest_path}: expected {expected_backup_id!r}, got {meta_bid!r}"
+        )
+
+    files_raw = meta.get("files")
+    if not isinstance(files_raw, dict) or not files_raw:
+        raise ValueError(f"empty or invalid files map in upgrade backup manifest {manifest_path}")
+
+    files_map: dict[str, str] = {}
+    for rel, expected_sha in files_raw.items():
+        clean_rel = _normalize_backup_rel(rel)
+        if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+            raise ValueError(f"invalid SHA-256 entry for {clean_rel!r} in {manifest_path}")
+        try:
+            int(expected_sha, 16)
+        except ValueError as exc:
+            raise ValueError(f"non-hex SHA-256 entry for {clean_rel!r} in {manifest_path}") from exc
+        files_map[clean_rel] = expected_sha.lower()
+
+    # Layer 1: Bidirectional files/ directory <-> manifest["files"] equality + per-file SHA-256.
+    files_root = backup_dir / "files"
+    if not files_root.is_dir():
+        raise ValueError(f"backup files directory missing at {files_root}")
+    files_root_resolved = files_root.resolve()
+    actual_rels = {
+        p.relative_to(files_root).as_posix()
+        for p in files_root.rglob("*")
+        if p.is_file()
+    }
+    expected_rels = set(files_map)
+    extra_in_dir = sorted(actual_rels - expected_rels)
+    missing_in_dir = sorted(expected_rels - actual_rels)
+    if extra_in_dir or missing_in_dir:
+        raise ValueError(
+            f"backup directory/manifest mismatch in {backup_dir} "
+            f"(extra_in_files_dir={extra_in_dir[:5]}, missing_in_files_dir={missing_in_dir[:5]})"
+        )
     for rel, expected_sha in files_map.items():
-        if not isinstance(rel, str) or not isinstance(expected_sha, str) or not expected_sha:
-            return False
-        src = backup_dir / "files" / rel
+        src = files_root / rel
+        try:
+            src_resolved = src.resolve()
+            src_resolved.relative_to(files_root_resolved)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"unsafe backup file path {rel!r} in {backup_dir}") from exc
         if not src.is_file() or _file_sha256(src) != expected_sha:
-            return False
-    return True
+            raise ValueError(f"backup integrity check failed for {rel!r} in {backup_dir}")
+
+    # Layer 2: Explicit rollback-scope accounting (`files` XOR `absent_files`).
+    absent_raw = meta.get("absent_files")
+    if not isinstance(absent_raw, list):
+        raise ValueError(f"backup manifest at {manifest_path} missing required absent_files list")
+    absent_set: set[str] = set()
+    for item in absent_raw:
+        clean_abs = _normalize_backup_rel(item)
+        absent_set.add(clean_abs)
+    overlap = sorted(absent_set & expected_rels)
+    if overlap:
+        raise ValueError(f"backup manifest lists file(s) in both files and absent_files: {', '.join(overlap)}")
+    unaccounted = [
+        name for name in _STATE_SIDECAR_FILENAMES
+        if (name in files_map) == (name in absent_set)
+    ]
+    if unaccounted:
+        raise ValueError(
+            f"backup rollback scope incomplete for state file(s): {', '.join(unaccounted)}"
+        )
+    if "tree/manifest.json" not in files_map:
+        raise ValueError(f"backup manifest missing required tree/manifest.json in {backup_dir}")
+    backed_tree_rels = {
+        rel for rel in files_map
+        if rel == "tree/manifest.json" or rel.startswith("tree/nodes/")
+    }
+    if not any(rel.startswith("tree/nodes/") for rel in backed_tree_rels):
+        raise ValueError(f"backup manifest contains no tree/nodes/*.json files in {backup_dir}")
+
+    # Layer 3: External immutable annotated Git tag anchor & `git ls-tree` reconciliation (fail-closed).
+    git_tag = str(meta.get("git_tag") or "").strip()
+    if not git_tag:
+        raise ValueError(f"backup manifest at {manifest_path} missing required external git_tag anchor")
+    if expected_git_tag and git_tag != expected_git_tag:
+        raise ValueError(
+            f"backup git_tag mismatch: expected {expected_git_tag!r}, manifest has {git_tag!r}"
+        )
+    tree_dir = identity_dir / "tree"
+    git_repo = TreeGitRepo(tree_dir)
+    if not git_repo.is_repo():
+        raise ValueError(
+            f"tree git repository unavailable at {tree_dir}; cannot verify external backup anchor {git_tag!r}"
+        )
+    repo_check = _run_git(tree_dir, "rev-parse", "--is-inside-work-tree", check=False)
+    if repo_check.returncode != 0 or repo_check.stdout.strip() != "true":
+        raise ValueError(
+            f"tree git repository corrupted or unavailable at {tree_dir}; cannot verify external backup anchor {git_tag!r}"
+        )
+    tag_ref = f"refs/tags/{git_tag}"
+    type_proc = _run_git(tree_dir, "cat-file", "-t", tag_ref, check=False)
+    if type_proc.returncode != 0 or type_proc.stdout.strip() != "tag":
+        raise ValueError(
+            f"external backup git tag {git_tag!r} missing or not an annotated tag object"
+        )
+    cat_proc = _run_git(tree_dir, "cat-file", "tag", tag_ref, check=False)
+    if cat_proc.returncode != 0:
+        raise ValueError(f"failed to read annotated backup git tag {git_tag!r}")
+    tag_header, _, tag_body = cat_proc.stdout.partition("\n\n")
+    header_lines = set(tag_header.splitlines())
+    if f"tag {git_tag}" not in header_lines or "type commit" not in header_lines:
+        raise ValueError(f"malformed annotated backup git tag {git_tag!r}")
+    tag_kv: dict[str, str] = {}
+    for line in tag_body.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            tag_kv[k.strip()] = v.strip()
+    if tag_kv.get("backup_id") != meta_bid:
+        raise ValueError(
+            f"external git tag {git_tag!r} backup_id mismatch "
+            f"(tag={tag_kv.get('backup_id')!r}, manifest={meta_bid!r})"
+        )
+    expected_inv_sha = _backup_inventory_digest(meta)
+    if tag_kv.get("inventory_sha256") != expected_inv_sha:
+        raise ValueError(
+            f"external git tag {git_tag!r} inventory_sha256 mismatch "
+            f"(backup manifest was modified or incomplete)"
+        )
+    tag_commit_proc = _run_git(tree_dir, "rev-parse", f"{tag_ref}^{{commit}}", check=False)
+    if tag_commit_proc.returncode != 0 or not tag_commit_proc.stdout.strip():
+        raise ValueError(f"failed to resolve commit for backup git tag {git_tag!r}")
+    tag_commit = tag_commit_proc.stdout.strip()
+    expected_pre_head = str(meta.get("pre_upgrade_head") or "").strip()
+    if not expected_pre_head or tag_commit != expected_pre_head:
+        raise ValueError(
+            f"external git tag {git_tag!r} commit mismatch "
+            f"(tag={tag_commit[:12]}, expected pre_upgrade_head={expected_pre_head[:12]})"
+        )
+
+    ls_proc = _run_git(tree_dir, "ls-tree", "-r", "--name-only", tag_ref, check=False)
+    if ls_proc.returncode != 0:
+        raise ValueError(f"failed to list tree files for backup git tag {git_tag!r}")
+    tracked_tree_rels = {
+        f"tree/{ln.strip()}"
+        for ln in ls_proc.stdout.splitlines()
+        if ln.strip() and (ln.strip() == "manifest.json" or ln.strip().startswith("nodes/"))
+    }
+    if not tracked_tree_rels or tracked_tree_rels != backed_tree_rels:
+        missing_from_backup = sorted(tracked_tree_rels - backed_tree_rels)
+        extra_in_backup = sorted(backed_tree_rels - tracked_tree_rels)
+        raise ValueError(
+            f"backup tree files disagree with git tag {git_tag!r} "
+            f"(missing_from_backup={missing_from_backup[:5]}, extra_in_backup={extra_in_backup[:5]})"
+        )
+
+    return meta, files_map
+
+
+def _backup_is_verified(
+    identity_dir: Path,
+    backup_dir: Path,
+    *,
+    expected_backup_id: str | None = None,
+) -> bool:
+    """Read-only boolean wrapper over SSOT `_verify_backup_archive()`."""
+    try:
+        _verify_backup_archive(identity_dir, backup_dir, expected_backup_id=expected_backup_id)
+        return True
+    except (ValueError, RuntimeError, OSError):
+        return False
 
 
 def _list_backups(identity_dir: Path) -> list[dict[str, Any]]:
@@ -230,14 +486,25 @@ def _list_backups(identity_dir: Path) -> list[dict[str, Any]]:
         except (OSError, ValueError):
             continue
         if isinstance(meta, dict):
+            bid = str(meta.get("backup_id") or p.name[len("upgrade-"):])
             out.append({
-                "backup_id": str(meta.get("backup_id") or p.name[len("upgrade-"):]),
+                "backup_id": bid,
                 "created_at": meta.get("created_at"),
                 "git_tag": meta.get("git_tag"),
                 "file_count": len(meta.get("files") or {}),
-                "verified": _backup_is_verified(p, meta),
+                "verified": _backup_is_verified(identity_dir, p, expected_backup_id=bid),
             })
     return out
+
+
+def _format_utc_ts(ts: Any) -> str:
+    try:
+        val = float(ts)
+    except (TypeError, ValueError):
+        return "unknown time"
+    if val <= 0:
+        return "unknown time"
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(val))
 
 
 def pending_upgrade_remediation(
@@ -247,23 +514,29 @@ def pending_upgrade_remediation(
     backups: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Build read-only remediation guidance for an interrupted/unrecoverable pending upgrade.
-    Always guides restoring from a SHA-256-verified complete backup; never suggests bare-deleting
-    `.upgrade-pending.json` before recovery."""
+    Always guides restoring from a SHA-256-verified complete backup; states which backup timestamp
+    it rolls back to and that `--force` saves a `pre-rollback` safety snapshot under `backups/`
+    first; never suggests bare-deleting `.upgrade-pending.json` before recovery."""
     ident_name = str(identity_id or identity_dir.name)
     all_backups = backups if backups is not None else _list_backups(identity_dir)
-    verified = [b["backup_id"] for b in all_backups if b.get("verified")]
+    verified_rows = [b for b in all_backups if b.get("verified")]
     steps: list[str] = []
-    if verified:
-        latest = verified[-1]
+    if verified_rows:
+        latest_row = verified_rows[-1]
+        latest = latest_row["backup_id"]
+        ts_label = _format_utc_ts(latest_row.get("created_at"))
         steps.append(
-            f"Restore from verified complete backup {latest!r}: "
+            f"Restore from verified complete backup {latest!r} (pre-upgrade snapshot from {ts_label}; "
+            f"rolls back to that pre-upgrade state and saves a pre-rollback safety snapshot under "
+            f"{identity_dir / 'backups'} before overwriting): "
             f"the-harness agent upgrade --identity {ident_name} --rollback {latest} --force"
         )
     else:
         steps.append(
-            f"Verify backup archives under {identity_dir / 'backups'} or pre-upgrade Git tags "
-            f"(git -C {identity_dir / 'tree'} tag -l 'backup/*') and restore a complete verified backup "
-            f"via: the-harness agent upgrade --identity {ident_name} --rollback <BACKUP_ID> --force"
+            f"No verified complete backup archive was found under {identity_dir / 'backups'}; "
+            f"inspect pre-upgrade Git tags (git -C {identity_dir / 'tree'} tag -l 'backup/*') or "
+            f"restore a verified complete backup archive before running: "
+            f"the-harness agent upgrade --identity {ident_name} --rollback <BACKUP_ID> --force"
         )
     steps.append(
         "Keep .upgrade-pending.json intact until restoration from a SHA-256-verified complete backup "
@@ -727,32 +1000,16 @@ def _inspect_pending_upgrade_locked(
             f"corrupt pending upgrade marker at {pending_path}: missing backup_id and backup_dir; {hint}"
         )
     backup_dir = Path(backup_dir_raw) if backup_dir_raw else (identity_dir / "backups" / f"upgrade-{backup_id}")
-    manifest_path = backup_dir / "manifest.json"
-    if not backup_dir.is_dir() or not manifest_path.is_file():
-        raise RuntimeError(
-            f"missing upgrade backup manifest at {manifest_path} for pending upgrade {backup_id!r}; {hint}"
-        )
+    marker_git_tag = str(marker.get("git_tag") or "").strip() or None
     try:
-        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise RuntimeError(
-            f"corrupt upgrade backup manifest at {manifest_path}: {exc}; {hint}"
-        ) from exc
-    if not isinstance(meta, dict):
-        raise RuntimeError(
-            f"corrupt upgrade backup manifest at {manifest_path}: expected JSON object; {hint}"
+        meta, files_map = _verify_backup_archive(
+            identity_dir,
+            backup_dir,
+            expected_backup_id=backup_id or None,
+            expected_git_tag=marker_git_tag,
         )
-    files_map = meta.get("files")
-    if not isinstance(files_map, dict) or not files_map:
-        raise RuntimeError(
-            f"empty or invalid files map in upgrade backup manifest {manifest_path}; {hint}"
-        )
-    for rel, expected_sha in files_map.items():
-        src = backup_dir / "files" / rel
-        if not src.is_file() or _file_sha256(src) != expected_sha:
-            raise RuntimeError(
-                f"upgrade backup integrity check failed for {rel!r} in {backup_dir}; {hint}"
-            )
+    except ValueError as exc:
+        raise RuntimeError(f"{exc}; {hint}") from exc
     return marker, backup_dir, meta, files_map
 
 
@@ -937,6 +1194,20 @@ def upgrade(
         backup_dir = identity.directory / "backups" / f"upgrade-{backup_id}"
         backup_dir.mkdir(parents=True, exist_ok=True)
 
+        git_repo = TreeGitRepo(tree_dir)
+        if not git_repo.is_repo():
+            raise RuntimeError(
+                f"tree git repository unavailable at {tree_dir}; cannot create verifiable pre-upgrade backup"
+            )
+        _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
+        if not git_repo.status().get("clean", True):
+            git_repo.commit_all("pre-upgrade checkpoint", author="agent")
+        pre_upgrade_head = git_repo.head_sha()
+        if not pre_upgrade_head:
+            raise RuntimeError(
+                f"tree git repository at {tree_dir} has no valid HEAD commit; cannot create verifiable pre-upgrade backup"
+            )
+
         file_hashes: dict[str, str] = {}
         targets_to_backup: list[Path] = []
         if (tree_dir / "manifest.json").is_file():
@@ -958,15 +1229,7 @@ def upgrade(
             shutil.copy2(src, dst)
             file_hashes[rel] = _file_sha256(dst)
 
-        git_repo = TreeGitRepo(tree_dir)
-        git_tag = f"backup/pre-upgrade-{backup_id}"
-        git_tag_created = False
-        if git_repo.is_repo():
-            _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
-            if not git_repo.status().get("clean", True):
-                git_repo.commit_all("pre-upgrade checkpoint", author="agent")
-            git_repo.create_tag(git_tag, message=f"Pre-upgrade immutable backup {backup_id}")
-            git_tag_created = True
+        absent_files = sorted(name for name in _STATE_SIDECAR_FILENAMES if name not in file_hashes)
 
         # Stage candidate tree files in `backups/upgrade-<id>/staging/` and validate BEFORE swapping (Astra #2).
         staging_dir = backup_dir / "staging"
@@ -978,20 +1241,29 @@ def upgrade(
         _, staged_loaded = load_nodes_from_dir(staging_dir)
         tree._validate_loaded_nodes(staged_loaded)
 
+        git_tag = f"backup/pre-upgrade-{backup_id}"
         manifest_payload: dict[str, Any] = {
             "backup_id": backup_id,
             "identity": identity.id,
             "schema_version": SCHEMA_VERSION,
             "created_at": now_ts,
-            "git_tag": git_tag if git_tag_created else None,
+            "git_tag": git_tag,
+            "pre_upgrade_head": pre_upgrade_head,
             "files": file_hashes,
+            "absent_files": absent_files,
             "created_sidecars": [],
         }
-        atomic_write(
-            backup_dir / "manifest.json",
-            json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            private=True,
+        inventory_sha = _backup_inventory_digest(manifest_payload)
+        git_repo.create_tag(
+            git_tag,
+            message=(
+                f"Pre-upgrade immutable backup {backup_id}\n"
+                f"backup_id={backup_id}\n"
+                f"inventory_sha256={inventory_sha}"
+            ),
         )
+        git_tag_created = True
+        _write_manifest_with_digest(backup_dir, manifest_payload)
 
         # Persist transaction marker BEFORE touching live `tree/nodes/` so hard kill (SIGKILL /
         # TerminateProcess) triggers fail-closed automatic rollback on the next process's tree load.
@@ -1050,11 +1322,7 @@ def upgrade(
         manifest_payload["post_upgrade_file_hashes"] = _snapshot_rollback_target_hashes(
             identity.directory, extra_rels=file_hashes.keys()
         )
-        atomic_write(
-            backup_dir / "manifest.json",
-            json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            private=True,
-        )
+        _write_manifest_with_digest(backup_dir, manifest_payload)
         # Clear pending transaction marker BEFORE releasing `tree_migration_lock`.
         try:
             pending_path.unlink()
@@ -1178,19 +1446,15 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
         raise ValueError(f"backup {clean_id!r} not found")
 
     with tree_migration_lock(identity.directory):
-        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
-        files_map = meta.get("files") or {}
-        if not isinstance(files_map, dict) or not files_map:
-            raise ValueError(f"backup {clean_id!r} manifest is empty or corrupt")
-
-        # Verify target backup archive SHA-256 integrity BEFORE touching any live file or marker.
-        for rel, expected_sha in files_map.items():
-            src = backup_dir / "files" / rel
-            if not src.is_file() or _file_sha256(src) != expected_sha:
-                raise ValueError(f"backup integrity check failed for {rel!r}")
+        # Verify target backup archive completeness & external Git anchor BEFORE touching any live file or marker.
+        meta, files_map = _verify_backup_archive(
+            identity.directory,
+            backup_dir,
+            expected_backup_id=clean_id,
+        )
 
         # Without --force, fail closed if `.upgrade-pending.json` cannot be recovered automatically.
-        # With --force, the explicitly chosen target backup above is already 100% SHA-256-verified,
+        # With --force, the explicitly chosen target backup above is already 100% integrity-verified,
         # allowing safe CLI recovery from a corrupt/unrecoverable `.upgrade-pending.json` (M3).
         if not force:
             _recover_pending_upgrade_locked(identity.directory)
