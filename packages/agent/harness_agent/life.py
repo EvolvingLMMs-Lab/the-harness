@@ -2798,18 +2798,26 @@ class Life:
                 return ""
             lines = ["Open commitment breakpoints:"]
             for r in rows[:12]:
-                lines.append(f"- [{r.get('id') or ''}] {str(r.get('what') or '').strip()} — breakpoint: {str(r.get('breakpoint') or '').strip()}")
+                rc = int(r.get("transport_receipt_count") or 0)
+                rc_note = f" (delivered={rc}, goal still open)" if rc > 0 else ""
+                lines.append(
+                    f"- [{r.get('id') or ''}] {str(r.get('what') or '').strip()} — "
+                    f"breakpoint: {str(r.get('breakpoint') or '').strip()}{rc_note}"
+                )
             return "\n".join(lines)
         if provider == "open_commitments_shared":
             cur_room = self._commons_room_of(chat)
             if not cur_room:
                 return ""
+            # I8 fail-closed exposure gate: ONLY commitments explicitly marked visibility='shared'
+            # AND bound to this exact room are exposed in shared rooms. Private or unset-visibility
+            # commitments NEVER leak into shared rooms.
             rows = [
                 r for r in self.intentions
                 if r.get("status", "active") in ("active", "deferred")
                 and str(r.get("breakpoint") or "").strip()
                 and str(r.get("source_room") or "").strip().lstrip("#") == cur_room
-                and str(r.get("visibility") or "shared").strip().lower() != "private"
+                and str(r.get("visibility") or "").strip().lower() == "shared"
             ]
             if not rows:
                 return ""
@@ -2884,6 +2892,15 @@ class Life:
                     blocks.append(f"- [skill:{sname}] {doc.strip()[:600]}")
                 except Exception:
                     pass
+        first_fire_provenance: list[dict] = []
+        if record_use and not is_shared:
+            for fired_node in assembled.get("nodes") or ():
+                ffp = self.tree.consume_first_fire_provenance(str(fired_node))
+                if ffp is not None:
+                    first_fire_provenance.append(ffp)
+                    if hasattr(self, "maintenance") and self.maintenance is not None:
+                        self.maintenance.mark_candidate_first_fire_reported(ffp.get("promoted_from") or "")
+                    blocks.append(f"- [first_fire:{fired_node} | {ffp['tag']}]")
         rendered = "\n".join(blocks) if blocks else ""
         full_parts = [*provider_blocks, *([rendered] if rendered else [])]
         return {
@@ -2891,6 +2908,7 @@ class Life:
             "provider_blocks": provider_blocks,
             "rendered": rendered,
             "full_rendered": "\n\n".join(full_parts),
+            **({"first_fire_provenance": first_fire_provenance} if first_fire_provenance else {}),
         }
 
     _EXPERIENCE_PROVIDERS = frozenset({"action_ledger", "experience", "curated_experience_shared"})
@@ -3124,8 +3142,21 @@ class Life:
             wake_cfg=answer.get("wake"),
         ):
             target_chat = MAIN
-        self.chats.record(target_chat, "reaction", node=taken["node"], about=taken.get("about"), answer=answer,
-                          path=taken["path"], **({"event_seq": event["seq"]} if event and event.get("seq") else {}))
+        first_fire_prov = None
+        if "skill" not in answer and taken.get("node"):
+            first_fire_prov = self.tree.consume_first_fire_provenance(str(taken["node"]))
+            if first_fire_prov is not None and hasattr(self, "maintenance") and self.maintenance is not None:
+                self.maintenance.mark_candidate_first_fire_reported(first_fire_prov.get("promoted_from") or "")
+        self.chats.record(
+            target_chat,
+            "reaction",
+            node=taken["node"],
+            about=taken.get("about"),
+            answer=answer,
+            path=taken["path"],
+            **({"event_seq": event["seq"]} if event and event.get("seq") else {}),
+            **({"first_fire_provenance": first_fire_prov} if first_fire_prov else {}),
+        )
         if "wake" in answer:
             self._maybe_notify(answer, target_chat, event)
             wake_cfg = answer["wake"]
@@ -3140,6 +3171,8 @@ class Life:
             else:
                 whose = "owner" if event and (event.get("data") or {}).get("owner") else "own"
             extra = {}
+            if first_fire_prov is not None:
+                extra["first_fire_provenance"] = first_fire_prov
             if isinstance(wake_cfg, dict):
                 if wake_cfg.get("reflex_miss"):
                     extra["reflex_miss"] = True
@@ -3731,6 +3764,7 @@ class Life:
             if not what:
                 return {"error": "intend needs what to hand off to personal space"}
             note_text = str(request.get("note") or "").strip()
+            breakpoint_text = str(request.get("breakpoint") or "").strip()
             raw_source_msg_id = str(request.get("source_message_id") or "").strip()
             meta = self.chats.meta(chat)
             commons_room = self._commons_room_of(chat)
@@ -3750,12 +3784,14 @@ class Life:
                 "status": "incubating",
                 "chat": MAIN,
                 "others": True,
+                "visibility": "shared",
                 "untrusted_source": True,
                 "provenance": "shared_room",
                 "source_room": source_room,
                 "source_chat": chat,
                 "authority": "peer",
                 **({"note": note_text} if note_text else {}),
+                **({"breakpoint": breakpoint_text} if breakpoint_text else {}),
                 **(
                     {
                         "source_message_id": raw_source_msg_id,
@@ -3819,6 +3855,15 @@ class Life:
             if shared and row.get("chat") != chat:
                 return {"error": "an intention of another chat cannot be changed from here"}
         if op in ("cancel", "drop", "complete"):
+            if op == "complete" and str(request.get("signal_kind") or "").strip().lower() == "transport_receipt":
+                # I3 / G3: Delivery/transport receipt NEVER closes an open commitment!
+                return self.record_commitment_signal(
+                    target_id,
+                    signal_kind="transport_receipt",
+                    breakpoint=request.get("breakpoint"),
+                    evidence=str(request.get("note") or "delivery receipt only"),
+                    chat=chat,
+                )
             was_restored_fired = (in_active is None and in_fired is not None and bool(in_fired.get("_restored")))
             self.intentions = [r for r in self.intentions if r.get("id") != target_id]
             self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
@@ -3856,6 +3901,22 @@ class Life:
                     row["note"] = note_val
                 else:
                     row.pop("note", None)
+            if request.get("breakpoint") is not None:
+                bp_val = str(request["breakpoint"]).strip()
+                if bp_val:
+                    row["breakpoint"] = bp_val
+                else:
+                    row.pop("breakpoint", None)
+            if request.get("visibility") is not None:
+                vis_val = str(request["visibility"]).strip().lower()
+                if vis_val in ("private", "shared"):
+                    row["visibility"] = vis_val
+            if request.get("source_room") is not None:
+                sr_val = str(request["source_room"]).strip().lstrip("#")
+                if sr_val:
+                    row["source_room"] = sr_val
+                else:
+                    row.pop("source_room", None)
             if request.get("status") in ("incubating", "active", "deferred"):
                 row["status"] = str(request["status"])
             if request.get("place") is not None:
@@ -3886,6 +3947,10 @@ class Life:
             return {"error": "intend needs at, in_minutes or after_event"}
         target_place = str(request.get("place") or "").strip() or None
         note_text = str(request.get("note") or "").strip()
+        breakpoint_text = str(request.get("breakpoint") or "").strip()
+        raw_vis = str(request.get("visibility") or "").strip().lower()
+        visibility = raw_vis if raw_vis in ("private", "shared") else "private"
+        source_room = str(request.get("source_room") or "").strip().lstrip("#")
         now_ts = self.clock()
         row = {
             "id": f"i{time.time_ns() % 10**10}",
@@ -3893,8 +3958,11 @@ class Life:
             "kind": kind,
             "status": status,
             "chat": chat,
+            "visibility": visibility,
             **({"others": True} if shared else {}),
             **({"note": note_text} if note_text else {}),
+            **({"breakpoint": breakpoint_text} if breakpoint_text else {}),
+            **({"source_room": source_room} if source_room else {}),
             **({"place": target_place} if target_place else {}),
             **when,
             "created": now_ts,
@@ -3909,6 +3977,154 @@ class Life:
         if when.get("at") is not None and when["at"] <= self.clock() + 0.5 and self.alive and not self.paused:
             self.inbox.put(("tick",))
         return {"intended": row}
+
+    def record_commitment_signal(
+        self,
+        commitment_id: str,
+        *,
+        signal_kind: str,
+        breakpoint: str | None = None,
+        evidence: str | None = None,
+        source_event_id: str | None = None,
+        signal_source: str = "host",
+        authority: str = "own",
+        chat: str = MAIN,
+    ) -> dict:
+        """Apply an external signal (`transport_receipt` vs `goal_completion`) to an open commitment (I3/G3).
+
+        - `transport_receipt`: NEVER closes the commitment, preserves/updates `breakpoint`,
+          keeps `status='active'` (open), logs a `signal_kind='transport_receipt'` row into
+          `ExperienceStream`, and NEVER increments external-goal habit adoption.
+        - `goal_completion`: rejects `signal_source='model_self_report'`, closes the commitment
+          into `_consumed_intentions`, logs a host-verified `signal_kind='goal_completion'` row
+          in `ExperienceStream`, and triggers shadow-habit adoption reconciliation."""
+        target_id = str(commitment_id or "").strip()
+        sig = str(signal_kind or "").strip().lower()
+        sig_src = str(signal_source or "host").strip().lower()
+        if sig not in ("transport_receipt", "goal_completion"):
+            return {"ok": False, "error": "signal_kind must be 'transport_receipt' or 'goal_completion'"}
+        in_active = next((r for r in self.intentions if r.get("id") == target_id), None)
+        in_fired = next((r for r in self._fired_intentions if r.get("id") == target_id), None)
+        row = in_active or in_fired
+        if row is None:
+            return {"ok": False, "error": f"no commitment {target_id!r}"}
+
+        now_ts = float(self.clock())
+        exp_place, exp_trust = self._experience_place_and_trust(chat)
+        ev_text = str(evidence or "").strip()
+        bp_text = str(breakpoint or "").strip()
+        src_ev_id = str(source_event_id or "").strip() or None
+
+        if sig == "transport_receipt":
+            if row not in self.intentions:
+                restored = {k: v for k, v in row.items() if k not in ("at", "after_event", "_restored")}
+                self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
+                self.intentions = [*self.intentions, restored][-INTENTIONS:]
+                row = restored
+            row["status"] = "active"
+            if bp_text:
+                row["breakpoint"] = bp_text
+            seen_receipts = list(row.get("transport_receipt_event_ids") or ())
+            if not src_ev_id or src_ev_id not in seen_receipts:
+                row["transport_receipt_count"] = int(row.get("transport_receipt_count") or 0) + 1
+                if src_ev_id:
+                    seen_receipts.append(src_ev_id)
+                    row["transport_receipt_event_ids"] = seen_receipts[-32:]
+            row["updated"] = now_ts
+            row["touched_at"] = now_ts
+            save(self.identity.directory / "intentions.json", self.intentions)
+            action_row = self.experience.record_self_action(
+                chat=chat,
+                place=exp_place,
+                trust=exp_trust,
+                origin="deliberate",
+                trigger=f"commitment.signal({target_id})",
+                trigger_event={
+                    "kind": "commitment.signal",
+                    "commitment_id": target_id,
+                    "signal_kind": "transport_receipt",
+                    "initiator": "own",
+                    "channel_trust": exp_trust,
+                },
+                status="completed",
+                outcome=ev_text or f"transport receipt for {row.get('what', target_id)} (goal remains open)",
+                signal_kind="transport_receipt",
+                signal_source=sig_src,
+                goal_verified=False,
+                commitment_id=target_id,
+                source_id=src_ev_id,
+                visibility=str(row.get("visibility") or "private"),
+            )
+            return {
+                "ok": False,
+                "closed": False,
+                "status": "open",
+                "reason": "transport_receipt_not_goal_completion",
+                "id": target_id,
+                "signal_kind": "transport_receipt",
+                "breakpoint": row.get("breakpoint"),
+                "transport_receipt_count": int(row.get("transport_receipt_count") or 0),
+                "action_seq": (action_row or {}).get("seq"),
+            }
+
+        # goal_completion path: reject model self-reports fail-closed!
+        if sig_src == "model_self_report":
+            return {
+                "ok": False,
+                "closed": False,
+                "status": "open",
+                "reason": "verbal_self_report_rejected",
+                "id": target_id,
+                "signal_kind": "goal_completion",
+                "breakpoint": row.get("breakpoint"),
+            }
+
+        self.intentions = [r for r in self.intentions if r.get("id") != target_id]
+        self._fired_intentions = [r for r in self._fired_intentions if r.get("id") != target_id]
+        self._consumed_intentions = [
+            *[r for r in self._consumed_intentions if r.get("id") != target_id],
+            {
+                "id": target_id,
+                "chat": row.get("chat") or chat,
+                "closed_by": "goal_completion",
+                "closed_at": now_ts,
+                **({"evidence": ev_text} if ev_text else {}),
+            },
+        ][-64:]
+        self._persist()
+        save(self.identity.directory / "intentions.json", self.intentions)
+        self.chats.record(chat, "intention", op="complete", id=target_id, signal_kind="goal_completion")
+        action_row = self.experience.record_self_action(
+            chat=chat,
+            place=exp_place,
+            trust=exp_trust,
+            origin="deliberate",
+            trigger=f"commitment.signal({target_id})",
+            trigger_event={
+                "kind": "commitment.signal",
+                "commitment_id": target_id,
+                "signal_kind": "goal_completion",
+                "initiator": "owner" if authority == "owner" else "own",
+                "channel_trust": exp_trust,
+            },
+            status="completed",
+            outcome=ev_text or f"goal completed for {row.get('what', target_id)}",
+            signal_kind="goal_completion",
+            signal_source="owner" if authority == "owner" else sig_src,
+            goal_verified=True,
+            commitment_id=target_id,
+            source_id=src_ev_id,
+            visibility=str(row.get("visibility") or "private"),
+        )
+        return {
+            "ok": True,
+            "closed": True,
+            "status": "completed",
+            "id": target_id,
+            "signal_kind": "goal_completion",
+            "action_seq": (action_row or {}).get("seq"),
+            "action_id": (action_row or {}).get("action_id"),
+        }
 
     def _resolve_place_id(self, name: str | None) -> str | None:
         raw = str(name or "").strip()
@@ -7444,6 +7660,14 @@ class Life:
                     "error": str(error),
                     **self._tree_error_hints(),
                 }
+        if op == "promote":
+            target_cand = str(request.get("target") or request.get("name") or "").strip()
+            return self.maintenance.promote_shadow_candidate(
+                target_cand,
+                authority=authority,
+                confirm=(authority == "owner"),
+                chat=chat,
+            )
         try:
             row = self.tree.evolve(
                 authority=authority,
@@ -7461,6 +7685,7 @@ class Life:
                 kind=request.get("kind"),
                 policy=request.get("policy"),
                 decorator=request.get("decorator"),
+                stage=request.get("stage"),
                 ops=request.get("ops"),
                 skills=skills_map,
                 places=places_map,
@@ -8013,6 +8238,19 @@ class Life:
                     else:
                         out_detail = raw_reason or (f"skill output (unverified data): {raw_result}" if raw_result else end_state)
                     trigger_label = self._format_trigger_label(event, taken)
+                    fired_node = str((taken or {}).get("node") or "")
+                    first_fire_prov = (
+                        self.tree.consume_first_fire_provenance(fired_node)
+                        if fired_node
+                        else None
+                    )
+                    if first_fire_prov is not None:
+                        if hasattr(self, "maintenance") and self.maintenance is not None:
+                            self.maintenance.mark_candidate_first_fire_reported(
+                                first_fire_prov.get("promoted_from") or ""
+                            )
+                        if isinstance(outcome, dict):
+                            outcome["first_fire_provenance"] = first_fire_prov
                     self.experience.record_self_action(
                         chat=chat,
                         place=exp_place,
@@ -8020,11 +8258,13 @@ class Life:
                         origin="habit",
                         trigger=trigger_label,
                         trigger_event=self._compact_trigger_event(event, taken=taken, summary=trigger_label),
-                        branch=str((taken or {}).get("node") or "") or None,
+                        branch=fired_node or None,
                         skill=name,
                         tool_args=args if isinstance(args, dict) and args else None,
                         status="completed" if end_state == "done" else "failed",
                         outcome=out_detail,
+                        source_event_seqs=(first_fire_prov.get("source_event_seqs") if first_fire_prov else None),
+                        first_fire_provenance=first_fire_prov,
                     )
                 except Exception:
                     pass

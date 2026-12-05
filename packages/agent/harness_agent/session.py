@@ -301,20 +301,22 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "intend": (
-        "Manage persistent open loops, threads, ideas, and scheduled intentions (op='add'|'update'|'complete'|'drop'|'cancel'; status='incubating'|'active'|'deferred'; kind='thread'|'idea'|'act'|'practice'; optional place, note).",
+        "Manage persistent open loops, threads, ideas, and scheduled intentions (op='add'|'update'|'complete'|'drop'|'cancel').",
         {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["add", "update", "complete", "drop", "cancel"], "description": "Operation (default 'add')."},
-                "what": {"type": "string", "description": "Open thread, thought, idea, or thing to do."},
-                "note": {"type": "string", "description": "Optional brief note or current judgment on this thread."},
-                "at": {"type": "string", "description": "Due time as HH:MM or ISO-8601 timestamp."},
-                "in_minutes": {"type": "number", "description": "Relative delay in minutes."},
-                "after_event": {"type": "string", "description": "Event kind that triggers this intention."},
-                "kind": {"type": "string", "enum": ["thread", "idea", "act", "practice"], "description": "Kind (use 'thread' for ongoing thoughts/open loops, 'idea' for incubating ideas, 'act' for concrete tasks)."},
+                "what": {"type": "string", "description": "Open thread, idea, or commitment."},
+                "note": {"type": "string", "description": "Brief note or judgment."},
+                "breakpoint": {"type": "string", "description": "Resumable breakpoint context."},
+                "visibility": {"type": "string", "enum": ["private", "shared"], "description": "Exposure scope ('private' default)."},
+                "at": {"type": "string", "description": "Due time (HH:MM or ISO-8601)."},
+                "in_minutes": {"type": "number", "description": "Delay in minutes."},
+                "after_event": {"type": "string", "description": "Triggering event kind."},
+                "kind": {"type": "string", "enum": ["thread", "idea", "act", "practice"], "description": "Intention kind."},
                 "status": {"type": "string", "enum": ["incubating", "active", "deferred"], "description": "Lifecycle state."},
-                "place": {"type": "string", "description": "Optional target connected place ID."},
-                "id": {"type": "string", "description": "Intention/thread ID (for update/complete/drop/cancel)."},
+                "place": {"type": "string", "description": "Target place ID."},
+                "id": {"type": "string", "description": "Intention ID (update/complete/drop/cancel)."},
             },
             "additionalProperties": False,
         },
@@ -579,6 +581,10 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
             "note": {
                 "type": "string",
                 "description": "Optional context or source message reference (e.g. room seq/id).",
+            },
+            "breakpoint": {
+                "type": "string",
+                "description": "Optional resumable breakpoint for this shared-room commitment.",
             },
             "source_message_id": {
                 "type": "string",
@@ -3052,8 +3058,42 @@ class Session:
         from harness.runtime.decision.model import is_context_overflow, parse_context_overflow_limit
         from harness.sdk import saved_conversation
 
+        def _acquire_turn_lock_bounded(total_budget: float = 0.5):
+            """Acquire `.turn.lock` using bounded backoff slices within `total_budget` seconds (C6).
+            Returns `(lock_ctx_or_None, wait_seconds, attempts)`."""
+            started = time.monotonic()
+            deadline = started + float(total_budget)
+            attempts = 0
+            for slice_budget in (0.05, 0.10, 0.15, 0.20):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 and attempts > 0:
+                    break
+                attempts += 1
+                try:
+                    cand_ctx = file_lock(
+                        self.directory / ".turn.lock",
+                        blocking=True,
+                        timeout=max(0.01, min(slice_budget, max(0.01, remaining))),
+                    )
+                    cand_ctx.__enter__()
+                    return cand_ctx, round(max(0.0, time.monotonic() - started), 4), attempts
+                except (BlockingIOError, TimeoutError):
+                    continue
+            return None, round(max(0.0, time.monotonic() - started), 4), attempts
+
         # Phase 1 (brief lock): snapshot prefix/tail and handle native ACP compaction.
-        with file_lock(self.directory / ".turn.lock", blocking=False):
+        p1_lock, p1_wait, p1_attempts = _acquire_turn_lock_bounded(0.5)
+        if p1_lock is None:
+            return {
+                "compacted": False,
+                "messages": 0,
+                "summary": "",
+                "discarded_concurrent_turn": True,
+                "discard_reason": "turn_lock_timeout",
+                "lock_wait_seconds": p1_wait,
+                "lock_attempts": p1_attempts,
+            }
+        try:
             self._open()
             kept = saved_conversation(self.run_dir)
             messages = list((self._task_run.messages if self._task_run is not None else None)
@@ -3124,6 +3164,8 @@ class Session:
                         "summary": summary,
                         **({"native": True} if compacted.get("native") else {}),
                     }
+        finally:
+            p1_lock.__exit__(None, None, None)
 
         # Phase 2 (UNLOCKED): run slow model summarization without holding `.turn.lock` so
         # incoming owner turns execute immediately with zero lock contention.
@@ -3192,23 +3234,34 @@ class Session:
             # Stopped during the summary call: the history stays as it was.
             raise Interrupted(self.stopping)
 
-        # Phase 3 (brief prefix-preserving CAS commit lock): wait briefly for any active turn
-        # to release `.turn.lock`, then verify the summarized prefix `cur_messages[:cut]` is
-        # still byte-identical to `prefix_sha`. If concurrent owner turns only appended new
-        # messages after `cut`, splice the summary ahead of `cur_messages[cut:]` (preserving
-        # every newly appended message while preventing CAS starvation under continuous traffic).
-        # Discard only if the summarized prefix itself was mutated, rewound, or already compacted.
-        try:
-            lock_ctx = file_lock(self.directory / ".turn.lock", blocking=True, timeout=0.5)
-            lock_ctx.__enter__()
-        except (BlockingIOError, TimeoutError):
-            return {"compacted": False, "messages": 0, "summary": "", "discarded_concurrent_turn": True}
+        # Phase 3 (brief prefix-preserving CAS commit lock with bounded backoff, C6):
+        # retry `.turn.lock` acquisition with bounded slices within the 0.5s budget so transient
+        # turn contention resolves cleanly while exposing structured wait/attempt observability.
+        lock_ctx, lock_wait_seconds, lock_attempts = _acquire_turn_lock_bounded(0.5)
+        if lock_ctx is None:
+            return {
+                "compacted": False,
+                "messages": 0,
+                "summary": "",
+                "discarded_concurrent_turn": True,
+                "discard_reason": "turn_lock_timeout",
+                "lock_wait_seconds": lock_wait_seconds,
+                "lock_attempts": lock_attempts,
+            }
         try:
             cur_kept = saved_conversation(self.run_dir)
             cur_messages = list((self._task_run.messages if self._task_run is not None else None)
                                 or (cur_kept or {}).get("messages") or self.state.get("messages") or ())
             if len(cur_messages) < pre_msg_count or sha256(cur_messages[:cut]) != prefix_sha:
-                return {"compacted": False, "messages": 0, "summary": "", "discarded_concurrent_turn": True}
+                return {
+                    "compacted": False,
+                    "messages": 0,
+                    "summary": "",
+                    "discarded_concurrent_turn": True,
+                    "discard_reason": "prefix_mutated",
+                    "lock_wait_seconds": lock_wait_seconds,
+                    "lock_attempts": lock_attempts,
+                }
             new_tail = list(cur_messages[cut:])
             self.state["summary"] = summary
             self._event("compacted", source_sha256=prefix_sha, summary=summary, messages=len(prefix),

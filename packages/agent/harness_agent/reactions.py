@@ -67,6 +67,7 @@ ANSWERS = ("skill", "inject", "wake", "stop", "remind", "nothing")
 NOTIFY_KINDS = ("approval", "limit", "failed", "login")
 EVIDENCE = ("builtin", "owner", "proposed", "own_test", "replayed", "effective")
 EVIDENCE_RANK = {"proposed": 0, "own_test": 1, "replayed": 2, "effective": 3}
+HABIT_STAGES = ("proposed", "shadow", "active")
 
 # Stateless read-only context providers P_ctx (0 token unless assembled by an `inject` leaf).
 CONTEXT_PROVIDERS = (
@@ -971,6 +972,7 @@ class Tree:
         self._batch_paths: set[str] = set()
         self._batch_messages: list[str] = []
         self._batch_author = "agent"
+        self._stats_fingerprint: tuple[bool, int, int, str] | None = None
         self.lit: list[str] = []
         self.git = TreeGitRepo(self.repo_dir)
 
@@ -1011,6 +1013,7 @@ class Tree:
             clone._batch_paths = set()
             clone._batch_messages = []
             clone._batch_author = "agent"
+            clone._stats_fingerprint = None
             clone.lit = []
             clone.git = None
             clone._in_memory = True
@@ -1038,7 +1041,19 @@ class Tree:
 
     # ── Storage & Native Git Reloading ──
 
+    def _stats_disk_fingerprint(self) -> tuple[bool, int, int, str]:
+        """Return a deterministic content+stat fingerprint of `tree-stats.json` (or absent sentinel)
+        so `_reload_from_disk` detects external rollbacks, edits, or deletions of `tree-stats.json`."""
+        try:
+            st = self.stats_path.stat()
+            raw = self.stats_path.read_bytes()
+        except OSError:
+            return (False, 0, 0, "")
+        import hashlib
+        return (True, int(st.st_size), int(st.st_mtime_ns), hashlib.sha256(raw).hexdigest()[:16])
+
     def _load_stats(self) -> dict[str, dict[str, Any]]:
+        self._stats_fingerprint = self._stats_disk_fingerprint()
         raw = read(self.stats_path, None)
         if isinstance(raw, dict):
             raw_cds = raw.get("cooldowns")
@@ -1105,6 +1120,7 @@ class Tree:
             self.stats_path,
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         )
+        self._stats_fingerprint = self._stats_disk_fingerprint()
 
     def _node_stats(self, name: str) -> dict[str, Any]:
         st = self._stats.get(name)
@@ -1152,7 +1168,81 @@ class Tree:
             row["evidence"] = "owner"
         else:
             row["evidence"] = "proposed"
+        raw_stage = str(raw_node.get("stage") or "").strip().lower()
+        row["stage"] = raw_stage if raw_stage in ("proposed", "shadow") else "active"
+        if st.get("promoted_from"):
+            row["promoted_from"] = st["promoted_from"]
+        if st.get("promoted_by"):
+            row["promoted_by"] = st["promoted_by"]
+        if st.get("source_event_seqs"):
+            row["source_event_seqs"] = list(st["source_event_seqs"])
+        if "first_fire_reported" in st:
+            row["first_fire_reported"] = bool(st["first_fire_reported"])
         return row
+
+    def mark_promoted_provenance(
+        self,
+        name: str,
+        *,
+        promoted_from: str,
+        promoted_by: str,
+        source_event_seqs: list[int] | tuple[int, ...] = (),
+    ) -> None:
+        """Persist provenance metadata for a newly promoted habit so its first fire carries
+        concise origin + source_event_seqs attribution (I5)."""
+        with self._lock:
+            st = self._node_stats(name)
+            st["promoted_from"] = str(promoted_from)
+            st["promoted_by"] = str(promoted_by)
+            st["source_event_seqs"] = [int(s) for s in source_event_seqs if isinstance(s, int) and s > 0]
+            st["first_fire_reported"] = False
+            st["promoted_at"] = time.time()
+            node = self.node(name)
+            if node is not None:
+                node["promoted_from"] = st["promoted_from"]
+                node["promoted_by"] = st["promoted_by"]
+                node["source_event_seqs"] = list(st["source_event_seqs"])
+                node["first_fire_reported"] = False
+            self._save_stats()
+
+    def consume_first_fire_provenance(self, name: str) -> dict[str, Any] | None:
+        """Idempotently consume first-fire provenance on a newly promoted habit (I5).
+        Returns concise provenance metadata on the very first fire and persists
+        `first_fire_reported=True` in `tree-stats.json`; returns `None` on all subsequent fires."""
+        with self._lock:
+            st = self._stats.get(name)
+            node = self.node(name)
+            origin = (node.get("origin") or {}) if isinstance(node, dict) else {}
+            promoted_from = str(
+                (st.get("promoted_from") if isinstance(st, dict) else None)
+                or origin.get("promoted_from")
+                or ""
+            ).strip()
+            if not promoted_from:
+                return None
+            if isinstance(st, dict) and st.get("first_fire_reported") is True:
+                return None
+            st = self._node_stats(name)
+            promoted_by = str(st.get("promoted_by") or origin.get("promoted_by") or "goal_completion").strip()
+            raw_seqs = st.get("source_event_seqs") or origin.get("source_event_seqs") or []
+            seqs = [int(s) for s in raw_seqs if isinstance(s, int) and s > 0]
+            st["promoted_from"] = promoted_from
+            st["promoted_by"] = promoted_by
+            st["source_event_seqs"] = seqs
+            st["first_fire_reported"] = True
+            st["first_fired_at"] = time.time()
+            if isinstance(node, dict):
+                node["first_fire_reported"] = True
+            self._save_stats()
+            seq_str = ",".join(str(s) for s in seqs)
+            tag = f"origin={promoted_from} ({promoted_by})" + (f" seqs=[{seq_str}]" if seq_str else "")
+            return {
+                "node": name,
+                "promoted_from": promoted_from,
+                "promoted_by": promoted_by,
+                "source_event_seqs": seqs,
+                "tag": tag,
+            }
 
     def _reload_from_disk(self) -> None:
         if getattr(self, "_in_memory", False):
@@ -1173,17 +1263,37 @@ class Tree:
                     from .migration import _recover_pending_upgrade_locked
 
                     _recover_pending_upgrade_locked(self.identity.directory)
+                prev_data = getattr(self, "data", None)
+                prev_head = str(prev_data.get("head") or "") if isinstance(prev_data, dict) else ""
+                prev_branch = str(prev_data.get("branch") or "") if isinstance(prev_data, dict) else ""
+                disk_branch = self.git.current_branch()
+                disk_head = self.git.head_sha()
+                disk_stats_fp = self._stats_disk_fingerprint()
+                external_stats_changed = (
+                    self._stats_fingerprint is not None and disk_stats_fp != self._stats_fingerprint
+                )
+                external_git_changed = (
+                    (bool(prev_head) and bool(disk_head) and disk_head != prev_head)
+                    or (bool(prev_branch) and bool(disk_branch) and disk_branch != prev_branch)
+                )
+                reloaded_stats = False
+                if external_stats_changed or external_git_changed:
+                    self._cooldowns = {}
+                    self._stats = self._load_stats()
+                    reloaded_stats = True
                 manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
                 self._manifest = manifest
                 merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
                 self.data = {
                     "format": FORMAT,
                     "root": manifest.get("root", "root"),
-                    "branch": self.git.current_branch(),
-                    "head": self.git.head_sha(),
+                    "branch": disk_branch,
+                    "head": disk_head,
                     "nodes": merged,
                 }
                 self._build()
+                if reloaded_stats:
+                    self._seed_missing_situation_cooldowns()
 
     @contextmanager
     def _mutation_lock(self, *, sync_disk: bool = True):
@@ -1722,6 +1832,9 @@ class Tree:
     ) -> str:
         name = node["name"]
         if not node.get("enabled", True):
+            self._halt_subtree(name, halted_out, on_halt)
+            return FAILURE
+        if str(node.get("stage") or "active").strip().lower() in ("proposed", "shadow"):
             self._halt_subtree(name, halted_out, on_halt)
             return FAILURE
 
@@ -2794,6 +2907,8 @@ class Tree:
         kind: str | None = None,
         policy: str | None = None,
         decorator: dict | None = None,
+        stage: str | None = None,
+        l4_verified_promotion: bool = False,
         ops: list[dict[str, Any]] | None = None,
         skills=None,
         places=None,
@@ -2860,6 +2975,7 @@ class Tree:
                     kind=eff_kind,
                     policy=policy,
                     decorator=checked_dec,
+                    stage=stage,
                     authority=authority,
                     origin=node_origin or None,
                 )
@@ -2883,6 +2999,8 @@ class Tree:
                     kind=kind,
                     policy=policy,
                     decorator=new_dec if decorator is not None else None,
+                    stage=stage,
+                    l4_verified_promotion=l4_verified_promotion,
                     authority=authority,
                 )
             if op == "move":
@@ -2909,6 +3027,7 @@ class Tree:
         kind: str | None = None,
         policy: str | None = None,
         decorator: dict | None = None,
+        stage: str | None = None,
         invariant: str = "soft",
         authority: str = "owner",
         evidence: str | None = None,
@@ -2941,6 +3060,12 @@ class Tree:
             eff_parent, eff_order = self._resolve_parent_and_order(
                 parent=raw_parent, before=before, after=after, order=order, do=do, authority=authority,
             )
+            eff_stage: str | None = None
+            if stage is not None:
+                s = str(stage).strip().lower()
+                if s not in HABIT_STAGES:
+                    raise ValueError(f"stage must be one of {', '.join(HABIT_STAGES)}")
+                eff_stage = s
             node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
             candidate = _canonical_node_payload({
                 "name": name,
@@ -2949,6 +3074,7 @@ class Tree:
                 "kind": eff_kind,
                 **({"policy": eff_policy} if eff_policy else {}),
                 **({"decorator": dec} if dec else {}),
+                **({"stage": eff_stage} if eff_stage in ("proposed", "shadow") else {}),
                 "invariant": invariant,
                 "enabled": True,
                 "about": about or name,
@@ -3085,9 +3211,11 @@ class Tree:
         kind: str | None = None,
         policy: str | None = None,
         decorator: dict | None = None,
+        stage: str | None = None,
+        l4_verified_promotion: bool = False,
         authority: str = "owner",
     ) -> dict[str, Any]:
-        """Update a node's description, condition, action, composite kind, or decorator."""
+        """Update a node's description, condition, action, composite kind, decorator, or maturation stage."""
         with self._mutation_lock(sync_disk=True):
             node = self.node(name)
             if node is None:
@@ -3095,6 +3223,21 @@ class Tree:
             if node.get("invariant") == "hard" and (when is not None or do is not None or kind is not None):
                 raise ValueError("a hard invariant node's condition, kind, and action cannot be changed")
             updated = _canonical_node_payload(node)
+            if stage is not None:
+                s = str(stage).strip().lower()
+                if s not in HABIT_STAGES:
+                    raise ValueError(f"stage must be one of {', '.join(HABIT_STAGES)}")
+                cur_stage = str(node.get("stage") or "active").strip().lower()
+                if cur_stage in ("proposed", "shadow") and s == "active":
+                    if authority != "owner" and not l4_verified_promotion:
+                        raise ValueError(
+                            f"cannot self-promote {cur_stage} habit {name!r} to active without "
+                            "host-verified goal_completion adoptions or owner confirmation"
+                        )
+                if s in ("proposed", "shadow"):
+                    updated["stage"] = s
+                else:
+                    updated.pop("stage", None)
             if about is not None:
                 updated["about"] = str(about).strip() or name
             if kind is not None:

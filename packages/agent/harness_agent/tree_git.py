@@ -206,6 +206,9 @@ def _canonical_node_payload(node: dict[str, Any]) -> dict[str, Any]:
         out["decorator"] = deepcopy(node["decorator"])
     if node.get("origin"):
         out["origin"] = deepcopy(node["origin"])
+    stage = str(node.get("stage") or "").strip().lower()
+    if stage in ("proposed", "shadow"):
+        out["stage"] = stage
     return out
 
 
