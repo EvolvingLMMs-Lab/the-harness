@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -1107,9 +1108,34 @@ def _assert_confined_ancestors(
         raise RuntimeError(f"refusing to operate outside identity directory: {clean_rel!r}")
 
 
+_IMMUTABLE_GIT_OBJECT_RE = re.compile(
+    r"objects/[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})"
+    r"|objects/pack/pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|rev|bitmap)"
+)
+_HARDLINK_COMPAT_GIT_INFO_RELS = frozenset({
+    "objects/info/packs",
+    "objects/info/commit-graph",
+})
+_FORBIDDEN_NON_SELF_CONTAINED_GIT_RELS = (
+    "commondir",
+    "objects/info/alternates",
+    "objects/info/http-alternates",
+)
+
+
+def _is_hardlink_allowed_git_rel(rel_in_git: str) -> bool:
+    """Return True ONLY for Git's strictly immutable object/pack files (exact SHA-1/SHA-256 hex
+    lengths) and the two exact `git clone --local` hardlinked info files (`objects/info/packs`,
+    `objects/info/commit-graph`) that Git replaces via lockfile+rename (Option A / W4)."""
+    return rel_in_git in _HARDLINK_COMPAT_GIT_INFO_RELS or bool(
+        _IMMUTABLE_GIT_OBJECT_RE.fullmatch(rel_in_git)
+    )
+
+
 def _assert_subtree_no_links(identity_root: Path, identity_dir: Path, root_dir: Path) -> None:
-    """Fail closed if any descendant directory or file under `root_dir` is a symlink, Windows
-    directory junction, or resolves outside `identity_root` (W1/W2/W3)."""
+    """Fail closed if any descendant directory or file under `root_dir` (`tree/.git`) is a symlink,
+    Windows directory junction, resolves outside `identity_root`, or is a hardlinked regular file
+    (`st_nlink > 1`) outside `_is_hardlink_allowed_git_rel` (W1-W4)."""
     stack = [root_dir]
     while stack:
         cur = stack.pop()
@@ -1127,16 +1153,40 @@ def _assert_subtree_no_links(identity_root: Path, identity_dir: Path, root_dir: 
                     "refusing to traverse symlink/junction inside identity directory: "
                     f"{p.relative_to(identity_dir).as_posix()!r}"
                 )
+            try:
+                resolved = p.resolve(strict=False)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"cannot resolve path inside identity directory: {p.relative_to(identity_dir).as_posix()!r}: {exc}"
+                ) from exc
+            if not resolved.is_relative_to(identity_root):
+                raise RuntimeError(
+                    f"refusing to operate outside identity directory: {p.relative_to(identity_dir).as_posix()!r}"
+                )
             if entry.is_dir(follow_symlinks=False):
                 stack.append(p)
+            elif entry.is_file(follow_symlinks=False):
+                try:
+                    st = os.lstat(p)
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"cannot stat {p.relative_to(identity_dir).as_posix()!r}: {exc}"
+                    ) from exc
+                if st.st_nlink > 1:
+                    rel_in_root = p.relative_to(root_dir).as_posix()
+                    if not _is_hardlink_allowed_git_rel(rel_in_root):
+                        raise RuntimeError(
+                            "refusing hardlinked mutable git file inside identity directory: "
+                            f"{p.relative_to(identity_dir).as_posix()!r} (st_nlink={st.st_nlink})"
+                        )
 
 
 def _assert_worktree_confined(identity_dir: Path, files_map: dict[str, str]) -> Path:
     """Verify `tree`, `tree/.git` (including internal git directories/files), `tree/nodes`,
     `backups`, and every target ancestor in `files_map` are confined strictly inside
-    `identity_dir` with zero symlink/junction/gitfile escapes.
+    `identity_dir` with zero symlink/junction/gitfile/non-self-contained escapes.
     Must run BEFORE any disk-writing Git operation (`reset`, `create_tag`, `commit_all`),
-    pre-rollback snapshot creation, or `mkdir` (Z4b / Z4j / Z5 / W1-W3)."""
+    pre-rollback snapshot creation, or `mkdir` (Z4b / Z4j / Z5 / W1-W5)."""
     identity_root = identity_dir.resolve()
     for dir_rel in ("tree", "tree/.git", "tree/nodes", "backups"):
         _assert_confined_ancestors(identity_root, identity_dir, dir_rel, check_self=True)
@@ -1144,12 +1194,14 @@ def _assert_worktree_confined(identity_dir: Path, files_map: dict[str, str]) -> 
     if git_dir.exists():
         if not git_dir.is_dir():
             raise RuntimeError("refusing to use non-directory gitfile at 'tree/.git'")
+        for forbidden_rel in _FORBIDDEN_NON_SELF_CONTAINED_GIT_RELS:
+            fp = git_dir / forbidden_rel
+            if fp.exists() or os.path.islink(fp) or _is_windows_junction(fp):
+                raise RuntimeError(
+                    f"refusing non-self-contained git repository with 'tree/.git/{forbidden_rel}'; "
+                    "migration requires a self-contained tree/.git directory"
+                )
         _assert_subtree_no_links(identity_root, identity_dir, git_dir)
-        commondir = git_dir / "commondir"
-        if commondir.is_file():
-            raw_cd = commondir.read_text(encoding="utf-8", errors="replace").strip()
-            if raw_cd and not (git_dir / raw_cd).resolve(strict=False).is_relative_to(identity_root):
-                raise RuntimeError("refusing to traverse external git commondir outside identity directory")
     for rel in files_map:
         _assert_confined_ancestors(identity_root, identity_dir, rel, check_self=False)
     return identity_root

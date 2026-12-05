@@ -2547,6 +2547,152 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
                     migration.rollback(Identity(ident.id), bid, force=force_flag)
                 self.assertEqual(_whole_snapshot(od), before, f"{tag}: rollback wrote outside identity_dir")
 
+        # Astra seq 930 / Opus probe: internal `tree/.git/commondir` pointing to a real shared
+        # git common dir inside `identity_dir` whose `refs` or `objects` is a junction/symlink to
+        # outside `od` must be rejected unconditionally across upgrade(), rollback(force=False),
+        # and rollback(force=True), even while `git` itself sees the repo and backup tag as valid.
+        def _wire_internal_commondir(g: Path, shared: Path, od: Path, sub: str) -> None:
+            shutil.copytree(g, shared)
+            shutil.move(str(shared / sub), str(od))
+            self.assertTrue(_mk_dir_link(shared / sub, od))
+            (g / "commondir").write_text("../../shared_git\n", encoding="utf-8")
+
+        for sub in ("refs", "objects"):
+            ident_u = self._make_legacy_identity(f"w-commondir-up-{sub}")
+            g_u = ident_u.directory / "tree" / ".git"
+            shared_u = ident_u.directory / "shared_git"
+            od_u = self.root / f"outside_commondir_up_{sub}"
+            _wire_internal_commondir(g_u, shared_u, od_u, sub)
+            before_u = _whole_snapshot(od_u)
+            with self.assertRaises(RuntimeError) as ctx_u:
+                migration.upgrade(Identity(ident_u.id), dry_run=False)
+            self.assertIn("commondir", str(ctx_u.exception).lower())
+            self.assertEqual(_whole_snapshot(od_u), before_u, f"commondir upgrade/{sub} wrote outside")
+
+            for force_flag in (False, True):
+                ident_r = self._make_legacy_identity(f"w-commondir-rb-{sub}-{'f' if force_flag else 'p'}")
+                up_r = migration.upgrade(ident_r, dry_run=False)
+                bid_r = up_r["backup_id"]
+                g_r = ident_r.directory / "tree" / ".git"
+                shared_r = ident_r.directory / "shared_git"
+                od_r = self.root / f"outside_commondir_rb_{sub}_{'f' if force_flag else 'p'}"
+                _wire_internal_commondir(g_r, shared_r, od_r, sub)
+                tags = subprocess.run(
+                    ["git", "-C", str(ident_r.directory / "tree"), "tag", "-l"],
+                    capture_output=True,
+                    text=True,
+                ).stdout.split()
+                self.assertTrue(any(bid_r in t for t in tags), f"expected valid commondir layout to see tag {bid_r}")
+                before_r = _whole_snapshot(od_r)
+                with self.assertRaises(RuntimeError) as ctx_r:
+                    migration.rollback(Identity(ident_r.id), bid_r, force=force_flag)
+                self.assertIn("commondir", str(ctx_r.exception).lower())
+                self.assertEqual(_whole_snapshot(od_r), before_r, f"commondir rollback/{sub}/force={force_flag} wrote outside")
+
+        # Option A (Astra seq 945 / Opus seq 946 / DeepSeek seq 947 / Opus seq 948):
+        # 1. Non-self-contained Git pointers (`objects/info/alternates` and `objects/info/http-alternates`)
+        #    are unconditionally rejected even when `st_nlink == 1`.
+        for alt_rel in ("objects/info/alternates", "objects/info/http-alternates"):
+            ident_au = self._make_legacy_identity(f"w5-alt-up-{Path(alt_rel).name}")
+            alt_p = ident_au.directory / "tree" / ".git" / alt_rel
+            alt_p.parent.mkdir(parents=True, exist_ok=True)
+            alt_p.write_text((self.root / "outside_alt_objects").as_posix() + "\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx_au:
+                migration.upgrade(Identity(ident_au.id), dry_run=False)
+            self.assertIn(alt_rel, str(ctx_au.exception))
+
+            ident_ar = self._make_legacy_identity(f"w5-alt-rb-{Path(alt_rel).name}")
+            up_ar = migration.upgrade(ident_ar, dry_run=False)
+            alt_pr = ident_ar.directory / "tree" / ".git" / alt_rel
+            alt_pr.parent.mkdir(parents=True, exist_ok=True)
+            alt_pr.write_text((self.root / "outside_alt_objects").as_posix() + "\n", encoding="utf-8")
+            for force_flag in (False, True):
+                with self.assertRaises(RuntimeError) as ctx_ar:
+                    migration.rollback(Identity(ident_ar.id), up_ar["backup_id"], force=force_flag)
+                self.assertIn(alt_rel, str(ctx_ar.exception))
+
+        # 2. Hardlinked mutable/non-whitelisted files inside `tree/.git` must fail closed across
+        #    upgrade(), rollback(force=False), and rollback(force=True) with external target untouched:
+        #    `logs/HEAD`, `objects/info/sentinel`, intermediate-length loose objects (39 & 63 hex),
+        #    and intermediate-length pack files (41 & 65 hex).
+        w4_hardlink_rels = (
+            ("logs-head", "logs/HEAD"),
+            ("info-sentinel", "objects/info/sentinel"),
+            ("loose-39", "objects/aa/" + ("a" * 39)),
+            ("loose-63", "objects/bb/" + ("b" * 63)),
+            ("pack-41", "objects/pack/pack-" + ("c" * 41) + ".pack"),
+            ("pack-65", "objects/pack/pack-" + ("d" * 65) + ".pack"),
+        )
+        for slug, rel_git in w4_hardlink_rels:
+            ident_hu = self._make_legacy_identity(f"w4-up-{slug}")
+            g_hu = ident_hu.directory / "tree" / ".git"
+            target_hu = g_hu / rel_git
+            target_hu.parent.mkdir(parents=True, exist_ok=True)
+            ext_hu = self.root / f"ext_w4_up_{slug}.txt"
+            if target_hu.exists():
+                ext_hu.write_bytes(target_hu.read_bytes())
+                target_hu.unlink()
+            else:
+                ext_hu.write_bytes(b"OUTSIDE-W4-MUST-NOT-CHANGE\n")
+            os.link(ext_hu, target_hu)
+            before_hu = ext_hu.read_bytes()
+            with self.assertRaises(RuntimeError) as ctx_hu:
+                migration.upgrade(Identity(ident_hu.id), dry_run=False)
+            self.assertIn("hardlinked", str(ctx_hu.exception).lower())
+            self.assertEqual(ext_hu.read_bytes(), before_hu)
+
+            ident_hr = self._make_legacy_identity(f"w4-rb-{slug}")
+            up_hr = migration.upgrade(ident_hr, dry_run=False)
+            bid_hr = up_hr["backup_id"]
+            g_hr = ident_hr.directory / "tree" / ".git"
+            target_hr = g_hr / rel_git
+            target_hr.parent.mkdir(parents=True, exist_ok=True)
+            ext_hr = self.root / f"ext_w4_rb_{slug}.txt"
+            if target_hr.exists():
+                ext_hr.write_bytes(target_hr.read_bytes())
+                target_hr.unlink()
+            else:
+                ext_hr.write_bytes(b"OUTSIDE-W4-MUST-NOT-CHANGE\n")
+            os.link(ext_hr, target_hr)
+            before_hr = ext_hr.read_bytes()
+            for force_flag in (False, True):
+                with self.assertRaises(RuntimeError) as ctx_hr:
+                    migration.rollback(Identity(ident_hr.id), bid_hr, force=force_flag)
+                self.assertIn("hardlinked", str(ctx_hr.exception).lower())
+                self.assertEqual(ext_hr.read_bytes(), before_hr)
+
+        # 3. Positive control: real `git clone --local` from a packed legacy repo with
+        #    `objects/info/packs` and `objects/info/commit-graph`. Verify hardlinks are shared
+        #    with source (samefile & st_nlink >= 2), upgrade + plain rollback + force rollback
+        #    all succeed, and source repo's packs & commit-graph SHA-256 remain identical.
+        src_ident = self._make_legacy_identity("w4-local-clone-src")
+        src_tree = src_ident.directory / "tree"
+        subprocess.run(["git", "-C", str(src_tree), "repack", "-ad"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(src_tree), "update-server-info"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(src_tree), "commit-graph", "write", "--reachable"], check=True, capture_output=True)
+        clone_ident = Identity("w4-local-clone-dst")
+        clone_ident.directory.mkdir(parents=True, exist_ok=True)
+        clone_tree = clone_ident.directory / "tree"
+        subprocess.run(["git", "clone", "--local", str(src_tree), str(clone_tree)], check=True, capture_output=True)
+        src_info_before: dict[str, str] = {}
+        for info_rel in ("objects/info/packs", "objects/info/commit-graph"):
+            sp = src_tree / ".git" / info_rel
+            cp = clone_tree / ".git" / info_rel
+            self.assertTrue(sp.is_file() and cp.is_file(), f"missing {info_rel}")
+            self.assertTrue(os.path.samefile(sp, cp), f"expected {info_rel} to share hardlink with source")
+            self.assertGreaterEqual(os.lstat(cp).st_nlink, 2)
+            src_info_before[info_rel] = hashlib.sha256(sp.read_bytes()).hexdigest()
+        up_cl = migration.upgrade(clone_ident, dry_run=False)
+        self.assertTrue(up_cl["ok"] and up_cl["changed"])
+        rb_cl_plain = migration.rollback(Identity(clone_ident.id), up_cl["backup_id"], force=False)
+        self.assertTrue(rb_cl_plain["ok"])
+        up_cl2 = migration.upgrade(Identity(clone_ident.id), dry_run=False)
+        rb_cl_force = migration.rollback(Identity(clone_ident.id), up_cl2["backup_id"], force=True)
+        self.assertTrue(rb_cl_force["ok"])
+        for info_rel, expected_sha in src_info_before.items():
+            sp = src_tree / ".git" / info_rel
+            self.assertEqual(hashlib.sha256(sp.read_bytes()).hexdigest(), expected_sha, f"source {info_rel} changed")
+
 
 if __name__ == "__main__":
     import unittest
