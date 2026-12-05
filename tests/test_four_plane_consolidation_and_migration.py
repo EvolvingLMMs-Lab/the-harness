@@ -2388,6 +2388,165 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
                     )
             self.assertEqual(_outside_state(od), before)
 
+    def test_35_upgrade_exception_confinement_z5_and_preserve_local_autocrlf_z6(self):
+        """Astra seq 904 + Opus v12 (Z5, Z6):
+        1. Z5: If `tree/` is replaced with a Windows directory junction (or POSIX symlink) pointing
+           to an external directory `od` (with `nodes/` deleted) before `upgrade()`'s exception
+           recovery runs, recovery fails closed BEFORE `git reset` and leaves `od` (including `.git`
+           and directory paths) byte-for-byte unchanged with `.upgrade-pending.json` preserved.
+        2. Z6: Neither `upgrade()`, `rollback(force=False/True)`, startup crash recovery, nor
+           `upgrade()` exception recovery ever modifies local `core.autocrlf` (`input`, `false`, or
+           unset in `.git/config`), and the restored worktree stays clean."""
+        import hashlib
+        import shutil
+        import subprocess
+        from unittest import mock
+
+        def _whole_snapshot(d: Path) -> dict[str, str]:
+            out: dict[str, str] = {}
+            for p in sorted(d.rglob("*")):
+                rel = p.relative_to(d).as_posix()
+                out[rel] = "dir" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
+            return out
+
+        def _mk_dir_link(link: Path, target: Path) -> bool:
+            if os.name == "nt":
+                r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+                return r.returncode == 0 and migration._is_windows_junction(link)
+            os.symlink(target, link, target_is_directory=True)
+            return os.path.islink(link)
+
+        # --- Z5: upgrade() exception recovery fails closed before git reset when tree/ is a junction ---
+        ident_z5 = self._make_legacy_identity("mig-z5-upgrade-exc")
+        td_z5 = ident_z5.directory / "tree"
+        od_z5 = self.root / "z5_outside_tree"
+        outside_before: dict[str, str] = {}
+
+        orig_copy2 = migration.shutil.copy2
+
+        def _swap_to_junction_and_fail(src, dst, *a, **k):
+            dst_p = Path(dst)
+            if dst_p.parent == td_z5 / "nodes":
+                shutil.move(str(td_z5), str(od_z5))
+                shutil.rmtree(od_z5 / "nodes")
+                self.assertTrue(_mk_dir_link(td_z5, od_z5))
+                outside_before.update(_whole_snapshot(od_z5))
+                raise OSError("simulated mid-upgrade swap failure")
+            return orig_copy2(src, dst, *a, **k)
+
+        with mock.patch.object(migration.shutil, "copy2", side_effect=_swap_to_junction_and_fail):
+            with self.assertRaises(RuntimeError) as ctx:
+                migration.upgrade(ident_z5, dry_run=False)
+        self.assertIn("symlink/junction", str(ctx.exception).lower())
+        self.assertTrue(outside_before)
+        self.assertEqual(_whole_snapshot(od_z5), outside_before)
+        self.assertTrue((ident_z5.directory / ".upgrade-pending.json").is_file())
+
+        # --- Z6: local core.autocrlf preserved verbatim (input, false, unset) across all paths ---
+        def _local_autocrlf(td: Path) -> tuple[int, str, bool]:
+            r = subprocess.run(
+                ["git", "-C", str(td), "config", "--local", "--get", "core.autocrlf"],
+                capture_output=True,
+                text=True,
+            )
+            cfg = (td / ".git" / "config").read_text(encoding="utf-8", errors="replace").lower()
+            return r.returncode, r.stdout.strip(), ("autocrlf" in cfg)
+
+        for label, cfg_val in (("input", "input"), ("true", "true"), ("false", "false"), ("unset", None)):
+            ident = self._make_legacy_identity(f"mig-z6-{label}")
+            td = ident.directory / "tree"
+            if cfg_val is None:
+                subprocess.run(["git", "-C", str(td), "config", "--local", "--unset-all", "core.autocrlf"], capture_output=True)
+            else:
+                subprocess.run(["git", "-C", str(td), "config", "--local", "core.autocrlf", cfg_val], check=True)
+                if cfg_val == "false":
+                    # Re-checkout working tree cleanly under core.autocrlf=false (LF).
+                    shutil.rmtree(td / "nodes")
+                    (td / "manifest.json").unlink()
+                    subprocess.run(["git", "-C", str(td), "checkout", "--", "."], check=True)
+            before_cfg = _local_autocrlf(td)
+            if cfg_val is None:
+                self.assertNotEqual(before_cfg[0], 0)
+                self.assertFalse(before_cfg[2])
+            else:
+                self.assertEqual((before_cfg[0], before_cfg[1]), (0, cfg_val))
+
+            # 1. upgrade --apply
+            up = migration.upgrade(ident, dry_run=False)
+            self.assertTrue(up["ok"] and up["changed"])
+            self.assertEqual(_local_autocrlf(td), before_cfg, f"{label}: upgrade altered core.autocrlf")
+
+            # 2. rollback(force=False)
+            bid = up["backup_id"]
+            rb_plain = migration.rollback(Identity(ident.id), bid, force=False)
+            self.assertTrue(rb_plain["ok"])
+            self.assertEqual(_local_autocrlf(td), before_cfg, f"{label}: plain rollback altered core.autocrlf")
+            self.assertEqual(migration.doctor(Identity(ident.id))["status"], "upgrade_available")
+
+            # 3. re-upgrade + rollback(force=True)
+            up2 = migration.upgrade(Identity(ident.id), dry_run=False)
+            self.assertEqual(_local_autocrlf(td), before_cfg, f"{label}: second upgrade altered core.autocrlf")
+            rb_force = migration.rollback(Identity(ident.id), up2["backup_id"], force=True)
+            self.assertTrue(rb_force["ok"])
+            self.assertEqual(_local_autocrlf(td), before_cfg, f"{label}: force rollback altered core.autocrlf")
+            self.assertEqual(migration.doctor(Identity(ident.id))["status"], "upgrade_available")
+
+            # 4. startup crash recovery via pending marker
+            up3 = migration.upgrade(Identity(ident.id), dry_run=False)
+            bdir3 = ident.directory / "backups" / f"upgrade-{up3['backup_id']}"
+            (ident.directory / ".upgrade-pending.json").write_text(
+                json.dumps({"backup_id": up3["backup_id"], "backup_dir": str(bdir3), "git_tag": f"backup/pre-upgrade-{up3['backup_id']}", "pid": 0}),
+                encoding="utf-8",
+            )
+            Tree(Identity(ident.id))
+            self.assertEqual(_local_autocrlf(td), before_cfg, f"{label}: startup recovery altered core.autocrlf")
+            self.assertEqual(migration.doctor(Identity(ident.id))["status"], "upgrade_available")
+
+    def test_36_git_internal_confinement_w1_w2_w3(self):
+        """Opus v12 W1/W2/W3: git-internal escapes (`tree/.git` gitfile, `tree/.git/refs` junction,
+        `tree/.git/objects` junction) must fail closed before any write outside `identity_dir`."""
+        import hashlib
+        import shutil
+        import subprocess
+
+        def _whole_snapshot(d: Path) -> dict[str, str]:
+            out: dict[str, str] = {}
+            for p in sorted(d.rglob("*")):
+                rel = p.relative_to(d).as_posix()
+                out[rel] = "dir" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
+            return out
+
+        def _mk_dir_link(link: Path, target: Path) -> bool:
+            if os.name == "nt":
+                r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+                return r.returncode == 0 and migration._is_windows_junction(link)
+            os.symlink(target, link, target_is_directory=True)
+            return os.path.islink(link)
+
+        for what in ("gitfile", "refs", "objects", "objects_post_edit"):
+            for force_flag in (False, True):
+                tag = f"w-{what}-{'f' if force_flag else 'p'}"
+                ident = self._make_legacy_identity(tag)
+                up = migration.upgrade(ident, dry_run=False)
+                bid = up["backup_id"]
+                if what == "objects_post_edit":
+                    node_p = ident.directory / "tree" / "nodes" / "action_before_reply.json"
+                    node_p.write_text(node_p.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+                g = ident.directory / "tree" / ".git"
+                od = self.root / f"outside_{tag}"
+                if what == "gitfile":
+                    shutil.move(str(g), str(od))
+                    g.write_text(f"gitdir: {od.as_posix()}\n", encoding="utf-8")
+                else:
+                    sub = "objects" if what == "objects_post_edit" else what
+                    src = g / sub
+                    shutil.move(str(src), str(od))
+                    self.assertTrue(_mk_dir_link(src, od))
+                before = _whole_snapshot(od)
+                with self.assertRaises((RuntimeError, ValueError)):
+                    migration.rollback(Identity(ident.id), bid, force=force_flag)
+                self.assertEqual(_whole_snapshot(od), before, f"{tag}: rollback wrote outside identity_dir")
+
 
 if __name__ == "__main__":
     import unittest

@@ -1107,14 +1107,49 @@ def _assert_confined_ancestors(
         raise RuntimeError(f"refusing to operate outside identity directory: {clean_rel!r}")
 
 
+def _assert_subtree_no_links(identity_root: Path, identity_dir: Path, root_dir: Path) -> None:
+    """Fail closed if any descendant directory or file under `root_dir` is a symlink, Windows
+    directory junction, or resolves outside `identity_root` (W1/W2/W3)."""
+    stack = [root_dir]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError as exc:
+            raise RuntimeError(
+                f"cannot inspect {cur.relative_to(identity_dir).as_posix()!r}: {exc}"
+            ) from exc
+        for entry in entries:
+            p = Path(entry.path)
+            if os.path.islink(p) or _is_windows_junction(p):
+                raise RuntimeError(
+                    "refusing to traverse symlink/junction inside identity directory: "
+                    f"{p.relative_to(identity_dir).as_posix()!r}"
+                )
+            if entry.is_dir(follow_symlinks=False):
+                stack.append(p)
+
+
 def _assert_worktree_confined(identity_dir: Path, files_map: dict[str, str]) -> Path:
-    """Verify `tree`, `tree/.git`, `tree/nodes`, `backups`, and every target ancestor in
-    `files_map` are confined strictly inside `identity_dir` with zero symlink/junction escapes.
-    Must run BEFORE any disk-writing Git operation (`config`, `reset`, `create_tag`), pre-rollback
-    snapshot creation, or `mkdir` (Z4b / Z4j / Astra seq 879)."""
+    """Verify `tree`, `tree/.git` (including internal git directories/files), `tree/nodes`,
+    `backups`, and every target ancestor in `files_map` are confined strictly inside
+    `identity_dir` with zero symlink/junction/gitfile escapes.
+    Must run BEFORE any disk-writing Git operation (`reset`, `create_tag`, `commit_all`),
+    pre-rollback snapshot creation, or `mkdir` (Z4b / Z4j / Z5 / W1-W3)."""
     identity_root = identity_dir.resolve()
     for dir_rel in ("tree", "tree/.git", "tree/nodes", "backups"):
         _assert_confined_ancestors(identity_root, identity_dir, dir_rel, check_self=True)
+    git_dir = identity_dir / "tree" / ".git"
+    if git_dir.exists():
+        if not git_dir.is_dir():
+            raise RuntimeError("refusing to use non-directory gitfile at 'tree/.git'")
+        _assert_subtree_no_links(identity_root, identity_dir, git_dir)
+        commondir = git_dir / "commondir"
+        if commondir.is_file():
+            raw_cd = commondir.read_text(encoding="utf-8", errors="replace").strip()
+            if raw_cd and not (git_dir / raw_cd).resolve(strict=False).is_relative_to(identity_root):
+                raise RuntimeError("refusing to traverse external git commondir outside identity directory")
     for rel in files_map:
         _assert_confined_ancestors(identity_root, identity_dir, rel, check_self=False)
     return identity_root
@@ -1232,25 +1267,6 @@ def _inspect_pending_upgrade_locked(
     return marker, backup_dir, meta, files_map
 
 
-def _sync_tree_autocrlf_after_restore(
-    tree_dir: Path,
-    backup_dir: Path,
-    files_map: dict[str, str],
-) -> None:
-    """Keep `core.autocrlf` consistent with restored tree line endings so atomic `os.replace`
-    restoration of pre-existing Windows CRLF files does not falsely mark a clean tree dirty."""
-    has_crlf = False
-    for rel in files_map:
-        if not rel.startswith("tree/"):
-            continue
-        p = backup_dir / "files" / rel
-        if p.is_file() and b"\r\n" in p.read_bytes():
-            has_crlf = True
-            break
-    _run_git(tree_dir, "config", "core.autocrlf", "true" if has_crlf else "false", check=False)
-    _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
-
-
 def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None:
     """Fail-closed crash recovery (caller MUST hold `tree_migration_lock(identity_dir)`).
 
@@ -1277,7 +1293,6 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
     # Git-tag-anchored `manifest["absent_files"]` intersected with `_STATE_SIDECAR_FILENAMES`.
     created_sidecars = sorted(set(meta.get("absent_files") or ()) & set(_STATE_SIDECAR_FILENAMES))
     if git_tag and git_repo.is_repo():
-        _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
         git_repo.reset(git_tag)
     restored_files = _restore_files_from_backup(
         identity_dir,
@@ -1287,7 +1302,7 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
         remove_pending=False,
     )
     if git_repo.is_repo():
-        _sync_tree_autocrlf_after_restore(tree_dir, backup_dir, files_map)
+        _refresh_tree_git_index(tree_dir)
     pending_path.unlink()
     return {
         "recovered": True,
@@ -1304,6 +1319,32 @@ def recover_pending_upgrade(identity_or_dir) -> dict[str, Any] | None:
     identity_dir = identity_or_dir.directory if hasattr(identity_or_dir, "directory") else Path(identity_or_dir)
     with tree_migration_lock(identity_dir):
         return _recover_pending_upgrade_locked(identity_dir)
+
+
+def _refresh_tree_git_index(tree_dir: Path) -> None:
+    """Refresh `.git/index` stat cache after byte-exact backup restore without touching `.git/config`.
+
+    On Windows, a clean repository with mixed LF/CRLF working-tree files can have `git reset --hard`
+    record a different stat size in `.git/index` than the byte-exact backup file restored by
+    `_restore_files_from_backup`, causing `git status` to report spurious `M` even though `git diff`
+    is empty under the repository's own `core.autocrlf`. Re-indexing ONLY files where `git diff --quiet`
+    confirms zero content diff updates the `.git/index` stat cache while preserving `.git/config` and
+    working-tree bytes verbatim (Z6).
+    """
+    _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+    dirty = _run_git(tree_dir, "diff-files", "--name-only", check=False)
+    if dirty.returncode != 0 or not dirty.stdout.strip():
+        return
+    stat_only: list[str] = []
+    for rel in dirty.stdout.splitlines():
+        rel = rel.strip()
+        if not rel:
+            continue
+        dq = _run_git(tree_dir, "diff", "--quiet", "--", rel, check=False)
+        if dq.returncode == 0:
+            stat_only.append(rel)
+    if stat_only:
+        _run_git(tree_dir, "add", "--", *stat_only, check=False)
 
 
 def _restore_files_from_backup(
@@ -1462,6 +1503,9 @@ def upgrade(
         if dry_run or not needs_change:
             return report
 
+        # Z5: verify worktree & backups are confined inside identity_dir BEFORE any disk-writing op.
+        _assert_worktree_confined(identity.directory, {})
+
         pending_path = identity.directory / _UPGRADE_PENDING_NAME
         # Create immutable pre-upgrade backup snapshot + SHA-256 manifest + Git tag BEFORE writing!
         now_ts = time.time()
@@ -1477,7 +1521,6 @@ def upgrade(
             raise RuntimeError(
                 f"tree git repository unavailable at {tree_dir}; cannot create verifiable pre-upgrade backup"
             )
-        _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
         if not git_repo.status().get("clean", True):
             git_repo.commit_all("pre-upgrade checkpoint", author="agent")
         pre_upgrade_head = git_repo.head_sha()
@@ -1580,13 +1623,14 @@ def upgrade(
                     paths=changed_paths or None,
                 )
         except Exception:
+            # Z5: verify worktree & all restore ancestors are confined BEFORE `git reset` or restore.
+            _assert_worktree_confined(identity.directory, file_hashes)
             # Automatic recovery: restore pre-upgrade snapshot cleanly so zero half-written state remains.
             if git_tag_created and git_repo.is_repo():
-                _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
                 git_repo.reset(git_tag)
             _restore_files_from_backup(identity.directory, backup_dir, file_hashes, remove_pending=False)
             if git_repo.is_repo():
-                _sync_tree_autocrlf_after_restore(tree_dir, backup_dir, file_hashes)
+                _refresh_tree_git_index(tree_dir)
             try:
                 pending_path.unlink()
             except OSError:
@@ -1832,7 +1876,6 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
                     )
 
         if git_tag and git_repo.is_repo():
-            _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
             git_repo.reset(git_tag)
 
         # Security invariant (Z1/Z1b/Z2): NEVER trust unanchored `post-upgrade.json["created_sidecars"]`
@@ -1850,7 +1893,7 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
         )
 
         if git_repo.is_repo():
-            _sync_tree_autocrlf_after_restore(tree_dir, backup_dir, files_map)
+            _refresh_tree_git_index(tree_dir)
 
         return {
             "ok": True,
