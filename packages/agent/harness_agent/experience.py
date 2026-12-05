@@ -374,6 +374,18 @@ class ExperienceStream:
         clean_trigger = _normalize_text(trigger, 200) if trigger else ""
         clean_trigger_event = _sanitize_compact_dict(trigger_event, max_keys=8, max_val_chars=160)
         clean_branch = _normalize_text(branch, 120) if branch else ""
+        # Hard invariant (Opus #4 / DeepSeek seq 557): habit actions MUST carry a real causal
+        # trigger (never empty, bare 'behavior_tree', or just the branch name).
+        if clean_origin == "habit" and (
+            not clean_trigger or clean_trigger == "behavior_tree" or (clean_branch and clean_trigger == clean_branch)
+        ):
+            te_summary = str((clean_trigger_event or {}).get("summary") or "").strip()
+            te_kind = str((clean_trigger_event or {}).get("kind") or "").strip()
+            derived = te_summary or te_kind
+            if derived and derived != clean_branch and derived != "behavior_tree":
+                clean_trigger = _normalize_text(derived, 200)
+            else:
+                return None
         clean_skill = _normalize_text(skill, 120) if skill else ""
         clean_tool_args = _sanitize_compact_dict(tool_args, max_keys=8, max_val_chars=160)
         clean_action = _normalize_text(action_summary, MAX_ACTION_SUMMARY_CHARS) if action_summary else ""
@@ -418,12 +430,22 @@ class ExperienceStream:
                 if clean_source_id and prev.get("source_id") == clean_source_id and prev.get("chat") == clean_chat:
                     return dict(prev)
             next_seq = (int(rows[-1]["seq"]) + 1) if rows else 1
+            trig_prov = str((clean_trigger_event or {}).get("provenance") or "").strip()
+            if not trig_prov and isinstance(clean_trigger_event, dict):
+                te_sender = str(clean_trigger_event.get("sender") or "").strip()
+                if te_sender == "owner":
+                    trig_prov = "owner"
+                elif te_sender.startswith("peer:"):
+                    trig_prov = "peer"
+                elif te_sender.startswith("external:"):
+                    trig_prov = "external"
             entry: dict[str, Any] = {
                 "seq": next_seq,
                 "time": ts,
                 "created_at": ts,
                 "kind": "self_action",
                 "actor": "self",
+                "provenance": "own",
                 "action_id": clean_action_id,
                 "origin": clean_origin,
                 "status": clean_status,
@@ -436,6 +458,8 @@ class ExperienceStream:
                 "public_digest": clean_digest,
                 "text_hash": text_hash,
             }
+            if trig_prov:
+                entry["trigger_provenance"] = trig_prov
             if clean_trigger:
                 entry["trigger"] = clean_trigger
             if clean_trigger_event:
@@ -567,6 +591,7 @@ class ExperienceStream:
                 ):
                     return dict(prev)
             next_seq = (int(rows[-1]["seq"]) + 1) if rows else 1
+            role_prov = {"self": "own", "owner": "owner", "peer": "peer", "external": "external"}.get(clean_role, "external")
             entry: dict[str, Any] = {
                 "seq": next_seq,
                 "time": ts,
@@ -575,6 +600,7 @@ class ExperienceStream:
                 "trust": clean_trust,
                 "speaker": clean_speaker,
                 "speaker_role": clean_role,
+                "provenance": role_prov,
                 "text": clean_text,
                 "public_digest": clean_digest,
                 "text_hash": text_hash,

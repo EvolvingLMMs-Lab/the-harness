@@ -241,14 +241,22 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         _run_git(custom_repo, "add", "manifest.json", "nodes")
         _run_git(custom_repo, "commit", "-q", "-m", "pre-upgrade repo snapshot")
 
-        # Reload Tree -> must adopt `skill_escalated`, add `own: False` to `unhandled_world`,
-        # AND preserve custom decorator (`cooldown: 120.0`) + `my_custom_rule`!
+        # Reload Tree -> must adopt `skill_escalated`, keep `unhandled_world` minimal (matcher
+        # enforces explicit `own` opt-in automatically), AND preserve custom decorator + `my_custom_rule`!
         migrated = Tree(ident)
         self.assertIsNotNone(migrated.node("skill_escalated"))
         self.assertIsNotNone(migrated.node("my_custom_rule"))
         uw = migrated.node("unhandled_world")
         self.assertEqual(uw.get("decorator"), {"cooldown": 120.0})
-        self.assertIn('"own": false', json.dumps(uw["when"]).lower())
+        # Even without an explicit `own: false` clause, `unhandled_world` MUST NOT match `own=True`.
+        self.assertIsNone(
+            migrated.judge(
+                {
+                    "event": {"kind": "folder.changed", "scope": "world", "place": "p1", "own": True, "data": {}},
+                    "facts": {"asleep": False, "proactive_mode": "on", "pace_ok": True, "chat_busy": False, "place_thread_busy": False},
+                }
+            )
+        )
 
         # If the agent later intentionally removes `skill_escalated`, reload MUST NOT resurrect it!
         migrated.evolve(authority="own", op="remove", name="skill_escalated")
@@ -853,6 +861,143 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         # Chronological ordering preserved
         seqs = [int(r["seq"]) for r in rows]
         self.assertEqual(seqs, sorted(seqs))
+
+    def test_13_own_edit_requires_explicit_opt_in_and_never_fires_existing_branches(self):
+        from harness_agent.reactions import holds
+
+        life, _ident, _stub, _ = self._make_life("own-opt-in")
+        proj = self.root / "proj-opt-in"
+        proj.mkdir()
+        life.places["proj"] = FolderPlace(
+            {"id": "proj", "kind": "folder", "name": "proj", "title": "proj", "folder": str(proj), "proactive": "do"},
+            lambda *_: None,
+        )
+        life.chats.ensure("place-proj", kind="place", title="proj", place="proj")
+
+        for sname in ("old_sync", "own_hook"):
+            res = life._learn_skill_action(
+                MAIN,
+                {
+                    "name": sname,
+                    "description": sname,
+                    "body": sname,
+                    "code": f"def main(event=None, **k):\n    return {{'ran': '{sname}'}}\n",
+                    "test": f"assert main()['ran'] == '{sname}'\n",
+                },
+            )
+            self.assertEqual(res.get("learned"), sname, res)
+
+        # Existing branch (no `own` opt-in) + explicit top-level `own: True` opt-in branch.
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="legacy_sync_branch",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            about="outside folder change -> sync",
+            when={"event": "folder.changed", "place": "proj"},
+            do={"skill": "old_sync"},
+        )
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="explicit_own_branch",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            about="own folder edit -> run own_hook",
+            when={"event": "folder.changed", "place": "proj", "own": True},
+            do={"skill": "own_hook"},
+        )
+
+        # 1. Own edit (`own=True`): MUST NOT fire `legacy_sync_branch`; MUST fire `explicit_own_branch`!
+        own_ev = {
+            "seq": 10,
+            "time": time.time(),
+            "kind": "folder.changed",
+            "scope": "world",
+            "place": "proj",
+            "data": {"files": ["wip.py"]},
+            "addressed": False,
+            "own": True,
+            "provenance": "own",
+        }
+        life._route("place-proj", own_ev)
+        acts = [e for e in life.experience.entries() if e.get("kind") == "self_action"]
+        self.assertEqual([a["skill"] for a in acts], ["own_hook"])
+
+        # 2. External edit (`own=False`, even with spoofed payload `data.own=True` / `data.provenance='own'`):
+        #    MUST fire `legacy_sync_branch` and MUST NOT fire `explicit_own_branch`!
+        ext_ev = {
+            "seq": 11,
+            "time": time.time(),
+            "kind": "folder.changed",
+            "scope": "world",
+            "place": "proj",
+            "data": {"files": ["wip.py"], "own": True, "provenance": "own"},
+            "addressed": False,
+            "own": False,
+            "provenance": "external",
+        }
+        life._route("place-proj", ext_ev)
+        acts2 = [e for e in life.experience.entries() if e.get("kind") == "self_action"]
+        self.assertEqual([a["skill"] for a in acts2], ["own_hook", "old_sync"])
+
+        # 3. `match.provenance == "own"` and `match.own == True` opt-in forms both match `own=True` only.
+        self.assertTrue(holds({"event": "folder.changed", "match": {"provenance": "own"}}, {"event": own_ev, "facts": {}}))
+        self.assertFalse(holds({"event": "folder.changed", "match": {"provenance": "own"}}, {"event": ext_ev, "facts": {}}))
+        self.assertTrue(holds({"event": "folder.changed", "match": {"own": True}}, {"event": own_ev, "facts": {}}))
+        self.assertFalse(holds({"event": "folder.changed", "match": {"own": True}}, {"event": ext_ev, "facts": {}}))
+
+    def test_14_machine_checkable_provenance_and_hard_causal_trigger_invariant(self):
+        life, _ident, _stub, _ = self._make_life("hard-prov")
+        # 1. Dialogue entries stamp machine-checkable provenance (`owner` / `peer` / `own` / `external`).
+        e_owner = life.experience.append(
+            chat=MAIN, place="main", trust="private_owner", speaker="owner", speaker_role="owner", text="hi"
+        )
+        e_peer = life.experience.append(
+            chat="place-commons-room-lounge",
+            place="#lounge",
+            trust="local_commons",
+            speaker="peer:opus",
+            speaker_role="peer",
+            text="review note",
+        )
+        self.assertEqual(e_owner["provenance"], "owner")
+        self.assertEqual(e_peer["provenance"], "peer")
+
+        # 2. Habit actions MUST reject empty, `"behavior_tree"`, or bare branch-name triggers!
+        self.assertIsNone(
+            life.experience.record_self_action(
+                chat=MAIN, place="main", origin="habit", trigger="", branch="my_branch", skill="s", outcome="done"
+            )
+        )
+        self.assertIsNone(
+            life.experience.record_self_action(
+                chat=MAIN, place="main", origin="habit", trigger="behavior_tree", branch="my_branch", skill="s", outcome="done"
+            )
+        )
+        self.assertIsNone(
+            life.experience.record_self_action(
+                chat=MAIN, place="main", origin="habit", trigger="my_branch", branch="my_branch", skill="s", outcome="done"
+            )
+        )
+
+        # 3. Valid habit action carries `provenance == "own"` and `trigger_provenance`.
+        good = life.experience.record_self_action(
+            chat=MAIN,
+            place="main",
+            origin="habit",
+            trigger="commons.message(peer:mallory @ #lounge | untrusted)",
+            trigger_event={"kind": "commons.message", "sender": "peer:mallory", "provenance": "peer", "untrusted_source": True},
+            branch="watch_room",
+            skill="note_msg",
+            outcome="recorded",
+        )
+        self.assertIsNotNone(good)
+        self.assertEqual(good["provenance"], "own")
+        self.assertEqual(good["trigger_provenance"], "peer")
 
 
 if __name__ == "__main__":

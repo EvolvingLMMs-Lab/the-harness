@@ -277,7 +277,7 @@ T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "invariant": "soft",
         "about": "unhandled world observation -> review and adapt my reflexes",
         "when": {"all": [
-            {"event": "*", "match": {"scope": "world", "own": False}},
+            {"event": "*", "match": {"scope": "world"}},
             {"not": {"fact": "chat_busy", "is": True}},
             {"not": {"fact": "place_thread_busy", "is": True}},
         ]},

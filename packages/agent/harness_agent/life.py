@@ -1990,9 +1990,18 @@ class Life:
                 # Already delivered to this room session via pre-send freshness guard or
                 # `commons(op='read')`; chat history recorded it above, so skip re-queue/re-wake.
                 return
+        ev_provenance = (
+            "own"
+            if own
+            else (
+                "owner"
+                if bool(data.get("owner") or data.get("from_owner"))
+                else ("peer" if kind.startswith("commons.") else "external")
+            )
+        )
         event = {"seq": row["seq"], "time": row["time"], "kind": kind, "scope": scope, "place": place, "data": data,
                  "addressed": bool(data.get("addressed")), "end": entry.get("end"), "verb": entry.get("verb"),
-                 "own": own, "others": how.get("others")}
+                 "own": own, "provenance": ev_provenance, "others": how.get("others")}
         if (
             not (scope == "internal" and kind in ("place.online", "place.offline"))
             and not (own and kind == "folder.changed")
@@ -5192,15 +5201,21 @@ class Life:
             if isinstance(ev_time, (int, float)):
                 snap["time"] = float(ev_time)
             data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            if not event.get("own"):
+            if event.get("own"):
+                snap["provenance"] = "own"
+            else:
                 is_owner = bool(data.get("owner") or data.get("from_owner"))
                 sender = str(data.get("sender") or data.get("from") or data.get("user") or "").strip()
                 if is_owner:
                     snap["sender"] = "owner"
+                    snap["provenance"] = "owner"
                 elif sender:
                     prefix = "peer" if kind.startswith("commons.") else "external"
                     snap["sender"] = f"{prefix}:{sender}"
+                    snap["provenance"] = prefix
                     snap["untrusted_source"] = True
+                else:
+                    snap["provenance"] = str(event.get("provenance") or "external")
             if clean_summary:
                 snap["summary"] = clean_summary[:160]
             return snap
