@@ -7,6 +7,7 @@ import { get, post } from './api.js'
 import { $$, dialog, closeDialog, refocus, press, steps, toast } from './ui.js'
 import * as models from './models.js'
 import { GHOST_PRESETS, renderAvatarPickerHtml, wireAvatarPicker } from './avatars.js'
+import { fetchStarStatus } from './star_prompt.js'
 
 const FALLBACK_CATALOG = {
     avatars: GHOST_PRESETS,
@@ -108,6 +109,7 @@ export async function openBotWizard(app, {
         reserve: initial.reserve ?? '',
         workspacePath: initial.workspacePath ?? '',
         workspaceQuotaMb: initial.workspaceQuotaMb ?? '',
+        improvementProgram: initial.improvementProgram ?? false,
         autostart: initial.autostart ?? (isOnboarding ? true : !!(found && found.background === true)),
         cloneSource: initial.cloneSource || (existingIdentities[0] ? existingIdentities[0].id : ''),
         clonePersona: initial.clonePersona ?? true,
@@ -225,6 +227,8 @@ export async function openBotWizard(app, {
                   + `<label><span>${tt('个人空间目录', 'Personal space folder')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
                   + `<label><span>${tt('空间上限 (MB)', 'Space limit (MB)')}</span><input class="field" data-ws-quota type="number" min="0" max="1048576" step="128" value="${esc(draft.workspaceQuotaMb)}" placeholder="1024"></label>`
                   + `</div>`
+                  + `<label class="check bw-contrib"><input type="checkbox" data-improvement-program${draft.improvementProgram ? ' checked' : ''}><span>${tt('Agent 体验提升计划', 'Agent Experience Improvement Program')}</span></label>`
+                  + `<small class="bw-contrib-sub">${tt('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR', 'Let it contribute sanitized issues or Draft PRs to this project under your GitHub account')}<span data-contrib-gh-status></span></small>`
                   + (isOnboarding ? `<label class="check bw-auto"><input type="checkbox" data-autostart${draft.autostart ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>` : ''))
             + `<div class="row"><span class="res" role="status"></span>`
             + `<button type="button" class="btn quiet" data-cancel>${isOnboarding ? tt('稍后设置', 'Later') : tt('取消', 'Cancel')}</button>`
@@ -247,6 +251,8 @@ export async function openBotWizard(app, {
             const wsQuotaEl = d.querySelector('[data-ws-quota]')
             if (wsPathEl) draft.workspacePath = wsPathEl.value
             if (wsQuotaEl) draft.workspaceQuotaMb = wsQuotaEl.value
+            const impProgEl = d.querySelector('[data-improvement-program]')
+            if (impProgEl) draft.improvementProgram = impProgEl.checked
             const aEl = d.querySelector('[data-autostart]')
             if (aEl) draft.autostart = aEl.checked
             const csEl = d.querySelector('[data-clone-src]')
@@ -268,6 +274,15 @@ export async function openBotWizard(app, {
                 renderPage1()
             }
         })
+
+        const contribGhEl = d.querySelector('[data-contrib-gh-status]')
+        if (contribGhEl) {
+            fetchStarStatus().then((st) => {
+                if (st && !st.available && document.contains(contribGhEl)) {
+                    contribGhEl.textContent = ` · ${tt('未登录 gh', 'gh not signed in')}`
+                }
+            }).catch(() => {})
+        }
 
         if (draft.startFrom === 'blank') {
             wireAvatarPicker(d, draft, {
@@ -558,6 +573,7 @@ export async function openBotWizard(app, {
             ...(reserve !== null ? { reserve } : {}),
             ...(wsPath ? { workspace_path: wsPath } : {}),
             ...(wsQuota !== null && !Number.isNaN(wsQuota) ? { workspace_quota_mb: wsQuota } : {}),
+            improvement_program: !!draft.improvementProgram,
             proactive: proactiveVal,
             lang: language(),
         }

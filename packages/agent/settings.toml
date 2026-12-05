@@ -102,6 +102,14 @@ about = "per identity: disk space limit in MB for the personal space (0: no limi
 title = { en = "Personal space limit (MB)", zh = "个人空间上限（MB）" }
 about_zh = "个人空间的磁盘上限（MB，0 表示不限）；超出时拦截写入，仍允许读取和删除清理。"
 
+[agent.improvement_program]
+default = false
+kind = "bool"
+scope = "identity"
+about = "Let your Agent contribute issues and fixes it discovers back to this project for you under your GitHub account (sanitized issues & Draft PRs)"
+title = { en = "Agent Experience Improvement Program", zh = "Agent 体验提升计划" }
+about_zh = "让你的 Agent 帮你把日常发现的问题与修复，以你的 GitHub 身份贡献回此项目（脱敏 Issue / Draft PR）"
+
 [agent.autostart]
 default = true
 kind = "bool"

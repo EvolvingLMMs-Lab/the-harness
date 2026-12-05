@@ -8,6 +8,7 @@ import { get, post } from './api.js'
 import { esc, tt } from './i18n.js'
 import { $, dialog, closeDialog, closeMenu, said } from './ui.js'
 import { icon } from './icons.js'
+import { triggerContributionStarPrompt } from './star_prompt.js'
 
 let st = null // the host's answer
 let asked = false // the owner clicked Restart to update, and it has not happened yet
@@ -24,6 +25,7 @@ export async function refresh(app) {
     if (got) st = got
     else if (asked) { installing(); return schedule(app) } // the host stopped: the shell is installing
     draw(app)
+    if (st && st.contribution_milestone) void triggerContributionStarPrompt(st.contribution_milestone)
     if (asked && st && st.restart && (st.busy || []).length) waiting(app)
     else if (asked) installing()
     if (app.section === 'about') { const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState() }

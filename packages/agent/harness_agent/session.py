@@ -507,6 +507,28 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "additionalProperties": False,
         },
     ),
+    "contribute": (
+        "Opt-in Agent Experience Improvement Program: check status, search issues, or file sanitized issues/Draft PRs (requires agent.improvement_program=true).",
+        {
+            "type": "object",
+            "properties": {
+                "op": {
+                    "type": "string",
+                    "enum": ["status", "search_issues", "open_issue", "open_draft_pr"],
+                    "description": "Operation.",
+                },
+                "query": {"type": "string", "description": "Search query (search_issues)."},
+                "title": {"type": "string", "description": "Issue or Draft PR title."},
+                "body": {"type": "string", "description": "Sanitized description."},
+                "repro": {"type": "string", "description": "Reproduction steps (open_issue)."},
+                "dedupe_checked": {"type": "boolean", "description": "Confirm search_issues ran first (open_issue)."},
+                "head": {"type": "string", "description": "Fork branch <login>:<branch> (open_draft_pr)."},
+                "verification": {"type": "string", "description": "Fail-before/pass-after test summary (open_draft_pr)."},
+            },
+            "required": ["op"],
+            "additionalProperties": False,
+        },
+    ),
     "learn_skill": (
         "Learn a general behavior (SKILL.md) or self-tested executable skill (program.py + test.py, inline or via script_path/test_path). "
         "Keep project rules in scoped memory + BT inject; pass `supersedes` to retire narrower ones.",
@@ -696,6 +718,7 @@ SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
     "history",
     "open_preview",
     "app_update",
+    "contribute",
     "chat",
     "note_parent",
     "persona",
@@ -1276,6 +1299,8 @@ class Session:
             items.append("in-app preview (`life__open_preview`)")
         if "app_update" in registered:
             items.append("self-update (`life__app_update`)")
+        if "contribute" in registered:
+            items.append("opt-in upstream contributions (`life__contribute`)")
         if "showcase" in registered:
             items.append("passive showcase (`life__showcase`)")
         if "feeds" in registered:
@@ -1483,6 +1508,7 @@ class Session:
             ("write_artifact", '- life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)'),
             ("open_preview", '- life.open_preview(url="http://127.0.0.1:8080", title="", new_tab=False) -> open URL in the app browser preview'),
             ("app_update", '- life.app_update(op="status|check|restart", reason="") -> check signed desktop updates or queue an idle restart (requires app.agent_self_update=true)'),
+            ("contribute", '- life.contribute(op="status|search_issues|open_issue|open_draft_pr", ...) -> opt-in Agent Experience Improvement Program (requires agent.improvement_program=true)'),
             ("chat", '- life.chat(op="open|send|read|list|stop|archive", relation="sub|new", title="", prompt="", context="fresh|fork", place=None, isolation="auto|folder|worktree", mode=None, notify_parent="on_all_done", chat=None)'),
             ("note_parent", '- life.note_parent(text="...") -> post a concise update to this chat\'s immediate parent scope'),
             ("read_skill", '- life.read_skill(name) -> {"skill": text}'),
@@ -1759,7 +1785,7 @@ class Session:
                 continue
             if name == "open_preview" and self.authority == "other":
                 continue
-            if name == "app_update" and (self.authority == "other" or self._is_shared_room()):
+            if name in ("app_update", "contribute") and (self.authority == "other" or self._is_shared_room()):
                 continue
 
             if name == "send":

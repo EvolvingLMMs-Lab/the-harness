@@ -132,18 +132,42 @@ export function waitForIdle(overrides = {}) {
     })
 }
 
-export function showStarPrompt({ available = false, ...overrides } = {}) {
+export function formatContributionPromptText(agentName, kind = 'pr') {
+    const raw = String(agentName || '').trim()
+    const lower = raw.toLowerCase()
+    const who = (!raw || lower === 'default' || lower === 'agent')
+        ? tt('你的 Agent', 'Your Agent')
+        : raw
+    if (String(kind || '').trim().toLowerCase() === 'issue') {
+        return tt(`${who} 刚帮你提交了一条改进`, `${who} just shared an improvement for you`)
+    }
+    return tt(`${who} 刚帮你贡献了一个修复`, `${who} just contributed a fix for you`)
+}
+
+function dismissServerMilestone(d) {
+    try {
+        const res = d.post('/api/app/github_star', { action: 'dismiss_milestone' })
+        if (res && typeof res.catch === 'function') res.catch(() => {})
+    } catch { /* best-effort */ }
+}
+
+export function showStarPrompt({ available = false, text = null, actionLabel = null, dismissMilestone = false, ...overrides } = {}) {
     const d = defaultDeps(overrides)
     let handle = null
 
-    const dismissAndClose = () => {
+    const markAllDismissed = () => {
         markDismissed(d)
+        if (dismissMilestone) dismissServerMilestone(d)
+    }
+
+    const dismissAndClose = () => {
+        markAllDismissed()
         if (handle) handle.close()
     }
 
     const onStarClick = async () => {
         if (!available) {
-            markDismissed(d)
+            markAllDismissed()
             d.openExternal(GITHUB_REPO_URL)
             if (handle) handle.close()
             return
@@ -157,7 +181,7 @@ export function showStarPrompt({ available = false, ...overrides } = {}) {
         try {
             const res = await d.post('/api/app/github_star', { action: 'star' })
             if (res && res.ok && res.data && res.data.starred) {
-                markDismissed(d)
+                markAllDismissed()
                 if (handle) {
                     handle.update({
                         text: tt('感谢支持', 'Thanks for the star'),
@@ -172,19 +196,19 @@ export function showStarPrompt({ available = false, ...overrides } = {}) {
                 return
             }
         } catch { /* fall back to browser */ }
-        markDismissed(d)
+        markAllDismissed()
         d.openExternal(GITHUB_REPO_URL)
         if (handle) handle.close()
     }
 
-    handle = d.toast(tt('觉得 The Harness 好用？在 GitHub 点个 Star', 'Enjoying The Harness? Star us on GitHub'), {
+    handle = d.toast(text || tt('觉得 The Harness 好用？在 GitHub 点个 Star', 'Enjoying The Harness? Star us on GitHub'), {
         id: 'github-star-prompt',
         persistent: true,
         iconName: 'star',
         tone: 'star',
-        onClose: () => markDismissed(d),
+        onClose: () => markAllDismissed(),
         action: {
-            label: tt('点个 Star', 'Star on GitHub'),
+            label: actionLabel || tt('点个 Star', 'Star on GitHub'),
             keepOpen: true,
             run: () => void onStarClick(),
         },
@@ -194,6 +218,46 @@ export function showStarPrompt({ available = false, ...overrides } = {}) {
         },
     })
     return handle
+}
+
+export function showContributionStarPrompt({ agentName = '', kind = 'pr', available = false, ...overrides } = {}) {
+    return showStarPrompt({
+        available,
+        text: formatContributionPromptText(agentName, kind),
+        actionLabel: tt('给它一个 Star', 'Give it a star'),
+        dismissMilestone: true,
+        ...overrides,
+    })
+}
+
+export async function triggerContributionStarPrompt(milestone, overrides = {}) {
+    const d = defaultDeps(overrides)
+    if (!milestone || typeof milestone !== 'object') return false
+    if (shownThisSession) return false
+    if (isDismissed(d)) {
+        dismissServerMilestone(d)
+        return false
+    }
+
+    shownThisSession = true
+    const status = await fetchStarStatus(d)
+    if (status.available && status.starred) {
+        markDismissed(d)
+        dismissServerMilestone(d)
+        return false
+    }
+    await waitForIdle(d)
+    if (isDismissed(d)) {
+        dismissServerMilestone(d)
+        return false
+    }
+    showContributionStarPrompt({
+        ...d,
+        agentName: milestone.agent_name || '',
+        kind: milestone.kind || 'pr',
+        available: status.available,
+    })
+    return true
 }
 
 export async function recordPromptSent(overrides = {}) {

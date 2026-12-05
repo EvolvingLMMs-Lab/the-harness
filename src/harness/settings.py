@@ -854,6 +854,7 @@ _KEY_PAGE = {
     "agent.model": "profile",
     "agent.workspace_path": "profile",
     "agent.workspace_quota_mb": "profile",
+    "agent.improvement_program": "profile",
     "agent.daily_budget": "budget",
     "agent.reserve": "budget",
     "agent.daily_calls": "budget",

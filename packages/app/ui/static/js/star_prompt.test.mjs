@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 
 globalThis.location ??= { search: '', origin: 'http://127.0.0.1' }
 globalThis.navigator ??= { language: 'en' }
+globalThis.document ??= { documentElement: { lang: 'en' } }
+
+const { setLanguage } = await import('./i18n.js')
 
 const {
     DISMISSED_KEY,
@@ -10,9 +13,12 @@ const {
     PROMPTS_BEFORE_ASKING,
     SENT_KEY,
     _resetForTests,
+    formatContributionPromptText,
     recordPromptSent,
+    showContributionStarPrompt,
     showStarPrompt,
     starRepositoryOrOpen,
+    triggerContributionStarPrompt,
 } = await import('./star_prompt.js')
 
 function makeStore(initial = {}) {
@@ -216,4 +222,119 @@ test('starRepositoryOrOpen opens external URL when POST fails', async () => {
     assert.equal(res.openedExternal, true)
     assert.deepEqual(opened, [GITHUB_REPO_URL])
     assert.equal(store.get(DISMISSED_KEY, false), true)
+})
+
+test('formatContributionPromptText uses "{Name} 帮你" / "{Name} ... for you" without product name', () => {
+    setLanguage('zh')
+    assert.equal(formatContributionPromptText('Neon', 'pr'), 'Neon 刚帮你贡献了一个修复')
+    assert.equal(formatContributionPromptText('Neon', 'issue'), 'Neon 刚帮你提交了一条改进')
+    assert.equal(formatContributionPromptText('default', 'pr'), '你的 Agent 刚帮你贡献了一个修复')
+    assert.equal(formatContributionPromptText('', 'issue'), '你的 Agent 刚帮你提交了一条改进')
+    assert.equal(formatContributionPromptText('Neon', 'pr').includes('The Harness'), false)
+
+    setLanguage('en')
+    assert.equal(formatContributionPromptText('Neon', 'pr'), 'Neon just contributed a fix for you')
+    assert.equal(formatContributionPromptText('Neon', 'issue'), 'Neon just shared an improvement for you')
+    assert.equal(formatContributionPromptText('default', 'pr'), 'Your Agent just contributed a fix for you')
+    assert.equal(formatContributionPromptText('agent', 'issue'), 'Your Agent just shared an improvement for you')
+    assert.equal(formatContributionPromptText('Neon', 'pr').includes('The Harness'), false)
+})
+
+test('triggerContributionStarPrompt displays T3-style "Give it a star" card and dismisses server milestone', async () => {
+    _resetForTests()
+    setLanguage('en')
+    const store = makeStore()
+    const toasts = makeFakeToast()
+    const posts = []
+
+    const shown = await triggerContributionStarPrompt(
+        { agent_id: 'neon', agent_name: 'Neon', kind: 'pr', url: 'https://github.com/EvolvingLMMs-Lab/the-harness/pull/1' },
+        {
+            prefs: store,
+            get: async () => ({ available: true, starred: false }),
+            post: async (path, body) => {
+                posts.push({ path, body })
+                if (body && body.action === 'star') return { ok: true, data: { starred: true } }
+                return { ok: true, data: { dismissed: true } }
+            },
+            toast: toasts.fn,
+            openExternal: () => {},
+            hasModalOpen: () => false,
+            hasFocus: () => true,
+            inEmbeddedFrame: () => false,
+            target: null,
+            idleMs: 0,
+        },
+    )
+
+    assert.equal(shown, true)
+    assert.equal(toasts.calls.length, 1)
+    assert.equal(toasts.calls[0].state.text, 'Neon just contributed a fix for you')
+    assert.equal(toasts.calls[0].state.tone, 'star')
+    assert.equal(toasts.calls[0].state.iconName, 'star')
+    assert.equal(toasts.calls[0].state.action.label, 'Give it a star')
+
+    await toasts.calls[0].state.action.run()
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(store.get(DISMISSED_KEY, false), true)
+    assert.equal(toasts.calls[0].state.tone, 'success')
+    assert.ok(posts.some((p) => p.body && p.body.action === 'star'))
+    assert.ok(posts.some((p) => p.body && p.body.action === 'dismiss_milestone'))
+})
+
+test('triggerContributionStarPrompt skips silently when local gh already starred the repo', async () => {
+    _resetForTests()
+    const store = makeStore()
+    const toasts = makeFakeToast()
+    const posts = []
+
+    const shown = await triggerContributionStarPrompt(
+        { agent_id: 'neon', agent_name: 'Neon', kind: 'issue' },
+        {
+            prefs: store,
+            get: async () => ({ available: true, starred: true }),
+            post: async (path, body) => {
+                posts.push({ path, body })
+                return { ok: true, data: { dismissed: true } }
+            },
+            toast: toasts.fn,
+            hasModalOpen: () => false,
+            hasFocus: () => true,
+            inEmbeddedFrame: () => false,
+            target: null,
+            idleMs: 0,
+        },
+    )
+
+    assert.equal(shown, false)
+    assert.equal(toasts.calls.length, 0)
+    assert.equal(store.get(DISMISSED_KEY, false), true)
+    assert.ok(posts.some((p) => p.body && p.body.action === 'dismiss_milestone'))
+})
+
+test('showContributionStarPrompt zh copy uses "给它一个 Star" and dismiss posts dismiss_milestone', () => {
+    _resetForTests()
+    setLanguage('zh')
+    const store = makeStore()
+    const toasts = makeFakeToast()
+    const posts = []
+    const handle = showContributionStarPrompt({
+        agentName: 'Neon',
+        kind: 'pr',
+        available: false,
+        prefs: store,
+        post: async (path, body) => {
+            posts.push({ path, body })
+            return { ok: true }
+        },
+        toast: toasts.fn,
+        openExternal: () => {},
+    })
+    assert.equal(handle.state.text, 'Neon 刚帮你贡献了一个修复')
+    assert.equal(handle.state.action.label, '给它一个 Star')
+    handle.state.secondaryAction.run()
+    assert.equal(handle.state.closed, true)
+    assert.equal(store.get(DISMISSED_KEY, false), true)
+    assert.ok(posts.some((p) => p.body && p.body.action === 'dismiss_milestone'))
+    setLanguage('en')
 })

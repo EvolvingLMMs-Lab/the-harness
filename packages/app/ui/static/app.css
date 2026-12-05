@@ -2098,6 +2098,8 @@ details.act[open] + .task-live { display: none; }
 .bw-path-row button { flex: none; }
 @media (max-width: 560px) { .bw-ws-grid { grid-template-columns: 1fr; } }
 .bw-auto { margin-top: 8px; }
+.bw-contrib { margin-top: 8px; }
+.bw-contrib-sub { display: block; font: 400 11.5px/1.4 var(--ar-body); color: var(--ar-muted); margin: 2px 0 4px 24px; }
 .bw-clone-checks { margin: 4px 0 10px; }
 .bw-sub { font: 500 12px var(--ar-body); color: var(--ar-muted); margin: 6px 0; }
 

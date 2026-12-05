@@ -232,7 +232,8 @@ def _extract_init_settings(body: dict) -> dict:
                         ("daily_calls", "agent.daily_calls"), ("reserve", "agent.reserve"),
                         ("proactive", "agent.proactive"), ("learning_mode", "learning.mode"),
                         ("workspace_path", "agent.workspace_path"),
-                        ("workspace_quota_mb", "agent.workspace_quota_mb")):
+                        ("workspace_quota_mb", "agent.workspace_quota_mb"),
+                        ("improvement_program", "agent.improvement_program")):
         if body.get(short) not in (None, ""):
             init_settings[full] = body[short]
     return init_settings

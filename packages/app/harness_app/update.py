@@ -379,6 +379,7 @@ def _dismissed(server):
 def view(server, pip=None) -> dict:
     from harness import __version__
     from harness.update import cached, newer
+    from .github_star import read_contribution_milestone
 
     installer = _installer()
     with _lock:
@@ -386,7 +387,8 @@ def view(server, pip=None) -> dict:
         pending = dict(_pending) if _pending else None
     answer = {"version": __version__, "mode": mode(server), "installer": installer, "shell": shell,
               "restart": pending, "busy": busy(server) if pending else [], "dismissed": _dismissed(server),
-              "agent_self_update": agent_self_update_enabled(server)}
+              "agent_self_update": agent_self_update_enabled(server),
+              "contribution_milestone": read_contribution_milestone()}
     if installer == "pip":
         found = pip if pip is not None else cached()
         answer["pip"] = {**found, "newer": bool(found.get("version")) and newer(found["version"], __version__),

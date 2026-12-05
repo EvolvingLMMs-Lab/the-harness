@@ -2427,7 +2427,7 @@ class Life:
             "remember", "forget", "recall", "history", "act", "end_turn_silent",
             "state", "send", "react", "set_presence", "intend", "note_parent", "chat",
             "norm", "persona", "place_policy", "reaction", "tree_evolve",
-            "write_artifact", "open_preview", "app_update",
+            "write_artifact", "open_preview", "app_update", "contribute",
         }
         for hname in self.hooks:
             if hname.startswith("action:"):
@@ -5166,7 +5166,8 @@ class Life:
                               "tree_evolve": lambda request, chat=chat: self.tree_evolve(chat, request),
                               "write_artifact": lambda request, chat=chat: self.write_artifact(chat, request),
                               "open_preview": lambda request, chat=chat: self.open_preview(chat, request),
-                              "app_update": lambda request=None, chat=chat: self.app_update(chat, request)}
+                              "app_update": lambda request=None, chat=chat: self.app_update(chat, request),
+                              "contribute": lambda request=None, chat=chat: self.contribute(chat, request)}
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
@@ -6797,6 +6798,24 @@ class Life:
                 state="self_update_queued",
                 target_version=res.get("target_version"),
                 reason=reason,
+            )
+        return res
+
+    def contribute(self, chat, request) -> dict:
+        """L4-guarded opt-in Agent Experience Improvement Program (`life__contribute`, private chats only)."""
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "contribute is only available in private owner-scoped chats"}
+        from .contribute import handle_contribute
+
+        res = handle_contribute(self.identity, request)
+        if isinstance(res, dict) and res.get("ok") and res.get("kind") in ("issue", "pr"):
+            self.chats.record(
+                chat,
+                "life",
+                state="upstream_contributed",
+                kind=res.get("kind"),
+                url=res.get("url") or "",
+                repo=res.get("repo") or "",
             )
         return res
 
@@ -9068,6 +9087,8 @@ class Life:
             return op in ("list", "read")
         if verb == "app_update":
             return op in ("", "status")
+        if verb == "contribute":
+            return op in ("", "status", "search_issues")
         if verb == "norm":
             return op == "list"
         if verb == "chat":

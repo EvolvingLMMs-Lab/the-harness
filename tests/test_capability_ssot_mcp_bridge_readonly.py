@@ -191,7 +191,7 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         registered = set(sess._life_tools().keys())
         self.assertIn("intend", registered)
         stripped = (
-            "state", "chat", "tree_evolve", "set_presence", "open_preview", "app_update",
+            "state", "chat", "tree_evolve", "set_presence", "open_preview", "app_update", "contribute",
             "note_parent", "persona", "learn_skill", "run_skill", "history", "norm",
             "feeds", "showcase", "place_policy", "calendar", "act", "write_artifact",
         )
@@ -228,14 +228,14 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         sess.authority = "owner"
         owner_reg = set(sess._life_tools().keys())
         for shared_blocked in (
-            "chat", "note_parent", "persona", "open_preview", "app_update", "act",
+            "chat", "note_parent", "persona", "open_preview", "app_update", "contribute", "act",
             "tree_evolve", "learn_skill", "run_skill", "calendar", "state", "place_policy",
         ):
             self.assertNotIn(shared_blocked, owner_reg)
         sess._task_run = SimpleNamespace(native_agent=False, uses_native_tools=True)
         owner_prompt = sess._system_prompt()
         for shared_blocked in (
-            "chat", "note_parent", "persona", "open_preview", "app_update", "act",
+            "chat", "note_parent", "persona", "open_preview", "app_update", "contribute", "act",
             "tree_evolve", "learn_skill", "run_skill", "calendar", "state", "place_policy",
         ):
             self.assertNotIn(f"life__{shared_blocked}", owner_prompt)
