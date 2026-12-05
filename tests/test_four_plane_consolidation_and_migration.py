@@ -2268,6 +2268,126 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
                 self.assertFalse(os.path.islink(ms_z3) or migration._is_windows_junction(ms_z3))
                 self.assertEqual(json.loads(ms_z3.read_text(encoding="utf-8")), {"probe": "BACKED"})
 
+    def test_34_rollback_restore_hardlink_and_junction_worktree_confinement_z4(self):
+        """Opus + Astra v10/v11 (Z4a, Z4a2, Z4j, Z4b + mkdir order):
+        1. Z4a + Z4a2: Hard-linking backed-up `maintenance-state.json` or a `tree/nodes/*.json` to an
+           external file NEVER overwrites the external file on `force=False` or `force=True` rollback;
+           on `force=True`, `os.replace` swaps the directory entry to a new independent inode holding
+           the backed-up bytes.
+        2. Z4j: Replacing `tree/nodes` with a Windows junction (or POSIX symlink) to an external empty
+           directory causes rollback to fail closed with zero files/dirs created outside `identity_dir`.
+        3. Z4b: Replacing `tree/` with a Windows junction (or POSIX symlink) to an external copy whose
+           `nodes/` is missing causes `rollback(force=False)`, `rollback(force=True)`, startup recovery,
+           and direct `_restore_files_from_backup()` to fail closed with zero external files or empty
+           directories created, modified, or deleted."""
+        import hashlib
+        import shutil
+        import subprocess
+
+        def _outside_state(d: Path) -> dict[str, str]:
+            out: dict[str, str] = {}
+            for p in sorted(d.rglob("*")):
+                rel = p.relative_to(d).as_posix()
+                if rel == ".git" or rel.startswith(".git/"):
+                    continue
+                out[rel] = "dir" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
+            return out
+
+        def _mk_dir_link(link: Path, target: Path) -> bool:
+            if os.name == "nt":
+                r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+                return r.returncode == 0 and migration._is_windows_junction(link)
+            os.symlink(target, link, target_is_directory=True)
+            return os.path.islink(link)
+
+        # 1. Z4a (maintenance-state.json) + Z4a2 (tree/nodes/*.json) hard links
+        for target_kind in ("maint", "node"):
+            for force_mode in (False, True):
+                tag = f"{target_kind}-{'force' if force_mode else 'plain'}"
+                ident = self._make_legacy_identity(f"mig-z4a-{tag}")
+                (ident.directory / "maintenance-state.json").write_text(
+                    json.dumps({"probe": "ORIG-MAINT"}), encoding="utf-8"
+                )
+                up = migration.upgrade(ident, dry_run=False)
+                bid = up["backup_id"]
+                bdir = ident.directory / "backups" / f"upgrade-{bid}"
+                files_map = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))["files"]
+                if target_kind == "maint":
+                    rel = "maintenance-state.json"
+                else:
+                    rel = sorted(k for k in files_map if k.startswith("tree/nodes/"))[0]
+                expected_backed = (bdir / "files" / rel).read_bytes()
+
+                live = ident.directory / rel
+                ext_file = self.root / f"z4a_ext_{tag}.bin"
+                ext_body = f"OUTSIDE-{tag}-MUST-NOT-CHANGE".encode("utf-8")
+                ext_file.write_bytes(ext_body)
+                if live.exists() or os.path.islink(live):
+                    live.unlink()
+                os.link(str(ext_file), str(live))
+                self.assertEqual(os.stat(live).st_ino, os.stat(ext_file).st_ino)
+
+                if not force_mode:
+                    with self.assertRaises(ValueError):
+                        migration.rollback(Identity(ident.id), bid, force=False)
+                    self.assertEqual(ext_file.read_bytes(), ext_body)
+                else:
+                    rb = migration.rollback(Identity(ident.id), bid, force=True)
+                    self.assertTrue(rb["ok"])
+                    self.assertEqual(ext_file.read_bytes(), ext_body)
+                    self.assertNotEqual(os.stat(live).st_ino, os.stat(ext_file).st_ino)
+                    self.assertEqual(live.read_bytes(), expected_backed)
+
+        # 2. Z4j: tree/nodes is a junction/symlink to an empty external directory
+        for force_mode in (False, True):
+            tag = "force" if force_mode else "plain"
+            ident = self._make_legacy_identity(f"mig-z4j-{tag}")
+            (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
+            up = migration.upgrade(ident, dry_run=False)
+            bid = up["backup_id"]
+            od = self.root / f"z4j_ext_{tag}"
+            od.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(ident.directory / "tree" / "nodes")
+            self.assertTrue(_mk_dir_link(ident.directory / "tree" / "nodes", od))
+            before = _outside_state(od)
+            with self.assertRaises(RuntimeError):
+                migration.rollback(Identity(ident.id), bid, force=force_mode)
+            self.assertEqual(_outside_state(od), before)
+
+        # 3. Z4b: tree/ is a junction/symlink to an external copy whose nodes/ is missing
+        for mode in ("plain", "force", "startup", "direct"):
+            ident = self._make_legacy_identity(f"mig-z4b-{mode}")
+            (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
+            up = migration.upgrade(ident, dry_run=False)
+            bid = up["backup_id"]
+            bdir = ident.directory / "backups" / f"upgrade-{bid}"
+            files_map = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))["files"]
+            od = self.root / f"z4b_ext_{mode}"
+            shutil.move(str(ident.directory / "tree"), str(od))
+            shutil.rmtree(od / "nodes")
+            self.assertTrue(_mk_dir_link(ident.directory / "tree", od))
+            before = _outside_state(od)
+
+            if mode in ("plain", "force"):
+                with self.assertRaises(RuntimeError):
+                    migration.rollback(Identity(ident.id), bid, force=(mode == "force"))
+            elif mode == "startup":
+                (ident.directory / ".upgrade-pending.json").write_text(
+                    json.dumps({"backup_id": bid, "backup_dir": str(bdir), "git_tag": f"backup/pre-upgrade-{bid}", "pid": 0}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(RuntimeError):
+                    Tree(Identity(ident.id))
+            else:
+                with self.assertRaises(RuntimeError):
+                    migration._restore_files_from_backup(
+                        ident.directory,
+                        bdir,
+                        files_map,
+                        remove_pending=False,
+                    )
+            self.assertEqual(_outside_state(od), before)
+
 
 if __name__ == "__main__":
     import unittest

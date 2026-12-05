@@ -1068,6 +1068,58 @@ def _is_windows_junction(path: Path) -> bool:
         return False
 
 
+def _assert_confined_ancestors(
+    identity_root: Path,
+    identity_dir: Path,
+    rel: str,
+    *,
+    check_self: bool = False,
+) -> None:
+    """Verify every existing directory component from `identity_dir` down to `rel`'s parent
+    (and `rel` itself when `check_self=True`) is neither a symlink nor a Windows directory
+    junction, and resolves strictly within `identity_root` (Z4b / Astra seq 879)."""
+    clean_rel = _normalize_backup_rel(rel)
+    parts = Path(clean_rel).parts
+    walk_parts = parts if check_self else parts[:-1]
+    cur = identity_dir
+    for part in walk_parts:
+        cur = cur / part
+        if os.path.islink(cur) or _is_windows_junction(cur):
+            raise RuntimeError(
+                "refusing to traverse symlink/junction inside identity directory: "
+                f"{cur.relative_to(identity_dir).as_posix()!r}"
+            )
+        if cur.exists():
+            try:
+                resolved = cur.resolve(strict=False)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"cannot resolve path inside identity directory: {clean_rel!r}: {exc}"
+                ) from exc
+            if not resolved.is_relative_to(identity_root):
+                raise RuntimeError(f"refusing to operate outside identity directory: {clean_rel!r}")
+    check_target = (identity_dir / clean_rel) if check_self else (identity_dir / clean_rel).parent
+    try:
+        resolved_target = check_target.resolve(strict=False)
+    except OSError as exc:
+        raise RuntimeError(f"cannot resolve target parent for {clean_rel!r}: {exc}") from exc
+    if not resolved_target.is_relative_to(identity_root):
+        raise RuntimeError(f"refusing to operate outside identity directory: {clean_rel!r}")
+
+
+def _assert_worktree_confined(identity_dir: Path, files_map: dict[str, str]) -> Path:
+    """Verify `tree`, `tree/.git`, `tree/nodes`, `backups`, and every target ancestor in
+    `files_map` are confined strictly inside `identity_dir` with zero symlink/junction escapes.
+    Must run BEFORE any disk-writing Git operation (`config`, `reset`, `create_tag`), pre-rollback
+    snapshot creation, or `mkdir` (Z4b / Z4j / Astra seq 879)."""
+    identity_root = identity_dir.resolve()
+    for dir_rel in ("tree", "tree/.git", "tree/nodes", "backups"):
+        _assert_confined_ancestors(identity_root, identity_dir, dir_rel, check_self=True)
+    for rel in files_map:
+        _assert_confined_ancestors(identity_root, identity_dir, rel, check_self=False)
+    return identity_root
+
+
 def _remove_confined_entry(identity_root: Path, target: Path) -> None:
     """Remove a single rollback-scoped entry inside `identity_root` without ever following
     symlinks or Windows directory junctions into targets outside `identity_root` (Z2/Z3)."""
@@ -1180,6 +1232,25 @@ def _inspect_pending_upgrade_locked(
     return marker, backup_dir, meta, files_map
 
 
+def _sync_tree_autocrlf_after_restore(
+    tree_dir: Path,
+    backup_dir: Path,
+    files_map: dict[str, str],
+) -> None:
+    """Keep `core.autocrlf` consistent with restored tree line endings so atomic `os.replace`
+    restoration of pre-existing Windows CRLF files does not falsely mark a clean tree dirty."""
+    has_crlf = False
+    for rel in files_map:
+        if not rel.startswith("tree/"):
+            continue
+        p = backup_dir / "files" / rel
+        if p.is_file() and b"\r\n" in p.read_bytes():
+            has_crlf = True
+            break
+    _run_git(tree_dir, "config", "core.autocrlf", "true" if has_crlf else "false", check=False)
+    _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+
+
 def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None:
     """Fail-closed crash recovery (caller MUST hold `tree_migration_lock(identity_dir)`).
 
@@ -1200,6 +1271,8 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
     tree_dir = identity_dir / "tree"
     git_repo = TreeGitRepo(tree_dir)
     git_tag = marker.get("git_tag") or meta.get("git_tag")
+    # Z4b / Z4j: verify worktree & all restore ancestors are confined BEFORE any writing Git op or mkdir.
+    _assert_worktree_confined(identity_dir, files_map)
     # Never depend on `post-upgrade.json` during crash recovery: cleanup is strictly bounded to
     # Git-tag-anchored `manifest["absent_files"]` intersected with `_STATE_SIDECAR_FILENAMES`.
     created_sidecars = sorted(set(meta.get("absent_files") or ()) & set(_STATE_SIDECAR_FILENAMES))
@@ -1214,7 +1287,7 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
         remove_pending=False,
     )
     if git_repo.is_repo():
-        _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+        _sync_tree_autocrlf_after_restore(tree_dir, backup_dir, files_map)
     pending_path.unlink()
     return {
         "recovered": True,
@@ -1244,14 +1317,17 @@ def _restore_files_from_backup(
     """Atomically restore all files recorded in `files_map`, removing any node files or
     upgrade-created sidecars absent from the pre-upgrade snapshot.
 
-    Defense-in-depth confinement (Z1/Z1b/Z2/Z3):
-    - Only normalized relative paths inside `identity_dir` are touched.
+    Defense-in-depth confinement (Z1/Z1b/Z2/Z3/Z4):
+    - Ancestor & worktree symlink/junction confinement is verified BEFORE deleting any live files
+      or calling `mkdir` (never creates directories or files outside `identity_dir`).
+    - Every backed-up file is written into a fresh same-directory temp file and swapped in via
+      `os.replace(tmp, dst)` so existing hard links to external inodes are NEVER overwritten.
     - Sidecar cleanup is strictly restricted to `_STATE_SIDECAR_FILENAMES` + `.experience.lock`
       (plus `.upgrade-pending.json` when `remove_pending=True`) and NEVER deletes any path in
       `files_map`, outside `identity_dir`, or outside the fixed allowlist (e.g. `experience.jsonl`).
     - Symlinks and Windows directory junctions are unlinked/removed as links only and NEVER
       followed into targets outside `identity_dir`."""
-    identity_root = identity_dir.resolve()
+    identity_root = _assert_worktree_confined(identity_dir, files_map)
     tree_dir = identity_dir / "tree"
     backed_node_rels = {rel for rel in files_map if rel.startswith("tree/nodes/")}
     nodes_dir = tree_dir / "nodes"
@@ -1266,6 +1342,7 @@ def _restore_files_from_backup(
         clean_rel = _normalize_backup_rel(rel)
         src = backup_dir / "files" / clean_rel
         dst = identity_dir / clean_rel
+        _assert_confined_ancestors(identity_root, identity_dir, clean_rel, check_self=False)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if not dst.parent.resolve(strict=False).is_relative_to(identity_root):
             raise RuntimeError(f"refusing to restore outside identity directory: {clean_rel!r}")
@@ -1273,7 +1350,22 @@ def _restore_files_from_backup(
             os.unlink(dst)
         elif _is_windows_junction(dst):
             os.rmdir(dst)
-        shutil.copy2(src, dst)
+        fd, tmp_name = tempfile.mkstemp(prefix=".restore-", suffix=".tmp", dir=str(dst.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                with src.open("rb") as sfh:
+                    shutil.copyfileobj(sfh, fh)
+            shutil.copystat(src, tmp_path)
+            if _file_sha256(tmp_path) != expected_sha:
+                raise RuntimeError(f"post-rollback SHA-256 mismatch for {clean_rel!r}")
+            os.replace(str(tmp_path), str(dst))
+        except BaseException:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         if _file_sha256(dst) != expected_sha:
             raise RuntimeError(f"post-rollback SHA-256 mismatch for {clean_rel!r}")
         restored_files.append(clean_rel)
@@ -1494,7 +1586,7 @@ def upgrade(
                 git_repo.reset(git_tag)
             _restore_files_from_backup(identity.directory, backup_dir, file_hashes, remove_pending=False)
             if git_repo.is_repo():
-                _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+                _sync_tree_autocrlf_after_restore(tree_dir, backup_dir, file_hashes)
             try:
                 pending_path.unlink()
             except OSError:
@@ -1690,6 +1782,9 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
             backup_dir,
             expected_backup_id=clean_id,
         )
+        # Z4b / Z4j: verify worktree & all restore ancestors are confined BEFORE any disk-writing Git
+        # operation (`create_tag`, `config`, `reset`), pre-rollback snapshot, or `mkdir`.
+        _assert_worktree_confined(identity.directory, files_map)
 
         # Without --force, fail closed if `.upgrade-pending.json` cannot be recovered automatically.
         # With --force, the explicitly chosen target backup above is already 100% integrity-verified,
@@ -1755,7 +1850,7 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
         )
 
         if git_repo.is_repo():
-            _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+            _sync_tree_autocrlf_after_restore(tree_dir, backup_dir, files_map)
 
         return {
             "ok": True,
