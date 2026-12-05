@@ -224,7 +224,7 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
         self.assertNotIn("tree_evolve", sent_prompts[0])
         self.assertNotIn("Behavior tree outline", sent_prompts[0])
 
-    def test_03_upfront_capabilities_header_distinguishes_shared_mouth_only_vs_private_full_hands(self):
+    def test_03_upfront_capabilities_header_distinguishes_shared_room_vs_private_settings(self):
         ident = Identity("neon-r6-caps")
         proj = self.root / "proj-r6"
         proj.mkdir()
@@ -240,28 +240,31 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
         life.chats.ensure(room, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
         life.chats.ensure("place-proj_r6", kind="place", title="proj_r6", place="proj_r6")
 
-        # 1. Shared room -> unmistakably window=shared_room (..., mouth-only) + exec=none + exact tools
+        # 1. Shared room -> unmistakably setting=shared_room (...) + exec=none + exact tools
         life.levels[room] = "other"
         hdr_room = life.capability_header(room)
-        self.assertIn("Capabilities: window=shared_room (commons:room:lounge, mouth-only)", hdr_room)
+        self.assertIn("Capabilities: setting=shared_room (commons:room:lounge)", hdr_room)
+        self.assertNotIn("mouth-only", hdr_room)
         self.assertIn("exec=none (room/host tools only)", hdr_room)
         self.assertIn("tools=", hdr_room)
         self.assertIn("intend(handoff-only)", hdr_room)
         self.assertNotIn("tree_evolve", hdr_room)
         self.assertNotIn("shell/python", hdr_room)
 
-        # 2. Private main 1:1 -> unmistakably window=private_1to1 (main, full-hands)
+        # 2. Private main 1:1 -> unmistakably setting=personal_space (main)
         life.levels[MAIN] = "owner"
         hdr_main = life.capability_header(MAIN)
-        self.assertIn("Capabilities: window=private_1to1 (main, full-hands)", hdr_main)
+        self.assertIn("Capabilities: setting=personal_space (main)", hdr_main)
+        self.assertNotIn("full-hands", hdr_main)
         self.assertIn("trust=private (owner)", hdr_main)
         self.assertIn("shell/python", hdr_main)
         self.assertIn("sub-window", hdr_main)
 
-        # 3. Private project window -> window=private_project (place:proj_r6, ..., full-hands)
+        # 3. Private project workspace -> setting=project_workspace (place:proj_r6, chat:place-proj_r6)
         life.levels["place-proj_r6"] = "owner"
         hdr_proj = life.capability_header("place-proj_r6")
-        self.assertIn("Capabilities: window=private_project (place:proj_r6, chat:place-proj_r6, full-hands)", hdr_proj)
+        self.assertIn("Capabilities: setting=project_workspace (place:proj_r6, chat:place-proj_r6)", hdr_proj)
+        self.assertNotIn("full-hands", hdr_proj)
         self.assertIn("shell/python", hdr_proj)
 
         # 4. Session fallback capability_header (without Life callback) matches SSOT format too
@@ -269,7 +272,8 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
         sess.authority = "other"
         sess.capability_header = None
         fallback_hdr = sess._capability_header()
-        self.assertIn("Capabilities: window=shared_room (commons:room:lounge, mouth-only)", fallback_hdr)
+        self.assertIn("Capabilities: setting=shared_room (commons:room:lounge)", fallback_hdr)
+        self.assertNotIn("mouth-only", fallback_hdr)
         self.assertIn("exec=none (room/host tools only)", fallback_hdr)
         self.assertIn("intend(handoff-only)", fallback_hdr)
 

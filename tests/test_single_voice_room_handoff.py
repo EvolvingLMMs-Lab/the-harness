@@ -16,7 +16,7 @@ Verifies:
    - `room.handoff` matches `named` in `T_min` (never dropped by `commons_sidebar_quiet`, never sets
      `room_addressed_other`), renders unmistakably as `[from your private workspace · handoff]`,
      includes optional `reply_to` hint, omits internal `origin_chat` IDs from the room prompt, and
-     keeps `room_chat` strictly mouth-only (`shared_room=True`, zero local exec, zero private memory).
+     keeps `room_chat` strictly scoped to room/host tools (`shared_room=True`, zero local exec, zero private memory).
    - `room.handoff` is preserved when `_mark_commons_seen` runs (never pruned or wake-cancelled).
    - First wake of a room seat triggered by `room.handoff` still receives recent room messages as
      passive context so it speaks in one continuous voice.
@@ -226,7 +226,7 @@ class TestSingleVoiceRoomHandoff(unittest.TestCase):
         w = life.commons_action(MAIN, {"op": "write_file", "path": "notes/r9.md", "content": "ok\n"})
         self.assertIs(w.get("ok"), True, w)
 
-    def test_03_handoff_wakes_room_seat_renders_clearly_keeps_mouth_only_and_ignores_sidebar_quiet(self):
+    def test_03_handoff_wakes_room_seat_renders_clearly_keeps_room_scoped_and_ignores_sidebar_quiet(self):
         commons = self._track(CommonsSpace(self.root / "commons-3"))
         commons.start()
         # Seed an existing peer message in #lounge BEFORE room seat has ever woken!
@@ -287,7 +287,7 @@ class TestSingleVoiceRoomHandoff(unittest.TestCase):
         self.assertNotIn("place-harness-policy", joined_msgs)
         self.assertNotIn("PRIVATE_SECRET_DO_NOT_LEAK_R9", sys_prompt + joined_msgs)
 
-        # Room seat session remains strictly mouth-only (`shared_room=True`, zero local exec).
+        # Room seat session remains strictly scoped to room/host tools (`shared_room=True`, zero local exec).
         room_sess = life.sessions["place-commons-room-lounge"]
         self.assertTrue(room_sess._is_shared_room())
         self.assertTrue(room_sess._task_run is not None and room_sess._task_run.shared_room)

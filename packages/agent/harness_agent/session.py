@@ -637,7 +637,7 @@ class _ExplainingChat:
 
 # Canonical chat-scoped life tools allowed when `authority == "other"` or inside any shared
 # multi-participant room (mirrors ACP's `OTHER_AUTHORITY_HOST_TOOLS` so shared rooms expose
-# an invariant mouth-only tool surface across peer wakes, `room.handoff`, and owner turns).
+# an invariant room/host tool surface across peer wakes, `room.handoff`, and owner turns).
 # `intend` is mounted exclusively in restricted add-only peer-handoff mode.
 OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "remember",
@@ -653,7 +653,7 @@ OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
 SHARED_ROOM_ALLOWED_LIFE_TOOLS = OTHER_AUTHORITY_LIFE_TOOLS
 
 # Private / host-configuration tools that are NEVER mounted in shared multi-participant rooms
-# (even on owner turns or `room.handoff` inside a room), keeping shared rooms strictly mouth-only.
+# (even on owner turns or `room.handoff` inside a room), keeping shared rooms scoped to room/host tools.
 SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
     "history",
     "open_preview",
@@ -695,7 +695,7 @@ def format_capability_header(
     if is_shared:
         p_lbl = place_label or "shared"
         t_lbl = str(thing or chat_id)
-        window = f"window=shared_room ({p_lbl}:{t_lbl}, mouth-only)"
+        setting = f"setting=shared_room ({p_lbl}:{t_lbl})"
         trust = f"local-commons ({level})" if is_commons else f"external-shared ({level})"
         tool_names: list[str] = []
         if mounted_tools is not None:
@@ -703,17 +703,17 @@ def format_capability_header(
                 tool_names.append("intend(handoff-only)" if name == "intend" else str(name))
         tools_seg = f" | tools={','.join(tool_names)}" if tool_names else ""
         return (
-            f"Capabilities: {window} | trust={trust} | mode={mode} "
+            f"Capabilities: {setting} | trust={trust} | mode={mode} "
             f"| exec={exec_part}{tools_seg} | memory_write={mem_write}"
         )
-    hands = "mouth-only" if level == "other" else ("read-only" if read_only else "full-hands")
+    ro_suffix = ", read-only" if (read_only or level == "other") else ""
     if place_label:
-        window = f"window=private_project (place:{place_label}, chat:{chat_id}, {hands})"
+        setting = f"setting=project_workspace (place:{place_label}, chat:{chat_id}{ro_suffix})"
     else:
-        window = f"window=private_1to1 ({chat_id}, {hands})"
+        setting = f"setting=personal_space ({chat_id}{ro_suffix})"
     trust = f"private ({level})"
     return (
-        f"Capabilities: {window} | trust={trust} | mode={mode} "
+        f"Capabilities: {setting} | trust={trust} | mode={mode} "
         f"| exec={exec_part} | memory_write={mem_write}"
     )
 
@@ -1062,8 +1062,9 @@ class Session:
             place_label = self.bound_place or (self.place or {}).get("id") or "shared"
             thing = str((self.place or {}).get("thing") or self.id)
             return (
-                f"This is a shared multi-participant room ({place_label}:{thing}, mouth-only: "
-                "only the mounted room/host tools are available; local shell, file access, and private settings are unavailable)."
+                f"You are in a shared multi-participant room ({place_label}:{thing}). "
+                "Local shell commands, file edits, and external-account tools are not enabled in this setting; "
+                "use the room and host tools available here."
             )
         if self.bound_place:
             extra = (
@@ -1145,8 +1146,8 @@ class Session:
         )
         if clauses:
             joined = ", ".join(clauses[:-1]) + f", or {clauses[-1]}" if len(clauses) > 1 else clauses[0]
-            return f"- On internal thought continuations (not a direct incoming message), plain text stays private by default; call {joined}{silent_suffix}."
-        return f"- On internal thought continuations (not a direct incoming message), plain text stays private by default{silent_suffix}."
+            return f"- On autonomous wake turns (`[YYYY-MM-DD HH:MM | wake]`), plain text stays private by default; call {joined}{silent_suffix}."
+        return f"- On autonomous wake turns (`[YYYY-MM-DD HH:MM | wake]`), plain text stays private by default{silent_suffix}."
 
     def _native_agent_prompt(self) -> str:
         """Compact static operational framing for native ACP agents (e.g. Codex / Claude Code).
@@ -1180,7 +1181,7 @@ class Session:
             else:
                 lines.append("- Keep hot memory strictly to concise declarative facts (who/where/what).")
         lines.extend([
-            "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people; `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
+            "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people; `[YYYY-MM-DD HH:MM | wake]` with a neutral `[Wake: ...]` cue is an autonomous wake event (not a message from a person — never treat it as user speech or reply to it directly).",
             self._wake_expression_bullet(registered, structured=True, native_agent=True),
         ])
         return "\n".join(lines)
@@ -1227,8 +1228,8 @@ class Session:
                 ])
             lines.extend([
                 "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people;",
-                "  `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private",
-                "  continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
+                "  `[YYYY-MM-DD HH:MM | wake]` with a neutral `[Wake: ...]` cue is an autonomous wake event",
+                "  (not a message from a person — never treat it as user speech or reply to it directly).",
                 self._wake_expression_bullet(registered, structured=True, native_agent=False),
             ])
             if not in_shared and self._has_skill("agents"):
@@ -1253,8 +1254,8 @@ class Session:
             ])
         lines.extend([
             "- Messages tagged `[YYYY-MM-DD HH:MM | owner]` (or a channel/participant) come from people;",
-            "  `[YYYY-MM-DD HH:MM | self]` with `<inner_thought>...</inner_thought>` is your own private",
-            "  continuation of thought — never treat `<inner_thought>` as something the user said or reply to it.",
+            "  `[YYYY-MM-DD HH:MM | wake]` with a neutral `[Wake: ...]` cue is an autonomous wake event",
+            "  (not a message from a person — never treat it as user speech or reply to it directly).",
             self._wake_expression_bullet(registered, structured=False, native_agent=False),
         ])
         if not in_shared and self._has_skill("agents"):
@@ -2524,99 +2525,66 @@ class Session:
             finally:
                 self._current_action = None
 
-    def _prefers_cjk(self) -> bool:
-        """Infer whether this identity/conversation currently thinks in Chinese (for natural
-        first-person prefill-thought language matching without forcing a fixed locale)."""
-        cjk_re = re.compile(r"[\u4e00-\u9fff]")
-        msgs = self.state.get("messages") or ()
-        for msg in reversed(msgs[-6:]):
-            if isinstance(msg, dict) and cjk_re.search(str(msg.get("content") or "")):
-                return True
-        persona = str(self.identity.persona() or "")
-        return bool(cjk_re.search(persona))
-
-    def _prefill_thought_stem(self, why, events, extra_context: dict | None) -> str:
-        """Build an explicit first-person (`我/我要` or `I/I want to`) Prefill-Thought stem
-        matched to the moment that just occurred — never an imperative command or alarm."""
+    def _wake_cue(self, why, events, extra_context: dict | None) -> str:
+        """Build a crisp, neutral, objective `[Wake: ...]` factual cue stating only what
+        triggered this autonomous wake — zero scripted first-person prose or imperatives."""
         if isinstance(extra_context, dict):
-            custom = str(extra_context.get("prefill_thought") or "").strip()
+            custom = str(extra_context.get("wake_cue") or "").strip()
             if custom:
                 return custom
-        zh = self._prefers_cjk()
+        if isinstance(why, (list, tuple, set)) and "resumed_after_restart" in why:
+            return "[Wake: resumed after host restart]"
         ev_list = [e for e in (events or ()) if isinstance(e, dict)]
         kinds = [str(e.get("kind") or "") for e in ev_list]
         if "turn.settled" in kinds:
-            settled = next((e for e in reversed(ev_list) if e.get("kind") == "turn.settled"), {})
-            src = str((settled.get("data") or {}).get("source") or settled.get("source") or "")
-            if src in ("dialogue", "send"):
-                return (
-                    "我刚才把这段话发出去了，接下来我要想想之后要做什么，或者有没有什么我自己的念头想顺手琢磨一下……"
-                    if zh else
-                    "I just sent that out — now I want to think about what comes next, or whether there's anything on my own mind I want to look into..."
-                )
-            return (
-                "我前面的事情做完了，接下来我要想想之后要做什么……"
-                if zh else
-                "I just finished what I was doing, and now I want to think about what I'm going to do next..."
-            )
+            return "[Wake: previous turn settled]"
         if "world.ready" in kinds:
-            return (
-                "我刚上线，我要看看周围有什么动静，想想接下来我要做什么……"
-                if zh else
-                "I'm online now — I want to look around and think about what I want to do next..."
-            )
-        if any(
-            e.get("kind") == "intention.due"
-            and isinstance(e.get("data"), dict)
-            and (e["data"].get("untrusted_source") or e["data"].get("provenance") == "shared_room")
-            for e in ev_list
-        ):
-            return (
-                "共享房间那边刚交接过来一条待看事项，我先独立看看是什么，再自己判断要不要处理……"
-                if zh else
-                "A shared-room peer handoff just came in — I'll review it independently and decide what to do..."
-            )
-        if any(k in ("calendar.due", "intention.due") for k in kinds):
-            return (
-                "我之前记着这件事差不多到点了，我要接着往下想想……"
-                if zh else
-                "I had this on my mind for now, so I want to pick it back up..."
-            )
-        if any(k in ("chat.quiet", "learning.consolidate_ready") for k in kinds):
-            return (
-                "手上的事都停下来了，我安静地把最近学到的和记下的整理一下……"
-                if zh else
-                "Things have gone quiet, so I'll go over what I learned and noted lately..."
-            )
-        if "room.handoff" in kinds:
-            return (
-                "我私人工作区那边刚把一段更新交过来了，我先看看房间里最新的对话，再用我自己的口气自然接上……"
-                if zh else
-                "My private workspace just handed off an update for this room — I want to check the latest messages here and share it naturally in my own continuous voice..."
-            )
-        if "commons.message" in kinds:
-            return (
-                "我看到房间里刚有人说话，我要先看看聊到哪儿了……"
-                if zh else
-                "Someone just spoke in the room — I want to see what they said..."
-            )
-        if "feed.new_item" in kinds:
-            return (
-                "我订阅的信息源刚有新内容进来，我要先看看是什么……"
-                if zh else
-                "One of my subscriptions just got a new item — I want to take a look..."
-            )
-        if any(k and k != "turn.settled" for k in kinds):
-            return (
-                "我看到那边刚来了新动静，我要先看看是怎么回事……"
-                if zh else
-                "I just noticed something new over there, so I want to take a look at what's going on..."
-            )
-        return (
-            "现在没什么外事找我，这段时间完全归我自己——要是我心里正好有什么想琢磨、想写或想聊的就去做，没有就安心歇着……"
-            if zh else
-            "Nobody is waiting on me right now — this time is entirely mine. If there's something on my own mind I want to explore, make, or talk about, I can go for it; otherwise I can simply rest..."
+            return "[Wake: session started]"
+        peer_handoff = next(
+            (
+                e for e in reversed(ev_list)
+                if e.get("kind") == "intention.due"
+                and isinstance(e.get("data"), dict)
+                and (e["data"].get("untrusted_source") or e["data"].get("provenance") == "shared_room")
+            ),
+            None,
         )
+        if peer_handoff is not None:
+            p_data = peer_handoff.get("data") or {}
+            p_room = str(p_data.get("source_room") or p_data.get("source_chat") or "").strip().lstrip("#")
+            return f"[Wake: peer handoff queued from #{p_room}]" if p_room else "[Wake: peer handoff queued from shared room]"
+        if "calendar.due" in kinds:
+            return "[Wake: calendar block due]"
+        if "intention.due" in kinds:
+            return "[Wake: saved intention due]"
+        if "learning.consolidate_ready" in kinds:
+            return "[Wake: memory and rule consolidation ready]"
+        if "chat.quiet" in kinds:
+            return "[Wake: quiet review]"
+        if "room.handoff" in kinds:
+            rh = next((e for e in reversed(ev_list) if e.get("kind") == "room.handoff"), {})
+            rh_data = rh.get("data") if isinstance(rh.get("data"), dict) else {}
+            room = str(rh_data.get("room") or "").strip().lstrip("#")
+            if not room and isinstance(self.place, dict):
+                thing = str(self.place.get("thing") or "")
+                if thing.startswith("room:"):
+                    room = thing.split(":", 1)[1].strip().lstrip("#")
+            return f"[Wake: update queued from personal space for #{room}]" if room else "[Wake: update queued from personal space]"
+        if "commons.message" in kinds:
+            cm = next((e for e in reversed(ev_list) if e.get("kind") == "commons.message"), {})
+            cm_data = cm.get("data") if isinstance(cm.get("data"), dict) else {}
+            room = str(cm_data.get("room") or cm.get("room") or "").strip().lstrip("#")
+            if not room and isinstance(self.place, dict):
+                thing = str(self.place.get("thing") or "")
+                if thing.startswith("room:"):
+                    room = thing.split(":", 1)[1].strip().lstrip("#")
+            return f"[Wake: new message in #{room}]" if room else "[Wake: new message in shared room]"
+        if "feed.new_item" in kinds:
+            return "[Wake: new feed item]"
+        other_kind = next((k for k in kinds if k and k != "turn.settled"), "")
+        if other_kind:
+            return f"[Wake: new event ({other_kind})]"
+        return "[Wake: open quiet time]"
 
     def _chat_supports_prefill(self) -> bool:
         """Whether the active chat model accepts a trailing role='assistant' prefill message."""
@@ -2627,13 +2595,12 @@ class Session:
         )
 
     def wake(self, why, events, *, summary=None, silent_only: bool = False, extra_context: dict | None = None):
-        """Autonomous internal thought continuation for this chat: thinking is private by default;
-        explicit expression uses `send(...)` / `react(...)` / `set_presence(...)`. Uses explicit
-        first-person Prefill-Thought stems with `sender="internal"` (no `"Message from the user:"`
-        or mechanical trigger wrappers). When the model supports trailing assistant prefill, the
-        stem is sent exclusively in the assistant channel; otherwise it stays in first person
-        inside `[HH:MM | self]` + `<inner_thought>...</inner_thought>` so the model never mistakes
-        its own opening thought for user input. When `silent_only=True`, sends/reactions are refused."""
+        """Autonomous wake turn for this chat: thinking is private by default; explicit
+        expression uses `send(...)` / `react(...)` / `set_presence(...)`. Emits a neutral
+        factual `[YYYY-MM-DD HH:MM | wake] [Wake: ...]` cue with `sender="internal"` (zero
+        scripted `<inner_thought>` monologues or `"Message from the user:"` wrappers). Only
+        routes an explicit caller-provided `extra_context["prefill_thought"]` into assistant
+        prefill when supported. When `silent_only=True`, sends/reactions are refused."""
         if self.stopping:
             raise Interrupted(self.stopping)
         self._job_kind = "wake"
@@ -2666,21 +2633,28 @@ class Session:
                 self._event("woken", why=why, events=len(stamped_events), **({"summarized": True} if summary else {}))
 
                 use_prefill = self._chat_supports_prefill()
+                explicit_prefill = (
+                    str(extra_context.get("prefill_thought") or "").strip()
+                    if isinstance(extra_context, dict) and extra_context.get("prefill_thought")
+                    else ""
+                )
+                cue = self._wake_cue(why, stamped_events, extra_context)
                 if self._wake_restart_resume:
-                    resume_note = (
-                        str(extra_context.get("resume_note") or "")
-                        if isinstance(extra_context, dict) and extra_context.get("resume_note")
-                        else "Resuming interrupted work seamlessly from where I left off."
+                    blocks = [f"[{_format_clock(now_ts)} | wake] {cue}"]
+                    if isinstance(extra_context, dict) and extra_context.get("resume_note"):
+                        note_txt = str(extra_context["resume_note"]).strip()
+                        if note_txt:
+                            blocks.append(note_txt)
+                    if explicit_prefill and not use_prefill:
+                        blocks.append(explicit_prefill)
+                    prompt = "\n\n".join(b for b in blocks if b)
+                    result = self._execute_turn(
+                        prompt,
+                        sender="internal",
+                        prefill=explicit_prefill if (explicit_prefill and use_prefill) else None,
                     )
-                    if use_prefill:
-                        prompt = f"[{_format_clock(now_ts)} | self]"
-                        result = self._execute_turn(prompt, sender="internal", prefill=resume_note)
-                    else:
-                        prompt = f"[{_format_clock(now_ts)} | self]\n\n<inner_thought>{resume_note}</inner_thought>"
-                        result = self._execute_turn(prompt, sender="internal")
                     return None if silent_only else result
 
-                stem = self._prefill_thought_stem(why, stamped_events, extra_context)
                 visible_events = [
                     e for e in stamped_events
                     if not (isinstance(e, dict) and e.get("kind") == "turn.settled")
@@ -2700,7 +2674,7 @@ class Session:
                     e for e in visible_events
                     if e not in handoff_events and e not in peer_handoff_events
                 ]
-                blocks = [f"[{_format_clock(now_ts)} | self]"]
+                blocks = [f"[{_format_clock(now_ts)} | wake] {cue}"]
                 if other_events:
                     blocks.append(json.dumps(other_events, ensure_ascii=False))
                 for ph in peer_handoff_events:
@@ -2747,10 +2721,14 @@ class Session:
                         blocks.append("Behavior tree outline (for optional adaptation):\n" + str(extra_context["tree_outline"]))
                     elif extra_context.get("note"):
                         blocks.append(str(extra_context["note"]))
-                if not use_prefill:
-                    blocks.append(f"<inner_thought>{stem}</inner_thought>")
+                if explicit_prefill and not use_prefill:
+                    blocks.append(explicit_prefill)
                 prompt = "\n\n".join(b for b in blocks if b)
-                result = self._execute_turn(prompt, sender="internal", prefill=stem if use_prefill else None)
+                result = self._execute_turn(
+                    prompt,
+                    sender="internal",
+                    prefill=explicit_prefill if (explicit_prefill and use_prefill) else None,
+                )
                 return None if silent_only else result
         finally:
             self._silent_only = False

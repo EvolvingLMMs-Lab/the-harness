@@ -110,10 +110,12 @@ class AutonomyPhase1ThinkSpeakTests(TestCase):
             for m in chat.calls[before_cal][1]
             for p in (m.get("content") if isinstance(m.get("content"), list) else [m.get("content", "")])
         )
-        # Phase 2 Prefill-Thought framing: zero mechanical trigger header, carries [HH:MM | self] & event "at".
+        # Neutral factual wake cue framing: zero mechanical trigger header or scripted <inner_thought>,
+        # carries [YYYY-MM-DD HH:MM | wake], [Wake: calendar block due], and event "at".
         self.assertNotIn("[Self-triggered by my behavior tree]", wake_text)
-        self.assertRegex(wake_text, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| self\]")
-        self.assertIn("<inner_thought>", wake_text)
+        self.assertRegex(wake_text, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| wake\]")
+        self.assertIn("[Wake: calendar block due]", wake_text)
+        self.assertNotIn("<inner_thought>", wake_text)
         self.assertRegex(wake_text, r'"at": "\d{4}-\d{2}-\d{2} \d{2}:\d{2}"')
 
     def test_02_autonomous_wake_is_silent_by_default_and_never_dumps_reports(self):

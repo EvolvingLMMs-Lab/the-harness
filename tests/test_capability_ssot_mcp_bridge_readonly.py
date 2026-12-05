@@ -149,7 +149,8 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
         # 2. Local Commons vs external shared room
         life.levels["place-commons-room-lounge"] = "other"
         hdr_commons = life.capability_header("place-commons-room-lounge")
-        self.assertIn("window=shared_room (commons:room:lounge, mouth-only)", hdr_commons)
+        self.assertIn("setting=shared_room (commons:room:lounge)", hdr_commons)
+        self.assertNotIn("mouth-only", hdr_commons)
         self.assertIn("trust=local-commons (other)", hdr_commons)
         self.assertIn("exec=none (room/host tools only)", hdr_commons)
         self.assertIn("tools=", hdr_commons)
@@ -158,7 +159,8 @@ class TestCapabilitySsotMcpBridgeAndReadonly(unittest.TestCase):
 
         life.levels["place-ext-room-1"] = "other"
         hdr_ext = life.capability_header("place-ext-room-1")
-        self.assertIn("window=shared_room (telegram:group:1, mouth-only)", hdr_ext)
+        self.assertIn("setting=shared_room (telegram:group:1)", hdr_ext)
+        self.assertNotIn("mouth-only", hdr_ext)
         self.assertIn("trust=external-shared (other)", hdr_ext)
         self.assertIn("exec=none (room/host tools only)", hdr_ext)
         self.assertIn("memory_write=chat(shared)", hdr_ext)

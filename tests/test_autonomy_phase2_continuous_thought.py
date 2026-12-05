@@ -1,6 +1,7 @@
 """Phase 2 Agent Autonomy contract & regression tests:
-1. First-person Prefill-Thought stream (zero 'Message from the user:', zero mechanical
-   trigger/tree/coding boilerplate, explicit 我/我要 or I/I want to subject, opt-in prefill).
+1. Neutral factual wake stream (zero 'Message from the user:', zero mechanical
+   trigger/tree/coding boilerplate, zero scripted `<inner_thought>` monologues, neutral
+   `[Wake: ...]` factual cues, opt-in prefill only when explicitly passed).
 2. Pure causal turn.settled -> thought_momentum (zero magic timers, immediate post-turn
    continuation on agent/ghost-bot, preemption when work is queued, natural cognitive
    saturation with zero infinite loop, t_min isolation + soft evolvability).
@@ -80,10 +81,10 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         life = Life(identity, model=lambda *a, **k: model)
         return identity, life
 
-    def test_01_prefill_thought_stream_hygiene_and_first_person_stems(self):
-        """Internal wakes carry zero 'Message from the user:' / mechanical boilerplate,
-        always start with an explicit first-person subject (我/我要 or I/I want to), and
-        support opt-in assistant prefill."""
+    def test_01_neutral_wake_stream_hygiene_and_opt_in_prefill(self):
+        """Internal wakes carry zero 'Message from the user:' / mechanical boilerplate or
+        scripted `<inner_thought>` monologues, emit crisp neutral `[Wake: ...]` factual cues,
+        and route explicit opt-in `prefill_thought` cleanly when supported."""
         # Chinese persona
         zh_model = RecordingChat(["我就先安静待着，把刚才那件事记在心里。", "我也想好了。"])
         _, zh_life = self._make_ghost_life(zh_model, persona="我平时喜欢慢慢琢磨事情。", name="ghost-zh")
@@ -99,13 +100,12 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         payload_zh = _flat_messages(zh_model.recorded[0])
         sys_zh = zh_model.recorded[0]["system"]
 
-        # Must carry explicit first-person Chinese stem inside [HH:MM | self] + <inner_thought>
-        # so non-prefill models (e.g. DeepSeek) never mistake self-thought for owner speech.
-        self.assertIn("我刚才把这段话发出去了", payload_zh)
-        self.assertRegex(payload_zh, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| self\]")
-        self.assertIn("<inner_thought>我刚才把这段话发出去了", payload_zh)
-        self.assertIn("</inner_thought>", payload_zh)
-        self.assertIn("<inner_thought>", sys_zh)
+        # Neutral factual wake cue with [YYYY-MM-DD HH:MM | wake] and zero scripted ventriloquism
+        self.assertRegex(payload_zh, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| wake\]")
+        self.assertIn("[Wake: previous turn settled]", payload_zh)
+        self.assertNotIn("<inner_thought>", payload_zh)
+        self.assertNotIn("<inner_thought>", sys_zh)
+        self.assertIn("[Wake:", sys_zh)
         # Zero bureaucratic / mechanical / domain-prior leaks in wake message
         for forbidden in (
             "Message from the user:",
@@ -125,18 +125,19 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         ):
             self.assertNotIn(sys_forbidden, sys_zh)
 
-        # Action-settled Chinese stem
+        # Action-settled wake cue
         res2 = sess_zh.wake(
             ["continuing my train of thought"],
             [{"kind": "turn.settled", "scope": "internal", "time": time.time(), "data": {"source": "action"}}],
         )
         self.assertIsNone(res2)
         payload_zh2 = _flat_messages(zh_model.recorded[1])
-        self.assertIn("<inner_thought>我前面的事情做完了，接下来我要想想之后要做什么", payload_zh2)
+        self.assertIn("[Wake: previous turn settled]", payload_zh2)
+        self.assertNotIn("<inner_thought>", payload_zh2)
 
-        # English persona with opt-in assistant prefill enabled: first-person stem goes ONLY into
-        # trailing role='assistant' prefill and is NOT duplicated into role='user'.
-        en_model = RecordingChat(["and I'll just let it sit for now."], supports_prefill=True)
+        # English persona with supports_prefill=True: default wake does NOT inject a fake
+        # trailing assistant monologue; explicit opt-in prefill_thought still routes cleanly.
+        en_model = RecordingChat(["and I'll just let it sit for now.", "continuing..."], supports_prefill=True)
         _, en_life = self._make_ghost_life(en_model, persona="I am calm and observant.", name="ghost-en")
         sess_en = en_life._session("main")
         sess_en.chat = en_model
@@ -148,13 +149,25 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         self.assertIsNone(res3)
         self.assertEqual(len(en_model.recorded), 1)
         msgs = en_model.recorded[0]["messages"]
-        self.assertEqual(msgs[-1]["role"], "assistant")
-        self.assertIn("I just finished what I was doing", msgs[-1]["content"])
-        preceding_user = "\n".join(str(m.get("content") or "") for m in msgs[:-1] if m.get("role") == "user")
-        self.assertRegex(preceding_user, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| self\]")
-        self.assertNotIn("I just finished what I was doing", preceding_user)
-        self.assertNotIn("<inner_thought>", preceding_user)
+        self.assertEqual(msgs[-1]["role"], "user")
+        self.assertIn("[Wake: previous turn settled]", str(msgs[-1]["content"]))
+        self.assertNotIn("<inner_thought>", _flat_messages(en_model.recorded[0]))
         self.assertNotIn("Message from the user:", _flat_messages(en_model.recorded[0]))
+
+        # Explicit opt-in prefill_thought goes ONLY into trailing role='assistant'
+        res4 = sess_en.wake(
+            ["continuing my train of thought"],
+            [{"kind": "turn.settled", "scope": "internal", "time": time.time(), "data": {"source": "action"}}],
+            extra_context={"prefill_thought": "Custom explicit prefill:"},
+        )
+        self.assertIsNone(res4)
+        msgs_opt = en_model.recorded[1]["messages"]
+        self.assertEqual(msgs_opt[-1]["role"], "assistant")
+        self.assertEqual(msgs_opt[-1]["content"], "Custom explicit prefill:")
+        preceding_user = "\n".join(str(m.get("content") or "") for m in msgs_opt[:-1] if m.get("role") == "user")
+        self.assertRegex(preceding_user, r"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| wake\]")
+        self.assertNotIn("Custom explicit prefill:", preceding_user)
+        self.assertNotIn("<inner_thought>", preceding_user)
 
         # ChatModel reads opt-in supports_prefill from config (default False)
         from harness.runtime.decision.model import ChatModel
@@ -166,14 +179,11 @@ class Phase2ContinuousThoughtContractTests(TestCase):
         self.assertFalse(default_cm.supports_prefill)
         self.assertTrue(prefill_cm.supports_prefill)
 
-        # Default active_idle prefill stem must frame pure endogenous free time (zero patrol bias)
-        zh_idle = sess_zh._prefill_thought_stem(["open quiet time"], [], None)
-        en_idle = sess_en._prefill_thought_stem(["open quiet time"], [], None)
-        self.assertIn("归我自己", zh_idle)
-        self.assertNotIn("动静", zh_idle)
-        self.assertNotIn("看看周边", zh_idle)
-        self.assertIn("entirely mine", en_idle)
-        self.assertNotIn("look around", en_idle.lower())
+        # Default active_idle wake cue is strictly neutral and factual (zero patrol bias)
+        zh_idle = sess_zh._wake_cue(["open quiet time"], [], None)
+        en_idle = sess_en._wake_cue(["open quiet time"], [], None)
+        self.assertEqual(zh_idle, "[Wake: open quiet time]")
+        self.assertEqual(en_idle, "[Wake: open quiet time]")
 
     def test_02_pure_causal_turn_settled_fires_once_and_saturates_without_loop(self):
         """After a Ghost Bot finishes an owner turn, pure causal turn.settled immediately
@@ -194,8 +204,9 @@ class Phase2ContinuousThoughtContractTests(TestCase):
             time.sleep(0.5)
             self.assertEqual(len(model.recorded), 2)
             second_turn_msg = str(model.recorded[1]["messages"][-1])
-            self.assertIn("I just sent that out", second_turn_msg)
+            self.assertIn("[Wake: previous turn settled]", second_turn_msg)
             self.assertNotIn("Message from the user:", second_turn_msg)
+            self.assertNotIn("<inner_thought>", second_turn_msg)
             # Second turn was private thought only -> only 1 visible reply in main transcript
             replies = [r for r in life.chats.read("main") if r.get("event") == "reply"]
             self.assertEqual(len(replies), 1)
