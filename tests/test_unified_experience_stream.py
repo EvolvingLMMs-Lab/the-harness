@@ -176,6 +176,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         )
         life.start()
         life.attach_commons(commons)
+        life.paused = True
 
         # Create a project folder place and a Commons #lounge room chat.
         proj_dir = self.root / "harness-policy"
@@ -466,6 +467,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         )
         life.start()
         life.attach_commons(commons)
+        life.paused = True
 
         room_chat = "place-commons-room-lounge"
         life.chats.ensure(room_chat, kind="place", title="Commons · lounge", place="commons", thing="room:lounge")
@@ -581,6 +583,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         )
         life.start()
         life.attach_commons(commons)
+        life.paused = True
 
         child_chat = life.chats.new(
             "Implement PR 410",
@@ -765,6 +768,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         )
         life.start()
         life.attach_commons(commons)
+        life.paused = True
 
         proj_dir = self.root / "proj-habit"
         proj_dir.mkdir(parents=True, exist_ok=True)
@@ -877,6 +881,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         )
         life.start()
         life.attach_commons(commons)
+        life.paused = True
 
         proj_chat = "place-harness-policy"
         life.chats.ensure(proj_chat, kind="place", title="harness-policy", place="harness-policy")
@@ -1191,6 +1196,7 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         )
         life.start()
         life.attach_commons(commons)
+        life.paused = True
 
         # 1. Day-0 authorized-habit framing in static system (both native & ACP, private & shared)
         main_sess = life._session(MAIN)

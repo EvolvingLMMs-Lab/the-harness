@@ -620,14 +620,17 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
             if r.get("event") == "error" or "locked" in str(r).lower() or "blockingio" in str(r).lower()
         ]
         self.assertEqual(err_rows, [], f"unexpected lock/error rows: {err_rows}")
+        # Prefix-preserving CAS: compaction STILL commits without starvation AND preserves
+        # the newly appended concurrent owner message in the kept tail (a2)!
         self.assertTrue(
-            compact_out.get("res", {}).get("result", {}).get("discarded_concurrent_turn")
-            or compact_out.get("res", {}).get("status") == "discarded_concurrent_turn",
-            compact_out,
+            compact_out.get("res", {}).get("compacted"),
+            f"prefix-preserving compaction should commit under concurrent append: {compact_out}",
         )
+        sess = life._session(MAIN)
+        tail_texts = " ".join(str(m.get("content") or "") for m in (sess.state.get("messages") or ()))
+        self.assertIn("are you there?", tail_texts)
 
         # C3: Arm backoff with a no-gain regular compaction, then run a no-gain emergency compaction.
-        sess = life._session(MAIN)
         with mock.patch.object(sess, "compact", return_value={"compacted": True, "messages": 1, "summary": "s"}):
             c1 = life.maintenance.run_compact_context(MAIN, fill_ratio=0.82, post_fill_ratio=0.79, now=t[0])
             armed_until = c1["backoff_until"]

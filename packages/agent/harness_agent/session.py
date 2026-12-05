@@ -3192,19 +3192,24 @@ class Session:
             # Stopped during the summary call: the history stays as it was.
             raise Interrupted(self.stopping)
 
-        # Phase 3 (brief CAS commit lock): verify no concurrent turn mutated history while we
-        # summarized; if a concurrent turn is active or already appended messages, discard cleanly.
+        # Phase 3 (brief prefix-preserving CAS commit lock): wait briefly for any active turn
+        # to release `.turn.lock`, then verify the summarized prefix `cur_messages[:cut]` is
+        # still byte-identical to `prefix_sha`. If concurrent owner turns only appended new
+        # messages after `cut`, splice the summary ahead of `cur_messages[cut:]` (preserving
+        # every newly appended message while preventing CAS starvation under continuous traffic).
+        # Discard only if the summarized prefix itself was mutated, rewound, or already compacted.
         try:
-            lock_ctx = file_lock(self.directory / ".turn.lock", blocking=False)
+            lock_ctx = file_lock(self.directory / ".turn.lock", blocking=True, timeout=0.5)
             lock_ctx.__enter__()
-        except BlockingIOError:
+        except (BlockingIOError, TimeoutError):
             return {"compacted": False, "messages": 0, "summary": "", "discarded_concurrent_turn": True}
         try:
             cur_kept = saved_conversation(self.run_dir)
             cur_messages = list((self._task_run.messages if self._task_run is not None else None)
                                 or (cur_kept or {}).get("messages") or self.state.get("messages") or ())
-            if len(cur_messages) != pre_msg_count or sha256(cur_messages[:cut]) != prefix_sha:
+            if len(cur_messages) < pre_msg_count or sha256(cur_messages[:cut]) != prefix_sha:
                 return {"compacted": False, "messages": 0, "summary": "", "discarded_concurrent_turn": True}
+            new_tail = list(cur_messages[cut:])
             self.state["summary"] = summary
             self._event("compacted", source_sha256=prefix_sha, summary=summary, messages=len(prefix),
                         **({"instructions": str(instructions)[:2000]} if instructions else {}))
@@ -3212,7 +3217,7 @@ class Session:
                 if hasattr(self._task_run, "reset_after_compact"):
                     self._task_run.reset_after_compact(summary)
                 else:
-                    self._task_run.messages = list(tail)
+                    self._task_run.messages = list(new_tail)
                     self._task_run._context_tokens = 0
                     self._task_run._logged = 0
                     self._task_run._replaces = 0
@@ -3224,8 +3229,10 @@ class Session:
                         self._task_run._pre_turn_context = None
                     self._task_run._save()
             elif cur_kept is not None:
-                cur_kept["messages"] = tail
+                cur_kept["messages"] = list(new_tail)
                 save(self.run_dir / "conversation.json", cur_kept)
+            else:
+                self.state["messages"] = list(new_tail)
             prev_ctx = self.state.get("context") if isinstance(self.state.get("context"), dict) else {}
             if prev_ctx:
                 self.state["context"] = {
