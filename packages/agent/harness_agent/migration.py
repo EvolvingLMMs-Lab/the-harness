@@ -27,12 +27,14 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
 import time
-from typing import Any
+from typing import Any, Iterable
 
+from harness.core.procs import file_lock
 from harness.sdk import atomic_write
 from .experience import ExperienceStream
 from .reactions import PRIVATE_CONTEXT_PROVIDERS, Tree
@@ -58,11 +60,21 @@ from .tree_git import (
 
 SCHEMA_VERSION = "4plane-v1"
 REQUIRED_PLANES: tuple[str, ...] = ("safety", "context_assembly", "dispatch", "self_maintenance")
-_SIDECAR_FILENAMES: tuple[str, ...] = (
+_UPGRADE_LOCK_NAME = ".upgrade.lock"
+_UPGRADE_PENDING_NAME = ".upgrade-pending.json"
+_TRANSIENT_LOCK_FILENAMES: frozenset[str] = frozenset({
+    ".experience.lock",
+    _UPGRADE_LOCK_NAME,
+    _UPGRADE_PENDING_NAME,
+})
+_STATE_SIDECAR_FILENAMES: tuple[str, ...] = (
     "tree-stats.json",
     "experience-meta.json",
-    ".experience.lock",
     "maintenance-state.json",
+)
+_SIDECAR_FILENAMES: tuple[str, ...] = (
+    *_STATE_SIDECAR_FILENAMES,
+    ".experience.lock",
 )
 
 # Canonical builtin context leaves whose parent moves from `root` to `context_assembly` on upgrade.
@@ -296,21 +308,18 @@ def _analyze_selector_customs(
     return custom_names, ambiguous
 
 
-def _record_dry_run_dispatch(tree: Tree, view: dict[str, Any]) -> list[tuple[str, str, int]]:
+def _record_dry_run_dispatch(tree: Tree, view: dict[str, Any]) -> list[tuple[str, str]]:
     """Zero-side-effect dry-run dispatch recorder: runs real `tree.judge_tick(view, record_use=False)`
-    and captures `(node_name, canonical_answer_json, occurrence_count)` without executing any skill."""
+    and captures the exact ordered execution sequence `[(node_name, canonical_answer_json), ...]`
+    without aggregating counts, so `[A, B, A]` and `[A, A, B]` are strictly distinguished (Astra #3)."""
     res = tree.judge_tick(view, record_use=False)
-    counts: dict[tuple[str, str], int] = {}
-    ordered: list[tuple[str, str]] = []
-    for item in res.taken:
-        key = (
+    return [
+        (
             str(item.get("node") or ""),
             json.dumps(item.get("answer") or {}, sort_keys=True, ensure_ascii=False),
         )
-        if key not in counts:
-            ordered.append(key)
-        counts[key] = counts.get(key, 0) + 1
-    return [(k[0], k[1], counts[k]) for k in ordered]
+        for item in res.taken
+    ]
 
 
 def _check_selector_equivalence(
@@ -460,6 +469,7 @@ def _check_render_parity(identity, after_tree: Tree) -> tuple[bool, list[str]]:
 
 def doctor(identity) -> dict[str, Any]:
     """Read-only self-check of an identity's Behavior Tree & state schema health (SSOT)."""
+    recover_pending_upgrade(identity.directory)
     tree_dir = identity.directory / "tree"
     manifest, nodes = load_nodes_from_dir(tree_dir) if tree_dir.is_dir() else ({"format": 0, "root": "root"}, {})
     git_repo = TreeGitRepo(tree_dir)
@@ -554,6 +564,113 @@ def _snapshot_tree_node_hashes(identity_dir: Path) -> dict[str, str]:
     }
 
 
+def _snapshot_rollback_target_hashes(
+    identity_dir: Path,
+    *,
+    extra_rels: Iterable[str] = (),
+) -> dict[str, str]:
+    """Snapshot SHA-256 hashes of every rollback-scoped file under `identity_dir`:
+    `tree/manifest.json`, all `tree/nodes/*.json`, all state sidecars (`tree-stats.json`,
+    `experience-meta.json`, `maintenance-state.json`), plus any non-lock files in `extra_rels`."""
+    hashes: dict[str, str] = {}
+    tree_dir = identity_dir / "tree"
+    manifest_p = tree_dir / "manifest.json"
+    if manifest_p.is_file():
+        hashes["tree/manifest.json"] = _file_sha256(manifest_p)
+    hashes.update(_snapshot_tree_node_hashes(identity_dir))
+    candidate_rels = set(_STATE_SIDECAR_FILENAMES)
+    for rel in extra_rels:
+        clean = str(rel or "").strip().replace("\\", "/")
+        if clean and clean not in _TRANSIENT_LOCK_FILENAMES and not clean.startswith("tree/nodes/"):
+            candidate_rels.add(clean)
+    for rel in sorted(candidate_rels):
+        p = identity_dir / rel
+        if p.is_file():
+            hashes[rel] = _file_sha256(p)
+    return hashes
+
+
+def _cleanup_upgrade_lock_if_idle(identity_dir: Path) -> None:
+    """Remove `.upgrade.lock` after releasing it when no pending upgrade marker exists (3a)."""
+    pending_path = identity_dir / _UPGRADE_PENDING_NAME
+    lock_path = identity_dir / _UPGRADE_LOCK_NAME
+    if not pending_path.exists() and lock_path.exists():
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
+
+
+def recover_pending_upgrade(identity_or_dir) -> dict[str, Any] | None:
+    """Crash-safe transaction recovery shared with `upgrade()` via `.upgrade.lock` (Astra #1 + seq 747).
+
+    - Fast path: if `.upgrade-pending.json` does not exist, returns `None` immediately with zero
+      disk writes (never creates `.upgrade.lock`).
+    - Concurrent / crash path: blocks on the SAME OS-level `.upgrade.lock` held by `upgrade()`.
+      If the live writer completes normally while we wait, `.upgrade-pending.json` is gone when
+      we acquire the lock and we return `None` without touching the new tree.
+      If the writer was hard-killed (`SIGKILL`/`TerminateProcess`), the OS releases `.upgrade.lock`
+      while `.upgrade-pending.json` remains on disk; we atomically roll back to the immutable
+      pre-upgrade snapshot and clear `.upgrade-pending.json` before any caller reads `Tree`."""
+    identity_dir = identity_or_dir.directory if hasattr(identity_or_dir, "directory") else Path(identity_or_dir)
+    pending_path = identity_dir / _UPGRADE_PENDING_NAME
+    if not pending_path.is_file():
+        return None
+
+    lock_path = identity_dir / _UPGRADE_LOCK_NAME
+    recovered_report: dict[str, Any] | None = None
+    try:
+        with file_lock(lock_path, blocking=True):
+            if not pending_path.is_file():
+                return None
+            try:
+                marker = json.loads(pending_path.read_text(encoding="utf-8"))
+            except Exception:
+                marker = {}
+            backup_id = str(marker.get("backup_id") or "").strip()
+            backup_dir_raw = str(marker.get("backup_dir") or "").strip()
+            backup_dir = Path(backup_dir_raw) if backup_dir_raw else (identity_dir / "backups" / f"upgrade-{backup_id}")
+            manifest_path = backup_dir / "manifest.json"
+            tree_dir = identity_dir / "tree"
+            git_repo = TreeGitRepo(tree_dir)
+            git_tag = marker.get("git_tag")
+            files_map: dict[str, str] = {}
+            created_sidecars: list[str] = []
+            if manifest_path.is_file():
+                meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+                files_map = meta.get("files") or {}
+                created_sidecars = list(meta.get("created_sidecars") or ())
+                if not git_tag:
+                    git_tag = meta.get("git_tag")
+            if git_tag and git_repo.is_repo():
+                _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
+                git_repo.reset(git_tag)
+            restored_files: list[str] = []
+            if isinstance(files_map, dict) and files_map:
+                restored_files = _restore_files_from_backup(
+                    identity_dir,
+                    backup_dir,
+                    files_map,
+                    created_sidecars=created_sidecars,
+                )
+            if git_repo.is_repo():
+                _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+            try:
+                pending_path.unlink()
+            except OSError:
+                pass
+            recovered_report = {
+                "recovered": True,
+                "backup_id": backup_id,
+                "git_tag": git_tag,
+                "restored_files": sorted(restored_files),
+                "crashed_pid": marker.get("pid"),
+            }
+    finally:
+        _cleanup_upgrade_lock_if_idle(identity_dir)
+    return recovered_report
+
+
 def _restore_files_from_backup(
     identity_dir: Path,
     backup_dir: Path,
@@ -582,9 +699,9 @@ def _restore_files_from_backup(
             raise RuntimeError(f"post-rollback SHA-256 mismatch for {rel!r}")
         restored_files.append(rel)
 
-    # 3a: Clean up any sidecars created by `--apply` (including `.experience.lock` / new `experience-meta.json`)
-    # that did NOT exist in the pre-upgrade snapshot.
-    cleanup_candidates = set(created_sidecars) | {".experience.lock"}
+    # 3a: Clean up any sidecars created by `--apply` (including `.experience.lock` / `.upgrade-pending.json`
+    # / new `experience-meta.json`) that did NOT exist in the pre-upgrade snapshot.
+    cleanup_candidates = set(created_sidecars) | {".experience.lock", _UPGRADE_PENDING_NAME}
     for rel in sorted(cleanup_candidates):
         if rel in files_map:
             continue
@@ -607,10 +724,12 @@ def upgrade(
 
     - `dry_run=True` builds a real in-memory candidate `Tree`, runs plane-conflict detection,
       dry-run Selector first-action equivalence, and real candidate render parity with zero disk writes.
-    - `dry_run=False` creates an immutable Git tag + SHA-256 file backup snapshot, stages candidate
-      nodes in `backups/upgrade-<id>/staging/`, validates them, then swaps atomically with full
-      automatic crash recovery on any failure.
+    - `dry_run=False` acquires OS-level `.upgrade.lock`, writes persistent `.upgrade-pending.json`
+      before touching live files, creates an immutable Git tag + SHA-256 file backup snapshot,
+      stages and validates candidate nodes in `backups/upgrade-<id>/staging/`, swaps atomically,
+      and auto-recovers on either in-process exception or hard `SIGKILL`/`TerminateProcess`.
     """
+    recover_pending_upgrade(identity.directory)
     tree = Tree(identity)
     tree_dir = identity.directory / "tree"
     # Capture pre-existing sidecars BEFORE running any checks so rollback leaves zero stray files (3a).
@@ -665,115 +784,159 @@ def upgrade(
     if dry_run or not needs_change:
         return report
 
-    # Create immutable pre-upgrade backup snapshot + SHA-256 manifest + Git tag BEFORE writing!
-    now_ts = time.time()
-    digest = hashlib.sha256(
-        f"{identity.id}|{now_ts}|{sorted(before_nodes)}".encode("utf-8")
-    ).hexdigest()[:8]
-    backup_id = f"{int(now_ts)}-{digest}"
-    backup_dir = identity.directory / "backups" / f"upgrade-{backup_id}"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-
-    file_hashes: dict[str, str] = {}
-    targets_to_backup: list[Path] = []
-    if (tree_dir / "manifest.json").is_file():
-        targets_to_backup.append(tree_dir / "manifest.json")
-    nodes_dir = tree_dir / "nodes"
-    if nodes_dir.is_dir():
-        targets_to_backup.extend(sorted(nodes_dir.glob("*.json")))
-    for extra_name in _SIDECAR_FILENAMES:
-        if extra_name not in pre_existing_sidecars:
-            continue
-        ep = identity.directory / extra_name
-        if ep.is_file():
-            targets_to_backup.append(ep)
-
-    for src in targets_to_backup:
-        rel = src.relative_to(identity.directory).as_posix()
-        dst = backup_dir / "files" / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        file_hashes[rel] = _file_sha256(dst)
-
-    git_repo = TreeGitRepo(tree_dir)
-    git_tag = f"backup/pre-upgrade-{backup_id}"
-    git_tag_created = False
-    if git_repo.is_repo():
-        _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
-        if not git_repo.status().get("clean", True):
-            git_repo.commit_all("pre-upgrade checkpoint", author="agent")
-        git_repo.create_tag(git_tag, message=f"Pre-upgrade immutable backup {backup_id}")
-        git_tag_created = True
-
-    # Stage candidate tree files in `backups/upgrade-<id>/staging/` and validate BEFORE swapping (Astra #2).
-    staging_dir = backup_dir / "staging"
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    if (tree_dir / "manifest.json").is_file():
-        shutil.copy2(tree_dir / "manifest.json", staging_dir / "manifest.json")
-    for nname, npayload in after_nodes.items():
-        write_node_file(staging_dir, npayload)
-    _, staged_loaded = load_nodes_from_dir(staging_dir)
-    tree._validate_loaded_nodes(staged_loaded)
-
-    manifest_payload: dict[str, Any] = {
-        "backup_id": backup_id,
-        "identity": identity.id,
-        "schema_version": SCHEMA_VERSION,
-        "created_at": now_ts,
-        "git_tag": git_tag if git_tag_created else None,
-        "files": file_hashes,
-        "created_sidecars": [],
-    }
-    atomic_write(
-        backup_dir / "manifest.json",
-        json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        private=True,
-    )
-
-    # Swap staged node files into live `tree/nodes/` with automatic crash-recovery rollback (Astra #2).
-    changed_paths: list[str] = []
+    lock_path = identity.directory / _UPGRADE_LOCK_NAME
+    pending_path = identity.directory / _UPGRADE_PENDING_NAME
     try:
-        for name in [*added, *moved]:
-            fname = _node_filename(name)
-            shutil.copy2(staging_dir / "nodes" / fname, tree_dir / "nodes" / fname)
-            changed_paths.append(f"nodes/{fname}")
-        if git_repo.is_repo():
-            git_repo.commit_all(
-                f"upgrade: lossless 4-plane migration (backup {backup_id})",
-                author="agent",
-                paths=changed_paths or None,
+        with file_lock(lock_path, blocking=True):
+            # Create immutable pre-upgrade backup snapshot + SHA-256 manifest + Git tag BEFORE writing!
+            now_ts = time.time()
+            digest = hashlib.sha256(
+                f"{identity.id}|{now_ts}|{sorted(before_nodes)}".encode("utf-8")
+            ).hexdigest()[:8]
+            backup_id = f"{int(now_ts)}-{digest}"
+            backup_dir = identity.directory / "backups" / f"upgrade-{backup_id}"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+
+            file_hashes: dict[str, str] = {}
+            targets_to_backup: list[Path] = []
+            if (tree_dir / "manifest.json").is_file():
+                targets_to_backup.append(tree_dir / "manifest.json")
+            nodes_dir = tree_dir / "nodes"
+            if nodes_dir.is_dir():
+                targets_to_backup.extend(sorted(nodes_dir.glob("*.json")))
+            for extra_name in _SIDECAR_FILENAMES:
+                if extra_name not in pre_existing_sidecars:
+                    continue
+                ep = identity.directory / extra_name
+                if ep.is_file():
+                    targets_to_backup.append(ep)
+
+            for src in targets_to_backup:
+                rel = src.relative_to(identity.directory).as_posix()
+                dst = backup_dir / "files" / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                file_hashes[rel] = _file_sha256(dst)
+
+            git_repo = TreeGitRepo(tree_dir)
+            git_tag = f"backup/pre-upgrade-{backup_id}"
+            git_tag_created = False
+            if git_repo.is_repo():
+                _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
+                if not git_repo.status().get("clean", True):
+                    git_repo.commit_all("pre-upgrade checkpoint", author="agent")
+                git_repo.create_tag(git_tag, message=f"Pre-upgrade immutable backup {backup_id}")
+                git_tag_created = True
+
+            # Stage candidate tree files in `backups/upgrade-<id>/staging/` and validate BEFORE swapping (Astra #2).
+            staging_dir = backup_dir / "staging"
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            if (tree_dir / "manifest.json").is_file():
+                shutil.copy2(tree_dir / "manifest.json", staging_dir / "manifest.json")
+            for nname, npayload in after_nodes.items():
+                write_node_file(staging_dir, npayload)
+            _, staged_loaded = load_nodes_from_dir(staging_dir)
+            tree._validate_loaded_nodes(staged_loaded)
+
+            manifest_payload: dict[str, Any] = {
+                "backup_id": backup_id,
+                "identity": identity.id,
+                "schema_version": SCHEMA_VERSION,
+                "created_at": now_ts,
+                "git_tag": git_tag if git_tag_created else None,
+                "files": file_hashes,
+                "created_sidecars": [],
+            }
+            atomic_write(
+                backup_dir / "manifest.json",
+                json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                private=True,
             )
-    except Exception:
-        # Automatic recovery: restore pre-upgrade snapshot cleanly so zero half-written state remains.
-        if git_tag_created and git_repo.is_repo():
-            _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
-            git_repo.reset(git_tag)
-        _restore_files_from_backup(identity.directory, backup_dir, file_hashes)
-        if git_repo.is_repo():
-            _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
-        raise
 
-    created_sidecars = sorted(
-        name for name in _SIDECAR_FILENAMES
-        if name not in pre_existing_sidecars and (identity.directory / name).is_file()
-    )
-    manifest_payload["created_sidecars"] = created_sidecars
-    manifest_payload["post_upgrade_head"] = git_repo.head_sha() if git_repo.is_repo() else ""
-    manifest_payload["post_upgrade_node_hashes"] = _snapshot_tree_node_hashes(identity.directory)
-    atomic_write(
-        backup_dir / "manifest.json",
-        json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        private=True,
-    )
+            # Persist transaction marker BEFORE touching live `tree/nodes/` so hard kill (SIGKILL /
+            # TerminateProcess) triggers automatic rollback on the next process's tree load (Astra #1).
+            atomic_write(
+                pending_path,
+                json.dumps(
+                    {
+                        "backup_id": backup_id,
+                        "backup_dir": str(backup_dir),
+                        "git_tag": git_tag if git_tag_created else None,
+                        "pid": os.getpid(),
+                        "started_at": time.time(),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                private=True,
+            )
 
-    report.update({
-        "backup_id": backup_id,
-        "backup_dir": str(backup_dir),
-        "git_tag": git_tag if git_tag_created else None,
-        "file_count_backed_up": len(file_hashes),
-        "post_upgrade_head": manifest_payload["post_upgrade_head"],
-    })
-    return report
+            # Swap staged node files into live `tree/nodes/` with automatic crash-recovery rollback.
+            changed_paths: list[str] = []
+            pause_sentinel = os.environ.get("HARNESS_UPGRADE_PAUSE_AFTER_FIRST_COPY", "").strip()
+            try:
+                for idx, name in enumerate([*added, *moved]):
+                    fname = _node_filename(name)
+                    shutil.copy2(staging_dir / "nodes" / fname, tree_dir / "nodes" / fname)
+                    changed_paths.append(f"nodes/{fname}")
+                    if idx == 0 and pause_sentinel:
+                        sentinel_path = Path(pause_sentinel)
+                        atomic_write(sentinel_path, f"{os.getpid()}\n", private=True)
+                        while sentinel_path.exists():
+                            time.sleep(0.05)
+                if git_repo.is_repo():
+                    git_repo.commit_all(
+                        f"upgrade: lossless 4-plane migration (backup {backup_id})",
+                        author="agent",
+                        paths=changed_paths or None,
+                    )
+            except Exception:
+                # Automatic recovery: restore pre-upgrade snapshot cleanly so zero half-written state remains.
+                if git_tag_created and git_repo.is_repo():
+                    _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
+                    git_repo.reset(git_tag)
+                _restore_files_from_backup(identity.directory, backup_dir, file_hashes)
+                if git_repo.is_repo():
+                    _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
+                try:
+                    pending_path.unlink()
+                except OSError:
+                    pass
+                raise
+
+            created_sidecars = sorted(
+                name for name in _SIDECAR_FILENAMES
+                if name not in pre_existing_sidecars and (identity.directory / name).is_file()
+            )
+            manifest_payload["created_sidecars"] = created_sidecars
+            manifest_payload["post_upgrade_head"] = git_repo.head_sha() if git_repo.is_repo() else ""
+            manifest_payload["post_upgrade_node_hashes"] = _snapshot_tree_node_hashes(identity.directory)
+            manifest_payload["post_upgrade_file_hashes"] = _snapshot_rollback_target_hashes(
+                identity.directory, extra_rels=file_hashes.keys()
+            )
+            atomic_write(
+                backup_dir / "manifest.json",
+                json.dumps(manifest_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                private=True,
+            )
+            # Clear pending transaction marker BEFORE releasing `.upgrade.lock`.
+            try:
+                pending_path.unlink()
+            except OSError:
+                pass
+
+            report.update({
+                "backup_id": backup_id,
+                "backup_dir": str(backup_dir),
+                "git_tag": git_tag if git_tag_created else None,
+                "file_count_backed_up": len(file_hashes),
+                "post_upgrade_head": manifest_payload["post_upgrade_head"],
+            })
+            return report
+    finally:
+        _cleanup_upgrade_lock_if_idle(identity.directory)
 
 
 def _detect_post_upgrade_changes(
@@ -781,48 +944,61 @@ def _detect_post_upgrade_changes(
     meta: dict[str, Any],
     git_repo: TreeGitRepo,
 ) -> list[str]:
-    """Detect any node additions, edits, or deletions made AFTER the upgrade commit (3b)."""
+    """Detect any additions, edits, or deletions made AFTER the upgrade commit across ALL
+    rollback-scoped target files (nodes, `tree/manifest.json`, `maintenance-state.json`,
+    `tree-stats.json`, `experience-meta.json`, etc.) (3b / Astra #2)."""
+    files_map = meta.get("files") if isinstance(meta.get("files"), dict) else {}
+    post_file_hashes = meta.get("post_upgrade_file_hashes")
+    changed_items: list[str] = []
+    if isinstance(post_file_hashes, dict) and post_file_hashes:
+        cur_file_hashes = _snapshot_rollback_target_hashes(identity_dir, extra_rels=files_map.keys())
+        all_rels = sorted(set(post_file_hashes) | set(cur_file_hashes))
+        for rel in all_rels:
+            if post_file_hashes.get(rel) != cur_file_hashes.get(rel):
+                changed_items.append(Path(rel).stem if rel.startswith("tree/nodes/") else rel)
+        return changed_items
+
     post_hashes = meta.get("post_upgrade_node_hashes")
     cur_hashes = _snapshot_tree_node_hashes(identity_dir)
-    changed_nodes: list[str] = []
     if isinstance(post_hashes, dict) and post_hashes:
         all_rels = sorted(set(post_hashes) | set(cur_hashes))
         for rel in all_rels:
             if post_hashes.get(rel) != cur_hashes.get(rel):
-                changed_nodes.append(Path(rel).stem)
+                changed_items.append(Path(rel).stem)
     else:
         post_head = str(meta.get("post_upgrade_head") or "").strip()
         if post_head and git_repo.is_repo() and git_repo.head_sha() != post_head:
-            changed_nodes.append("HEAD_moved_after_upgrade")
-    return changed_nodes
+            changed_items.append("HEAD_moved_after_upgrade")
+    return changed_items
 
 
 def _save_pre_rollback_safety_snapshot(
     identity_dir: Path,
     clean_id: str,
     git_repo: TreeGitRepo,
+    *,
+    target_rels: Iterable[str] = (),
 ) -> tuple[str, str | None]:
-    """Always preserve the current pre-rollback state (directory snapshot + immutable Git tag)
-    before discarding any post-upgrade edits so nothing is ever silently lost (3b)."""
+    """Always preserve the FULL current pre-rollback state (all rollback-scoped target files:
+    `tree/manifest.json`, `tree/nodes/*.json`, `maintenance-state.json`, `tree-stats.json`,
+    `experience-meta.json`, etc. + immutable Git tag) before discarding post-upgrade edits (3b / Astra #2)."""
     ts = int(time.time())
     snap_name = f"pre-rollback-{clean_id}-{ts}"
     snap_dir = identity_dir / "backups" / snap_name
+    if snap_dir.exists():
+        snap_name = f"{snap_name}-{hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:6]}"
+        snap_dir = identity_dir / "backups" / snap_name
     snap_dir.mkdir(parents=True, exist_ok=True)
-    tree_dir = identity_dir / "tree"
+    current_hashes = _snapshot_rollback_target_hashes(identity_dir, extra_rels=target_rels)
     file_hashes: dict[str, str] = {}
-    if (tree_dir / "manifest.json").is_file():
-        dst = snap_dir / "files" / "tree" / "manifest.json"
+    for rel in sorted(current_hashes):
+        src = identity_dir / rel
+        if not src.is_file():
+            continue
+        dst = snap_dir / "files" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(tree_dir / "manifest.json", dst)
-        file_hashes["tree/manifest.json"] = _file_sha256(dst)
-    nodes_dir = tree_dir / "nodes"
-    if nodes_dir.is_dir():
-        for src in sorted(nodes_dir.glob("*.json")):
-            rel = src.relative_to(identity_dir).as_posix()
-            dst = snap_dir / "files" / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            file_hashes[rel] = _file_sha256(dst)
+        shutil.copy2(src, dst)
+        file_hashes[rel] = _file_sha256(dst)
     tag_name: str | None = None
     if git_repo.is_repo():
         tag_name = f"backup/pre-rollback-{clean_id}-{ts}"
@@ -853,10 +1029,14 @@ def _save_pre_rollback_safety_snapshot(
 def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]:
     """Restore an identity byte-for-byte to a pre-upgrade backup snapshot verified by SHA-256.
 
-    - Cleans up upgrade-created sidecars (e.g. `.experience.lock`) absent from pre-upgrade state (3a).
-    - Detects any edits made after upgrade, saves a pre-rollback safety snapshot + Git tag first,
-      and refuses to overwrite later edits unless `force=True` (3b).
+    - Coordinates via `.upgrade.lock` and recovers any crashed upgrade first.
+    - Cleans up upgrade-created sidecars (e.g. `.experience.lock`, `.upgrade.lock`) absent from
+      pre-upgrade state (3a).
+    - Detects any post-upgrade edits across ALL rollback-scoped files (nodes, `tree/manifest.json`,
+      `maintenance-state.json`, etc.), saves a full pre-rollback safety snapshot + Git tag first,
+      and refuses to overwrite later edits unless `force=True` (3b / Astra #2).
     """
+    recover_pending_upgrade(identity.directory)
     clean_id = str(backup_id or "").strip()
     if clean_id.startswith("upgrade-"):
         clean_id = clean_id[len("upgrade-"):]
@@ -867,58 +1047,63 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
     if not manifest_path.is_file():
         raise ValueError(f"backup {clean_id!r} not found")
 
-    meta = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files_map = meta.get("files") or {}
-    if not isinstance(files_map, dict) or not files_map:
-        raise ValueError(f"backup {clean_id!r} manifest is empty or corrupt")
+    lock_path = identity.directory / _UPGRADE_LOCK_NAME
+    try:
+        with file_lock(lock_path, blocking=True):
+            meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+            files_map = meta.get("files") or {}
+            if not isinstance(files_map, dict) or not files_map:
+                raise ValueError(f"backup {clean_id!r} manifest is empty or corrupt")
 
-    # Verify backup archive integrity BEFORE touching live files.
-    for rel, expected_sha in files_map.items():
-        src = backup_dir / "files" / rel
-        if not src.is_file() or _file_sha256(src) != expected_sha:
-            raise ValueError(f"backup integrity check failed for {rel!r}")
+            # Verify backup archive integrity BEFORE touching live files.
+            for rel, expected_sha in files_map.items():
+                src = backup_dir / "files" / rel
+                if not src.is_file() or _file_sha256(src) != expected_sha:
+                    raise ValueError(f"backup integrity check failed for {rel!r}")
 
-    tree_dir = identity.directory / "tree"
-    git_tag = meta.get("git_tag")
-    git_repo = TreeGitRepo(tree_dir)
+            tree_dir = identity.directory / "tree"
+            git_tag = meta.get("git_tag")
+            git_repo = TreeGitRepo(tree_dir)
 
-    # 3b: Detect post-upgrade edits/additions BEFORE resetting anything!
-    later_nodes = _detect_post_upgrade_changes(identity.directory, meta, git_repo)
-    pre_rollback_snapshot: str | None = None
-    pre_rollback_tag: str | None = None
-    if later_nodes:
-        pre_rollback_snapshot, pre_rollback_tag = _save_pre_rollback_safety_snapshot(
-            identity.directory, clean_id, git_repo
-        )
-        if not force:
-            raise ValueError(
-                f"rollback refused: post-upgrade edits detected ({', '.join(later_nodes)}); "
-                f"pre-rollback safety snapshot saved ({pre_rollback_tag or pre_rollback_snapshot}); "
-                f"re-run with --force to discard later edits"
+            # 3b / Astra #2: Detect post-upgrade edits across ALL target files BEFORE resetting anything!
+            later_changes = _detect_post_upgrade_changes(identity.directory, meta, git_repo)
+            pre_rollback_snapshot: str | None = None
+            pre_rollback_tag: str | None = None
+            if later_changes:
+                pre_rollback_snapshot, pre_rollback_tag = _save_pre_rollback_safety_snapshot(
+                    identity.directory, clean_id, git_repo, target_rels=files_map.keys()
+                )
+                if not force:
+                    raise ValueError(
+                        f"rollback refused: post-upgrade edits detected ({', '.join(later_changes)}); "
+                        f"pre-rollback safety snapshot saved ({pre_rollback_tag or pre_rollback_snapshot}); "
+                        f"re-run with --force to discard later edits"
+                    )
+
+            if git_tag and git_repo.is_repo():
+                _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
+                git_repo.reset(git_tag)
+
+            restored_files = _restore_files_from_backup(
+                identity.directory,
+                backup_dir,
+                files_map,
+                created_sidecars=meta.get("created_sidecars") or (),
             )
 
-    if git_tag and git_repo.is_repo():
-        _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
-        git_repo.reset(git_tag)
+            if git_repo.is_repo():
+                _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
 
-    restored_files = _restore_files_from_backup(
-        identity.directory,
-        backup_dir,
-        files_map,
-        created_sidecars=meta.get("created_sidecars") or (),
-    )
-
-    if git_repo.is_repo():
-        _run_git(tree_dir, "update-index", "-q", "--refresh", check=False)
-
-    return {
-        "ok": True,
-        "identity": identity.id,
-        "backup_id": clean_id,
-        "git_tag": git_tag,
-        "restored_files": sorted(restored_files),
-        "verified_sha256": True,
-        **({"discarded_later_nodes": later_nodes} if later_nodes else {}),
-        **({"pre_rollback_snapshot": pre_rollback_snapshot} if pre_rollback_snapshot else {}),
-        **({"pre_rollback_tag": pre_rollback_tag} if pre_rollback_tag else {}),
-    }
+            return {
+                "ok": True,
+                "identity": identity.id,
+                "backup_id": clean_id,
+                "git_tag": git_tag,
+                "restored_files": sorted(restored_files),
+                "verified_sha256": True,
+                **({"discarded_later_nodes": later_changes, "discarded_later_changes": later_changes} if later_changes else {}),
+                **({"pre_rollback_snapshot": pre_rollback_snapshot} if pre_rollback_snapshot else {}),
+                **({"pre_rollback_tag": pre_rollback_tag} if pre_rollback_tag else {}),
+            }
+    finally:
+        _cleanup_upgrade_lock_if_idle(identity.directory)

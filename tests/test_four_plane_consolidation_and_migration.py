@@ -891,6 +891,241 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         self.assertEqual(ext_snap["channel_trust"], "untrusted")
         self.assertEqual(ext_snap["provenance"], "external")
 
+    def test_19_hard_kill_upgrade_with_concurrent_second_window_waits_then_recovers(self):
+        """Astra #1 + seq 747: Real OS subprocess hard-kill (`SIGKILL`/`TerminateProcess`) mid-upgrade
+        with a concurrent second window opening `Tree(identity)` while writer is paused holding
+        `.upgrade.lock`: second window waits safely (never races or corrupts live writer), then
+        immediately recovers byte-exact pre-upgrade tree on writer kill and dispatches cleanly."""
+        import subprocess
+
+        ident = Identity("mig-sigkill")
+        tree = Tree(ident)
+        tree_dir = ident.directory / "tree"
+        for name in (
+            "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
+            "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
+            "experience_context", "shadow_habits_ctx", "context_assembly",
+        ):
+            p = tree_dir / "nodes" / f"{name}.json"
+            if p.exists():
+                p.unlink()
+        for ctx_name in ("base_context", "wake_context", "wake_calendar_context", "plan_mode_context",
+                         "shared_space_context", "natural_voice", "conversational_presence",
+                         "action_before_reply", "commons_etiquette"):
+            p = tree_dir / "nodes" / f"{ctx_name}.json"
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                raw["parent"] = "root"
+                write_node_file(tree_dir, raw)
+        write_node_file(tree_dir, {
+            "name": "c_keep_sigkill",
+            "parent": "root",
+            "order": 350.0,
+            "kind": "leaf",
+            "invariant": "soft",
+            "enabled": True,
+            "about": "custom node preserved across kill recovery",
+            "when": {"event": "probe.sigkill"},
+            "do": {"nothing": True},
+        })
+        if tree.git.is_repo():
+            tree.git.commit_all("seed legacy for sigkill recovery", author="agent")
+
+        pre_node_hashes = migration._snapshot_tree_node_hashes(ident.directory)
+        sentinel = self.root / "upgrade_paused.sentinel"
+        py_paths = os.pathsep.join([
+            str(_ROOT / "src"),
+            str(_ROOT / "packages" / "agent"),
+            str(_ROOT / "packages" / "external-agents"),
+            str(_ROOT / "tests"),
+        ])
+        child_env = {
+            **os.environ,
+            "PYTHONPATH": py_paths,
+            "HARNESS_DATA": str(self.root / "data"),
+            "HARNESS_HOME": str(self.root / "home"),
+        }
+
+        # Subprocess #1: real upgrade paused right after copying the 1st live node file.
+        writer_code = (
+            "from harness_agent.state import Identity; "
+            "from harness_agent import migration; "
+            "migration.upgrade(Identity('mig-sigkill'), dry_run=False)"
+        )
+        proc1 = subprocess.Popen(
+            [sys.executable, "-c", writer_code],
+            env={**child_env, "HARNESS_UPGRADE_PAUSE_AFTER_FIRST_COPY": str(sentinel)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        proc2 = None
+        try:
+            deadline = time.monotonic() + 15.0
+            while not sentinel.is_file():
+                if proc1.poll() is not None:
+                    out1, err1 = proc1.communicate(timeout=5)
+                    self.fail(f"writer exited prematurely rc={proc1.returncode}: {out1} {err1}")
+                if time.monotonic() > deadline:
+                    self.fail("writer never reached pause sentinel")
+                time.sleep(0.05)
+
+            # Confirm pending marker is on disk and live tree is mid-swap.
+            self.assertTrue((ident.directory / ".upgrade-pending.json").is_file())
+            self.assertNotEqual(migration._snapshot_tree_node_hashes(ident.directory), pre_node_hashes)
+
+            # Subprocess #2: second window opens `Tree(identity)` while writer is STILL ALIVE holding lock.
+            reader_code = (
+                "import json, time; "
+                "from harness_agent.state import Identity; "
+                "from harness_agent.reactions import Tree; "
+                "from harness_agent import migration; "
+                "ident = Identity('mig-sigkill'); "
+                "t = Tree(ident); "
+                "v = {'event': {'kind': 'probe.sigkill', 'scope': 'world', 'data': {}}, 'facts': {}, 'now': time.time()}; "
+                "taken = [x.get('node') for x in t.judge_tick(v, record_use=False).taken]; "
+                "hashes = migration._snapshot_tree_node_hashes(ident.directory); "
+                "print(json.dumps({'taken': taken, 'hashes': hashes, 'pending': (ident.directory / '.upgrade-pending.json').exists()}))"
+            )
+            proc2 = subprocess.Popen(
+                [sys.executable, "-c", reader_code],
+                env=child_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            # Second window MUST wait on `.upgrade.lock` rather than racing or rolling back under live writer!
+            time.sleep(0.45)
+            self.assertIsNone(proc2.poll(), "second window did not wait on shared .upgrade.lock while writer was alive")
+            self.assertTrue((ident.directory / ".upgrade-pending.json").is_file())
+
+            # Now hard-kill writer (`SIGKILL` / `TerminateProcess`)!
+            proc1.kill()
+            proc1.wait(timeout=5)
+
+            # Second window must now acquire the OS-released lock, auto-recover, and load the intact pre-upgrade tree!
+            out2, err2 = proc2.communicate(timeout=15)
+            self.assertEqual(proc2.returncode, 0, f"second window failed: {out2}\n{err2}")
+            res2 = json.loads(out2.strip().splitlines()[-1])
+            self.assertFalse(res2["pending"])
+            self.assertEqual(res2["hashes"], pre_node_hashes)
+            self.assertIn("c_keep_sigkill", res2["taken"])
+            self.assertFalse((ident.directory / ".upgrade-pending.json").exists())
+            self.assertFalse((ident.directory / ".upgrade.lock").exists())
+            self.assertEqual(migration._snapshot_tree_node_hashes(ident.directory), pre_node_hashes)
+        finally:
+            for p in (proc1, proc2):
+                if p is not None:
+                    if p.poll() is None:
+                        p.kill()
+                        try:
+                            p.wait(timeout=3)
+                        except Exception:
+                            pass
+                    for stream in (p.stdout, p.stderr):
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+
+    def test_20_rollback_detects_and_snapshots_non_node_state_file_maintenance_state(self):
+        """Astra #2: If ONLY `maintenance-state.json` (non-node rollback target file) is modified
+        after upgrade while all node hashes stay identical, default `rollback` refuses without
+        overwriting it, saves a pre-rollback safety snapshot containing the modified state file,
+        and `rollback(..., force=True)` restores the exact pre-upgrade `maintenance-state.json`."""
+        ident = Identity("mig-state-rollback")
+        tree = Tree(ident)
+        tree_dir = ident.directory / "tree"
+        for name in (
+            "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
+            "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
+            "experience_context", "shadow_habits_ctx", "context_assembly",
+        ):
+            p = tree_dir / "nodes" / f"{name}.json"
+            if p.exists():
+                p.unlink()
+        for ctx_name in ("base_context", "wake_context", "wake_calendar_context", "plan_mode_context",
+                         "shared_space_context", "natural_voice", "conversational_presence",
+                         "action_before_reply", "commons_etiquette"):
+            p = tree_dir / "nodes" / f"{ctx_name}.json"
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                raw["parent"] = "root"
+                write_node_file(tree_dir, raw)
+        if tree.git.is_repo():
+            tree.git.commit_all("seed legacy with maintenance-state", author="agent")
+
+        ms_path = ident.directory / "maintenance-state.json"
+        pre_state_text = json.dumps({"cursors": {"curate_experience": 1}, "tag": "pre-upgrade"}, indent=2) + "\n"
+        ms_path.write_text(pre_state_text, encoding="utf-8")
+
+        applied = migration.upgrade(ident, dry_run=False)
+        backup_id = applied["backup_id"]
+
+        # Modify ONLY `maintenance-state.json` (all tree nodes untouched!).
+        post_state_text = json.dumps({"cursors": {"curate_experience": 99}, "tag": "post-upgrade-edit"}, indent=2) + "\n"
+        ms_path.write_text(post_state_text, encoding="utf-8")
+
+        # Default rollback MUST refuse and preserve the new `maintenance-state.json` + save a safety snapshot!
+        with self.assertRaises(ValueError) as ctx:
+            migration.rollback(ident, backup_id, force=False)
+        self.assertIn("maintenance-state.json", str(ctx.exception))
+        self.assertEqual(ms_path.read_text(encoding="utf-8"), post_state_text)
+
+        snaps = sorted((ident.directory / "backups").glob(f"pre-rollback-{backup_id}-*"))
+        self.assertTrue(snaps, "expected pre-rollback safety snapshot directory")
+        snap_ms = snaps[-1] / "files" / "maintenance-state.json"
+        self.assertTrue(snap_ms.is_file(), "pre-rollback safety snapshot missing maintenance-state.json")
+        self.assertEqual(snap_ms.read_text(encoding="utf-8"), post_state_text)
+
+        # Explicit `force=True` saves a safety snapshot AND restores exact pre-upgrade `maintenance-state.json`!
+        rb = migration.rollback(ident, backup_id, force=True)
+        self.assertTrue(rb["ok"])
+        self.assertIn("maintenance-state.json", rb.get("discarded_later_changes", []))
+        self.assertEqual(ms_path.read_text(encoding="utf-8"), pre_state_text)
+        force_snap_ms = ident.directory / "backups" / rb["pre_rollback_snapshot"] / "files" / "maintenance-state.json"
+        self.assertEqual(force_snap_ms.read_text(encoding="utf-8"), post_state_text)
+
+    def test_21_dry_run_dispatch_recorder_distinguishes_ordered_sequences_aba_vs_aab(self):
+        """Astra #3: `_record_dry_run_dispatch` returns an exact ordered list `[(node, answer), ...]`
+        without count aggregation, strictly distinguishing `[A, B, A]` from `[A, A, B]`."""
+        seq_aba = SimpleNamespace(
+            judge_tick=lambda view, record_use=False: SimpleNamespace(
+                taken=[
+                    {"node": "A", "answer": {"skill": "s1"}},
+                    {"node": "B", "answer": {"skill": "s2"}},
+                    {"node": "A", "answer": {"skill": "s1"}},
+                ]
+            )
+        )
+        seq_aab = SimpleNamespace(
+            judge_tick=lambda view, record_use=False: SimpleNamespace(
+                taken=[
+                    {"node": "A", "answer": {"skill": "s1"}},
+                    {"node": "A", "answer": {"skill": "s1"}},
+                    {"node": "B", "answer": {"skill": "s2"}},
+                ]
+            )
+        )
+        rec_aba = migration._record_dry_run_dispatch(seq_aba, {})
+        rec_aab = migration._record_dry_run_dispatch(seq_aab, {})
+        self.assertEqual(
+            rec_aba,
+            [("A", '{"skill": "s1"}'), ("B", '{"skill": "s2"}'), ("A", '{"skill": "s1"}')],
+        )
+        self.assertEqual(
+            rec_aab,
+            [("A", '{"skill": "s1"}'), ("A", '{"skill": "s1"}'), ("B", '{"skill": "s2"}')],
+        )
+        self.assertNotEqual(rec_aba, rec_aab)
+
+        ok, issues = migration._check_selector_equivalence(
+            {}, {}, before_tree=seq_aba, after_tree=seq_aab
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("dry-run dispatch mismatch" in m for m in issues), issues)
+
 
 if __name__ == "__main__":
     import unittest

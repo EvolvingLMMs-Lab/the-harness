@@ -972,6 +972,10 @@ class Tree:
         self.lit: list[str] = []
         self.git = TreeGitRepo(self.repo_dir)
 
+        if (identity.directory / ".upgrade-pending.json").is_file():
+            from .migration import recover_pending_upgrade
+
+            recover_pending_upgrade(identity.directory)
         fresh = not (self.repo_dir / "manifest.json").exists()
         if fresh:
             init_tree_repo(self.repo_dir, initial_branch=initial_branch)
@@ -1157,6 +1161,10 @@ class Tree:
             }
             self._build()
             return
+        if (self.identity.directory / ".upgrade-pending.json").is_file():
+            from .migration import recover_pending_upgrade
+
+            recover_pending_upgrade(self.identity.directory)
         manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
         self._manifest = manifest
         merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
