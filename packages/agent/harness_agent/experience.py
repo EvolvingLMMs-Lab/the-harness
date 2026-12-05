@@ -215,6 +215,8 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
     place = str(entry.get("place") or "main").strip() or "main"
     status = str(entry.get("status") or "completed").strip()
     trigger = str(entry.get("trigger") or "").strip()
+    trigger_initiator = str(entry.get("trigger_initiator") or "").strip()
+    trigger_channel_trust = str(entry.get("trigger_channel_trust") or "").strip()
     trigger_provenance = str(entry.get("trigger_provenance") or "").strip()
     branch = str(entry.get("branch") or "").strip()
     skill = str(entry.get("skill") or "").strip()
@@ -225,6 +227,10 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
     parts: list[str] = []
     if trigger:
         parts.append(f"trigger={trigger}")
+    if trigger_initiator:
+        parts.append(f"trigger_initiator={trigger_initiator}")
+    if trigger_channel_trust:
+        parts.append(f"trigger_channel_trust={trigger_channel_trust}")
     if trigger_provenance:
         parts.append(f"trigger_provenance={trigger_provenance}")
     if branch:
@@ -371,6 +377,8 @@ class ExperienceStream:
         origin: str = "deliberate",
         trigger: str = "",
         trigger_event: dict[str, Any] | None = None,
+        trigger_initiator: str | None = None,
+        trigger_channel_trust: str | None = None,
         branch: str | None = None,
         skill: str | None = None,
         tool_args: dict[str, Any] | None = None,
@@ -457,15 +465,42 @@ class ExperienceStream:
                 if clean_source_id and prev.get("source_id") == clean_source_id and prev.get("chat") == clean_chat:
                     return dict(prev)
             next_seq = (int(rows[-1]["seq"]) + 1) if rows else 1
-            trig_prov = str((clean_trigger_event or {}).get("provenance") or "").strip()
-            if not trig_prov and isinstance(clean_trigger_event, dict):
-                te_sender = str(clean_trigger_event.get("sender") or "").strip()
-                if te_sender == "owner":
-                    trig_prov = "owner"
-                elif te_sender.startswith("peer:"):
-                    trig_prov = "peer"
-                elif te_sender.startswith("external:"):
-                    trig_prov = "external"
+            te = clean_trigger_event if isinstance(clean_trigger_event, dict) else {}
+            trig_initiator = str(trigger_initiator or te.get("initiator") or "").strip()
+            trig_channel_trust = str(trigger_channel_trust or te.get("channel_trust") or "").strip()
+            trig_prov = str(te.get("provenance") or "").strip()
+            if not trig_initiator:
+                if trig_prov in ("own", "owner", "peer", "external"):
+                    trig_initiator = trig_prov
+                else:
+                    te_sender = str(te.get("sender") or "").strip()
+                    if te_sender == "owner":
+                        trig_initiator = "owner"
+                    elif te_sender.startswith("peer:"):
+                        trig_initiator = "peer"
+                    elif te_sender.startswith("external:"):
+                        trig_initiator = "external"
+            if not trig_prov:
+                if trig_initiator:
+                    trig_prov = trig_initiator
+                else:
+                    te_sender = str(te.get("sender") or "").strip()
+                    if te_sender == "owner":
+                        trig_prov = "owner"
+                    elif te_sender.startswith("peer:"):
+                        trig_prov = "peer"
+                    elif te_sender.startswith("external:"):
+                        trig_prov = "external"
+            if not trig_channel_trust and te:
+                te_kind = str(te.get("kind") or "").strip()
+                if te.get("untrusted_source") and trig_initiator == "own":
+                    trig_channel_trust = "peer"
+                elif te_kind.startswith("commons.") and te_kind != "commons.send":
+                    trig_channel_trust = "local_commons"
+                elif trig_initiator in ("own", "owner"):
+                    trig_channel_trust = "private_owner"
+                elif trig_initiator in ("peer", "external"):
+                    trig_channel_trust = "untrusted"
             entry: dict[str, Any] = {
                 "seq": next_seq,
                 "time": ts,
@@ -485,6 +520,10 @@ class ExperienceStream:
                 "public_digest": clean_digest,
                 "text_hash": text_hash,
             }
+            if trig_initiator:
+                entry["trigger_initiator"] = trig_initiator
+            if trig_channel_trust:
+                entry["trigger_channel_trust"] = trig_channel_trust
             if trig_prov:
                 entry["trigger_provenance"] = trig_prov
             if clean_trigger:

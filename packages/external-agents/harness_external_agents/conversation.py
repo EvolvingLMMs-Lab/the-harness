@@ -1383,7 +1383,10 @@ class AcpConversationRun:
                 tctx = ""
             if tctx:
                 clock_line, body = _strip_clock_header(tctx)
-                if body != self._turn_context_body_sent or (not body and tctx != self._turn_context_sent):
+                has_experience_delta = bool(
+                    getattr(getattr(self.turn_context, "__self__", None), "_pending_experience_has_delta", False)
+                )
+                if body != self._turn_context_body_sent or (not body and tctx != self._turn_context_sent) or has_experience_delta:
                     self._turn_context_sent = tctx
                     self._turn_context_body_sent = body
                     self._turn_clock_sent = clock_line

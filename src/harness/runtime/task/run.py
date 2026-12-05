@@ -276,6 +276,7 @@ class TaskRun:
         self._last_turn_context: str = ""
         self._last_turn_context_body: str = ""
         self._last_turn_clock: str = ""
+        self._pre_turn_context: tuple[str, str, str] | None = None
         self.on_live = None
         self.on_turn_done = None
         self.turn_whose = "owner"
@@ -483,7 +484,15 @@ class TaskRun:
                         or (not body and tctx != self._last_turn_context)
                     )
                     force_full = sender != "internal" and getattr(self, "turn_whose", "owner") != "owner"
-                    if body_changed or force_full:
+                    has_experience_delta = bool(
+                        getattr(getattr(self.turn_context, "__self__", None), "_pending_experience_has_delta", False)
+                    )
+                    self._pre_turn_context = (
+                        self._last_turn_context,
+                        self._last_turn_context_body,
+                        self._last_turn_clock,
+                    )
+                    if body_changed or force_full or has_experience_delta:
                         self._last_turn_context = tctx
                         self._last_turn_context_body = body
                         self._last_turn_clock = clock_line
@@ -2921,6 +2930,7 @@ class TaskRun:
             self._last_turn_context = ""
             self._last_turn_context_body = ""
             self._last_turn_clock = ""
+            self._pre_turn_context = None
             # Files below the folder are told again when a program touches them (the summary
             # does not carry them), as Claude Code reloads them on demand.
             self._instructions_told = set()
@@ -3398,7 +3408,8 @@ class TaskRun:
             self._interrupt = False
             if reason == "error" and self._turn_replies == 0 and not self._turn_compacted:
                 # Roll back unsent user/wake content appended for a failed first call so
-                # repeated provider errors (e.g. HTTP 400 / 5xx) never snowball messages[-1].
+                # repeated provider errors (e.g. HTTP 400 / 5xx) never snowball messages[-1]
+                # or poison turn_context dedupe (dropping unseen experience/ledger deltas).
                 if pre_len < len(self.messages):
                     del self.messages[pre_len:]
                 if pre_len > 0 and pre_last_content is not None and self.messages:
@@ -3411,13 +3422,21 @@ class TaskRun:
                 self._told_events = []
                 self._told_sources.clear()
                 self._told_urgent = False
-            elif reason in decisions.TURN_STOPS:
-                # What reached the model in this turn and met no call of it is in its
-                # history: it starts no turn by itself, the user's next message does.
-                parts = [part for notice in self._notices.take(kinds=("message", "event", "note"))
-                         for part in self._notice_parts(notice)]
-                if parts:
-                    self._say(parts)
+                if self._pre_turn_context is not None:
+                    self._last_turn_context, self._last_turn_context_body, self._last_turn_clock = self._pre_turn_context
+                self._pre_turn_context = None
+            else:
+                if reason in ("interrupted", "spending") and self._turn_replies == 0 and not self._turn_compacted:
+                    if self._pre_turn_context is not None:
+                        self._last_turn_context, self._last_turn_context_body, self._last_turn_clock = self._pre_turn_context
+                self._pre_turn_context = None
+                if reason in decisions.TURN_STOPS:
+                    # What reached the model in this turn and met no call of it is in its
+                    # history: it starts no turn by itself, the user's next message does.
+                    parts = [part for notice in self._notices.take(kinds=("message", "event", "note"))
+                             for part in self._notice_parts(notice)]
+                    if parts:
+                        self._say(parts)
         summary["status"] = decisions.TURN_ENDS[reason]
         if reason not in ("answer", "done", "spending") and self.kernel is not None:
             self.kernel.cancel()

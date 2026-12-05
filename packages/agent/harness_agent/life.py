@@ -5260,27 +5260,68 @@ class Life:
             if isinstance(ev_time, (int, float)):
                 snap["time"] = float(ev_time)
             data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            if event.get("own"):
+            is_owner = bool(data.get("owner") or data.get("from_owner"))
+            is_self_internal_kind = kind in ("intention.due", "calendar.due", "skill.escalated", "room.handoff", "commons.send")
+            is_shared_room_handoff = bool(
+                kind == "intention.due"
+                and (
+                    data.get("provenance") == "shared_room"
+                    or data.get("untrusted_source")
+                    or event.get("others")
+                )
+            )
+            if is_shared_room_handoff:
+                snap["initiator"] = "own"
+                snap["channel_trust"] = "peer"
                 snap["provenance"] = "own"
+                snap["untrusted_source"] = True
+            elif event.get("own") or (is_self_internal_kind and not is_owner):
+                snap["initiator"] = "own"
+                snap["channel_trust"] = (
+                    "local_commons"
+                    if (kind.startswith("commons.") and kind != "commons.send")
+                    else "private_owner"
+                )
+                snap["provenance"] = "own"
+            elif is_owner:
+                snap["sender"] = "owner"
+                snap["initiator"] = "owner"
+                snap["channel_trust"] = (
+                    "local_commons"
+                    if kind.startswith("commons.")
+                    else ("untrusted" if event.get("others") else "private_owner")
+                )
+                snap["provenance"] = "owner"
             else:
-                is_owner = bool(data.get("owner") or data.get("from_owner"))
                 sender = str(data.get("sender") or data.get("from") or data.get("user") or "").strip()
-                if is_owner:
-                    snap["sender"] = "owner"
-                    snap["provenance"] = "owner"
-                elif sender:
+                if sender:
                     prefix = "peer" if kind.startswith("commons.") else "external"
                     snap["sender"] = f"{prefix}:{sender}"
+                    snap["initiator"] = prefix
+                    snap["channel_trust"] = "local_commons" if kind.startswith("commons.") else "untrusted"
                     snap["provenance"] = prefix
                     snap["untrusted_source"] = True
                 else:
-                    snap["provenance"] = str(event.get("provenance") or "external")
+                    raw_prov = str(event.get("provenance") or "external").strip()
+                    init_val = raw_prov if raw_prov in ("own", "owner", "peer", "external") else "external"
+                    snap["initiator"] = init_val
+                    snap["channel_trust"] = (
+                        "private_owner"
+                        if init_val == "own"
+                        else ("local_commons" if kind.startswith("commons.") else "untrusted")
+                    )
+                    snap["provenance"] = init_val
             if clean_summary:
                 snap["summary"] = clean_summary[:160]
             return snap
         if isinstance(taken, dict):
             conds = self._state_conditions_for_taken(taken)
-            snap = {"kind": "state"}
+            snap = {
+                "kind": "state",
+                "initiator": "own",
+                "channel_trust": "private_owner",
+                "provenance": "own",
+            }
             if len(conds) == 1:
                 snap["condition"] = copy.deepcopy(conds[0])
             elif len(conds) > 1:
@@ -5327,7 +5368,53 @@ class Life:
                     for k in ("active_idle", "quiet_review", "quiet learning", "quiet dreaming")
                 )
             )
-            if is_housekeeping and not has_substantive_work:
+            # Inspect host-recorded tool outcomes for this turn: any non-success tool
+            # outcome (including failed `task_step(kind="cell")` cells) MUST record
+            # `status="failed"` with the real host failure reason(s), never trusting
+            # model prose claiming success.
+            failed_outcomes: list[str] = []
+            for row in (turn_rows or ()):
+                if not isinstance(row, dict):
+                    continue
+                if row.get("event") == "outcome":
+                    end_raw = str(row.get("end") or "").strip().lower()
+                    is_failed = bool(
+                        (end_raw and end_raw not in {"done", "ok", "completed", "success"})
+                        or (not end_raw and (row.get("ok") is False or row.get("error")))
+                    )
+                    if is_failed:
+                        verb = str(row.get("verb") or "tool").strip()
+                        reason = str(row.get("reason") or row.get("error") or row.get("result") or "").strip()
+                        state_lbl = end_raw or "failed"
+                        failed_outcomes.append(f"{verb} {state_lbl}: {reason}" if reason else f"{verb} {state_lbl}")
+                elif row.get("event") == "task_step" and row.get("kind") == "cell":
+                    st_raw = str(row.get("status") or "").strip().lower()
+                    if st_raw and st_raw not in {"done", "ok", "completed", "success", "finished"}:
+                        reason = str(row.get("output") or row.get("error") or "").strip()
+                        failed_outcomes.append(f"python {st_raw}: {reason}" if reason else f"python {st_raw}")
+            # Native API `TaskRun` silent wakes execute `python` via `action(verb="python")`
+            # (which `_is_readonly_quiet_action(..., ended_silently=True)` treats as quiet for
+            # `_idle_settled` latching). For the host-verified action ledger, ANY executed
+            # non-readonly tool (including `python` cells, `task_step(kind="skill"|"cell")`, or
+            # failed outcomes) is a genuinely executed action and MUST NOT be dropped as an
+            # empty housekeeping no-op.
+            has_executed_action = bool(
+                has_substantive_work
+                or failed_outcomes
+                or any(
+                    isinstance(r, dict)
+                    and (
+                        (r.get("event") == "action" and not self._is_readonly_quiet_action(r, ended_silently=False))
+                        or (r.get("event") == "task_step" and r.get("kind") in ("skill", "cell"))
+                    )
+                    for r in (turn_rows or ())
+                )
+                or any(
+                    str(t or "").strip().lower() == "python"
+                    for t in (getattr(session, "_turn_tools", ()) or ())
+                )
+            )
+            if is_housekeeping and not has_executed_action:
                 return
             outcome_text = _strip_thought_tags(str(getattr(session, "_last_private_outcome", "") or ""))
             if outcome_text.lower() in _GENERIC_SILENT_NOTES:
@@ -5347,34 +5434,22 @@ class Life:
             if not action_summary:
                 verbs: list[str] = []
                 for row in turn_rows:
+                    if not isinstance(row, dict):
+                        continue
+                    v = ""
                     if row.get("event") == "action":
                         v = str(row.get("verb") or "").strip()
-                        if v.lower() not in _NOISE_TURN_TOOLS and v not in verbs:
-                            verbs.append(v)
+                    elif row.get("event") == "task_step" and row.get("kind") in ("skill", "cell"):
+                        v = str(row.get("skill") or ("python" if row.get("kind") == "cell" else "")).strip()
+                    if v and v.lower() not in _NOISE_TURN_TOOLS and v not in verbs:
+                        verbs.append(v)
                 if verbs:
                     shown = verbs[:12]
                     extra = f" (+{len(verbs) - len(shown)})" if len(verbs) > len(shown) else ""
                     action_summary = "tools: " + ", ".join(shown) + extra
-            # Inspect host-recorded tool outcomes for this turn: any non-success tool
-            # outcome MUST record `status="failed"` with the real host failure reason(s),
-            # never trusting model prose claiming success.
-            failed_outcomes: list[str] = []
-            for row in (turn_rows or ()):
-                if not isinstance(row, dict) or row.get("event") != "outcome":
-                    continue
-                end_raw = str(row.get("end") or "").strip().lower()
-                is_failed = bool(
-                    (end_raw and end_raw not in {"done", "ok", "completed", "success"})
-                    or (not end_raw and (row.get("ok") is False or row.get("error")))
-                )
-                if is_failed:
-                    verb = str(row.get("verb") or "tool").strip()
-                    reason = str(row.get("reason") or row.get("error") or row.get("result") or "").strip()
-                    state_lbl = end_raw or "failed"
-                    failed_outcomes.append(f"{verb} {state_lbl}: {reason}" if reason else f"{verb} {state_lbl}")
             # Host-verified ledger invariant: NEVER record a 0-tool model text self-claim into
             # `self_action`; only turns with host-verified executed actions/side-effects enter.
-            if not has_substantive_work and not action_summary and not failed_outcomes:
+            if not has_executed_action and not action_summary and not failed_outcomes:
                 return
             if failed_outcomes:
                 entry_status = "failed"
@@ -5448,6 +5523,8 @@ class Life:
                     trust="private_owner",
                     origin="deliberate",
                     trigger=f"sub_window({title})",
+                    trigger_initiator="own",
+                    trigger_channel_trust="private_owner",
                     status="completed" if status == "done" else "failed",
                     outcome=exp_text,
                 )
@@ -6246,7 +6323,9 @@ class Life:
                 if isinstance(request, dict)
                 else None
             )
-            self._complete_pending_room_handoffs(chat, commons_room, msg, explicit_handoff_id=explicit_hid)
+            completed_handoffs = self._complete_pending_room_handoffs(
+                chat, commons_room, msg, explicit_handoff_id=explicit_hid
+            )
             try:
                 self.experience.append(
                     chat=chat,
@@ -6268,7 +6347,14 @@ class Life:
                 if msg_seq > 0:
                     session._turn_commons_seq = msg_seq
                     session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
-            return {"ok": True, "id": msg["id"], "room": commons_room, "seq": row["seq"], "time": _format_clock(row.get("time"))}
+            return {
+                "ok": True,
+                "id": msg["id"],
+                "room": commons_room,
+                "seq": row["seq"],
+                "time": _format_clock(row.get("time")),
+                **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
+            }
         row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True)
         try:
             exp_place, exp_trust = self._experience_place_and_trust(chat)
@@ -6403,6 +6489,18 @@ class Life:
                     cjk_units.add(run[idx : idx + 2])
         return ascii_units | cjk_units, id_tokens
 
+    @staticmethod
+    def _parse_explicit_handoff_ids(explicit_handoff_id: str | list[str] | tuple[str, ...] | set[str] | None) -> set[str]:
+        if not explicit_handoff_id:
+            return set()
+        if isinstance(explicit_handoff_id, (list, tuple, set)):
+            return {str(x).strip() for x in explicit_handoff_id if str(x).strip()}
+        return {
+            part.strip()
+            for part in re.split(r"[\s,;]+", str(explicit_handoff_id))
+            if part.strip()
+        }
+
     @classmethod
     def _handoff_message_covers(
         cls,
@@ -6425,17 +6523,9 @@ class Life:
         clean_sent = str(sent_text or "").strip()
         if not clean_sent:
             return False
-        if explicit_handoff_id:
-            if isinstance(explicit_handoff_id, (list, tuple, set)):
-                explicit_ids = {str(x).strip() for x in explicit_handoff_id if str(x).strip()}
-            else:
-                explicit_ids = {
-                    part.strip()
-                    for part in re.split(r"[\s,;]+", str(explicit_handoff_id))
-                    if part.strip()
-                }
-            if clean_aid and clean_aid in explicit_ids:
-                return True
+        explicit_ids = cls._parse_explicit_handoff_ids(explicit_handoff_id)
+        if clean_aid and clean_aid in explicit_ids:
+            return True
         if clean_aid and clean_aid in clean_sent:
             return True
         clean_handoff = str(handoff_text or "").strip()
@@ -6486,25 +6576,63 @@ class Life:
         msg: dict,
         *,
         explicit_handoff_id: str | None = None,
-    ) -> None:
+    ) -> list[str]:
         """Link terminal room delivery (`sent to #<room> (msg_id=...)`) STRICTLY onto queued
-        Private->Room handoff action IDs in `session._pending_handoff_action_ids` that this
-        outgoing room message actually delivers, leaving unrelated replies from marking an
-        undelivered handoff completed."""
+        Private->Room handoff action IDs that this outgoing room message actually delivers:
+        - Current-turn `session._pending_handoff_action_ids`: matched via explicit ID OR
+          high-fidelity body containment (M1–M4).
+        - Cross-turn / cross-restart reconciliation (F5): when `explicit_handoff_id` is
+          supplied, ALSO searches still-queued handoffs for this exact `room_chat` / `slug`
+          in `self._pending_room_handoffs` and `self.experience.entries()`, matching strictly
+          by explicit ID so wrong IDs, wrong rooms, or peer IDs never reconcile.
+        Returns the list of matched action IDs transitioned `queued -> completed`."""
         try:
             sess = self.sessions.get(room_chat)
-            aids: list[str] = (
+            turn_aids: list[str] = (
                 list(getattr(sess, "_pending_handoff_action_ids", ()) or ())
                 if sess is not None
                 else []
             )
-            if not aids:
-                return
+            explicit_ids = self._parse_explicit_handoff_ids(explicit_handoff_id)
+            extra_aids: list[str] = []
+            if explicit_ids:
+                seen_ids = set(turn_aids)
+                for qid in (self._pending_room_handoffs.get(room_chat) or ()):
+                    clean_qid = str(qid or "").strip()
+                    if clean_qid and clean_qid not in seen_ids:
+                        meta = self._pending_handoff_meta.get(clean_qid)
+                        meta_room = slugify_room(str((meta or {}).get("room") or "")) if isinstance(meta, dict) and meta.get("room") else slug
+                        if meta_room == slug:
+                            extra_aids.append(clean_qid)
+                            seen_ids.add(clean_qid)
+                # Restart-safe fallback: scan persisted still-queued `self_action` rows in this
+                # identity's own `experience.jsonl` targeting this exact room slug.
+                for row in reversed(self.experience.entries()):
+                    if row.get("kind") != "self_action" or row.get("status") != "queued":
+                        continue
+                    aid = str(row.get("action_id") or "").strip()
+                    if not aid or aid in seen_ids or aid not in explicit_ids:
+                        continue
+                    targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
+                    row_room = slugify_room(str(targs.get("room") or "")) if targs.get("room") else ""
+                    if not row_room:
+                        trig = str(row.get("trigger") or "").strip()
+                        if trig.startswith("commons.send(#") and trig.endswith(")"):
+                            row_room = slugify_room(trig[len("commons.send(#"):-1])
+                    if not row_room:
+                        summary = str(row.get("action_summary") or "").strip()
+                        if summary.startswith("handoff to #") and ":" in summary:
+                            row_room = slugify_room(summary[len("handoff to #"):summary.index(":")])
+                    if row_room == slug:
+                        extra_aids.append(aid)
+                        seen_ids.add(aid)
+            if not turn_aids and not extra_aids:
+                return []
             sent_text = str((msg or {}).get("text") or "")
             sent_reply_to = str((msg or {}).get("reply_to") or "").strip() or None
             matched_aids: list[str] = []
             remaining_turn_aids: list[str] = []
-            for aid in aids:
+            for aid in turn_aids:
                 htext, hreply = self._handoff_meta_for(aid, slug)
                 if self._handoff_message_covers(
                     action_id=aid,
@@ -6517,8 +6645,13 @@ class Life:
                     matched_aids.append(aid)
                 else:
                     remaining_turn_aids.append(aid)
+            # Cross-turn / cross-restart candidates match STRICTLY on explicit handoff_id
+            # (never loose body match on older turns).
+            for aid in extra_aids:
+                if aid in explicit_ids and sent_text.strip():
+                    matched_aids.append(aid)
             if not matched_aids:
-                return
+                return []
             if sess is not None and hasattr(sess, "_pending_handoff_action_ids"):
                 sess._pending_handoff_action_ids = remaining_turn_aids
             matched_set = set(matched_aids)
@@ -6542,8 +6675,9 @@ class Life:
                     updated_by_chat=room_chat,
                     timestamp=float(ts) if isinstance(ts, (int, float)) else None,
                 )
+            return list(matched_aids)
         except Exception:
-            pass
+            return []
 
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
@@ -6728,7 +6862,7 @@ class Life:
                     )
                 except ValueError as err:
                     return {"error": str(err)}
-                self._complete_pending_room_handoffs(
+                completed_handoffs = self._complete_pending_room_handoffs(
                     chat,
                     slug,
                     msg,
@@ -6753,7 +6887,11 @@ class Life:
                         new_seen = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
                         session._last_seen_commons_seq = new_seen
                         self._commons_seen_seq[chat] = max(int(self._commons_seen_seq.get(chat, 0) or 0), new_seen)
-                return {"ok": True, "message": msg}
+                return {
+                    "ok": True,
+                    "message": msg,
+                    **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
+                }
             # Single-Voice Shared Room: private windows hand off to the dedicated room seat
             # so only the room seat posts under this identity, reading latest room context first.
             room_info = self.commons_space.ensure_room(slug)
@@ -6785,8 +6923,13 @@ class Life:
                         "kind": "commons.send",
                         "place": exp_place,
                         "time": float(self.clock()),
+                        "initiator": "own",
+                        "channel_trust": "private_owner",
+                        "provenance": "own",
                         "summary": f"commons.send(#{slug})",
                     },
+                    trigger_initiator="own",
+                    trigger_channel_trust="private_owner",
                     skill="commons",
                     tool_args={"op": "send", "room": slug, **({"reply_to": reply_to} if reply_to else {})},
                     action_summary=f"handoff to #{slug}: {text[:120]}",
