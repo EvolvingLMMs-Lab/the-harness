@@ -122,12 +122,12 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
 
     # ── Deliverable 1: Native API Write-Side Ledger Bug ──────────────────────────────────────
 
-    def test_1_native_api_python_silent_wake_records_self_action_and_skips_zero_tool_noop(self):
+    def test_1_native_api_python_silent_wake_records_self_action_and_skips_idle_readonly(self):
         life = self._make_life("pr414-write-side")
         main_sess = life._session(MAIN)
 
-        # 1a. Real Native API TaskRun silent `active_idle` / `settle_on_quiet` wake running `python`
-        #     without calling `send()` MUST write a host-verified `#act-*` row into `experience.jsonl`.
+        # 1a. Real Native API TaskRun commitment-driven (`intention.due`) silent wake running
+        #     `python` without calling `send()` MUST write a host-verified `#act-*` row.
         main_sess.chat = _ScriptedNativeChat([
             {
                 "text": "",
@@ -156,18 +156,26 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
                 ],
             },
         ])
-        job_idle = Job("wake", MAIN, why=["open quiet time"], whose="own", settle_on_quiet=True, node="active_idle")
-        life._run(MAIN, job_idle)
+        ev_int = {
+            "kind": "intention.due",
+            "scope": "internal",
+            "time": 1796446000.0,
+            "data": {"id": "i_native_py", "kind": "act", "status": "active", "what": "verify probe_val"},
+        }
+        job_int = Job("wake", MAIN, why=["intention due"], whose="own", node="intention_due", trigger_events=[ev_int])
+        life._run(MAIN, job_int)
 
         acts_after_py = self._self_actions(life)
         self.assertEqual(len(acts_after_py), 1, f"expected 1 #act-* row after native python wake, got {acts_after_py!r}")
         rec = acts_after_py[0]
         self.assertTrue(str(rec["action_id"]).startswith("#act-"), rec)
         self.assertEqual(rec["status"], "completed", rec)
+        self.assertEqual(rec.get("trigger_initiator"), "own", rec)
+        self.assertEqual(rec.get("trigger_channel_trust"), "private_owner", rec)
         self.assertIn("python", str(rec.get("action_summary") or ""))
         self.assertIn("probe_val=42", str(rec.get("outcome") or ""))
 
-        # 1b. Failed python cell on a Native API silent wake MUST record `status="failed"` with error.
+        # 1b. Failed python cell even on an `active_idle` wake MUST record `status="failed"` with host error.
         main_sess.chat = _ScriptedNativeChat([
             {
                 "text": "",
@@ -203,7 +211,41 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
         self.assertEqual(acts_after_fail[-1]["status"], "failed", acts_after_fail[-1])
         self.assertIn("native_cell_boom", str(acts_after_fail[-1].get("outcome") or ""))
 
-        # 1c. Zero-tool `active_idle` no-op MUST still be skipped (no spurious ledger noise).
+        # 1c. C6: Read-only `python` look-around on an `active_idle` wake (no side effects,
+        #     no failures, not commitment-triggered) MUST NOT flood the action ledger.
+        main_sess.chat = _ScriptedNativeChat([
+            {
+                "text": "",
+                "tool_calls": [
+                    {
+                        "id": "call_idle_ro",
+                        "type": "function",
+                        "function": {
+                            "name": "python",
+                            "arguments": json.dumps({"code": "print('just looking around')"}),
+                        },
+                    }
+                ],
+            },
+            {
+                "text": "",
+                "tool_calls": [
+                    {
+                        "id": "call_idle_done",
+                        "type": "function",
+                        "function": {
+                            "name": "end_turn_silent",
+                            "arguments": json.dumps({"reason": "Looked around, nothing to do."}),
+                        },
+                    }
+                ],
+            },
+        ])
+        job_idle_ro = Job("wake", MAIN, why=["open quiet time"], whose="own", settle_on_quiet=True, node="active_idle")
+        life._run(MAIN, job_idle_ro)
+        self.assertEqual(len(self._self_actions(life)), 2)
+
+        # 1d. Zero-tool `active_idle` no-op MUST still be skipped.
         main_sess.chat = _ScriptedNativeChat([
             {
                 "text": "",
@@ -451,9 +493,31 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
         self.assertEqual(e_ext.get("trigger_channel_trust"), "untrusted", e_ext)
         self.assertEqual(e_ext.get("trigger_provenance"), "external", e_ext)
 
-        # 4g. Rendered ledger visibly includes `trigger_initiator=` and `trigger_channel_trust=`
+        # 4g. C1: Owner-scheduled vs agent-scheduled `calendar.due`
+        e_owner_cal = _record_wake_for({
+            "kind": "calendar.due",
+            "scope": "internal",
+            "time": 1796446006.0,
+            "data": {"id": "c_owner", "title": "Owner reminder", "by": "owner"},
+        })
+        self.assertEqual(e_owner_cal.get("trigger_initiator"), "owner", e_owner_cal)
+        self.assertEqual(e_owner_cal.get("trigger_channel_trust"), "private_owner", e_owner_cal)
+        self.assertEqual(e_owner_cal.get("trigger_provenance"), "owner", e_owner_cal)
+
+        e_own_cal = _record_wake_for({
+            "kind": "calendar.due",
+            "scope": "internal",
+            "time": 1796446007.0,
+            "data": {"id": "c_agent", "title": "Agent scheduled block", "by": "agent"},
+        })
+        self.assertEqual(e_own_cal.get("trigger_initiator"), "own", e_own_cal)
+        self.assertEqual(e_own_cal.get("trigger_channel_trust"), "private_owner", e_own_cal)
+        self.assertEqual(e_own_cal.get("trigger_provenance"), "own", e_own_cal)
+
+        # 4h. Rendered ledger visibly includes `trigger_initiator=` and `trigger_channel_trust=`
         rendered = life._session(ROOM)._turn_context()
         self.assertIn("trigger_initiator=own", rendered)
+        self.assertIn("trigger_initiator=owner", rendered)
         self.assertIn("trigger_channel_trust=peer", rendered)
         self.assertIn("trigger_channel_trust=private_owner", rendered)
 

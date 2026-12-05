@@ -5260,7 +5260,11 @@ class Life:
             if isinstance(ev_time, (int, float)):
                 snap["time"] = float(ev_time)
             data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            is_owner = bool(data.get("owner") or data.get("from_owner"))
+            is_owner = bool(
+                data.get("owner")
+                or data.get("from_owner")
+                or str(data.get("by") or "").strip().lower() == "owner"
+            )
             is_self_internal_kind = kind in ("intention.due", "calendar.due", "skill.escalated", "room.handoff", "commons.send")
             is_shared_room_handoff = bool(
                 kind == "intention.due"
@@ -5392,12 +5396,16 @@ class Life:
                     if st_raw and st_raw not in {"done", "ok", "completed", "success", "finished"}:
                         reason = str(row.get("output") or row.get("error") or "").strip()
                         failed_outcomes.append(f"python {st_raw}: {reason}" if reason else f"python {st_raw}")
-            # Native API `TaskRun` silent wakes execute `python` via `action(verb="python")`
-            # (which `_is_readonly_quiet_action(..., ended_silently=True)` treats as quiet for
-            # `_idle_settled` latching). For the host-verified action ledger, ANY executed
-            # non-readonly tool (including `python` cells, `task_step(kind="skill"|"cell")`, or
-            # failed outcomes) is a genuinely executed action and MUST NOT be dropped as an
-            # empty housekeeping no-op.
+            # Three-rule host-verified ledger eligibility (never trusts model prose):
+            # 1. Real writes / side effects (`has_substantive_work`), OR
+            # 2. Any host-verified tool/cell failure (`failed_outcomes`), OR
+            # 3. Commitment/event-driven wakes (`not is_housekeeping`) that genuinely executed
+            #    a non-noise tool (including read-only `python` checks that close a due
+            #    intention, calendar entry, or handoff).
+            # Spontaneous idle/housekeeping patrols (`is_housekeeping`) that only looked
+            # around read-only with no side effects and no failures stay out of the ledger.
+            if is_housekeeping and not has_substantive_work and not failed_outcomes:
+                return
             has_executed_action = bool(
                 has_substantive_work
                 or failed_outcomes
@@ -5414,8 +5422,6 @@ class Life:
                     for t in (getattr(session, "_turn_tools", ()) or ())
                 )
             )
-            if is_housekeeping and not has_executed_action:
-                return
             outcome_text = _strip_thought_tags(str(getattr(session, "_last_private_outcome", "") or ""))
             if outcome_text.lower() in _GENERIC_SILENT_NOTES:
                 outcome_text = ""
