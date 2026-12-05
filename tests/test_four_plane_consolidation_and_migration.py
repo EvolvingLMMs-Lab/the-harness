@@ -2158,6 +2158,116 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
         self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
 
+    def test_33_rollback_sidecar_cleanup_allowlist_and_path_confinement_z1_z2_z3(self):
+        """Astra + Opus v8/v9 (Z1, Z1b, Z2, Z3):
+        1. `rollback()` never trusts unanchored `post-upgrade.json["created_sidecars"]` for deletion.
+        2. Tampered `created_sidecars` naming `maintenance-state.json` (Z1), `experience.jsonl` (Z1b),
+           `../../sentinel` or an external absolute path (Z2) leaves every watched file byte-for-byte
+           intact on both `force=False` and `force=True` rollback, AND direct calls to
+           `_restore_files_from_backup(..., created_sidecars=...)` enforce the same allowlist &
+           identity-dir confinement.
+        3. Z3: If a whitelisted sidecar filename (`maintenance-state.json`) is replaced by a symlink
+           or Windows directory junction pointing outside `identity_dir`, rollback removes ONLY the
+           link/junction itself and leaves the external target file/directory untouched."""
+        import subprocess
+
+        for force_mode in (False, True):
+            tag = "force" if force_mode else "plain"
+            ident = self._make_legacy_identity(f"mig-z12-{tag}")
+            ms = ident.directory / "maintenance-state.json"
+            ms.write_text(json.dumps({"probe": 1}), encoding="utf-8")
+            exp = ident.directory / "experience.jsonl"
+            exp_body = '{"keep": "pre-existing experience"}\n'
+            exp.write_text(exp_body, encoding="utf-8")
+
+            up = migration.upgrade(ident, dry_run=False)
+            bid = up["backup_id"]
+            bdir = ident.directory / "backups" / f"upgrade-{bid}"
+            pu = bdir / "post-upgrade.json"
+            meta = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+
+            rel_sentinel = ident.directory.parent.parent / f"z2_rel_{tag}.txt"
+            rel_sentinel.write_text("outside-rel", encoding="utf-8")
+            abs_sentinel = self.root / f"z2_abs_{tag}.txt"
+            abs_sentinel.write_text("outside-abs", encoding="utf-8")
+
+            d = json.loads(pu.read_text(encoding="utf-8"))
+            d["created_sidecars"] = [
+                "maintenance-state.json",
+                "experience.jsonl",
+                f"../../z2_rel_{tag}.txt",
+                str(abs_sentinel),
+            ]
+            pu.write_text(json.dumps(d, indent=2, sort_keys=True), encoding="utf-8")
+            # Precondition: loader still loads post-upgrade.json for edit-conflict tracking
+            loaded, err = migration._load_post_upgrade_meta(bdir, meta, bid)
+            self.assertIsNone(err)
+            self.assertEqual(loaded["created_sidecars"], d["created_sidecars"])
+
+            rb = migration.rollback(Identity(ident.id), bid, force=force_mode)
+            self.assertTrue(rb["ok"])
+            self.assertEqual(json.loads(ms.read_text(encoding="utf-8")), {"probe": 1})
+            self.assertEqual(exp.read_text(encoding="utf-8"), exp_body)
+            self.assertEqual(rel_sentinel.read_text(encoding="utf-8"), "outside-rel")
+            self.assertEqual(abs_sentinel.read_text(encoding="utf-8"), "outside-abs")
+
+            # Direct defense-in-depth check on `_restore_files_from_backup`
+            migration._restore_files_from_backup(
+                ident.directory,
+                bdir,
+                meta["files"],
+                created_sidecars=d["created_sidecars"],
+                remove_pending=False,
+            )
+            self.assertEqual(json.loads(ms.read_text(encoding="utf-8")), {"probe": 1})
+            self.assertEqual(exp.read_text(encoding="utf-8"), exp_body)
+            self.assertEqual(rel_sentinel.read_text(encoding="utf-8"), "outside-rel")
+            self.assertEqual(abs_sentinel.read_text(encoding="utf-8"), "outside-abs")
+
+        # Z3: Windows directory junction (or POSIX symlink) at whitelisted sidecar pointing outside identity_dir
+        for absent_case in (True, False):
+            ident_z3 = self._make_legacy_identity(f"mig-z3-{'absent' if absent_case else 'backed'}")
+            ms_z3 = ident_z3.directory / "maintenance-state.json"
+            if absent_case:
+                if ms_z3.exists():
+                    ms_z3.unlink()
+            else:
+                ms_z3.write_text(json.dumps({"probe": "BACKED"}), encoding="utf-8")
+            up_z3 = migration.upgrade(ident_z3, dry_run=False)
+            bid_z3 = up_z3["backup_id"]
+            if ms_z3.exists():
+                ms_z3.unlink()
+
+            ext_dir = self.root / f"z3_ext_dir_{'absent' if absent_case else 'backed'}"
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            ext_secret = ext_dir / "keep_me.txt"
+            ext_secret.write_text("DO-NOT-DELETE", encoding="utf-8")
+
+            link_created = False
+            if os.name == "nt":
+                res = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(ms_z3), str(ext_dir)],
+                    capture_output=True,
+                    text=True,
+                )
+                link_created = res.returncode == 0 and migration._is_windows_junction(ms_z3)
+            else:
+                os.symlink(ext_secret, ms_z3)
+                link_created = os.path.islink(ms_z3)
+            self.assertTrue(link_created, "Z3 precondition: failed to create junction/symlink")
+
+            rb_z3 = migration.rollback(Identity(ident_z3.id), bid_z3, force=True)
+            self.assertTrue(rb_z3["ok"])
+            # External target directory and file MUST survive untouched!
+            self.assertTrue(ext_dir.is_dir())
+            self.assertTrue(ext_secret.is_file())
+            self.assertEqual(ext_secret.read_text(encoding="utf-8"), "DO-NOT-DELETE")
+            if absent_case:
+                self.assertFalse(ms_z3.exists() or os.path.islink(ms_z3))
+            else:
+                self.assertFalse(os.path.islink(ms_z3) or migration._is_windows_junction(ms_z3))
+                self.assertEqual(json.loads(ms_z3.read_text(encoding="utf-8")), {"probe": "BACKED"})
+
 
 if __name__ == "__main__":
     import unittest

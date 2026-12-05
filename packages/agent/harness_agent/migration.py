@@ -30,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import time
 from typing import Any, Iterable
@@ -1047,6 +1048,60 @@ def _snapshot_tree_node_hashes(identity_dir: Path) -> dict[str, str]:
     }
 
 
+def _is_windows_junction(path: Path) -> bool:
+    """Return True if `path` is a Windows directory junction / reparse point (without following it)."""
+    if os.name != "nt":
+        return False
+    isj = getattr(os.path, "isjunction", None)
+    if callable(isj):
+        try:
+            return bool(isj(path))
+        except OSError:
+            return False
+    try:
+        st = os.lstat(path)
+        return bool(
+            getattr(st, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        )
+    except OSError:
+        return False
+
+
+def _remove_confined_entry(identity_root: Path, target: Path) -> None:
+    """Remove a single rollback-scoped entry inside `identity_root` without ever following
+    symlinks or Windows directory junctions into targets outside `identity_root` (Z2/Z3)."""
+    try:
+        parent_resolved = target.parent.resolve(strict=False)
+    except OSError:
+        return
+    if not parent_resolved.is_relative_to(identity_root):
+        return
+    if os.path.islink(target):
+        try:
+            os.unlink(target)
+        except OSError:
+            pass
+        return
+    if _is_windows_junction(target):
+        try:
+            os.rmdir(target)
+        except OSError:
+            pass
+        return
+    try:
+        resolved = target.resolve(strict=False)
+    except OSError:
+        return
+    if not resolved.is_relative_to(identity_root):
+        return
+    if target.is_file():
+        try:
+            target.unlink()
+        except OSError:
+            pass
+
+
 def _snapshot_rollback_target_hashes(
     identity_dir: Path,
     *,
@@ -1058,7 +1113,7 @@ def _snapshot_rollback_target_hashes(
     hashes: dict[str, str] = {}
     tree_dir = identity_dir / "tree"
     manifest_p = tree_dir / "manifest.json"
-    if manifest_p.is_file():
+    if manifest_p.is_file() and not os.path.islink(manifest_p):
         hashes["tree/manifest.json"] = _file_sha256(manifest_p)
     hashes.update(_snapshot_tree_node_hashes(identity_dir))
     candidate_rels = set(_STATE_SIDECAR_FILENAMES)
@@ -1068,7 +1123,9 @@ def _snapshot_rollback_target_hashes(
             candidate_rels.add(clean)
     for rel in sorted(candidate_rels):
         p = identity_dir / rel
-        if p.is_file():
+        if os.path.islink(p) or _is_windows_junction(p):
+            hashes[rel] = "<reparse-point>"
+        elif p.is_file():
             hashes[rel] = _file_sha256(p)
     return hashes
 
@@ -1143,9 +1200,9 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
     tree_dir = identity_dir / "tree"
     git_repo = TreeGitRepo(tree_dir)
     git_tag = marker.get("git_tag") or meta.get("git_tag")
-    # Never depend on `post-upgrade.json` during crash recovery: `absent_files` in the immutable
-    # pre-upgrade manifest already names every state sidecar that did not exist before upgrade.
-    created_sidecars = sorted(set(meta.get("absent_files") or ()) | set(meta.get("created_sidecars") or ()))
+    # Never depend on `post-upgrade.json` during crash recovery: cleanup is strictly bounded to
+    # Git-tag-anchored `manifest["absent_files"]` intersected with `_STATE_SIDECAR_FILENAMES`.
+    created_sidecars = sorted(set(meta.get("absent_files") or ()) & set(_STATE_SIDECAR_FILENAMES))
     if git_tag and git_repo.is_repo():
         _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
         git_repo.reset(git_tag)
@@ -1185,7 +1242,16 @@ def _restore_files_from_backup(
     remove_pending: bool = True,
 ) -> list[str]:
     """Atomically restore all files recorded in `files_map`, removing any node files or
-    upgrade-created sidecars absent from the pre-upgrade snapshot."""
+    upgrade-created sidecars absent from the pre-upgrade snapshot.
+
+    Defense-in-depth confinement (Z1/Z1b/Z2/Z3):
+    - Only normalized relative paths inside `identity_dir` are touched.
+    - Sidecar cleanup is strictly restricted to `_STATE_SIDECAR_FILENAMES` + `.experience.lock`
+      (plus `.upgrade-pending.json` when `remove_pending=True`) and NEVER deletes any path in
+      `files_map`, outside `identity_dir`, or outside the fixed allowlist (e.g. `experience.jsonl`).
+    - Symlinks and Windows directory junctions are unlinked/removed as links only and NEVER
+      followed into targets outside `identity_dir`."""
+    identity_root = identity_dir.resolve()
     tree_dir = identity_dir / "tree"
     backed_node_rels = {rel for rel in files_map if rel.startswith("tree/nodes/")}
     nodes_dir = tree_dir / "nodes"
@@ -1193,32 +1259,40 @@ def _restore_files_from_backup(
         for existing in list(nodes_dir.glob("*.json")):
             rel = existing.relative_to(identity_dir).as_posix()
             if rel not in backed_node_rels:
-                existing.unlink()
+                _remove_confined_entry(identity_root, existing)
 
     restored_files: list[str] = []
     for rel, expected_sha in files_map.items():
-        src = backup_dir / "files" / rel
-        dst = identity_dir / rel
+        clean_rel = _normalize_backup_rel(rel)
+        src = backup_dir / "files" / clean_rel
+        dst = identity_dir / clean_rel
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.parent.resolve(strict=False).is_relative_to(identity_root):
+            raise RuntimeError(f"refusing to restore outside identity directory: {clean_rel!r}")
+        if os.path.islink(dst):
+            os.unlink(dst)
+        elif _is_windows_junction(dst):
+            os.rmdir(dst)
         shutil.copy2(src, dst)
         if _file_sha256(dst) != expected_sha:
-            raise RuntimeError(f"post-rollback SHA-256 mismatch for {rel!r}")
-        restored_files.append(rel)
+            raise RuntimeError(f"post-rollback SHA-256 mismatch for {clean_rel!r}")
+        restored_files.append(clean_rel)
 
-    # 3a: Clean up any sidecars created by `--apply` (including `.experience.lock` / new `experience-meta.json`)
-    # that did NOT exist in the pre-upgrade snapshot.
+    # 3a + Z1/Z1b/Z2/Z3: Clean up only allowlisted non-tree sidecars absent from the pre-upgrade snapshot.
+    allowed_cleanup = frozenset(_STATE_SIDECAR_FILENAMES) | {".experience.lock"}
+    if remove_pending:
+        allowed_cleanup = allowed_cleanup | {_UPGRADE_PENDING_NAME}
     cleanup_candidates = set(created_sidecars) | {".experience.lock"}
     if remove_pending:
         cleanup_candidates.add(_UPGRADE_PENDING_NAME)
-    for rel in sorted(cleanup_candidates):
-        if rel in files_map:
+    for raw_rel in sorted(cleanup_candidates):
+        try:
+            rel = _normalize_backup_rel(raw_rel)
+        except ValueError:
             continue
-        p = identity_dir / rel
-        if p.is_file():
-            try:
-                p.unlink()
-            except OSError:
-                pass
+        if rel not in allowed_cleanup or rel in files_map:
+            continue
+        _remove_confined_entry(identity_root, identity_dir / rel)
     return restored_files
 
 
@@ -1557,7 +1631,7 @@ def _save_pre_rollback_safety_snapshot(
     file_hashes: dict[str, str] = {}
     for rel in sorted(current_hashes):
         src = identity_dir / rel
-        if not src.is_file():
+        if os.path.islink(src) or _is_windows_junction(src) or not src.is_file():
             continue
         dst = snap_dir / "files" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1666,10 +1740,12 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
             _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
             git_repo.reset(git_tag)
 
+        # Security invariant (Z1/Z1b/Z2): NEVER trust unanchored `post-upgrade.json["created_sidecars"]`
+        # for file deletion (`post-upgrade.json` is strictly for post-upgrade edit conflict detection).
+        # Cleanup scope is strictly the Git-tag-anchored `manifest["absent_files"]` intersected with
+        # the fixed non-tree state allowlist `_STATE_SIDECAR_FILENAMES`.
         cleanup_sidecars = sorted(
-            set(meta.get("absent_files") or ())
-            | set((post_meta or {}).get("created_sidecars") or ())
-            | set(meta.get("created_sidecars") or ())
+            set(meta.get("absent_files") or ()) & set(_STATE_SIDECAR_FILENAMES)
         )
         restored_files = _restore_files_from_backup(
             identity.directory,
