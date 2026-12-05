@@ -1,0 +1,436 @@
+"""Regression and AST contract tests for Windows console-window suppression.
+
+On Windows, a GUI host process without a console (such as the desktop shell) spawns a
+visible black ``conhost.exe`` console window for every child console process unless
+``CREATE_NO_WINDOW`` is set in ``creationflags``.
+
+This module verifies:
+1. ``harness.core.procs.hidden_window_kwargs`` (and its ``harness.sdk`` export) and
+   ``start_detached`` produce the right Windows flags and stay a clean no-op on POSIX.
+2. High-frequency runtime subprocess paths (``tree_git._run_git``,
+   ``tree_git._terminate_process_tree``, ``harness_external_agents.registry._quiet``,
+   ``harness_app.host.place``) pass ``CREATE_NO_WINDOW`` on Windows.
+3. Static AST contract across ``src/harness/`` and ``packages/``: every
+   ``subprocess.{run,Popen,call,check_call,check_output}`` call site must suppress
+   Windows console windows via ``hidden_window_kwargs`` / ``CREATE_NO_WINDOW`` /
+   ``start_detached``, unless explicitly registered in ``EXEMPT_SUBPROCESS_CALLS`` with
+   an interactive or strictly POSIX-only justification.
+4. Rust Tauri shell (``packages/app/shell/src-tauri/src``) keeps ``CREATE_NO_WINDOW``
+   on its Windows Python launcher and introduces no unreviewed Windows ``Command::new``.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import re
+import subprocess
+import unittest
+from unittest import mock
+
+from harness.core import procs
+import harness.sdk as sdk
+
+ROOT = Path(__file__).resolve().parents[1]
+WIN32_CREATE_NO_WINDOW = 0x08000000
+WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+_SUBPROCESS_FUNCS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+_IGNORED_PARTS = frozenset({".venv", "node_modules", "__pycache__", "target", "build", "dist", ".deps"})
+
+# Explicit exemptions for calls that either:
+#   (a) intentionally launch an interactive user-facing CLI/editor/GUI app, or
+#   (b) are strictly POSIX-only (Darwin/Linux) and never execute on Windows.
+# Keyed by (posix_relative_path, enclosing_qualname). Every entry MUST stay live
+# (stale entries fail the contract test).
+EXEMPT_SUBPROCESS_CALLS: dict[tuple[str, str], str] = {
+    ("src/harness/cli.py", "_config"):
+        "Interactive `harness config edit` foreground editor ($VISUAL/$EDITOR/notepad/vi).",
+    ("src/harness/update.py", "main"):
+        "Interactive CLI `the-harness update` streaming pip/install output to user's terminal.",
+    ("packages/app/harness_app/dialogs.py", "pick_folder"):
+        "macOS/Linux-only native OS folder dialogs (osascript/zenity/kdialog); Windows uses COM.",
+    ("packages/app/harness_app/dialogs.py", "pick_file"):
+        "macOS/Linux-only native OS file dialogs (osascript/zenity/kdialog); Windows uses COM.",
+    ("packages/app/harness_app/shell.py", "open_window"):
+        "Explicitly launches the desktop GUI application detached in its own window.",
+    ("packages/app/harness_app/shell.py", "_as_administrator"):
+        "macOS-only osascript administrator privilege prompt.",
+    ("packages/app/harness_app/terminal.py", "TerminalSession._start"):
+        "POSIX PTY slave spawn branch (Windows pipe fallback in same method uses hidden_window_kwargs).",
+    ("packages/external-agents/harness_external_agents/terminal.py", "PosixTerminal.__init__"):
+        "POSIX-only interactive PTY slave using fcntl/termios.TIOCSCTTY.",
+    ("packages/computer/harness_computer/desktop/display.py", "Display.start"):
+        "Linux-only virtual display (Xvfb/Wayland) guard process.",
+    ("packages/computer/harness_computer/desktop/display.py", "_guard.run"):
+        "Linux-only virtual display child server inside X11/Wayland guard.",
+    ("packages/computer/harness_computer/desktop/display.py", "_root_property"):
+        "Linux-only X11 xprop query.",
+    ("packages/computer/harness_computer/desktop/linux.py", "LinuxBackend.launch"):
+        "Linux-only desktop GUI application launch for computer automation.",
+    ("packages/computer/harness_computer/desktop/macos.py", "MacBackend.launch"):
+        "macOS-only desktop GUI application launch for computer automation.",
+    ("packages/computer/harness_computer/desktop/macos.py", "_parents"):
+        "macOS-only `ps -A -o pid=,ppid=` process table query.",
+    ("packages/computer/harness_computer/desktop/windows.py", "WindowsBackend.launch"):
+        "Explicitly launches target Windows GUI applications (SW_SHOWNOACTIVATE) for desktop automation.",
+    ("packages/computer/harness_computer/desktop/vm.py", "accelerator"):
+        "macOS-only `sysctl -n kern.hv_support` probe.",
+    ("packages/computer/harness_computer/desktop/vm.py", "build_helper"):
+        "macOS-only swiftc/codesign build for Virtualization.framework helper.",
+    ("packages/computer/harness_computer/desktop/vm.py", "_clone"):
+        "macOS-only APFS `cp -c` clone.",
+    ("packages/computer/harness_computer/desktop/vm.py", "_start_vz"):
+        "macOS-only Virtualization.framework helper process.",
+    ("packages/computer/harness_computer/overlays.py", "_rects_x11"):
+        "Linux-only X11 xdotool window geometry query.",
+    ("packages/local-models/harness_local_models/tools.py", "download"):
+        "Interactive CLI model/dataset downloader streaming progress to terminal.",
+    ("packages/local-models/scripts/hf_mirror_download.py", "curl"):
+        "Standalone CLI download script streaming curl progress.",
+    ("packages/local-models/scripts/modelscope_download.py", "main.fetch"):
+        "Standalone CLI download script streaming curl progress.",
+}
+
+
+def _expr_suppresses_window(node: ast.AST | None) -> bool:
+    """Return True if an AST expression references hidden_window_kwargs, CREATE_NO_WINDOW, or 0x08000000."""
+    if node is None:
+        return False
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in ("hidden_window_kwargs", "CREATE_NO_WINDOW", "start_detached"):
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr in ("hidden_window_kwargs", "CREATE_NO_WINDOW"):
+            return True
+        if isinstance(sub, ast.Constant):
+            if sub.value == "CREATE_NO_WINDOW" or sub.value == WIN32_CREATE_NO_WINDOW:
+                return True
+    return False
+
+
+def _collect_safe_vars(scope_node: ast.AST, module_helpers: set[str]) -> set[str]:
+    """Collect local variable names assigned or updated with window-suppressing expressions."""
+    safe: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(scope_node):
+            # var = <expr>  or  var: T = <expr>
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                tgt = node.targets[0]
+                if isinstance(tgt, ast.Name):
+                    if _expr_suppresses_window(node.value) or _calls_helper(node.value, module_helpers):
+                        if tgt.id not in safe:
+                            safe.add(tgt.id)
+                            changed = True
+                elif isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Name):
+                    if _expr_suppresses_window(node.value):
+                        if tgt.value.id not in safe:
+                            safe.add(tgt.value.id)
+                            changed = True
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if _expr_suppresses_window(node.value) or _calls_helper(node.value, module_helpers):
+                    if node.target.id not in safe:
+                        safe.add(node.target.id)
+                        changed = True
+            # var.update(hidden_window_kwargs(...))
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update":
+                if isinstance(node.func.value, ast.Name):
+                    if any(_expr_suppresses_window(a) or _calls_helper(a, module_helpers) for a in node.args):
+                        if node.func.value.id not in safe:
+                            safe.add(node.func.value.id)
+                            changed = True
+    return safe
+
+
+def _calls_helper(node: ast.AST | None, module_helpers: set[str]) -> bool:
+    if node is None or not module_helpers:
+        return False
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in module_helpers:
+            return True
+    return False
+
+
+def _module_safe_helpers(tree: ast.Module) -> set[str]:
+    """Return top-level function names in `tree` whose body references window suppression."""
+    helpers: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and _expr_suppresses_window(node):
+            helpers.add(node.name)
+    return helpers
+
+
+def _call_is_suppressed(call: ast.Call, safe_vars: set[str], module_helpers: set[str]) -> bool:
+    for kw in call.keywords:
+        if kw.arg is None:
+            # **kwargs unpack
+            if _expr_suppresses_window(kw.value) or _calls_helper(kw.value, module_helpers):
+                return True
+            if isinstance(kw.value, ast.Name) and kw.value.id in safe_vars:
+                return True
+        elif kw.arg == "creationflags":
+            if _expr_suppresses_window(kw.value):
+                return True
+            if isinstance(kw.value, ast.Name) and kw.value.id in safe_vars:
+                return True
+    return False
+
+
+def _is_subprocess_call(node: ast.Call) -> str | None:
+    fn = node.func
+    if isinstance(fn, ast.Attribute) and fn.attr in _SUBPROCESS_FUNCS:
+        if isinstance(fn.value, ast.Name) and fn.value.id == "subprocess":
+            return f"subprocess.{fn.attr}"
+    if isinstance(fn, ast.Name) and fn.id in ("Popen", "check_output", "check_call"):
+        return fn.id
+    return None
+
+
+class HiddenWindowHelperTests(unittest.TestCase):
+    def test_sdk_exports_hidden_window_kwargs(self):
+        self.assertIs(sdk.hidden_window_kwargs, procs.hidden_window_kwargs)
+
+    def test_hidden_window_kwargs_windows_default(self):
+        with mock.patch.object(procs.os, "name", "nt"):
+            kw = procs.hidden_window_kwargs()
+        self.assertEqual(set(kw), {"creationflags"})
+        self.assertTrue(kw["creationflags"] & WIN32_CREATE_NO_WINDOW)
+        self.assertFalse(kw["creationflags"] & WIN32_CREATE_NEW_PROCESS_GROUP)
+
+    def test_hidden_window_kwargs_windows_new_process_group(self):
+        with mock.patch.object(procs.os, "name", "nt"):
+            kw = procs.hidden_window_kwargs(new_process_group=True)
+        self.assertEqual(
+            kw["creationflags"],
+            WIN32_CREATE_NO_WINDOW | WIN32_CREATE_NEW_PROCESS_GROUP,
+        )
+
+    def test_hidden_window_kwargs_windows_fallback_without_subprocess_attrs(self):
+        # Simulates running tests on POSIX while os.name is patched to "nt".
+        fake_sub = mock.MagicMock(spec=[])
+        with mock.patch.object(procs.os, "name", "nt"), mock.patch.object(procs, "subprocess", fake_sub):
+            self.assertEqual(procs.hidden_window_kwargs(), {"creationflags": WIN32_CREATE_NO_WINDOW})
+            self.assertEqual(
+                procs.hidden_window_kwargs(new_process_group=True),
+                {"creationflags": WIN32_CREATE_NO_WINDOW | WIN32_CREATE_NEW_PROCESS_GROUP},
+            )
+
+    def test_hidden_window_kwargs_posix_is_empty(self):
+        with mock.patch.object(procs.os, "name", "posix"):
+            self.assertEqual(procs.hidden_window_kwargs(), {})
+            self.assertEqual(procs.hidden_window_kwargs(new_process_group=True), {})
+
+    def test_start_detached_uses_hidden_window_kwargs_on_windows(self):
+        captured: dict = {}
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return mock.MagicMock()
+
+        with mock.patch.object(procs.os, "name", "nt"):
+            procs.start_detached(["echo", "hi"], popen=fake_popen)
+        self.assertEqual(
+            captured["kwargs"]["creationflags"],
+            WIN32_CREATE_NO_WINDOW | WIN32_CREATE_NEW_PROCESS_GROUP,
+        )
+        self.assertNotIn("start_new_session", captured["kwargs"])
+
+    def test_start_detached_uses_start_new_session_on_posix(self):
+        captured: dict = {}
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return mock.MagicMock()
+
+        with mock.patch.object(procs.os, "name", "posix"):
+            procs.start_detached(["echo", "hi"], popen=fake_popen)
+        self.assertTrue(captured["kwargs"]["start_new_session"])
+        self.assertNotIn("creationflags", captured["kwargs"])
+
+    def test_hidden_window_kwargs_real_subprocess_execution(self):
+        import sys
+
+        for new_group in (False, True):
+            res = subprocess.run(
+                [sys.executable, "-c", "print('ok')"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                **procs.hidden_window_kwargs(new_process_group=new_group),
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout.strip(), "ok")
+
+
+class RuntimeSubprocessRegressionTests(unittest.TestCase):
+    def test_tree_git_run_git_passes_create_no_window_and_new_process_group(self):
+        from harness_agent import tree_git
+
+        fake_proc = mock.MagicMock()
+        fake_proc.communicate.return_value = ("ok", "")
+        fake_proc.returncode = 0
+        captured: dict = {}
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return fake_proc
+
+        with (
+            mock.patch.object(tree_git.os, "name", "nt"),
+            mock.patch.object(procs.os, "name", "nt"),
+            mock.patch.object(tree_git, "_GIT_BIN", "git"),
+            mock.patch.object(tree_git.subprocess, "Popen", side_effect=fake_popen),
+        ):
+            tree_git._run_git(Path("."), "status")
+
+        flags = captured["kwargs"].get("creationflags", 0)
+        self.assertTrue(
+            flags & WIN32_CREATE_NO_WINDOW,
+            f"tree_git._run_git missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
+        )
+        self.assertTrue(
+            flags & WIN32_CREATE_NEW_PROCESS_GROUP,
+            f"tree_git._run_git missing CREATE_NEW_PROCESS_GROUP: creationflags={hex(flags)}",
+        )
+
+    def test_tree_git_terminate_process_tree_taskkill_passes_create_no_window(self):
+        from harness_agent import tree_git
+
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+        fake_proc.pid = 42424
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with (
+            mock.patch.object(tree_git.os, "name", "nt"),
+            mock.patch.object(procs.os, "name", "nt"),
+            mock.patch.object(tree_git.subprocess, "run", side_effect=fake_run),
+        ):
+            tree_git._terminate_process_tree(fake_proc)
+
+        flags = captured["kwargs"].get("creationflags", 0)
+        self.assertTrue(
+            flags & WIN32_CREATE_NO_WINDOW,
+            f"tree_git._terminate_process_tree taskkill missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
+        )
+
+    def test_external_agents_registry_quiet_passes_create_no_window(self):
+        from harness_external_agents import registry
+
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with (
+            mock.patch.object(procs.os, "name", "nt"),
+            mock.patch.object(registry.subprocess, "run", side_effect=fake_run),
+        ):
+            registry._quiet(["echo", "ok"], "test")
+
+        flags = captured["kwargs"].get("creationflags", 0)
+        self.assertTrue(
+            flags & WIN32_CREATE_NO_WINDOW,
+            f"registry._quiet missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
+        )
+
+
+class StaticSubprocessContractTests(unittest.TestCase):
+    def test_all_python_background_subprocesses_suppress_windows_console(self):
+        violations: list[str] = []
+        seen_exempt: set[tuple[str, str]] = set()
+
+        def visit(node: ast.AST, rel_path: str, module_helpers: set[str], stack: tuple[str, ...], scope: ast.AST):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                next_stack = (*stack, node.name)
+                next_scope = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else scope
+                for child in ast.iter_child_nodes(node):
+                    visit(child, rel_path, module_helpers, next_stack, next_scope)
+                return
+
+            if isinstance(node, ast.Call):
+                call_name = _is_subprocess_call(node)
+                if call_name is not None:
+                    qual = ".".join(stack) or "<module>"
+                    safe_vars = _collect_safe_vars(scope, module_helpers)
+                    if not _call_is_suppressed(node, safe_vars, module_helpers):
+                        key = (rel_path, qual)
+                        if key in EXEMPT_SUBPROCESS_CALLS:
+                            seen_exempt.add(key)
+                        else:
+                            violations.append(f"{rel_path}:{node.lineno} ({qual}) -> {call_name}")
+
+            for child in ast.iter_child_nodes(node):
+                visit(child, rel_path, module_helpers, stack, scope)
+
+        for root_dir in (ROOT / "src" / "harness", ROOT / "packages"):
+            for py_path in sorted(root_dir.rglob("*.py")):
+                if any(part in _IGNORED_PARTS for part in py_path.parts):
+                    continue
+                rel = py_path.relative_to(ROOT).as_posix()
+                tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=rel)
+                helpers = _module_safe_helpers(tree)
+                visit(tree, rel, helpers, (), tree)
+
+        self.assertEqual(
+            violations,
+            [],
+            "Background subprocess call sites missing CREATE_NO_WINDOW / hidden_window_kwargs:\n  "
+            + "\n  ".join(violations),
+        )
+        stale = sorted(set(EXEMPT_SUBPROCESS_CALLS) - seen_exempt)
+        self.assertEqual(
+            stale,
+            [],
+            f"Stale entries in EXEMPT_SUBPROCESS_CALLS (remove them): {stale}",
+        )
+
+    def test_rust_tauri_shell_windows_commands_suppress_console(self):
+        main_rs = ROOT / "packages" / "app" / "shell" / "src-tauri" / "src" / "main.rs"
+        source = main_rs.read_text(encoding="utf-8")
+        # fn harness() must set CREATE_NO_WINDOW (0x0800_0000) under #[cfg(windows)].
+        harness_match = re.search(r"fn harness\([^\)]*\)\s*->\s*Command\s*\{(.*?)^\}", source, re.M | re.S)
+        self.assertIsNotNone(harness_match, "Could not locate fn harness() in main.rs")
+        assert harness_match is not None
+        body = harness_match.group(1)
+        self.assertIn("#[cfg(windows)]", body)
+        self.assertIn("creation_flags(0x0800_0000)", body)
+
+        # Audit all Command::new(...) sites across src-tauri/src/*.rs.
+        allowed_sites = {
+            # fn harness() sets creation_flags(0x0800_0000)
+            "Command::new(python())",
+            # open_log explicitly launches explorer/open/xdg-open for user-requested log viewing
+            "Command::new(program)",
+            # open_external_url macOS/Linux branches (Windows uses ShellExecuteW)
+            'Command::new("open")',
+            'Command::new("xdg-open")',
+        }
+        unexpected: list[str] = []
+        for rs_file in sorted((ROOT / "packages" / "app" / "shell" / "src-tauri" / "src").rglob("*.rs")):
+            text = rs_file.read_text(encoding="utf-8")
+            for idx, line in enumerate(text.splitlines(), 1):
+                if "Command::new(" in line:
+                    if not any(tok in line for tok in allowed_sites):
+                        unexpected.append(f"{rs_file.relative_to(ROOT).as_posix()}:{idx}: {line.strip()}")
+        self.assertEqual(
+            unexpected,
+            [],
+            "Unreviewed Rust Command::new(...) site(s) — ensure #[cfg(windows)] CREATE_NO_WINDOW or document:\n  "
+            + "\n  ".join(unexpected),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -127,8 +127,11 @@ def run_gh(args: list[str], *, body: dict | None = None, timeout: float = CALL_S
     command = [gh, "api", "-i", *args, *(["--input", "-"] if body is not None else [])]
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     try:
+        from harness.sdk import hidden_window_kwargs
+
         done = subprocess.run(command, input=json.dumps(body) if body is not None else None, capture_output=True,
-                              text=True, timeout=timeout, env=env, stdin=None if body is not None else subprocess.DEVNULL)
+                              text=True, timeout=timeout, env=env, stdin=None if body is not None else subprocess.DEVNULL,
+                              **hidden_window_kwargs())
     except subprocess.TimeoutExpired:
         raise GhError("gh.timeout", f"gh did not answer within {timeout:g} s") from None
     head, _, rest = done.stdout.replace("\r\n", "\n").partition("\n\n")

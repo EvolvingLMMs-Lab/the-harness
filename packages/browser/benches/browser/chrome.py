@@ -47,7 +47,8 @@ def command() -> list[str]:
 
 def main() -> int:
     # stdin, stdout and stderr are this process's: the server sees the same end of input.
-    return subprocess.call(command())
+    flags = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if sys.platform == "win32" else {}
+    return subprocess.call(command(), **flags)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 from .codec import decode_data_url
+from .procs import hidden_window_kwargs
 
 _VIDEO_PREFIX = "data:video/mp4;base64,"
 # A first frame's time past this (2001 on) is a wall-clock time: a recording made with
@@ -44,7 +45,7 @@ def probe(path, executable: str | None = None) -> dict:
     if not path.is_file():
         return {"error": f"no file {path}"}
     result = subprocess.run([executable, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace")
+                            encoding="utf-8", errors="replace", **hidden_window_kwargs())
     text = result.stderr
     match = re.search(r"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)", text)
     if not match:

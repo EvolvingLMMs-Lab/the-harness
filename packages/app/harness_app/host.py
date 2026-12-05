@@ -26,6 +26,8 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlparse
 
+from harness.sdk import hidden_window_kwargs
+
 from .shell import focus  # noqa: F401  (extensions.focus)
 from . import terminal as _terminal
 from .attachments import PDF_MIME, file_response, serve_attachment as attachments
@@ -206,7 +208,8 @@ def place(server, body):
     diff = ""
     try:
         diff = subprocess.run(["git", "-C", str(folder), "diff", "HEAD"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=15).stdout[:DIFF_LIMIT]
+                              encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL,
+                              **hidden_window_kwargs()).stdout[:DIFF_LIMIT]
     except (OSError, subprocess.SubprocessError):
         diff = ""
     files = []
@@ -299,9 +302,9 @@ def _safe_inside(root: Path, rel: str) -> Path:
 
 
 def _git_run(folder: Path, *args: str) -> subprocess.CompletedProcess:
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     return subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL, **flags)
+                          encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL,
+                          **hidden_window_kwargs())
 
 
 _GIT_CONFLICT_CODES = frozenset({"UU", "AA", "DD", "AU", "UA", "DU", "UD", "U"})
@@ -755,7 +758,7 @@ def open_path(server, body):
     if not target.exists():
         raise ValueError(f"not found: {raw}")
     editor = str(_one(body, "editor") or "").strip().lower()
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    flags = hidden_window_kwargs()
     if editor == "code":
         code_bin = shutil.which("code") or shutil.which("code.cmd")
         if code_bin:
@@ -765,9 +768,11 @@ def open_path(server, body):
     if os.name == "nt":
         os.startfile(str(target))
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(["open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, **flags)
     else:
-        subprocess.Popen(["xdg-open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(["xdg-open", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, **flags)
     return {"ok": True, "opened_with": "system"}
 
 

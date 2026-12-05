@@ -219,8 +219,11 @@ def sandbox_available() -> bool:
             _SANDBOX = False
         else:
             try:
+                from harness.core.procs import hidden_window_kwargs
+
                 result = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork",
-                                         "--mount-proc", "true"], capture_output=True, timeout=30)
+                                         "--mount-proc", "true"], capture_output=True, timeout=30,
+                                        **hidden_window_kwargs())
                 _SANDBOX = result.returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 _SANDBOX = False
@@ -295,14 +298,17 @@ class Kernel:
         from harness.runtime.safety.approval import WORKER_APPROVAL_KEY
 
         env = {name: value for name, value in env.items() if name.upper() != WORKER_APPROVAL_KEY}
+        from harness.core.procs import hidden_window_kwargs
+
         if managed is not None:
             with managed_launcher(managed.options()) as (launch, pass_fds):
                 self.process = subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                stderr=self._log, env={}, pass_fds=pass_fds, bufsize=0)
+                                                stderr=self._log, env={}, pass_fds=pass_fds, bufsize=0,
+                                                **hidden_window_kwargs())
         else:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
-                cwd=cwd, env=env, bufsize=0,
+                cwd=cwd, env=env, bufsize=0, **hidden_window_kwargs(),
             )
             # Startup data can exceed Windows' command-line limit as the library grows.
             self._send(options)

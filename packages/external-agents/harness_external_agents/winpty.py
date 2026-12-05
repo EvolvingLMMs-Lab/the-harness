@@ -5,6 +5,8 @@ from ctypes import wintypes as w
 import subprocess
 import threading
 
+from harness.sdk import hidden_window_kwargs
+
 
 class Coord(c.Structure):
     _fields_ = [("x", c.c_short), ("y", c.c_short)]
@@ -140,7 +142,7 @@ class ConPty:
             try:
                 subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+                               timeout=5, **hidden_window_kwargs())
             except (OSError, subprocess.TimeoutExpired):
                 pass
             self.kernel.TerminateProcess(self.process.handle, 1)

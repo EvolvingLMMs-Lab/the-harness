@@ -134,8 +134,10 @@ def package_dirs(names=KERNEL_PACKAGES, python: str | None = None) -> list[Path]
                 "        spec = None\n"
                 "    dirs += list(spec.submodule_search_locations or []) if spec else []\n"
                 "print(json.dumps(dirs))\n")
+        from harness.core.procs import hidden_window_kwargs
+
         result = subprocess.run([python, "-c", code, *names], capture_output=True, encoding="utf-8", errors="replace",
-                                timeout=60)
+                                timeout=60, **hidden_window_kwargs())
         return [Path(item) for item in json.loads(result.stdout or "[]")] if result.returncode == 0 else []
     dirs = []
     for name in names:

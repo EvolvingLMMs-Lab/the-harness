@@ -16,7 +16,7 @@ import threading
 import time
 import secrets
 
-from harness.sdk import approval, chat_model, file_lock, home, noninteractive_environment, read_records
+from harness.sdk import approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
 
 from .session import Session
 from .scope import ProjectGrant
@@ -44,7 +44,7 @@ class AcpError(RuntimeError):
 
 class Peer:
     def __init__(self, argv, cwd, receive, lost, environment=None):
-        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+        flags = hidden_window_kwargs() if os.name == "nt" else {"start_new_session": True}
         env = noninteractive_environment(environment, force=environment is None)
         self.process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env=env, **flags)
@@ -141,7 +141,7 @@ class Peer:
                 with suppress(OSError, subprocess.TimeoutExpired):
                     subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+                                   timeout=5, **hidden_window_kwargs())
                 with suppress(OSError):
                     self.process.kill()
             else:

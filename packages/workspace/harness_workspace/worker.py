@@ -15,7 +15,7 @@ import uuid
 
 from harness.sdk import (
     BenchWorker, EpisodeCursor, Evidence, Observation, WORKER_METHODS,
-    noninteractive_environment, ssh as harness_ssh,
+    hidden_window_kwargs, noninteractive_environment, ssh as harness_ssh,
 )
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -60,12 +60,11 @@ def _local_shell() -> str:
 def _git_snapshot(root: Path, env: dict[str, str]) -> dict | None:
     """Bounded single-call git status snapshot for the workspace root, or None outside a repo."""
     try:
-        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         proc = subprocess.run(
             ["git", "status", "--porcelain=v2", "--branch"],
             cwd=str(root), env=env, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_GIT_SNAPSHOT_TIMEOUT, **options,
+            timeout=_GIT_SNAPSHOT_TIMEOUT, **hidden_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -333,7 +332,7 @@ class Process:
             argv = command
         else:
             raise ValueError("command must be a nonempty argv list or shell string")
-        options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+        options = (hidden_window_kwargs(new_process_group=True)
                    if os.name == "nt" else {"start_new_session": True})
         self.process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
@@ -365,7 +364,7 @@ class Process:
                 if self.process.poll() is None:
                     result = subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
                                             capture_output=True, timeout=5,
-                                            creationflags=subprocess.CREATE_NO_WINDOW)
+                                            **hidden_window_kwargs())
                     if result.returncode and self.process.poll() is None:
                         self.cleanup_error = "taskkill did not confirm termination"
             else:

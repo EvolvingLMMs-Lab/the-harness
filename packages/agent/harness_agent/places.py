@@ -363,12 +363,11 @@ def ssh_config_hosts(config_path: Path | None = None) -> list[dict]:
 
 
 def _git(folder, *words) -> subprocess.CompletedProcess:
-    from harness.sdk import noninteractive_environment
+    from harness.sdk import hidden_window_kwargs, noninteractive_environment
 
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     return subprocess.run(["git", "-C", str(folder), *words], capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=120, stdin=subprocess.DEVNULL,
-                          env=noninteractive_environment(), **flags)
+                          env=noninteractive_environment(), **hidden_window_kwargs())
 
 
 def repository(folder) -> Path | None:
@@ -690,10 +689,12 @@ class SpacePlace(Place):
 
             kept = Credentials(data())
             secrets = {name: kept.secret(key) for name, key in self.row["secrets"].items() if kept.secret(key)}
+        from harness.sdk import hidden_window_kwargs
+
         self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log.open("ab"), cwd=self.folder,
                                       env={**os.environ, **secrets,
                                            "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))},
-                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                      **hidden_window_kwargs())
         line = self.child.stdout.readline()
         if not line:
             raise RuntimeError(f"the space of {self.id} did not start (exit {self.child.poll()})")
@@ -936,7 +937,9 @@ class FolderPlace(Place):
         connect and after debounced file changes, never on empty polls."""
         if not (self.folder / ".git").exists():
             return None
-        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        from harness.sdk import hidden_window_kwargs
+
+        flags = hidden_window_kwargs()
         try:
             br = subprocess.run(
                 ["git", "-C", str(self.folder), "rev-parse", "--abbrev-ref", "HEAD"],
@@ -1049,11 +1052,12 @@ class FolderPlace(Place):
         command = self.row["check"]
         started = time.time()
         try:
-            from harness.sdk import noninteractive_environment
+            from harness.sdk import hidden_window_kwargs, noninteractive_environment
 
             done = subprocess.run(command, shell=True, cwd=self.folder, capture_output=True, text=True,
                                   timeout=float(self.row.get("check_timeout") or 900), encoding="utf-8",
-                                  errors="replace", stdin=subprocess.DEVNULL, env=noninteractive_environment())
+                                  errors="replace", stdin=subprocess.DEVNULL, env=noninteractive_environment(),
+                                  **hidden_window_kwargs())
             end = "done" if done.returncode == 0 else "failed"
             output = (done.stdout + done.stderr)[-4000:]
             code = done.returncode

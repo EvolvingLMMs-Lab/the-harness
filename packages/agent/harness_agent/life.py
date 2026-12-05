@@ -7960,10 +7960,13 @@ class Life:
             started = time.monotonic()
             executed = True
             try:
+                from harness.sdk import hidden_window_kwargs
+
                 done = subprocess.run(
                     [_sys.executable, "-c", runner, str(program_path), name],
                     input=json.dumps({"event": event or {}, "args": args or {}}),
                     text=True, capture_output=True, cwd=str(folder), timeout=600, encoding="utf-8",
+                    **hidden_window_kwargs(),
                 )
                 elapsed = round(max(0.0, time.monotonic() - started), 3)
                 stdout = done.stdout[-2000:]

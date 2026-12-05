@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 
-from harness.sdk import Trace, approval, events
+from harness.sdk import Trace, approval, events, hidden_window_kwargs
 
 WAITING = "WAITING_FOR_CONFIRMATION"
 
@@ -279,7 +279,7 @@ class ExternalAgent:
             self._process = subprocess.Popen(self.argv(executable), cwd=self.workspace, env=self.environment(),
                                              stdin=subprocess.PIPE if self.talks or self.multi_turn else subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                             encoding="utf-8", errors="replace")
+                                             encoding="utf-8", errors="replace", **hidden_window_kwargs())
         except OSError as error:
             return self._end("error", f"{self.program} could not start: {error}")
         threading.Thread(target=self._deadline, name=f"{self.kind}-budget", daemon=True).start()

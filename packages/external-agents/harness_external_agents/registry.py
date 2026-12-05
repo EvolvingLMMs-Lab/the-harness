@@ -14,7 +14,7 @@ import tempfile
 from urllib.request import Request, urlopen
 import zipfile
 
-from harness.sdk import atomic_write, home
+from harness.sdk import atomic_write, hidden_window_kwargs, home
 
 
 URL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
@@ -131,7 +131,8 @@ def _binary(spec, directory):
 
 def _quiet(argv, what, env=None):
     """Run an installer without its output; a failure says the end of what it wrote."""
-    ran = subprocess.run(argv, capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL)
+    ran = subprocess.run(argv, capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL,
+                         **hidden_window_kwargs())
     if ran.returncode:
         said = (ran.stderr or ran.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
         raise ValueError(f"{what} could not install it: " + " ".join(line.strip() for line in said))

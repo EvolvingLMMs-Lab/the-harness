@@ -30,6 +30,7 @@ import subprocess
 import tarfile
 import tempfile
 
+from ..core.procs import hidden_window_kwargs
 from ..paths import home
 from ..runtime.learning.library import ADMISSIONS, INDEX, SECTIONS, TESTS, Library
 from . import archive
@@ -323,7 +324,8 @@ def _previous(folder: Path, name: str) -> str | None:
 
 
 def _run(command, cwd=None, *, what=None):
-    result = subprocess.run(command, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    result = subprocess.run(command, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=600,
+                            **hidden_window_kwargs())
     if result.returncode:
         raise ValueError(f"{what or Path(command[0]).stem} failed: {(result.stderr or result.stdout).strip()[-400:]}")
     return result.stdout.strip()
@@ -371,7 +373,8 @@ def send(where: str, name: str, write, *, version: str | None = None, private: b
             gh = shutil.which("gh") if target["kind"] == "github" else None
             if gh is not None:
                 seen = subprocess.run([gh, "repo", "view", f"{target['owner']}/{target['repository']}"],
-                                      capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+                                      capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+                                      **hidden_window_kwargs())
                 create = seen.returncode != 0 and "could not resolve to a repository" in (seen.stderr or "").lower()
             if create:
                 clone.mkdir()

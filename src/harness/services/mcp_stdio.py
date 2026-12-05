@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 
-from harness.core.procs import service_environment
+from harness.core.procs import hidden_window_kwargs, service_environment
 from .mcp import McpSession, McpError, SessionGone
 
 class StdioServer(McpSession):
@@ -30,7 +30,6 @@ class StdioServer(McpSession):
         if not Path(executable).is_file():
             raise McpError(f"{self.command[0]} is not installed on this computer")
         self.log.parent.mkdir(parents=True, exist_ok=True)
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         if getattr(self, "_stderr", None) is not None:
             self._stderr.close()
         self._stderr = open(self.log, "ab")
@@ -40,7 +39,7 @@ class StdioServer(McpSession):
         # stop() ends them together.
         self.process = subprocess.Popen([executable, *self.command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self._stderr, env={**base, **self.env}, cwd=self.cwd,
-                                        creationflags=flags, start_new_session=sys.platform != "win32")
+                                        start_new_session=sys.platform != "win32", **hidden_window_kwargs())
         threading.Thread(target=self._read, args=(self.process,), daemon=True, name=f"mcp-{self.command[0]}").start()
 
     def _read(self, process):
@@ -109,7 +108,7 @@ class StdioServer(McpSession):
         if self.process is not None and self.process.poll() is None:
             if sys.platform == "win32":
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)], capture_output=True,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                               **hidden_window_kwargs())
             else:
                 import signal
 

@@ -21,6 +21,8 @@ SHARED_LOCK_DIR = os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else temp
 # GetExitCodeProcess's code of a process that has not exited (Windows).
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
+_WIN32_CREATE_NO_WINDOW = 0x08000000
+_WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _LIBRARY_INJECTION = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
 
 # Non-interactive fail-fast defaults for headless agent and tool subprocesses so Git,
@@ -261,9 +263,24 @@ def file_lock(path, *, blocking: bool = True, timeout: float | None = None, mode
         os.close(descriptor)
 
 
+def hidden_window_kwargs(*, new_process_group: bool = False) -> dict[str, int]:
+    """Return subprocess keyword arguments that suppress console windows on Windows.
+
+    On Windows (`os.name == "nt"`), returns `{"creationflags": CREATE_NO_WINDOW}` (OR'd
+    with `CREATE_NEW_PROCESS_GROUP` when `new_process_group=True`). On POSIX, returns `{}`
+    so callers keep full control over `start_new_session` and process groups.
+    """
+    if os.name != "nt":
+        return {}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", _WIN32_CREATE_NO_WINDOW)
+    if new_process_group:
+        flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", _WIN32_CREATE_NEW_PROCESS_GROUP)
+    return {"creationflags": flags}
+
+
 def start_detached(command, *, log: Path | None = None, popen=None, **options) -> subprocess.Popen:
     """`command` in a session (Windows: a process group, no window) of its own, its output appended to `log`."""
-    detached = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    detached = (hidden_window_kwargs(new_process_group=True)
                 if os.name == "nt" else {"start_new_session": True})
     with open(log, "ab") if log is not None else contextlib.nullcontext(subprocess.DEVNULL) as out:
         return (popen or subprocess.Popen)(command, **{"stdin": subprocess.DEVNULL, "close_fds": True, "stdout": out,

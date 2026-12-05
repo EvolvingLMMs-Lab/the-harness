@@ -46,6 +46,7 @@ import traceback
 from xml.sax.saxutils import escape
 
 from .. import channel
+from ..core.procs import hidden_window_kwargs
 from ..problems import Problem, explain
 
 NAME = f"{channel.product()} host"
@@ -67,9 +68,9 @@ def system() -> str:
 
 def _run(command: list[str]) -> subprocess.CompletedProcess:
     """A system command's result; a missing program is exit status 127, never an exception."""
-    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=30, **options)
+        return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=30,
+                              **hidden_window_kwargs())
     except (OSError, subprocess.SubprocessError) as error:
         return subprocess.CompletedProcess(command, 127, "", str(error))
 
@@ -433,7 +434,6 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
     logs.mkdir(parents=True, exist_ok=True)
     file = logs / "host.log"
     env = {**os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
-    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     began, asked, answered = time.time(), [], False
     try:
         written = file.stat().st_size
@@ -441,7 +441,7 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
         written = 0
     with open(file, "ab") as log:
         child = subprocess.Popen([sys.executable, "-m", "harness.host.server"], env=env, stdin=subprocess.DEVNULL,
-                                 stdout=log, stderr=subprocess.STDOUT, **options)
+                                 stdout=log, stderr=subprocess.STDOUT, **hidden_window_kwargs())
 
         def stop(*_):
             asked.append(True)

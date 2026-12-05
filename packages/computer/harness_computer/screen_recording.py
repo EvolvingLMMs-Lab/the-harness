@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from harness.sdk import FRAMES, ffmpeg, probe  # noqa: F401  (ffmpeg: the recorder's, and its callers')
+from harness.sdk import FRAMES, ffmpeg, hidden_window_kwargs, probe  # noqa: F401  (ffmpeg: the recorder's, and its callers')
 
 VIDEO = "screen.mkv"
 INFO = "screen.json"
@@ -31,7 +31,7 @@ def passthrough(executable: str) -> list[str]:
     """ffmpeg's option that keeps each frame's time as it came: -fps_mode (5.1 on), -vsync
     before."""
     result = subprocess.run([executable, "-hide_banner", "-version"], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace")
+                            encoding="utf-8", errors="replace", **hidden_window_kwargs())
     match = re.search(r"version n?(\d+)\.(\d+)", result.stdout)
     old = match is not None and (int(match.group(1)), int(match.group(2))) < (5, 1)
     return ["-vsync", "0"] if old else ["-fps_mode", "passthrough"]
@@ -93,7 +93,8 @@ class Recording:
         self.process = subprocess.Popen(command(executable, self.path, display, area, fps, keep=passthrough(executable),
                                                 pointer=pointer),
                                         stdin=subprocess.PIPE,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        **hidden_window_kwargs())
         self._write()
 
     def alive(self) -> bool:
