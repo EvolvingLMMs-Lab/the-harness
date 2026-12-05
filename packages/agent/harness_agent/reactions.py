@@ -562,6 +562,44 @@ def holds(condition: dict, view: dict) -> bool:
     return False
 
 
+def extract_matched_condition(condition: Any, view: dict | None = None) -> dict[str, Any] | None:
+    """Extract the concrete non-trivial (`always`-stripped) condition predicate(s) that
+    actually held under `view` so causal ledger provenance records real gating predicates
+    rather than trivial `always` pass-throughs."""
+    if not isinstance(condition, dict) or not condition:
+        return None
+    if "always" in condition:
+        return None
+    if "all" in condition and isinstance(condition["all"], list):
+        parts = [
+            p for p in (extract_matched_condition(sub, view) for sub in condition["all"])
+            if p is not None
+        ]
+        if not parts:
+            return None
+        return parts[0] if len(parts) == 1 else {"all": parts}
+    if "any" in condition and isinstance(condition["any"], list):
+        branches = condition["any"]
+        if view is not None:
+            matched = [sub for sub in branches if isinstance(sub, dict) and holds(sub, view)]
+            if matched:
+                parts = [
+                    p for p in (extract_matched_condition(sub, view) for sub in matched)
+                    if p is not None
+                ]
+                if not parts:
+                    return None
+                return parts[0] if len(parts) == 1 else {"any": parts}
+        parts = [
+            p for p in (extract_matched_condition(sub, view) for sub in branches)
+            if p is not None
+        ]
+        if not parts:
+            return None
+        return parts[0] if len(parts) == 1 else {"any": parts}
+    return deepcopy(condition)
+
+
 def holds_tri(
     condition: dict,
     view: dict,
@@ -1503,6 +1541,22 @@ class Tree:
         parts.reverse()
         return parts
 
+    def matched_conditions_on_path(
+        self,
+        path: Iterable[str],
+        view: dict | None = None,
+    ) -> list[dict[str, Any]]:
+        """Collect all concrete non-`always` `when` conditions satisfied along `path` (root -> leaf)."""
+        out: list[dict[str, Any]] = []
+        for anc_name in path:
+            anc = self._by_name.get(anc_name)
+            if anc is None:
+                continue
+            mc = extract_matched_condition(anc.get("when"), view)
+            if mc is not None:
+                out.append(mc)
+        return out
+
     def subtree_names(self, root_name: str) -> set[str]:
         out = {root_name}
         stack = [root_name]
@@ -1803,6 +1857,7 @@ class Tree:
                 "node": node["name"],
                 "answer": deepcopy(answer),
                 "path": path,
+                "matched_conditions": self.matched_conditions_on_path(path, view),
                 "about": node.get("about"),
                 "rank": self._rank(node["name"]),
                 "status": status,

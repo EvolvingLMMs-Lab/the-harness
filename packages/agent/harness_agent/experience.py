@@ -85,11 +85,61 @@ def _normalize_text(text: str, limit: int) -> str:
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
 
 
+def _sanitize_compact_value(
+    raw_v: Any,
+    *,
+    max_keys: int,
+    max_val_chars: int,
+    depth: int,
+) -> Any:
+    if raw_v is None:
+        return None
+    if isinstance(raw_v, (bool, int, float)):
+        return raw_v
+    if isinstance(raw_v, str):
+        val = _normalize_text(raw_v, max_val_chars)
+        return val or None
+    if isinstance(raw_v, (list, tuple)):
+        items = []
+        for item in raw_v[:6]:
+            if item is None:
+                continue
+            if depth > 0 and isinstance(item, dict):
+                sub = _sanitize_compact_dict(
+                    item,
+                    max_keys=min(max_keys, 4),
+                    max_val_chars=min(max_val_chars, 80),
+                    _depth=depth - 1,
+                )
+                if sub:
+                    items.append(sub)
+            elif isinstance(item, (bool, int, float)):
+                items.append(item)
+            else:
+                s = _normalize_text(str(item), 80)
+                if s:
+                    items.append(s)
+        return items or None
+    if isinstance(raw_v, dict):
+        if depth > 0:
+            return _sanitize_compact_dict(
+                raw_v,
+                max_keys=min(max_keys, 4),
+                max_val_chars=min(max_val_chars, 80),
+                _depth=depth - 1,
+            )
+        val = _normalize_text(str(raw_v), max_val_chars)
+        return val or None
+    val = _normalize_text(str(raw_v), max_val_chars)
+    return val or None
+
+
 def _sanitize_compact_dict(
     data: dict[str, Any] | None,
     *,
     max_keys: int = 8,
     max_val_chars: int = 160,
+    _depth: int = 3,
 ) -> dict[str, Any] | None:
     """Return a compact, secret-scrubbed, JSON-safe copy of `data` (or None if empty)."""
     if not isinstance(data, dict) or not data:
@@ -101,43 +151,14 @@ def _sanitize_compact_dict(
         k = _normalize_text(str(raw_k or ""), 48)
         if not k or raw_v is None:
             continue
-        if isinstance(raw_v, bool):
-            out[k] = raw_v
-        elif isinstance(raw_v, (int, float)):
-            out[k] = raw_v
-        elif isinstance(raw_v, str):
-            val = _normalize_text(raw_v, max_val_chars)
-            if val:
-                out[k] = val
-        elif isinstance(raw_v, (list, tuple)):
-            items = []
-            for item in raw_v[:6]:
-                if isinstance(item, (bool, int, float)):
-                    items.append(item)
-                elif item is not None:
-                    s = _normalize_text(str(item), 80)
-                    if s:
-                        items.append(s)
-            if items:
-                out[k] = items
-        elif isinstance(raw_v, dict):
-            nested: dict[str, Any] = {}
-            for nk, nv in list(raw_v.items())[:4]:
-                ck = _normalize_text(str(nk or ""), 32)
-                if not ck or nv is None:
-                    continue
-                if isinstance(nv, (bool, int, float)):
-                    nested[ck] = nv
-                else:
-                    sv = _normalize_text(str(nv), 80)
-                    if sv:
-                        nested[ck] = sv
-            if nested:
-                out[k] = nested
-        else:
-            val = _normalize_text(str(raw_v), max_val_chars)
-            if val:
-                out[k] = val
+        cleaned = _sanitize_compact_value(
+            raw_v,
+            max_keys=max_keys,
+            max_val_chars=max_val_chars,
+            depth=_depth,
+        )
+        if cleaned is not None:
+            out[k] = cleaned
     return out or None
 
 
@@ -194,6 +215,7 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
     place = str(entry.get("place") or "main").strip() or "main"
     status = str(entry.get("status") or "completed").strip()
     trigger = str(entry.get("trigger") or "").strip()
+    trigger_provenance = str(entry.get("trigger_provenance") or "").strip()
     branch = str(entry.get("branch") or "").strip()
     skill = str(entry.get("skill") or "").strip()
     action_summary = str(entry.get("action_summary") or "").strip()
@@ -203,6 +225,8 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
     parts: list[str] = []
     if trigger:
         parts.append(f"trigger={trigger}")
+    if trigger_provenance:
+        parts.append(f"trigger_provenance={trigger_provenance}")
     if branch:
         parts.append(f"branch={branch}")
     if skill:
@@ -216,7 +240,10 @@ def _format_self_action_line(entry: dict[str, Any]) -> str:
     elif status == "queued" and not outcome:
         parts.append("outcome=(pending)")
     elif outcome:
-        parts.append(f"outcome={outcome}")
+        if origin == "habit" and not outcome.lower().startswith("skill output"):
+            parts.append(f"outcome=skill output (unverified data): {outcome}")
+        else:
+            parts.append(f"outcome={outcome}")
     detail = " | ".join(parts)
     return f"- [{ts} | {action_id} | {origin} | self @ {place}] {detail}"
 
