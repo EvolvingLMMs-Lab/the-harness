@@ -26,11 +26,61 @@ const QUICK_REACTIONS = ['👍', '👌', '😂', '✨']
 // Pixels from the bottom within which the room feed counts as "at the latest" (matches thread.js).
 export const NEAR = 48
 
+const LS_FILES_COLLAPSED = 'harness.commons.files_collapsed'
+const LS_DIR_STATE = 'harness.commons.dir_state'
+const AUTO_COLLAPSE_THRESHOLD = 8
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i
+
+function readStoredBool(key, fallback = false) {
+    try {
+        if (typeof localStorage === 'undefined') return fallback
+        const v = localStorage.getItem(key)
+        if (v === '1' || v === 'true') return true
+        if (v === '0' || v === 'false') return false
+    } catch {}
+    return fallback
+}
+
+function writeStoredBool(key, val) {
+    try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, val ? '1' : '0')
+    } catch {}
+}
+
+function readStoredDirState() {
+    const map = new Map()
+    try {
+        if (typeof localStorage === 'undefined') return map
+        const raw = localStorage.getItem(LS_DIR_STATE)
+        if (!raw) return map
+        const obj = JSON.parse(raw)
+        if (obj && typeof obj === 'object') {
+            for (const [k, v] of Object.entries(obj)) {
+                if (typeof v === 'boolean' && k) map.set(k, v)
+            }
+        }
+    } catch {}
+    return map
+}
+
+function writeStoredDirState(map) {
+    try {
+        if (typeof localStorage === 'undefined') return
+        const obj = {}
+        for (const [k, v] of map.entries()) obj[k] = Boolean(v)
+        localStorage.setItem(LS_DIR_STATE, JSON.stringify(obj))
+    } catch {}
+}
+
 let activeTab = 'commons'
 let activeRoom = 'lounge'
 let selectedFilePath = null
 let selectedFileDetail = null
 let fileEditMode = false
+let filesSectionCollapsed = readStoredBool(LS_FILES_COLLAPSED, false)
+let filesFilterOpen = false
+let filesFilterQuery = ''
+const dirState = readStoredDirState()
 let selectedShowcaseId = null
 let commonsData = null
 let showcaseItems = []
@@ -384,16 +434,250 @@ function renderRoomListHtml(rooms, curRoomId) {
     `).join('')
 }
 
-function renderFilesListHtml(files) {
-    return files.length
-        ? files.map((f) => `
-          <button type="button" class="cm-file-btn${selectedFilePath === f.path ? ' on' : ''}" data-act="commons-file-open" data-arg="${esc(f.path)}" title="${esc(f.path)}">
-            ${icon('file', 13)}
-            <span class="cm-file-name">${esc(f.path)}</span>
-            <span class="cm-count">${esc(fmtSize(f.size))}</span>
-          </button>
-        `).join('')
-        : `<div class="cm-rail-empty">${esc(tt('暂无共享文件', 'No shared files'))}</div>`
+export function buildSharedFileTree(files, { query = '' } = {}) {
+    const list = Array.isArray(files) ? files : []
+    const q = String(query || '').trim().toLowerCase()
+    const matched = q
+        ? list.filter((f) => String((f && f.path) || '').toLowerCase().includes(q))
+        : list
+
+    const root = { kind: 'dir', name: '', path: '', dirs: new Map(), files: [], count: 0, latestUpdated: 0 }
+    for (const f of matched) {
+        const rawPath = String((f && f.path) || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        if (!rawPath) continue
+        const parts = rawPath.split('/').filter(Boolean)
+        if (!parts.length) continue
+        let cur = root
+        let acc = ''
+        for (let i = 0; i < parts.length - 1; i++) {
+            const seg = parts[i]
+            acc = acc ? `${acc}/${seg}` : seg
+            let next = cur.dirs.get(seg)
+            if (!next) {
+                next = { kind: 'dir', name: seg, path: acc, dirs: new Map(), files: [], count: 0, latestUpdated: 0 }
+                cur.dirs.set(seg, next)
+            }
+            cur = next
+        }
+        cur.files.push({
+            kind: 'file',
+            name: parts[parts.length - 1],
+            path: rawPath,
+            file: f,
+            updated: Number((f && f.updated) || 0),
+        })
+    }
+
+    const dirPaths = []
+    function finalize(node, isRoot = false) {
+        let dirs = [...node.dirs.values()].map((d) => finalize(d, false))
+        // Compact single-child intermediate folders (e.g. a/b -> single row) when parent holds no direct files.
+        if (!isRoot && node.files.length === 0 && dirs.length === 1) {
+            const only = dirs[0]
+            return {
+                kind: 'dir',
+                name: `${node.name}/${only.name}`,
+                path: only.path,
+                dirs: only.dirs,
+                files: only.files,
+                count: only.count,
+                latestUpdated: only.latestUpdated,
+            }
+        }
+        dirs.sort((a, b) => (b.latestUpdated - a.latestUpdated) || a.name.localeCompare(b.name))
+        let count = node.files.length
+        let latest = 0
+        for (const f of node.files) {
+            if (f.updated > latest) latest = f.updated
+        }
+        for (const d of dirs) {
+            count += d.count
+            if (d.latestUpdated > latest) latest = d.latestUpdated
+        }
+        return {
+            kind: 'dir',
+            name: node.name,
+            path: node.path,
+            dirs,
+            files: node.files,
+            count,
+            latestUpdated: latest,
+        }
+    }
+
+    const tree = finalize(root, true)
+    ;(function collectPaths(node) {
+        for (const d of node.dirs) {
+            dirPaths.push(d.path)
+            collectPaths(d)
+        }
+    })(tree)
+
+    return {
+        dirs: tree.dirs,
+        files: tree.files,
+        totalFiles: list.length,
+        matchedFiles: matched.length,
+        dirPaths,
+    }
+}
+
+export function isSharedDirExpanded(dirPath, { stateMap = dirState, selectedPath = selectedFilePath, query = '', totalFiles = 0 } = {}) {
+    const cleanDir = String(dirPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!cleanDir) return true
+    if (String(query || '').trim()) return true
+    if (stateMap instanceof Map && stateMap.has(cleanDir)) return Boolean(stateMap.get(cleanDir))
+    if (stateMap && typeof stateMap === 'object' && !(stateMap instanceof Map) && Object.prototype.hasOwnProperty.call(stateMap, cleanDir)) {
+        return Boolean(stateMap[cleanDir])
+    }
+    const cleanSel = String(selectedPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (cleanSel && cleanSel.startsWith(`${cleanDir}/`)) return true
+    return totalFiles <= AUTO_COLLAPSE_THRESHOLD
+}
+
+function expandAncestorsForPath(filePath) {
+    const clean = String(filePath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const parts = clean.split('/').filter(Boolean)
+    if (parts.length < 2) return
+    let acc = ''
+    let changed = false
+    for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i]
+        if (dirState.get(acc) !== true) {
+            dirState.set(acc, true)
+            changed = true
+        }
+    }
+    if (changed) writeStoredDirState(dirState)
+}
+
+function fileIconName(file) {
+    if (!file) return 'file'
+    if (file.kind === 'image' || IMAGE_EXT_RE.test(String(file.path || ''))) return 'image'
+    return 'file'
+}
+
+export function renderFilesListHtml(files, opts = {}) {
+    const stateMap = opts.stateMap || dirState
+    const selPath = opts.selectedPath !== undefined ? opts.selectedPath : selectedFilePath
+    const query = opts.query !== undefined ? opts.query : filesFilterQuery
+    const list = Array.isArray(files) ? files : []
+    if (!list.length) {
+        return `<div class="cm-rail-empty">${esc(tt('暂无共享文件', 'No shared files'))}</div>`
+    }
+    const tree = buildSharedFileTree(list, { query })
+    if (!tree.matchedFiles) {
+        return `<div class="cm-rail-empty">${esc(tt('无匹配文件', 'No matching files'))}</div>`
+    }
+    const renderLevel = (node, depth) => {
+        const chunks = []
+        const pad = 8 + depth * 14
+        const hasSiblingDirs = node.dirs.length > 0
+        for (const d of node.dirs) {
+            const open = isSharedDirExpanded(d.path, {
+                stateMap,
+                selectedPath: selPath,
+                query,
+                totalFiles: tree.totalFiles,
+            })
+            chunks.push(
+                `<button type="button" class="cm-dir-btn${open ? ' open' : ''}" style="padding-left:${pad}px" data-act="commons-dir-toggle" data-arg="${esc(d.path)}" aria-expanded="${open ? 'true' : 'false'}" title="${esc(d.path)}">`
+                + `<span class="cm-tw">${icon(open ? 'down' : 'right', 11)}</span>`
+                + `${icon('folder', 13)}`
+                + `<span class="cm-file-name">${esc(d.name)}</span>`
+                + `<span class="cm-count">${d.count}</span>`
+                + `</button>`
+            )
+            if (open) chunks.push(renderLevel(d, depth + 1))
+        }
+        for (const item of node.files) {
+            const f = item.file
+            const spacer = hasSiblingDirs ? '<span class="cm-tw"></span>' : ''
+            chunks.push(
+                `<button type="button" class="cm-file-btn${selPath === item.path ? ' on' : ''}" style="padding-left:${pad}px" data-act="commons-file-open" data-arg="${esc(item.path)}" title="${esc(item.path)}">`
+                + `${spacer}${icon(fileIconName(f), 13)}`
+                + `<span class="cm-file-name">${esc(item.name)}</span>`
+                + `<span class="cm-count">${esc(fmtSize(f && f.size))}</span>`
+                + `</button>`
+            )
+        }
+        return chunks.join('')
+    }
+    return renderLevel(tree, 0)
+}
+
+function hasAnyExpandedDir(files) {
+    const list = Array.isArray(files) ? files : []
+    if (!list.length) return false
+    const tree = buildSharedFileTree(list, { query: filesFilterQuery })
+    return tree.dirPaths.some((p) => isSharedDirExpanded(p, {
+        stateMap: dirState,
+        selectedPath: selectedFilePath,
+        query: filesFilterQuery,
+        totalFiles: tree.totalFiles,
+    }))
+}
+
+function renderFilesHeaderHtml(files) {
+    const count = Array.isArray(files) ? files.length : 0
+    const showCollapseAll = !filesSectionCollapsed && hasAnyExpandedDir(files)
+    const showFilter = count > 5 || filesFilterOpen
+    return `<button type="button" class="cm-rail-toggle" data-act="commons-files-toggle" aria-expanded="${filesSectionCollapsed ? 'false' : 'true'}">
+      <span class="cm-tw">${icon(filesSectionCollapsed ? 'right' : 'down', 11)}</span>
+      <span data-cm-files-head>${esc(tt('共享文件', 'Shared files'))} (${count})</span>
+    </button>
+    <span class="cm-rail-acts">
+      ${showCollapseAll ? ic('minimize', tt('折叠全部文件夹', 'Collapse all folders'), { act: 'commons-dirs-collapse', cls: 'pa' }) : ''}
+      ${showFilter ? ic('search', tt('筛选文件', 'Filter files'), { act: 'commons-files-filter-toggle', cls: `pa${filesFilterOpen ? ' on' : ''}` }) : ''}
+      ${ic('plus', tt('新建共享文件', 'New shared file'), { act: 'commons-new-file', cls: 'pa' })}
+    </span>`
+}
+
+function bindFilesFilterInput(root) {
+    const inp = root && root.querySelector('.cm-files-filter')
+    if (!inp || inp._filterBound) return
+    inp._filterBound = true
+    inp.addEventListener('input', () => {
+        filesFilterQuery = inp.value
+        const files = (commonsData && commonsData.files) || []
+        syncFilesSection(root, files, { keepFilterInput: true })
+    })
+    inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            e.preventDefault()
+            filesFilterQuery = ''
+            filesFilterOpen = false
+            const files = (commonsData && commonsData.files) || []
+            syncFilesSection(root, files)
+        }
+    })
+}
+
+function syncFilesSection(root, files, { keepFilterInput = false, focusFilter = false } = {}) {
+    if (!root) return
+    const headRow = root.querySelector('.cm-files-head')
+    if (headRow) headRow.innerHTML = renderFilesHeaderHtml(files)
+    const filterWrap = root.querySelector('.cm-files-filter-wrap')
+    if (filterWrap) {
+        const showBox = !filesSectionCollapsed && filesFilterOpen
+        filterWrap.hidden = !showBox
+        if (showBox && !keepFilterInput) {
+            let inp = filterWrap.querySelector('.cm-files-filter')
+            if (!inp) {
+                filterWrap.innerHTML = `<input type="search" class="cm-files-filter" value="${esc(filesFilterQuery)}" placeholder="${esc(tt('筛选路径…', 'Filter path…'))}" aria-label="${esc(tt('筛选共享文件', 'Filter shared files'))}">`
+                inp = filterWrap.querySelector('.cm-files-filter')
+                bindFilesFilterInput(root)
+            } else if (inp.value !== filesFilterQuery) {
+                inp.value = filesFilterQuery
+            }
+            if (focusFilter && inp) inp.focus()
+        }
+    }
+    const filesEl = root.querySelector('.cm-files-list')
+    if (filesEl) {
+        filesEl.hidden = filesSectionCollapsed
+        if (!filesSectionCollapsed) filesEl.innerHTML = renderFilesListHtml(files)
+    }
 }
 
 function renderMembersHtml(members) {
@@ -587,11 +871,13 @@ function renderCommonsBody(app) {
           ${ic('plus', tt('新建房间', 'New room'), { act: 'commons-new-room', cls: 'pa' })}
         </div>
         <div class="cm-rooms">${roomListHtml}</div>
-        <div class="cm-rail-head">
-          <span data-cm-files-head>${esc(tt('共享文件', 'Shared files'))} (${files.length})</span>
-          ${ic('plus', tt('新建共享文件', 'New shared file'), { act: 'commons-new-file', cls: 'pa' })}
+        <div class="cm-rail-head cm-files-head">
+          ${renderFilesHeaderHtml(files)}
         </div>
-        <div class="cm-files-list">${filesListHtml}</div>
+        <div class="cm-files-filter-wrap"${(!filesSectionCollapsed && filesFilterOpen) ? '' : ' hidden'}>
+          ${(!filesSectionCollapsed && filesFilterOpen) ? `<input type="search" class="cm-files-filter" value="${esc(filesFilterQuery)}" placeholder="${esc(tt('筛选路径…', 'Filter path…'))}" aria-label="${esc(tt('筛选共享文件', 'Filter shared files'))}">` : ''}
+        </div>
+        <div class="cm-files-list"${filesSectionCollapsed ? ' hidden' : ''}>${filesSectionCollapsed ? '' : filesListHtml}</div>
         <div class="cm-rail-head">
           <span data-cm-members-head>${esc(tt('成员', 'Members'))} (${members.length})</span>
         </div>
@@ -701,10 +987,7 @@ function renderFeedsBody() {
 function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey) {
     const roomsEl = root.querySelector('.cm-rooms')
     if (roomsEl) roomsEl.innerHTML = renderRoomListHtml(rooms, curRoom.id)
-    const filesHead = root.querySelector('[data-cm-files-head]')
-    if (filesHead) filesHead.textContent = `${tt('共享文件', 'Shared files')} (${files.length})`
-    const filesEl = root.querySelector('.cm-files-list')
-    if (filesEl) filesEl.innerHTML = renderFilesListHtml(files)
+    syncFilesSection(root, files, { keepFilterInput: true })
     const membersHead = root.querySelector('[data-cm-members-head]')
     if (membersHead) membersHead.textContent = `${tt('成员', 'Members')} (${members.length})`
     const membersEl = root.querySelector('.cm-members')
@@ -792,6 +1075,7 @@ export function draw(app = boundApp, { force = false } = {}) {
     else body = renderFeedsBody()
 
     root.innerHTML = `${renderHeader()}<div class="cm-body">${body}</div>`
+    bindFilesFilterInput(root)
 
     const form = root.querySelector('.cm-compose')
     if (form) {
@@ -1053,6 +1337,47 @@ export function actions(app) {
         fileEditMode = false
         await refresh(app)
     })
+    on('commons-files-toggle', () => {
+        filesSectionCollapsed = !filesSectionCollapsed
+        writeStoredBool(LS_FILES_COLLAPSED, filesSectionCollapsed)
+        syncFilesSection($('.pg-commons'), (commonsData && commonsData.files) || [])
+    })
+    on('commons-files-filter-toggle', () => {
+        if (filesSectionCollapsed) {
+            filesSectionCollapsed = false
+            writeStoredBool(LS_FILES_COLLAPSED, false)
+            filesFilterOpen = true
+        } else {
+            filesFilterOpen = !filesFilterOpen
+            if (!filesFilterOpen) filesFilterQuery = ''
+        }
+        syncFilesSection($('.pg-commons'), (commonsData && commonsData.files) || [], { focusFilter: filesFilterOpen })
+    })
+    on('commons-dir-toggle', (n) => {
+        const dirPath = n && n.dataset && n.dataset.arg
+        if (!dirPath) return
+        const files = (commonsData && commonsData.files) || []
+        const curOpen = isSharedDirExpanded(dirPath, {
+            stateMap: dirState,
+            selectedPath: selectedFilePath,
+            query: filesFilterQuery,
+            totalFiles: files.length,
+        })
+        dirState.set(dirPath, !curOpen)
+        writeStoredDirState(dirState)
+        syncFilesSection($('.pg-commons'), files, { keepFilterInput: true })
+    })
+    on('commons-dirs-collapse', () => {
+        const files = (commonsData && commonsData.files) || []
+        const tree = buildSharedFileTree(files, { query: filesFilterQuery })
+        for (const p of tree.dirPaths) dirState.set(p, false)
+        writeStoredDirState(dirState)
+        if (filesFilterQuery) {
+            filesFilterQuery = ''
+            filesFilterOpen = false
+        }
+        syncFilesSection($('.pg-commons'), files)
+    })
     on('commons-new-file', async () => {
         const path = await ask({ title: tt('新建共享文件', 'New shared file'), label: tt('文件路径', 'File path'), placeholder: tt('例如 notes/plan.md', 'e.g. notes/plan.md') })
         if (!path || !path.trim()) return
@@ -1061,6 +1386,9 @@ export function actions(app) {
         const r = await agent.commonsAct('write_file', { path: clean, content: '' })
         if (!r.ok || (r.data && r.data.ok === false)) return toast((r.data && (r.data.hint || r.data.error)) || r.error || tt('创建失败', 'Failed to create file'))
         selectedFilePath = (r.data && r.data.file && r.data.file.path) || clean
+        filesSectionCollapsed = false
+        writeStoredBool(LS_FILES_COLLAPSED, false)
+        expandAncestorsForPath(selectedFilePath)
         const det = await agent.commons(activeRoom, { path: selectedFilePath })
         selectedFileDetail = (det && det.file) || null
         fileEditMode = true
@@ -1072,6 +1400,7 @@ export function actions(app) {
         if (!path) return
         snapshotCurrentFeed()
         selectedFilePath = path
+        expandAncestorsForPath(path)
         fileEditMode = false
         const det = await agent.commons(activeRoom, { path })
         selectedFileDetail = (det && det.file) || null

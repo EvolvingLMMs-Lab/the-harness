@@ -222,3 +222,78 @@ describe('Commons structured reply_to UI contracts', () => {
         assert.match(css, /\.cm-msg-flash\s*\{/)
     })
 })
+
+describe('Commons collapsible shared-file tree and filter', () => {
+    it('builds nested directory tree, compacts single-child folders, and orders dirs by latest update before root files', async () => {
+        const { buildSharedFileTree } = await import('./commons.js')
+        const files = [
+            { path: 'notes/accept_414_last.py', size: 2700, updated: 300 },
+            { path: 'notes/accept_414_final.md', size: 3500, updated: 250 },
+            { path: 'archive/2026/old_report.md', size: 1200, updated: 100 },
+            { path: 'tree_self_ab_experiment.md', size: 12000, updated: 200 },
+            { path: 'demo_trial/batch_1.md', size: 1100, updated: 150 },
+        ]
+        const tree = buildSharedFileTree(files)
+        assert.equal(tree.totalFiles, 5)
+        assert.equal(tree.matchedFiles, 5)
+        // Folders sorted by newest descendant updated desc: notes (300), demo_trial (150), archive/2026 (100)
+        assert.deepEqual(tree.dirs.map((d) => [d.name, d.path, d.count]), [
+            ['notes', 'notes', 2],
+            ['demo_trial', 'demo_trial', 1],
+            ['archive/2026', 'archive/2026', 1],
+        ])
+        assert.deepEqual(tree.files.map((f) => [f.name, f.path]), [
+            ['tree_self_ab_experiment.md', 'tree_self_ab_experiment.md'],
+        ])
+        assert.deepEqual(tree.dirs[0].files.map((f) => f.name), ['accept_414_last.py', 'accept_414_final.md'])
+
+        // Query filters across full path and keeps only matching branches
+        const filtered = buildSharedFileTree(files, { query: 'batch_1' })
+        assert.equal(filtered.matchedFiles, 1)
+        assert.deepEqual(filtered.dirs.map((d) => d.path), ['demo_trial'])
+        assert.equal(filtered.files.length, 0)
+    })
+
+    it('auto-collapses folders when total files > 8, honors explicit toggles, and auto-expands on search or selected ancestor', async () => {
+        const { isSharedDirExpanded, renderFilesListHtml } = await import('./commons.js')
+        const manyFiles = [
+            ...Array.from({ length: 9 }, (_, i) => ({ path: `notes/item_${i}.md`, size: 1024, updated: 100 - i })),
+            { path: 'root_note.md', size: 512, updated: 50 },
+        ]
+        // Default collapsed for >8 files
+        assert.equal(isSharedDirExpanded('notes', { stateMap: new Map(), selectedPath: null, query: '', totalFiles: manyFiles.length }), false)
+        // Default expanded for <=8 files
+        assert.equal(isSharedDirExpanded('notes', { stateMap: new Map(), selectedPath: null, query: '', totalFiles: 4 }), true)
+        // Selected file inside notes expands it when no explicit collapse override exists
+        assert.equal(isSharedDirExpanded('notes', { stateMap: new Map(), selectedPath: 'notes/item_0.md', query: '', totalFiles: manyFiles.length }), true)
+        // Explicit user collapse overrides selectedPath so user can still fold the folder
+        assert.equal(isSharedDirExpanded('notes', { stateMap: new Map([['notes', false]]), selectedPath: 'notes/item_0.md', query: '', totalFiles: manyFiles.length }), false)
+        // Active filter query always expands matching folders
+        assert.equal(isSharedDirExpanded('notes', { stateMap: new Map([['notes', false]]), selectedPath: null, query: 'item_3', totalFiles: manyFiles.length }), true)
+
+        // Collapsed render hides notes/* children and keeps root file visible
+        const collapsedHtml = renderFilesListHtml(manyFiles, { stateMap: new Map(), selectedPath: null, query: '' })
+        assert.ok(collapsedHtml.includes('data-act="commons-dir-toggle" data-arg="notes" aria-expanded="false"'))
+        assert.ok(!collapsedHtml.includes('item_0.md'))
+        assert.ok(collapsedHtml.includes('root_note.md'))
+
+        // Expanded render shows clean basenames (no repeated "notes/" prefix in visible label) with full path in title/data-arg
+        const expandedHtml = renderFilesListHtml(manyFiles, { stateMap: new Map([['notes', true]]), selectedPath: 'notes/item_0.md', query: '' })
+        assert.ok(expandedHtml.includes('data-act="commons-dir-toggle" data-arg="notes" aria-expanded="true"'))
+        assert.ok(expandedHtml.includes('data-arg="notes/item_0.md" title="notes/item_0.md"'))
+        assert.ok(expandedHtml.includes('<span class="cm-file-name">item_0.md</span>'))
+        assert.ok(!expandedHtml.includes('<span class="cm-file-name">notes/item_0.md</span>'))
+    })
+
+    it('wires section fold, folder toggle, collapse-all, filter controls, and valid CSS tokens', () => {
+        const js = readFileSync(join(__dirname, 'commons.js'), 'utf8')
+        const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
+        assert.match(js, /on\('commons-files-toggle'/)
+        assert.match(js, /on\('commons-dir-toggle'/)
+        assert.match(js, /on\('commons-dirs-collapse'/)
+        assert.match(js, /on\('commons-files-filter-toggle'/)
+        assert.match(css, /\.cm-rail-toggle\s*\{/)
+        assert.match(css, /\.cm-dir-btn\s*\{/)
+        assert.match(css, /\.cm-files-filter\s*\{/)
+    })
+})
