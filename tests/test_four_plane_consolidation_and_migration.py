@@ -862,6 +862,35 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         with self.assertRaises(ValueError):
             migration.upgrade(ident, dry_run=True)
 
+    def test_18_own_lifecycle_events_attributed_to_own_not_external(self):
+        """Internal own-lifecycle events (`turn.settled`, `world.idle`, `chat.child_done`,
+        `chat.quiet`, `learning.consolidate_ready`, `sleep.deferred_ready`, own `asp.outcome`)
+        attribute to `trigger_initiator='own'` / `trigger_channel_trust='private_owner'` (never
+        `external` / `untrusted`), while external `folder.changed` without `own=True` remains
+        `external` / `untrusted`."""
+        life, _, _, _ = self._make_life("own-lifecycle")
+        for ev in (
+            {"kind": "turn.settled", "scope": "internal", "chat": MAIN, "data": {"source": "action"}},
+            {"kind": "world.idle", "scope": "internal", "data": {}},
+            {"kind": "chat.child_done", "scope": "internal", "chat": MAIN, "data": {"child": "sub-1"}},
+            {"kind": "chat.quiet", "scope": "internal", "data": {"chat": MAIN}},
+            {"kind": "learning.consolidate_ready", "scope": "internal", "data": {}},
+            {"kind": "sleep.deferred_ready", "scope": "internal", "data": {"count": 1}},
+            {"kind": "asp.outcome", "scope": "internal", "origin_whose": "own", "end": "failed", "verb": "skill.x"},
+        ):
+            snap = life._compact_trigger_event(ev)
+            self.assertIsNotNone(snap, ev)
+            self.assertEqual(snap["initiator"], "own", ev)
+            self.assertEqual(snap["channel_trust"], "private_owner", ev)
+            self.assertEqual(snap["provenance"], "own", ev)
+            self.assertFalse(snap.get("untrusted_source"), ev)
+
+        # Negative control: external folder change with no `own=True` stays external / untrusted!
+        ext_snap = life._compact_trigger_event({"kind": "folder.changed", "scope": "world", "data": {"path": "x.py"}})
+        self.assertEqual(ext_snap["initiator"], "external")
+        self.assertEqual(ext_snap["channel_trust"], "untrusted")
+        self.assertEqual(ext_snap["provenance"], "external")
+
 
 if __name__ == "__main__":
     import unittest

@@ -5382,7 +5382,22 @@ class Life:
                 or data.get("from_owner")
                 or str(data.get("by") or "").strip().lower() == "owner"
             )
-            is_self_internal_kind = kind in ("intention.due", "calendar.due", "skill.escalated", "room.handoff", "commons.send")
+            is_self_internal_kind = (
+                kind in (
+                    "intention.due",
+                    "calendar.due",
+                    "skill.escalated",
+                    "room.handoff",
+                    "commons.send",
+                    "turn.settled",
+                    "world.idle",
+                    "chat.quiet",
+                    "chat.child_done",
+                    "learning.consolidate_ready",
+                    "sleep.deferred_ready",
+                )
+                or (kind == "asp.outcome" and str(event.get("origin_whose") or "").strip().lower() == "own")
+            )
             is_shared_room_handoff = bool(
                 kind == "intention.due"
                 and (
