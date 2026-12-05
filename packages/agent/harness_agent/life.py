@@ -51,6 +51,7 @@ import math
 from pathlib import Path
 import queue
 import re
+import secrets
 import threading
 import time
 import traceback
@@ -92,7 +93,14 @@ from .scope import (
     resolve_action_targets,
     scope_of,
 )
-from .session import Interrupted, Session, format_capability_header
+from .session import (
+    Interrupted,
+    Session,
+    _GENERIC_SILENT_NOTES,
+    _NOISE_TURN_TOOLS,
+    _strip_thought_tags,
+    format_capability_header,
+)
 from .showcase import Showcase
 from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
 
@@ -319,6 +327,9 @@ class Life:
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
         self.experience = ExperienceStream(identity.directory, clock=clock)
+        self._experience_bootstrapped_v1 = bool(saved.get("experience_bootstrapped_v1"))
+        self._pending_room_handoffs: dict[str, list[str]] = {}
+        self._bootstrap_experience_if_needed()
         self._commons_seen_seq: dict[str, int] = {}      # room_chat -> highest Commons seq already delivered/seen by that room session
         self._last_room_to_personal_wake_at: float | None = None
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
@@ -1068,7 +1079,8 @@ class Life:
                                       if self._context_overflow_halted else {}),
                                    **({"fired_intentions": [_compact_fired_intention(r) for r in self._fired_intentions[-INTENTIONS:]]} if self._fired_intentions else {}),
                                    **({"consumed_intentions": list(self._consumed_intentions[-64:])} if self._consumed_intentions else {}),
-                                   **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {})})
+                                   **({"interrupted_on_shutdown": list(self._shutdown_interrupted)} if self._shutdown_interrupted else {}),
+                                   **({"experience_bootstrapped_v1": True} if self._experience_bootstrapped_v1 else {})})
 
     def _mark_active(self, now: float | None = None) -> None:
         """Record real substantive activity: clear the rising-edge idle-settled latch and
@@ -2582,7 +2594,18 @@ class Life:
                 + json.dumps(active_norms, ensure_ascii=False)
             )
         if provider == "tree_outline":
-            return "Your tree of reactions:\n" + self.tree.describe()
+            state_hint = "life__state" if native_agent else "life.state()"
+            cur_job = self.current.get(chat)
+            fired_nodes: list[str] = []
+            if cur_job is not None and isinstance(getattr(cur_job, "data", None), dict):
+                n = str(cur_job.data.get("node") or "").strip()
+                if n:
+                    fired_nodes.append(n)
+            return "Your tree of reactions:\n" + self.tree.describe_focused(
+                active_nodes=fired_nodes,
+                place=meta.get("place"),
+                state_tool=state_hint,
+            )
         if provider == "plan_contract":
             if "write_artifact" not in reg_tools:
                 return (
@@ -4860,6 +4883,261 @@ class Life:
             except Exception:
                 pass
 
+    def _bootstrap_experience_if_needed(self) -> None:
+        """One-time idempotent cold-start / upgrade backfill from recent chat transcripts
+        into `experience.jsonl` (last 7 days, capped to 32 entries globally, chronological,
+        secret-scrubbed, and provenance-preserving)."""
+        if self._experience_bootstrapped_v1:
+            return
+        try:
+            now = float(self.clock())
+            cutoff = now - 7.0 * 86400.0
+            candidates: list[dict] = []
+            for chat_id in self.chats.ids():
+                exp_place, exp_trust = self._experience_place_and_trust(chat_id)
+                try:
+                    rows = self.chats.read(chat_id, after=0, limit=200, slim=True)
+                except Exception:
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    row_seq = int(row.get("seq") or 0)
+                    row_time = float(row.get("time") or 0.0)
+                    if row_time > 0.0 and row_time < cutoff:
+                        continue
+                    ev = str(row.get("event") or "")
+                    speaker = ""
+                    role = ""
+                    text = ""
+                    if ev == "reply":
+                        text = str(row.get("text") or "").strip()
+                        speaker, role = "self", "self"
+                    elif ev == "user":
+                        if row.get("delegated"):
+                            continue
+                        text = str(row.get("text") or "").strip()
+                        from_owner = row.get("from_owner")
+                        if from_owner is True or (from_owner is None and exp_trust == "private_owner"):
+                            speaker, role = "owner", "owner"
+                        elif exp_trust == "local_commons":
+                            peer_id = str(row.get("sender") or row.get("name") or "peer").strip() or "peer"
+                            speaker, role = f"peer:{peer_id}", "peer"
+                        else:
+                            ext_name = str(row.get("sender") or row.get("name") or "stranger").strip() or "stranger"
+                            speaker, role = f"external:{ext_name}", "external"
+                    elif ev == "event" and not row.get("own"):
+                        kind = str(row.get("kind") or "")
+                        data = row.get("data") if isinstance(row.get("data"), dict) else None
+                        if not data:
+                            continue
+                        if kind == "commons.message":
+                            text = str(data.get("text") or "").strip()
+                            if bool(data.get("owner") or data.get("from_owner")):
+                                speaker, role = "owner", "owner"
+                            else:
+                                peer_id = str(
+                                    data.get("sender") or data.get("name") or data.get("sender_name") or "peer"
+                                ).strip() or "peer"
+                                speaker, role = f"peer:{peer_id}", "peer"
+                        elif (
+                            exp_trust == "external_shared"
+                            and kind not in (
+                                "commons.reaction",
+                                "commons.presence",
+                                "place.online",
+                                "place.offline",
+                                "asp.outcome",
+                                "room.handoff",
+                            )
+                        ):
+                            text = str(data.get("text") or "").strip()
+                            if bool(data.get("owner") or data.get("from_owner")):
+                                speaker, role = "owner", "owner"
+                            else:
+                                ext_name = str(
+                                    data.get("name")
+                                    or data.get("sender_name")
+                                    or data.get("sender")
+                                    or data.get("from")
+                                    or data.get("user")
+                                    or "stranger"
+                                ).strip() or "stranger"
+                                speaker, role = f"external:{ext_name}", "external"
+                    if not text or not speaker:
+                        continue
+                    candidates.append({
+                        "chat": chat_id,
+                        "place": exp_place,
+                        "trust": exp_trust,
+                        "speaker": speaker,
+                        "speaker_role": role,
+                        "text": text,
+                        "time": row_time,
+                        "seq": row_seq,
+                    })
+            candidates.sort(key=lambda c: (c["time"], c["seq"], c["chat"]))
+            for cand in candidates[-32:]:
+                self.experience.append(
+                    chat=cand["chat"],
+                    place=cand["place"],
+                    trust=cand["trust"],
+                    speaker=cand["speaker"],
+                    speaker_role=cand["speaker_role"],
+                    text=cand["text"],
+                    timestamp=cand["time"] if cand["time"] > 0.0 else None,
+                    source_id=f"bootstrap:{cand['chat']}:{cand['seq']}",
+                )
+        except Exception:
+            pass
+        self._experience_bootstrapped_v1 = True
+        try:
+            current_state = read(self.state_path, {})
+            if not isinstance(current_state, dict):
+                current_state = {}
+            current_state["experience_bootstrapped_v1"] = True
+            save(self.state_path, current_state)
+        except Exception:
+            pass
+
+    def _format_trigger_label(self, event, taken=None) -> str:
+        """Build a concise, factual trigger label for the host-verified personal action ledger."""
+        if isinstance(event, dict):
+            kind = str(event.get("kind") or "").strip()
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if kind == "folder.changed":
+                files = [str(f) for f in (data.get("files") or ()) if f]
+                detail = ", ".join(files[:3]) + (f" (+{len(files) - 3})" if len(files) > 3 else "") if files else str(event.get("place") or "")
+                return f"folder.changed({detail})" if detail else "folder.changed"
+            if kind == "calendar.due":
+                detail = str(data.get("id") or data.get("title") or "").strip()
+                return f"calendar.due({detail})" if detail else "calendar.due"
+            if kind == "intention.due":
+                detail = str(data.get("id") or data.get("what") or "").strip()
+                return f"intention.due({detail[:60]})" if detail else "intention.due"
+            if kind == "commons.message":
+                room = str(data.get("room") or "").strip()
+                return f"commons.message(#{room})" if room else "commons.message"
+            file_detail = str(data.get("file") or data.get("path") or "").strip()
+            if kind and file_detail:
+                return f"{kind}({file_detail})"
+            place = str(event.get("place") or "").strip()
+            if kind and place:
+                return f"{kind}({place})"
+            if kind:
+                return kind
+        if isinstance(taken, dict) and taken.get("node"):
+            return str(taken["node"])
+        return "behavior_tree"
+
+    def _compact_trigger_event(self, event, *, summary: str = "") -> dict | None:
+        """Extract a compact, secret-scrubbable causal `trigger_event` snapshot from a real
+        triggering event so both Arm B (ledger) and future True-C (native tool call history)
+        render from the same canonical causal pair."""
+        if not isinstance(event, dict):
+            return None
+        kind = str(event.get("kind") or "").strip()
+        if not kind:
+            return None
+        snap: dict = {"kind": kind}
+        place = str(event.get("place") or "").strip()
+        if place:
+            snap["place"] = place
+        ev_time = event.get("time")
+        if isinstance(ev_time, (int, float)):
+            snap["time"] = float(ev_time)
+        clean_summary = str(summary or "").strip()
+        if clean_summary:
+            snap["summary"] = clean_summary[:160]
+        return snap
+
+    def _record_silent_wake_experience(
+        self,
+        chat: str,
+        session: Session,
+        job: Job,
+        events: list,
+        turn_rows: list[dict],
+        *,
+        has_substantive_work: bool,
+    ) -> None:
+        """Record a substantive silent autonomous wake (no explicit `send`/`answer`) into
+        the host-verified personal action ledger while skipping empty housekeeping no-ops
+        (`active_idle`, `quiet_review`)."""
+        try:
+            ev_kinds = {
+                str(e.get("kind") or "")
+                for e in (events or ())
+                if isinstance(e, dict) and e.get("kind")
+            }
+            why_tokens = [str(w or "").lower() for w in (job.data.get("why") or ())]
+            is_housekeeping = bool(
+                job.data.get("review_only")
+                or job.data.get("settle_on_quiet")
+                or (not events and job.data.get("whose") == "own")
+                or (ev_kinds and ev_kinds.issubset({"chat.quiet", "world.idle", "turn.settled", "learning.consolidate_ready"}))
+                or any(
+                    k in w
+                    for w in why_tokens
+                    for k in ("active_idle", "quiet_review", "quiet learning", "quiet dreaming")
+                )
+            )
+            if is_housekeeping and not has_substantive_work:
+                return
+            outcome_text = _strip_thought_tags(str(getattr(session, "_last_private_outcome", "") or ""))
+            if outcome_text.lower() in _GENERIC_SILENT_NOTES:
+                outcome_text = ""
+            if not outcome_text:
+                for row in reversed(turn_rows):
+                    if row.get("event") == "done" and row.get("note"):
+                        cand = _strip_thought_tags(str(row.get("note") or ""))
+                        if cand and cand.lower() not in _GENERIC_SILENT_NOTES:
+                            outcome_text = cand
+                            break
+            action_summary = (
+                session._turn_action_summary()
+                if callable(getattr(session, "_turn_action_summary", None))
+                else ""
+            )
+            if not action_summary:
+                verbs: list[str] = []
+                for row in turn_rows:
+                    if row.get("event") == "action":
+                        v = str(row.get("verb") or "").strip()
+                        if v.lower() not in _NOISE_TURN_TOOLS and v not in verbs:
+                            verbs.append(v)
+                if verbs:
+                    shown = verbs[:12]
+                    extra = f" (+{len(verbs) - len(shown)})" if len(verbs) > len(shown) else ""
+                    action_summary = "tools: " + ", ".join(shown) + extra
+            if not has_substantive_work and not outcome_text and not action_summary:
+                return
+            entry_outcome = outcome_text or action_summary
+            if not entry_outcome:
+                return
+            primary_ev = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
+            trigger = (
+                self._format_trigger_label(primary_ev)
+                if primary_ev is not None
+                else (", ".join(str(w) for w in (job.data.get("why") or ()) if w)[:120] or "autonomous_wake")
+            )
+            branch = str(job.data.get("node") or "").strip() or None
+            exp_place, exp_trust = self._experience_place_and_trust(chat)
+            self.experience.record_self_action(
+                chat=chat,
+                place=exp_place,
+                trust=exp_trust,
+                origin="deliberate",
+                trigger=trigger,
+                trigger_event=self._compact_trigger_event(primary_ev, summary=trigger),
+                branch=branch,
+                action_summary=action_summary or None,
+                status="completed",
+                outcome=entry_outcome,
+            )
+        except Exception:
+            pass
+
     def _on_delegated_finished(self, chat: str, job: Job, *, had_error: bool) -> None:
         """Notify a sub-window's parent chat when an agent-delegated turn finishes."""
         meta = self.chats.meta(chat)
@@ -4880,14 +5158,30 @@ class Life:
         exp_place = f"project:{child_place}" if child_place else "main"
         exp_text = f"Sub-window '{title}' ({status}): {summary}" if summary else f"Sub-window '{title}' ({status})"
         try:
-            self.experience.append(
-                chat=chat,
-                place=exp_place,
-                trust="private_owner",
-                speaker="self",
-                speaker_role="self",
-                text=exp_text,
-            )
+            already_recorded = False
+            if status == "done" and summary:
+                now_ts = float(self.clock())
+                probe = " ".join(summary.split())[:60]
+                for prev in reversed(self.experience.entries()[-8:]):
+                    if (
+                        prev.get("chat") == chat
+                        and prev.get("speaker_role") == "self"
+                        and probe
+                        and (probe in str(prev.get("text") or "") or probe in str(prev.get("outcome") or ""))
+                        and abs(now_ts - float(prev.get("time") or 0.0)) <= 15.0
+                    ):
+                        already_recorded = True
+                        break
+            if not already_recorded:
+                self.experience.record_self_action(
+                    chat=chat,
+                    place=exp_place,
+                    trust="private_owner",
+                    origin="deliberate",
+                    trigger=f"sub_window({title})",
+                    status="completed" if status == "done" else "failed",
+                    outcome=exp_text,
+                )
         except Exception:
             pass
         if not parent or parent not in self.chats.ids() or notify == "none":
@@ -5035,6 +5329,60 @@ class Life:
             "budget": budget,
         }
 
+    def _local_commons_reflex_introspection(
+        self,
+        chat: str,
+        *,
+        assembled_nodes: tuple[str, ...] | list[str] = (),
+        current_job=None,
+    ) -> str:
+        """Compact read-only 2-3 line reflex introspection for local Commons rooms ONLY.
+        Shows which own reflexes fired for this turn and relevant Commons-only reflexes
+        without granting `tree_evolve` or exposing any private workspace/project details."""
+        if self._commons_room_of(chat) is None:
+            return ""
+        fired_branch = ""
+        fired_why = ""
+        if current_job is not None and isinstance(getattr(current_job, "data", None), dict):
+            fired_branch = str(current_job.data.get("node") or "").strip()
+            whys = [str(w).strip() for w in (current_job.data.get("why") or ()) if str(w).strip()]
+            if whys:
+                fired_why = whys[-1][:100]
+        ctx_nodes = [str(n).strip() for n in (assembled_nodes or ()) if str(n).strip()]
+        room_reflexes: list[str] = []
+        try:
+            for node in self.tree._in_order():
+                if not node.get("enabled", True) or not node.get("do"):
+                    continue
+                nname = str(node.get("name") or "").strip()
+                if not nname or nname in ctx_nodes:
+                    continue
+                when_txt = json.dumps(node.get("when") or {}, ensure_ascii=False)
+                # Strictly include ONLY Commons-scoped reflexes (never private places/folders/memories).
+                if (
+                    '"commons"' in when_txt
+                    or '"commons.' in when_txt
+                    or '"room_addressed' in when_txt
+                ):
+                    room_reflexes.append(nname)
+        except Exception:
+            pass
+        lines = ["Your active reflexes in this room (read-only):"]
+        turn_bits: list[str] = []
+        if fired_branch:
+            turn_bits.append(f"triggered={fired_branch}" + (f" ({fired_why})" if fired_why else ""))
+        if ctx_nodes:
+            turn_bits.append("context=" + ", ".join(ctx_nodes[:6]))
+        if turn_bits:
+            lines.append("- " + " | ".join(turn_bits))
+        if room_reflexes:
+            shown = ", ".join(room_reflexes[:6])
+            more = f" (+{len(room_reflexes) - 6})" if len(room_reflexes) > 6 else ""
+            lines.append(f"- Room reflexes: {shown}{more} (read-only here; full tree editable in private space)")
+        else:
+            lines.append("- Tree edits stay in private space (read-only here).")
+        return "\n".join(lines)
+
     def notes(self, chat, *, job_kind="owner", native_agent=False) -> str:
         """Assemble turn-level working context strictly by ticking the Behavior Tree's
         `context_assembly` subtree (Plane ②). Zero imperative context-slicing policy lives here."""
@@ -5059,6 +5407,14 @@ class Life:
         lines: list[str] = list(assembled.get("provider_blocks") or ())
         if assembled.get("rendered"):
             lines.append(assembled["rendered"])
+        if self._commons_room_of(chat) is not None:
+            intro = self._local_commons_reflex_introspection(
+                chat,
+                assembled_nodes=assembled.get("nodes") or (),
+                current_job=current_job,
+            )
+            if intro:
+                lines.append(intro)
         if not self._is_shared_chat(chat):
             for name, hook in list(self.hooks.items()):
                 if name.startswith("notes:"):
@@ -5616,6 +5972,7 @@ class Life:
             except ValueError as err:
                 return {"error": str(err)}
             row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
+            self._complete_pending_room_handoffs(chat, commons_room, msg)
             try:
                 self.experience.append(
                     chat=chat,
@@ -5734,6 +6091,31 @@ class Life:
             src = f"presence/{presence}" if presence else None
             self.commons_space.set_presence(self.identity.id, self.identity.name, text, source=src)
         return {"ok": True, "presence": pres}
+
+    def _complete_pending_room_handoffs(self, room_chat: str, slug: str, msg: dict) -> None:
+        """Link terminal room delivery (`sent to #<room> (msg_id=...)`) onto any queued
+        Private->Room handoff action ledger records for `room_chat`."""
+        try:
+            aids: list[str] = list(self._pending_room_handoffs.pop(room_chat, ()))
+            sess = self.sessions.get(room_chat)
+            if sess is not None and getattr(sess, "_pending_handoff_action_ids", None):
+                for aid in list(sess._pending_handoff_action_ids):
+                    if aid not in aids:
+                        aids.append(aid)
+                sess._pending_handoff_action_ids.clear()
+            msg_id = str((msg or {}).get("id") or "").strip()
+            outcome = f"sent to #{slug} (msg_id={msg_id})" if msg_id else f"sent to #{slug}"
+            ts = (msg or {}).get("time")
+            for aid in aids:
+                self.experience.update_action_outcome(
+                    action_id=aid,
+                    status="completed",
+                    outcome=outcome,
+                    updated_by_chat=room_chat,
+                    timestamp=float(ts) if isinstance(ts, (int, float)) else None,
+                )
+        except Exception:
+            pass
 
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
@@ -5918,6 +6300,7 @@ class Life:
                     )
                 except ValueError as err:
                     return {"error": str(err)}
+                self._complete_pending_room_handoffs(chat, slug, msg)
                 try:
                     self.experience.append(
                         chat=chat,
@@ -5943,6 +6326,7 @@ class Life:
             room_info = self.commons_space.ensure_room(slug)
             room_title = str(room_info.get("title") or slug.replace("-", " ").title())
             reply_to = str(req.get("reply_to") or "").strip() or None
+            action_id = f"#handoff-{secrets.token_hex(3)}"
             handoff_data = {
                 "room": slug,
                 "chat": f"room:{slug}",
@@ -5951,10 +6335,36 @@ class Life:
                 "addressed": True,
                 "from_private_workspace": True,
                 "origin_chat": chat,
+                "handoff_action_id": action_id,
                 "text": text,
                 **({"reply_to": reply_to} if reply_to else {}),
             }
             room_chat, how = self._chat_of("commons", {"type": "room.handoff", "data": handoff_data})
+            try:
+                exp_place, exp_trust = self._experience_place_and_trust(chat)
+                self.experience.record_self_action(
+                    chat=chat,
+                    place=exp_place,
+                    trust=exp_trust,
+                    origin="deliberate",
+                    trigger=f"commons.send(#{slug})",
+                    trigger_event={
+                        "kind": "commons.send",
+                        "place": exp_place,
+                        "time": float(self.clock()),
+                        "summary": f"commons.send(#{slug})",
+                    },
+                    skill="commons",
+                    tool_args={"op": "send", "room": slug, **({"reply_to": reply_to} if reply_to else {})},
+                    action_summary=f"handoff to #{slug}: {text[:120]}",
+                    status="queued",
+                    queued_receipt="queued_for_room_seat",
+                    outcome="",
+                    action_id=action_id,
+                )
+                self._pending_room_handoffs.setdefault(room_chat, []).append(action_id)
+            except Exception:
+                pass
             rec_row = self.chats.record(
                 room_chat,
                 "event",
@@ -5983,6 +6393,7 @@ class Life:
             return {
                 "ok": True,
                 "routed_to_room_seat": True,
+                "action_id": action_id,
                 "room": slug,
                 "room_chat": room_chat,
                 "status": "queued_for_room_seat",
@@ -6821,6 +7232,27 @@ class Life:
                 )
             except Exception:
                 pass
+            if not is_manual:
+                try:
+                    exp_place, exp_trust = self._experience_place_and_trust(chat)
+                    end_state = str(outcome.get("end") or "failed")
+                    out_detail = str(outcome.get("result") or outcome.get("reason") or end_state).strip()
+                    trigger_label = self._format_trigger_label(event, taken)
+                    self.experience.record_self_action(
+                        chat=chat,
+                        place=exp_place,
+                        trust=exp_trust,
+                        origin="habit",
+                        trigger=trigger_label,
+                        trigger_event=self._compact_trigger_event(event, summary=trigger_label),
+                        branch=str((taken or {}).get("node") or "") or None,
+                        skill=name,
+                        tool_args=args if isinstance(args, dict) and args else None,
+                        status="completed" if end_state == "done" else "failed",
+                        outcome=out_detail,
+                    )
+                except Exception:
+                    pass
 
         self.chats.record(chat, "outcome", verb=f"skill {name}", node=taken.get("node"), **outcome)
         if escalate_reason:
@@ -7335,6 +7767,13 @@ class Life:
             self._persist()
             commons_room = self._commons_room_of(chat)
             if commons_room and self.commons_space is not None:
+                h_ids = [
+                    str((e.get("data") or {}).get("handoff_action_id") or "").strip()
+                    for e in events
+                    if isinstance(e, dict) and e.get("kind") == "room.handoff"
+                ]
+                if h_ids:
+                    session._pending_handoff_action_ids = [hid for hid in h_ids if hid]
                 try:
                     room_msgs = (self.commons_space.read_room(commons_room, limit=15) or {}).get("messages") or []
                 except Exception:
@@ -7480,6 +7919,15 @@ class Life:
                     for r in turn_rows
                 )
             )
+            if not answer and not getattr(session, "_wake_delivered_texts", None):
+                self._record_silent_wake_experience(
+                    chat,
+                    session,
+                    job,
+                    events,
+                    turn_rows,
+                    has_substantive_work=has_substantive_work,
+                )
             idle_quiet = bool(
                 (
                     job.data.get("settle_on_quiet")

@@ -34,7 +34,7 @@ import json
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from harness.runtime.reactive.tree import Reflexes
 from harness.sdk import atomic_write
@@ -3167,6 +3167,68 @@ class Tree:
                 + ("" if node.get("enabled", True) else " (disabled)")
             )
         return "\n".join(lines)
+
+    def describe_focused(
+        self,
+        *,
+        active_nodes: Iterable[str] = (),
+        place: str | None = None,
+        max_nodes: int = 8,
+        state_tool: str = "life__state",
+    ) -> str:
+        """Compact focused summary of recently active or setting-relevant reflexes instead of
+        dumping the entire tree every turn. Full tree remains accessible via `describe()` / `state`."""
+        with self._lock:
+            nodes_in_order = self._in_order()
+            total = len(nodes_in_order)
+            enabled_count = sum(1 for n in nodes_in_order if n.get("enabled", True))
+            custom_count = sum(1 for n in nodes_in_order if n["name"] not in SEED_NODE_NAMES)
+            active_set = {str(n).strip() for n in (active_nodes or ()) if str(n).strip()}
+            place_str = str(place or "").strip()
+
+            ranked: list[tuple[int, float, dict[str, Any]]] = []
+            seen: set[str] = set()
+            for node in nodes_in_order:
+                nname = node["name"]
+                if nname in seen or not node.get("enabled", True):
+                    continue
+                ans = node.get("do") or {}
+                if not ans:
+                    continue
+                is_custom = nname not in SEED_NODE_NAMES
+                when_txt = json.dumps(node.get("when") or {}, ensure_ascii=False)
+                place_hit = bool(place_str and f'"{place_str}"' in when_txt)
+                uses = int(node.get("uses") or 0)
+                last_ts = float(node.get("last") or 0.0)
+                if nname in active_set:
+                    prio = 0
+                elif is_custom and place_hit:
+                    prio = 1
+                elif uses > 0 and is_custom:
+                    prio = 2
+                elif uses > 0 and node.get("invariant") != "hard":
+                    prio = 3
+                elif is_custom:
+                    prio = 4
+                else:
+                    continue
+                seen.add(nname)
+                ranked.append((prio, -last_ts, node))
+
+            ranked.sort(key=lambda item: (item[0], item[1], item[2]["name"]))
+            chosen = [item[2] for item in ranked[: max(1, int(max_nodes or 8))]]
+            lines = [
+                f"- {total} nodes total ({enabled_count} enabled, {custom_count} custom); full tree via {state_tool}."
+            ]
+            for node in chosen:
+                nname = node["name"]
+                ans = node.get("do") or {}
+                does = next(iter(ans), "—")
+                uses = int(node.get("uses") or 0)
+                uses_bit = f", uses={uses}" if uses > 0 else ""
+                about = str(node.get("about") or "").strip()
+                lines.append(f"- [•] {nname}: {about} [{does}{uses_bit}]")
+            return "\n".join(lines)
 
     def describe_custom_context(self) -> str:
         """Compact outline of ONLY non-seed Behavior Tree context subtrees (custom `inject`

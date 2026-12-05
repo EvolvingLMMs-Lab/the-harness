@@ -14,14 +14,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import secrets
 import time
 from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
 
 MAX_EXPERIENCE_ENTRIES = 400
-MAX_ENTRY_TEXT_CHARS = 600
-MAX_ACTION_SUMMARY_CHARS = 200
+MAX_ENTRY_TEXT_CHARS = 1200
+MAX_ACTION_SUMMARY_CHARS = 300
 MAX_EXTERNAL_PROJECTION_CHARS = 800
 DEFAULT_DEDUPE_WINDOW_SECONDS = 15.0
 
@@ -29,6 +30,8 @@ REDACTED_SECRET = "[REDACTED_SECRET]"
 
 _VALID_TRUSTS = ("private_owner", "local_commons", "external_shared")
 _VALID_ROLES = ("owner", "self", "peer", "external")
+_VALID_ACTION_ORIGINS = ("habit", "deliberate")
+_VALID_ACTION_STATUSES = ("queued", "completed", "failed")
 
 # Ordered from most structured / multiline to single-token patterns so multi-line PEM blocks
 # are replaced atomically before any generic key=value matcher runs.
@@ -44,6 +47,10 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)(api[_-]?key|secret|password|passwd|token)\s*[:=]\s*[\"']?[^\s\"']{8,}[\"']?"),
 )
 
+_SELF_ACTION_LEDGER_HEADER = (
+    "Your recent verified habits and actions "
+    "(recorded by host; only genuinely executed actions appear here):"
+)
 _PROJECTION_A_HEADER = (
     "Continuous experience across your other settings "
     "(reference continuity; peer and external entries carry permanent provenance "
@@ -76,6 +83,62 @@ def _normalize_text(text: str, limit: int) -> str:
     if len(collapsed) <= limit:
         return collapsed
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _sanitize_compact_dict(
+    data: dict[str, Any] | None,
+    *,
+    max_keys: int = 8,
+    max_val_chars: int = 160,
+) -> dict[str, Any] | None:
+    """Return a compact, secret-scrubbed, JSON-safe copy of `data` (or None if empty)."""
+    if not isinstance(data, dict) or not data:
+        return None
+    out: dict[str, Any] = {}
+    for raw_k, raw_v in data.items():
+        if len(out) >= max_keys:
+            break
+        k = _normalize_text(str(raw_k or ""), 48)
+        if not k or raw_v is None:
+            continue
+        if isinstance(raw_v, bool):
+            out[k] = raw_v
+        elif isinstance(raw_v, (int, float)):
+            out[k] = raw_v
+        elif isinstance(raw_v, str):
+            val = _normalize_text(raw_v, max_val_chars)
+            if val:
+                out[k] = val
+        elif isinstance(raw_v, (list, tuple)):
+            items = []
+            for item in raw_v[:6]:
+                if isinstance(item, (bool, int, float)):
+                    items.append(item)
+                elif item is not None:
+                    s = _normalize_text(str(item), 80)
+                    if s:
+                        items.append(s)
+            if items:
+                out[k] = items
+        elif isinstance(raw_v, dict):
+            nested: dict[str, Any] = {}
+            for nk, nv in list(raw_v.items())[:4]:
+                ck = _normalize_text(str(nk or ""), 32)
+                if not ck or nv is None:
+                    continue
+                if isinstance(nv, (bool, int, float)):
+                    nested[ck] = nv
+                else:
+                    sv = _normalize_text(str(nv), 80)
+                    if sv:
+                        nested[ck] = sv
+            if nested:
+                out[k] = nested
+        else:
+            val = _normalize_text(str(raw_v), max_val_chars)
+            if val:
+                out[k] = val
+    return out or None
 
 
 def _neutral_public_digest(*, place: str, trust: str, speaker: str, speaker_role: str) -> str:
@@ -120,6 +183,56 @@ def _format_entry_line(entry: dict[str, Any]) -> str:
     if action_summary and action_summary not in text:
         text = f"{text} ({action_summary})" if text else action_summary
     return f"- [{ts} | {prov}] {text}"
+
+
+def _format_self_action_line(entry: dict[str, Any]) -> str:
+    """Format a host-verified personal action ledger entry for Projection A (2nd-person
+    System/Turn-Context framing; keeps `[... | self @ place]` provenance readable)."""
+    ts = _format_clock(entry.get("time"))
+    action_id = str(entry.get("action_id") or "").strip() or "#act"
+    origin = str(entry.get("origin") or "deliberate").strip()
+    place = str(entry.get("place") or "main").strip() or "main"
+    status = str(entry.get("status") or "completed").strip()
+    trigger = str(entry.get("trigger") or "").strip()
+    branch = str(entry.get("branch") or "").strip()
+    skill = str(entry.get("skill") or "").strip()
+    action_summary = str(entry.get("action_summary") or "").strip()
+    queued_receipt = str(entry.get("queued_receipt") or "").strip()
+    outcome = str(entry.get("outcome") or "").strip()
+
+    parts: list[str] = []
+    if trigger:
+        parts.append(f"trigger={trigger}")
+    if branch:
+        parts.append(f"branch={branch}")
+    if skill:
+        parts.append(f"skill={skill}")
+    if action_summary and action_summary != outcome:
+        parts.append(action_summary)
+    parts.append(f"status={status}")
+    if queued_receipt:
+        out_part = outcome if outcome else "(pending)"
+        parts.append(f"{queued_receipt} -> outcome={out_part}")
+    elif status == "queued" and not outcome:
+        parts.append("outcome=(pending)")
+    elif outcome:
+        parts.append(f"outcome={outcome}")
+    detail = " | ".join(parts)
+    return f"- [{ts} | {action_id} | {origin} | self @ {place}] {detail}"
+
+
+def _is_visible_to_chat(row: dict[str, Any], target_chat: str) -> bool:
+    """Determine whether an entry should be projected into `target_chat`."""
+    if row.get("kind") == "self_action":
+        if str(row.get("origin") or "") == "habit":
+            return True
+        if str(row.get("status") or "") == "queued":
+            return True
+        updated_by = str(row.get("updated_by_chat") or "").strip()
+        if updated_by:
+            return updated_by != target_chat
+        return str(row.get("chat") or "") != target_chat
+    return str(row.get("chat") or "") != target_chat
 
 
 class ExperienceStream:
@@ -170,6 +283,200 @@ class ExperienceStream:
             rows = self._read_entries_unlocked()
             return int(rows[-1]["seq"]) if rows else 0
 
+    def reanchor_cursor(self, *, for_chat: str, keep_entries: int = 12) -> int:
+        """Return the `seq` cursor strictly before the last `keep_entries` visible entries
+        for `for_chat` (or `0` when `<= keep_entries` visible entries exist)."""
+        rows = self.entries()
+        if not rows:
+            return 0
+        keep = int(keep_entries or 0)
+        if keep <= 0:
+            return int(rows[-1]["seq"])
+        target_chat = str(for_chat or "")
+        visible = [r for r in rows if _is_visible_to_chat(r, target_chat)]
+        if len(visible) <= keep:
+            return 0
+        return max(0, int(visible[-keep]["seq"]) - 1)
+
+    def _write_rows_unlocked(self, rows: list[dict[str, Any]]) -> None:
+        if len(rows) > self.max_entries:
+            rows = rows[-self.max_entries:]
+        body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+        atomic_write(self.path, body, private=True)
+
+    def record_self_action(
+        self,
+        *,
+        chat: str,
+        place: str,
+        trust: str = "private_owner",
+        origin: str = "deliberate",
+        trigger: str = "",
+        trigger_event: dict[str, Any] | None = None,
+        branch: str | None = None,
+        skill: str | None = None,
+        tool_args: dict[str, Any] | None = None,
+        action_summary: str | None = None,
+        status: str = "completed",
+        queued_receipt: str | None = None,
+        outcome: str = "",
+        action_id: str | None = None,
+        timestamp: float | None = None,
+        source_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Host-only API: record a genuinely executed personal action (zero-model BT habit,
+        substantive silent wake, delegated sub-window, or Private->Room handoff) into the
+        canonical action ledger with its causal pair (`trigger` / `trigger_event` ->
+        `branch` / `skill` / `tool_args` -> `queued_receipt` / `outcome` / `status`).
+        Never callable for peer or untrusted external text."""
+        clean_origin = str(origin or "deliberate").strip()
+        if clean_origin not in _VALID_ACTION_ORIGINS:
+            clean_origin = "deliberate"
+        clean_status = str(status or "completed").strip()
+        if clean_status not in _VALID_ACTION_STATUSES:
+            clean_status = "completed"
+        clean_trust = str(trust or "private_owner").strip()
+        if clean_trust not in _VALID_TRUSTS:
+            clean_trust = "private_owner"
+        clean_chat = str(chat or "main").strip() or "main"
+        clean_place = str(place or clean_chat).strip() or clean_chat
+        clean_trigger = _normalize_text(trigger, 200) if trigger else ""
+        clean_trigger_event = _sanitize_compact_dict(trigger_event, max_keys=8, max_val_chars=160)
+        clean_branch = _normalize_text(branch, 120) if branch else ""
+        clean_skill = _normalize_text(skill, 120) if skill else ""
+        clean_tool_args = _sanitize_compact_dict(tool_args, max_keys=8, max_val_chars=160)
+        clean_action = _normalize_text(action_summary, MAX_ACTION_SUMMARY_CHARS) if action_summary else ""
+        clean_queued = _normalize_text(queued_receipt, 200) if queued_receipt else ""
+        clean_outcome = _normalize_text(outcome, MAX_ENTRY_TEXT_CHARS) if outcome else ""
+        clean_action_id = str(action_id or "").strip() or f"#act-{secrets.token_hex(3)}"
+        clean_source_id = str(source_id).strip() if source_id else ""
+        fallback_text = clean_outcome or clean_action or clean_queued or clean_skill or clean_trigger
+        if not fallback_text:
+            return None
+        ts = float(self.clock() if timestamp is None else timestamp)
+        text_hash = sha256(f"{clean_action_id}|{clean_origin}|{clean_trigger}|{fallback_text}")[:16]
+        # Projection B ("No Diary"): NEVER expose private args, paths, branches, or outcomes.
+        clean_digest = _neutral_public_digest(
+            place=clean_place,
+            trust=clean_trust,
+            speaker="self",
+            speaker_role="self",
+        )
+
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._lock_path):
+            rows = self._read_entries_unlocked()
+            # If the exact action_id already exists, update in place (single linked record invariant).
+            for idx, prev in enumerate(rows):
+                if prev.get("kind") == "self_action" and prev.get("action_id") == clean_action_id:
+                    next_seq = (int(rows[-1]["seq"]) + 1) if rows else 1
+                    updated = dict(prev)
+                    updated["seq"] = next_seq
+                    updated["time"] = ts
+                    updated["updated_at"] = ts
+                    updated["status"] = clean_status
+                    if clean_queued:
+                        updated["queued_receipt"] = clean_queued
+                    if clean_outcome:
+                        updated["outcome"] = clean_outcome
+                    updated["text"] = clean_outcome or str(updated.get("text") or fallback_text)
+                    rows.pop(idx)
+                    rows.append(updated)
+                    self._write_rows_unlocked(rows)
+                    return dict(updated)
+                if clean_source_id and prev.get("source_id") == clean_source_id and prev.get("chat") == clean_chat:
+                    return dict(prev)
+            next_seq = (int(rows[-1]["seq"]) + 1) if rows else 1
+            entry: dict[str, Any] = {
+                "seq": next_seq,
+                "time": ts,
+                "created_at": ts,
+                "kind": "self_action",
+                "actor": "self",
+                "action_id": clean_action_id,
+                "origin": clean_origin,
+                "status": clean_status,
+                "chat": clean_chat,
+                "place": clean_place,
+                "trust": clean_trust,
+                "speaker": "self",
+                "speaker_role": "self",
+                "text": fallback_text,
+                "public_digest": clean_digest,
+                "text_hash": text_hash,
+            }
+            if clean_trigger:
+                entry["trigger"] = clean_trigger
+            if clean_trigger_event:
+                entry["trigger_event"] = clean_trigger_event
+            if clean_branch:
+                entry["branch"] = clean_branch
+            if clean_skill:
+                entry["skill"] = clean_skill
+            if clean_tool_args:
+                entry["tool_args"] = clean_tool_args
+            if clean_action:
+                entry["action_summary"] = clean_action
+            if clean_queued:
+                entry["queued_receipt"] = clean_queued
+            if clean_outcome:
+                entry["outcome"] = clean_outcome
+            if clean_source_id:
+                entry["source_id"] = clean_source_id
+            rows.append(entry)
+            self._write_rows_unlocked(rows)
+            return dict(entry)
+
+    def update_action_outcome(
+        self,
+        *,
+        action_id: str,
+        status: str,
+        outcome: str = "",
+        queued_receipt: str | None = None,
+        updated_by_chat: str | None = None,
+        timestamp: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically link a terminal outcome onto an existing `self_action` entry by `action_id`,
+        bumping its `seq` so downstream chats observe the state transition on one single record."""
+        clean_action_id = str(action_id or "").strip()
+        if not clean_action_id:
+            return None
+        clean_status = str(status or "completed").strip()
+        if clean_status not in _VALID_ACTION_STATUSES:
+            clean_status = "completed"
+        clean_outcome = _normalize_text(outcome, MAX_ENTRY_TEXT_CHARS) if outcome else ""
+        clean_queued = _normalize_text(queued_receipt, 200) if queued_receipt else ""
+        clean_updater = str(updated_by_chat or "").strip()
+        ts = float(self.clock() if timestamp is None else timestamp)
+
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._lock_path):
+            rows = self._read_entries_unlocked()
+            target_idx = -1
+            for idx, prev in enumerate(rows):
+                if prev.get("kind") == "self_action" and prev.get("action_id") == clean_action_id:
+                    target_idx = idx
+                    break
+            if target_idx < 0:
+                return None
+            next_seq = (int(rows[-1]["seq"]) + 1) if rows else 1
+            updated = dict(rows.pop(target_idx))
+            updated["seq"] = next_seq
+            updated["time"] = ts
+            updated["updated_at"] = ts
+            updated["status"] = clean_status
+            if clean_queued:
+                updated["queued_receipt"] = clean_queued
+            if clean_outcome:
+                updated["outcome"] = clean_outcome
+                updated["text"] = clean_outcome
+            if clean_updater:
+                updated["updated_by_chat"] = clean_updater
+            rows.append(updated)
+            self._write_rows_unlocked(rows)
+            return dict(updated)
+
     def append(
         self,
         *,
@@ -215,12 +522,14 @@ class ExperienceStream:
         self.directory.mkdir(parents=True, exist_ok=True)
         with file_lock(self._lock_path):
             rows = self._read_entries_unlocked()
-            # Guard against double-recording the same message within a short window or same source_id.
-            for prev in reversed(rows[-16:]):
+            # Guard against double-recording the same message within a short window or same source_id
+            # across all retained entries (so upgrade backfills cleanly dedupe against existing rows).
+            for prev in reversed(rows):
                 if clean_source_id and prev.get("source_id") == clean_source_id and prev.get("chat") == clean_chat:
                     return dict(prev)
                 if (
-                    prev.get("chat") == clean_chat
+                    prev.get("kind") != "self_action"
+                    and prev.get("chat") == clean_chat
                     and prev.get("speaker") == clean_speaker
                     and prev.get("text_hash") == text_hash
                     and abs(ts - float(prev.get("time") or 0.0)) <= self.dedupe_window_seconds
@@ -244,10 +553,7 @@ class ExperienceStream:
             if clean_source_id:
                 entry["source_id"] = clean_source_id
             rows.append(entry)
-            if len(rows) > self.max_entries:
-                rows = rows[-self.max_entries:]
-            body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
-            atomic_write(self.path, body, private=True)
+            self._write_rows_unlocked(rows)
             return dict(entry)
 
     def _render_rollup(self, older: list[dict[str, Any]], max_chars: int) -> str:
@@ -333,51 +639,65 @@ class ExperienceStream:
             out = out[: max(1, budget - 1)].rstrip() + "…"
         return out
 
-    def render_delta(
+    def _render_self_actions_section(
         self,
+        actions: list[dict[str, Any]],
         *,
-        for_chat: str,
-        target_trust: str,
-        after_seq: int = 0,
-        max_entries: int = 24,
-        max_chars: int = 4000,
-    ) -> tuple[str, int]:
-        """Render unseen cross-place experience entries since `after_seq` for `for_chat`.
+        max_entries: int,
+        max_chars: int,
+    ) -> str:
+        """Render host-verified `self_action` entries under 2nd-person framing within budget."""
+        if not actions or max_chars <= 0:
+            return ""
+        budget = max(160, int(max_chars))
+        cap = max(1, int(max_entries))
+        formatted = [_format_self_action_line(r) for r in actions]
+        if len(actions) <= cap:
+            candidate = "\n".join([_SELF_ACTION_LEDGER_HEADER, *formatted])
+            if len(candidate) <= budget:
+                return candidate
+        header_len = len(_SELF_ACTION_LEDGER_HEADER) + 1
+        avail = max(80, budget - header_len)
+        selected: list[str] = []
+        used = 0
+        for line in reversed(formatted[-cap:]):
+            add_len = len(line) + (1 if selected else 0)
+            if used + add_len > avail and selected:
+                break
+            if used + add_len > avail:
+                clipped = line[: max(1, avail - 1)].rstrip() + "…"
+                selected.append(clipped)
+                used += len(clipped)
+                break
+            selected.append(line)
+            used += add_len
+        selected.reverse()
+        out = "\n".join([_SELF_ACTION_LEDGER_HEADER, *selected])
+        return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
 
-        Returns `(rendered_block, latest_seq)`. Never duplicates entries originating in `for_chat`.
-        """
-        cursor = int(after_seq or 0)
-        rows = self.entries()
-        if not rows:
-            return "", cursor
-        latest = max(cursor, int(rows[-1]["seq"]))
-        target_chat = str(for_chat or "")
-        cross = [
-            r for r in rows
-            if int(r.get("seq") or 0) > cursor and str(r.get("chat") or "") != target_chat
-        ]
-        if not cross:
-            return "", latest
-
-        trust = str(target_trust or "external_shared").strip()
-        if trust == "external_shared":
-            return self._render_external_projection(cross, max_chars=max_chars), latest
-
-        # Projection A: full continuous experience across all own places (`private_owner` + `local_commons`).
-        budget = max(240, int(max_chars or 4000))
-        entry_cap = max(1, int(max_entries or 24))
-        formatted_all = [_format_entry_line(r) for r in cross]
+    def _render_dialogue_section(
+        self,
+        dialogue: list[dict[str, Any]],
+        *,
+        max_entries: int,
+        max_chars: int,
+    ) -> str:
+        """Render cross-place dialogue entries under Projection A with provenance-preserving rollup."""
+        if not dialogue or max_chars <= 0:
+            return ""
+        budget = max(240, int(max_chars))
+        entry_cap = max(1, int(max_entries))
+        formatted_all = [_format_entry_line(r) for r in dialogue]
 
         # Fast path: everything fits verbatim within both entry_cap and budget.
-        if len(cross) <= entry_cap:
+        if len(dialogue) <= entry_cap:
             candidate = "\n".join([_PROJECTION_A_HEADER, *formatted_all])
             if len(candidate) <= budget:
-                return candidate, latest
+                return candidate
 
         # Overflow path: keep most recent entries verbatim + deterministic provenance-preserving rollup.
-        max_recent = min(len(cross), entry_cap)
+        max_recent = min(len(dialogue), entry_cap)
         header_len = len(_PROJECTION_A_HEADER) + 1
-        # Reserve up to ~45% of remaining budget for the provenance-preserving rollup.
         rollup_reserve = min(max(260, int((budget - header_len) * 0.45)), max(260, budget - header_len - 140))
         recent_budget = max(120, budget - header_len - rollup_reserve - 1)
 
@@ -396,18 +716,81 @@ class ExperienceStream:
             recent_used += add_len
         recent_lines.reverse()
 
-        older_count = len(cross) - len(recent_lines)
+        older_count = len(dialogue) - len(recent_lines)
         if older_count <= 0:
             out = "\n".join([_PROJECTION_A_HEADER, *recent_lines])
-            return (out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out), latest
+            return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
 
         remaining_for_rollup = max(80, budget - header_len - len("\n".join(recent_lines)) - 2)
-        rollup = self._render_rollup(cross[:older_count], max_chars=remaining_for_rollup)
+        rollup = self._render_rollup(dialogue[:older_count], max_chars=remaining_for_rollup)
         parts = [_PROJECTION_A_HEADER]
         if rollup:
             parts.append(rollup)
         parts.extend(recent_lines)
         out = "\n".join(parts)
+        return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
+
+    def render_delta(
+        self,
+        *,
+        for_chat: str,
+        target_trust: str,
+        after_seq: int = 0,
+        max_entries: int = 24,
+        max_chars: int = 6000,
+    ) -> tuple[str, int]:
+        """Render unseen personal action ledger & cross-place experience entries since `after_seq`
+        for `for_chat`.
+
+        Returns `(rendered_block, latest_seq)`. Never duplicates dialogue originating in `for_chat`.
+        """
+        cursor = int(after_seq or 0)
+        rows = self.entries()
+        if not rows:
+            return "", cursor
+        latest = max(cursor, int(rows[-1]["seq"]))
+        target_chat = str(for_chat or "")
+        visible = [
+            r for r in rows
+            if int(r.get("seq") or 0) > cursor and _is_visible_to_chat(r, target_chat)
+        ]
+        if not visible:
+            return "", latest
+        # Preserve exact chronological ordering even when upgrade backfills append older-timestamp
+        # entries with newer `seq` numbers.
+        visible.sort(key=lambda r: (float(r.get("time") or 0.0), int(r.get("seq") or 0)))
+
+        trust = str(target_trust or "external_shared").strip()
+        if trust == "external_shared":
+            return self._render_external_projection(visible, max_chars=max_chars), latest
+
+        # Projection A (`private_owner` + `local_commons`): strictly separate host-verified
+        # personal action ledger (2nd-person framing) from cross-place dialogue continuity.
+        budget = max(240, int(max_chars or 6000))
+        entry_cap = max(1, int(max_entries or 24))
+        self_actions = [r for r in visible if r.get("kind") == "self_action"]
+        dialogue = [r for r in visible if r.get("kind") != "self_action"]
+
+        if self_actions and not dialogue:
+            return self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget), latest
+        if dialogue and not self_actions:
+            return self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget), latest
+
+        # Both sections present: render verbatim if both fit, otherwise split budget cleanly.
+        action_full = self._render_self_actions_section(self_actions, max_entries=entry_cap, max_chars=budget)
+        dialogue_full = self._render_dialogue_section(dialogue, max_entries=entry_cap, max_chars=budget)
+        if len(action_full) + 2 + len(dialogue_full) <= budget:
+            return f"{action_full}\n\n{dialogue_full}", latest
+
+        action_budget = min(len(action_full), max(240, int(budget * 0.4)))
+        dialogue_budget = max(240, budget - action_budget - 2)
+        action_sec = self._render_self_actions_section(
+            self_actions, max_entries=max(1, entry_cap // 2), max_chars=action_budget
+        )
+        dialogue_sec = self._render_dialogue_section(
+            dialogue, max_entries=entry_cap, max_chars=dialogue_budget
+        )
+        out = "\n\n".join(p for p in (action_sec, dialogue_sec) if p)
         if len(out) > budget:
             out = out[: max(1, budget - 1)].rstrip() + "…"
         return out, latest

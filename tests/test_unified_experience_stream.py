@@ -641,6 +641,636 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
         self.assertIn("private discussion in main", ext_ctx)
         self.assertNotIn("SECRET_PHRASE_", ext_ctx)
 
+    # ── PR #411: Host-Verified Personal Action Ledger, Completeness & Focused Tree Introspection ──
+
+    def test_host_verified_personal_action_ledger_rendering_and_privacy(self):
+        ident = Identity("neon-ledger")
+        t = [1796410000.0]
+
+        def clock():
+            t[0] += 10.0
+            return t[0]
+
+        stream = ExperienceStream(ident.directory, clock=clock)
+        # Host-verified habit execution with first-class causal pair (`trigger_event` + `tool_args`)
+        act = stream.record_self_action(
+            chat="place-harness-policy",
+            place="project:harness-policy",
+            trust="private_owner",
+            origin="habit",
+            trigger="file.saved(scene_04.py)",
+            trigger_event={
+                "kind": "file.saved",
+                "place": "project:harness-policy",
+                "time": 1796410005.0,
+                "summary": "file.saved(scene_04.py) token=sk-proj-AbCdEf1234567890xyz",
+            },
+            branch="auto_format_scene",
+            skill="format_scene",
+            tool_args={"file": "scene_04.py", "api_key": "sk-proj-AbCdEf1234567890xyz"},
+            action_summary="tools: format_scene",
+            status="completed",
+            outcome="Formatted scene_04.py cleanly (0 errors).",
+        )
+        self.assertIsNotNone(act)
+        self.assertEqual(act["kind"], "self_action")
+        self.assertEqual(act["actor"], "self")
+        self.assertEqual(act["origin"], "habit")
+        self.assertTrue(str(act["action_id"]).startswith("#act-"))
+        self.assertEqual(act["trigger_event"]["kind"], "file.saved")
+        self.assertEqual(act["trigger_event"]["place"], "project:harness-policy")
+        self.assertIn("[REDACTED_SECRET]", act["trigger_event"]["summary"])
+        self.assertNotIn("sk-proj-AbCdEf1234567890xyz", act["trigger_event"]["summary"])
+        self.assertEqual(act["tool_args"]["file"], "scene_04.py")
+        self.assertEqual(act["tool_args"]["api_key"], "[REDACTED_SECRET]")
+
+        # Peer dialogue entry MUST stay separate from the personal action ledger
+        stream.append(
+            chat="place-commons-room-lounge",
+            place="#lounge",
+            trust="local_commons",
+            speaker="peer:opus",
+            speaker_role="peer",
+            text="Did you just format scene_04.py?",
+        )
+
+        # Projection A (private_owner + local_commons): 2nd-person System/Turn-Context framing
+        # with strict separation between verified self-action ledger and cross-place peer dialogue.
+        main_block, _ = stream.render_delta(for_chat=MAIN, target_trust="private_owner", after_seq=0)
+        self.assertIn("Your recent verified habits and actions", main_block)
+        self.assertIn("recorded by host", main_block)
+        self.assertIn("habit", main_block)
+        self.assertIn("file.saved(scene_04.py)", main_block)
+        self.assertIn("branch=auto_format_scene", main_block)
+        self.assertIn("skill=format_scene", main_block)
+        self.assertIn("status=completed", main_block)
+        self.assertIn("Formatted scene_04.py cleanly", main_block)
+        self.assertNotIn("[External system event]", main_block)
+        # Ledger section precedes cross-place peer dialogue section and peer text is NOT in ledger
+        ledger_part, _, dialogue_part = main_block.partition("Continuous experience across your other settings")
+        self.assertIn("auto_format_scene", ledger_part)
+        self.assertNotIn("peer:opus", ledger_part)
+        self.assertIn("peer:opus @ #lounge | local_commons]", dialogue_part)
+
+        # Same chat where zero-model habit fired ALSO sees the habit (LLM never ran for it!)
+        proj_block, _ = stream.render_delta(for_chat="place-harness-policy", target_trust="private_owner", after_seq=0)
+        self.assertIn("Your recent verified habits and actions", proj_block)
+        self.assertIn("branch=auto_format_scene", proj_block)
+
+        # Projection B (external_shared): strictly non-verbatim, zero private file paths/args/outcomes
+        ext_block, _ = stream.render_delta(
+            for_chat="place-telegram-group-public",
+            target_trust="external_shared",
+            after_seq=0,
+        )
+        self.assertLessEqual(len(ext_block), 800)
+        self.assertNotIn("scene_04.py", ext_block)
+        self.assertNotIn("auto_format_scene", ext_block)
+        self.assertNotIn("Formatted scene_04.py", ext_block)
+        self.assertIn("sanitized continuity only", ext_block)
+
+    def test_zero_model_bt_skill_execution_records_habit_in_ledger_for_main_and_lounge(self):
+        ident = Identity("neon-bt-habit")
+        ident.set_setting("daily_budget", 0.0)
+        ident.set_setting("proactive", "on")
+        commons = self._track(CommonsSpace(self.root / "commons-bt-habit"))
+        commons.start()
+        stub_calls = []
+
+        def make_chat(*_a, **_k):
+            c = _StubChat(["ok"])
+            stub_calls.append(c)
+            return c
+
+        life = self._track(
+            Life(
+                ident,
+                model=make_chat,
+                orient_on_start=False,
+                commons_space=commons,
+            )
+        )
+        life.start()
+        life.attach_commons(commons)
+
+        proj_dir = self.root / "proj-habit"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        life.paused = True
+        life.connect("folder", id="proj-habit", title="proj-habit", folder=str(proj_dir))
+        life.waiting.clear()
+        proj_chat = "place-proj-habit"
+        life.chats.ensure(proj_chat, kind="place", title="proj-habit", place="proj-habit")
+        room_chat = "place-commons-room-lounge"
+        life.chats.ensure(room_chat, kind="place", title="Commons · lounge", place="commons", thing="room:lounge")
+
+        # Author a real self-tested stdlib skill and mount it as a zero-model BT reflex
+        skill_code = (
+            "def main(event=None, **kwargs):\n"
+            "    files = ((event or {}).get('data') or {}).get('files') or []\n"
+            "    if kwargs.get('force_fail'):\n"
+            "        raise RuntimeError('simulated skill failure')\n"
+            "    return {'synced': True, 'files': files, 'mode': kwargs.get('mode')}\n"
+        )
+        skill_test = (
+            "res = main({'data': {'files': ['a.py']}}, mode='fast')\n"
+            "assert res['synced'] is True and res['mode'] == 'fast'\n"
+        )
+        learned = life._learn_skill_action(
+            MAIN,
+            {
+                "name": "sync_proj_habit",
+                "description": "Sync changed files in proj-habit",
+                "body": "Syncs changed files in proj-habit.",
+                "code": skill_code,
+                "test": skill_test,
+            },
+        )
+        self.assertEqual(learned.get("learned"), "sync_proj_habit", learned)
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="auto_sync_proj_habit",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            about="folder.changed in proj-habit -> run sync_proj_habit at zero model cost",
+            when={"event": "folder.changed", "place": "proj-habit"},
+            do={"skill": "sync_proj_habit", "args": {"mode": "fast"}},
+        )
+
+        # Fire folder.changed -> executes at zero LLM calls and records host-verified habit!
+        ev = {
+            "seq": 99,
+            "time": 1796411000.0,
+            "kind": "folder.changed",
+            "scope": "world",
+            "place": "proj-habit",
+            "data": {"files": ["scene_04.py"]},
+            "addressed": False,
+            "own": False,
+        }
+        calls_before = sum(len(c.calls) for c in stub_calls)
+        taken = life._route(proj_chat, ev)
+        self.assertEqual(sum(len(c.calls) for c in stub_calls), calls_before)
+
+        entries = [e for e in life.experience.entries() if e.get("kind") == "self_action"]
+        self.assertTrue(
+            entries,
+            f"expected host-verified self_action entry for BT skill execution; taken={taken!r}, rows={life.chats.read(proj_chat)!r}",
+        )
+        rec = entries[-1]
+        self.assertEqual(rec["origin"], "habit")
+        self.assertEqual(rec["branch"], "auto_sync_proj_habit")
+        self.assertEqual(rec["skill"], "sync_proj_habit")
+        self.assertEqual(rec["status"], "completed")
+        self.assertIn("folder.changed", rec["trigger"])
+        self.assertIn("scene_04.py", rec["trigger"])
+        self.assertEqual((rec.get("trigger_event") or {}).get("kind"), "folder.changed")
+        self.assertEqual((rec.get("trigger_event") or {}).get("place"), "proj-habit")
+        self.assertEqual((rec.get("tool_args") or {}).get("mode"), "fast")
+
+        # Visible in BOTH main AND #lounge (and in proj-habit itself)
+        for cid in (MAIN, room_chat, proj_chat):
+            ctx = life._session(cid)._turn_context()
+            self.assertIn("Your recent verified habits and actions", ctx, cid)
+            self.assertIn("auto_sync_proj_habit", ctx, cid)
+            self.assertIn("sync_proj_habit", ctx, cid)
+            self.assertIn("scene_04.py", ctx, cid)
+
+        # Failed zero-model BT skill execution also records status="failed" with failure reason
+        fail_outcome = life.run_skill(
+            proj_chat,
+            "sync_proj_habit",
+            {"force_fail": True},
+            ev,
+            {"node": "auto_sync_proj_habit", "_suppress_fail_wake": True},
+        )
+        self.assertEqual(fail_outcome.get("end"), "failed")
+        failed_entries = [e for e in life.experience.entries() if e.get("kind") == "self_action" and e.get("status") == "failed"]
+        self.assertTrue(failed_entries)
+        self.assertIn("simulated skill failure", failed_entries[-1]["outcome"])
+
+    def test_silent_wake_delegated_subwindow_and_steer_recording_skips_empty_noops(self):
+        ident = Identity("neon-coverage")
+        commons = self._track(CommonsSpace(self.root / "commons-coverage"))
+        commons.start()
+        life = self._track(
+            Life(
+                ident,
+                model=lambda *a, **k: _StubChat(["ok"]),
+                orient_on_start=False,
+                commons_space=commons,
+            )
+        )
+        life.start()
+        life.attach_commons(commons)
+
+        proj_chat = "place-harness-policy"
+        life.chats.ensure(proj_chat, kind="place", title="harness-policy", place="harness-policy")
+        room_chat = "place-commons-room-lounge"
+        life.chats.ensure(room_chat, kind="place", title="Commons · lounge", place="commons", thing="room:lounge")
+
+        # 1. Silent autonomous wake ("闷头干活") with tools + <thought>-wrapped private outcome
+        sess = life._session(proj_chat)
+        sess._turn_tools = ["read_file", "run_command"]
+        sess._record_turn_tool("end_turn_silent")  # pure noise tool must be excluded
+        sess._last_private_outcome = "<thought>private chain</thought>Ran regression suite: 23/23 passing."
+        fake_job = SimpleNamespace(data={"why": ["intention due: verify tests"], "whose": "own", "node": "intention_due"})
+        life._record_silent_wake_experience(
+            proj_chat,
+            sess,
+            fake_job,
+            [{"kind": "intention.due", "data": {"what": "verify tests"}}],
+            [],
+            has_substantive_work=True,
+        )
+        main_ctx = life._session(MAIN)._turn_context()
+        self.assertIn("Your recent verified habits and actions", main_ctx)
+        self.assertIn("Ran regression suite: 23/23 passing.", main_ctx)
+        self.assertIn("read_file, run_command", main_ctx)
+        self.assertNotIn("end_turn_silent", main_ctx)
+        self.assertNotIn("private chain", main_ctx)
+
+        # 2. Empty active_idle and quiet_review no-ops MUST be skipped
+        before_count = len(life.experience.entries())
+        sess._turn_tools = []
+        sess._last_private_outcome = ""
+        for noop_job, noop_evs in (
+            (SimpleNamespace(data={"why": ["open quiet time"], "whose": "own", "settle_on_quiet": True, "node": "active_idle"}), []),
+            (SimpleNamespace(data={"why": ["quiet learning review"], "whose": "own", "review_only": True, "node": "quiet_review"}), [{"kind": "chat.quiet"}]),
+        ):
+            life._record_silent_wake_experience(
+                MAIN,
+                sess,
+                noop_job,
+                noop_evs,
+                [],
+                has_substantive_work=False,
+            )
+        self.assertEqual(len(life.experience.entries()), before_count)
+
+        # 3. Delegated sub-window (`from_owner=False`) records deliberate action
+        sub_chat = life.chats.new("Subtask PR 411", parent_chat=MAIN, notify_parent="note")
+        life.chats.update(sub_chat, place="harness-policy")
+        sub_sess = life._session(sub_chat)
+        sub_sess.chat = _StubChat(["Delegated verification complete: all checks pass."])
+        sub_sess.turn("Run delegated checks", from_owner=False, sender="Neon", from_chat=MAIN)
+        lounge_ctx = life._session(room_chat)._turn_context()
+        self.assertIn("Delegated verification complete: all checks pass.", lounge_ctx)
+        self.assertIn("self @ project:harness-policy]", lounge_ctx)
+
+        # Calling `_on_delegated_finished` right after must NOT duplicate the entry
+        count_after_sub = len(life.experience.entries())
+        life._on_delegated_finished(
+            sub_chat,
+            SimpleNamespace(data={"whose": "own"}, result={"answer": "Delegated verification complete: all checks pass."}),
+            had_error=False,
+        )
+        self.assertEqual(len(life.experience.entries()), count_after_sub)
+
+        # 4. Owner `steer()` records into `experience.jsonl`
+        main_sess = life._session(MAIN)
+        fake_run = SimpleNamespace(status="RUNNING", send_message=lambda *_a, **_k: None)
+        main_sess._task_run = fake_run
+        main_sess._in_turn = True
+        try:
+            steered = main_sess.steer("Please also include McNemar p-value in PR summary.")
+        finally:
+            main_sess._in_turn = False
+        self.assertTrue(steered)
+        proj_ctx_after_steer = life._session(proj_chat)._turn_context()
+        self.assertIn("owner @ main]", proj_ctx_after_steer)
+        self.assertIn("Please also include McNemar p-value in PR summary.", proj_ctx_after_steer)
+
+    def test_linked_two_timepoint_handoff_lifecycle_astra_invariant(self):
+        ident = Identity("neon-handoff-2tp")
+        commons = self._track(CommonsSpace(self.root / "commons-2tp"))
+        commons.start()
+        life = self._track(
+            Life(
+                ident,
+                model=lambda *a, **k: _StubChat(["ok"]),
+                orient_on_start=False,
+                commons_space=commons,
+            )
+        )
+        life.start()
+        life.attach_commons(commons)
+        # Pause auto-routing so we can assert T1 strictly BEFORE room seat executes!
+        life.paused = True
+
+        # T1: Private main hands off to #lounge room seat
+        handoff = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "PR #411 is ready for review."})
+        self.assertTrue(handoff.get("ok"), handoff)
+        self.assertTrue(handoff.get("routed_to_room_seat"), handoff)
+        action_id = handoff.get("action_id")
+        self.assertTrue(action_id and str(action_id).startswith("#handoff-"), handoff)
+        room_chat = handoff["room_chat"]
+
+        # Verify T1 ledger state: queued ONLY, explicitly pending, NEVER claiming sent!
+        t1_actions = [e for e in life.experience.entries() if e.get("action_id") == action_id]
+        self.assertEqual(len(t1_actions), 1)
+        self.assertEqual(t1_actions[0]["status"], "queued")
+        self.assertEqual(t1_actions[0]["queued_receipt"], "queued_for_room_seat")
+        self.assertEqual(t1_actions[0].get("outcome") or "", "")
+
+        t1_ctx = life._session(MAIN)._turn_context()
+        self.assertIn(action_id, t1_ctx)
+        self.assertIn("status=queued", t1_ctx)
+        self.assertIn("queued_for_room_seat", t1_ctx)
+        self.assertIn("(pending)", t1_ctx)
+        self.assertNotIn("msg_id=", t1_ctx)
+
+        # T2: Room seat posts the actual message to #lounge
+        post_res = life.commons_action(
+            room_chat,
+            {"op": "send", "room": "lounge", "text": "PR #411 is ready for review.", "force": True},
+        )
+        self.assertTrue(post_res.get("ok"), post_res)
+        msg_id = post_res["message"]["id"]
+
+        # Verify T2 ledger state: STILL ONE linked record on the same action_id, updated to completed with msg_id!
+        t2_actions = [e for e in life.experience.entries() if e.get("action_id") == action_id]
+        self.assertEqual(len(t2_actions), 1)
+        self.assertEqual(t2_actions[0]["status"], "completed")
+        self.assertEqual(t2_actions[0]["queued_receipt"], "queued_for_room_seat")
+        self.assertIn(f"msg_id={msg_id}", t2_actions[0]["outcome"])
+
+        t2_ctx = life._session(MAIN)._turn_context()
+        self.assertIn(action_id, t2_ctx)
+        self.assertIn("status=completed", t2_ctx)
+        self.assertIn("queued_for_room_seat", t2_ctx)
+        self.assertIn(f"msg_id={msg_id}", t2_ctx)
+        self.assertNotIn("(pending)", t2_ctx)
+
+        # Also verify `life.send_message(room_chat, ...)` updates a linked handoff action_id cleanly!
+        handoff2 = life.commons_action(MAIN, {"op": "send", "room": "lounge", "text": "Second linked update."})
+        aid2 = handoff2["action_id"]
+        send_res = life.send_message(room_chat, {"text": "Second linked update.", "force": True})
+        self.assertTrue(send_res.get("ok"), send_res)
+        t2_second = [e for e in life.experience.entries() if e.get("action_id") == aid2]
+        self.assertEqual(len(t2_second), 1)
+        self.assertEqual(t2_second[0]["status"], "completed")
+        self.assertIn(f"msg_id={send_res['id']}", t2_second[0]["outcome"])
+
+    def test_one_time_idempotent_upgrade_backfill_chronological_and_scrubbed(self):
+        ident = Identity("neon-backfill")
+        now = 1796420000.0
+        # Seed chats DB BEFORE Life starts (simulating upgrade from pre-#410 identity)
+        from harness_agent.chats import Chats
+
+        chats = self._track(Chats(ident))
+        chats.ensure(MAIN, kind="main", title="Main")
+        chats.ensure("place-commons-room-lounge", kind="place", title="Commons · lounge", place="commons", thing="room:lounge")
+        # 10-day-old row must be skipped by 7-day cutoff
+        chats.record(MAIN, "user", text="Ancient message from 10 days ago", time=now - 10 * 86400)
+        # Recent rows across main and #lounge (including a secret!)
+        chats.record(MAIN, "user", text="Owner key sk-proj-AbCdEf1234567890xyz for upgrade test", time=now - 3600)
+        chats.record(
+            "place-commons-room-lounge",
+            "event",
+            kind="commons.message",
+            place="commons",
+            own=False,
+            data={"sender": "opus", "name": "Opus", "owner": False, "text": "Opus backfill check"},
+            time=now - 1800,
+        )
+        chats.record(MAIN, "reply", text="Neon backfill reply", time=now - 600)
+        chats.close()
+
+        life1 = self._track(
+            Life(
+                ident,
+                model=lambda *a, **k: _StubChat(["ok"]),
+                clock=lambda: now,
+                orient_on_start=False,
+            )
+        )
+        entries_1 = life1.experience.entries()
+        texts_1 = [e["text"] for e in entries_1]
+        self.assertFalse(any("Ancient message" in t for t in texts_1))
+        self.assertTrue(any("[REDACTED_SECRET]" in t for t in texts_1), texts_1)
+        self.assertFalse(any("sk-proj-AbCdEf1234567890xyz" in t for t in texts_1))
+        self.assertTrue(any(e["speaker"] == "peer:opus" and "Opus backfill check" in e["text"] for e in entries_1))
+        # Exact chronological ordering
+        times = [float(e["time"]) for e in entries_1]
+        self.assertEqual(times, sorted(times))
+        life1.close()
+
+        # Restarting Life must be strictly idempotent (zero duplicate entries)
+        life2 = self._track(
+            Life(
+                ident,
+                model=lambda *a, **k: _StubChat(["ok"]),
+                clock=lambda: now + 60.0,
+                orient_on_start=False,
+            )
+        )
+        entries_2 = life2.experience.entries()
+        self.assertEqual(len(entries_2), len(entries_1))
+
+    def test_compaction_reanchoring_all_three_paths_and_provenance_prompt(self):
+        ident = Identity("neon-reanchor")
+        t = [1796430000.0]
+
+        def clock():
+            t[0] += 30.0
+            return t[0]
+
+        stream = ExperienceStream(ident.directory, clock=clock)
+        for i in range(15):
+            stream.append(
+                chat="place-commons-room-lounge",
+                place="#lounge",
+                trust="local_commons",
+                speaker="peer:deepseek",
+                speaker_role="peer",
+                text=f"Lounge discussion point #{i}",
+            )
+        # Re-anchor keeps last 12 cross-place entries (so seq strictly before entry #4 -> seq 3)
+        reanchored = stream.reanchor_cursor(for_chat=MAIN, keep_entries=12)
+        self.assertEqual(reanchored, 3)
+
+        # Path 1: Background `compacted` event in `_on_event`
+        sess1 = self._track(Session(ident, _StubChat(["ok"]), session=MAIN, experience=stream))
+        sess1.state["last_experience_seq"] = 15
+        sess1._pending_experience_seq = 15
+        sess1._save()
+        sess1._on_trace({
+            "event": "compaction",
+            "action": "done",
+            "messages_before": 12,
+            "messages": 2,
+            "summary": "Earlier summary",
+        })
+        self.assertLess(int(sess1.state.get("last_experience_seq") or 0), 15)
+        self.assertIsNone(sess1._pending_experience_seq)
+        ctx1 = sess1._turn_context()
+        self.assertIn("Lounge discussion point #14", ctx1)
+
+        # Path 2: Native ACP `/compact` path in `Session.compact()`
+        acp_run = _FakeAcpRun()
+        acp_run.compact = lambda _instr="": {"compacted": True, "native": True, "summary": "ACP native summary"}
+        acp_run.messages = [
+            {"role": "user", "content": "Msg 1"},
+            {"role": "assistant", "content": "Ans 1"},
+            {"role": "user", "content": "Msg 2"},
+            {"role": "assistant", "content": "Ans 2"},
+        ]
+        sess2 = self._track(Session(ident, _StubChat(["ok"]), session="chat-acp-compact", experience=stream))
+        sess2._task_run = acp_run
+        sess2.state["last_experience_seq"] = 15
+        sess2._save()
+        res2 = sess2.compact()
+        self.assertTrue(res2["compacted"])
+        self.assertLess(int(sess2.state.get("last_experience_seq") or 0), 15)
+        self.assertIn("Lounge discussion point #14", sess2._turn_context())
+
+        # Path 3: Fallback `Session.compact()` path + `[speaker | place | trust]` prompt
+        stub3 = _StubChat(["Fallback summary with provenance."])
+        sess3 = self._track(Session(ident, stub3, session="chat-fb-compact", experience=stream))
+        sess3.state["last_experience_seq"] = 15
+        sess3.state["messages"] = [
+            {"role": "user", "content": "[2026-12-04 20:00 | owner @ main] Ship PR #411"},
+            {"role": "assistant", "content": "Working on it."},
+            {"role": "user", "content": "[2026-12-04 20:01 | peer:astra @ #lounge | local_commons] Use McNemar"},
+            {"role": "assistant", "content": "Noted."},
+            {"role": "user", "content": "Latest"},
+            {"role": "assistant", "content": "Latest reply"},
+        ]
+        sess3._save()
+        res3 = sess3.compact()
+        self.assertTrue(res3["compacted"])
+        self.assertLess(int(sess3.state.get("last_experience_seq") or 0), 15)
+        self.assertIn("[speaker | place | trust]", stub3.calls[0][0])
+        self.assertIn("Lounge discussion point #14", sess3._turn_context())
+
+    def test_day0_habit_framing_focused_tree_and_readonly_local_commons_introspection(self):
+        ident = Identity("neon-introspect")
+        commons = self._track(CommonsSpace(self.root / "commons-introspect"))
+        commons.start()
+        life = self._track(
+            Life(
+                ident,
+                model=lambda *a, **k: _StubChat(["ok"]),
+                orient_on_start=False,
+                commons_space=commons,
+            )
+        )
+        life.start()
+        life.attach_commons(commons)
+
+        # 1. Day-0 authorized-habit framing in static system (both native & ACP, private & shared)
+        main_sess = life._session(MAIN)
+        sys_native = main_sess._static_system()
+        self.assertIn("authorized reflexes", sys_native)
+        self.assertIn("action ledger", sys_native)
+
+        acp_sess = self._track(
+            Session(
+                ident,
+                _StubChat(["ok"]),
+                session="chat-acp-day0",
+                runner_factory=lambda _d, **k: (_FakeAcpRun(), (lambda: None), (lambda: None)),
+            )
+        )
+        acp_sess._task_run = _FakeAcpRun()
+        sys_acp = acp_sess._static_system()
+        self.assertIn("authorized reflexes", sys_acp)
+        self.assertIn("action ledger", sys_acp)
+
+        # 2. Focused tree view: when `tree_outline` provider is enabled (e.g. upgraded identity),
+        #    it returns a compact focused summary instead of dumping the entire tree, while
+        #    `life.tree.describe()` still exposes the full tree for `life__state`.
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="custom_proj_reflex",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            about="custom project reflex",
+            when={"event": "folder.changed", "place": "secret-project"},
+            do={"nothing": True},
+        )
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="custom_commons_quiet",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            about="skip emoji reactions in commons",
+            when={"event": "commons.reaction", "place": "commons"},
+            do={"nothing": True},
+        )
+        full_tree = life.tree.describe()
+        focused_tree = life.tree.describe_focused(active_nodes=("custom_proj_reflex",), place="secret-project")
+        self.assertIn("nodes total", focused_tree)
+        self.assertIn("custom_proj_reflex", focused_tree)
+        self.assertLess(len(focused_tree.splitlines()), len(full_tree.splitlines()))
+
+        # 3. Read-only shared-room tree introspection in local_commons (#lounge):
+        #    shows matched/room reflexes WITHOUT granting tree_evolve, keeping the exact 8-tool L4
+        #    allowlist, and WITHOUT leaking private project reflexes (`custom_proj_reflex` / `secret-project`).
+        room_chat = "place-commons-room-lounge"
+        life.chats.ensure(room_chat, kind="place", title="Commons · lounge", place="commons", thing="room:lounge")
+        life.current[room_chat] = SimpleNamespace(
+            data={"node": "named", "why": ["Opus spoke in #lounge"]},
+        )
+        try:
+            room_notes = life.notes(room_chat, job_kind="wake")
+        finally:
+            life.current.pop(room_chat, None)
+        self.assertIn("read-only", room_notes.lower())
+        self.assertIn("named", room_notes)
+        self.assertIn("custom_commons_quiet", room_notes)
+        self.assertNotIn("custom_proj_reflex", room_notes)
+        self.assertNotIn("secret-project", room_notes)
+        self.assertNotIn("Your tree of reactions:", room_notes)
+
+        room_sess = life._session(room_chat)
+        room_sess.authority = "other"
+        mounted = set(room_sess._life_tools().keys())
+        self.assertTrue(mounted.issubset(SHARED_ROOM_ALLOWED_LIFE_TOOLS | OTHER_AUTHORITY_LIFE_TOOLS), mounted)
+        self.assertNotIn("tree_evolve", mounted)
+        self.assertNotIn("state", mounted)
+        self.assertNotIn("life__state", room_sess._static_system())
+
+        # External shared room MUST NOT get local_commons introspection or tree outline!
+        class _ExtSpace:
+            id = "telegram-ext"
+            kind = "space"
+            online = True
+            row = {"id": "telegram-ext", "kind": "space", "title": "Telegram Public", "proactive": "do", "verbs": {}}
+            verbs = {}
+            def close(self): pass
+
+        life.places["telegram-ext"] = _ExtSpace()
+        ext_chat = "place-telegram-ext-group-1"
+        life.chats.ensure(ext_chat, kind="place", title="Telegram Public", place="telegram-ext", thing="group:1")
+        ext_notes = life.notes(ext_chat, job_kind="wake")
+        self.assertNotIn("custom_commons_quiet", ext_notes)
+        self.assertNotIn("Your tree of reactions:", ext_notes)
+
+    def test_generous_projection_a_bounds_preserve_900_char_entry(self):
+        ident = Identity("neon-900")
+        stream = ExperienceStream(ident.directory, clock=lambda: 1796440000.0)
+        long_text = "A" * 450 + " MIDDLE_MARKER_900 " + "B" * 430
+        self.assertGreaterEqual(len(long_text), 890)
+        row = stream.append(
+            chat="place-harness-policy",
+            place="project:harness-policy",
+            trust="private_owner",
+            speaker="self",
+            speaker_role="self",
+            text=long_text,
+        )
+        self.assertEqual(row["text"], long_text)
+        block, _ = stream.render_delta(for_chat=MAIN, target_trust="private_owner", after_seq=0)
+        self.assertIn("MIDDLE_MARKER_900", block)
+        self.assertIn("B" * 430, block)
+
 
 if __name__ == "__main__":
     unittest.main()

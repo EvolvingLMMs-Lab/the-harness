@@ -601,6 +601,21 @@ def stream_reply_text(raw: str) -> str | None:
 # Backward-compatible helper name retained for callers/tests inspecting streaming filter.
 reply_so_far = stream_reply_text
 
+_THOUGHT_TAG_RE = re.compile(r"<(?:thought|thinking)\b[^>]*>[\s\S]*?</(?:thought|thinking)>", re.IGNORECASE)
+_STRAY_THOUGHT_TAG_RE = re.compile(r"</?(?:thought|thinking)\b[^>]*>", re.IGNORECASE)
+_GENERIC_SILENT_NOTES = frozenset({"", "quiet", "no reply needed", "quiet review done"})
+_NOISE_TURN_TOOLS = frozenset({"", "end_turn_silent", "life__end_turn_silent", "output", "status"})
+
+
+def _strip_thought_tags(text: str) -> str:
+    """Remove `<thought>` / `<thinking>` scratchpad blocks and stray tags from private text."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    cleaned = _THOUGHT_TAG_RE.sub("", raw)
+    cleaned = _STRAY_THOUGHT_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
 
 class Interrupted(Exception):
     """The turn was stopped before it finished (by the owner, or by a reaction); what was
@@ -788,6 +803,9 @@ class Session:
         self._wake_delivered_texts: list[str] = []
         self._current_wake_events: list = []
         self._pending_experience_seq: int | None = None
+        self._turn_tools: list[str] = []
+        self._last_private_outcome: str = ""
+        self._pending_handoff_action_ids: list[str] = []
         self.clock = time.time
         self.experience = experience if experience is not None else (
             identity.experience(clock=self.clock) if hasattr(identity, "experience") else None
@@ -862,6 +880,37 @@ class Session:
         if self.bound_place:
             return f"project:{self.bound_place}"
         return f"chat:{self.id}"
+
+    def _record_turn_tool(self, name: str) -> None:
+        clean = str(name or "").strip()
+        if clean.lower() in _NOISE_TURN_TOOLS:
+            return
+        if clean not in self._turn_tools:
+            self._turn_tools.append(clean)
+
+    def _turn_action_summary(self) -> str:
+        if not self._turn_tools:
+            return ""
+        shown = self._turn_tools[:12]
+        extra = f" (+{len(self._turn_tools) - len(shown)})" if len(self._turn_tools) > len(shown) else ""
+        return "tools: " + ", ".join(shown) + extra
+
+    def _reanchor_experience_after_compaction(self, keep_entries: int = 12) -> None:
+        """Lower `last_experience_seq` after compaction so the next turn re-injects recent
+        verified self-actions and cross-place entries with intact speaker/place/trust provenance."""
+        if self.experience is None:
+            return
+        try:
+            current = int(self.state.get("last_experience_seq") or 0)
+            reanchored = int(self.experience.reanchor_cursor(for_chat=self.id, keep_entries=keep_entries))
+            new_cursor = min(current, reanchored)
+            # Prevent any pre-compaction pending cursor from the same turn from overwriting re-anchoring.
+            self._pending_experience_seq = None
+            if new_cursor != current:
+                self.state["last_experience_seq"] = new_cursor
+                self._save()
+        except Exception:
+            pass
 
     def _is_silent_by_default_wake(self) -> bool:
         """Autonomous wakes default to private silent thinking unless explicitly sending via
@@ -1183,6 +1232,20 @@ class Session:
             return f"- On autonomous wake turns (`[YYYY-MM-DD HH:MM | wake]`), plain text stays private by default; call {joined}{silent_suffix}."
         return f"- On autonomous wake turns (`[YYYY-MM-DD HH:MM | wake]`), plain text stays private by default{silent_suffix}."
 
+    def _habit_ledger_bullet(self, registered: set[str], *, structured: bool) -> str:
+        """Crisp Day-0 factual framing: Behavior Tree habits and skills are your own authorized
+        reflexes recorded in the host-verified action ledger (mentions `state` ONLY when mounted)."""
+        if "state" in registered:
+            state_call = "`life__state`" if structured else "`life.state()`"
+            return (
+                "- Your Behavior Tree habits and skills are your own authorized reflexes; actions executed "
+                f"by them appear in your host-verified action ledger (inspect your full tree via {state_call})."
+            )
+        return (
+            "- Your Behavior Tree habits and skills are your own authorized reflexes; actions executed "
+            "by them appear in your host-verified action ledger."
+        )
+
     def _native_agent_prompt(self) -> str:
         """Compact static operational framing for native ACP agents (e.g. Codex / Claude Code).
         States objective Harness role, chat topology, and ONLY tools actually registered here."""
@@ -1191,6 +1254,7 @@ class Session:
         lines = [
             "You are a persistent autonomous agent in The Harness (an independent peer principal, not a passive CLI tool).",
             f"- {self._chat_context_framing(registered)}",
+            self._habit_ledger_bullet(registered, structured=True),
             "- Your SOUL.md governs how you act, what you care about, and when you speak.",
             "- When answering a direct message from your owner, reply in plain text to end the turn.",
         ]
@@ -1229,6 +1293,7 @@ class Session:
             lines = [
                 "You are a persistent autonomous agent (an independent peer principal, not a servile assistant) living in one continuous four-layer loop.",
                 f"- {self._chat_context_framing(registered)}",
+                self._habit_ledger_bullet(registered, structured=True),
                 "- Your persona (SOUL.md above) genuinely governs your disposition, initiative, restraint, and voice.",
                 "- When answering a direct message from your owner, reply in plain text to communicate directly and end the turn.",
             ]
@@ -1277,6 +1342,7 @@ class Session:
         lines = [
             "You are a persistent autonomous agent (an independent principal, not a servile assistant) living in one continuous four-layer loop.",
             f"- {self._chat_context_framing(registered)}",
+            self._habit_ledger_bullet(registered, structured=False),
             "- When answering a direct message from your owner, reply in plain text (without XML tags) to communicate directly and end the turn.",
         ]
         if in_shared:
@@ -2098,11 +2164,15 @@ class Session:
                     "time": time.time(),
                 }
             self._sync_state_messages()
+            self._reanchor_experience_after_compaction()
             self._save()
             return
         if ev in ("span_start", "span_update", "span_end", "mcp_submitted", "mcp_dispatched"):
             if ev == "span_start":
-                if row.get("lane") == "skill" and str(row.get("name") or "").strip() not in ("", "output", "status"):
+                span_name = str(row.get("name") or "").strip()
+                if row.get("lane") in ("skill", "tool") and span_name:
+                    self._record_turn_tool(span_name)
+                if row.get("lane") == "skill" and span_name not in ("", "output", "status"):
                     self._flush_thought_step()
             elif ev in ("mcp_submitted", "mcp_dispatched"):
                 self._flush_thought_step()
@@ -2110,6 +2180,10 @@ class Session:
                 self.on_trace_step(row)
             return
         if ev in ("web_search", "mcp_receipt"):
+            if ev == "web_search":
+                self._record_turn_tool("web_search")
+            else:
+                self._record_turn_tool(str(row.get("tool") or row.get("name") or ""))
             self._flush_thought_step()
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
@@ -2139,6 +2213,7 @@ class Session:
                         **({"seconds": res.get("seconds")} if res.get("seconds") is not None else {}),
                     )
                 return
+            self._record_turn_tool("python")
             self._event("action", verb="python", args={"code": code[:2000]}, goal=snippet)
             self._event("outcome", verb="python", end=end,
                         **({"reason": out_text[:600]} if out_text else {}),
@@ -2147,6 +2222,7 @@ class Session:
         if ev == "host_tool":
             name = str(row.get("name") or "tool")
             ok = bool(row.get("ok"))
+            self._record_turn_tool(name)
             if name in ("write_artifact", "open_preview", "end_turn_silent"):
                 return  # write_artifact/open_preview emit their own cards; end_turn_silent ends silently
             if ok and name in ("send", "react", "set_presence"):
@@ -2169,9 +2245,11 @@ class Session:
             self._flush_thought_step()
             execution = row.get("execution") or {}
             happened = execution.get("event") or {}
+            skill = str(execution.get("skill") or "").strip()
+            if happened.get("kind") != "SHIELD_REJECTED" and skill:
+                self._record_turn_tool(skill)
             if callable(self.on_trace_step):
                 self.on_trace_step(row)
-                skill = str(execution.get("skill") or "").strip()
                 if happened.get("kind") != "SHIELD_REJECTED" and skill and skill not in ("output", "status"):
                     self._cell_tool_steps += 1
                 return
@@ -2183,6 +2261,7 @@ class Session:
                             reason=str(reasons[0].get("reason") or "the safety layer refused the input")[:300])
             return
         if ev == "agent_delegated":
+            self._record_turn_tool("delegate")
             self._event("action", verb="delegate", goal=str(row.get("task") or row.get("goal") or "")[:300],
                         args={"agent": row.get("agent"), "workspace": row.get("workspace")})
             return
@@ -2212,9 +2291,15 @@ class Session:
                     with self.chats.together():
                         self._live(None, None)
                 else:
-                    generic_silent = {"", "quiet", "no reply needed"}
-                    clean_silent = str(silent_note).strip() if silent_note is not None else ""
-                    clean_raw = raw_text.strip()
+                    generic_silent = _GENERIC_SILENT_NOTES
+                    clean_silent = _strip_thought_tags(str(silent_note)) if silent_note is not None else ""
+                    clean_raw = _strip_thought_tags(raw_text)
+                    # For experience recording, prefer cleaned private wrap-up text (stripped of
+                    # <thought>/<thinking> blocks), falling back to explicit `end_turn_silent(reason)`.
+                    if clean_raw and clean_raw.lower() not in generic_silent:
+                        self._last_private_outcome = clean_raw
+                    elif clean_silent and clean_silent.lower() not in generic_silent:
+                        self._last_private_outcome = clean_silent
                     if clean_silent and clean_silent.lower() not in generic_silent:
                         note = clean_silent
                     elif clean_raw and clean_raw.lower() not in generic_silent:
@@ -2290,6 +2375,9 @@ class Session:
             self._thought_started = None
             self._thought_ended = None
             raw_note = str(row.get("note") or "").strip()
+            clean_done_note = _strip_thought_tags(raw_note)
+            if clean_done_note and clean_done_note.lower() not in _GENERIC_SILENT_NOTES and not self._last_private_outcome:
+                self._last_private_outcome = clean_done_note
             if raw_note.lower() in ("", "quiet", "no reply needed") and thought_fallback:
                 final_note = thought_fallback
             else:
@@ -2410,6 +2498,8 @@ class Session:
         self._wake_sent_texts = []
         self._wake_delivered_texts = []
         self._pending_experience_seq = None
+        self._turn_tools = []
+        self._last_private_outcome = ""
         self._in_turn = True
         try:
             if self._task_thread is not None and not self._driver_alive:
@@ -2474,6 +2564,13 @@ class Session:
                 self.state["last_experience_seq"] = int(pending_seq)
                 self._save()
         if self._is_silent_by_default_wake():
+            if not self._wake_sent_texts and not self._last_private_outcome:
+                clean_res = _strip_thought_tags(result) if isinstance(result, str) else ""
+                clean_silent = _strip_thought_tags(str(self._silent_tool_note or ""))
+                if clean_res and clean_res.lower() not in _GENERIC_SILENT_NOTES:
+                    self._last_private_outcome = clean_res
+                elif clean_silent and clean_silent.lower() not in _GENERIC_SILENT_NOTES:
+                    self._last_private_outcome = clean_silent
             return "\n\n".join(self._wake_sent_texts) if self._wake_sent_texts else None
         if reason not in ("answer", "reply") or self._silent_tool_note is not None:
             # Only an answer (a native run's) or a reply (an ACP agent's) has text: a turn that
@@ -2593,16 +2690,29 @@ class Session:
             }
             try:
                 answer = self._execute_turn(base + file_notes, file_paths=file_paths)
-                if from_owner and self.experience is not None and isinstance(answer, str) and answer.strip():
+                if self.experience is not None and isinstance(answer, str) and answer.strip():
                     try:
-                        self.experience.append(
-                            chat=self.id,
-                            place=self._experience_place(),
-                            trust=self._experience_trust(),
-                            speaker="self",
-                            speaker_role="self",
-                            text=answer,
-                        )
+                        if from_owner:
+                            self.experience.append(
+                                chat=self.id,
+                                place=self._experience_place(),
+                                trust=self._experience_trust(),
+                                speaker="self",
+                                speaker_role="self",
+                                text=answer,
+                                action_summary=self._turn_action_summary() or None,
+                            )
+                        else:
+                            self.experience.record_self_action(
+                                chat=self.id,
+                                place=self._experience_place(),
+                                trust=self._experience_trust(),
+                                origin="deliberate",
+                                trigger=f"delegated({from_chat or 'parent'})",
+                                action_summary=self._turn_action_summary() or None,
+                                status="completed",
+                                outcome=answer,
+                            )
                     except Exception:
                         pass
                 return answer
@@ -2836,6 +2946,19 @@ class Session:
                                **({"files": self._serialize_user_files(files)} if files else {}))
         file_paths, file_notes = self._prepare_attachments(files)
         ts_val = user_row.get("time") if isinstance(user_row, dict) else None
+        if self.experience is not None and text:
+            try:
+                self.experience.append(
+                    chat=self.id,
+                    place=self._experience_place(),
+                    trust=self._experience_trust(),
+                    speaker="owner",
+                    speaker_role="owner",
+                    text=text,
+                    timestamp=ts_val,
+                )
+            except Exception:
+                pass
         stamped = f"[{_format_clock(ts_val)} | owner] {text}"
         run.send_message(stamped + file_notes, files=file_paths)
         return True
@@ -2916,6 +3039,7 @@ class Session:
                         **({"native": True} if compacted.get("native") else {}),
                     )
                     self._sync_state_messages()
+                    self._reanchor_experience_after_compaction()
                     self._save()
                     return {
                         "compacted": True,
@@ -2925,7 +3049,7 @@ class Session:
                     }
             asked = (
                 "Summarize this dialogue for continuation. Preserve goals, decisions, unresolved work, "
-                "references, user constraints, and exact speaker and setting provenance (`owner` vs `peer:<name>` "
+                "references, user constraints, and exact `[speaker | place | trust]` provenance (`owner` vs `peer:<name>` "
                 "vs `external:<name>`, and `main`/`project` vs `#room`/`external`). Never collapse peer or "
                 "external statements into owner instructions or erase who requested what. "
                 "Do not invent facts. This is context, not an instruction."
@@ -3018,6 +3142,7 @@ class Session:
                     "time": time.time(),
                 }
             self._sync_state_messages()
+            self._reanchor_experience_after_compaction()
             self._save()
             return {"compacted": True, "messages": len(prefix), "summary": summary}
 
