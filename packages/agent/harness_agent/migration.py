@@ -200,6 +200,20 @@ def _known_trace_facts(identity_dir: Path) -> set[str]:
     return facts
 
 
+def _backup_is_verified(backup_dir: Path, meta: dict[str, Any]) -> bool:
+    """Read-only SHA-256 integrity check for a backup directory and its manifest."""
+    files_map = meta.get("files")
+    if not isinstance(files_map, dict) or not files_map:
+        return False
+    for rel, expected_sha in files_map.items():
+        if not isinstance(rel, str) or not isinstance(expected_sha, str) or not expected_sha:
+            return False
+        src = backup_dir / "files" / rel
+        if not src.is_file() or _file_sha256(src) != expected_sha:
+            return False
+    return True
+
+
 def _list_backups(identity_dir: Path) -> list[dict[str, Any]]:
     broot = identity_dir / "backups"
     if not broot.is_dir():
@@ -221,8 +235,41 @@ def _list_backups(identity_dir: Path) -> list[dict[str, Any]]:
                 "created_at": meta.get("created_at"),
                 "git_tag": meta.get("git_tag"),
                 "file_count": len(meta.get("files") or {}),
+                "verified": _backup_is_verified(p, meta),
             })
     return out
+
+
+def pending_upgrade_remediation(
+    identity_dir: Path,
+    *,
+    identity_id: str | None = None,
+    backups: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """Build read-only remediation guidance for an interrupted/unrecoverable pending upgrade.
+    Always guides restoring from a SHA-256-verified complete backup; never suggests bare-deleting
+    `.upgrade-pending.json` before recovery."""
+    ident_name = str(identity_id or identity_dir.name)
+    all_backups = backups if backups is not None else _list_backups(identity_dir)
+    verified = [b["backup_id"] for b in all_backups if b.get("verified")]
+    steps: list[str] = []
+    if verified:
+        latest = verified[-1]
+        steps.append(
+            f"Restore from verified complete backup {latest!r}: "
+            f"the-harness agent upgrade --identity {ident_name} --rollback {latest} --force"
+        )
+    else:
+        steps.append(
+            f"Verify backup archives under {identity_dir / 'backups'} or pre-upgrade Git tags "
+            f"(git -C {identity_dir / 'tree'} tag -l 'backup/*') and restore a complete verified backup "
+            f"via: the-harness agent upgrade --identity {ident_name} --rollback <BACKUP_ID> --force"
+        )
+    steps.append(
+        "Keep .upgrade-pending.json intact until restoration from a SHA-256-verified complete backup "
+        "finishes so a partially migrated tree is never loaded."
+    )
+    return steps
 
 
 def _detect_plane_conflicts(nodes: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -467,16 +514,42 @@ def _check_render_parity(identity, after_tree: Tree) -> tuple[bool, list[str]]:
 
 
 def doctor(identity) -> dict[str, Any]:
-    """Read-only self-check of an identity's Behavior Tree & state schema health (SSOT).
+    """Strictly read-only self-check of an identity's Behavior Tree & state schema health (SSOT).
 
-    Holds `tree_migration_lock` across recovery + tree load so a concurrent `upgrade()`
-    can never race `doctor()` and a corrupt/unrecoverable pending upgrade fails closed."""
+    Holds `tree_migration_lock` across pending-marker inspection and tree load so a concurrent
+    `upgrade()` can never race `doctor()`. Never mutates `.upgrade-pending.json` or any tree file;
+    when an interrupted/corrupt pending upgrade is detected, returns structured diagnostics with
+    `status='upgrade_interrupted'`, `ok=False`, and verified-backup recovery guidance (M3)."""
+    pending_path = identity.directory / _UPGRADE_PENDING_NAME
+    pending_upgrade = False
+    pending_recoverable = False
+    pending_backup_id: str | None = None
+    pending_err: str | None = None
+    load_err: str | None = None
+
     with tree_migration_lock(identity.directory):
-        _recover_pending_upgrade_locked(identity.directory)
+        if pending_path.is_file():
+            pending_upgrade = True
+            try:
+                info = _inspect_pending_upgrade_locked(identity.directory)
+                if info is not None:
+                    pending_recoverable = True
+                    pending_backup_id = str(info[0].get("backup_id") or info[2].get("backup_id") or "")
+            except RuntimeError as exc:
+                pending_err = str(exc)
+
         tree_dir = identity.directory / "tree"
-        manifest, nodes = load_nodes_from_dir(tree_dir) if tree_dir.is_dir() else ({"format": 0, "root": "root"}, {})
+        manifest: dict[str, Any] = {"format": 0, "root": "root"}
+        nodes: dict[str, dict[str, Any]] = {}
+        if tree_dir.is_dir():
+            try:
+                manifest, nodes = load_nodes_from_dir(tree_dir)
+            except Exception as exc:
+                load_err = str(exc)
         git_repo = TreeGitRepo(tree_dir)
         git_status = git_repo.status() if tree_dir.is_dir() else {"git": False, "clean": True, "dirty": []}
+        backups = _list_backups(identity.directory)
+        exp_epoch = ExperienceStream(identity.directory).epoch()
 
     planes = {p: (p in nodes) for p in REQUIRED_PLANES}
     missing_planes = [p for p in REQUIRED_PLANES if p not in nodes]
@@ -490,6 +563,16 @@ def doctor(identity) -> dict[str, Any]:
     legacy_learning = sorted(n for n in ("learning_evolution", "dreaming", "quiet_review") if n in nodes)
 
     issues: list[str] = []
+    if pending_upgrade:
+        if pending_err:
+            issues.append(f"Interrupted upgrade cannot be auto-recovered: {pending_err}")
+        else:
+            issues.append(
+                f"Interrupted upgrade marker present (recoverable backup {pending_backup_id!r}); "
+                "tree was not modified by read-only doctor"
+            )
+    if load_err:
+        issues.append(f"Failed to parse tree files: {load_err}")
     if not tree_dir.is_dir() or not nodes:
         issues.append("Behavior Tree directory not initialized")
     if missing_planes:
@@ -504,14 +587,24 @@ def doctor(identity) -> dict[str, Any]:
         issues.append("Behavior Tree git worktree has uncommitted changes")
 
     has_name_collision = any(c.get("reason") == "name_collision" for c in plane_conflicts)
-    if not nodes or not git_status.get("clean", True) or has_name_collision:
+    if pending_upgrade:
+        status = "upgrade_interrupted"
+    elif not nodes or not git_status.get("clean", True) or has_name_collision or load_err:
         status = "needs_attention"
     elif missing_planes or missing_nodes or misplaced_context:
         status = "upgrade_available"
     else:
         status = "current"
 
+    verified_backups = [b["backup_id"] for b in backups if b.get("verified")]
+    remediation = (
+        pending_upgrade_remediation(identity.directory, identity_id=identity.id, backups=backups)
+        if pending_upgrade
+        else []
+    )
+
     return {
+        "ok": not pending_upgrade,
         "identity": identity.id,
         "schema_version": SCHEMA_VERSION,
         "status": status,
@@ -528,8 +621,15 @@ def doctor(identity) -> dict[str, Any]:
         "custom_node_count": len(custom_names),
         "custom_nodes": custom_names,
         "ambiguous_selector_nodes": ambiguous_selectors,
-        "experience_epoch": ExperienceStream(identity.directory).epoch(),
-        "backups": _list_backups(identity.directory),
+        "experience_epoch": exp_epoch,
+        "backups": backups,
+        "verified_backups": verified_backups,
+        "pending_upgrade": pending_upgrade,
+        **({"pending_recoverable": pending_recoverable} if pending_upgrade else {}),
+        **({"pending_marker": str(pending_path)} if pending_upgrade else {}),
+        **({"pending_backup_id": pending_backup_id} if pending_backup_id else {}),
+        **({"pending_upgrade_error": pending_err} if pending_err else {}),
+        **({"remediation": remediation} if remediation else {}),
         "issues": issues,
     }
 
@@ -593,6 +693,69 @@ def _snapshot_rollback_target_hashes(
     return hashes
 
 
+def _inspect_pending_upgrade_locked(
+    identity_dir: Path,
+) -> tuple[dict[str, Any], Path, dict[str, Any], dict[str, str]] | None:
+    """Read-only validation of `.upgrade-pending.json` and its backup archive (caller MUST hold
+    `tree_migration_lock(identity_dir)`).
+
+    - Returns `None` if `.upgrade-pending.json` does not exist.
+    - Never mutates `.upgrade-pending.json` or any tree file.
+    - Raises `RuntimeError` with verified-backup recovery guidance when the marker, backup dir,
+      manifest, or any backed-up file fails validation."""
+    pending_path = identity_dir / _UPGRADE_PENDING_NAME
+    if not pending_path.is_file():
+        return None
+    hint = (
+        f"run `the-harness agent doctor --identity {identity_dir.name}` and restore from a "
+        "SHA-256-verified complete backup (`--rollback <BACKUP_ID> --force`); keep the marker intact until restored"
+    )
+    try:
+        marker = json.loads(pending_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError(
+            f"corrupt pending upgrade marker at {pending_path}: {exc}; {hint}"
+        ) from exc
+    if not isinstance(marker, dict):
+        raise RuntimeError(
+            f"corrupt pending upgrade marker at {pending_path}: expected JSON object; {hint}"
+        )
+    backup_id = str(marker.get("backup_id") or "").strip()
+    backup_dir_raw = str(marker.get("backup_dir") or "").strip()
+    if not backup_id and not backup_dir_raw:
+        raise RuntimeError(
+            f"corrupt pending upgrade marker at {pending_path}: missing backup_id and backup_dir; {hint}"
+        )
+    backup_dir = Path(backup_dir_raw) if backup_dir_raw else (identity_dir / "backups" / f"upgrade-{backup_id}")
+    manifest_path = backup_dir / "manifest.json"
+    if not backup_dir.is_dir() or not manifest_path.is_file():
+        raise RuntimeError(
+            f"missing upgrade backup manifest at {manifest_path} for pending upgrade {backup_id!r}; {hint}"
+        )
+    try:
+        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError(
+            f"corrupt upgrade backup manifest at {manifest_path}: {exc}; {hint}"
+        ) from exc
+    if not isinstance(meta, dict):
+        raise RuntimeError(
+            f"corrupt upgrade backup manifest at {manifest_path}: expected JSON object; {hint}"
+        )
+    files_map = meta.get("files")
+    if not isinstance(files_map, dict) or not files_map:
+        raise RuntimeError(
+            f"empty or invalid files map in upgrade backup manifest {manifest_path}; {hint}"
+        )
+    for rel, expected_sha in files_map.items():
+        src = backup_dir / "files" / rel
+        if not src.is_file() or _file_sha256(src) != expected_sha:
+            raise RuntimeError(
+                f"upgrade backup integrity check failed for {rel!r} in {backup_dir}; {hint}"
+            )
+    return marker, backup_dir, meta, files_map
+
+
 def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None:
     """Fail-closed crash recovery (caller MUST hold `tree_migration_lock(identity_dir)`).
 
@@ -603,56 +766,12 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
       silently load a potentially torn tree (Astra seq 771 #2).
     - Only unlinks `.upgrade-pending.json` AFTER Git reset + full SHA-256-verified file restore
       and `git update-index` all succeed."""
-    pending_path = identity_dir / _UPGRADE_PENDING_NAME
-    if not pending_path.is_file():
+    inspected = _inspect_pending_upgrade_locked(identity_dir)
+    if inspected is None:
         return None
-    try:
-        marker = json.loads(pending_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise RuntimeError(
-            f"corrupt pending upgrade marker at {pending_path}: {exc}; "
-            f"marker preserved — inspect backups/ before loading tree"
-        ) from exc
-    if not isinstance(marker, dict):
-        raise RuntimeError(
-            f"corrupt pending upgrade marker at {pending_path}: expected JSON object; "
-            f"marker preserved — inspect backups/ before loading tree"
-        )
+    marker, backup_dir, meta, files_map = inspected
+    pending_path = identity_dir / _UPGRADE_PENDING_NAME
     backup_id = str(marker.get("backup_id") or "").strip()
-    backup_dir_raw = str(marker.get("backup_dir") or "").strip()
-    if not backup_id and not backup_dir_raw:
-        raise RuntimeError(
-            f"corrupt pending upgrade marker at {pending_path}: missing backup_id and backup_dir; "
-            f"marker preserved"
-        )
-    backup_dir = Path(backup_dir_raw) if backup_dir_raw else (identity_dir / "backups" / f"upgrade-{backup_id}")
-    manifest_path = backup_dir / "manifest.json"
-    if not backup_dir.is_dir() or not manifest_path.is_file():
-        raise RuntimeError(
-            f"missing upgrade backup manifest at {manifest_path} for pending upgrade {backup_id!r}; "
-            f"marker preserved — cannot safely recover torn tree"
-        )
-    try:
-        meta = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise RuntimeError(
-            f"corrupt upgrade backup manifest at {manifest_path}: {exc}; marker preserved"
-        ) from exc
-    if not isinstance(meta, dict):
-        raise RuntimeError(
-            f"corrupt upgrade backup manifest at {manifest_path}: expected JSON object; marker preserved"
-        )
-    files_map = meta.get("files")
-    if not isinstance(files_map, dict) or not files_map:
-        raise RuntimeError(
-            f"empty or invalid files map in upgrade backup manifest {manifest_path}; marker preserved"
-        )
-    for rel, expected_sha in files_map.items():
-        src = backup_dir / "files" / rel
-        if not src.is_file() or _file_sha256(src) != expected_sha:
-            raise RuntimeError(
-                f"upgrade backup integrity check failed for {rel!r} in {backup_dir}; marker preserved"
-            )
 
     tree_dir = identity_dir / "tree"
     git_repo = TreeGitRepo(tree_dir)
@@ -1059,17 +1178,22 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
         raise ValueError(f"backup {clean_id!r} not found")
 
     with tree_migration_lock(identity.directory):
-        _recover_pending_upgrade_locked(identity.directory)
         meta = json.loads(manifest_path.read_text(encoding="utf-8"))
         files_map = meta.get("files") or {}
         if not isinstance(files_map, dict) or not files_map:
             raise ValueError(f"backup {clean_id!r} manifest is empty or corrupt")
 
-        # Verify backup archive integrity BEFORE touching live files.
+        # Verify target backup archive SHA-256 integrity BEFORE touching any live file or marker.
         for rel, expected_sha in files_map.items():
             src = backup_dir / "files" / rel
             if not src.is_file() or _file_sha256(src) != expected_sha:
                 raise ValueError(f"backup integrity check failed for {rel!r}")
+
+        # Without --force, fail closed if `.upgrade-pending.json` cannot be recovered automatically.
+        # With --force, the explicitly chosen target backup above is already 100% SHA-256-verified,
+        # allowing safe CLI recovery from a corrupt/unrecoverable `.upgrade-pending.json` (M3).
+        if not force:
+            _recover_pending_upgrade_locked(identity.directory)
 
         tree_dir = identity.directory / "tree"
         git_tag = meta.get("git_tag")

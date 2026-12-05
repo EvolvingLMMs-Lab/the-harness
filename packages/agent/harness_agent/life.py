@@ -7466,7 +7466,7 @@ class Life:
                 places=places_map,
                 origin={"chat": chat, "time": self.clock(), "by": origin_by},
             )
-        except (ValueError, TypeError) as error:
+        except (ValueError, TypeError, RuntimeError) as error:
             if authority not in ("owner", "own"):
                 return {"error": str(error)}
             return {"error": str(error), **self._tree_error_hints()}

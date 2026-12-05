@@ -967,6 +967,7 @@ class Tree:
         self._running: set[str] = set()
         self._cooldowns: dict[tuple[str, str], float] = {}
         self._batch_depth = 0
+        self._mutation_depth = 0
         self._batch_paths: set[str] = set()
         self._batch_messages: list[str] = []
         self._batch_author = "agent"
@@ -974,22 +975,23 @@ class Tree:
         self.git = TreeGitRepo(self.repo_dir)
 
         with tree_migration_lock(identity.directory):
-            if (identity.directory / ".upgrade-pending.json").is_file():
-                from .migration import _recover_pending_upgrade_locked
+            with self._lock:
+                if (identity.directory / ".upgrade-pending.json").is_file():
+                    from .migration import _recover_pending_upgrade_locked
 
-                _recover_pending_upgrade_locked(identity.directory)
-            fresh = not (self.repo_dir / "manifest.json").exists()
-            if fresh:
-                init_tree_repo(self.repo_dir, initial_branch=initial_branch)
-            self._stats: dict[str, dict[str, Any]] = self._load_stats()
-            self._reload_from_disk()
-            self._seed_missing_situation_cooldowns()
-            if fresh and self.legacy_path.exists():
-                legacy = read(self.legacy_path, None)
-                if isinstance(legacy, dict) and legacy.get("nodes"):
-                    self._migrate_legacy(legacy)
-            elif not fresh:
-                self._upgrade_legacy_control_nodes()
+                    _recover_pending_upgrade_locked(identity.directory)
+                fresh = not (self.repo_dir / "manifest.json").exists()
+                if fresh:
+                    init_tree_repo(self.repo_dir, initial_branch=initial_branch)
+                self._stats: dict[str, dict[str, Any]] = self._load_stats()
+                self._reload_from_disk()
+                self._seed_missing_situation_cooldowns()
+                if fresh and self.legacy_path.exists():
+                    legacy = read(self.legacy_path, None)
+                    if isinstance(legacy, dict) and legacy.get("nodes"):
+                        self._migrate_legacy(legacy)
+                elif not fresh:
+                    self._upgrade_legacy_control_nodes()
 
     def clone_memory(self) -> "Tree":
         """Return a pure in-memory clone of this Behavior Tree for zero-side-effect
@@ -1005,6 +1007,7 @@ class Tree:
             clone._running = set()
             clone._cooldowns = {}
             clone._batch_depth = 0
+            clone._mutation_depth = 0
             clone._batch_paths = set()
             clone._batch_messages = []
             clone._batch_author = "agent"
@@ -1153,32 +1156,54 @@ class Tree:
 
     def _reload_from_disk(self) -> None:
         if getattr(self, "_in_memory", False):
-            merged = [self._merge_runtime_view(n) for n in self._mem_nodes.values()]
-            self.data = {
-                "format": FORMAT,
-                "root": self._manifest.get("root", "root"),
-                "branch": self.data.get("branch", "main"),
-                "head": self.data.get("head", ""),
-                "nodes": merged,
-            }
-            self._build()
+            with self._lock:
+                merged = [self._merge_runtime_view(n) for n in self._mem_nodes.values()]
+                self.data = {
+                    "format": FORMAT,
+                    "root": self._manifest.get("root", "root"),
+                    "branch": self.data.get("branch", "main"),
+                    "head": self.data.get("head", ""),
+                    "nodes": merged,
+                }
+                self._build()
             return
         with tree_migration_lock(self.identity.directory):
-            if (self.identity.directory / ".upgrade-pending.json").is_file():
-                from .migration import _recover_pending_upgrade_locked
+            with self._lock:
+                if (self.identity.directory / ".upgrade-pending.json").is_file():
+                    from .migration import _recover_pending_upgrade_locked
 
-                _recover_pending_upgrade_locked(self.identity.directory)
-            manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
-            self._manifest = manifest
-            merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
-            self.data = {
-                "format": FORMAT,
-                "root": manifest.get("root", "root"),
-                "branch": self.git.current_branch(),
-                "head": self.git.head_sha(),
-                "nodes": merged,
-            }
-        self._build()
+                    _recover_pending_upgrade_locked(self.identity.directory)
+                manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
+                self._manifest = manifest
+                merged = [self._merge_runtime_view(n) for n in raw_nodes.values()]
+                self.data = {
+                    "format": FORMAT,
+                    "root": manifest.get("root", "root"),
+                    "branch": self.git.current_branch(),
+                    "head": self.git.head_sha(),
+                    "nodes": merged,
+                }
+                self._build()
+
+    @contextmanager
+    def _mutation_lock(self, *, sync_disk: bool = True):
+        """Acquire the global Behavior Tree lock hierarchy (`tree_migration_lock` -> `self._lock`)
+        and reload the latest on-disk state once at the outermost mutation entry so concurrent
+        upgrades, rollbacks, or peer-process edits are never silently overwritten."""
+        if getattr(self, "_in_memory", False):
+            with self._lock:
+                yield
+            return
+        with tree_migration_lock(self.identity.directory):
+            with self._lock:
+                is_outer = self._mutation_depth == 0
+                self._mutation_depth += 1
+                try:
+                    if is_outer and sync_disk and self._batch_depth == 0:
+                        self._reload_from_disk()
+                    yield
+                finally:
+                    self._mutation_depth -= 1
 
     def _validate_loaded_nodes(self, nodes: dict[str, dict[str, Any]]) -> None:
         validate_tree_invariants(nodes, authority="git")
@@ -1188,7 +1213,7 @@ class Tree:
         """Group multiple tree mutations into a single atomic native Git commit.
         Every operation inside the batch still enforces `validate_tree_invariants`
         immediately; if any operation raises, the entire batch rolls back cleanly."""
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             self._batch_depth += 1
             if self._batch_depth == 1:
                 self._batch_paths.clear()
@@ -1221,33 +1246,53 @@ class Tree:
 
     def _commit_nodes(self, message: str, *, author: str = "agent", changed: list[dict[str, Any]] | None = None, removed: list[str] | None = None) -> str:
         """Write only touched node files and create one atomic native Git commit (or defer
-        inside `with tree.batch():`)."""
+        inside `with tree.batch():`). Holds `tree_migration_lock` and rejects stale writes
+        if on-disk HEAD or branch diverged concurrently."""
         if getattr(self, "_in_memory", False):
+            with self._lock:
+                if changed:
+                    for node in changed:
+                        self._mem_nodes[node["name"]] = _canonical_node_payload(node)
+                if removed:
+                    for name in removed:
+                        self._mem_nodes.pop(name, None)
+                return self.data.get("head", "")
+        with self._mutation_lock(sync_disk=False):
+            if (self.identity.directory / ".upgrade-pending.json").is_file():
+                from .migration import _recover_pending_upgrade_locked
+
+                _recover_pending_upgrade_locked(self.identity.directory)
+            if self._batch_depth == 0:
+                disk_head = self.git.head_sha()
+                mem_head = str(self.data.get("head") or "")
+                disk_branch = self.git.current_branch()
+                mem_branch = str(self.data.get("branch") or "")
+                if (mem_head and disk_head and disk_head != mem_head) or (
+                    mem_branch and disk_branch and disk_branch != mem_branch
+                ):
+                    raise ValueError(
+                        f"tree conflict: on-disk tree changed concurrently "
+                        f"({mem_branch}@{mem_head[:10]} -> {disk_branch}@{disk_head[:10]}); "
+                        "reload and retry"
+                    )
+            paths: list[str] = []
             if changed:
+                self._restart_changed_records(changed)
                 for node in changed:
-                    self._mem_nodes[node["name"]] = _canonical_node_payload(node)
+                    write_node_file(self.repo_dir, node)
+                    paths.append(f"nodes/{_node_filename(node['name'])}")
             if removed:
                 for name in removed:
-                    self._mem_nodes.pop(name, None)
-            return self.data.get("head", "")
-        paths: list[str] = []
-        if changed:
-            self._restart_changed_records(changed)
-            for node in changed:
-                write_node_file(self.repo_dir, node)
-                paths.append(f"nodes/{_node_filename(node['name'])}")
-        if removed:
-            for name in removed:
-                remove_node_file(self.repo_dir, name)
-                paths.append(f"nodes/{_node_filename(name)}")
-        if self._batch_depth > 0:
-            self._batch_paths.update(paths)
-            self._batch_messages.append(message)
-            return self.data.get("head", "")
-        sha = self.git.commit_all(message, author=author, paths=paths or None)
-        self.data["branch"] = self.git.current_branch()
-        self.data["head"] = sha
-        return sha
+                    remove_node_file(self.repo_dir, name)
+                    paths.append(f"nodes/{_node_filename(name)}")
+            if self._batch_depth > 0:
+                self._batch_paths.update(paths)
+                self._batch_messages.append(message)
+                return self.data.get("head", "")
+            sha = self.git.commit_all(message, author=author, paths=paths or None)
+            self.data["branch"] = self.git.current_branch()
+            self.data["head"] = sha
+            return sha
 
     def _migrate_legacy(self, old: dict[str, Any]) -> None:
         """Migrate Format 1..7 `reactions.json` into the Format 8 Git repository without losing
@@ -2267,7 +2312,7 @@ class Tree:
     def counted(self, name: str, done: bool) -> bool:
         """Record execution outcome in `tree-stats.json`; auto-demote failing non-seed soft nodes
         (`_keeps_failing`) via an explicit Git commit."""
-        demoted = False
+        should_demote = False
         with self._lock:
             node = self.node(name)
             if node is None:
@@ -2287,21 +2332,38 @@ class Tree:
                 and name not in SEED_NODE_NAMES
                 and not is_owner
                 and node.get("enabled", True)
+                and self._keeps_failing(name)
             ):
-                if self._keeps_failing(name):
-                    node["enabled"] = False
-                    st["evidence"] = "proposed"
-                    node["evidence"] = "proposed"
-                    demoted = True
-                    self._commit_nodes(f"auto-demote failing node {name}", author="system", changed=[node])
-                    self._build()
+                should_demote = True
+            else:
+                self._save_stats()
+        if not should_demote:
+            return False
+        demoted = False
+        with self._mutation_lock(sync_disk=True):
+            node = self.node(name)
+            if (
+                node is not None
+                and node.get("invariant") == "soft"
+                and name not in SEED_NODE_NAMES
+                and (node.get("origin") or {}).get("by") != "owner"
+                and node.get("enabled", True)
+                and self._keeps_failing(name)
+            ):
+                st = self._node_stats(name)
+                node["enabled"] = False
+                st["evidence"] = "proposed"
+                node["evidence"] = "proposed"
+                demoted = True
+                self._commit_nodes(f"auto-demote failing node {name}", author="system", changed=[node])
+                self._reload_from_disk()
             self._save_stats()
         return demoted
 
     def audit(self) -> dict[str, list[str]]:
         """Consolidation health audit: promote effective nodes in telemetry and auto-demote failing ones."""
         promoted, demoted = [], []
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             demoted_nodes: list[dict[str, Any]] = []
             stats_changed = False
             for node in self.data["nodes"]:
@@ -2338,7 +2400,7 @@ class Tree:
                     author="system",
                     changed=demoted_nodes,
                 )
-                self._build()
+                self._reload_from_disk()
         return {"promoted": promoted, "demoted": demoted}
 
     def set_evidence(self, name: str, evidence: str) -> None:
@@ -2745,7 +2807,7 @@ class Tree:
             raise ValueError(f"unknown tree_evolve op {op!r}")
         eff_parent = parent if parent is not None else under
 
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             if op == "batch":
                 return self._evolve_batch(ops or [], authority=authority, skills=skills, origin=origin)
             if op == "wrap":
@@ -2854,7 +2916,7 @@ class Tree:
     ) -> dict[str, Any]:
         """Add any Standard Behavior Tree node under `parent` (alias `under`), validating all
         invariants and creating one atomic native Git commit."""
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             if not isinstance(name, str) or not name.strip() or len(name) > 80:
                 raise ValueError("a node's name is 1-80 characters")
             if invariant not in INVARIANTS:
@@ -2919,7 +2981,7 @@ class Tree:
     ) -> dict[str, Any]:
         """Wrap an existing `soft` node `target` in-place inside a new composite container
         `wrapper_name`, allowing any leaf to organically split into a deep semantic subtree."""
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             tgt = self.node(target)
             if tgt is None:
                 raise ValueError(f"no node {target!r} to wrap")
@@ -2986,7 +3048,7 @@ class Tree:
         authority: str = "owner",
     ) -> dict[str, Any]:
         """Reparent and/or reorder a `soft` node via fractional `order` (touches 1 file)."""
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             node = self.node(name)
             if node is None:
                 raise ValueError(f"no node {name!r}")
@@ -3026,7 +3088,7 @@ class Tree:
         authority: str = "owner",
     ) -> dict[str, Any]:
         """Update a node's description, condition, action, composite kind, or decorator."""
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             node = self.node(name)
             if node is None:
                 raise ValueError(f"no node {name!r}")
@@ -3072,7 +3134,7 @@ class Tree:
             return self.node(name)
 
     def enable(self, name: str, on: bool = True, *, authority: str = "owner") -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             node = self.node(name)
             if node is None:
                 raise ValueError(f"no node {name!r}")
@@ -3091,7 +3153,7 @@ class Tree:
             return self.node(name)
 
     def remove(self, name: str, *, authority: str = "owner") -> None:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             node = self.node(name)
             if node is None:
                 raise ValueError(f"no node {name!r}")
@@ -3125,52 +3187,52 @@ class Tree:
             return self.git.diff(ref_a, ref_b)
 
     def git_branch(self, name: str, *, start_point: str | None = None, delete: bool = False) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             return self.git.branch(name, start_point=start_point, delete=delete)
 
     def git_checkout(self, ref: str, *, create: bool = False, start_point: str | None = None) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.checkout(ref, create=create, start_point=start_point, validator=self._validate_loaded_nodes)
             self._reload_from_disk()
             return out
 
     def git_merge(self, source_ref: str, *, strategy_option: str | None = None) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.merge(source_ref, strategy_option=strategy_option, validator=self._validate_loaded_nodes)
             if out.get("ok"):
                 self._reload_from_disk()
             return out
 
     def git_rebase(self, onto_ref: str) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.rebase(onto_ref, validator=self._validate_loaded_nodes)
             if out.get("ok"):
                 self._reload_from_disk()
             return out
 
     def git_cherry_pick(self, commit_ref: str) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.cherry_pick(commit_ref, validator=self._validate_loaded_nodes)
             if out.get("ok"):
                 self._reload_from_disk()
             return out
 
     def git_revert(self, commit_ref: str) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.revert(commit_ref, validator=self._validate_loaded_nodes)
             if out.get("ok"):
                 self._reload_from_disk()
             return out
 
     def git_reset(self, ref: str) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.reset(ref, validator=self._validate_loaded_nodes)
             if out.get("ok"):
                 self._reload_from_disk()
             return out
 
     def git_pull(self, remote: str = "origin", branch: str | None = None) -> dict[str, Any]:
-        with self._lock:
+        with self._mutation_lock(sync_disk=True):
             out = self.git.pull(remote, branch, validator=self._validate_loaded_nodes)
             if out.get("ok"):
                 self._reload_from_disk()

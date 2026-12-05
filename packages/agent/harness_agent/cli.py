@@ -238,6 +238,8 @@ def _run(args):
         lines = [
             f"{report['identity']}  status={report['status']}  schema={report['schema_version']}  custom={report['custom_node_count']}",
         ]
+        if report.get("pending_upgrade_error"):
+            lines.append("pending upgrade error: " + str(report["pending_upgrade_error"]))
         if report["missing_planes"]:
             lines.append("missing planes: " + ", ".join(report["missing_planes"]))
         if report["missing_nodes"]:
@@ -248,8 +250,10 @@ def _run(args):
             lines.append("pending review selector nodes: " + ", ".join(x["node"] for x in report["ambiguous_selector_nodes"]))
         if report["backups"]:
             lines.append("backups: " + ", ".join(b["backup_id"] for b in report["backups"]))
+        for step in report.get("remediation") or ():
+            lines.append("remediation: " + str(step))
         _print(args, report, "\n".join(lines))
-        return 0
+        return 1 if report.get("status") == "upgrade_interrupted" else 0
     if command == "upgrade":
         from . import migration
 
@@ -277,8 +281,28 @@ def _run(args):
                     f"moved={len(res['moved_nodes'])} backup={res.get('backup_id', 'none')}",
                 )
             return 0
-        except ValueError as error:
-            print(f"the-harness agent upgrade: {error}", file=sys.stderr)
+        except (ValueError, RuntimeError) as error:
+            pending_marker = identity.directory / ".upgrade-pending.json"
+            interrupted = isinstance(error, RuntimeError) and pending_marker.is_file()
+            remediation = (
+                migration.pending_upgrade_remediation(identity.directory, identity_id=identity.id)
+                if interrupted
+                else []
+            )
+            if args.json:
+                payload = {
+                    "ok": False,
+                    "identity": identity.id,
+                    "status": "upgrade_interrupted" if interrupted else "error",
+                    "error": str(error),
+                    **({"pending_marker": str(pending_marker)} if interrupted else {}),
+                    **({"remediation": remediation} if remediation else {}),
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"the-harness agent upgrade: {error}", file=sys.stderr)
+                for step in remediation:
+                    print(f"  remediation: {step}", file=sys.stderr)
             return 2
     if command == "new":
         from . import presets

@@ -1271,14 +1271,43 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
                             except Exception:
                                 pass
 
+    def _make_legacy_identity(self, name: str) -> Identity:
+        """Create a real pre-4-plane identity where `wake_context` (and sibling context leaves)
+        still sit directly under `root` and the 4-plane nodes do not exist yet."""
+        ident = Identity(name)
+        tree = Tree(ident)
+        tree_dir = ident.directory / "tree"
+        for nname in (
+            "experience_curation", "memory_consolidation", "tree_evolution", "own_consolidation",
+            "context_compaction", "self_maintenance", "shared_room_exp", "private_exp",
+            "experience_context", "shadow_habits_ctx", "context_assembly",
+        ):
+            p = tree_dir / "nodes" / f"{nname}.json"
+            if p.exists():
+                p.unlink()
+        for ctx_name in ("base_context", "wake_context", "wake_calendar_context", "plan_mode_context",
+                         "shared_space_context", "natural_voice", "conversational_presence",
+                         "action_before_reply", "commons_etiquette"):
+            p = tree_dir / "nodes" / f"{ctx_name}.json"
+            if p.exists():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                raw["parent"] = "root"
+                write_node_file(tree_dir, raw)
+        if tree.git.is_repo():
+            tree.git.commit_all(f"seed legacy tree for {name}", author="agent")
+        return ident
+
     def test_23_fail_closed_on_corrupt_pending_upgrade_marker(self):
-        """Astra seq 771 #2: A corrupt `.upgrade-pending.json` MUST raise `RuntimeError` on both
-        `Tree(identity)` and `doctor(identity)` and MUST preserve `.upgrade-pending.json` on disk."""
+        """Astra seq 771 #2 + M3: A corrupt `.upgrade-pending.json` MUST raise `RuntimeError` on
+        `Tree(identity)` and `recover_pending_upgrade()`, while read-only `doctor(identity)` returns
+        structured JSON (`status='upgrade_interrupted'`, `ok=False`, verified-backup remediation),
+        and `.upgrade-pending.json` + every tree file stay byte-for-byte unchanged."""
         ident = Identity("mig-corrupt-marker")
         Tree(ident)
         pending_path = ident.directory / ".upgrade-pending.json"
         corrupt_body = "{not valid json"
         pending_path.write_text(corrupt_body, encoding="utf-8")
+        tree_before = migration._snapshot_tree_node_hashes(ident.directory)
 
         with self.assertRaises(RuntimeError):
             Tree(ident)
@@ -1286,17 +1315,30 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         self.assertEqual(pending_path.read_text(encoding="utf-8"), corrupt_body)
 
         with self.assertRaises(RuntimeError):
-            migration.doctor(ident)
+            migration.recover_pending_upgrade(ident)
         self.assertTrue(pending_path.is_file())
         self.assertEqual(pending_path.read_text(encoding="utf-8"), corrupt_body)
 
+        doc = migration.doctor(ident)
+        self.assertFalse(doc["ok"])
+        self.assertEqual(doc["status"], "upgrade_interrupted")
+        self.assertTrue(doc["pending_upgrade"])
+        self.assertFalse(doc["pending_recoverable"])
+        self.assertTrue(doc.get("pending_upgrade_error"))
+        self.assertTrue(doc.get("remediation"))
+        self.assertTrue(pending_path.is_file())
+        self.assertEqual(pending_path.read_text(encoding="utf-8"), corrupt_body)
+        self.assertEqual(migration._snapshot_tree_node_hashes(ident.directory), tree_before)
+
     def test_24_fail_closed_on_missing_or_corrupt_backup_manifest(self):
-        """Astra seq 771 #2: A `.upgrade-pending.json` pointing to a missing backup dir, missing
-        `manifest.json`, or empty/invalid `files` map MUST raise `RuntimeError` and preserve
-        `.upgrade-pending.json` on disk (never silently deleting the marker after restoring 0 files)."""
+        """Astra seq 771 #2 + M3: A `.upgrade-pending.json` pointing to a missing backup dir, missing
+        `manifest.json`, or empty/invalid `files` map MUST raise `RuntimeError` on `Tree()` and
+        `recover_pending_upgrade()`, while `doctor()` stays read-only with `status='upgrade_interrupted'`
+        and preserves `.upgrade-pending.json` + all tree files byte-for-byte."""
         ident = Identity("mig-missing-manifest")
         Tree(ident)
         pending_path = ident.directory / ".upgrade-pending.json"
+        tree_before = migration._snapshot_tree_node_hashes(ident.directory)
 
         # Case A: missing backup directory
         marker_a = json.dumps({"backup_id": "999-missing", "backup_dir": str(ident.directory / "backups" / "upgrade-999-missing")})
@@ -1304,9 +1346,12 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         with self.assertRaises(RuntimeError):
             Tree(ident)
         self.assertTrue(pending_path.is_file())
-        with self.assertRaises(RuntimeError):
-            migration.doctor(ident)
+        doc_a = migration.doctor(ident)
+        self.assertFalse(doc_a["ok"])
+        self.assertEqual(doc_a["status"], "upgrade_interrupted")
         self.assertTrue(pending_path.is_file())
+        self.assertEqual(pending_path.read_text(encoding="utf-8"), marker_a)
+        self.assertEqual(migration._snapshot_tree_node_hashes(ident.directory), tree_before)
 
         # Case B: backup directory exists, manifest.json has empty `files`
         bdir = ident.directory / "backups" / "upgrade-999-empty"
@@ -1317,9 +1362,256 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         with self.assertRaises(RuntimeError):
             Tree(ident)
         self.assertTrue(pending_path.is_file())
-        with self.assertRaises(RuntimeError):
-            migration.doctor(ident)
+        doc_b = migration.doctor(ident)
+        self.assertFalse(doc_b["ok"])
+        self.assertEqual(doc_b["status"], "upgrade_interrupted")
         self.assertTrue(pending_path.is_file())
+        self.assertEqual(pending_path.read_text(encoding="utf-8"), marker_b)
+        self.assertEqual(migration._snapshot_tree_node_hashes(ident.directory), tree_before)
+
+    def test_25_concurrent_tree_edit_during_upgrade_preserves_both_upgrade_and_edit(self):
+        """W2a: A live agent editing a node while CLI `upgrade --apply` is paused mid-swap MUST
+        block on `tree_migration_lock`, reload the upgraded tree after acquiring the lock, and
+        commit an update preserving BOTH the upgraded parent plane and the user's edited field."""
+        import subprocess
+        import textwrap
+        import threading
+
+        ident = self._make_legacy_identity("mig-w2a")
+        live_tree = Tree(ident)
+        self.assertEqual(live_tree.node("wake_context")["parent"], "root")
+
+        flag = ident.directory.parent / "w2a-paused.flag"
+        go = ident.directory.parent / "w2a-go.flag"
+        repo_paths = [str(_ROOT / p) for p in ("tests", "src", "packages/agent", "packages/external-agents")]
+        writer_code = textwrap.dedent(
+            f"""
+            import json, os, shutil, sys, time
+            sys.path[:0] = {repo_paths!r}
+            orig = shutil.copy2
+            seen = [0]
+            def gated(src, dst, *a, **k):
+                res = orig(src, dst, *a, **k)
+                s = str(src).replace(chr(92), "/")
+                d = str(dst).replace(chr(92), "/")
+                if "/staging/nodes/" in s and "/tree/nodes/" in d:
+                    seen[0] += 1
+                    if seen[0] == 1:
+                        open({str(flag)!r}, "w", encoding="utf-8").write("paused")
+                        while not os.path.exists({str(go)!r}):
+                            time.sleep(0.05)
+                return res
+            shutil.copy2 = gated
+            from harness_agent.state import Identity
+            from harness_agent import migration
+            out = migration.upgrade(Identity("mig-w2a"), dry_run=False)
+            print(json.dumps({{"ok": out["ok"], "changed": out["changed"]}}))
+            """
+        )
+        child_env = {
+            **os.environ,
+            "HARNESS_DATA": str(self.root / "data"),
+            "HARNESS_HOME": str(self.root / "home"),
+        }
+        writer = subprocess.Popen(
+            [sys.executable, "-c", writer_code],
+            env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        edit_box: dict[str, Any] = {}
+        try:
+            deadline = time.monotonic() + 20.0
+            while not flag.is_file():
+                if writer.poll() is not None:
+                    out_w, err_w = writer.communicate(timeout=5)
+                    self.fail(f"writer exited before pause rc={writer.returncode}: {out_w}\n{err_w}")
+                if time.monotonic() > deadline:
+                    self.fail("writer never reached mid-swap pause")
+                time.sleep(0.05)
+
+            def _do_edit():
+                try:
+                    edit_box["row"] = live_tree.evolve(
+                        authority="owner",
+                        op="edit",
+                        name="wake_context",
+                        about="OWNER-EDIT-DURING-UPGRADE",
+                    )
+                except Exception as exc:
+                    edit_box["exc"] = exc
+
+            th = threading.Thread(target=_do_edit)
+            th.start()
+            th.join(0.6)
+            self.assertTrue(th.is_alive(), "edit must wait on tree_migration_lock while upgrade holds it")
+            nodes_dir = ident.directory / "tree" / "nodes"
+            on_disk_mid = any(
+                "OWNER-EDIT-DURING-UPGRADE" in p.read_text(encoding="utf-8")
+                for p in nodes_dir.glob("*.json")
+            )
+            self.assertFalse(on_disk_mid, "edit must not write to tree/nodes mid-swap")
+
+            go.write_text("go", encoding="utf-8")
+            out_w, err_w = writer.communicate(timeout=30)
+            self.assertEqual(writer.returncode, 0, f"writer failed: {out_w}\n{err_w}")
+            th.join(15.0)
+            self.assertFalse(th.is_alive(), "edit thread did not finish after upgrade released lock")
+            self.assertNotIn("exc", edit_box, f"unexpected edit error: {edit_box.get('exc')}")
+
+            row = edit_box.get("row") or {}
+            self.assertEqual(row.get("parent"), "context_assembly")
+            self.assertEqual(row.get("about"), "OWNER-EDIT-DURING-UPGRADE")
+
+            fresh = Tree(Identity("mig-w2a"))
+            wc = fresh.node("wake_context")
+            self.assertIsNotNone(wc)
+            self.assertEqual(wc["parent"], "context_assembly")
+            self.assertEqual(wc["about"], "OWNER-EDIT-DURING-UPGRADE")
+            self.assertTrue(fresh.git_status()["clean"])
+            self.assertEqual(migration.doctor(Identity("mig-w2a"))["status"], "current")
+        finally:
+            for p in (flag, go):
+                if p.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            if writer.poll() is None:
+                writer.kill()
+                try:
+                    writer.wait(timeout=3)
+                except Exception:
+                    pass
+            for stream in (writer.stdout, writer.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+    def test_26_stale_precomputed_edit_never_clobbers_upgraded_parent(self):
+        """W2b: (A) A live `Tree` loaded before an upgrade reloads under `tree_migration_lock`
+        before applying `edit()`, preserving the upgraded parent plane; (B) a pre-computed stale
+        payload passed directly to `_commit_nodes` after on-disk HEAD moved raises an explicit
+        conflict `ValueError` and leaves the upgraded node intact on disk."""
+        # Part A: live stale Tree calling edit() after external upgrade already completed
+        ident_a = self._make_legacy_identity("mig-w2b-live")
+        stale_a = Tree(ident_a)
+        self.assertEqual(stale_a.node("wake_context")["parent"], "root")
+
+        up_a = migration.upgrade(Identity("mig-w2b-live"), dry_run=False)
+        self.assertTrue(up_a["ok"] and up_a["changed"])
+        # Memory in stale_a still holds pre-upgrade snapshot until edit() runs.
+        self.assertEqual(stale_a.node("wake_context")["parent"], "root")
+
+        edited = stale_a.edit("wake_context", about="OWNER-EDIT-AFTER-UPGRADE", authority="owner")
+        self.assertEqual(edited["parent"], "context_assembly")
+        self.assertEqual(edited["about"], "OWNER-EDIT-AFTER-UPGRADE")
+
+        fresh_a = Tree(Identity("mig-w2b-live"))
+        wc_a = fresh_a.node("wake_context")
+        self.assertEqual(wc_a["parent"], "context_assembly")
+        self.assertEqual(wc_a["about"], "OWNER-EDIT-AFTER-UPGRADE")
+
+        # Part B: pre-computed stale payload passed directly to _commit_nodes after HEAD moved
+        ident_b = self._make_legacy_identity("mig-w2b-stale-commit")
+        stale_b = Tree(ident_b)
+        old_wc = dict(stale_b.node("wake_context"))
+        self.assertEqual(old_wc["parent"], "root")
+        stale_payload = {**old_wc, "about": "STALE-COMMIT-CLOBBER"}
+
+        up_b = migration.upgrade(Identity("mig-w2b-stale-commit"), dry_run=False)
+        self.assertTrue(up_b["ok"] and up_b["changed"])
+
+        with self.assertRaises(ValueError) as ctx:
+            stale_b._commit_nodes("stale edit wake_context", author="owner", changed=[stale_payload])
+        self.assertIn("conflict", str(ctx.exception).lower())
+
+        fresh_b = Tree(Identity("mig-w2b-stale-commit"))
+        wc_b = fresh_b.node("wake_context")
+        self.assertEqual(wc_b["parent"], "context_assembly")
+        self.assertNotEqual(wc_b["about"], "STALE-COMMIT-CLOBBER")
+        self.assertTrue(fresh_b.git_status()["clean"])
+
+    def test_27_m3_cli_doctor_and_upgrade_diagnose_corrupt_marker_readonly_and_rollback_force_rescues(self):
+        """M3: Under both a corrupt `.upgrade-pending.json` and a missing backup manifest:
+        1. `cli doctor --json` exits non-zero with valid JSON, ZERO traceback, verified-backup
+           remediation (never suggesting bare-deleting the marker), and leaves `.upgrade-pending.json`
+           + all tree files byte-for-byte unchanged.
+        2. `cli upgrade --dry-run --json` exits non-zero with structured JSON, ZERO traceback,
+           and leaves all files byte-for-byte unchanged.
+        3. `cli upgrade --rollback <verified_backup_id> --force --json` validates the backup's
+           SHA-256 hashes, restores the complete pre-upgrade tree cleanly, clears the marker,
+           and allows `Tree()` and `doctor --json` (rc=0) to succeed again."""
+        import contextlib
+        import io
+        from harness_agent import cli as agent_cli
+
+        ident = self._make_legacy_identity("mig-m3-cli")
+        up = migration.upgrade(ident, dry_run=False)
+        self.assertTrue(up["ok"] and up["changed"])
+        good_bid = up["backup_id"]
+        pending_path = ident.directory / ".upgrade-pending.json"
+
+        for label, marker_body in (
+            ("corrupt_marker", '{"backup_id": "trunc'),
+            (
+                "missing_manifest",
+                json.dumps({"backup_id": "missing-999", "backup_dir": str(ident.directory / "backups" / "upgrade-missing-999")}),
+            ),
+        ):
+            pending_path.write_text(marker_body, encoding="utf-8")
+            marker_bytes_before = pending_path.read_bytes()
+            tree_before = migration._snapshot_rollback_target_hashes(ident.directory)
+
+            buf_doc = io.StringIO()
+            with contextlib.redirect_stdout(buf_doc), contextlib.redirect_stderr(buf_doc):
+                rc_doc = agent_cli.agent_main(["--identity", ident.id, "--json", "doctor"])
+            out_doc = buf_doc.getvalue()
+            self.assertNotEqual(rc_doc, 0, f"{label}: doctor must exit non-zero")
+            self.assertNotIn("Traceback", out_doc, f"{label}: doctor must not print raw traceback")
+            parsed_doc = json.loads(out_doc)
+            self.assertFalse(parsed_doc["ok"])
+            self.assertEqual(parsed_doc["status"], "upgrade_interrupted")
+            self.assertIn(good_bid, parsed_doc.get("verified_backups") or [])
+            rem_text = " ".join(parsed_doc.get("remediation") or []).lower()
+            self.assertIn("rollback", rem_text)
+            self.assertIn("verified", rem_text)
+            self.assertNotIn("delete", rem_text)
+            self.assertNotIn("rm ", rem_text)
+            # Strict byte-for-byte read-only invariant
+            self.assertEqual(pending_path.read_bytes(), marker_bytes_before)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), tree_before)
+
+            buf_dry = io.StringIO()
+            with contextlib.redirect_stdout(buf_dry), contextlib.redirect_stderr(buf_dry):
+                rc_dry = agent_cli.agent_main(["--identity", ident.id, "--json", "upgrade", "--dry-run"])
+            out_dry = buf_dry.getvalue()
+            self.assertNotEqual(rc_dry, 0, f"{label}: upgrade --dry-run must exit non-zero")
+            self.assertNotIn("Traceback", out_dry)
+            parsed_dry = json.loads(out_dry)
+            self.assertFalse(parsed_dry["ok"])
+            self.assertEqual(parsed_dry["status"], "upgrade_interrupted")
+            self.assertEqual(pending_path.read_bytes(), marker_bytes_before)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), tree_before)
+
+        # CLI rescue via SHA-256-verified backup `--rollback <good_bid> --force --json`
+        buf_rb = io.StringIO()
+        with contextlib.redirect_stdout(buf_rb), contextlib.redirect_stderr(buf_rb):
+            rc_rb = agent_cli.agent_main(["--identity", ident.id, "--json", "upgrade", "--rollback", good_bid, "--force"])
+        out_rb = buf_rb.getvalue()
+        self.assertEqual(rc_rb, 0, f"rescue rollback failed: {out_rb}")
+        parsed_rb = json.loads(out_rb)
+        self.assertTrue(parsed_rb["ok"])
+        self.assertTrue(parsed_rb["verified_sha256"])
+        self.assertFalse(pending_path.exists())
+        # Restored tree loads cleanly and doctor returns rc=0 (`upgrade_available`).
+        restored = Tree(Identity("mig-m3-cli"))
+        self.assertEqual(restored.node("wake_context")["parent"], "root")
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok), contextlib.redirect_stderr(buf_ok):
+            rc_ok = agent_cli.agent_main(["--identity", ident.id, "--json", "doctor"])
+        self.assertEqual(rc_ok, 0)
+        self.assertEqual(json.loads(buf_ok.getvalue())["status"], "upgrade_available")
 
 
 if __name__ == "__main__":
