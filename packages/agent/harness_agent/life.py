@@ -2831,32 +2831,80 @@ class Life:
             return ""
         return ""
 
-    def _consume_authorized_first_fire_provenance(self, node_name: str, target_chat: str) -> dict | None:
-        """Audience-gated first-fire provenance helper (I5 / A4).
+    def _is_verified_private_owner_audience(self, target_chat: str) -> bool:
+        """Positive whitelist for verified private owner chats (I5 / I8 / H9).
 
-        Peeks read-only first so firing in an unauthorized shared room NEVER consumes or burns
-        `first_fire_reported`. Only consumes and persists `first_fire_reported=True` when the
-        target audience is authorized to see this habit's origin:
-        - Private owner chats (`not is_shared`): always authorized.
-        - Shared rooms (`is_shared`): authorized ONLY when provenance visibility is explicitly
-          `'shared'` AND its `source_room` matches `target_chat`'s Commons room."""
-        if not node_name:
+        NEVER treats an unknown or unregistered chat ID as private owner merely because
+        `not is_shared` — requires `MAIN` or a host-registered private chat with on-disk
+        `meta.json` (`kind in {'main', 'new', 'place'}`), non-shared/non-channel, non-`other`
+        authority, and `private_owner` trust."""
+        chat_id = str(target_chat or "").strip()
+        if not chat_id:
+            return False
+        if chat_id == MAIN:
+            return self.levels.get(MAIN) != "other"
+        try:
+            meta_path = self.chats.folder(chat_id) / "meta.json"
+        except Exception:
+            return False
+        if not meta_path.is_file():
+            return False
+        meta = self.chats.meta(chat_id)
+        if not isinstance(meta, dict) or meta.get("kind") not in ("main", "new", "place"):
+            return False
+        if self._is_shared_chat(chat_id) or meta.get("others") or self._commons_room_of(chat_id):
+            return False
+        if self.levels.get(chat_id) == "other" or meta.get("authority") == "other":
+            return False
+        place_id = meta.get("place")
+        thing = str(meta.get("thing") or "").strip()
+        if place_id == "commons":
+            return False
+        is_channel_place = bool(
+            place_id
+            and (
+                place_id in self.channel_kinds
+                or (self.places.get(place_id) is not None and self.places[place_id].kind == "channel")
+            )
+        )
+        if is_channel_place and not thing.startswith("private:"):
+            return False
+        _, trust = self._experience_place_and_trust(chat_id)
+        return trust == "private_owner"
+
+    def _consume_authorized_first_fire_provenance(self, node_name: str, target_chat: str) -> dict | None:
+        """Audience-gated first-fire provenance helper (I5 / A4 / H9).
+
+        Peeks read-only first so firing in an unauthorized shared room or unknown/unregistered
+        chat NEVER consumes or burns `first_fire_reported`. Only consumes and persists
+        `first_fire_reported=True` when the target audience is positively verified:
+        - Verified private owner chats (`_is_verified_private_owner_audience(target_chat)`):
+          always authorized.
+        - Registered Commons shared rooms (`commons_room`): authorized ONLY when provenance
+          visibility is explicitly `'shared'` AND its `source_room` matches `commons_room`.
+        - Unknown / unregistered / untrusted chats: fail-closed (`None`, flag untouched)."""
+        if not node_name or not target_chat:
             return None
         peek = self.tree.peek_first_fire_provenance(str(node_name))
         if peek is None:
             return None
-        meta = self.chats.meta(target_chat) if target_chat else {}
-        commons_room = self._commons_room_of(target_chat) if target_chat else ""
-        is_shared = bool(
-            self._is_shared_chat(target_chat)
-            or meta.get("others")
-            or commons_room
-        )
-        if is_shared:
+        if self._is_verified_private_owner_audience(target_chat):
+            authorized = True
+        else:
+            try:
+                commons_room = self._commons_room_of(target_chat)
+            except Exception:
+                commons_room = None
             prov_vis = str(peek.get("visibility") or "private").strip().lower()
             prov_room = str(peek.get("source_room") or "").strip().lstrip("#")
-            if prov_vis != "shared" or not prov_room or not commons_room or prov_room != commons_room:
-                return None
+            authorized = bool(
+                commons_room
+                and prov_vis == "shared"
+                and prov_room
+                and prov_room == commons_room
+            )
+        if not authorized:
+            return None
         prov = self.tree.consume_first_fire_provenance(str(node_name))
         if prov is not None and hasattr(self, "maintenance") and self.maintenance is not None:
             self.maintenance.mark_candidate_first_fire_reported(prov.get("promoted_from") or "")
@@ -4145,6 +4193,28 @@ class Life:
                     "closed": False,
                     "status": "open",
                     "reason": res_err or "unverified_goal_completion",
+                    "id": target_id,
+                    "signal_kind": "goal_completion",
+                    "breakpoint": row.get("breakpoint"),
+                }
+            # H8: Host-verified disk evidence MUST be explicitly bound to `target_id`.
+            bound_cid = str(disk_row.get("commitment_id") or "").strip()
+            if not bound_cid:
+                return {
+                    "ok": False,
+                    "closed": False,
+                    "status": "open",
+                    "reason": "unbound_commitment_evidence",
+                    "id": target_id,
+                    "signal_kind": "goal_completion",
+                    "breakpoint": row.get("breakpoint"),
+                }
+            if bound_cid != target_id:
+                return {
+                    "ok": False,
+                    "closed": False,
+                    "status": "open",
+                    "reason": "commitment_binding_mismatch",
                     "id": target_id,
                     "signal_kind": "goal_completion",
                     "breakpoint": row.get("breakpoint"),

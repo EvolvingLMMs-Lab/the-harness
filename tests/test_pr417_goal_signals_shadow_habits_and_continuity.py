@@ -1069,12 +1069,59 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         self.assertFalse(bad_tr_ref["ok"])
         self.assertFalse(bad_tr_ref["closed"])
 
-        # Co-matched real on-disk goal_completion row closes cleanly!
+        # H8: On-disk goal_completion evidence MUST be bound to the exact target commitment!
+        # (a) Unbound goal_completion disk row -> refused (`unbound_commitment_evidence`), breakpoint preserved.
+        unbound_row = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="run_tests",
+            status="completed", outcome="unrelated tests green",
+            signal_kind="goal_completion", signal_source="test_runner",
+        )
+        bad_unbound = life.record_commitment_signal(
+            cid,
+            signal_kind="goal_completion",
+            verified_action_id=unbound_row["action_id"],
+            verified_action_seq=unbound_row["seq"],
+        )
+        self.assertFalse(bad_unbound["ok"])
+        self.assertFalse(bad_unbound["closed"])
+        self.assertEqual(bad_unbound["reason"], "unbound_commitment_evidence")
+        still_open_u = next((r for r in life.intentions if r.get("id") == cid), None)
+        self.assertIsNotNone(still_open_u)
+        self.assertEqual(still_open_u["breakpoint"], "running tests")
+
+        # (b) Evidence bound to a DIFFERENT commitment A -> refused (`commitment_binding_mismatch`), B stays open.
+        cid_other = life.intend(
+            MAIN,
+            {"op": "add", "what": "Other commitment A", "kind": "thread", "status": "active", "breakpoint": "bp A"},
+        )["intended"]["id"]
+        other_bound_row = life.experience.record_self_action(
+            chat=MAIN, place="main", trust="private_owner",
+            origin="deliberate", trigger="turn", skill="run_tests",
+            status="completed", outcome="tests green for A",
+            signal_kind="goal_completion", signal_source="test_runner",
+            commitment_id=cid_other,
+        )
+        bad_wrong_bind = life.record_commitment_signal(
+            cid,
+            signal_kind="goal_completion",
+            verified_action_id=other_bound_row["action_id"],
+            verified_action_seq=other_bound_row["seq"],
+        )
+        self.assertFalse(bad_wrong_bind["ok"])
+        self.assertFalse(bad_wrong_bind["closed"])
+        self.assertEqual(bad_wrong_bind["reason"], "commitment_binding_mismatch")
+        still_open_w = next((r for r in life.intentions if r.get("id") == cid), None)
+        self.assertIsNotNone(still_open_w)
+        self.assertEqual(still_open_w["breakpoint"], "running tests")
+
+        # (c) Co-matched real on-disk goal_completion row bound to `cid` closes cleanly!
         verified_row = life.experience.record_self_action(
             chat=MAIN, place="main", trust="private_owner",
             origin="deliberate", trigger="turn", skill="run_tests",
             status="completed", outcome="all tests green",
             signal_kind="goal_completion", signal_source="test_runner",
+            commitment_id=cid,
         )
         bad_mismatch = life.record_commitment_signal(
             cid,
@@ -1094,6 +1141,7 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         )
         self.assertTrue(ok_ref["ok"])
         self.assertTrue(ok_ref["closed"])
+        self.assertIsNone(next((r for r in life.intentions if r.get("id") == cid), None))
 
         # Owner authority also closes cleanly!
         cid2 = life.intend(
@@ -1286,6 +1334,26 @@ class GoalSignalsShadowHabitsAndContinuityTests(TestCase):
         self.assertEqual(len(room_sk_rows), 1)
         self.assertNotIn("first_fire_provenance", room_sk_rows[0])
         self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_skill"))
+
+        # 1b. H9: Fire ALL THREE in an UNKNOWN / UNREGISTERED chat -> fail-closed ZERO disclosure & NOT consumed!
+        unknown_chat = "unregistered-probe-chat"
+        unk_ctx = life.assemble_context(unknown_chat, {"name": "respond", "verb": "respond"}, record_use=True)
+        self.assertIsNone(unk_ctx.get("first_fire_provenance"))
+        self.assertNotIn("[first_fire:a4_priv_inject", unk_ctx["full_rendered"])
+        self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_inject"))
+        self.assertFalse((life.tree._stats.get("a4_priv_inject") or {}).get("first_fire_reported", False))
+
+        life._answer(unknown_chat, taken_n, {"kind": "a4.custom", "scope": "world", "data": {}})
+        unk_reactions = [r for r in life.chats.read(unknown_chat) if r.get("event") == "reaction" and r.get("node") == "a4_priv_nothing"]
+        self.assertTrue(unk_reactions)
+        self.assertNotIn("first_fire_provenance", unk_reactions[-1])
+        self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_nothing"))
+        self.assertFalse((life.tree._stats.get("a4_priv_nothing") or {}).get("first_fire_reported", False))
+
+        unk_sk_out = life.run_skill(unknown_chat, "a4_probe", {}, {"kind": "a4.skill", "scope": "world", "data": {}}, taken_s)
+        self.assertIsNone(unk_sk_out.get("first_fire_provenance"))
+        self.assertIsNotNone(life.tree.peek_first_fire_provenance("a4_priv_skill"))
+        self.assertFalse((life.tree._stats.get("a4_priv_skill") or {}).get("first_fire_reported", False))
 
         # 2. Now fire ALL THREE in private `MAIN` -> owner receives one-time disclosure & consumed!
         priv_ctx = life.assemble_context(MAIN, {"name": "respond", "verb": "respond"}, record_use=True)
