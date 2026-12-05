@@ -253,7 +253,7 @@ def _run(args):
         for step in report.get("remediation") or ():
             lines.append("remediation: " + str(step))
         _print(args, report, "\n".join(lines))
-        return 1 if report.get("status") == "upgrade_interrupted" else 0
+        return 1 if (not report.get("ok", True) or report.get("status") == "upgrade_interrupted") else 0
     if command == "upgrade":
         from . import migration
 

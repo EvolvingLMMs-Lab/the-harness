@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -95,12 +96,38 @@ def git_available() -> bool:
     return bool(_GIT_BIN)
 
 
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a timed-out `git` process and all of its descendants cleanly (no orphans)."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def _run_git(
     repo_dir: Path,
     *args: str,
     check: bool = True,
     author_name: str = "Harness Agent",
     author_email: str = "agent@harness.local",
+    timeout: float | None = 30.0,
 ) -> subprocess.CompletedProcess[str]:
     if not _GIT_BIN:
         raise RuntimeError("git executable not found on PATH")
@@ -112,17 +139,47 @@ def _run_git(
         "GIT_TERMINAL_PROMPT": "0",
     }
     env = {**os.environ, **env_overrides}
-    return subprocess.run(
-        [_GIT_BIN, *args],
-        cwd=str(repo_dir),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        check=check,
-        timeout=30,
-    )
+    cmd = [_GIT_BIN, *args]
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(repo_dir),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": env,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        if check:
+            raise subprocess.TimeoutExpired(cmd, timeout or 0)
+        return subprocess.CompletedProcess(
+            cmd,
+            124,
+            stdout="",
+            stderr=f"git command timed out after {timeout}s",
+        )
+    if check and proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout, stderr=stderr)
 
 
 def _node_filename(name: str) -> str:
@@ -1097,7 +1154,7 @@ class TreeGitRepo:
                 pass
         return tuple(entries)
 
-    def head_sha(self) -> str:
+    def head_sha(self, *, timeout: float | None = None) -> str:
         git_dir = self.dir / ".git"
         if not git_available() or not git_dir.is_dir():
             return ""
@@ -1113,10 +1170,11 @@ class TreeGitRepo:
                     return text[:40]
             except OSError:
                 pass
-        res = _run_git(self.dir, "rev-parse", "HEAD", check=False)
+        kw = {"timeout": timeout} if timeout is not None else {}
+        res = _run_git(self.dir, "rev-parse", "HEAD", check=False, **kw)
         return res.stdout.strip() if res.returncode == 0 else ""
 
-    def current_branch(self) -> str:
+    def current_branch(self, *, timeout: float | None = None) -> str:
         git_dir = self.dir / ".git"
         if not git_available() or not git_dir.is_dir():
             return "main"
@@ -1133,10 +1191,11 @@ class TreeGitRepo:
                     return text[:10]
             except OSError:
                 pass
-        res = _run_git(self.dir, "symbolic-ref", "--short", "HEAD", check=False)
+        kw = {"timeout": timeout} if timeout is not None else {}
+        res = _run_git(self.dir, "symbolic-ref", "--short", "HEAD", check=False, **kw)
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
-        return self.head_sha()[:10] or "HEAD"
+        return self.head_sha(timeout=timeout)[:10] or "HEAD"
 
     def branches(self) -> list[str]:
         git_dir = self.dir / ".git"
@@ -1156,20 +1215,31 @@ class TreeGitRepo:
         res = _run_git(self.dir, "for-each-ref", "--format=%(refname:short)", "refs/heads", check=False)
         return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()] if res.returncode == 0 else []
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, timeout: float | None = None) -> dict[str, Any]:
         if not self.is_repo():
             return {"git": False, "branch": "main", "head": "", "clean": True, "dirty": []}
         fp = self._worktree_fingerprint()
         if self._status_cache is not None and self._status_cache[0] == fp:
             dirty = list(self._status_cache[1])
         else:
-            res = _run_git(self.dir, "--no-optional-locks", "status", "--porcelain", check=False)
+            kw = {"timeout": timeout} if timeout is not None else {}
+            res = _run_git(self.dir, "--no-optional-locks", "status", "--porcelain", check=False, **kw)
+            if res.returncode != 0:
+                return {
+                    "git": True,
+                    "branch": self.current_branch(timeout=timeout),
+                    "head": self.head_sha(timeout=timeout),
+                    "clean": False,
+                    "dirty": [],
+                    "error": (res.stderr or res.stdout or f"git status failed (rc={res.returncode})").strip(),
+                    "timed_out": res.returncode == 124,
+                }
             dirty = [ln for ln in res.stdout.splitlines() if ln.strip()]
             self._status_cache = (self._worktree_fingerprint(), list(dirty))
         return {
             "git": True,
-            "branch": self.current_branch(),
-            "head": self.head_sha(),
+            "branch": self.current_branch(timeout=timeout),
+            "head": self.head_sha(timeout=timeout),
             "clean": len(dirty) == 0,
             "dirty": dirty,
         }

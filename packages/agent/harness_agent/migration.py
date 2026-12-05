@@ -61,6 +61,8 @@ from .tree_git import (
 SCHEMA_VERSION = "4plane-v1"
 REQUIRED_PLANES: tuple[str, ...] = ("safety", "context_assembly", "dispatch", "self_maintenance")
 _UPGRADE_PENDING_NAME = ".upgrade-pending.json"
+_POST_UPGRADE_NAME = "post-upgrade.json"
+_BACKUP_VERIFY_GIT_TIMEOUT = 15.0
 _TRANSIENT_LOCK_FILENAMES: frozenset[str] = frozenset({
     ".experience.lock",
     ".upgrade.lock",
@@ -258,6 +260,8 @@ def _verify_backup_archive(
     *,
     expected_backup_id: str | None = None,
     expected_git_tag: str | None = None,
+    git_timeout: float | None = None,
+    git_timeout_cache: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Single-source-of-truth (SSOT) read-only backup archive integrity verification consumed
     identically by `doctor()`, `rollback()`, `_inspect_pending_upgrade_locked()`, and startup
@@ -271,9 +275,10 @@ def _verify_backup_archive(
          strictly one of `files` XOR `absent_files` (distinguishing never-existed from dropped),
          and `tree/manifest.json` + at least one `tree/nodes/*.json` MUST be backed up.
       3. External immutable Git anchor: `tree/.git` MUST be available (fail-closed when Git is
-         unavailable), `refs/tags/<git_tag>` MUST be an annotated `tag` object whose body records
-         matching `backup_id=` and `inventory_sha256=`, and `git ls-tree` on that tag MUST match
-         the backed-up `tree/manifest.json` + `tree/nodes/*.json` set."""
+         unavailable or times out after `git_timeout`s), `refs/tags/<git_tag>` MUST be an annotated
+         `tag` object whose body records matching `backup_id=`, `inventory_sha256=`, and
+         `manifest_sha256=`, pointing to `pre_upgrade_head`, and `git ls-tree` on that tag MUST
+         match the backed-up `tree/manifest.json` + `tree/nodes/*.json` set."""
     if not backup_dir.is_dir():
         raise ValueError(f"backup directory missing at {backup_dir}")
     manifest_path = backup_dir / "manifest.json"
@@ -282,7 +287,22 @@ def _verify_backup_archive(
 
     digest_path = backup_dir / "manifest.sha256"
     if not digest_path.is_file():
-        raise ValueError(f"missing backup manifest digest at {digest_path}")
+        missing_materials = ["manifest.sha256"]
+        try:
+            legacy_meta = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(legacy_meta, dict):
+                if not isinstance(legacy_meta.get("absent_files"), list):
+                    missing_materials.append("absent_files")
+                if not str(legacy_meta.get("pre_upgrade_head") or "").strip():
+                    missing_materials.append("pre_upgrade_head")
+                if not str(legacy_meta.get("git_tag") or "").strip():
+                    missing_materials.append("git_tag")
+        except Exception:
+            pass
+        raise ValueError(
+            f"missing backup manifest digest at {digest_path} "
+            f"(legacy/incomplete backup missing verification material: {', '.join(missing_materials)})"
+        )
     try:
         digest_raw = digest_path.read_text(encoding="utf-8").strip()
     except OSError as exc:
@@ -392,18 +412,32 @@ def _verify_backup_archive(
         raise ValueError(
             f"tree git repository unavailable at {tree_dir}; cannot verify external backup anchor {git_tag!r}"
         )
-    repo_check = _run_git(tree_dir, "rev-parse", "--is-inside-work-tree", check=False)
+    if git_timeout_cache:
+        raise ValueError(git_timeout_cache[0])
+
+    eff_git_timeout = _BACKUP_VERIFY_GIT_TIMEOUT if git_timeout is None else git_timeout
+
+    def _git_verify(*git_args: str):
+        proc = _run_git(tree_dir, *git_args, check=False, timeout=eff_git_timeout)
+        if proc.returncode == 124:
+            msg = f"git command timed out after {eff_git_timeout}s while verifying external backup anchor {git_tag!r}"
+            if git_timeout_cache is not None and not git_timeout_cache:
+                git_timeout_cache.append(msg)
+            raise ValueError(msg)
+        return proc
+
+    repo_check = _git_verify("rev-parse", "--is-inside-work-tree")
     if repo_check.returncode != 0 or repo_check.stdout.strip() != "true":
         raise ValueError(
             f"tree git repository corrupted or unavailable at {tree_dir}; cannot verify external backup anchor {git_tag!r}"
         )
     tag_ref = f"refs/tags/{git_tag}"
-    type_proc = _run_git(tree_dir, "cat-file", "-t", tag_ref, check=False)
+    type_proc = _git_verify("cat-file", "-t", tag_ref)
     if type_proc.returncode != 0 or type_proc.stdout.strip() != "tag":
         raise ValueError(
             f"external backup git tag {git_tag!r} missing or not an annotated tag object"
         )
-    cat_proc = _run_git(tree_dir, "cat-file", "tag", tag_ref, check=False)
+    cat_proc = _git_verify("cat-file", "tag", tag_ref)
     if cat_proc.returncode != 0:
         raise ValueError(f"failed to read annotated backup git tag {git_tag!r}")
     tag_header, _, tag_body = cat_proc.stdout.partition("\n\n")
@@ -426,7 +460,12 @@ def _verify_backup_archive(
             f"external git tag {git_tag!r} inventory_sha256 mismatch "
             f"(backup manifest was modified or incomplete)"
         )
-    tag_commit_proc = _run_git(tree_dir, "rev-parse", f"{tag_ref}^{{commit}}", check=False)
+    if tag_kv.get("manifest_sha256") != actual_manifest_sha:
+        raise ValueError(
+            f"external git tag {git_tag!r} manifest_sha256 mismatch "
+            f"(backup manifest.json was modified or incomplete)"
+        )
+    tag_commit_proc = _git_verify("rev-parse", f"{tag_ref}^{{commit}}")
     if tag_commit_proc.returncode != 0 or not tag_commit_proc.stdout.strip():
         raise ValueError(f"failed to resolve commit for backup git tag {git_tag!r}")
     tag_commit = tag_commit_proc.stdout.strip()
@@ -437,7 +476,7 @@ def _verify_backup_archive(
             f"(tag={tag_commit[:12]}, expected pre_upgrade_head={expected_pre_head[:12]})"
         )
 
-    ls_proc = _run_git(tree_dir, "ls-tree", "-r", "--name-only", tag_ref, check=False)
+    ls_proc = _git_verify("ls-tree", "-r", "--name-only", tag_ref)
     if ls_proc.returncode != 0:
         raise ValueError(f"failed to list tree files for backup git tag {git_tag!r}")
     tracked_tree_rels = {
@@ -461,16 +500,26 @@ def _backup_is_verified(
     backup_dir: Path,
     *,
     expected_backup_id: str | None = None,
+    git_timeout_cache: list[str] | None = None,
 ) -> bool:
     """Read-only boolean wrapper over SSOT `_verify_backup_archive()`."""
     try:
-        _verify_backup_archive(identity_dir, backup_dir, expected_backup_id=expected_backup_id)
+        _verify_backup_archive(
+            identity_dir,
+            backup_dir,
+            expected_backup_id=expected_backup_id,
+            git_timeout_cache=git_timeout_cache,
+        )
         return True
     except (ValueError, RuntimeError, OSError):
         return False
 
 
-def _list_backups(identity_dir: Path) -> list[dict[str, Any]]:
+def _list_backups(
+    identity_dir: Path,
+    *,
+    git_timeout_cache: list[str] | None = None,
+) -> list[dict[str, Any]]:
     broot = identity_dir / "backups"
     if not broot.is_dir():
         return []
@@ -487,13 +536,28 @@ def _list_backups(identity_dir: Path) -> list[dict[str, Any]]:
             continue
         if isinstance(meta, dict):
             bid = str(meta.get("backup_id") or p.name[len("upgrade-"):])
-            out.append({
+            verify_err: str | None = None
+            try:
+                _verify_backup_archive(
+                    identity_dir,
+                    p,
+                    expected_backup_id=bid,
+                    git_timeout_cache=git_timeout_cache,
+                )
+                verified = True
+            except (ValueError, RuntimeError, OSError) as exc:
+                verified = False
+                verify_err = str(exc)
+            row: dict[str, Any] = {
                 "backup_id": bid,
                 "created_at": meta.get("created_at"),
                 "git_tag": meta.get("git_tag"),
                 "file_count": len(meta.get("files") or {}),
-                "verified": _backup_is_verified(identity_dir, p, expected_backup_id=bid),
-            })
+                "verified": verified,
+            }
+            if verify_err:
+                row["verification_error"] = verify_err
+            out.append(row)
     return out
 
 
@@ -514,12 +578,15 @@ def pending_upgrade_remediation(
     backups: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Build read-only remediation guidance for an interrupted/unrecoverable pending upgrade.
-    Always guides restoring from a SHA-256-verified complete backup; states which backup timestamp
-    it rolls back to and that `--force` saves a `pre-rollback` safety snapshot under `backups/`
-    first; never suggests bare-deleting `.upgrade-pending.json` before recovery."""
+    When a SHA-256-verified complete backup exists, guides restoring via `--rollback <id> --force`
+    with its UTC timestamp and `pre-rollback` safety-snapshot notice. When no verified backup
+    exists (e.g. legacy or damaged backups only), explains which verification material is missing,
+    advises copying the identity directory and verifying completeness on the copy before touching
+    the original, and NEVER recommends `--force` or bare-deleting `.upgrade-pending.json`."""
     ident_name = str(identity_id or identity_dir.name)
     all_backups = backups if backups is not None else _list_backups(identity_dir)
     verified_rows = [b for b in all_backups if b.get("verified")]
+    unverified_rows = [b for b in all_backups if not b.get("verified")]
     steps: list[str] = []
     if verified_rows:
         latest_row = verified_rows[-1]
@@ -531,15 +598,30 @@ def pending_upgrade_remediation(
             f"{identity_dir / 'backups'} before overwriting): "
             f"the-harness agent upgrade --identity {ident_name} --rollback {latest} --force"
         )
+    elif unverified_rows:
+        reasons = "; ".join(
+            f"{b['backup_id']}: {b.get('verification_error') or 'failed verification'}"
+            for b in unverified_rows
+        )
+        steps.append(
+            f"No verified complete backup archive was found under {identity_dir / 'backups'} "
+            f"(unverified backup(s): {reasons}). "
+            f"Do not run rollback against an unverified archive; if you need to restore from a "
+            f"legacy backup or pre-upgrade Git tag (git -C {identity_dir / 'tree'} tag -l 'backup/*') "
+            f"using the version that created it, first copy the entire identity directory "
+            f"({identity_dir}) and verify tree and state file completeness on the copy before "
+            f"modifying the original."
+        )
     else:
         steps.append(
-            f"No verified complete backup archive was found under {identity_dir / 'backups'}; "
-            f"inspect pre-upgrade Git tags (git -C {identity_dir / 'tree'} tag -l 'backup/*') or "
-            f"restore a verified complete backup archive before running: "
-            f"the-harness agent upgrade --identity {ident_name} --rollback <BACKUP_ID> --force"
+            f"No verified complete backup archive was found under {identity_dir / 'backups'}. "
+            f"Before attempting any manual restore or rollback from pre-upgrade Git tags "
+            f"(git -C {identity_dir / 'tree'} tag -l 'backup/*') or an external backup copy, first "
+            f"copy the entire identity directory ({identity_dir}) and verify tree and state file "
+            f"completeness on the copy before modifying the original."
         )
     steps.append(
-        "Keep .upgrade-pending.json intact until restoration from a SHA-256-verified complete backup "
+        "Keep .upgrade-pending.json intact until restoration from a verified complete backup "
         "finishes so a partially migrated tree is never loaded."
     )
     return steps
@@ -800,11 +882,15 @@ def doctor(identity) -> dict[str, Any]:
     pending_err: str | None = None
     load_err: str | None = None
 
+    git_timeout_cache: list[str] = []
     with tree_migration_lock(identity.directory):
         if pending_path.is_file():
             pending_upgrade = True
             try:
-                info = _inspect_pending_upgrade_locked(identity.directory)
+                info = _inspect_pending_upgrade_locked(
+                    identity.directory,
+                    git_timeout_cache=git_timeout_cache,
+                )
                 if info is not None:
                     pending_recoverable = True
                     pending_backup_id = str(info[0].get("backup_id") or info[2].get("backup_id") or "")
@@ -820,8 +906,23 @@ def doctor(identity) -> dict[str, Any]:
             except Exception as exc:
                 load_err = str(exc)
         git_repo = TreeGitRepo(tree_dir)
-        git_status = git_repo.status() if tree_dir.is_dir() else {"git": False, "clean": True, "dirty": []}
-        backups = _list_backups(identity.directory)
+        if not tree_dir.is_dir():
+            git_status = {"git": False, "clean": True, "dirty": []}
+        elif git_timeout_cache:
+            git_status = {
+                "git": True,
+                "branch": git_repo.current_branch(timeout=_BACKUP_VERIFY_GIT_TIMEOUT),
+                "head": git_repo.head_sha(timeout=_BACKUP_VERIFY_GIT_TIMEOUT),
+                "clean": False,
+                "dirty": [],
+                "error": git_timeout_cache[0],
+                "timed_out": True,
+            }
+        else:
+            git_status = git_repo.status(timeout=_BACKUP_VERIFY_GIT_TIMEOUT)
+            if git_status.get("timed_out"):
+                git_timeout_cache.append(str(git_status.get("error") or "git status timed out"))
+        backups = _list_backups(identity.directory, git_timeout_cache=git_timeout_cache)
         exp_epoch = ExperienceStream(identity.directory).epoch()
 
     planes = {p: (p in nodes) for p in REQUIRED_PLANES}
@@ -856,13 +957,16 @@ def doctor(identity) -> dict[str, Any]:
         issues.append("Builtin context leaf(ves) still directly under root: " + ", ".join(misplaced_context))
     for conf in plane_conflicts:
         issues.append(f"Plane conflict on {conf['node']!r}: {conf['reason']}")
-    if not git_status.get("clean", True):
+    if git_status.get("timed_out") or git_timeout_cache:
+        issues.append(str(git_status.get("error") or git_timeout_cache[0]))
+    elif not git_status.get("clean", True):
         issues.append("Behavior Tree git worktree has uncommitted changes")
 
     has_name_collision = any(c.get("reason") == "name_collision" for c in plane_conflicts)
+    git_timed_out = bool(git_status.get("timed_out") or git_timeout_cache)
     if pending_upgrade:
         status = "upgrade_interrupted"
-    elif not nodes or not git_status.get("clean", True) or has_name_collision or load_err:
+    elif git_timed_out or not nodes or not git_status.get("clean", True) or has_name_collision or load_err:
         status = "needs_attention"
     elif missing_planes or missing_nodes or misplaced_context:
         status = "upgrade_available"
@@ -877,7 +981,7 @@ def doctor(identity) -> dict[str, Any]:
     )
 
     return {
-        "ok": not pending_upgrade,
+        "ok": (not pending_upgrade) and (not git_timed_out),
         "identity": identity.id,
         "schema_version": SCHEMA_VERSION,
         "status": status,
@@ -968,6 +1072,8 @@ def _snapshot_rollback_target_hashes(
 
 def _inspect_pending_upgrade_locked(
     identity_dir: Path,
+    *,
+    git_timeout_cache: list[str] | None = None,
 ) -> tuple[dict[str, Any], Path, dict[str, Any], dict[str, str]] | None:
     """Read-only validation of `.upgrade-pending.json` and its backup archive (caller MUST hold
     `tree_migration_lock(identity_dir)`).
@@ -1007,6 +1113,7 @@ def _inspect_pending_upgrade_locked(
             backup_dir,
             expected_backup_id=backup_id or None,
             expected_git_tag=marker_git_tag,
+            git_timeout_cache=git_timeout_cache,
         )
     except ValueError as exc:
         raise RuntimeError(f"{exc}; {hint}") from exc
@@ -1033,7 +1140,9 @@ def _recover_pending_upgrade_locked(identity_dir: Path) -> dict[str, Any] | None
     tree_dir = identity_dir / "tree"
     git_repo = TreeGitRepo(tree_dir)
     git_tag = marker.get("git_tag") or meta.get("git_tag")
-    created_sidecars = list(meta.get("created_sidecars") or ())
+    # Never depend on `post-upgrade.json` during crash recovery: `absent_files` in the immutable
+    # pre-upgrade manifest already names every state sidecar that did not exist before upgrade.
+    created_sidecars = sorted(set(meta.get("absent_files") or ()) | set(meta.get("created_sidecars") or ()))
     if git_tag and git_repo.is_repo():
         _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
         git_repo.reset(git_tag)
@@ -1242,6 +1351,9 @@ def upgrade(
         tree._validate_loaded_nodes(staged_loaded)
 
         git_tag = f"backup/pre-upgrade-{backup_id}"
+        # Write-once immutable pre-upgrade backup manifest + digest + external annotated Git tag.
+        # NEVER rewrite `manifest.json` or `manifest.sha256` after this point (eliminates the
+        # post-swap crash window between manifest replacement and digest replacement).
         manifest_payload: dict[str, Any] = {
             "backup_id": backup_id,
             "identity": identity.id,
@@ -1251,19 +1363,19 @@ def upgrade(
             "pre_upgrade_head": pre_upgrade_head,
             "files": file_hashes,
             "absent_files": absent_files,
-            "created_sidecars": [],
         }
+        manifest_sha = _write_manifest_with_digest(backup_dir, manifest_payload)
         inventory_sha = _backup_inventory_digest(manifest_payload)
         git_repo.create_tag(
             git_tag,
             message=(
                 f"Pre-upgrade immutable backup {backup_id}\n"
                 f"backup_id={backup_id}\n"
-                f"inventory_sha256={inventory_sha}"
+                f"inventory_sha256={inventory_sha}\n"
+                f"manifest_sha256={manifest_sha}"
             ),
         )
         git_tag_created = True
-        _write_manifest_with_digest(backup_dir, manifest_payload)
 
         # Persist transaction marker BEFORE touching live `tree/nodes/` so hard kill (SIGKILL /
         # TerminateProcess) triggers fail-closed automatic rollback on the next process's tree load.
@@ -1316,13 +1428,23 @@ def upgrade(
             name for name in _SIDECAR_FILENAMES
             if name not in pre_existing_sidecars and (identity.directory / name).is_file()
         )
-        manifest_payload["created_sidecars"] = created_sidecars
-        manifest_payload["post_upgrade_head"] = git_repo.head_sha() if git_repo.is_repo() else ""
-        manifest_payload["post_upgrade_node_hashes"] = _snapshot_tree_node_hashes(identity.directory)
-        manifest_payload["post_upgrade_file_hashes"] = _snapshot_rollback_target_hashes(
-            identity.directory, extra_rels=file_hashes.keys()
+        post_upgrade_head = git_repo.head_sha() if git_repo.is_repo() else ""
+        post_upgrade_payload: dict[str, Any] = {
+            "backup_id": backup_id,
+            "identity": identity.id,
+            "schema_version": SCHEMA_VERSION,
+            "created_sidecars": created_sidecars,
+            "post_upgrade_head": post_upgrade_head,
+            "post_upgrade_node_hashes": _snapshot_tree_node_hashes(identity.directory),
+            "post_upgrade_file_hashes": _snapshot_rollback_target_hashes(
+                identity.directory, extra_rels=file_hashes.keys()
+            ),
+        }
+        atomic_write(
+            backup_dir / _POST_UPGRADE_NAME,
+            json.dumps(post_upgrade_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            private=True,
         )
-        _write_manifest_with_digest(backup_dir, manifest_payload)
         # Clear pending transaction marker BEFORE releasing `tree_migration_lock`.
         try:
             pending_path.unlink()
@@ -1334,21 +1456,60 @@ def upgrade(
             "backup_dir": str(backup_dir),
             "git_tag": git_tag if git_tag_created else None,
             "file_count_backed_up": len(file_hashes),
-            "post_upgrade_head": manifest_payload["post_upgrade_head"],
+            "post_upgrade_head": post_upgrade_head,
         })
         return report
+
+
+def _load_post_upgrade_meta(
+    backup_dir: Path,
+    meta: dict[str, Any],
+    expected_backup_id: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read post-upgrade baseline metadata from `backups/upgrade-<id>/post-upgrade.json`.
+    Returns `(post_meta, None)` on valid baseline, or `(None, error_reason)` if missing or corrupt."""
+    post_path = backup_dir / _POST_UPGRADE_NAME
+    if post_path.is_file():
+        try:
+            data = json.loads(post_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return None, f"corrupt {_POST_UPGRADE_NAME} at {post_path}: {exc}"
+        if not isinstance(data, dict):
+            return None, f"corrupt {_POST_UPGRADE_NAME} at {post_path}: expected JSON object"
+        data_bid = str(data.get("backup_id") or "").strip()
+        if data_bid != expected_backup_id:
+            return None, (
+                f"{_POST_UPGRADE_NAME} backup_id mismatch at {post_path} "
+                f"(expected {expected_backup_id!r}, got {data_bid!r})"
+            )
+        pfh = data.get("post_upgrade_file_hashes")
+        if (
+            not isinstance(pfh, dict)
+            or not pfh
+            or not all(isinstance(k, str) and k and isinstance(v, str) and len(v) == 64 for k, v in pfh.items())
+        ):
+            return None, f"invalid or empty post_upgrade_file_hashes in {post_path}"
+        return data, None
+    # Legacy fallback: pre-split manifests stored post_upgrade_file_hashes inline.
+    pfh_legacy = meta.get("post_upgrade_file_hashes")
+    if isinstance(pfh_legacy, dict) and pfh_legacy:
+        return meta, None
+    return None, f"missing {_POST_UPGRADE_NAME} at {post_path}"
 
 
 def _detect_post_upgrade_changes(
     identity_dir: Path,
     meta: dict[str, Any],
     git_repo: TreeGitRepo,
+    *,
+    post_meta: dict[str, Any] | None = None,
 ) -> list[str]:
     """Detect any additions, edits, or deletions made AFTER the upgrade commit across ALL
     rollback-scoped target files (nodes, `tree/manifest.json`, `maintenance-state.json`,
     `tree-stats.json`, `experience-meta.json`, etc.) (3b / Astra #2)."""
     files_map = meta.get("files") if isinstance(meta.get("files"), dict) else {}
-    post_file_hashes = meta.get("post_upgrade_file_hashes")
+    baseline = post_meta if isinstance(post_meta, dict) else meta
+    post_file_hashes = baseline.get("post_upgrade_file_hashes")
     changed_items: list[str] = []
     if isinstance(post_file_hashes, dict) and post_file_hashes:
         cur_file_hashes = _snapshot_rollback_target_hashes(identity_dir, extra_rels=files_map.keys())
@@ -1358,7 +1519,7 @@ def _detect_post_upgrade_changes(
                 changed_items.append(Path(rel).stem if rel.startswith("tree/nodes/") else rel)
         return changed_items
 
-    post_hashes = meta.get("post_upgrade_node_hashes")
+    post_hashes = baseline.get("post_upgrade_node_hashes")
     cur_hashes = _snapshot_tree_node_hashes(identity_dir)
     if isinstance(post_hashes, dict) and post_hashes:
         all_rels = sorted(set(post_hashes) | set(cur_hashes))
@@ -1366,7 +1527,7 @@ def _detect_post_upgrade_changes(
             if post_hashes.get(rel) != cur_hashes.get(rel):
                 changed_items.append(Path(rel).stem)
     else:
-        post_head = str(meta.get("post_upgrade_head") or "").strip()
+        post_head = str(baseline.get("post_upgrade_head") or "").strip()
         if post_head and git_repo.is_repo() and git_repo.head_sha() != post_head:
             changed_items.append("HEAD_moved_after_upgrade")
     return changed_items
@@ -1456,37 +1617,62 @@ def rollback(identity, backup_id: str, *, force: bool = False) -> dict[str, Any]
         # Without --force, fail closed if `.upgrade-pending.json` cannot be recovered automatically.
         # With --force, the explicitly chosen target backup above is already 100% integrity-verified,
         # allowing safe CLI recovery from a corrupt/unrecoverable `.upgrade-pending.json` (M3).
+        recovered_pending: dict[str, Any] | None = None
         if not force:
-            _recover_pending_upgrade_locked(identity.directory)
+            recovered_pending = _recover_pending_upgrade_locked(identity.directory)
 
         tree_dir = identity.directory / "tree"
         git_tag = meta.get("git_tag")
         git_repo = TreeGitRepo(tree_dir)
 
-        # 3b / Astra #2: Detect post-upgrade edits across ALL target files BEFORE resetting anything!
-        later_changes = _detect_post_upgrade_changes(identity.directory, meta, git_repo)
+        # 3b / Astra #2: Load post-upgrade baseline (`post-upgrade.json`) and detect post-upgrade
+        # edits across ALL target files BEFORE resetting anything!
+        # Fail closed when `post-upgrade.json` is missing or corrupt without `--force` so we never
+        # silently assume "no post-upgrade edits" and overwrite user changes.
+        post_meta, post_err = _load_post_upgrade_meta(backup_dir, meta, clean_id)
+        later_changes: list[str] = []
         pre_rollback_snapshot: str | None = None
         pre_rollback_tag: str | None = None
-        if later_changes:
-            pre_rollback_snapshot, pre_rollback_tag = _save_pre_rollback_safety_snapshot(
-                identity.directory, clean_id, git_repo, target_rels=files_map.keys()
-            )
-            if not force:
+        if post_err is not None:
+            if not force and not (recovered_pending and recovered_pending.get("backup_id") == clean_id):
                 raise ValueError(
-                    f"rollback refused: post-upgrade edits detected ({', '.join(later_changes)}); "
-                    f"pre-rollback safety snapshot saved ({pre_rollback_tag or pre_rollback_snapshot}); "
-                    f"re-run with --force to discard later edits"
+                    f"rollback refused: cannot verify post-upgrade edits ({post_err}); "
+                    f"re-run with --force to discard any unverified post-upgrade edits "
+                    f"(a pre-rollback safety snapshot will be saved first)"
                 )
+            if force:
+                pre_rollback_snapshot, pre_rollback_tag = _save_pre_rollback_safety_snapshot(
+                    identity.directory, clean_id, git_repo, target_rels=files_map.keys()
+                )
+        else:
+            later_changes = _detect_post_upgrade_changes(
+                identity.directory, meta, git_repo, post_meta=post_meta
+            )
+            if later_changes:
+                pre_rollback_snapshot, pre_rollback_tag = _save_pre_rollback_safety_snapshot(
+                    identity.directory, clean_id, git_repo, target_rels=files_map.keys()
+                )
+                if not force:
+                    raise ValueError(
+                        f"rollback refused: post-upgrade edits detected ({', '.join(later_changes)}); "
+                        f"pre-rollback safety snapshot saved ({pre_rollback_tag or pre_rollback_snapshot}); "
+                        f"re-run with --force to discard later edits"
+                    )
 
         if git_tag and git_repo.is_repo():
             _run_git(tree_dir, "config", "core.autocrlf", "false", check=False)
             git_repo.reset(git_tag)
 
+        cleanup_sidecars = sorted(
+            set(meta.get("absent_files") or ())
+            | set((post_meta or {}).get("created_sidecars") or ())
+            | set(meta.get("created_sidecars") or ())
+        )
         restored_files = _restore_files_from_backup(
             identity.directory,
             backup_dir,
             files_map,
-            created_sidecars=meta.get("created_sidecars") or (),
+            created_sidecars=cleanup_sidecars,
         )
 
         if git_repo.is_repo():

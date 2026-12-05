@@ -1804,6 +1804,320 @@ class FourPlaneConsolidationAndMigrationTests(TestCase):
         self.assertFalse(ms.exists())
         self.assertEqual(Tree(Identity(ident.id)).node("wake_context")["parent"], "root")
 
+    def test_30_write_once_immutable_backup_manifest_and_post_upgrade_crash_safety(self):
+        """Astra seq 838 + Opus v6:
+        1. `manifest.json` & `manifest.sha256` are strictly write-once immutable (never rewritten
+           after backup creation); `post-upgrade.json` stores post-upgrade conflict metadata separately.
+        2. Hard-killing `upgrade --apply` AFTER `post-upgrade.json` is written and BEFORE
+           `.upgrade-pending.json` is unlinked (with only that single backup present) leaves
+           `manifest.json` + `manifest.sha256` byte-identical and allows normal startup `Tree()`
+           to recover the complete pre-upgrade state cleanly.
+        3. Startup recovery never depends on `post-upgrade.json` (recovers cleanly even if
+           `post-upgrade.json` is deleted or corrupt while `.upgrade-pending.json` is present).
+        4. Without `--force`, `rollback()` refuses fail-closed when `post-upgrade.json` is missing
+           or corrupt (never silently assuming zero edits and overwriting live changes); with
+           `--force`, it saves a `pre-rollback` safety snapshot first and restores cleanly."""
+        import subprocess
+        import textwrap
+
+        # --- Part 1: Real subprocess hard-kill AFTER post-upgrade.json written, BEFORE marker unlinked ---
+        ident = self._make_legacy_identity("mig-post-kill")
+        ms = ident.directory / "maintenance-state.json"
+        ms.write_text(json.dumps({"probe": "PRE-KILL"}), encoding="utf-8")
+        pre_hashes = migration._snapshot_rollback_target_hashes(ident.directory)
+
+        ready_flag = ident.directory.parent / "post-kill-ready.flag"
+        snap_file = ident.directory.parent / "pre-swap-manifest-bytes.json"
+        repo_paths = [str(_ROOT / p) for p in ("tests", "src", "packages/agent", "packages/external-agents")]
+        killer_code = textwrap.dedent(
+            f"""
+            import base64, json, os, sys, time
+            from pathlib import Path
+            sys.path[:0] = {repo_paths!r}
+            from harness_agent import migration
+            from harness_agent.state import Identity
+
+            orig_atomic = migration.atomic_write
+            def hooked_atomic(path, content, *a, **k):
+                res = orig_atomic(path, content, *a, **k)
+                p = Path(path)
+                if p.name == ".upgrade-pending.json":
+                    bdir = Path(json.loads(p.read_text(encoding="utf-8"))["backup_dir"])
+                    Path({str(snap_file)!r}).write_text(json.dumps({{
+                        "backup_dir": str(bdir),
+                        "manifest": base64.b64encode((bdir / "manifest.json").read_bytes()).decode("ascii"),
+                        "digest": base64.b64encode((bdir / "manifest.sha256").read_bytes()).decode("ascii"),
+                    }}), encoding="utf-8")
+                elif p.name == "post-upgrade.json":
+                    Path({str(ready_flag)!r}).write_text("paused_after_post_upgrade", encoding="utf-8")
+                    time.sleep(60)
+                return res
+
+            migration.atomic_write = hooked_atomic
+            migration.upgrade(Identity("mig-post-kill"), dry_run=False)
+            """
+        )
+        child_env = {
+            **os.environ,
+            "HARNESS_DATA": str(self.root / "data"),
+            "HARNESS_HOME": str(self.root / "home"),
+        }
+        proc = subprocess.Popen(
+            [sys.executable, "-c", killer_code],
+            env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 20.0
+            while not ready_flag.is_file():
+                if proc.poll() is not None:
+                    out_p, err_p = proc.communicate(timeout=5)
+                    self.fail(f"upgrade child exited early rc={proc.returncode}: {out_p}\n{err_p}")
+                if time.monotonic() > deadline:
+                    self.fail("upgrade child never reached post-upgrade pause")
+                time.sleep(0.05)
+            proc.kill()
+            proc.wait(timeout=10)
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+        # Preconditions: live tree changed, marker still exists, single backup only, manifest+digest byte-identical!
+        import base64
+        snap = json.loads(snap_file.read_text(encoding="utf-8"))
+        bdir = Path(snap["backup_dir"])
+        self.assertTrue((ident.directory / ".upgrade-pending.json").is_file())
+        self.assertTrue((bdir / "post-upgrade.json").is_file())
+        self.assertEqual(len(list((ident.directory / "backups").iterdir())), 1)
+        self.assertNotEqual(migration._snapshot_rollback_target_hashes(ident.directory), pre_hashes)
+        self.assertEqual((bdir / "manifest.json").read_bytes(), base64.b64decode(snap["manifest"]))
+        self.assertEqual((bdir / "manifest.sha256").read_bytes(), base64.b64decode(snap["digest"]))
+        # Manifest itself MUST NOT contain mutable post-upgrade keys
+        m_obj = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("post_upgrade_file_hashes", m_obj)
+        self.assertNotIn("post_upgrade_head", m_obj)
+
+        # Normal startup recovers the complete pre-upgrade state cleanly and clears the marker
+        recovered_tree = Tree(Identity(ident.id))
+        self.assertEqual(recovered_tree.node("wake_context")["parent"], "root")
+        self.assertFalse((ident.directory / ".upgrade-pending.json").exists())
+        self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), pre_hashes)
+        self.assertEqual(migration.doctor(Identity(ident.id))["status"], "upgrade_available")
+
+        # --- Part 2: Startup recovery never depends on post-upgrade.json (missing or corrupt) ---
+        for label, corrupt_body in (("missing", None), ("corrupt", "{bad json")):
+            ident_s = self._make_legacy_identity(f"mig-startup-post-{label}")
+            (ident_s.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
+            pre_s = migration._snapshot_rollback_target_hashes(ident_s.directory)
+            up_s = migration.upgrade(ident_s, dry_run=False)
+            bdir_s = ident_s.directory / "backups" / f"upgrade-{up_s['backup_id']}"
+            post_p = bdir_s / "post-upgrade.json"
+            self.assertTrue(post_p.is_file())
+            if corrupt_body is None:
+                post_p.unlink()
+            else:
+                post_p.write_text(corrupt_body, encoding="utf-8")
+            (ident_s.directory / "maintenance-state.json").write_text(json.dumps({"probe": "POST"}), encoding="utf-8")
+            (ident_s.directory / ".upgrade-pending.json").write_text(
+                json.dumps({"backup_id": up_s["backup_id"], "backup_dir": str(bdir_s), "git_tag": None, "pid": 0}),
+                encoding="utf-8",
+            )
+            t_s = Tree(Identity(ident_s.id))
+            self.assertEqual(t_s.node("wake_context")["parent"], "root")
+            self.assertFalse((ident_s.directory / ".upgrade-pending.json").exists())
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident_s.directory), pre_s)
+
+        # --- Part 3: rollback(force=False) refuses fail-closed when post-upgrade.json is missing/corrupt;
+        #             rollback(force=True) saves pre-rollback safety snapshot first and restores cleanly ---
+        for label, corrupt_body in (("missing", None), ("corrupt", "{bad json")):
+            ident_r = self._make_legacy_identity(f"mig-rb-post-{label}")
+            (ident_r.directory / "maintenance-state.json").write_text(json.dumps({"probe": "ORIG"}), encoding="utf-8")
+            up_r = migration.upgrade(ident_r, dry_run=False)
+            bid_r = up_r["backup_id"]
+            bdir_r = ident_r.directory / "backups" / f"upgrade-{bid_r}"
+            post_p = bdir_r / "post-upgrade.json"
+            if corrupt_body is None:
+                post_p.unlink()
+            else:
+                post_p.write_text(corrupt_body, encoding="utf-8")
+            # User edits a live file after upgrade
+            (ident_r.directory / "maintenance-state.json").write_text(
+                json.dumps({"probe": "USER-EDIT-AFTER-UPGRADE"}), encoding="utf-8"
+            )
+            live_before = migration._snapshot_rollback_target_hashes(ident_r.directory)
+            # Without --force: MUST refuse fail-closed with zero writes
+            with self.assertRaises(ValueError) as ctx:
+                migration.rollback(Identity(ident_r.id), bid_r, force=False)
+            self.assertIn("cannot verify post-upgrade edits", str(ctx.exception).lower())
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident_r.directory), live_before)
+
+            # With --force: saves pre-rollback safety snapshot containing USER-EDIT-AFTER-UPGRADE, then restores ORIG
+            rb_r = migration.rollback(Identity(ident_r.id), bid_r, force=True)
+            self.assertTrue(rb_r["ok"])
+            self.assertTrue(rb_r.get("pre_rollback_snapshot"))
+            self.assertTrue(rb_r.get("pre_rollback_tag"))
+            snap_ms = ident_r.directory / "backups" / rb_r["pre_rollback_snapshot"] / "files" / "maintenance-state.json"
+            self.assertTrue(snap_ms.is_file())
+            self.assertEqual(json.loads(snap_ms.read_text(encoding="utf-8")), {"probe": "USER-EDIT-AFTER-UPGRADE"})
+            self.assertEqual(
+                json.loads((ident_r.directory / "maintenance-state.json").read_text(encoding="utf-8")),
+                {"probe": "ORIG"},
+            )
+
+    def test_31_backup_verify_git_timeout_fail_closed_and_non_verify_git_unaffected(self):
+        """Astra seq 851 + Opus v7:
+        1. Backup verification passes explicit bounded `timeout=_BACKUP_VERIFY_GIT_TIMEOUT` to
+           `_run_git`; when `git` hangs, `doctor()` and startup `Tree()` fail closed cleanly
+           within the timeout, kill & reap the hanging subprocess tree, release `tree_migration_lock`,
+           and leave `.upgrade-pending.json` and all live files untouched.
+        2. Non-verification `_run_git` calls keep their default 30s timeout and are NOT cut off
+           by `_BACKUP_VERIFY_GIT_TIMEOUT`."""
+        from harness_agent import tree_git
+
+        ident = self._make_legacy_identity("mig-git-timeout")
+        (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
+        up = migration.upgrade(ident, dry_run=False)
+        bid = up["backup_id"]
+        bdir = ident.directory / "backups" / f"upgrade-{bid}"
+        marker = ident.directory / ".upgrade-pending.json"
+        marker_body = json.dumps({"backup_id": bid, "backup_dir": str(bdir), "git_tag": None, "pid": 0})
+        marker.write_text(marker_body, encoding="utf-8")
+        live_before = migration._snapshot_rollback_target_hashes(ident.directory)
+
+        # Build a real stub executable that sleeps 30s (for hang test) or 0.9s (for non-verify control).
+        stub_dir = self.root / "fake_git_bin"
+        stub_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            hang_stub = stub_dir / "git_hang.cmd"
+            hang_stub.write_text(
+                f'@echo off\r\n"{sys.executable}" -c "import time; time.sleep(30)"\r\n',
+                encoding="utf-8",
+            )
+            slow_stub = stub_dir / "git_slow.cmd"
+            slow_stub.write_text(
+                f'@echo off\r\n"{sys.executable}" -c "import time; time.sleep(0.8); print(\'SLOW_OK\')"\r\n',
+                encoding="utf-8",
+            )
+        else:
+            hang_stub = stub_dir / "git_hang"
+            hang_stub.write_text(
+                f'#!/bin/sh\n"{sys.executable}" -c "import time; time.sleep(30)"\n',
+                encoding="utf-8",
+            )
+            hang_stub.chmod(0o755)
+            slow_stub = stub_dir / "git_slow"
+            slow_stub.write_text(
+                f'#!/bin/sh\n"{sys.executable}" -c "import time; time.sleep(0.8); print(\'SLOW_OK\')"\n',
+                encoding="utf-8",
+            )
+            slow_stub.chmod(0o755)
+
+        orig_git_bin = tree_git._GIT_BIN
+        orig_timeout = migration._BACKUP_VERIFY_GIT_TIMEOUT
+        try:
+            migration._BACKUP_VERIFY_GIT_TIMEOUT = 0.35
+            tree_git._GIT_BIN = str(hang_stub)
+
+            # 1. doctor() times out fail-closed quickly, returns ok=False, leaves files untouched, releases lock
+            t0 = time.monotonic()
+            doc = migration.doctor(ident)
+            dt_doc = time.monotonic() - t0
+            self.assertLess(dt_doc, 10.0, f"doctor took too long under hanging git: {dt_doc:.2f}s")
+            self.assertFalse(doc["ok"])
+            self.assertEqual(doc["status"], "upgrade_interrupted")
+            self.assertNotIn(bid, doc.get("verified_backups") or [])
+            self.assertIn("timed out", (doc.get("pending_upgrade_error") or "").lower())
+            self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+            # 2. startup Tree() fails closed quickly, preserves marker & live files, releases lock
+            t1 = time.monotonic()
+            with self.assertRaises(RuntimeError) as ctx:
+                Tree(Identity(ident.id))
+            dt_start = time.monotonic() - t1
+            self.assertLess(dt_start, 10.0, f"startup took too long under hanging git: {dt_start:.2f}s")
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+            self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+            # 3. Migration lock MUST be released immediately
+            with tree_git.tree_migration_lock(ident.directory):
+                pass
+
+            # 4. Control: non-verification `_run_git` call (> _BACKUP_VERIFY_GIT_TIMEOUT) is NOT cut off!
+            tree_git._GIT_BIN = str(slow_stub)
+            res = tree_git._run_git(ident.directory / "tree", "status", check=False)
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("SLOW_OK", res.stdout)
+        finally:
+            tree_git._GIT_BIN = orig_git_bin
+            migration._BACKUP_VERIFY_GIT_TIMEOUT = orig_timeout
+
+    def test_32_legacy_unverified_backup_doctor_reason_and_safe_copy_guidance(self):
+        """Astra seq 849 + Opus v7: A legacy backup lacking `manifest.sha256` / `absent_files` /
+        `pre_upgrade_head` stays strictly `verified=False` (fail-closed across doctor, startup,
+        and `rollback --force`), reports exact missing verification material in `verification_error`,
+        and when stuck guides copying the identity directory first WITHOUT recommending `--force`."""
+        ident = self._make_legacy_identity("mig-legacy-backup-msg")
+        (ident.directory / "maintenance-state.json").write_text(json.dumps({"probe": 1}), encoding="utf-8")
+        up = migration.upgrade(ident, dry_run=False)
+        bid = up["backup_id"]
+        bdir = ident.directory / "backups" / f"upgrade-{bid}"
+
+        # Convert backup into a pre-anchor legacy backup (no manifest.sha256, no absent_files/pre_upgrade_head)
+        (bdir / "manifest.sha256").unlink()
+        mp = bdir / "manifest.json"
+        m = json.loads(mp.read_text(encoding="utf-8"))
+        m.pop("absent_files", None)
+        m.pop("pre_upgrade_head", None)
+        mp.write_text(json.dumps(m, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+        # Case A: no pending marker (`status="current"`) -> doctor still explains why backup is unverified
+        doc_cur = migration.doctor(ident)
+        self.assertTrue(doc_cur["ok"])
+        self.assertEqual(doc_cur["status"], "current")
+        self.assertEqual(doc_cur["verified_backups"], [])
+        self.assertEqual(len(doc_cur["backups"]), 1)
+        b_row = doc_cur["backups"][0]
+        self.assertFalse(b_row["verified"])
+        verr = (b_row.get("verification_error") or "").lower()
+        self.assertIn("manifest.sha256", verr)
+        self.assertIn("absent_files", verr)
+
+        # Case B: stuck upgrade with only this legacy backup -> doctor explains missing material,
+        # advises copying the identity directory first, does NOT recommend --force, and keeps files untouched
+        marker = ident.directory / ".upgrade-pending.json"
+        marker_body = json.dumps({"backup_id": bid, "backup_dir": str(bdir), "git_tag": None, "pid": 0})
+        marker.write_text(marker_body, encoding="utf-8")
+        live_before = migration._snapshot_rollback_target_hashes(ident.directory)
+
+        doc_stuck = migration.doctor(ident)
+        self.assertFalse(doc_stuck["ok"])
+        self.assertEqual(doc_stuck["status"], "upgrade_interrupted")
+        self.assertEqual(doc_stuck["verified_backups"], [])
+        rem_text = "\n".join(doc_stuck.get("remediation") or [])
+        rem_low = rem_text.lower()
+        self.assertIn("manifest.sha256", rem_low)
+        self.assertIn("absent_files", rem_low)
+        self.assertIn("copy", rem_low)
+        self.assertIn("backup", rem_low)
+        self.assertIn("restore", rem_low)
+        self.assertNotIn("--force", rem_low)
+        self.assertNotIn("delete", rem_low)
+        self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+        self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
+        # Startup and rollback --force still strictly fail closed
+        with self.assertRaises(RuntimeError):
+            Tree(Identity(ident.id))
+        with self.assertRaises((ValueError, RuntimeError)):
+            migration.rollback(Identity(ident.id), bid, force=True)
+        self.assertEqual(marker.read_text(encoding="utf-8"), marker_body)
+        self.assertEqual(migration._snapshot_rollback_target_hashes(ident.directory), live_before)
+
 
 if __name__ == "__main__":
     import unittest
