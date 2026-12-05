@@ -71,6 +71,7 @@ from .commons import (
     parse_bool_flag,
     slugify_room,
 )
+from .experience import ExperienceStream
 from .feeds import FeedWatch
 from .learning import Learning
 from .policy_compiler import (
@@ -317,6 +318,7 @@ class Life:
         self.hooks["action:run_skill"] = self._run_skill_action
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
+        self.experience = ExperienceStream(identity.directory, clock=clock)
         self._commons_seen_seq: dict[str, int] = {}      # room_chat -> highest Commons seq already delivered/seen by that room session
         self._last_room_to_personal_wake_at: float | None = None
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
@@ -1932,6 +1934,15 @@ class Life:
         if scope == "muted":
             # Place proactive policy is 'off': record passively in history, never queue or wake.
             return
+        self._record_experience_event(
+            chat,
+            place,
+            kind,
+            data,
+            own=own,
+            others=bool(how.get("others")),
+            timestamp=row.get("time") if isinstance(row, dict) else None,
+        )
         if kind == "commons.message" and not own:
             msg_seq = int(data.get("seq") or 0)
             delivered_seq = int(self._commons_seen_seq.get(chat, 0) or 0)
@@ -4233,7 +4244,8 @@ class Life:
             session = Session(self.identity, self._model(chat), session=chat,
                               chats=self.chats, place=place, bound_place=meta.get("place"),
                               actor=(lambda verb, obj, args, chat=chat: self.act(chat, verb, obj, args)),
-                              runner_factory=bound_factory, mode=self._chat_mode(chat))
+                              runner_factory=bound_factory, mode=self._chat_mode(chat),
+                              experience=self.experience)
             session.notes = lambda chat=chat, job_kind="owner", native_agent=False: self.notes(
                 chat, job_kind=job_kind, native_agent=native_agent
             )
@@ -4749,13 +4761,110 @@ class Life:
             **({"batch_id": batch_id} if batch_id else {}),
         }
 
+    def _experience_place_and_trust(self, chat: str, *, authority: str | None = None) -> tuple[str, str]:
+        """Canonical `(place_label, trust)` for Unified-Self `ExperienceStream` entries."""
+        if chat == MAIN:
+            return "main", "private_owner"
+        commons_room = self._commons_room_of(chat)
+        if commons_room:
+            return f"#{commons_room}", "local_commons"
+        meta = self.chats.meta(chat)
+        place_id = meta.get("place")
+        thing = str(meta.get("thing") or "").strip()
+        if place_id == "commons":
+            return "#lounge", "local_commons"
+        eff_auth = authority or self.levels.get(chat)
+        is_channel_place = bool(
+            place_id
+            and (
+                place_id in self.channel_kinds
+                or (self.places.get(place_id) is not None and self.places[place_id].kind == "channel")
+            )
+        )
+        if self._is_shared_chat(chat) or eff_auth == "other" or (thing and is_channel_place):
+            pid = str(place_id or chat).strip()
+            return (f"external:{pid}:{thing}" if thing else f"external:{pid}"), "external_shared"
+        if place_id:
+            return f"project:{place_id}", "private_owner"
+        return f"chat:{chat}", "private_owner"
+
+    def _record_experience_event(
+        self,
+        chat: str,
+        place: str | None,
+        kind: str,
+        data: dict | None,
+        *,
+        own: bool = False,
+        others: bool = False,
+        timestamp: float | None = None,
+    ) -> None:
+        """Record substantive incoming Commons or external channel messages into `ExperienceStream`."""
+        if own or not isinstance(data, dict):
+            return
+        text = str(data.get("text") or "").strip()
+        if not text:
+            return
+        if kind == "commons.message":
+            room = str(data.get("room") or self._commons_room_of(chat) or COMMONS_DEFAULT_ROOM).strip().lstrip("#")
+            is_owner = bool(data.get("owner") or data.get("from_owner"))
+            if is_owner:
+                speaker, role = "owner", "owner"
+            else:
+                peer_id = str(data.get("sender") or data.get("name") or data.get("sender_name") or "peer").strip()
+                speaker, role = f"peer:{peer_id}", "peer"
+            try:
+                self.experience.append(
+                    chat=chat,
+                    place=f"#{room}",
+                    trust="local_commons",
+                    speaker=speaker,
+                    speaker_role=role,
+                    text=text,
+                    timestamp=timestamp,
+                    source_id=str(data.get("id") or "") or None,
+                )
+            except Exception:
+                pass
+            return
+        if (
+            chat != MAIN
+            and (others or self._is_shared_chat(chat))
+            and kind not in ("commons.reaction", "commons.presence", "place.online", "place.offline", "asp.outcome", "room.handoff")
+        ):
+            is_owner = bool(data.get("owner") or data.get("from_owner"))
+            place_label, trust = self._experience_place_and_trust(chat, authority="owner" if is_owner else "other")
+            if is_owner:
+                speaker, role = "owner", "owner"
+            else:
+                ext_name = str(
+                    data.get("name")
+                    or data.get("sender_name")
+                    or data.get("sender")
+                    or data.get("from")
+                    or data.get("user")
+                    or "stranger"
+                ).strip()
+                speaker, role = f"external:{ext_name}", "external"
+            try:
+                self.experience.append(
+                    chat=chat,
+                    place=place_label,
+                    trust=trust,
+                    speaker=speaker,
+                    speaker_role=role,
+                    text=text,
+                    timestamp=timestamp,
+                    source_id=str(data.get("message") or data.get("id") or "") or None,
+                )
+            except Exception:
+                pass
+
     def _on_delegated_finished(self, chat: str, job: Job, *, had_error: bool) -> None:
         """Notify a sub-window's parent chat when an agent-delegated turn finishes."""
         meta = self.chats.meta(chat)
         parent = meta.get("parent_chat")
         notify = meta.get("notify_parent") or "none"
-        if not parent or parent not in self.chats.ids() or notify == "none":
-            return
         res = job.result if isinstance(job.result, dict) else {}
         if had_error:
             status = "failed"
@@ -4766,9 +4875,25 @@ class Life:
         else:
             status = "done"
             summary = str(res.get("answer") or "").strip()[:800]
+        title = meta.get("title") or chat
+        child_place = meta.get("place")
+        exp_place = f"project:{child_place}" if child_place else "main"
+        exp_text = f"Sub-window '{title}' ({status}): {summary}" if summary else f"Sub-window '{title}' ({status})"
+        try:
+            self.experience.append(
+                chat=chat,
+                place=exp_place,
+                trust="private_owner",
+                speaker="self",
+                speaker_role="self",
+                text=exp_text,
+            )
+        except Exception:
+            pass
+        if not parent or parent not in self.chats.ids() or notify == "none":
+            return
         branch = (meta.get("copy") or {}).get("branch")
         batch_id = job.data.get("batch_id") or meta.get("batch_id")
-        title = meta.get("title") or chat
         self.chats.record(
             parent,
             "child_chat",
@@ -5491,6 +5616,19 @@ class Life:
             except ValueError as err:
                 return {"error": str(err)}
             row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True, commons_id=msg["id"])
+            try:
+                self.experience.append(
+                    chat=chat,
+                    place=f"#{commons_room}",
+                    trust="local_commons",
+                    speaker="self",
+                    speaker_role="self",
+                    text=text,
+                    timestamp=row.get("time") if isinstance(row, dict) else None,
+                    source_id=str(msg.get("id") or "") or None,
+                )
+            except Exception:
+                pass
             if session is not None:
                 session._wake_sent_texts.append(text)
                 session._reply_emitted = True
@@ -5501,6 +5639,19 @@ class Life:
                     session._last_seen_commons_seq = max(int(getattr(session, "_last_seen_commons_seq", 0) or 0), msg_seq)
             return {"ok": True, "id": msg["id"], "room": commons_room, "seq": row["seq"], "time": _format_clock(row.get("time"))}
         row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True)
+        try:
+            exp_place, exp_trust = self._experience_place_and_trust(chat)
+            self.experience.append(
+                chat=chat,
+                place=exp_place,
+                trust=exp_trust,
+                speaker="self",
+                speaker_role="self",
+                text=text,
+                timestamp=row.get("time") if isinstance(row, dict) else None,
+            )
+        except Exception:
+            pass
         if session is not None:
             session._wake_sent_texts.append(text)
             session._reply_emitted = True
@@ -5767,6 +5918,18 @@ class Life:
                     )
                 except ValueError as err:
                     return {"error": str(err)}
+                try:
+                    self.experience.append(
+                        chat=chat,
+                        place=f"#{slug}",
+                        trust="local_commons",
+                        speaker="self",
+                        speaker_role="self",
+                        text=text,
+                        source_id=str(msg.get("id") or "") or None,
+                    )
+                except Exception:
+                    pass
                 if session is not None:
                     msg_seq = int(msg.get("seq") or 0)
                     if msg_seq > 0:
@@ -7257,9 +7420,32 @@ class Life:
                 if isinstance(job.data.get("trigger_facts"), dict)
                 else self._trace_facts_snapshot(chat, event=primary_ev, exclude_self_busy=True)
             )
+            for ev in events:
+                if isinstance(ev, dict):
+                    self._record_experience_event(
+                        chat,
+                        ev.get("place"),
+                        str(ev.get("kind") or ""),
+                        ev.get("data") if isinstance(ev.get("data"), dict) else None,
+                        own=bool(ev.get("own")),
+                        others=bool(ev.get("others")),
+                        timestamp=ev.get("time") if isinstance(ev.get("time"), (int, float)) else None,
+                    )
             answer = session.wake(job.data.get("why") or [], recent, summary=summary, extra_context=wake_meta or None)
             if answer and not getattr(session, "_wake_delivered_texts", None):
                 self._deliver(chat, answer, events=events)
+                try:
+                    exp_place, exp_trust = self._experience_place_and_trust(chat)
+                    self.experience.append(
+                        chat=chat,
+                        place=exp_place,
+                        trust=exp_trust,
+                        speaker="self",
+                        speaker_role="self",
+                        text=str(answer),
+                    )
+                except Exception:
+                    pass
             decision = self._record_wake_trace(chat, job, events, answer, start_seq, facts=turn_facts)
             turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
             # Auto-writeback outcome onto any due agent calendar blocks executed in this wake,

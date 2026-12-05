@@ -1259,6 +1259,11 @@ class Identity:
         finally:
             chats.close()
 
+    def experience(self, *, clock=time.time):
+        from .experience import ExperienceStream
+
+        return ExperienceStream(self.directory, clock=clock)
+
     # Settings that apply per identity, and its spending.
 
     def settings(self) -> dict:
