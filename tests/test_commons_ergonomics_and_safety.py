@@ -111,7 +111,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         self.assertIn("send", host_tools["life"])
         self.assertIn("react", host_tools["life"])
         self.assertIn("commons", host_tools["life"])
-        self.assertIn("history", host_tools["life"])
+        self.assertNotIn("history", host_tools["life"])
 
         # 3. Legacy `life.act(chat, 'commons.send', ...)` delegates cleanly through `commons_action`
         #    and matches `commons(op='send')` even under `authority == 'other'`.
@@ -139,9 +139,12 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         # Local Bash tool must be rejected in shared_room even under owner authority.
         conv._resolve_permission("req-bash", {"options": options, "toolCall": {"toolCallId": "tc-1", "kind": "execute", "title": "Bash ls -la"}})
         self.assertEqual(replied[-1], ("req-bash", "reject-1"))
-        # Host bridge tool (`life__history`) is allowed under owner authority.
-        conv._resolve_permission("req-host", {"options": options, "toolCall": {"toolCallId": "tc-2", "kind": "tool", "title": "mcp__harness-host__life__history"}})
-        self.assertEqual(replied[-1], ("req-host", "allow-1"))
+        # Allowed room host bridge tool (`life__send`) is allowed under owner authority,
+        # while private host tool (`life__history`) MUST be rejected in shared rooms regardless of authority.
+        conv._resolve_permission("req-host-send", {"options": options, "toolCall": {"toolCallId": "tc-2", "kind": "tool", "title": "mcp__harness-host__life__send"}})
+        self.assertEqual(replied[-1], ("req-host-send", "allow-1"))
+        conv._resolve_permission("req-host-history", {"options": options, "toolCall": {"toolCallId": "tc-3", "kind": "tool", "title": "mcp__harness-host__life__history"}})
+        self.assertEqual(replied[-1], ("req-host-history", "reject-1"))
 
     def test_02_exact_react_targeting_by_target_seq_and_error_on_missing(self):
         ident = Identity("neon-react")

@@ -2292,7 +2292,7 @@ class Life:
                 finally:
                     sess.authority = prev_auth
             return set(sess._registered_life_tools())
-        from .session import OTHER_AUTHORITY_LIFE_TOOLS, SHARED_ROOM_BLOCKED_LIFE_TOOLS
+        from .session import SHARED_ROOM_ALLOWED_LIFE_TOOLS, SHARED_ROOM_BLOCKED_LIFE_TOOLS
 
         is_shared = self._is_shared_chat(chat)
         meta = self.chats.meta(chat)
@@ -2309,14 +2309,17 @@ class Life:
         for hname in self.hooks:
             if hname.startswith("action:"):
                 names.add(hname[7:])
-        if level == "other":
-            names &= set(OTHER_AUTHORITY_LIFE_TOOLS)
+        if level == "other" or is_shared:
+            names &= set(SHARED_ROOM_ALLOWED_LIFE_TOOLS)
         if level != "owner" or chat != MAIN:
             names.discard("persona")
         if is_shared:
             names -= set(SHARED_ROOM_BLOCKED_LIFE_TOOLS)
-            if is_commons and "commons" in names:
-                names.discard("act")
+            if is_commons:
+                if "commons" in names:
+                    names.discard("act")
+            else:
+                names.discard("commons")
         return names
 
     def _resolve_context_provider(
@@ -4901,6 +4904,9 @@ class Life:
         """Open an http(s) URL (such as a local dev server or web page) in this chat's in-app browser preview."""
         from urllib.parse import urlsplit
 
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "open_preview is only available in private owner-scoped chats"}
+
         raw_url = str((request or {}).get("url") or "").strip()
         try:
             target = urlsplit(raw_url) if 0 < len(raw_url) <= 8192 else None
@@ -5393,8 +5399,8 @@ class Life:
 
     def set_presence(self, chat, request) -> dict:
         """Update or clear the identity's peripheral ambient status (outside the chat feed)."""
-        if self.levels.get(chat) == "other":
-            return {"error": "other participants cannot change your presence"}
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "shared rooms and other participants cannot change your presence"}
         req = request if isinstance(request, dict) else {"text": request}
         text = str(req.get("text") or "").strip()
         pres = self.identity.set_presence(text, now=self.clock())
@@ -5413,7 +5419,10 @@ class Life:
         session = self.sessions.get(chat)
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "rooms").strip().lower()
-        room = str(req.get("room") or self._commons_room_of(chat) or COMMONS_DEFAULT_ROOM).strip()
+        current_room_guard = self._commons_room_of(chat)
+        if current_room_guard is None and self._is_shared_chat(chat):
+            return {"error": "external shared rooms cannot access local Commons"}
+        room = str(req.get("room") or current_room_guard or COMMONS_DEFAULT_ROOM).strip()
         place_obj = self.places.get("commons")
         presence = getattr(place_obj, "presence", None)
         src = f"presence/{presence}" if presence else None
@@ -5499,7 +5508,7 @@ class Life:
             path_arg = str(req.get("path") or "").strip()
             if not path_arg:
                 return {"error": "delete_file requires a non-empty 'path'"}
-            if self.levels.get(chat) == "other":
+            if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
                 try:
                     existing = self.commons_space.read_file(path_arg)
                 except ValueError as err:

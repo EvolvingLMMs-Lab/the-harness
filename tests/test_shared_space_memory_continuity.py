@@ -242,25 +242,57 @@ class SharedSpaceMemoryContinuityTests(unittest.TestCase):
         sess.turn("peer speaks again")
         self.assertEqual(len(created_runs), 1)
 
-        # Turn 3: Owner @mentions Neon -> recycles restricted ACP run so `history` is exposed!
+        # Turn 3: Owner @mentions Neon in shared room -> tool surface stays 100% invariant
+        # (NO `history` leak, NO unnecessary ACP session recycle!).
         sess.authority = "owner"
         sess.turn("@Neon 把刚才私聊讨论的上下文说一下")
-        self.assertEqual(len(created_runs), 2)
-        self.assertTrue(created_runs[0].closed)
-        self.assertEqual(created_runs[1].authority, "owner")
-        self.assertIn("history", created_runs[1].recorded_turns[0][1])
-        # Verify the exposed history callable actually finds the fresh private chat.
-        hist_fn = created_runs[1].host_tools["life"]["history"]
+        self.assertEqual(len(created_runs), 1)
+        self.assertFalse(created_runs[0].closed)
+        self.assertEqual(created_runs[0].authority, "owner")
+        self.assertNotIn("history", created_runs[0].recorded_turns[2][1])
+        self.assertTrue(created_runs[0].recorded_turns[2][1].issubset(OTHER_AUTHORITY_LIFE_TOOLS))
+
+        # Turn 4: peer speaks afterward -> stays warm with the exact same invariant tool set.
+        sess.authority = "other"
+        sess.turn("peer follows up")
+        self.assertEqual(len(created_runs), 1)
+        self.assertEqual(created_runs[0].authority, "other")
+        self.assertNotIn("history", created_runs[0].recorded_turns[3][1])
+        self.assertEqual(created_runs[0].recorded_turns[0][1], created_runs[0].recorded_turns[2][1])
+        self.assertEqual(created_runs[0].recorded_turns[0][1], created_runs[0].recorded_turns[3][1])
+
+        # In a private (non-shared) session, authority upgrade other -> owner DOES recycle
+        # the restricted ACP run so `history` is exposed, and downgrading locks it down immediately.
+        priv_runs: list[_FakeNativeRun] = []
+
+        def priv_factory(run_dir, *, restore=None, chat=None, account=None, authority="owner"):
+            run = _FakeNativeRun(authority=authority)
+            priv_runs.append(run)
+            return run, (lambda: None), (lambda: None)
+
+        priv_sess = self._track(Session(
+            ident, _StubChat(), session="chat-priv-upgrade",
+            chats=chats,
+            runner_factory=priv_factory,
+        ))
+        priv_sess.authority = "other"
+        priv_sess.turn("restricted turn")
+        self.assertEqual(len(priv_runs), 1)
+        self.assertNotIn("history", priv_runs[0].recorded_turns[0][1])
+
+        priv_sess.authority = "owner"
+        priv_sess.turn("owner turn")
+        self.assertEqual(len(priv_runs), 2)
+        self.assertTrue(priv_runs[0].closed)
+        self.assertIn("history", priv_runs[1].recorded_turns[0][1])
+        hist_fn = priv_runs[1].host_tools["life"]["history"]
         res = hist_fn(query="sell 用户")
         self.assertEqual(res["matches"][0]["session"], "chat-priv")
 
-        # Turn 4: peer speaks afterward -> stays warm (no restart!) AND immediately locks down
-        # `run.authority` + `host_tools` to OTHER_AUTHORITY_LIFE_TOOLS.
-        sess.authority = "other"
-        sess.turn("peer follows up")
-        self.assertEqual(len(created_runs), 2)
-        self.assertEqual(created_runs[1].authority, "other")
-        self.assertNotIn("history", created_runs[1].recorded_turns[1][1])
+        priv_sess.authority = "other"
+        priv_sess.turn("restricted again")
+        self.assertEqual(len(priv_runs), 2)
+        self.assertNotIn("history", priv_runs[1].recorded_turns[1][1])
         with self.assertRaisesRegex(ValueError, "other participants"):
             hist_fn(query="sell 用户")
 

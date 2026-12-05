@@ -324,6 +324,10 @@ def is_builtin_local_tool(tool_or_request) -> bool:
         val = tool_or_request.get(key)
         if isinstance(val, str) and val.strip().lower() in BUILTIN_LOCAL_TOOL_NAMES:
             return True
+    if explicit_mcp_server(tool_or_request) is None:
+        title_val = tool_or_request.get("title")
+        if isinstance(title_val, str) and title_val.strip().lower() in BUILTIN_LOCAL_TOOL_NAMES:
+            return True
     for nested_key in ("rawInput", "input", "args"):
         nested_in = tool_or_request.get(nested_key)
         if isinstance(nested_in, dict):

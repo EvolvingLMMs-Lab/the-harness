@@ -449,12 +449,21 @@ class AcpConversationRun:
         return {"ok": True, "silent": True}
 
     def _merged_tools(self) -> dict[str, Any]:
-        if self.shared_room or self.authority == "other":
-            merged = dict(self._host_tools)
+        if self._is_restricted_session():
+            merged: dict[str, Any] = {}
+            raw_life = self._host_tools.get("life")
+            if isinstance(raw_life, dict):
+                allowed_life = {
+                    k: v
+                    for k, v in raw_life.items()
+                    if k != "end_turn_silent" and f"life__{k}" in OTHER_AUTHORITY_HOST_TOOLS
+                }
+                if allowed_life:
+                    merged["life"] = allowed_life
         else:
             merged = {**self._host_tools, **self.workspace_tools}
-        if isinstance(merged.get("life"), dict) and "end_turn_silent" in merged["life"]:
-            merged["life"] = {k: v for k, v in merged["life"].items() if k != "end_turn_silent"}
+            if isinstance(merged.get("life"), dict) and "end_turn_silent" in merged["life"]:
+                merged["life"] = {k: v for k, v in merged["life"].items() if k != "end_turn_silent"}
         # Generic host-control primitive (orthogonal to any caller orchestration model).
         merged["end_turn_silent"] = self._end_turn_silent
         return merged
@@ -737,13 +746,15 @@ class AcpConversationRun:
         """Single L4 authorization decision for Harness `harness-host` MCP bridge calls
         across both `session/request_permission` and `elicitation/create`.
 
-        Returns `(is_bridge, allowed)`. Non-owner (`authority == "other"`) turns may
-        only auto-allow explicitly whitelisted `OTHER_AUTHORITY_HOST_TOOLS`; owner/own
-        turns auto-allow `harness-host` tools (which enforce their own internal L4 gates).
+        Returns `(is_bridge, allowed)`. Restricted sessions (`shared_room=True` or
+        `authority == "other"`) may only auto-allow explicitly whitelisted
+        `OTHER_AUTHORITY_HOST_TOOLS` — invariant across peer messages, `room.handoff`,
+        and owner turns in shared rooms. Private owner/own turns auto-allow `harness-host`
+        tools (which enforce their own internal L4 gates).
         """
         if not self._is_host_bridge_permission(tool):
             return False, False
-        if self.authority == "other":
+        if self._is_restricted_session():
             candidates = self._host_tool_candidates(tool)
             return True, bool(candidates and _OTHER_AUTHORITY_HOST_TOOL_RE.search(candidates))
         return True, True
@@ -876,18 +887,11 @@ class AcpConversationRun:
         """
         if self._tool_server is None:
             return session_meta(self.agent, (), restrict_builtin_tools=True) if self._is_restricted_session() else {}
-        if self.authority == "other":
+        if self._is_restricted_session():
             registered = getattr(self._tool_server, "_tools", {})
             return session_meta(
                 self.agent,
                 sorted(OTHER_AUTHORITY_HOST_TOOLS & registered.keys()),
-                restrict_builtin_tools=True,
-            )
-        if self.shared_room:
-            registered = getattr(self._tool_server, "_tools", {})
-            return session_meta(
-                self.agent,
-                sorted(registered.keys()),
                 restrict_builtin_tools=True,
             )
         return session_meta(self.agent, ("*",))

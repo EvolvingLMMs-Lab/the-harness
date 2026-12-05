@@ -634,8 +634,9 @@ class _ExplainingChat:
             raise
 
 
-# Canonical chat-scoped life tools allowed when `authority == "other"` (mirrors ACP's
-# `OTHER_AUTHORITY_HOST_TOOLS` so non-owner turns never see privileged host tools).
+# Canonical chat-scoped life tools allowed when `authority == "other"` or inside any shared
+# multi-participant room (mirrors ACP's `OTHER_AUTHORITY_HOST_TOOLS` so shared rooms expose
+# an invariant mouth-only tool surface across peer wakes, `room.handoff`, and owner turns).
 # `intend` is mounted exclusively in restricted add-only peer-handoff mode.
 OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "remember",
@@ -648,10 +649,12 @@ OTHER_AUTHORITY_LIFE_TOOLS = frozenset({
     "intend",
     "end_turn_silent",
 })
+SHARED_ROOM_ALLOWED_LIFE_TOOLS = OTHER_AUTHORITY_LIFE_TOOLS
 
 # Private / host-configuration tools that are NEVER mounted in shared multi-participant rooms
-# (even on owner turns inside a room), keeping shared rooms strictly mouth-only.
+# (even on owner turns or `room.handoff` inside a room), keeping shared rooms strictly mouth-only.
 SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
+    "history",
     "open_preview",
     "app_update",
     "chat",
@@ -811,7 +814,7 @@ class Session:
         self.memory = self._load_memory()
 
     def _private(self) -> bool:
-        return not (self.place or {}).get("others") and self.authority != "other"
+        return not self._is_shared_room() and self.authority != "other"
 
     def _is_shared_room(self) -> bool:
         if self.place is not None and bool(self.place.get("others")):
@@ -1416,7 +1419,7 @@ class Session:
     def _life_tools(self) -> dict:
         def remember(key, text, scope=None, visibility=None):
             expected = self.memory["revision"]
-            in_shared = (self.place is not None and bool(self.place.get("others"))) or self.authority == "other"
+            in_shared = self._is_shared_room() or self.authority == "other"
             local_trusted = self._is_local_trusted_commons()
             if scope is None:
                 eff_scope = "chat" if in_shared else ("project" if self.bound_place else "private")
@@ -1453,7 +1456,7 @@ class Session:
 
         def forget(key, scope=None):
             expected = self.memory["revision"]
-            in_shared = (self.place is not None and bool(self.place.get("others"))) or self.authority == "other"
+            in_shared = self._is_shared_room() or self.authority == "other"
             local_trusted = self._is_local_trusted_commons()
             if in_shared:
                 existing_entry = (self.identity.memory(private=True).get("entries") or {}).get(key)
@@ -1491,8 +1494,8 @@ class Session:
             )}
 
         def history(query="", limit=8):
-            if self.authority == "other":
-                raise ValueError("other participants cannot search private conversation history")
+            if self.authority == "other" or self._is_shared_room():
+                raise ValueError("shared rooms and other participants cannot search private conversation history")
             return {"matches": self.identity.history(str(query or ""), limit=int(limit or 8))}
 
         def act(verb, obj=None, args=None):
@@ -1581,17 +1584,21 @@ class Session:
 
             tools[name] = _make_extra(name, fn)
 
-        if self.authority == "other":
-            tools = {k: v for k, v in tools.items() if k in OTHER_AUTHORITY_LIFE_TOOLS}
+        if self.authority == "other" or self._is_shared_room():
+            tools = {k: v for k, v in tools.items() if k in SHARED_ROOM_ALLOWED_LIFE_TOOLS}
         if self.authority != "owner" or self.id != "main":
             tools.pop("persona", None)
         if self._is_shared_room():
             for blocked in SHARED_ROOM_BLOCKED_LIFE_TOOLS:
                 tools.pop(blocked, None)
-            if self._is_local_trusted_commons() and "commons" in tools:
-                # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
-                # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.
-                tools.pop("act", None)
+            if self._is_local_trusted_commons():
+                if "commons" in tools:
+                    # Inside a Commons room, `send`, `react`, and `commons` are the canonical entrypoints;
+                    # hide redundant `act` so agents never collide between `act(verb='commons.send')` and `commons(op='send')`.
+                    tools.pop("act", None)
+            else:
+                # Non-Commons external shared rooms never expose local Commons.
+                tools.pop("commons", None)
 
         is_shared_or_other = self._is_shared_room() or self.authority == "other"
         for name, fn in tools.items():
@@ -1715,6 +1722,7 @@ class Session:
                 # the restriction immediately).
                 needs_mcp_upgrade = (
                     bool(getattr(self._task_run, "native_agent", False))
+                    and not self._is_shared_room()
                     and getattr(self._task_run, "authority", None) == "other"
                     and self.authority != "other"
                 )

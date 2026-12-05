@@ -4602,7 +4602,7 @@ class TaskRun:
         if self.uses_native_tools:
             active_kinds = getattr(self, "_active_kinds", KINDS)
             if self._local_exec_disabled():
-                active_kinds = tuple(k for k in active_kinds if k not in ("python", "wait", "answer"))
+                active_kinds = tuple(k for k in active_kinds if k not in ("python", "wait", "answer", "verify"))
             native_tools, self._native_host_map = build_native_tools(
                 kinds=active_kinds,
                 host_tools=self.host_tools,
