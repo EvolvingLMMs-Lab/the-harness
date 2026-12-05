@@ -829,6 +829,7 @@ class Session:
         self._wake_sent_texts: list[str] = []
         self._wake_delivered_texts: list[str] = []
         self._current_wake_events: list = []
+        self._current_turn_events: list = []
         self._pending_experience_seq: int | None = None
         self._pending_experience_has_delta: bool = False
         self._turn_tools: list[str] = []
@@ -1524,6 +1525,21 @@ class Session:
             parts.append(self._system_prompt())
         return "\n\n".join(parts)
 
+    def _active_turn_events(self) -> list:
+        """Return the triggering event dict(s) for the currently executing turn of this chat."""
+        if self._job_kind == "wake":
+            evs = [e for e in (self._current_wake_events or ()) if isinstance(e, dict)]
+            if self._wake_restart_resume and not any(e.get("kind") == "resumed_after_restart" for e in evs):
+                evs.append({
+                    "kind": "resumed_after_restart",
+                    "scope": "internal",
+                    "own": False,
+                    "chat": self.id,
+                    "data": {},
+                })
+            return evs
+        return [e for e in (self._current_turn_events or ()) if isinstance(e, dict)]
+
     def _turn_context(self) -> str:
         """Append-only per-turn dynamic snapshot: current wall-clock time, connected place &
         proactive policy, live notes/tree/intentions, wake options (on wakes only), bounded
@@ -1604,10 +1620,14 @@ class Session:
         if callable(self.assemble_context) and isinstance(self._current_action, dict):
             try:
                 sig = inspect.signature(self.assemble_context)
+                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
                 kw = {}
-                if "record_use" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                if "record_use" in sig.parameters or has_varkw:
                     kw["record_use"] = True
                     kw["exclude_nodes"] = set(self._turn_injected_nodes)
+                turn_events = self._active_turn_events()
+                if turn_events and ("events" in sig.parameters or has_varkw):
+                    kw["events"] = turn_events
                 assembled = self.assemble_context(self._current_action, **kw) or {}
                 self._turn_injected_nodes.update(assembled.get("nodes") or ())
                 rendered = str(assembled.get("rendered") or "").strip()
@@ -2821,6 +2841,21 @@ class Session:
                 except Exception:
                     pass
             file_paths, file_notes = self._prepare_attachments(files)
+            self._current_turn_events = (
+                [
+                    {
+                        "kind": "owner.message",
+                        "scope": "owner",
+                        "own": False,
+                        "chat": self.id,
+                        **({"place": self.bound_place} if self.bound_place else {}),
+                        "addressed": True,
+                        "data": {"owner": True},
+                    }
+                ]
+                if from_owner
+                else []
+            )
             self._current_action = {
                 "name": "respond",
                 "chat": self.id,
@@ -2860,6 +2895,7 @@ class Session:
                         pass
                 return answer
             finally:
+                self._current_turn_events = []
                 self._current_action = None
 
     def _wake_cue(self, why, events, extra_context: dict | None) -> str:

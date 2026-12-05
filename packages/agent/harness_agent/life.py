@@ -2969,11 +2969,73 @@ class Life:
             self.maintenance.mark_candidate_first_fire_reported(prov.get("promoted_from") or "")
         return prov
 
+    def _filter_context_events(self, chat: str, raw_events) -> list[dict]:
+        """Deduplicate and enforce strict per-chat L4 confinement on events passed into
+        `assemble_context` (shared rooms never see another chat's events or private-scoped events)."""
+        is_shared = self._is_shared_chat(chat)
+        out: list[dict] = []
+        seen: set[tuple] = set()
+        for ev in (raw_events or ()):
+            if not isinstance(ev, dict) or not ev.get("kind"):
+                continue
+            if is_shared:
+                ev_chat = ev.get("chat")
+                if ev_chat not in (None, "", chat):
+                    continue
+                if ev.get("scope") == "private":
+                    continue
+            try:
+                data_key = json.dumps(ev.get("data") or {}, sort_keys=True, ensure_ascii=False, default=str)
+            except Exception:
+                data_key = str(ev.get("data") or "")
+            sig = (str(ev.get("kind") or ""), ev.get("place"), bool(ev.get("own")), data_key)
+            if sig in seen:
+                continue
+            seen.add(sig)
+            out.append(ev)
+            if len(out) >= 16:
+                break
+        return out
+
+    def _current_events_for_chat(self, chat: str) -> list[dict]:
+        """Resolve the active turn's triggering event(s) strictly for `chat` (never reading
+        another chat's session or job)."""
+        raw: list[dict] = []
+        sess = self.sessions.get(chat)
+        if sess is not None:
+            getter = getattr(sess, "_active_turn_events", None)
+            if callable(getter):
+                try:
+                    raw.extend(e for e in (getter() or ()) if isinstance(e, dict))
+                except Exception:
+                    pass
+            else:
+                raw.extend(e for e in (getattr(sess, "_current_wake_events", ()) or ()) if isinstance(e, dict))
+        if not raw:
+            cur_job = self.current.get(chat)
+            if cur_job is not None and isinstance(getattr(cur_job, "data", None), dict):
+                for key in ("trigger_events", "resume_events"):
+                    raw.extend(e for e in (cur_job.data.get(key) or ()) if isinstance(e, dict))
+                if (
+                    "resumed_after_restart" in (cur_job.data.get("why") or ())
+                    and not any(e.get("kind") == "resumed_after_restart" for e in raw)
+                ):
+                    raw.append({
+                        "kind": "resumed_after_restart",
+                        "scope": "internal",
+                        "own": False,
+                        "chat": chat,
+                        "data": {},
+                    })
+        return self._filter_context_events(chat, raw)
+
     def assemble_context(
         self,
         chat: str,
         action: dict,
         *,
+        event: dict | None = None,
+        events: list[dict] | tuple[dict, ...] | None = None,
         native_agent: bool = False,
         job_kind: str = "owner",
         record_use: bool = False,
@@ -2982,8 +3044,83 @@ class Life:
         """Evaluate the Behavior Tree's `inject` subtrees (Parallel merge + Selector
         override + Sequence) for any cognitive entry or action, returning stateless provider
         blocks plus ephemeral working context (micro-prompts, scoped/hot memories, skills)."""
-        bb = self._view(chat=chat, action=action)
-        assembled = self.tree.assemble_context(bb, record_use=record_use, exclude_nodes=exclude_nodes)
+        if event is not None or events is not None:
+            explicit_raw: list[dict] = []
+            if isinstance(event, dict):
+                explicit_raw.append(event)
+            if events:
+                explicit_raw.extend(e for e in events if isinstance(e, dict))
+            cand_events = self._filter_context_events(chat, explicit_raw)
+        else:
+            cand_events = self._current_events_for_chat(chat)
+
+        if not cand_events:
+            bb = self._view(chat=chat, action=action)
+            assembled = self.tree.assemble_context(bb, record_use=record_use, exclude_nodes=exclude_nodes)
+        elif len(cand_events) == 1:
+            bb = self._view(cand_events[0], chat=chat, action=action)
+            assembled = self.tree.assemble_context(bb, record_use=record_use, exclude_nodes=exclude_nodes)
+        else:
+            seen_excluded = set(exclude_nodes or ())
+            providers: list[str] = []
+            texts: list[str] = []
+            memories: list[str] = []
+            memory_sources: dict[str, list[str]] = {}
+            skills: list[str] = []
+            matched_nodes: list[str] = []
+            all_matched_nodes: list[str] = []
+            applied_items: list[dict] = []
+            seen_prov: set[str] = set()
+            seen_text: set[str] = set()
+            seen_mem: set[str] = set()
+            seen_skill: set[str] = set()
+            seen_node: set[str] = set()
+            seen_all_node: set[str] = set()
+            for ev in cand_events:
+                bb = self._view(ev, chat=chat, action=action)
+                part = self.tree.assemble_context(bb, record_use=record_use, exclude_nodes=seen_excluded)
+                seen_excluded.update(part.get("all_nodes") or ())
+                seen_excluded.update(part.get("nodes") or ())
+                for p in part.get("providers") or ():
+                    if p not in seen_prov:
+                        seen_prov.add(p)
+                        providers.append(p)
+                for t in part.get("texts") or ():
+                    if t not in seen_text:
+                        seen_text.add(t)
+                        texts.append(t)
+                for m in part.get("memory") or ():
+                    if m not in seen_mem:
+                        seen_mem.add(m)
+                        memories.append(m)
+                for m, srcs in (part.get("memory_sources") or {}).items():
+                    bucket = memory_sources.setdefault(m, [])
+                    for src in srcs:
+                        if src not in bucket:
+                            bucket.append(src)
+                for s in part.get("skills") or ():
+                    if s not in seen_skill:
+                        seen_skill.add(s)
+                        skills.append(s)
+                for n in part.get("nodes") or ():
+                    if n not in seen_node:
+                        seen_node.add(n)
+                        matched_nodes.append(n)
+                for n in part.get("all_nodes") or ():
+                    if n not in seen_all_node:
+                        seen_all_node.add(n)
+                        all_matched_nodes.append(n)
+                applied_items.extend(part.get("items") or ())
+            assembled = {
+                "providers": providers,
+                "texts": texts,
+                "memory": memories,
+                "memory_sources": memory_sources,
+                "skills": skills,
+                "nodes": matched_nodes,
+                "all_nodes": all_matched_nodes,
+                "items": applied_items,
+            }
         is_shared = self._is_shared_chat(chat)
         provider_blocks: list[str] = []
         for prov in assembled.get("providers") or ():
