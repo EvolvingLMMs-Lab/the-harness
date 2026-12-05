@@ -6181,6 +6181,10 @@ class Life:
             schema_health = _doctor_identity(self.identity)
         except Exception:
             schema_health = None
+        try:
+            maint_summary = self.maintenance.snapshot() if hasattr(self, "maintenance") else None
+        except Exception:
+            maint_summary = None
         return {
             "identity": self.identity.id,
             "name": self.identity.name,
@@ -6199,6 +6203,7 @@ class Life:
             "has_memory": has_mem,
             "workspace": workspace,
             **({"schema_health": schema_health} if schema_health is not None else {}),
+            **({"maintenance": maint_summary} if maint_summary is not None else {}),
             "presence": self.identity.presence(),
             "facts": view_facts,
             "places": [
@@ -8230,6 +8235,30 @@ class Life:
         if sess is not None and hasattr(sess, "_turn_injected_nodes"):
             sess._turn_injected_nodes.update(assembled.get("nodes") or ())
         return None, assembled
+
+    def rollback_consolidation_batch(
+        self,
+        batch_id: str,
+        *,
+        authority: str = "owner",
+        force: bool = False,
+        chat: str = MAIN,
+    ) -> dict:
+        """Owner-gated dual-mode atomic rollback for a persisted ConsolidationBatch (I6 / G4a + G4b)."""
+        return self.maintenance.rollback_consolidation_batch(
+            batch_id,
+            authority=authority,
+            force=force,
+            chat=chat,
+        )
+
+    def list_consolidation_batches(self, *, limit: int = 20) -> list[dict]:
+        """Read-only list of persisted ConsolidationBatch records (newest first)."""
+        return self.maintenance.list_consolidation_batches(limit=limit)
+
+    def get_consolidation_batch(self, batch_id: str) -> dict | None:
+        """Read-only lookup of a single ConsolidationBatch record with integrity check."""
+        return self.maintenance.get_consolidation_batch(batch_id)
 
     def run_skill(self, chat, name, args, event, taken) -> dict:
         """Execute a builtin lifecycle skill, a verified learned program skill, or activate a

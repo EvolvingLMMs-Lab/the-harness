@@ -3419,6 +3419,87 @@ class Tree:
             self._commit_nodes(f"remove {name}", author=authority, removed=sorted(gone))
             self._reload_from_disk()
 
+    def restore_node_snapshot(
+        self,
+        name: str,
+        before_payload: dict[str, Any] | None,
+        *,
+        authority: str = "owner",
+        reason: str = "rollback consolidation batch",
+        clear_provenance: bool = False,
+        provenance_before: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Surgically restore or remove ONE soft node in the Behavior Tree (I6 / G4a / G4b).
+
+        Never uses blind `git reset --hard`, so subsequent owner BT edits/additions on other nodes
+        are 100% preserved. Strictly enforces L4 hard-invariant immunity and `validate_tree_invariants`."""
+        if str(authority or "").strip().lower() != "owner":
+            raise ValueError("only owner authority may rollback behavior tree nodes")
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ValueError("node name is required")
+        if clean_name == "root" or clean_name in T_MIN_HARD_NODES:
+            raise ValueError(f"cannot rollback hard invariant node {clean_name!r}")
+        if isinstance(before_payload, dict) and before_payload.get("invariant") == "hard":
+            raise ValueError(f"cannot rollback hard invariant node {clean_name!r}")
+
+        with self._mutation_lock(sync_disk=True):
+            live = self.node(clean_name)
+            if live is not None and live.get("invariant") == "hard":
+                raise ValueError(f"cannot rollback hard invariant node {clean_name!r}")
+            raw_map = self._raw_nodes_map()
+            if before_payload is None:
+                if clean_name in raw_map:
+                    children = [
+                        n["name"] for n in raw_map.values()
+                        if n.get("parent") == clean_name and n["name"] != clean_name
+                    ]
+                    if children:
+                        raise ValueError(f"has_subsequent_children: {sorted(children)}")
+                    proposed = {k: v for k, v in raw_map.items() if k != clean_name}
+                    validate_tree_invariants(proposed, authority="owner")
+                    self._commit_nodes(f"{reason}: remove {clean_name}", author="owner", removed=[clean_name])
+                    self._reload_from_disk()
+                if clear_provenance:
+                    st_nodes = self._stats.get("nodes") if isinstance(self._stats.get("nodes"), dict) else {}
+                    if clean_name in st_nodes:
+                        st_nodes.pop(clean_name, None)
+                        self._save_stats()
+                return {"removed": clean_name, "node": None, "head": self.git.head_sha()}
+
+            restored = _canonical_node_payload(dict(before_payload))
+            restored["name"] = clean_name
+            parent_name = restored.get("parent")
+            if parent_name and parent_name not in raw_map:
+                raise ValueError(f"missing_parent:{parent_name}")
+            proposed = dict(raw_map)
+            proposed[clean_name] = restored
+            validate_tree_invariants(proposed, authority="owner")
+            self._commit_nodes(f"{reason}: restore {clean_name}", author="owner", changed=[restored])
+            self._reload_from_disk()
+            if clear_provenance or provenance_before is not None:
+                st_nodes = self._stats.setdefault("nodes", {})
+                if provenance_before is None:
+                    cur_st = st_nodes.get(clean_name)
+                    if isinstance(cur_st, dict):
+                        for pk in (
+                            "promoted_from",
+                            "promoted_by",
+                            "source_event_seqs",
+                            "provenance_visibility",
+                            "provenance_source_room",
+                            "first_fire_reported",
+                            "first_fired_at",
+                        ):
+                            cur_st.pop(pk, None)
+                        if not cur_st:
+                            st_nodes.pop(clean_name, None)
+                else:
+                    cur_st = st_nodes.setdefault(clean_name, {})
+                    cur_st.update(dict(provenance_before))
+                self._save_stats()
+            return {"restored": clean_name, "node": self.node(clean_name), "head": self.git.head_sha()}
+
     # ── Real Native Git Branching, Merging, Rebasing & Distribution ──
 
     def git_status(self) -> dict[str, Any]:

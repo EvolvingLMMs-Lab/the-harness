@@ -1265,6 +1265,71 @@ class ExperienceStream:
                 "written": written,
             }
 
+    @staticmethod
+    def _canonical_curated_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not isinstance(row, dict):
+            return None
+        return {
+            "id": str(row.get("id") or ""),
+            "visibility": str(row.get("visibility") or ""),
+            "source_event_seqs": [int(s) for s in (row.get("source_event_seqs") or ()) if isinstance(s, int)],
+            "places": sorted(str(p) for p in (row.get("places") or ()) if p),
+            "text": str(row.get("text") or ""),
+            "batch_id": str(row.get("batch_id") or ""),
+            "epoch": int(row.get("epoch") or 0),
+        }
+
+    def rollback_curated_entry(
+        self,
+        entry_id: str,
+        *,
+        before: dict[str, Any] | None,
+        expected_after: dict[str, Any] | None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Surgically restore or remove ONE curated experience record by `id` (I6 / G4a / G4b).
+
+        - Checks live on-disk row against `expected_after`; if diverged and `force=False`, returns
+          `conflict=True` without mutating any other entry.
+        - Never touches unrelated curated entries (preserving subsequent additions).
+        - Performs atomic write + read-back verification."""
+        target_id = str(entry_id or "").strip()
+        if not target_id:
+            return {"ok": False, "conflict": False, "reason": "missing_entry_id"}
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._lock_path):
+            rows = self._read_curated_unlocked()
+            idx = next((i for i, r in enumerate(rows) if str(r.get("id") or "") == target_id), None)
+            live = dict(rows[idx]) if idx is not None else None
+            if not force and self._canonical_curated_row(live) != self._canonical_curated_row(expected_after):
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "reason": "modified_after_batch",
+                    "expected_after": dict(expected_after) if isinstance(expected_after, dict) else None,
+                    "current": live,
+                }
+            if before is None:
+                new_rows = [r for r in rows if str(r.get("id") or "") != target_id]
+            else:
+                restored = dict(before)
+                if idx is not None:
+                    new_rows = list(rows)
+                    new_rows[idx] = restored
+                else:
+                    new_rows = [*rows, restored]
+            self._write_curated_unlocked(new_rows)
+            verified = self._read_curated_unlocked()
+            landed = next((r for r in verified if str(r.get("id") or "") == target_id), None)
+            if self._canonical_curated_row(landed) != self._canonical_curated_row(before):
+                return {
+                    "ok": False,
+                    "conflict": False,
+                    "reason": "readback_mismatch",
+                    "current": landed,
+                }
+            return {"ok": True, "conflict": False, "restored": dict(landed) if landed is not None else None}
+
     def render_curated_summaries(
         self,
         *,

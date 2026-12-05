@@ -1117,6 +1117,90 @@ class Identity:
             )
             return self.memory()
 
+    def memory_entry(self, key: str, *, scope: str | None = None, place: str | None = None, chat: str | None = None) -> dict | None:
+        """Read-only lookup of a single active memory entry matching `(key, scope, place, chat)`."""
+        norm_scope = _norm_memory_scope(scope) if scope is not None else None
+        active = self._all_entries(archived=False)
+        found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+        return dict(found) if found is not None else None
+
+    def restore_memory_entry(
+        self,
+        key: str,
+        before_entry: dict | None,
+        *,
+        scope: str = "private",
+        place: str | None = None,
+        chat: str | None = None,
+    ) -> dict | None:
+        """Atomically restore (or remove when `before_entry is None`) a single active memory entry
+        with read-back verification (I6 ConsolidationBatch surgical rollback)."""
+        norm_scope = _norm_memory_scope(scope)
+        with file_lock(self.directory / ".memory.lock"):
+            active = self._all_entries(archived=False)
+            found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+            changed_file = None
+            removed_file = None
+            if before_entry is None:
+                if found is not None:
+                    (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
+                    removed_file = found["file"]
+                self._bump_and_index(removed_key=key, removed_file=removed_file)
+                verify = self._find_entry_row(self._all_entries(archived=False), key, scope=norm_scope, place=place, chat=chat)
+                if verify is not None:
+                    raise RuntimeError(f"memory rollback read-back mismatch: {key!r} still exists")
+                return None
+
+            eff_scope = _norm_memory_scope(before_entry.get("scope") or norm_scope)
+            eff_place = before_entry.get("place") if eff_scope == "project" else None
+            eff_chat = before_entry.get("chat") if eff_scope == "chat" else None
+            eff_vis = _norm_memory_visibility(before_entry.get("visibility", "shared"))
+            eff_text = str(before_entry.get("text") or "")
+            eff_source = str(before_entry.get("source") or "rollback")
+            raw_fname = str(
+                before_entry.get("file")
+                or (found["file"] if found is not None else "")
+                or _memory_file(key, scope=eff_scope, place=eff_place, chat=eff_chat)
+            )
+            filename = Path(raw_fname).name
+            if (
+                not filename
+                or filename != raw_fname
+                or not filename.endswith(".md")
+                or filename.startswith(".")
+                or "/" in raw_fname
+                or "\\" in raw_fname
+            ):
+                raise ValueError(f"invalid rollback memory filename {raw_fname!r}")
+            mem_root = (self.directory / "memory").resolve()
+            path = (mem_root / filename).resolve()
+            if path.parent != mem_root:
+                raise ValueError(f"memory rollback path escaped identity memory dir: {raw_fname!r}")
+            if found is not None and found["file"] != filename:
+                (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
+            entry = {
+                "text": eff_text,
+                "source": eff_source,
+                "updated": float(before_entry.get("updated") or time.time()),
+                "scope": eff_scope,
+                "visibility": eff_vis,
+                "file": filename,
+                **({"place": str(eff_place).strip()} if eff_scope == "project" and eff_place else {}),
+                **({"chat": str(eff_chat).strip()} if eff_scope == "chat" and eff_chat else {}),
+            }
+            projected = {r["file"]: r["text"] for r in active if found is None or r["file"] != found["file"]}
+            projected[filename] = eff_text
+            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
+                raise ValueError("memory capacity reached during rollback restore")
+            path.parent.mkdir(exist_ok=True)
+            atomic_write(path, _entry_text(key, entry))
+            changed_file = filename
+            self._bump_and_index(changed_key=key, changed_file=changed_file)
+            verify = self._find_entry_row(self._all_entries(archived=False), key, scope=eff_scope, place=eff_place, chat=eff_chat)
+            if verify is None or str(verify.get("text") or "") != eff_text or str(verify.get("source") or "") != eff_source:
+                raise RuntimeError(f"memory rollback read-back mismatch for {key!r}")
+            return dict(verify)
+
     def archive_memory(self, key=None, *, expected=None, scope=None, place=None, chat=None, reason="archived", file=None) -> dict:
         """Move an active memory entry into memory/archive/ (recoverable and still searchable via recall)."""
         with file_lock(self.directory / ".memory.lock"):

@@ -14,6 +14,7 @@ Implements:
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import json
 import logging
@@ -25,6 +26,8 @@ from typing import Any
 from harness.sdk import atomic_read_text, atomic_write, file_lock, sha256
 from .chats import MAIN
 from .experience import classify_action_signal
+from .state import read as read_json_file, save as save_json_file
+from .tree_git import T_MIN_HARD_NODES, _canonical_node_payload
 
 _LOG = logging.getLogger(__name__)
 
@@ -381,6 +384,166 @@ def _is_redline_target(key: str, *, target_file: str = "", authority: str = "") 
     return False
 
 
+_BATCH_STATUSES: tuple[str, ...] = ("applied", "rolled_back", "partially_rolled_back")
+_BATCH_PAYLOAD_KEYS: tuple[str, ...] = (
+    "batch_id",
+    "created_at",
+    "skills",
+    "epoch_before",
+    "epoch_after",
+    "cursors_before",
+    "cursors_after",
+    "tree_head_before",
+    "tree_head_after",
+    "source_event_seqs",
+    "source_event_ids",
+    "operations",
+)
+
+
+def _canonical_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _compute_batch_payload_sha(batch: dict[str, Any]) -> str:
+    payload = {k: batch.get(k) for k in _BATCH_PAYLOAD_KEYS}
+    return sha256(_canonical_json(payload))
+
+
+def _compute_batch_integrity_sha(batch: dict[str, Any]) -> str:
+    body = {k: v for k, v in batch.items() if k != "integrity_sha256"}
+    return sha256(_canonical_json(body))
+
+
+def _seal_batch(batch: dict[str, Any]) -> dict[str, Any]:
+    sealed = copy.deepcopy(batch)
+    bid = str(sealed.get("batch_id") or sealed.get("id") or "")
+    sealed["batch_id"] = bid
+    sealed["id"] = bid
+    sealed.setdefault("status", "applied")
+    sealed.setdefault("rolled_back_op_ids", [])
+    sealed.setdefault("rollback_history", [])
+    sealed.setdefault("source_event_seqs", [])
+    sealed.setdefault("source_event_ids", [])
+    sealed["payload_sha256"] = _compute_batch_payload_sha(sealed)
+    sealed["integrity_sha256"] = _compute_batch_integrity_sha(sealed)
+    return sealed
+
+
+def _verify_batch_integrity(batch: Any) -> tuple[bool, str]:
+    if not isinstance(batch, dict):
+        return False, "invalid_batch_record"
+    bid = str(batch.get("batch_id") or batch.get("id") or "").strip()
+    if not bid:
+        return False, "missing_batch_id"
+    if not isinstance(batch.get("operations"), list):
+        return False, "missing_batch_operations"
+    recorded_integrity = str(batch.get("integrity_sha256") or "").strip()
+    recorded_payload = str(batch.get("payload_sha256") or "").strip()
+    if not recorded_integrity or not recorded_payload:
+        return False, "missing_batch_integrity_hash"
+    if _compute_batch_payload_sha(batch) != recorded_payload:
+        return False, "batch_payload_tampered"
+    if _compute_batch_integrity_sha(batch) != recorded_integrity:
+        return False, "batch_integrity_mismatch"
+    return True, "ok"
+
+
+def _memory_snapshot_row(entry: dict[str, Any] | None, *, key: str = "") -> dict[str, Any] | None:
+    if not isinstance(entry, dict):
+        return None
+    out: dict[str, Any] = {
+        "key": str(entry.get("key") or key),
+        "text": str(entry.get("text") or ""),
+        "source": str(entry.get("source") or ""),
+        "scope": str(entry.get("scope") or "private"),
+        "visibility": str(entry.get("visibility") or "shared"),
+    }
+    if entry.get("place"):
+        out["place"] = str(entry["place"])
+    if entry.get("chat"):
+        out["chat"] = str(entry["chat"])
+    if entry.get("file"):
+        out["file"] = str(entry["file"])
+    if entry.get("updated") is not None:
+        out["updated"] = float(entry["updated"])
+    return out
+
+
+def _canonical_memory_fields(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(entry, dict):
+        return None
+    return {
+        "key": str(entry.get("key") or ""),
+        "text": str(entry.get("text") or ""),
+        "source": str(entry.get("source") or ""),
+        "scope": str(entry.get("scope") or "private"),
+        "visibility": str(entry.get("visibility") or "shared"),
+        "place": str(entry.get("place") or ""),
+        "chat": str(entry.get("chat") or ""),
+    }
+
+
+def _canonical_commitment_fields(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    return {
+        "id": str(row.get("id") or ""),
+        "what": str(row.get("what") or ""),
+        "kind": str(row.get("kind") or ""),
+        "status": str(row.get("status") or ""),
+        "chat": str(row.get("chat") or ""),
+        "visibility": str(row.get("visibility") or "private"),
+        "note": str(row.get("note") or ""),
+        "breakpoint": str(row.get("breakpoint") or ""),
+        "source_room": str(row.get("source_room") or ""),
+        "place": str(row.get("place") or ""),
+        "at": row.get("at"),
+        "after_event": str(row.get("after_event") or ""),
+        "others": bool(row.get("others", False)),
+    }
+
+
+def _canonical_curated_fields(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    return {
+        "id": str(row.get("id") or ""),
+        "visibility": str(row.get("visibility") or ""),
+        "source_event_seqs": [int(s) for s in (row.get("source_event_seqs") or ()) if isinstance(s, int)],
+        "places": sorted(str(p) for p in (row.get("places") or ()) if p),
+        "text": str(row.get("text") or ""),
+        "batch_id": str(row.get("batch_id") or ""),
+        "epoch": int(row.get("epoch") or 0),
+    }
+
+
+def _canonical_shadow_fields(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    return {
+        "id": str(row.get("id") or ""),
+        "name": str(row.get("name") or ""),
+        "op": str(row.get("op") or ""),
+        "about": str(row.get("about") or ""),
+        "spec": row.get("spec") if isinstance(row.get("spec"), dict) else {},
+        "stage": str(row.get("stage") or row.get("status") or ""),
+        "has_external_signal": bool(row.get("has_external_signal", True)),
+        "promotion_threshold": int(row.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD),
+        "proposed_action": row.get("proposed_action") if isinstance(row.get("proposed_action"), dict) else {},
+        "source_event_seqs": [int(s) for s in (row.get("source_event_seqs") or ()) if isinstance(s, int)],
+        "adoptions": list(row.get("adoptions") or ()),
+        "adoption_event_ids": sorted(str(x) for x in (row.get("adoption_event_ids") or ())),
+        "promoted_by": str(row.get("promoted_by") or ""),
+    }
+
+
+def _canonical_tree_node_fields(node: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    return _canonical_node_payload(dict(node))
+
+
 class MaintenanceEngine:
     """Host-owned orthogonal self-maintenance engine attached to a `Life` instance."""
 
@@ -430,10 +593,175 @@ class MaintenanceEngine:
             private=True,
         )
 
+    def _tree_head_sha(self) -> str:
+        try:
+            tree = getattr(self.life, "tree", None)
+            git_obj = getattr(tree, "git", None)
+            if git_obj is not None:
+                return str(git_obj.head_sha() or "")
+        except Exception:
+            pass
+        return ""
+
+    def _new_batch_id(self, prefix: str, salt: str) -> str:
+        return f"cb-{prefix}-{sha256(f'{prefix}|{salt}|{time.time_ns()}')[:10]}"
+
+    def _upsert_batch_and_verify_unlocked(self, st: dict[str, Any], batch: dict[str, Any]) -> dict[str, Any]:
+        """Atomically persist a tamper-evident ConsolidationBatch and read-back verify on disk."""
+        sealed = _seal_batch(batch)
+        bid = sealed["batch_id"]
+        batches = list(st.get("batches") or ())
+        idx = next(
+            (
+                i for i, b in enumerate(batches)
+                if isinstance(b, dict) and str(b.get("batch_id") or b.get("id") or "") == bid
+            ),
+            None,
+        )
+        if idx is not None:
+            batches[idx] = sealed
+        else:
+            batches.append(sealed)
+        st["batches"] = batches[-60:]
+        self._write_state_unlocked(st)
+        # Mandatory read-back verification (I5 / I6): verify persisted batch integrity hash on disk.
+        disk_st = self._read_state_unlocked()
+        disk_batch = next(
+            (
+                b for b in (disk_st.get("batches") or ())
+                if isinstance(b, dict) and str(b.get("batch_id") or b.get("id") or "") == bid
+            ),
+            None,
+        )
+        if disk_batch is None or disk_batch.get("integrity_sha256") != sealed["integrity_sha256"]:
+            raise RuntimeError(f"consolidation batch read-back verification failed for {bid!r}")
+        ok_int, reason = _verify_batch_integrity(disk_batch)
+        if not ok_int:
+            raise RuntimeError(f"consolidation batch integrity check failed ({reason}) for {bid!r}")
+        return copy.deepcopy(disk_batch)
+
+    def _commit_batch_operations_unlocked(
+        self,
+        st: dict[str, Any],
+        *,
+        batch_ctx: dict[str, Any] | None,
+        skill: str,
+        operations: list[dict[str, Any]],
+        cursors_before: dict[str, int],
+        epoch_before: int,
+        tree_head_before: str,
+        source_event_seqs: list[int] | None = None,
+        source_event_id: str | None = None,
+        fallback_prefix: str = "cons",
+    ) -> dict[str, Any] | None:
+        if not operations:
+            return None
+        now_ts = float(self.life.clock())
+        epoch_after = int(self.life.experience.epoch())
+        cursors_after = {k: int(v or 0) for k, v in (st.get("cursors") or {}).items()}
+        tree_head_after = self._tree_head_sha()
+        clean_seqs = sorted({int(s) for s in (source_event_seqs or ()) if isinstance(s, int) and s > 0})
+        if batch_ctx is not None:
+            batch = batch_ctx["batch"]
+            if skill not in batch["skills"]:
+                batch["skills"].append(skill)
+            base_idx = len(batch["operations"])
+            for offset, op in enumerate(operations):
+                entry = copy.deepcopy(op)
+                entry["op_id"] = f"op-{base_idx + offset}"
+                entry.setdefault("skill", skill)
+                batch["operations"].append(entry)
+            batch["epoch_after"] = epoch_after
+            batch["cursors_after"] = cursors_after
+            batch["tree_head_after"] = tree_head_after
+            batch["source_event_seqs"] = sorted(set(batch.get("source_event_seqs") or ()) | set(clean_seqs))
+            if source_event_id:
+                sids = list(batch.get("source_event_ids") or ())
+                if str(source_event_id) not in sids:
+                    sids.append(str(source_event_id))
+                batch["source_event_ids"] = sids
+            persisted = self._upsert_batch_and_verify_unlocked(st, batch)
+            batch_ctx["batch"] = persisted
+            return persisted
+
+        bid = self._new_batch_id(fallback_prefix, f"{skill}|{epoch_before}|{clean_seqs}|{len(operations)}")
+        numbered_ops: list[dict[str, Any]] = []
+        for idx, op in enumerate(operations):
+            entry = copy.deepcopy(op)
+            entry["op_id"] = f"op-{idx}"
+            entry.setdefault("skill", skill)
+            numbered_ops.append(entry)
+        batch = {
+            "batch_id": bid,
+            "id": bid,
+            "created_at": now_ts,
+            "skills": [skill],
+            "epoch_before": int(epoch_before),
+            "epoch_after": epoch_after,
+            "cursors_before": {k: int(v or 0) for k, v in cursors_before.items()},
+            "cursors_after": cursors_after,
+            "tree_head_before": str(tree_head_before or ""),
+            "tree_head_after": tree_head_after,
+            "status": "applied",
+            "source_event_seqs": clean_seqs,
+            "source_event_ids": [str(source_event_id)] if source_event_id else [],
+            "operations": numbered_ops,
+            "rolled_back_op_ids": [],
+            "rollback_history": [],
+        }
+        return self._upsert_batch_and_verify_unlocked(st, batch)
+
     def state_snapshot(self) -> dict[str, Any]:
         """Read-only copy of persisted maintenance state."""
         with self._lock, file_lock(self._lock_path):
             return self._read_state_unlocked()
+
+    def list_consolidation_batches(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Read-only list of persisted ConsolidationBatch records (newest first)."""
+        cap = max(1, min(60, int(limit or 20)))
+        st = self.state_snapshot()
+        batches = [copy.deepcopy(b) for b in (st.get("batches") or ()) if isinstance(b, dict)]
+        batches.reverse()
+        return batches[:cap]
+
+    def get_consolidation_batch(self, batch_id: str) -> dict[str, Any] | None:
+        """Read-only lookup of a single ConsolidationBatch by `batch_id` (with integrity check)."""
+        target = str(batch_id or "").strip()
+        if not target:
+            return None
+        st = self.state_snapshot()
+        for b in st.get("batches") or ():
+            if isinstance(b, dict) and str(b.get("batch_id") or b.get("id") or "") == target:
+                out = copy.deepcopy(b)
+                ok_int, reason = _verify_batch_integrity(out)
+                out["integrity_ok"] = ok_int
+                if not ok_int:
+                    out["integrity_error"] = reason
+                return out
+        return None
+
+    def snapshot(self) -> dict[str, Any]:
+        """Concise read-only maintenance & ConsolidationBatch summary for `life__state`."""
+        st = self.state_snapshot()
+        batches = [b for b in (st.get("batches") or ()) if isinstance(b, dict)]
+        recent = []
+        for b in reversed(batches[-8:]):
+            bid = str(b.get("batch_id") or b.get("id") or "")
+            ops = b.get("operations") if isinstance(b.get("operations"), list) else []
+            recent.append({
+                "batch_id": bid,
+                "status": str(b.get("status") or "applied"),
+                "skills": list(b.get("skills") or ([b["skill"]] if b.get("skill") else [])),
+                "op_count": len(ops),
+                "created_at": b.get("created_at") or b.get("time"),
+            })
+        return {
+            "cursors": dict(st.get("cursors") or {}),
+            "shadow_candidates": len(st.get("shadow_candidates") or ()),
+            "conflicts": len(st.get("conflicts") or ()),
+            "batches_total": len(batches),
+            "recent_batches": recent,
+        }
 
     def _estimate_context_fill_ratio(self, chat: str | None) -> float:
         """Estimate active conversation context fill ratio [0.0, 1.0+] purely from objective counts."""
@@ -568,7 +896,8 @@ class MaintenanceEngine:
         now: float | None = None,
     ) -> list[dict[str, Any]]:
         """Execute same-tick `self_maintenance` skills against ONE shared read-only on-disk
-        `(epoch_read, max_seq, rows)` snapshot in deterministic fixed commit order (G8)."""
+        `(epoch_read, max_seq, rows)` snapshot in deterministic fixed commit order (G8),
+        recording all consolidation writes into ONE unified tamper-evident `ConsolidationBatch`."""
         ordered = sorted(
             items,
             key=lambda it: _MAINTENANCE_ORDER.get(
@@ -576,12 +905,48 @@ class MaintenanceEngine:
             ),
         )
         shared_snapshot = self.life.experience.read_snapshot()
+        st0 = self.state_snapshot()
+        tick_batch_id = self._new_batch_id(
+            "tick",
+            f"{shared_snapshot[0]}|{shared_snapshot[1]}|{len(ordered)}",
+        )
+        batch_ctx: dict[str, Any] = {
+            "batch": {
+                "batch_id": tick_batch_id,
+                "id": tick_batch_id,
+                "created_at": float(self.life.clock() if now is None else now),
+                "skills": [],
+                "epoch_before": int(shared_snapshot[0]),
+                "epoch_after": int(shared_snapshot[0]),
+                "cursors_before": {k: int(v or 0) for k, v in (st0.get("cursors") or {}).items()},
+                "cursors_after": {k: int(v or 0) for k, v in (st0.get("cursors") or {}).items()},
+                "tree_head_before": self._tree_head_sha(),
+                "tree_head_after": self._tree_head_sha(),
+                "status": "applied",
+                "source_event_seqs": [],
+                "source_event_ids": [],
+                "operations": [],
+                "rolled_back_op_ids": [],
+                "rollback_history": [],
+            },
+        }
         results: list[dict[str, Any]] = []
         for item in ordered:
             ans = item.get("answer") if isinstance(item.get("answer"), dict) else {}
             skill = str(ans.get("skill") or "").strip()
             branch = str(item.get("node") or skill)
-            res = self.run_skill(chat, skill, snapshot=shared_snapshot, branch=branch, now=now)
+            item_args = ans.get("args") if isinstance(ans.get("args"), dict) else (
+                item.get("args") if isinstance(item.get("args"), dict) else None
+            )
+            res = self.run_skill(
+                chat,
+                skill,
+                args=item_args,
+                snapshot=shared_snapshot,
+                branch=branch,
+                now=now,
+                _batch_ctx=batch_ctx,
+            )
             results.append({"skill": skill, "node": branch, **res})
         return results
 
@@ -594,6 +959,7 @@ class MaintenanceEngine:
         snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
         branch: str | None = None,
         now: float | None = None,
+        _batch_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         kw = dict(args or {})
         if skill == "builtin.compact_context":
@@ -614,23 +980,28 @@ class MaintenanceEngine:
                 summary_private=kw.get("summary_private"),
                 summary_shared=kw.get("summary_shared"),
                 branch=branch,
+                _batch_ctx=_batch_ctx,
             )
         if skill == "builtin.update_memory":
             return self.run_update_memory(
                 chat,
                 snapshot=snapshot,
                 proposals=kw.get("proposals"),
+                commitment_proposals=kw.get("commitment_proposals"),
                 capacity_policy=str(kw.get("capacity_policy") or "refuse"),
                 source_event_id=kw.get("source_event_id"),
                 branch=branch,
+                _batch_ctx=_batch_ctx,
             )
         if skill == "builtin.evolve_tree":
             return self.run_evolve_tree(
                 chat,
                 snapshot=snapshot,
                 candidates=kw.get("candidates"),
+                stage_in_tree=bool(kw.get("stage_in_tree")),
                 source_event_id=kw.get("source_event_id"),
                 branch=branch,
+                _batch_ctx=_batch_ctx,
             )
         raise ValueError(f"unknown builtin maintenance skill: {skill!r}")
 
@@ -839,6 +1210,7 @@ class MaintenanceEngine:
         summary_private: str | None = None,
         summary_shared: str | None = None,
         branch: str | None = None,
+        _batch_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`builtin.curate_experience` (I1 on-disk only + I7 epoch CAS + I8 visibility split + G9 atomic cursor)."""
         epoch_read, _max_seq, rows = snapshot if snapshot is not None else self.life.experience.read_snapshot()
@@ -847,6 +1219,8 @@ class MaintenanceEngine:
             if source_event_id and str(source_event_id) in st["processed_event_ids"]:
                 return {"ok": True, "end": "done", "status": "already_processed", "written": []}
             cursor = int(st["cursors"].get("curate_experience") or 0)
+            cursors_before = dict(st["cursors"])
+        tree_head_before = self._tree_head_sha()
         business = [
             r for r in rows
             if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"
@@ -855,13 +1229,17 @@ class MaintenanceEngine:
             return {"ok": True, "end": "done", "status": "idle", "written": [], "cursor": cursor}
         source_seqs = [int(r["seq"]) for r in business]
         new_cursor = max(source_seqs)
-        batch_id = f"cur-{sha256(f'{epoch_read}|{source_seqs}')[:10]}"
+        cur_batch_id = (
+            str(_batch_ctx["batch"]["batch_id"])
+            if _batch_ctx is not None
+            else self._new_batch_id("cur", f"{epoch_read}|{source_seqs}")
+        )
         write_res = self.life.experience.write_curated_summary(
             source_seqs,
             summary_private=summary_private,
             summary_shared=summary_shared,
             expected_epoch=epoch_read,
-            batch_id=batch_id,
+            batch_id=cur_batch_id,
         )
         if not write_res.get("ok"):
             return {
@@ -872,24 +1250,66 @@ class MaintenanceEngine:
                 "current_epoch": write_res.get("current_epoch"),
                 "written": [],
             }
+        written = write_res.get("written") or []
+        ops: list[dict[str, Any]] = [
+            {
+                "target_kind": "curated_experience",
+                "target_id": str(rec["id"]),
+                "action": "create",
+                "meta": {"visibility": rec.get("visibility"), "source_event_seqs": list(rec.get("source_event_seqs") or ())},
+                "before": None,
+                "after": copy.deepcopy(rec),
+            }
+            for rec in written
+            if isinstance(rec, dict) and rec.get("id")
+        ]
+        persisted_batch: dict[str, Any] | None = None
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             st["cursors"]["curate_experience"] = max(int(st["cursors"].get("curate_experience") or 0), new_cursor)
             if source_event_id:
                 st["processed_event_ids"].append(str(source_event_id))
                 st["processed_event_ids"] = st["processed_event_ids"][-400:]
-            st["batches"].append({
-                "id": batch_id,
-                "skill": "builtin.curate_experience",
-                "epoch": epoch_read,
-                "source_event_seqs": source_seqs,
-                "written_ids": [w["id"] for w in (write_res.get("written") or ())],
-                "split": bool(write_res.get("split")),
-                "time": float(self.life.clock()),
-            })
-            st["batches"] = st["batches"][-60:]
-            self._write_state_unlocked(st)
-        written = write_res.get("written") or []
+            if ops:
+                if _batch_ctx is not None:
+                    persisted_batch = self._commit_batch_operations_unlocked(
+                        st,
+                        batch_ctx=_batch_ctx,
+                        skill="builtin.curate_experience",
+                        operations=ops,
+                        cursors_before=cursors_before,
+                        epoch_before=epoch_read,
+                        tree_head_before=tree_head_before,
+                        source_event_seqs=source_seqs,
+                        source_event_id=source_event_id,
+                        fallback_prefix="cur",
+                    )
+                else:
+                    numbered_ops = [{**copy.deepcopy(o), "op_id": f"op-{i}", "skill": "builtin.curate_experience"} for i, o in enumerate(ops)]
+                    persisted_batch = self._upsert_batch_and_verify_unlocked(
+                        st,
+                        {
+                            "batch_id": cur_batch_id,
+                            "id": cur_batch_id,
+                            "created_at": float(self.life.clock()),
+                            "skills": ["builtin.curate_experience"],
+                            "epoch_before": int(epoch_read),
+                            "epoch_after": int(self.life.experience.epoch()),
+                            "cursors_before": {k: int(v or 0) for k, v in cursors_before.items()},
+                            "cursors_after": {k: int(v or 0) for k, v in st["cursors"].items()},
+                            "tree_head_before": tree_head_before,
+                            "tree_head_after": self._tree_head_sha(),
+                            "status": "applied",
+                            "source_event_seqs": sorted(set(source_seqs)),
+                            "source_event_ids": [str(source_event_id)] if source_event_id else [],
+                            "operations": numbered_ops,
+                            "rolled_back_op_ids": [],
+                            "rollback_history": [],
+                        },
+                    )
+            else:
+                self._write_state_unlocked(st)
+        final_batch_id = str(persisted_batch["batch_id"]) if persisted_batch is not None else cur_batch_id
         self._record_maintenance_ledger(
             chat=chat,
             skill="builtin.curate_experience",
@@ -897,13 +1317,13 @@ class MaintenanceEngine:
             outcome=f"curated {len(source_seqs)} experience entries into {len(written)} summary record(s) (split={bool(write_res.get('split'))})",
             source_event_seqs=source_seqs,
             branch=branch or "experience_curation",
-            source_id=f"maint-curate-{batch_id}",
+            source_id=f"maint-curate-{final_batch_id}",
         )
         return {
             "ok": True,
             "end": "done",
             "status": "committed",
-            "batch_id": batch_id,
+            "batch_id": final_batch_id,
             "epoch": epoch_read,
             "cursor": new_cursor,
             "split": bool(write_res.get("split")),
@@ -917,21 +1337,26 @@ class MaintenanceEngine:
         *,
         snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
         proposals: list[dict[str, Any]] | None = None,
+        commitment_proposals: list[dict[str, Any]] | None = None,
         capacity_policy: str = "refuse",
         source_event_id: str | None = None,
         branch: str | None = None,
+        _batch_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`builtin.update_memory` (I1 on-disk anchor & conflict mark-never-overwrite + I2 red-line
-        immunity + I5/G10 explicit capacity policy & write read-back verification + I7 epoch CAS)."""
+        immunity + I5/G10 explicit capacity policy & write read-back verification + I7 epoch CAS
+        + I6 ConsolidationBatch recording for memory & open commitments)."""
         epoch_read, _max_seq, rows = snapshot if snapshot is not None else self.life.experience.read_snapshot()
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             if source_event_id and str(source_event_id) in st["processed_event_ids"]:
                 return {"ok": True, "end": "done", "status": "already_processed", "written": []}
             cursor = int(st["cursors"].get("update_memory") or 0)
+            cursors_before = dict(st["cursors"])
+        tree_head_before = self._tree_head_sha()
         on_disk_by_seq = {int(r["seq"]): r for r in rows if r.get("kind") != "maintenance"}
         business = [r for r in rows if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"]
-        if proposals is None:
+        if proposals is None and commitment_proposals is None:
             if not business:
                 return {"ok": True, "end": "done", "status": "idle", "written": [], "cursor": cursor}
             # No explicit structured memory proposals supplied -> advance cursor cleanly without inventing facts.
@@ -958,12 +1383,25 @@ class MaintenanceEngine:
         if not self.life.experience.verify_epoch(epoch_read):
             return {"ok": False, "end": "done", "status": "discarded_stale_epoch", "written": []}
 
+        mem_proposals: list[dict[str, Any]] = []
+        comm_proposals: list[dict[str, Any]] = list(commitment_proposals or ())
+        for raw_prop in (proposals or ()):
+            if isinstance(raw_prop, dict) and (
+                str(raw_prop.get("target") or "").strip().lower() == "commitment"
+                or str(raw_prop.get("type") or "").strip().lower() == "commitment"
+            ):
+                comm_proposals.append(raw_prop)
+            else:
+                mem_proposals.append(raw_prop)
+
         written: list[dict[str, Any]] = []
+        written_commitments: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
         rejected: list[dict[str, Any]] = []
         touched_seqs: list[int] = []
+        batch_ops: list[dict[str, Any]] = []
 
-        for prop in proposals:
+        for prop in mem_proposals:
             if not isinstance(prop, dict):
                 rejected.append({"reason": "invalid_proposal"})
                 continue
@@ -999,9 +1437,13 @@ class MaintenanceEngine:
                 visibility = "private"
 
             # I1 / G6: Waking-priority conflict arbitration — mark conflict, NEVER overwrite waking memory!
+            place = prop.get("place") if scope == "project" else None
+            target_chat = chat if scope == "chat" else None
             mem_before = self.identity.memory(private=True)
             existing_entries = mem_before.get("entries") or {}
             prev_entry = existing_entries.get(key)
+            before_row_disk = self.identity.memory_entry(key, scope=scope, place=place, chat=target_chat)
+            before_snap = _memory_snapshot_row(before_row_disk, key=key)
             if isinstance(prev_entry, dict):
                 prev_src = str(prev_entry.get("source") or "").strip()
                 prev_text = str(prev_entry.get("text") or "").strip()
@@ -1029,7 +1471,6 @@ class MaintenanceEngine:
 
             # I5 / G10 + E3: Explicit capacity policy (hard MEMORY_CHARS cap + hot-budget cap) +
             # mandatory write read-back verification.
-            place = prop.get("place") if scope == "project" else None
             # Check hard capacity first so hard-limit overflows report `capacity_reached` (E1),
             # while hot-budget overflows on non-full memory report `hot_budget_exceeded` (E3).
             hard_cap_projected = False
@@ -1042,6 +1483,7 @@ class MaintenanceEngine:
             except Exception:
                 hard_cap_projected = False
 
+            evicted_ops_for_prop: list[dict[str, Any]] = []
             if not hard_cap_projected and scope in ("private", "project", "chat") and hasattr(self.identity, "memory_state_stats"):
                 try:
                     mstats = self.identity.memory_state_stats()
@@ -1067,13 +1509,44 @@ class MaintenanceEngine:
                                 key=lambda pair: pair[0],
                             )
                             if maint_keys:
+                                evict_key = maint_keys[0][1]
+                                evict_before = _memory_snapshot_row(
+                                    self.identity.memory_entry(evict_key, scope=scope, place=place, chat=target_chat),
+                                    key=evict_key,
+                                )
                                 try:
-                                    self.identity.forget(maint_keys[0][1], scope=scope)
+                                    self.identity.remember(
+                                        evict_key,
+                                        None,
+                                        source="builtin.update_memory",
+                                        scope=scope,
+                                        place=place,
+                                        chat=target_chat,
+                                    )
+                                    if evict_before is not None and self.identity.memory_entry(
+                                        evict_key, scope=scope, place=place, chat=target_chat
+                                    ) is None:
+                                        evicted_ops_for_prop.append({
+                                            "target_kind": "memory",
+                                            "target_id": f"{scope}:{evict_key}",
+                                            "action": "delete",
+                                            "meta": {
+                                                "key": evict_key,
+                                                "scope": scope,
+                                                "place": place,
+                                                "chat": target_chat,
+                                                "file": evict_before.get("file", ""),
+                                                "reason": "evict_oldest_maintenance",
+                                            },
+                                            "before": evict_before,
+                                            "after": None,
+                                        })
                                 except Exception:
                                     pass
                             mstats2 = self.identity.memory_state_stats()
                             hot_chars2 = int(mstats2.get("hot_chars") or 0)
                             if hot_chars2 >= hot_limit or hot_chars2 - prev_len + len(text) > hot_limit:
+                                batch_ops.extend(evicted_ops_for_prop)
                                 rejected.append({
                                     "key": key,
                                     "reason": "hot_budget_exceeded",
@@ -1102,7 +1575,7 @@ class MaintenanceEngine:
                         expected=rev,
                         scope=scope,
                         place=place,
-                        chat=chat if scope == "chat" else None,
+                        chat=target_chat,
                         visibility=visibility,
                     )
                     write_err = None
@@ -1128,14 +1601,45 @@ class MaintenanceEngine:
                             key=lambda pair: pair[0],
                         )
                         if maint_keys:
+                            evict_key = maint_keys[0][1]
+                            evict_before = _memory_snapshot_row(
+                                self.identity.memory_entry(evict_key, scope=scope, place=place, chat=target_chat),
+                                key=evict_key,
+                            )
                             try:
-                                self.identity.forget(maint_keys[0][1], scope=scope)
+                                self.identity.remember(
+                                    evict_key,
+                                    None,
+                                    source="builtin.update_memory",
+                                    scope=scope,
+                                    place=place,
+                                    chat=target_chat,
+                                )
+                                if evict_before is not None and self.identity.memory_entry(
+                                    evict_key, scope=scope, place=place, chat=target_chat
+                                ) is None:
+                                    evicted_ops_for_prop.append({
+                                        "target_kind": "memory",
+                                        "target_id": f"{scope}:{evict_key}",
+                                        "action": "delete",
+                                        "meta": {
+                                            "key": evict_key,
+                                            "scope": scope,
+                                            "place": place,
+                                            "chat": target_chat,
+                                            "file": evict_before.get("file", ""),
+                                            "reason": "evict_oldest_maintenance",
+                                        },
+                                        "before": evict_before,
+                                        "after": None,
+                                    })
                                 continue
                             except Exception:
                                 pass
                     write_err = msg
                     break
 
+            batch_ops.extend(evicted_ops_for_prop)
             if write_err is not None:
                 reason_code = (
                     "capacity_reached"
@@ -1149,7 +1653,8 @@ class MaintenanceEngine:
             mem_after = self.identity.memory(private=True)
             verified_entries = mem_after.get("entries") or {}
             landed = verified_entries.get(key)
-            if not isinstance(landed, dict) or str(landed.get("text") or "").strip() != text:
+            landed_disk = self.identity.memory_entry(key, scope=scope, place=place, chat=target_chat)
+            if not isinstance(landed, dict) or str(landed.get("text") or "").strip() != text or landed_disk is None:
                 rejected.append({"key": key, "reason": "readback_mismatch"})
                 continue
 
@@ -1167,6 +1672,21 @@ class MaintenanceEngine:
                         learning.state["last_consolidated_memory_rev"] = rev_after_write
                     learning._save()
 
+            after_snap = _memory_snapshot_row(landed_disk, key=key)
+            batch_ops.append({
+                "target_kind": "memory",
+                "target_id": f"{scope}:{key}",
+                "action": "create" if before_snap is None else "update",
+                "meta": {
+                    "key": key,
+                    "scope": scope,
+                    "place": place,
+                    "chat": target_chat,
+                    "file": (after_snap or {}).get("file", ""),
+                },
+                "before": before_snap,
+                "after": after_snap,
+            })
             touched_seqs.extend(seqs)
             written.append({
                 "key": key,
@@ -1175,7 +1695,133 @@ class MaintenanceEngine:
                 "source_event_seqs": seqs,
             })
 
+        # Consolidate structured open commitment proposals into `life.intentions` / `intentions.json`.
+        for cprop in comm_proposals:
+            if not isinstance(cprop, dict):
+                rejected.append({"reason": "invalid_commitment_proposal"})
+                continue
+            cid = str(cprop.get("id") or cprop.get("commitment_id") or "").strip()
+            what = str(cprop.get("what") or "").strip()
+            breakpoint_text = str(cprop.get("breakpoint") or "").strip()
+            note_text = str(cprop.get("note") or "").strip()
+            authority = str(cprop.get("authority") or "").strip()
+            seqs = [int(s) for s in (cprop.get("source_event_seqs") or ()) if isinstance(s, int) and s > 0]
+            if _is_redline_target(cid or what, authority=authority):
+                rejected.append({"commitment_id": cid or what, "reason": "blocked_redline"})
+                continue
+            if not seqs or any(s not in on_disk_by_seq for s in seqs):
+                rejected.append({"commitment_id": cid or what, "reason": "unanchored_source_event_seqs", "source_event_seqs": seqs})
+                continue
+            if not self.life.experience.verify_epoch(epoch_read):
+                return {
+                    "ok": False,
+                    "end": "done",
+                    "status": "discarded_stale_epoch",
+                    "written": written,
+                    "written_commitments": written_commitments,
+                    "conflicts": conflicts,
+                    "rejected": rejected,
+                }
+            cited_rows = [on_disk_by_seq[s] for s in seqs]
+            any_private = any(
+                str(r.get("visibility") or "") == "private" or str(r.get("trust") or "") == "private_owner"
+                for r in cited_rows
+            )
+            visibility = "private" if any_private else str(cprop.get("visibility") or "shared").strip().lower()
+            if visibility not in ("private", "shared"):
+                visibility = "private"
+            existing_comm = next((r for r in self.life.intentions if cid and str(r.get("id") or "") == cid), None)
+            if existing_comm is not None:
+                prev_src = str(existing_comm.get("source") or "").strip()
+                if prev_src not in ("builtin.update_memory", "maintenance"):
+                    if (what and what != str(existing_comm.get("what") or "")) or (
+                        breakpoint_text and breakpoint_text != str(existing_comm.get("breakpoint") or "")
+                    ):
+                        conflicts.append({
+                            "commitment_id": cid,
+                            "waking_source": prev_src or "waking",
+                            "waking_what": str(existing_comm.get("what") or ""),
+                            "waking_breakpoint": str(existing_comm.get("breakpoint") or ""),
+                            "proposed_what": what,
+                            "proposed_breakpoint": breakpoint_text,
+                            "source_event_seqs": seqs,
+                            "time": float(self.life.clock()),
+                        })
+                        continue
+                before_comm = copy.deepcopy(existing_comm)
+                updated_comm = copy.deepcopy(existing_comm)
+                if what:
+                    updated_comm["what"] = what
+                if breakpoint_text:
+                    updated_comm["breakpoint"] = breakpoint_text
+                if note_text:
+                    updated_comm["note"] = note_text
+                updated_comm["visibility"] = visibility
+                updated_comm["updated"] = float(self.life.clock())
+                updated_comm["touched_at"] = updated_comm["updated"]
+                updated_comm["source_event_seqs"] = sorted(set(seqs))
+                self.life.intentions = [
+                    updated_comm if str(r.get("id") or "") == cid else r
+                    for r in self.life.intentions
+                ]
+                action_kind = "update"
+                target_comm = updated_comm
+            else:
+                if not what:
+                    rejected.append({"commitment_id": cid, "reason": "empty_commitment_what"})
+                    continue
+                now_ts = float(self.life.clock())
+                cid = cid or f"ic-{sha256(f'{what}|{seqs}|{now_ts}')[:10]}"
+                source_room = str(cprop.get("source_room") or "").strip().lstrip("#")
+                target_place = str(cprop.get("place") or "").strip() or None
+                target_comm = {
+                    "id": cid,
+                    "what": what,
+                    "kind": str(cprop.get("kind") or "thread"),
+                    "status": str(cprop.get("status") or "active"),
+                    "chat": str(cprop.get("chat") or chat),
+                    "visibility": visibility,
+                    "source": "builtin.update_memory",
+                    "source_event_seqs": sorted(set(seqs)),
+                    **({"note": note_text} if note_text else {}),
+                    **({"breakpoint": breakpoint_text} if breakpoint_text else {}),
+                    **({"source_room": source_room} if source_room else {}),
+                    **({"place": target_place} if target_place else {}),
+                    "created": now_ts,
+                    "touched_at": now_ts,
+                }
+                before_comm = None
+                self.life.intentions = [*self.life.intentions, target_comm]
+                action_kind = "create"
+            intentions_path = self.identity.directory / "intentions.json"
+            save_json_file(intentions_path, self.life.intentions)
+            disk_comms = read_json_file(intentions_path, [])
+            landed_comm = next(
+                (r for r in (disk_comms if isinstance(disk_comms, list) else []) if isinstance(r, dict) and r.get("id") == cid),
+                None,
+            )
+            if landed_comm is None or _canonical_commitment_fields(landed_comm) != _canonical_commitment_fields(target_comm):
+                rejected.append({"commitment_id": cid, "reason": "readback_mismatch"})
+                continue
+            batch_ops.append({
+                "target_kind": "commitments",
+                "target_id": cid,
+                "action": action_kind,
+                "meta": {"visibility": visibility, "chat": target_comm.get("chat", chat)},
+                "before": before_comm,
+                "after": copy.deepcopy(landed_comm),
+            })
+            touched_seqs.extend(seqs)
+            written_commitments.append({
+                "id": cid,
+                "what": landed_comm.get("what"),
+                "visibility": visibility,
+                "breakpoint": landed_comm.get("breakpoint", ""),
+                "source_event_seqs": seqs,
+            })
+
         new_cursor = max([cursor, *(touched_seqs or [cursor])])
+        persisted_batch: dict[str, Any] | None = None
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             if conflicts:
@@ -1186,15 +1832,35 @@ class MaintenanceEngine:
                 if source_event_id:
                     st["processed_event_ids"].append(str(source_event_id))
                     st["processed_event_ids"] = st["processed_event_ids"][-400:]
-            self._write_state_unlocked(st)
+            if batch_ops:
+                persisted_batch = self._commit_batch_operations_unlocked(
+                    st,
+                    batch_ctx=_batch_ctx,
+                    skill="builtin.update_memory",
+                    operations=batch_ops,
+                    cursors_before=cursors_before,
+                    epoch_before=epoch_read,
+                    tree_head_before=tree_head_before,
+                    source_event_seqs=touched_seqs,
+                    source_event_id=source_event_id if not rejected else None,
+                    fallback_prefix="mem",
+                )
+            else:
+                self._write_state_unlocked(st)
 
         has_hard_failure = any(
             r.get("reason") in ("capacity_reached", "hot_budget_exceeded", "refused", "readback_mismatch", "blocked_redline", "unanchored_source_event_seqs")
             for r in rejected
         )
-        status_out = "failed" if (has_hard_failure and not written) else ("partial" if has_hard_failure else "committed")
-        ledger_status = "failed" if has_hard_failure else ("completed" if written else "handled")
-        outcome_bits = [f"written={len(written)}", f"conflicts={len(conflicts)}", f"rejected={len(rejected)}"]
+        total_written = len(written) + len(written_commitments)
+        status_out = "failed" if (has_hard_failure and total_written == 0) else ("partial" if has_hard_failure else "committed")
+        ledger_status = "failed" if has_hard_failure else ("completed" if total_written > 0 else "handled")
+        outcome_bits = [
+            f"written={len(written)}",
+            *([] if not written_commitments else [f"commitments={len(written_commitments)}"]),
+            f"conflicts={len(conflicts)}",
+            f"rejected={len(rejected)}",
+        ]
         if rejected:
             outcome_bits.append("reasons=" + ",".join(str(r.get("reason") or "error") for r in rejected[:4]))
         self._record_maintenance_ledger(
@@ -1209,9 +1875,11 @@ class MaintenanceEngine:
             "ok": not has_hard_failure,
             "end": "failed" if has_hard_failure else "done",
             "status": status_out,
+            **({"batch_id": persisted_batch["batch_id"]} if persisted_batch is not None else {}),
             "epoch": epoch_read,
             "cursor": new_cursor,
             "written": written,
+            **({"written_commitments": written_commitments} if written_commitments else {}),
             "conflicts": conflicts,
             "rejected": rejected,
         }
@@ -1222,17 +1890,21 @@ class MaintenanceEngine:
         *,
         snapshot: tuple[int, int, list[dict[str, Any]]] | None = None,
         candidates: list[dict[str, Any]] | None = None,
+        stage_in_tree: bool = False,
         source_event_id: str | None = None,
         branch: str | None = None,
+        _batch_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`builtin.evolve_tree` (I1 on-disk anchor + I2 hard-node immunity + I4 shadow-only
-        staging / no self-promotion + real Tree.preview validation + I7 epoch CAS)."""
+        staging / no self-promotion + real Tree.preview validation + I7 epoch CAS + I6 batch)."""
         epoch_read, _max_seq, rows = snapshot if snapshot is not None else self.life.experience.read_snapshot()
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             if source_event_id and str(source_event_id) in st["processed_event_ids"]:
                 return {"ok": True, "end": "done", "status": "already_processed", "staged": []}
             cursor = int(st["cursors"].get("evolve_tree") or 0)
+            cursors_before = dict(st["cursors"])
+        tree_head_before = self._tree_head_sha()
         on_disk_by_seq = {int(r["seq"]): r for r in rows if r.get("kind") != "maintenance"}
         business = [r for r in rows if int(r.get("seq") or 0) > cursor and r.get("kind") != "maintenance"]
         if candidates is None:
@@ -1264,6 +1936,7 @@ class MaintenanceEngine:
         staged: list[dict[str, Any]] = []
         rejected: list[dict[str, Any]] = []
         touched_seqs: list[int] = []
+        tree_ops: list[dict[str, Any]] = []
 
         for cand in candidates:
             if not isinstance(cand, dict):
@@ -1320,6 +1993,41 @@ class MaintenanceEngine:
             )
             threshold = max(1, int(cand.get("promotion_threshold") or DEFAULT_ADOPTION_THRESHOLD))
             proposed_action = _derive_proposed_action(cand, preview_kw)
+            if stage_in_tree and name:
+                before_node_snap = _canonical_tree_node_fields(existing_node)
+                try:
+                    self.life.tree.evolve(
+                        authority="own",
+                        op=op,
+                        name=name,
+                        when=preview_kw.get("when"),
+                        do=preview_kw.get("do"),
+                        parent=preview_kw.get("parent"),
+                        under=preview_kw.get("under"),
+                        before=preview_kw.get("before"),
+                        after=preview_kw.get("after"),
+                        target=preview_kw.get("target"),
+                        about=preview_kw.get("about") or name,
+                        kind=preview_kw.get("kind"),
+                        policy=preview_kw.get("policy"),
+                        decorator=preview_kw.get("decorator"),
+                        stage=req_stage,
+                        skills=skills_map,
+                        places=self.life.places,
+                        origin={"by": "agent", "candidate_id": cid, "source_event_seqs": seqs},
+                    )
+                except Exception as err:
+                    rejected.append({"name": name, "reason": "tree_stage_failed", "error": str(err)})
+                    continue
+                after_node_snap = _canonical_tree_node_fields(self.life.tree.node(name))
+                tree_ops.append({
+                    "target_kind": "tree",
+                    "target_id": name,
+                    "action": "create" if before_node_snap is None else "update",
+                    "meta": {"name": name, "op": op, "stage": req_stage, "clear_provenance": before_node_snap is None},
+                    "before": before_node_snap,
+                    "after": after_node_snap,
+                })
             record = {
                 "id": cid,
                 "name": name,
@@ -1345,6 +2053,8 @@ class MaintenanceEngine:
             touched_seqs.extend(seqs)
 
         new_cursor = max([cursor, *(touched_seqs or [cursor])])
+        batch_ops: list[dict[str, Any]] = []
+        persisted_batch: dict[str, Any] | None = None
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             existing_ids = {c.get("id") for c in st["shadow_candidates"]}
@@ -1352,13 +2062,36 @@ class MaintenanceEngine:
                 if rec["id"] not in existing_ids:
                     st["shadow_candidates"].append(rec)
                     existing_ids.add(rec["id"])
+                    batch_ops.append({
+                        "target_kind": "shadow_candidates",
+                        "target_id": str(rec["id"]),
+                        "action": "create",
+                        "meta": {"name": rec.get("name"), "stage": rec.get("stage")},
+                        "before": None,
+                        "after": copy.deepcopy(rec),
+                    })
+            batch_ops.extend(tree_ops)
             st["shadow_candidates"] = st["shadow_candidates"][-60:]
             if staged or not rejected:
                 st["cursors"]["evolve_tree"] = max(int(st["cursors"].get("evolve_tree") or 0), new_cursor)
                 if source_event_id:
                     st["processed_event_ids"].append(str(source_event_id))
                     st["processed_event_ids"] = st["processed_event_ids"][-400:]
-            self._write_state_unlocked(st)
+            if batch_ops:
+                persisted_batch = self._commit_batch_operations_unlocked(
+                    st,
+                    batch_ctx=_batch_ctx,
+                    skill="builtin.evolve_tree",
+                    operations=batch_ops,
+                    cursors_before=cursors_before,
+                    epoch_before=epoch_read,
+                    tree_head_before=tree_head_before,
+                    source_event_seqs=touched_seqs,
+                    source_event_id=source_event_id if (staged or not rejected) else None,
+                    fallback_prefix="evo",
+                )
+            else:
+                self._write_state_unlocked(st)
 
         ok_out = bool(not rejected or staged)
         self._record_maintenance_ledger(
@@ -1373,6 +2106,7 @@ class MaintenanceEngine:
             "ok": ok_out and not rejected,
             "end": "done" if (ok_out and not rejected) else "failed",
             "status": "staged_shadow" if (staged and not rejected) else ("rejected" if rejected else "idle"),
+            **({"batch_id": persisted_batch["batch_id"]} if persisted_batch is not None else {}),
             "epoch": epoch_read,
             "cursor": new_cursor,
             "staged": staged,
@@ -1713,6 +2447,10 @@ class MaintenanceEngine:
         seqs = [int(s) for s in (cand_copy.get("source_event_seqs") or ()) if isinstance(s, int) and s > 0]
         prov_vis, prov_room = _derive_provenance_audience(all_entries, seqs)
         now_ts = float(self.life.clock())
+        epoch_before = int(self.life.experience.epoch())
+        tree_head_before = self._tree_head_sha()
+        cursors_before = dict(self.state_snapshot().get("cursors") or {})
+        before_cand_snap = copy.deepcopy(cand_copy)
         origin_meta = {
             "by": "owner" if promoted_by == "owner" else "agent",
             "promoted_from": str(cand_copy["id"]),
@@ -1724,6 +2462,7 @@ class MaintenanceEngine:
         }
         skills_map = {s["name"]: s for s in self.life.learning.skills()}
         existing_node = self.life.tree.node(node_name) if node_name else None
+        before_node_snap = _canonical_tree_node_fields(existing_node)
         if existing_node is not None and str(existing_node.get("stage") or "active") in ("proposed", "shadow"):
             tree_res = self.life.tree.evolve(
                 authority="owner" if promoted_by == "owner" else "own",
@@ -1776,6 +2515,9 @@ class MaintenanceEngine:
                 source_room=prov_room,
             )
 
+        after_node_snap = _canonical_tree_node_fields(self.life.tree.node(node_name)) if node_name else None
+        after_cand_snap: dict[str, Any] | None = None
+        persisted_batch: dict[str, Any] | None = None
         with self._lock, file_lock(self._lock_path):
             st = self._read_state_unlocked()
             for c in st["shadow_candidates"]:
@@ -1789,8 +2531,41 @@ class MaintenanceEngine:
                         c["provenance_source_room"] = prov_room
                     c["first_fire_reported"] = False
                     c.pop("awaiting_owner_confirmation", None)
+                    after_cand_snap = copy.deepcopy(c)
                     break
-            self._write_state_unlocked(st)
+            promo_ops: list[dict[str, Any]] = []
+            if after_cand_snap is not None:
+                promo_ops.append({
+                    "target_kind": "shadow_candidates",
+                    "target_id": str(cand_copy["id"]),
+                    "action": "promote",
+                    "meta": {"name": node_name, "promoted_by": promoted_by},
+                    "before": before_cand_snap,
+                    "after": after_cand_snap,
+                })
+            if node_name and after_node_snap is not None:
+                promo_ops.append({
+                    "target_kind": "tree",
+                    "target_id": node_name,
+                    "action": "create" if before_node_snap is None else "update",
+                    "meta": {"name": node_name, "op": op, "promoted_from": str(cand_copy["id"]), "clear_provenance": True},
+                    "before": before_node_snap,
+                    "after": after_node_snap,
+                })
+            if promo_ops:
+                persisted_batch = self._commit_batch_operations_unlocked(
+                    st,
+                    batch_ctx=None,
+                    skill="builtin.evolve_tree",
+                    operations=promo_ops,
+                    cursors_before=cursors_before,
+                    epoch_before=epoch_before,
+                    tree_head_before=tree_head_before,
+                    source_event_seqs=seqs,
+                    fallback_prefix="pro",
+                )
+            else:
+                self._write_state_unlocked(st)
 
         self._record_maintenance_ledger(
             chat=chat,
@@ -1803,6 +2578,7 @@ class MaintenanceEngine:
         return {
             "ok": True,
             "status": "promoted",
+            **({"batch_id": persisted_batch["batch_id"]} if persisted_batch is not None else {}),
             "id": cand_copy["id"],
             "name": node_name,
             "stage": "active",
@@ -1826,3 +2602,445 @@ class MaintenanceEngine:
                     break
             if changed:
                 self._write_state_unlocked(st)
+
+    def rollback_consolidation_batch(
+        self,
+        batch_id: str,
+        *,
+        authority: str = "owner",
+        force: bool = False,
+        chat: str = MAIN,
+    ) -> dict[str, Any]:
+        """Dual-mode atomic rollback for a persisted `ConsolidationBatch` (I6 / G4a + G4b).
+
+        - **L4 Authority & Red-Line Immunity (`I2`)**: Strictly requires `authority == 'owner'`.
+          Refuses peer/own/untrusted callers fail-closed. NEVER mutates `SOUL.md`, `USER.md`,
+          `invariant='hard'` nodes, or `authority='owner'` norms (even with `force=True`).
+        - **Tamper-Evidence**: Re-verifies `payload_sha256` and `integrity_sha256` before any write;
+          fails closed with `batch_integrity_mismatch` if altered on disk.
+        - **Idempotency**: Re-rolling back an already rolled-back batch returns
+          `ok=True, already_rolled_back=True` with zero side effects.
+        - **`G4a` (Immediate Full-Batch Rollback)**: When no subsequent writes diverged from the
+          batch's `after` snapshots and no newer active batches exist, restores exact field-by-field
+          equivalence across `memory`, `commitments`, `curated_experience`, `shadow_candidates`,
+          BT `tree`, and maintenance `cursors_before`.
+        - **`G4b` (Partial Inverse-Patch Rollback)**: When a later turn/owner modified target A
+          and added unrelated target B:
+          - Unconflicted operations matching `after` receive exact surgical inverse patches
+            (NEVER blind `git reset --hard` or full-file clobbering!).
+          - Conflicted operations (A) are NOT overwritten when `force=False` and are reported
+            in `conflicts` with `reason='modified_after_batch'`, `expected_after`, and `current`.
+          - Unrelated subsequent additions (B) are 100% preserved intact.
+          - Maintenance cursors stay monotonic (not rewound) whenever conflicts exist, newer
+            active batches exist, or cursors advanced past `cursors_after`."""
+        clean_id = str(batch_id or "").strip()
+        if str(authority or "").strip().lower() != "owner":
+            return {
+                "ok": False,
+                "status": "refused",
+                "reason": "owner_authority_required",
+                "batch_id": clean_id,
+            }
+        if not clean_id:
+            return {
+                "ok": False,
+                "status": "not_found",
+                "reason": "missing_batch_id",
+                "batch_id": clean_id,
+            }
+
+        with self._lock, file_lock(self._lock_path):
+            st = self._read_state_unlocked()
+            batches = st.get("batches") or []
+            target_idx = next(
+                (
+                    i for i, b in enumerate(batches)
+                    if isinstance(b, dict) and str(b.get("batch_id") or b.get("id") or "") == clean_id
+                ),
+                None,
+            )
+            if target_idx is None:
+                return {
+                    "ok": False,
+                    "status": "not_found",
+                    "reason": "batch_not_found",
+                    "batch_id": clean_id,
+                }
+            batch = copy.deepcopy(batches[target_idx])
+            ok_int, int_reason = _verify_batch_integrity(batch)
+            if not ok_int:
+                return {
+                    "ok": False,
+                    "status": "refused",
+                    "reason": "batch_integrity_mismatch",
+                    "detail": int_reason,
+                    "batch_id": clean_id,
+                }
+            if str(batch.get("status") or "") == "rolled_back":
+                return {
+                    "ok": True,
+                    "status": "rolled_back",
+                    "already_rolled_back": True,
+                    "mode": "noop",
+                    "batch_id": clean_id,
+                    "rolled_back_ops": [],
+                    "conflicts": [],
+                    "cursors_restored": False,
+                    "tree_head_after": self._tree_head_sha(),
+                }
+
+            already_done = set(str(x) for x in (batch.get("rolled_back_op_ids") or ()))
+            ops = list(batch.get("operations") or ())
+            rolled_back_ops: list[dict[str, Any]] = []
+            conflicts: list[dict[str, Any]] = []
+            pending_shadow_updates: list[tuple[str, dict[str, Any] | None]] = []
+
+            # Process operations in strict LIFO (reverse) order so chained writes & evictions unwind cleanly.
+            for op in reversed(ops):
+                if not isinstance(op, dict):
+                    continue
+                op_id = str(op.get("op_id") or "")
+                if op_id and op_id in already_done:
+                    continue
+                kind = str(op.get("target_kind") or "").strip().lower()
+                target_id = str(op.get("target_id") or "").strip()
+                meta = op.get("meta") if isinstance(op.get("meta"), dict) else {}
+                before = copy.deepcopy(op.get("before"))
+                after = copy.deepcopy(op.get("after"))
+
+                if kind == "memory":
+                    key = str(meta.get("key") or (target_id.split(":", 1)[-1] if ":" in target_id else target_id)).strip()
+                    scope = str(meta.get("scope") or "private").strip().lower()
+                    place = meta.get("place")
+                    target_chat = meta.get("chat")
+                    target_file = str(meta.get("file") or (after or {}).get("file") or (before or {}).get("file") or "")
+                    if _is_redline_target(key, target_file=target_file):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "memory",
+                            "target_id": target_id,
+                            "reason": "blocked_redline",
+                            "expected_after": after,
+                            "current": None,
+                        })
+                        continue
+                    live_row = self.identity.memory_entry(key, scope=scope, place=place, chat=target_chat)
+                    live_snap = _memory_snapshot_row(live_row, key=key)
+                    if not force and _canonical_memory_fields(live_snap) != _canonical_memory_fields(after):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "memory",
+                            "target_id": target_id,
+                            "reason": "modified_after_batch",
+                            "expected_after": after,
+                            "current": live_snap,
+                        })
+                        continue
+                    try:
+                        self.identity.restore_memory_entry(
+                            key,
+                            before,
+                            scope=scope,
+                            place=place,
+                            chat=target_chat,
+                        )
+                    except Exception as err:
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "memory",
+                            "target_id": target_id,
+                            "reason": "restore_failed",
+                            "detail": str(err),
+                            "expected_after": after,
+                            "current": live_snap,
+                        })
+                        continue
+                    already_done.add(op_id)
+                    rolled_back_ops.append({"op_id": op_id, "target_kind": "memory", "target_id": target_id})
+
+                elif kind == "commitments":
+                    if _is_redline_target(target_id):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "commitments",
+                            "target_id": target_id,
+                            "reason": "blocked_redline",
+                            "expected_after": after,
+                            "current": None,
+                        })
+                        continue
+                    live_comm = next(
+                        (r for r in self.life.intentions if isinstance(r, dict) and str(r.get("id") or "") == target_id),
+                        None,
+                    )
+                    if live_comm is None:
+                        live_comm = next(
+                            (
+                                r for r in getattr(self.life, "_fired_intentions", ())
+                                if isinstance(r, dict) and str(r.get("id") or "") == target_id
+                            ),
+                            None,
+                        )
+                    if not force and _canonical_commitment_fields(live_comm) != _canonical_commitment_fields(after):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "commitments",
+                            "target_id": target_id,
+                            "reason": "modified_after_batch",
+                            "expected_after": after,
+                            "current": copy.deepcopy(live_comm) if live_comm is not None else None,
+                        })
+                        continue
+                    if before is None:
+                        self.life.intentions = [
+                            r for r in self.life.intentions
+                            if not (isinstance(r, dict) and str(r.get("id") or "") == target_id)
+                        ]
+                        if hasattr(self.life, "_fired_intentions"):
+                            self.life._fired_intentions = [
+                                r for r in self.life._fired_intentions
+                                if not (isinstance(r, dict) and str(r.get("id") or "") == target_id)
+                            ]
+                    else:
+                        restored_comm = copy.deepcopy(before)
+                        replaced = False
+                        new_list = []
+                        for r in self.life.intentions:
+                            if isinstance(r, dict) and str(r.get("id") or "") == target_id:
+                                new_list.append(restored_comm)
+                                replaced = True
+                            else:
+                                new_list.append(r)
+                        if not replaced:
+                            new_list.append(restored_comm)
+                        self.life.intentions = new_list
+                    intentions_path = self.identity.directory / "intentions.json"
+                    save_json_file(intentions_path, self.life.intentions)
+                    disk_comms = read_json_file(intentions_path, [])
+                    landed_comm = next(
+                        (
+                            r for r in (disk_comms if isinstance(disk_comms, list) else [])
+                            if isinstance(r, dict) and str(r.get("id") or "") == target_id
+                        ),
+                        None,
+                    )
+                    if _canonical_commitment_fields(landed_comm) != _canonical_commitment_fields(before):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "commitments",
+                            "target_id": target_id,
+                            "reason": "readback_mismatch",
+                            "expected_after": after,
+                            "current": landed_comm,
+                        })
+                        continue
+                    already_done.add(op_id)
+                    rolled_back_ops.append({"op_id": op_id, "target_kind": "commitments", "target_id": target_id})
+
+                elif kind == "curated_experience":
+                    rb_cur = self.life.experience.rollback_curated_entry(
+                        target_id,
+                        before=before,
+                        expected_after=after,
+                        force=force,
+                    )
+                    if not rb_cur.get("ok"):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "curated_experience",
+                            "target_id": target_id,
+                            "reason": str(rb_cur.get("reason") or "modified_after_batch"),
+                            "expected_after": after,
+                            "current": rb_cur.get("current"),
+                        })
+                        continue
+                    already_done.add(op_id)
+                    rolled_back_ops.append({"op_id": op_id, "target_kind": "curated_experience", "target_id": target_id})
+
+                elif kind == "shadow_candidates":
+                    live_cand = next(
+                        (
+                            c for c in st.get("shadow_candidates") or ()
+                            if isinstance(c, dict) and str(c.get("id") or "") == target_id
+                        ),
+                        None,
+                    )
+                    if not force and _canonical_shadow_fields(live_cand) != _canonical_shadow_fields(after):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "shadow_candidates",
+                            "target_id": target_id,
+                            "reason": "modified_after_batch",
+                            "expected_after": after,
+                            "current": copy.deepcopy(live_cand) if live_cand is not None else None,
+                        })
+                        continue
+                    pending_shadow_updates.append((target_id, before))
+                    already_done.add(op_id)
+                    rolled_back_ops.append({"op_id": op_id, "target_kind": "shadow_candidates", "target_id": target_id})
+
+                elif kind == "tree":
+                    node_name = str(meta.get("name") or target_id).strip()
+                    live_node = self.life.tree.node(node_name)
+                    live_canon = _canonical_tree_node_fields(live_node)
+                    # L4 hard-invariant immunity is NEVER bypassable, even under `force=True`!
+                    if (
+                        node_name == "root"
+                        or node_name in T_MIN_HARD_NODES
+                        or (isinstance(live_node, dict) and live_node.get("invariant") == "hard")
+                        or (isinstance(before, dict) and before.get("invariant") == "hard")
+                        or (isinstance(after, dict) and after.get("invariant") == "hard")
+                    ):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "tree",
+                            "target_id": node_name,
+                            "reason": "blocked_hard_invariant",
+                            "expected_after": after,
+                            "current": live_canon,
+                        })
+                        continue
+                    if not force and live_canon != _canonical_tree_node_fields(after):
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "tree",
+                            "target_id": node_name,
+                            "reason": "modified_after_batch",
+                            "expected_after": after,
+                            "current": live_canon,
+                        })
+                        continue
+                    try:
+                        self.life.tree.restore_node_snapshot(
+                            node_name,
+                            before,
+                            authority="owner",
+                            reason=f"rollback consolidation batch {clean_id}",
+                            clear_provenance=bool(meta.get("clear_provenance", True)),
+                        )
+                    except ValueError as err:
+                        err_msg = str(err)
+                        reason_code = "has_subsequent_children" if "has_subsequent_children" in err_msg else "tree_restore_failed"
+                        conflicts.append({
+                            "op_id": op_id,
+                            "target_kind": "tree",
+                            "target_id": node_name,
+                            "reason": reason_code,
+                            "detail": err_msg,
+                            "expected_after": after,
+                            "current": live_canon,
+                        })
+                        continue
+                    already_done.add(op_id)
+                    rolled_back_ops.append({"op_id": op_id, "target_kind": "tree", "target_id": node_name})
+
+            # Apply shadow_candidates inverse patches onto `st`.
+            for cid_upd, before_cand in pending_shadow_updates:
+                if before_cand is None:
+                    st["shadow_candidates"] = [
+                        c for c in st["shadow_candidates"]
+                        if not (isinstance(c, dict) and str(c.get("id") or "") == cid_upd)
+                    ]
+                else:
+                    replaced = False
+                    new_cands = []
+                    for c in st["shadow_candidates"]:
+                        if isinstance(c, dict) and str(c.get("id") or "") == cid_upd:
+                            new_cands.append(copy.deepcopy(before_cand))
+                            replaced = True
+                        else:
+                            new_cands.append(c)
+                    if not replaced:
+                        new_cands.append(copy.deepcopy(before_cand))
+                    st["shadow_candidates"] = new_cands[-60:]
+
+            # Cursor rollback rule (G4a vs G4b):
+            # Restore `cursors_before` ONLY when:
+            # (1) zero conflicts & every operation in the batch is rolled back,
+            # (2) no newer non-rolled-back batch exists after this batch, AND
+            # (3) live cursors have not advanced beyond this batch's `cursors_after`.
+            all_op_ids = {str(o.get("op_id") or "") for o in ops if isinstance(o, dict) and o.get("op_id")}
+            all_reversed = all_op_ids.issubset(already_done) and len(conflicts) == 0
+            newer_active_batches = any(
+                isinstance(b, dict) and str(b.get("status") or "applied") != "rolled_back"
+                for b in batches[target_idx + 1:]
+            )
+            c_before = batch.get("cursors_before") if isinstance(batch.get("cursors_before"), dict) else {}
+            c_after = batch.get("cursors_after") if isinstance(batch.get("cursors_after"), dict) else {}
+            cursors_advanced = any(
+                int(st["cursors"].get(k) or 0) > int(c_after.get(k) or 0)
+                for k in ("curate_experience", "update_memory", "evolve_tree")
+            )
+
+            cursors_restored = False
+            cursors_preserved_reason = ""
+            if not all_reversed:
+                cursors_preserved_reason = "conflicts_present"
+            elif newer_active_batches:
+                cursors_preserved_reason = "newer_batches_exist"
+            elif cursors_advanced:
+                cursors_preserved_reason = "cursors_advanced_after_batch"
+            else:
+                for k in ("curate_experience", "update_memory", "evolve_tree"):
+                    if k in c_before:
+                        st["cursors"][k] = int(c_before[k] or 0)
+                batch_sids = set(str(x) for x in (batch.get("source_event_ids") or ()) if x)
+                if batch_sids:
+                    st["processed_event_ids"] = [
+                        x for x in st["processed_event_ids"] if str(x) not in batch_sids
+                    ]
+                cursors_restored = True
+
+            if all_reversed:
+                new_status = "rolled_back"
+                mode = "full" if cursors_restored else "full_monotonic_cursors"
+            elif already_done:
+                new_status = "partially_rolled_back"
+                mode = "partial"
+            else:
+                new_status = "partially_rolled_back" if conflicts else str(batch.get("status") or "applied")
+                mode = "partial"
+
+            now_ts = float(self.life.clock())
+            tree_head_after_rb = self._tree_head_sha()
+            batch["status"] = new_status
+            batch["rolled_back_op_ids"] = sorted(already_done)
+            history = list(batch.get("rollback_history") or ())
+            history.append({
+                "time": now_ts,
+                "authority": "owner",
+                "force": bool(force),
+                "mode": mode,
+                "rolled_back_count": len(rolled_back_ops),
+                "conflict_count": len(conflicts),
+                "cursors_restored": cursors_restored,
+                **({"cursors_preserved_reason": cursors_preserved_reason} if cursors_preserved_reason else {}),
+                "tree_head_after": tree_head_after_rb,
+            })
+            batch["rollback_history"] = history[-16:]
+            self._upsert_batch_and_verify_unlocked(st, batch)
+
+        self._record_maintenance_ledger(
+            chat=chat,
+            skill="builtin.rollback_consolidation_batch",
+            status="completed" if not conflicts else "handled",
+            outcome=(
+                f"rollback {clean_id}: status={new_status} mode={mode} "
+                f"reversed={len(rolled_back_ops)} conflicts={len(conflicts)} "
+                f"cursors_restored={cursors_restored}"
+            ),
+            source_event_seqs=list(batch.get("source_event_seqs") or ()) or None,
+            branch="consolidation_rollback",
+        )
+        return {
+            "ok": True,
+            "status": new_status,
+            "already_rolled_back": False,
+            "mode": mode,
+            "batch_id": clean_id,
+            "rolled_back_ops": rolled_back_ops,
+            "conflicts": conflicts,
+            "cursors_restored": cursors_restored,
+            **({"cursors_preserved_reason": cursors_preserved_reason} if cursors_preserved_reason else {}),
+            "tree_head_after": tree_head_after_rb,
+        }
