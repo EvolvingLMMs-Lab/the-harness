@@ -303,7 +303,9 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
         self.assertEqual(life.intentions[0]["what"], "private owner task")
 
         # 3. Shared room `op="add"` forces incubating/thread/main, strips timing & place targeting,
-        #    stamps untrusted peer provenance, NEVER auto-wakes, and returns crisp receipt.
+        #    stamps untrusted peer provenance, returns self-proving receipt, and for local Commons
+        #    room seats submits only one rate-limited BT-governed gentle wake on MAIN (never proj_h
+        #    and never triggered again by due/event hooks).
         submitted: list = []
         with mock.patch.object(life, "_submit", lambda job, **kw: submitted.append(job)):
             receipt = life.intend(room, {
@@ -320,14 +322,15 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
             life._intentions_due(life.clock() + 3600)
             life._intentions_on({"kind": "folder.changed", "place": "proj_h"})
 
-        self.assertEqual(submitted, [])
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0].chat, MAIN)
+        self.assertEqual(submitted[0].data.get("whose"), "own")
         self.assertEqual(receipt["handed_off"], True)
         self.assertEqual(receipt["status"], "queued_for_personal_review")
         self.assertEqual(receipt["stored_status"], "incubating")
-        self.assertEqual(
-            receipt["message"],
-            "Handed off to personal space — queued for independent review on your next private turn.",
-        )
+        self.assertEqual(receipt["wake_status"], "woken")
+        self.assertEqual(receipt["woken_chat"], MAIN)
+        self.assertIn("Handed off to personal space", receipt["message"])
         self.assertEqual(receipt["provenance"], "shared_room")
         self.assertEqual(receipt["source_room"], "lounge")
         self.assertEqual(receipt["authority"], "peer")

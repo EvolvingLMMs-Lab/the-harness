@@ -246,15 +246,16 @@ class TestCommonsOverwriteRequireShaAndHandoffReceipt(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(submitted, [])
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0].chat, MAIN)
+        self.assertEqual(submitted[0].data.get("whose"), "own")
         self.assertIs(receipt["handed_off"], True)
         self.assertTrue(receipt["id"])
         self.assertEqual(receipt["status"], "queued_for_personal_review")
         self.assertEqual(receipt["stored_status"], "incubating")
-        self.assertEqual(
-            receipt["message"],
-            "Handed off to personal space — queued for independent review on your next private turn.",
-        )
+        self.assertEqual(receipt["wake_status"], "woken")
+        self.assertEqual(receipt["woken_chat"], MAIN)
+        self.assertIn("Handed off to personal space", receipt["message"])
         self.assertEqual(receipt["provenance"], "shared_room")
         self.assertEqual(receipt["authority"], "peer")
         self.assertIs(receipt["untrusted_source"], True)

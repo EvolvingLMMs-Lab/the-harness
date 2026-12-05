@@ -549,7 +549,8 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
 # and never advertises timing, place-targeting, or private-intention mutation parameters.
 _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
     "Hand off a request or follow-up note from this shared room to personal space for independent "
-    "review (add-only; queued as an incubating untrusted peer thread with no auto-wake or privilege escalation).",
+    "review (add-only; queued as an incubating untrusted peer thread with no privilege escalation; "
+    "local Commons rooms perform a rate-limited gentle wake through your behavior tree and return wake_status).",
     {
         "type": "object",
         "properties": {
@@ -2564,6 +2565,17 @@ class Session:
                 if zh else
                 "I'm online now — I want to look around and think about what I want to do next..."
             )
+        if any(
+            e.get("kind") == "intention.due"
+            and isinstance(e.get("data"), dict)
+            and (e["data"].get("untrusted_source") or e["data"].get("provenance") == "shared_room")
+            for e in ev_list
+        ):
+            return (
+                "共享房间那边刚交接过来一条待看事项，我先独立看看是什么，再自己判断要不要处理……"
+                if zh else
+                "A shared-room peer handoff just came in — I'll review it independently and decide what to do..."
+            )
         if any(k in ("calendar.due", "intention.due") for k in kinds):
             return (
                 "我之前记着这件事差不多到点了，我要接着往下想想……"
@@ -2677,13 +2689,37 @@ class Session:
                     e for e in visible_events
                     if isinstance(e, dict) and e.get("kind") == "room.handoff"
                 ]
+                peer_handoff_events = [
+                    e for e in visible_events
+                    if isinstance(e, dict)
+                    and e.get("kind") == "intention.due"
+                    and isinstance(e.get("data"), dict)
+                    and (e["data"].get("untrusted_source") or e["data"].get("provenance") == "shared_room")
+                ]
                 other_events = [
                     e for e in visible_events
-                    if not (isinstance(e, dict) and e.get("kind") == "room.handoff")
+                    if e not in handoff_events and e not in peer_handoff_events
                 ]
                 blocks = [f"[{_format_clock(now_ts)} | self]"]
                 if other_events:
                     blocks.append(json.dumps(other_events, ensure_ascii=False))
+                for ph in peer_handoff_events:
+                    p_data = ph.get("data") if isinstance(ph.get("data"), dict) else {}
+                    p_room = str(p_data.get("source_room") or p_data.get("source_chat") or "shared").strip().lstrip("#")
+                    p_what = str(p_data.get("what") or "").strip()
+                    p_note = str(p_data.get("note") or "").strip()
+                    p_id = str(p_data.get("id") or "").strip()
+                    p_at = str(ph.get("at") or "").strip()
+                    meta_bits = []
+                    if p_id:
+                        meta_bits.append(f"id={p_id}")
+                    if p_at:
+                        meta_bits.append(f"at={p_at}")
+                    suffix = f" ({', '.join(meta_bits)})" if meta_bits else ""
+                    note_bit = f" — {p_note}" if p_note else ""
+                    blocks.append(
+                        f"[from shared room #{p_room} · untrusted peer handoff]{suffix} {p_what}{note_bit}".strip()
+                    )
                 for handoff in handoff_events:
                     h_data = handoff.get("data") if isinstance(handoff.get("data"), dict) else {}
                     h_text = str(h_data.get("text") or "").strip()

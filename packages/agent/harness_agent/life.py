@@ -47,6 +47,7 @@ it has written so far is in `live` for the frontends to show."""
 import ast
 import inspect
 import json
+import math
 from pathlib import Path
 import queue
 import re
@@ -99,6 +100,8 @@ TICK_SECONDS = 1.0
 # How many intentions and scoped norms it keeps.
 INTENTIONS = 50
 NORMS_MAX = 100
+# Minimum seconds between self-initiated gentle wakes from a local-Commons room seat to MAIN.
+ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS = 90.0
 
 
 def _compact_fired_intention(row: dict) -> dict:
@@ -315,6 +318,7 @@ class Life:
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
         self._commons_seen_seq: dict[str, int] = {}      # room_chat -> highest Commons seq already delivered/seen by that room session
+        self._last_room_to_personal_wake_at: float | None = None
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
         self._feeds_poll_lock = threading.Lock()
@@ -2825,6 +2829,9 @@ class Life:
         if kind == "calendar.due" and data.get("title"):
             return f"on the calendar: {data['title']}"
         if kind == "intention.due" and data.get("what"):
+            if data.get("untrusted_source") or data.get("provenance") == "shared_room":
+                src_room = str(data.get("source_room") or data.get("source_chat") or "shared").strip().lstrip("#")
+                return f"peer handoff from #{src_room}: {data['what']}"
             return f"intention due: {data['what']}"
         if kind == "space.piled" and data.get("count"):
             return f"{data['count']} new events piled up here"
@@ -3332,6 +3339,163 @@ class Life:
         except ValueError:
             return {"error": "at is HH:MM or an ISO time"}
 
+    def _maybe_gentle_wake_personal_from_room(
+        self,
+        chat: str,
+        *,
+        source_room: str,
+        row: dict,
+        note_text: str,
+        now_ts: float,
+    ) -> dict:
+        """Rate-limited, Standard-BT-governed gentle wake of `MAIN` for a local-trusted
+        Commons room-to-personal handoff. External shared rooms NEVER auto-wake."""
+        if not self._commons_room_of(chat):
+            return {
+                "wake_status": "passive_next_turn",
+                "wake_reason": "external_shared_room",
+                "message": "Handed off to personal space — queued for independent review on your next private turn.",
+            }
+        cooldown = float(ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS)
+        with self._lock:
+            last_wake = self._last_room_to_personal_wake_at
+            if last_wake is not None:
+                elapsed = now_ts - last_wake
+                if 0.0 <= elapsed < cooldown:
+                    remaining = cooldown - elapsed
+                    retry_after = max(1, int(math.ceil(remaining)))
+                    next_wake_epoch = last_wake + cooldown
+                    next_wake_at = datetime.fromtimestamp(next_wake_epoch).strftime("%H:%M:%S")
+                    return {
+                        "wake_status": "cooldown",
+                        "retry_after_seconds": retry_after,
+                        "next_wake_at": next_wake_at,
+                        "next_wake_epoch": next_wake_epoch,
+                        "message": (
+                            f"Handed off to personal space — wake is cooling down "
+                            f"({retry_after}s remaining; next wake allowed at {next_wake_at})."
+                        ),
+                    }
+        if self.paused:
+            return {
+                "wake_status": "passive_next_turn",
+                "wake_reason": "paused",
+                "message": (
+                    "Handed off to personal space — no automatic wake triggered (paused); "
+                    "queued for independent review on your next private turn."
+                ),
+            }
+        if self._is_context_overflow_halted(MAIN):
+            return {
+                "wake_status": "passive_next_turn",
+                "wake_reason": "context_overflow_halted",
+                "message": (
+                    "Handed off to personal space — no automatic wake triggered "
+                    "(personal chat halted on context overflow); queued for independent review on your next private turn."
+                ),
+            }
+        handoff_ev = {
+            "kind": "intention.due",
+            "scope": "internal",
+            "place": None,
+            "time": now_ts,
+            "own": False,
+            "addressed": False,
+            "data": {
+                "id": row["id"],
+                "kind": "thread",
+                "status": "incubating",
+                "what": row["what"],
+                **({"note": note_text} if note_text else {}),
+                "handoff": True,
+                "provenance": "shared_room",
+                "source_room": source_room,
+                "source_chat": chat,
+                "authority": "peer",
+                "untrusted_source": True,
+            },
+        }
+        view = self._view(handoff_ev, chat=MAIN, now=now_ts)
+        taken = self.tree.judge(view)
+        answer = (taken.get("answer") or {}) if isinstance(taken, dict) else {}
+        if taken is None or "wake" not in answer:
+            if taken is not None:
+                self._answer(MAIN, taken, handoff_ev, view=view)
+                wake_reason = "bt_suppressed"
+            else:
+                facts = view.get("facts") or {}
+                if facts.get("asleep"):
+                    wake_reason = "asleep"
+                elif facts.get("proactive_mode") != "on":
+                    wake_reason = "proactive_off"
+                elif not facts.get("pace_ok", True):
+                    wake_reason = "pace_limited"
+                else:
+                    wake_reason = "bt_suppressed"
+            reason_labels = {
+                "asleep": "asleep",
+                "proactive_off": "proactive mode off",
+                "pace_limited": "hourly pace limit reached",
+                "bt_suppressed": "suppressed by behavior tree",
+            }
+            label = reason_labels.get(wake_reason, wake_reason)
+            return {
+                "wake_status": "passive_next_turn",
+                "wake_reason": wake_reason,
+                "message": (
+                    f"Handed off to personal space — no automatic wake triggered ({label}); "
+                    "queued for independent review on your next private turn."
+                ),
+            }
+        if self.may_wake("own") == "asleep":
+            return {
+                "wake_status": "passive_next_turn",
+                "wake_reason": "asleep",
+                "message": (
+                    "Handed off to personal space — no automatic wake triggered (asleep); "
+                    "queued for independent review on your next private turn."
+                ),
+            }
+        wake_cfg = answer.get("wake")
+        if isinstance(wake_cfg, dict) and wake_cfg.get("whose") == "owner":
+            taken = {**taken, "answer": {**answer, "wake": {**wake_cfg, "whose": "own"}}}
+        with self._lock:
+            last_wake = self._last_room_to_personal_wake_at
+            if last_wake is not None:
+                elapsed = now_ts - last_wake
+                if 0.0 <= elapsed < cooldown:
+                    remaining = cooldown - elapsed
+                    retry_after = max(1, int(math.ceil(remaining)))
+                    next_wake_epoch = last_wake + cooldown
+                    next_wake_at = datetime.fromtimestamp(next_wake_epoch).strftime("%H:%M:%S")
+                    return {
+                        "wake_status": "cooldown",
+                        "retry_after_seconds": retry_after,
+                        "next_wake_at": next_wake_at,
+                        "next_wake_epoch": next_wake_epoch,
+                        "message": (
+                            f"Handed off to personal space — wake is cooling down "
+                            f"({retry_after}s remaining; next wake allowed at {next_wake_at})."
+                        ),
+                    }
+            self._last_room_to_personal_wake_at = now_ts
+            queued_behind_active_turn = MAIN in self.busy
+        self._mark_active(now_ts)
+        self._answer(MAIN, taken, handoff_ev, view=view)
+        msg = (
+            "Handed off to personal space — personal space is busy, so a gentle wake was queued "
+            "behind the active turn for independent review (no privileges escalated)."
+            if queued_behind_active_turn else
+            "Handed off to personal space — personal space was gently woken for independent review "
+            "(no privileges escalated)."
+        )
+        return {
+            "wake_status": "woken",
+            "woken_chat": MAIN,
+            **({"queued_behind_active_turn": True} if queued_behind_active_turn else {}),
+            "message": msg,
+        }
+
     def intend(self, chat, request) -> dict:
         """Manage persistent multi-lifecycle intentions, open threads & incubating ideas:
         op='add' (default) | 'update' | 'complete' | 'drop' | 'cancel'.
@@ -3339,7 +3503,9 @@ class Life:
         In shared rooms (`chat_others == True` or `authority == 'other'`), strictly restricted
         to narrow L4-safe room-to-personal peer handoff (`op='add'` only): forces
         `status='incubating'`, `kind='thread'`, `chat='main'`, drops timing/place targeting
-        (never auto-wakes or targets writable folders), and stamps untrusted peer provenance."""
+        (never targets writable folders or escalates privileges), stamps untrusted peer
+        provenance, and for local-Commons room seats performs a rate-limited, BT-governed
+        gentle wake of `main` with a self-proving `wake_status` receipt."""
         op = str(request.get("op") or "add").lower()
         shared = self._is_shared_chat(chat) or self.levels.get(chat) == "other"
         if shared:
@@ -3384,12 +3550,19 @@ class Life:
             hook = self.hooks.get("intended")
             if hook:
                 hook(row)
+            wake_receipt = self._maybe_gentle_wake_personal_from_room(
+                chat,
+                source_room=source_room,
+                row=row,
+                note_text=note_text,
+                now_ts=now_ts,
+            )
             return {
                 "handed_off": True,
                 "id": row["id"],
                 "status": "queued_for_personal_review",
                 "stored_status": "incubating",
-                "message": "Handed off to personal space — queued for independent review on your next private turn.",
+                **wake_receipt,
                 "provenance": "shared_room",
                 "source_room": source_room,
                 "authority": "peer",
