@@ -196,6 +196,7 @@ class MemoryFullTableTests(unittest.TestCase):
         self.assertIn("last used 0.0d ago, 1x", lines[1])
         self.assertIn("300 chars", lines[1])
         self.assertNotIn("stale", msg.lower())
+        self.assertRegex(msg, r"limit hit: whole memory store, \d+/700 JSON chars")
 
     def test_shared_room_does_not_list_private_entries(self):
         room = self.make("place-commons-room-lounge",
@@ -203,3 +204,5 @@ class MemoryFullTableTests(unittest.TestCase):
         msg = self._refused(room)
         self.assertIn("- tone [global]", msg)
         self.assertNotIn("secret-plan", msg)
+        self.assertIn("including entries not visible here", msg)
+        self.assertNotRegex(msg, r"\d+/700")

@@ -2083,10 +2083,19 @@ class Session:
             self.memory = self._load_memory()
             from .state import MemoryFullError
             if isinstance(exc, MemoryFullError):
-                raise MemoryFullError(f"{exc}\n{self._memory_full_table()}") from exc
+                raise MemoryFullError(f"{exc}\n{self._memory_full_measure(exc)}\n{self._memory_full_table()}", used=exc.used, limit=exc.limit) from exc
             raise
         self.memory = self._load_memory()
         return self.memory
+
+    def _memory_full_measure(self, exc) -> str:
+        """Which limit was hit. A private chat gets the numbers; a shared room is told only that
+        the limit counts entries it cannot see (their size would hint at hidden entries)."""
+        if self._private() and exc.used is not None:
+            return (f"limit hit: whole memory store, {exc.used}/{exc.limit} JSON chars of entry text across all "
+                    "scopes and chats including scoped notes (not the hot prompt budget)")
+        return ("limit hit: whole memory store, which counts every entry of this identity in every scope, "
+                "including entries not visible here (not the hot prompt budget)")
 
     def _memory_full_table(self) -> str:
         """The entries this chat may see, with sizes and use, for a write refused as full. In a

@@ -487,7 +487,21 @@ def _parse_entry(text):
 class MemoryFullError(ValueError):
     """The active memory store is at `MEMORY_CHARS`. The session that hit it appends a table of the
     entries it may see (size, days since written, days since used), so the writer can choose what
-    to merge or forget at the moment the write fails."""
+    to merge or forget at the moment the write fails.
+
+    The limit is not the hot prompt budget (`HOT_GLOBAL_CHARS`): it is the JSON length of the text
+    of every active entry of the identity, in every scope and chat, scoped notes included, with
+    the new text. A shared room sees only some of those entries, so it can be refused while the
+    entries it sees are far below any limit."""
+
+    def __init__(self, message: str, *, used: int | None = None, limit: int | None = None):
+        super().__init__(message)
+        self.used, self.limit = used, limit
+
+    @classmethod
+    def store_full(cls, projected: dict) -> "MemoryFullError":
+        used = len(json.dumps(projected, ensure_ascii=False))
+        return cls("memory capacity reached; consolidate or forget an entry", used=used, limit=MEMORY_CHARS)
 
 
 def memory_full_table(rows, usage: dict | None, now: float | None = None, *, limit: int = 20) -> str:
@@ -503,8 +517,7 @@ def memory_full_table(rows, usage: dict | None, now: float | None = None, *, lim
 
     lines.sort(key=_order)
     total = sum(len(str(r.get("text") or "")) for _, r in lines)
-    out = [f"memory you can see here: {len(lines)} entries, {total} chars of text (whole store limit "
-           f"{MEMORY_CHARS}); least recently used first:"]
+    out = [f"entries visible here: {len(lines)}, {total} chars of text; least recently used first:"]
     for v, r in lines[:limit]:
         raw_scope = str(r.get("scope") or "private")
         scope = "global" if raw_scope == "private" else raw_scope
@@ -1551,7 +1564,7 @@ class Identity:
                 projected = {r["file"]: r["text"] for r in active}
                 projected[filename] = eff_text
                 if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                    raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
+                    raise MemoryFullError.store_full(projected)
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
                 changed_file = filename
@@ -1711,7 +1724,7 @@ class Identity:
             projected = {r["file"]: r["text"] for r in active}
             projected[filename] = eff_text
             if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
+                raise MemoryFullError.store_full(projected)
             entry = {
                 "text": eff_text,
                 "source": found.get("source") or clean_approver,
@@ -1915,7 +1928,7 @@ class Identity:
             projected = {r["file"]: r["text"] for r in active}
             projected[found["file"]] = found["text"]
             if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
+                raise MemoryFullError.store_full(projected)
             restored = {k: v for k, v in found.items() if k not in ("key", "tier", "archived_at", "archive_reason")}
             restored["updated"] = time.time()
             atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
@@ -1959,7 +1972,7 @@ class Identity:
             projected = {r["file"]: r["text"] for r in active}
             projected[name] = body
             if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
+                raise MemoryFullError.store_full(projected)
             entry = {
                 "text": body,
                 "source": eff_source,
