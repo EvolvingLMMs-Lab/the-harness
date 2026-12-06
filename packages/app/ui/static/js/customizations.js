@@ -6,7 +6,7 @@
 //   - Behavior Tree: two-pane Explorer (drag-and-drop, priority ordering, live search zero focus loss)
 //   - MCP & Connectors: real settings context wired to /api/app/settings & /api/agent/settings
 //   - Packages: real settings context wired to /api/app/settings & /api/agent/settings
-import { esc, tt, evidence } from './i18n.js'
+import { esc, tt, evidence, treeNodeLabel } from './i18n.js'
 import { get, post, failed } from './api.js'
 import { $, $$, ic, loading, empty, problem, toast, said, confirm, dialog, closeDialog, mark } from './ui.js'
 import { icon } from './icons.js'
@@ -707,51 +707,13 @@ function siblingsOf(nodes, targetName, parent = null) {
 
 function matchesFilter(node, q) {
     if (!q) return true
-    if (`${node.name} ${node.about || ''}`.toLowerCase().includes(q)) return true
+    const lbl = node.label && typeof node.label === 'object' ? `${node.label.zh || ''} ${node.label.en || ''}` : ''
+    if (`${node.name} ${node.about || ''} ${lbl}`.toLowerCase().includes(q)) return true
     return (node.children || []).some((c) => matchesFilter(c, q))
 }
 
-const BUILTIN_LABELS = {
-    root: ['行为树根 (Parallel)', 'Behavior tree root (Parallel)'],
-    safety: ['安全门控 (Selector)', 'Safety guardrails (Selector)'],
-    dispatch: ['优先级调度 (Selector)', 'Priority dispatch (Selector)'],
-    base_context: ['基础上下文装配', 'Base context assembly'],
-    wake_context: ['自主唤醒上下文', 'Autonomous wake context'],
-    wake_calendar_context: ['自主唤醒日程切片', 'Wake calendar context'],
-    plan_mode_context: ['规划模式只读契约', 'Plan mode contract'],
-    shared_space_context: ['共享空间装配', 'Shared space context'],
-    desktop_yield: ['用户操作桌面时立即让出', 'Yield desktop when owner active'],
-    approval_waiting: ['待审批时提醒', 'Remind on pending approval'],
-    channel_login_expired: ['渠道登录失效时提醒', 'Remind on expired channel login'],
-    sleep_entered: ['自主额度用尽时通知', 'Notify on entering asleep'],
-    owner_message: ['收到用户消息立即响应', 'Answer owner message'],
-    owner_calendar_due: ['用户日程到期时唤醒', 'Wake on owner calendar entry'],
-    named: ['被点名或提及时唤醒', 'Wake when addressed'],
-    action_failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
-    awake_own: ['自主额度可用', 'Awake with own budget'],
-    deferred_wakeup: ['额度恢复后处理积压', 'Catch up deferred events'],
-    learning_evolution: ['学习与演进', 'Learning & evolution'],
-    dreaming: ['空闲整合与策略蒸馏', 'Idle consolidation & distillation'],
-    quiet_review: ['回合静默后反思复盘', 'Quiet turn review'],
-    paced_own: ['自主节流运行 (proactive=on)', 'Paced autonomous acting'],
-    agent_calendar_due: ['自主日程到期时唤醒', 'Wake on Ghost Bot calendar entry'],
-    intention_due: ['预留意图到期时唤醒', 'Wake on due intention'],
-    unhandled_world: ['未命中世界变化上报模型', 'Unhandled world observation -> Language Model'],
-    active_idle: ['空闲自主启动', 'Idle self-directed turn'],
-    practice_due: ['仅学习模式练习到期', 'Practice due (learn_only)'],
-    // Legacy aliases
-    sleep_notice: ['自主额度用尽时通知', 'Notify on entering asleep'],
-    failed: ['动作失败或不确定时唤醒', 'Wake on failed action'],
-    approval: ['需要批准时提醒', 'Remind on pending approval'],
-    idle_recheck: ['空闲自主启动', 'Idle self-directed turn'],
-}
 const KIND_GLYPH = { selector: '?', sequence: '→', parallel: '⇉' }
-function nodeLabel(n) {
-    if (BUILTIN_LABELS[n.name] && (!n.about || n.about === n.name || n.evidence === 'builtin' || n.invariant === 'hard')) {
-        return tt(BUILTIN_LABELS[n.name][0], BUILTIN_LABELS[n.name][1])
-    }
-    return n.about || n.name
-}
+const nodeLabel = (n) => treeNodeLabel(n)
 
 function renderTreeNodesHtml(nodes, depth, q) {
     const visible = (nodes || []).filter((n) => matchesFilter(n, q))
@@ -833,8 +795,8 @@ function inspectorHtml(node, situations) {
     if (addingNode) {
         return `<form class="bt-form" data-bt-create>
             <div class="cu-ins-head"><h3>${tt('新建行为树节点', 'New behavior tree node')}</h3><button type="button" class="b quiet" data-bt-cancel>${tt('取消', 'Cancel')}</button></div>
-            <label><span>${tt('名称 (ID)', 'Name (ID)')}</span><input class="field" name="name" required placeholder="low-battery-stop" spellcheck="false"></label>
-            <label><span>${tt('说明', 'Label')}</span><input class="field" name="about" placeholder="${tt('电量低时停止任务', 'Stop work on low battery')}"></label>
+            <label><span>${tt('名称 (ID)', 'Name (ID)')}</span><input class="field" name="name" required placeholder="low_battery_stop" spellcheck="false"></label>
+            <label><span>${tt('说明', 'Label')}</span><input class="field" name="about" placeholder="${tt('电量低 → 停止当前任务', 'Low battery -> stop current task')}"></label>
             <label><span>${tt('节点类型', 'Node kind')}</span><select class="field" name="kind">
                 <option value="leaf">${tt('叶节点 (Leaf)', 'Leaf')}</option>
                 <option value="selector">${tt('选择组合 (Selector ?)', 'Selector (?)')}</option>

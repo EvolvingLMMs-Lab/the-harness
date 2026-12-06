@@ -49,6 +49,7 @@ from .tree_git import (
     _node_filename,
     init_tree_repo,
     load_nodes_from_dir,
+    node_display_label,
     remove_node_file,
     tree_migration_lock,
     write_node_file,
@@ -3581,9 +3582,11 @@ class Tree:
         rows = []
         for node in self._children.get(parent, ()):
             below = self.subtree_names(node["name"]) - {node["name"]}
+            label = node_display_label(node)
             rows.append({
                 "name": node["name"],
                 "about": node.get("about"),
+                **({"label": label} if label else {}),
                 "parent": node.get("parent"),
                 "under": node.get("parent"),
                 "order": node.get("order"),
@@ -3613,9 +3616,11 @@ class Tree:
                 out = []
                 for node in self._children.get(parent, ()):
                     kids = build(node["name"])
+                    label = node_display_label(node)
                     out.append({
                         "name": node["name"],
                         "about": node.get("about") or node["name"],
+                        **({"label": label} if label else {}),
                         "parent": node.get("parent"),
                         "under": node.get("parent"),
                         "order": node.get("order"),

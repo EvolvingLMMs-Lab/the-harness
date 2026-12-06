@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -888,28 +889,138 @@ T_MIN_HARD_NODES: dict[str, dict[str, Any]] = {
     if n.get("invariant") == "hard"
 }
 
-SEED_NODE_NAMES: frozenset[str] = frozenset(
-    n["name"]
-    for group in (
-        T_MIN_NODES,
-        EXT_DESKTOP_NODES,
-        EXT_CHANNELS_NODES,
-        EXT_CALENDAR_NODES,
-        EXT_PLAN_MODE_NODES,
-        EXT_LEARNING_NODES,
-        RULE_AUTONOMOUS_NODES,
-        (
-            THOUGHT_MOMENTUM_NODE,
-            PRACTICE_DUE_NODE,
-            NATURAL_VOICE_NODE,
-            CONVERSATIONAL_PRESENCE_NODE,
-            ACTION_BEFORE_REPLY_NODE,
-            COMMONS_SIDEBAR_QUIET_NODE,
-            COMMONS_ETIQUETTE_NODE,
-        ),
-    )
-    for n in group
+_ALL_SEED_NODES: tuple[dict[str, Any], ...] = (
+    *T_MIN_NODES,
+    *EXT_DESKTOP_NODES,
+    *EXT_CHANNELS_NODES,
+    *EXT_CALENDAR_NODES,
+    *EXT_PLAN_MODE_NODES,
+    *EXT_LEARNING_NODES,
+    *RULE_AUTONOMOUS_NODES,
+    THOUGHT_MOMENTUM_NODE,
+    PRACTICE_DUE_NODE,
+    NATURAL_VOICE_NODE,
+    CONVERSATIONAL_PRESENCE_NODE,
+    ACTION_BEFORE_REPLY_NODE,
+    COMMONS_SIDEBAR_QUIET_NODE,
+    COMMONS_ETIQUETTE_NODE,
 )
+
+SEED_NODE_NAMES: frozenset[str] = frozenset(n["name"] for n in _ALL_SEED_NODES)
+
+_BUILTIN_CANONICAL_ABOUT: dict[str, str] = {
+    n["name"]: str(n.get("about") or "").strip() for n in _ALL_SEED_NODES
+}
+
+# Single source of truth for bilingual UI display labels across Desktop GUI and Terminal TUI.
+# Every node in SEED_NODE_NAMES must have concise, jargon-free zh/en entries (verified by test).
+BUILTIN_NODE_LABELS: dict[str, dict[str, str]] = {
+    # Root & top-level skeleton
+    "root": {"zh": "行为树根", "en": "Behavior tree root"},
+    "safety": {"zh": "安全门控", "en": "Safety guardrails"},
+    "context_assembly": {"zh": "上下文装配", "en": "Context assembly"},
+    "dispatch": {"zh": "事件调度", "en": "Event dispatch"},
+    "self_maintenance": {"zh": "自主维护", "en": "Self-maintenance"},
+    # Safety guardrails
+    "desktop_yield": {"zh": "用户操作桌面时让出", "en": "Yield desktop to owner"},
+    "approval_waiting": {"zh": "待审批提醒", "en": "Pending approval reminder"},
+    "channel_login_expired": {"zh": "渠道登录失效提醒", "en": "Expired channel login reminder"},
+    "sleep_entered": {"zh": "自主额度用尽通知", "en": "Asleep budget notice"},
+    # Context assembly
+    "base_context": {"zh": "基础空间与规范", "en": "Base places and norms"},
+    "experience_context": {"zh": "经历与承诺上下文", "en": "Experience and commitments"},
+    "shared_room_exp": {"zh": "共享房间公开经历", "en": "Shared room experience"},
+    "private_exp": {"zh": "私聊完整经历", "en": "Private experience"},
+    "shadow_habits_ctx": {"zh": "候选习惯提示", "en": "Shadow habit hints"},
+    "wake_context": {"zh": "自主唤醒状态", "en": "Autonomous wake state"},
+    "wake_calendar_context": {"zh": "自主唤醒日程", "en": "Wake calendar blocks"},
+    "plan_mode_context": {"zh": "规划模式只读契约", "en": "Plan mode contract"},
+    "natural_voice": {"zh": "自然对话口吻", "en": "Natural voice"},
+    "conversational_presence": {"zh": "状态与对话分离", "en": "Conversational presence"},
+    "action_before_reply": {"zh": "先行动再回复", "en": "Act before replying"},
+    "shared_space_context": {"zh": "共享空间能力", "en": "Shared space capabilities"},
+    "commons_etiquette": {"zh": "公共房间交流礼仪", "en": "Commons room etiquette"},
+    # Dispatch & awake own
+    "owner_message": {"zh": "回复主人消息", "en": "Answer owner message"},
+    "owner_calendar_due": {"zh": "主人日程到期唤醒", "en": "Owner calendar due"},
+    "named": {"zh": "被点名或提及唤醒", "en": "Wake when addressed"},
+    "action_failed": {"zh": "动作失败通知与复盘", "en": "Failed action review"},
+    "awake_own": {"zh": "自主额度可用", "en": "Awake with own budget"},
+    "deferred_wakeup": {"zh": "额度恢复后处理积压", "en": "Catch up deferred events"},
+    "skill_escalated": {"zh": "技能求助模型唤醒", "en": "Skill escalation wake"},
+    "learning_evolution": {"zh": "学习与演进", "en": "Learning and evolution"},
+    "quiet_review": {"zh": "回合后静默复盘", "en": "Quiet turn review"},
+    "dreaming": {"zh": "空闲整合与反思", "en": "Idle consolidation"},
+    "agent_calendar_due": {"zh": "自主日程到期唤醒", "en": "Agent calendar due"},
+    "paced_own": {"zh": "自主节流运行", "en": "Paced autonomous acting"},
+    "intention_due": {"zh": "待办意图到期唤醒", "en": "Due intention wake"},
+    "commons_sidebar_quiet": {"zh": "公共房间点名他人时静默", "en": "Skip bystander Commons mentions"},
+    "thought_momentum": {"zh": "实质回合后延续思考", "en": "Thought momentum"},
+    "active_idle": {"zh": "空闲自主思考", "en": "Idle self-directed turn"},
+    "unhandled_world": {"zh": "未处理世界变化上报模型", "en": "Unhandled world observation"},
+    "practice_due": {"zh": "仅学习模式练习到期", "en": "Practice due"},
+    # Self-maintenance
+    "context_compaction": {"zh": "窗口满载自动压缩", "en": "Context compaction"},
+    "own_consolidation": {"zh": "自主记忆与树整理", "en": "Autonomous consolidation"},
+    "experience_curation": {"zh": "经历摘要归整", "en": "Experience curation"},
+    "memory_consolidation": {"zh": "静默后记忆整合", "en": "Memory consolidation"},
+    "tree_evolution": {"zh": "空闲候选习惯演化", "en": "Tree habit evolution"},
+    # Legacy aliases
+    "sleep_notice": {"zh": "自主额度用尽通知", "en": "Asleep budget notice"},
+    "failed": {"zh": "动作失败通知与复盘", "en": "Failed action review"},
+    "approval": {"zh": "待审批提醒", "en": "Pending approval reminder"},
+    "idle_recheck": {"zh": "空闲自主思考", "en": "Idle self-directed turn"},
+}
+
+_COMPILED_SILENCE_RE = re.compile(r"^compiled silence filter for (?P<event>.+?)(?: in (?P<place>.+))?$")
+_COMPILED_SKILL_RE = re.compile(
+    r"^compiled skill reflex (?P<skill>\S+) for (?P<event>.+?)(?: in (?P<place>.+))?$"
+)
+
+
+def _compiled_node_label(name: str, about: str, origin: dict[str, Any]) -> dict[str, str] | None:
+    m_sil = _COMPILED_SILENCE_RE.match(about)
+    if m_sil:
+        ev = m_sil.group("event").strip()
+        place = (m_sil.group("place") or "").strip()
+        scope = f" ({place})" if place else ""
+        return {
+            "zh": f"静默过滤 · {ev}{scope}",
+            "en": f"Silence filter · {ev}{scope}",
+        }
+    m_sk = _COMPILED_SKILL_RE.match(about)
+    if m_sk:
+        skill = m_sk.group("skill").strip()
+        ev = m_sk.group("event").strip()
+        place = (m_sk.group("place") or "").strip()
+        detail = f"{ev} · {place}" if place else ev
+        return {
+            "zh": f"自动技能 · {skill} ({detail})",
+            "en": f"Auto skill · {skill} ({detail})",
+        }
+    if origin.get("compiler") == "policy_compiler" and name.startswith("auto_") and not about:
+        return {"zh": f"自动规则 · {name[5:]}", "en": f"Auto rule · {name[5:]}"}
+    return None
+
+
+def node_display_label(node: dict[str, Any]) -> dict[str, str] | None:
+    """Return bilingual {'zh': ..., 'en': ...} display label for builtin & compiled nodes."""
+    name = str(node.get("name") or "").strip()
+    about = str(node.get("about") or "").strip()
+    origin = node.get("origin") if isinstance(node.get("origin"), dict) else {}
+    if name in BUILTIN_NODE_LABELS:
+        lbl = BUILTIN_NODE_LABELS[name]
+        custom_edited = (
+            node.get("invariant") != "hard"
+            and node.get("evidence") not in (None, "builtin")
+            and bool(about)
+            and about != name
+            and about != _BUILTIN_CANONICAL_ABOUT.get(name, "")
+            and about not in (lbl["zh"], lbl["en"])
+        )
+        if not custom_edited:
+            return dict(lbl)
+    return _compiled_node_label(name, about, origin)
 
 CANONICAL_CONTROL_NODES: dict[str, dict[str, Any]] = {
     n["name"]: _canonical_node_payload(n)

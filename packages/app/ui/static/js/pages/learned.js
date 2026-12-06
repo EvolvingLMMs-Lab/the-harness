@@ -4,7 +4,7 @@
 // forget from. What is the plan's own stays: the evidence of each item, how often it was
 // used, the experience it came from ("expired" once that raw record was dropped for its
 // age), the change against the version before, undo, and the read-only shared libraries.
-import { esc, tt, language, evidence, when } from '../i18n.js'
+import { esc, tt, language, evidence, when, treeNodeLabel } from '../i18n.js'
 import { post, failed } from '../api.js'
 import { on, dialog, closeDialog, confirm, said, toast, flash, lock, row, mark, act, empty, problem } from '../ui.js'
 import { icon } from '../icons.js'
@@ -54,7 +54,7 @@ function treeHtml(t) {
     const lit = nodes.some((n) => n.lit)
     return `<div class="tv"><div class="crumbs" aria-label="${tt('在树里的位置', 'Where in the tree')}">${crumbs.map((x, i) => `<button type="button" class="bc${i === crumbs.length - 1 ? ' on' : ''}${lit && i === crumbs.length - 1 ? ' lit' : ''}" data-act="tree-up" data-arg="${i}">${esc(x)}</button>`).join('<i>›</i>')}</div>`
         + (nodes.length ? nodes.map((n, i) => {
-            const label = n.about || [typeof n.when === 'string' ? n.when : '', typeof n.do === 'string' ? n.do : ''].filter(Boolean).join(' → ') || n.name
+            const label = treeNodeLabel(n) || [typeof n.when === 'string' ? n.when : '', typeof n.do === 'string' ? n.do : ''].filter(Boolean).join(' → ') || n.name
             const e = evidence(n.source === 'builtin' ? 'builtin' : n.source === 'owner' ? 'owner' : n.evidence)
             const order = `<span class="ord">${i + 1}</span>`
             if (n.children) {

@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 from ..core import format as formats
 from . import views
 from .agent import EVIDENCE
+from .settings import lang_of as _lang_of
 
 
 def _when(value) -> str:
@@ -236,11 +237,22 @@ async def skill_view(client, skill, note, key="enter") -> None:
               "approve": f"approved {name}", "restore": f"restored {name}", "delete": f"deleted the skill {name}"}[action])
 
 
-def tree_rows(level):
+def tree_node_label(node: dict, *, lang: str | None = None) -> str:
+    """Resolve localized display label for a Behavior Tree node (SSOT across GUI and TUI)."""
+    lbl = node.get("label")
+    if isinstance(lbl, dict):
+        active = lang or _lang_of()
+        picked = lbl.get(active) or lbl.get("en") or lbl.get("zh")
+        if picked:
+            return str(picked)
+    return str(node.get("about") or node.get("name") or "")
+
+
+def tree_rows(level, *, lang: str | None = None):
     rows = []
     for number, node in enumerate(level.get("nodes") or (), 1):
         lit = "•" if node.get("lit") else " "
-        label = node.get("about") or node["name"]
+        label = tree_node_label(node, lang=lang)
         tags = (" [core]" if node.get("core") else "") + (" (disabled)" if not node.get("enabled", True) else "")
         off = tags
         if _is_folder(node):
@@ -287,10 +299,10 @@ async def tree_view(client) -> None:
                 continue
             elif key == "enter" and _is_folder(node):
                 path.append(node["name"])
-                labels.append(node.get("about") or node["name"])
+                labels.append(tree_node_label(node))
                 at = 0
             elif key == "enter":
-                await views.read(node.get("about") or node["name"], "\n".join(
+                await views.read(tree_node_label(node), "\n".join(
                     f"{name:<9} {value}" for name, value in (
                         ("name", node["name"]), ("when", node.get("when")), ("do", node.get("do")),
                         ("source", node.get("source")), ("evidence", EVIDENCE.get(node.get("evidence"), node.get("evidence"))),
@@ -306,7 +318,7 @@ async def tree_view(client) -> None:
                     await views.read("Not removed", "Core nodes cannot be removed.")
                 elif node.get("source") == "builtin":
                     await views.read("Not removed", "A built-in reaction can only be disabled (x).")
-                elif await views.confirm(f"Remove the reaction {node.get('about') or node['name']}?", yes="Yes, remove it"):
+                elif await views.confirm(f"Remove the reaction {tree_node_label(node)}?", yes="Yes, remove it"):
                     await asyncio.to_thread(client.post, "tree", {"action": "remove", "name": node["name"]})
             elif key == "m":
                 under = await views.ask(f"Move {node['name']} under which node (its name; empty: the root)",

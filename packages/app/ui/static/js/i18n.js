@@ -76,3 +76,13 @@ export function modelName(id) {
     if (!id) return ''
     return String(id).split('/').pop().split(/[-_:]/).map((w) => BRANDS[w.toLowerCase()] || (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(' ')
 }
+
+export function treeNodeLabel(node) {
+    if (!node) return ''
+    const lbl = node.label
+    if (lbl && typeof lbl === 'object') {
+        const picked = lbl[lang] || lbl.en || lbl.zh
+        if (picked) return picked
+    }
+    return node.about || node.name || ''
+}
