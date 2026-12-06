@@ -1582,22 +1582,11 @@ class MaintenanceEngine:
                     "rejected": rejected,
                 }
 
-            # I5 / G10 + E3: Explicit capacity policy (hard MEMORY_CHARS cap + hot-budget cap) +
-            # mandatory write read-back verification.
-            # Check hard capacity first so hard-limit overflows report `capacity_reached` (E1),
-            # while hot-budget overflows on non-full memory report `hot_budget_exceeded` (E3).
-            hard_cap_projected = False
-            try:
-                from .state import MEMORY_CHARS
-                active_rows = self.identity._all_entries(archived=False)
-                projected_map = {r["file"]: r["text"] for r in active_rows}
-                projected_map[f"__probe_{key}"] = text
-                hard_cap_projected = len(json.dumps(projected_map, ensure_ascii=False)) > MEMORY_CHARS
-            except Exception:
-                hard_cap_projected = False
-
+            # I5 / G10 + E3: Explicit capacity policy (ENTRY_CHARS + hot-budget cap) +
+            # mandatory write read-back verification. Whole-store 64KB wall is removed so
+            # unbounded `scoped` blackboard writes never trip store capacity.
             evicted_ops_for_prop: list[dict[str, Any]] = []
-            if not hard_cap_projected and scope in ("private", "project", "chat") and hasattr(self.identity, "memory_state_stats"):
+            if scope in ("private", "project", "chat") and hasattr(self.identity, "memory_state_stats"):
                 try:
                     mstats = self.identity.memory_state_stats()
                 except Exception:
@@ -1677,11 +1666,13 @@ class MaintenanceEngine:
 
             batch_ops.extend(evicted_ops_for_prop)
             if write_err is not None:
-                reason_code = (
-                    "capacity_reached"
-                    if ("capacity" in write_err.lower() or "full" in write_err.lower() or "limit" in write_err.lower())
-                    else "refused"
-                )
+                wl = write_err.lower()
+                if "at most" in wl and "characters" in wl:
+                    reason_code = "entry_too_large"
+                elif "capacity" in wl or "full" in wl or "limit" in wl:
+                    reason_code = "capacity_reached"
+                else:
+                    reason_code = "refused"
                 rejected.append({"key": key, "reason": reason_code, "error": write_err})
                 continue
 
@@ -1885,7 +1876,7 @@ class MaintenanceEngine:
                 self._write_state_unlocked(st)
 
         has_hard_failure = any(
-            r.get("reason") in ("capacity_reached", "hot_budget_exceeded", "refused", "readback_mismatch", "blocked_redline", "unanchored_source_event_seqs")
+            r.get("reason") in ("capacity_reached", "entry_too_large", "hot_budget_exceeded", "refused", "readback_mismatch", "blocked_redline", "unanchored_source_event_seqs")
             for r in rejected
         )
         total_written = len(written) + len(written_commitments)

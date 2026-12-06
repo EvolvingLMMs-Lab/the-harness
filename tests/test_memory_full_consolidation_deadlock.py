@@ -61,6 +61,28 @@ def _store_json_size(ident: Identity) -> int:
     return len(json.dumps({r["file"]: r["text"] for r in active}, ensure_ascii=False))
 
 
+def _patch_store_cap(ident: Identity, cap: int):
+    """Simulate a storage-layer `MemoryFullError` ceiling on `ident.remember` to exercise
+    defensive catch & LIFO rollback paths after the 64KB character wall is removed."""
+    orig_remember = ident.remember
+
+    def _guarded(key, text=None, **kwargs):
+        if text is not None:
+            active = ident._all_entries(archived=False)
+            proj = {r["file"]: r["text"] for r in active}
+            proj[f"__probe_{key}"] = text
+            used = len(json.dumps(proj, ensure_ascii=False))
+            if used > cap:
+                raise state_mod.MemoryFullError(
+                    "memory capacity reached; consolidate or forget an entry",
+                    used=used,
+                    limit=cap,
+                )
+        return orig_remember(key, text, **kwargs)
+
+    return mock.patch.object(ident, "remember", side_effect=_guarded)
+
+
 class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -104,7 +126,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
 
         life.chats.record(MAIN, "said", text="remember this new overflow fact")
 
-        with mock.patch.object(state_mod, "MEMORY_CHARS", used + 15):
+        with mock.patch.object(state_mod, "MEMORY_CHARS", used + 15), _patch_store_cap(ident, used + 15):
             life.learning._quietly(life.learning.review, MAIN)
             direct = life.learning.take(
                 MAIN,
@@ -153,11 +175,11 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         now = 1_750_000_000.0
         life.clock = lambda: now
 
-        # Seed chat-scoped and scoped memories near full capacity.
+        # Seed chat-scoped (including one >= 500 chars so hot consolidation engages) and scoped entries.
         for i in range(5):
             ident.remember(
                 f"chat_note_{i}",
-                f"note {i} " + ("c" * 120),
+                f"note {i} " + ("c" * (520 if i == 0 else 120)),
                 source="room-1",
                 expected=ident.memory()["revision"],
                 scope="chat",
@@ -195,7 +217,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
             return {"memory": {"key": "daily_overflow", "text": "d" * 300, "scope": "global"}}
 
         with mock.patch.object(life.learning, "_ask", side_effect=_fake_ask):
-            with mock.patch.object(state_mod, "MEMORY_CHARS", used + 15):
+            with mock.patch.object(state_mod, "MEMORY_CHARS", used + 15), _patch_store_cap(ident, used + 15):
                 result = life.learning.dream()
 
         self.assertEqual(call_order, ["daily_review", "consolidate_memory", "consolidate_topology"])
@@ -216,21 +238,21 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         now = 1_750_000_000.0
         life.clock = lambda: now
 
-        ident.remember("obsolete_entry", "o" * 250, source=MAIN, expected=ident.memory()["revision"], scope="private")
+        ident.remember("obsolete_entry", "o" * 520, source=MAIN, expected=ident.memory()["revision"], scope="private")
         ident.remember("dup_1", "a" * 250, source=MAIN, expected=ident.memory()["revision"], scope="private")
         ident.remember("dup_2", "b" * 250, source=MAIN, expected=ident.memory()["revision"], scope="private")
         ident.remember("anchor_1", "x" * 100, source=MAIN, expected=ident.memory()["revision"], scope="private")
         ident.remember("anchor_2", "y" * 100, source=MAIN, expected=ident.memory()["revision"], scope="private")
         used_a = _store_json_size(ident)
 
-        # Merge WITHOUT any archive op at 99.9% capacity (only 10 chars free, merged text is 300 chars < 500 freed).
+        # Merge WITHOUT any archive op when storage cap is tight (only 10 chars free, merged text is 300 chars < 500 freed).
         plan_merge_only = {
             "archive": [],
             "merge": [{"into": "dup_merged", "scope": "private", "from": ["dup_1", "dup_2"], "text": "m" * 300}],
             "extract_context": [],
         }
         with mock.patch.object(life.learning, "_ask", return_value=plan_merge_only):
-            with mock.patch.object(state_mod, "MEMORY_CHARS", used_a + 10):
+            with _patch_store_cap(ident, used_a + 10):
                 res_a = life.learning.consolidate_memory(now)
 
         self.assertEqual(res_a["merged"], ["dup_merged"])
@@ -247,7 +269,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
             "extract_context": [],
         }
         with mock.patch.object(life.learning, "_ask", return_value=plan_archive_then_merge):
-            with mock.patch.object(state_mod, "MEMORY_CHARS", used_b + 10):
+            with _patch_store_cap(ident, used_b + 10):
                 res_b = life.learning.consolidate_memory(now)
 
         self.assertIn("obsolete_entry", res_b["archived"])
@@ -259,7 +281,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         # `sources` MUST be restored cleanly with zero data loss.
         ident.remember("keep_src_1", "p" * 180, source=MAIN, expected=ident.memory()["revision"], scope="private")
         ident.remember("keep_src_2", "q" * 180, source=MAIN, expected=ident.memory()["revision"], scope="private")
-        ident.remember("pad_1", "r" * 100, source=MAIN, expected=ident.memory()["revision"], scope="private")
+        ident.remember("pad_1", "r" * 520, source=MAIN, expected=ident.memory()["revision"], scope="private")
         ident.remember("pad_2", "s" * 100, source=MAIN, expected=ident.memory()["revision"], scope="private")
         used_c = _store_json_size(ident)
 
@@ -269,7 +291,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
             "extract_context": [],
         }
         with mock.patch.object(life.learning, "_ask", return_value=plan_overflow_merge):
-            with mock.patch.object(state_mod, "MEMORY_CHARS", used_c + 10):
+            with _patch_store_cap(ident, used_c + 10):
                 res_c = life.learning.consolidate_memory(now)
 
         self.assertEqual(res_c["merged"], [])
@@ -279,7 +301,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         self.assertEqual(ident.memory_entry("keep_src_1", scope="private")["text"], "p" * 180)
         self.assertEqual(ident.memory_entry("keep_src_2", scope="private")["text"], "q" * 180)
 
-        # Part D: extract_context at 99.9% full succeeds by pre-archiving from_key,
+        # Part D: extract_context at tight storage cap succeeds by pre-archiving from_key,
         # and rolls back cleanly if tree_nodes fails admission.
         ident.remember("mixed_playbook", "M" * 600, source=MAIN, expected=ident.memory()["revision"], scope="private")
         used_d = _store_json_size(ident)
@@ -299,7 +321,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
             }],
         }
         with mock.patch.object(life.learning, "_ask", return_value=plan_extract_bad_tree):
-            with mock.patch.object(state_mod, "MEMORY_CHARS", used_d + 10):
+            with _patch_store_cap(ident, used_d + 10):
                 res_d1 = life.learning.consolidate_memory(now)
 
         self.assertEqual(res_d1["extracted"], [])
@@ -307,7 +329,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         self.assertIsNotNone(ident.memory_entry("mixed_playbook", scope="private"))
         self.assertEqual(ident.memory_entry("mixed_playbook", scope="private")["text"], "M" * 600)
 
-        # D2: valid tree node -> succeeds at 99.9% full!
+        # D2: valid tree node -> succeeds at tight storage cap!
         life.learning.learn_skill(MAIN, {"name": "deploy_app", "description": "Deploy", "body": "Run deploy."})
         plan_extract_ok = {
             "archive": [],
@@ -324,7 +346,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
             }],
         }
         with mock.patch.object(life.learning, "_ask", return_value=plan_extract_ok):
-            with mock.patch.object(state_mod, "MEMORY_CHARS", used_d + 10):
+            with _patch_store_cap(ident, used_d + 10):
                 res_d2 = life.learning.consolidate_memory(now)
 
         self.assertEqual(res_d2["extracted"], ["mixed_playbook"])
@@ -441,35 +463,35 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         now = 1_750_000_000.0
         life.clock = lambda: now
 
-        # Fill ONLY `scoped` entries so hot_memory_ratio == 0.0 while store_memory_ratio >= 0.85.
+        # Fill ONLY `scoped` entries (> 64KB): hot_memory_ratio == 0.0 AND store_memory_ratio == 0.0
+        # (pinned to hot_memory_ratio so large unbounded scoped blackboards never trigger dreaming).
         ident.remember("sc_1", "a" * 400, source=MAIN, expected=ident.memory()["revision"], scope="scoped")
         ident.remember("sc_2", "b" * 400, source=MAIN, expected=ident.memory()["revision"], scope="scoped")
-        used = _store_json_size(ident)
         life.learning.consolidated()
 
-        with mock.patch.object(state_mod, "MEMORY_CHARS", int(used / 0.90)):
-            # O(1) idle check: must NOT scan `_all_entries` when revision unchanged!
-            with mock.patch.object(type(ident), "_all_entries", side_effect=AssertionError("should not scan")):
-                facts0 = life.learning.blackboard_facts(now)
-            self.assertEqual(facts0["hot_memory_ratio"], 0.0)
-            self.assertGreaterEqual(facts0["store_memory_ratio"], 0.85)
-            self.assertEqual(facts0["memory_delta_count"], 0)
-            # Zero-loop guarantee: right after consolidated(), consolidate_ready is False!
-            self.assertFalse(life.learning.consolidate_ready(now))
+        # O(1) idle check: must NOT scan `_all_entries` when revision unchanged!
+        with mock.patch.object(type(ident), "_all_entries", side_effect=AssertionError("should not scan")):
+            facts0 = life.learning.blackboard_facts(now)
+        self.assertEqual(facts0["hot_memory_ratio"], 0.0)
+        self.assertEqual(facts0["store_memory_ratio"], facts0["hot_memory_ratio"])
+        self.assertEqual(facts0["memory_delta_count"], 0)
+        self.assertFalse(life.learning.consolidate_ready(now))
 
-            # One new write flips memory_delta_count == 1 -> dreaming triggers immediately via store_memory_ratio!
-            ident.remember("sc_3", "c" * 20, source=MAIN, expected=ident.memory()["revision"], scope="scoped")
-            facts1 = life.learning.blackboard_facts(now)
-            self.assertEqual(facts1["hot_memory_ratio"], 0.0)
-            self.assertGreaterEqual(facts1["store_memory_ratio"], 0.85)
-            self.assertEqual(facts1["memory_delta_count"], 1)
-            self.assertTrue(life.learning.consolidate_ready(now))
+        # Filling hot memory >= 75% (3000+ of 4000) with memory_delta_count >= 1 triggers dreaming once,
+        # and resets cleanly after consolidated() (zero loop).
+        for idx in range(4):
+            ident.remember(f"hot_p_{idx}", "h" * 800, source=MAIN, expected=ident.memory()["revision"], scope="private")
+        facts1 = life.learning.blackboard_facts(now)
+        self.assertGreaterEqual(facts1["hot_memory_ratio"], 0.75)
+        self.assertEqual(facts1["store_memory_ratio"], facts1["hot_memory_ratio"])
+        self.assertGreaterEqual(facts1["memory_delta_count"], 1)
+        self.assertTrue(life.learning.consolidate_ready(now))
 
-            life.learning.consolidated()
-            self.assertFalse(life.learning.consolidate_ready(now))
+        life.learning.consolidated()
+        self.assertFalse(life.learning.consolidate_ready(now))
 
-        # Migration: previous unmodified default dreaming.json upgrades to include store_memory_ratio,
-        # while custom dreaming.json is preserved untouched.
+        # Migration: previous unmodified default dreaming.json (with store_memory_ratio >= 0.85)
+        # upgrades cleanly to remove store_memory_ratio while preserving hot_memory_ratio & enabled=False.
         ident_prev = Identity("mf-mig-prev")
         tree_prev = Tree(ident_prev)
         dpath = tree_prev.repo_dir / "nodes" / "dreaming.json"
@@ -494,6 +516,10 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
                             {"fact": "hot_memory_ratio", "gte": 0.75},
                             {"fact": "memory_delta_count", "gte": 1},
                         ]},
+                        {"all": [
+                            {"fact": "store_memory_ratio", "gte": 0.85},
+                            {"fact": "memory_delta_count", "gte": 1},
+                        ]},
                     ]},
                 ]},
             ]
@@ -501,18 +527,18 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         prev_default["enabled"] = False
         dpath.write_text(json.dumps(prev_default), encoding="utf-8")
         migrated = Tree(ident_prev).node("dreaming")
-        self.assertIn("store_memory_ratio", json.dumps(migrated["when"]))
+        self.assertNotIn("store_memory_ratio", json.dumps(migrated["when"]))
         self.assertIn("hot_memory_ratio", json.dumps(migrated["when"]))
         self.assertFalse(migrated["enabled"], "migration must preserve user enabled=False")
 
-        # ACP parity: dream() schedules submit_quiet_dream when store_memory_ratio >= 0.85
-        # even if there is only 1 scoped entry (below len>=2 and near-limit thresholds) and 0 hot entries.
+        # ACP parity: dream() schedules submit_quiet_dream on hot_memory_ratio >= 0.75,
+        # and does NOT falsely schedule on a single scoped entry with 0 hot entries.
         ident_acp = Identity("mf-acp")
         life_acp = Life(ident_acp, model=lambda *a, **k: _StubChat(), orient_on_start=False)
         self._closables.append(life_acp)
         life_acp.identity.set_setting("proactive", "on")
-        ident_acp.remember("single_scoped", "s" * 500, source=MAIN, expected=ident_acp.memory()["revision"], scope="scoped")
-        used_acp = _store_json_size(ident_acp)
+        for idx in range(4):
+            ident_acp.remember(f"hot_acp_{idx}", "s" * 800, source=MAIN, expected=ident_acp.memory()["revision"], scope="private")
         scheduled: list[dict] = []
 
         def _fake_submit_dream(**kwargs):
@@ -521,8 +547,7 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
 
         with mock.patch.object(life_acp.learning, "_uses_acp_backend", return_value=True):
             with mock.patch.object(life_acp, "submit_quiet_dream", side_effect=_fake_submit_dream):
-                with mock.patch.object(state_mod, "MEMORY_CHARS", int(used_acp / 0.90)):
-                    res_acp = life_acp.learning.dream()
+                res_acp = life_acp.learning.dream()
 
         self.assertTrue(res_acp.get("acp_dream_scheduled"), res_acp)
         self.assertEqual(len(scheduled), 1)

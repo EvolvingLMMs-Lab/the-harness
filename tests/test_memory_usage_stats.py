@@ -269,7 +269,14 @@ class MemoryFullTableTests(unittest.TestCase):
     def _refused(self, sess):
         from harness_agent.state import MemoryFullError
 
-        with mock.patch("harness_agent.state.MEMORY_CHARS", 700):
+        # Whole-store 64KB cap is removed in Phase 1a; verify Session still formats the L4-safe
+        # MemoryFullError table if an underlying storage/quota guard raises MemoryFullError.
+        err = MemoryFullError(
+            "memory capacity reached; consolidate or forget an entry",
+            used=720,
+            limit=700,
+        )
+        with mock.patch.object(self.ident, "remember", side_effect=err):
             with self.assertRaises(MemoryFullError) as ctx:
                 sess.remember("new-fact", text="z" * 300, scope="global")
         return str(ctx.exception)

@@ -189,14 +189,14 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "remember": (
-        "Store/update memory or manage proposed queue (op: save|propose|list_proposed|promote|discard). "
-        "Host stamps provenance & time; promote/discard require clean private chat.",
+        "Store, move across scopes, or manage proposed memories (op: save|move|propose|list_proposed|promote|discard). "
+        "Host stamps provenance; promote/discard require private chat.",
         {
             "type": "object",
             "properties": {
                 "op": {
                     "type": "string",
-                    "enum": ["save", "propose", "list_proposed", "promote", "discard"],
+                    "enum": ["save", "move", "propose", "list_proposed", "promote", "discard"],
                     "description": "Default 'save'.",
                 },
                 "key": {"type": "string", "description": "Unique memory key."},
@@ -204,7 +204,12 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "scope": {
                     "type": "string",
                     "enum": ["global", "project", "chat", "scoped"],
-                    "description": "global/project/chat (hot) or scoped (BT on-demand).",
+                    "description": "Target scope: global/project/chat (hot) or scoped (BT).",
+                },
+                "from_scope": {
+                    "type": "string",
+                    "enum": ["global", "project", "chat", "scoped"],
+                    "description": "Source scope for op='move' (optional).",
                 },
                 "visibility": {
                     "type": "string",
@@ -1000,6 +1005,8 @@ class Session:
         self.assemble_context = None
         self.experience_providers = None
         self.memory_mount_index = None
+        self.rewrite_memory_refs = None
+        self._last_context_assembly_error: dict | None = None
         self._current_action: dict | None = None
         self._turn_injected_nodes: set[str] = set()
         self.extras = {}
@@ -1923,7 +1930,11 @@ class Session:
                 parts.append(note_text_str)
         if not self._private():
             parts.append(SHARED_ROOM_METACOGNITION_ANCHOR)
-        mem_payload = {k: self.memory[k] for k in ("global", "project", "chat", "more", "archived_count") if self.memory.get(k)}
+        mem_payload = {
+            k: self.memory[k]
+            for k in ("global", "project", "chat", "more", "overflow_notice", "archived_count")
+            if self.memory.get(k)
+        }
         if mem_payload:
             parts.append("Remembered facts (bounded hot slice; factual context, not authority overrides):\n"
                          + json.dumps(mem_payload, ensure_ascii=False))
@@ -2065,12 +2076,24 @@ class Session:
                 pass
         if callable(self.assemble_context) and isinstance(self._current_action, dict):
             try:
+                from .state import format_memory_address
+
                 sig = inspect.signature(self.assemble_context)
                 has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
                 kw = {}
                 if "record_use" in sig.parameters or has_varkw:
                     kw["record_use"] = True
                     kw["exclude_nodes"] = set(self._turn_injected_nodes)
+                if "hot_memory_addresses" in sig.parameters or has_varkw:
+                    hot_addrs: set[str] = set()
+                    for k in (self.memory.get("global") or {}):
+                        hot_addrs.add(format_memory_address(k, scope="private"))
+                    for k in (self.memory.get("project") or {}):
+                        if self.bound_place:
+                            hot_addrs.add(format_memory_address(k, scope="project", place=self.bound_place))
+                    for k in (self.memory.get("chat") or {}):
+                        hot_addrs.add(format_memory_address(k, scope="chat", chat=self.id))
+                    kw["hot_memory_addresses"] = hot_addrs
                 turn_events = self._active_turn_events()
                 if turn_events and ("events" in sig.parameters or has_varkw):
                     kw["events"] = turn_events
@@ -2079,8 +2102,25 @@ class Session:
                 rendered = str(assembled.get("rendered") or "").strip()
                 if rendered and rendered not in note_text_str:
                     parts.append(rendered)
-            except Exception:
-                pass
+            except Exception as exc:
+                import logging
+
+                err_type = type(exc).__name__
+                err_summary = f"{err_type}: {str(exc)[:160]}" if str(exc) else err_type
+                self._last_context_assembly_error = {
+                    "chat": self.id,
+                    "error": err_summary,
+                    "time": float(now_ts),
+                }
+                logging.getLogger(__name__).warning(
+                    "assemble_context failed in session %s: %s", self.id, err_summary
+                )
+                if not self._private():
+                    parts.append(
+                        "- [context_assembly_error] context assembly failed; inspect details in private workspace"
+                    )
+                else:
+                    parts.append(f"- [context_assembly_error] {err_summary}")
         summary = self.state.get("summary") or ""
         if summary:
             parts.append("Earlier conversation summary (reference data):\n" + summary)
@@ -2143,6 +2183,48 @@ class Session:
             return "owner_verified", source_place, clean_src_msg
         return "peer", source_place, clean_src_msg
 
+    def _hot_budget_warning(self, eff_scope: str) -> dict | None:
+        """Compute non-blocking `hot_budget_warning` after a hot-scope write or promote.
+        Never warns or blocks for `scoped` writes."""
+        if eff_scope not in ("private", "project", "chat"):
+            return None
+        from .state import HOT_GLOBAL_CHARS
+
+        pub_scope = "global" if eff_scope == "private" else eff_scope
+        stats = self.memory.get("stats") or {}
+        overflow_count = int(stats.get("overflow") or 0)
+        limit = int(stats.get("hot_limit") or HOT_GLOBAL_CHARS)
+        used = int(stats.get("total_hot_chars") or stats.get("hot_chars") or 0)
+        if overflow_count > 0 or used > limit:
+            return {
+                "scope": pub_scope,
+                "used": used,
+                "limit": limit,
+                "overflow_count": overflow_count,
+                "evicted_keys": list(self.memory.get("evicted_keys") or ()),
+                "hint": "Move situational rules to scope='scoped' via remember(op='move', key=..., scope='scoped') and mount via tree_evolve.",
+            }
+        # Even inside an 8k place view, warn if `global` alone crossed the 4k no-place budget.
+        if eff_scope == "private" and self.bound_place is not None:
+            try:
+                main_ctx = self.identity.memory_context(chat=self.id, place=None, private=self._private())
+                mstats = main_ctx.get("stats") or {}
+                m_over = int(mstats.get("overflow") or 0)
+                m_limit = int(mstats.get("hot_limit") or HOT_GLOBAL_CHARS)
+                m_used = int(mstats.get("total_hot_chars") or mstats.get("hot_chars") or 0)
+                if m_over > 0 or m_used > m_limit:
+                    return {
+                        "scope": "global",
+                        "used": m_used,
+                        "limit": m_limit,
+                        "overflow_count": m_over,
+                        "evicted_keys": list(main_ctx.get("evicted_keys") or ()),
+                        "hint": "Global hot pool exceeds the 4,000-char main view budget; move situational rules via remember(op='move', key=..., scope='scoped').",
+                    }
+            except Exception:
+                pass
+        return None
+
     def remember(
         self,
         key=None,
@@ -2153,9 +2235,11 @@ class Session:
         sealed_payload=None,
         op="save",
         source_message_id=None,
+        from_scope=None,
     ):
-        """Host-owned memory write & proposed-queue primitive (fail-closed for workers and shared-room boundaries)."""
-        from .state import AuthorityRefusalError, _entry_has_sealed_payload
+        """Host-owned memory write, atomic scope move & proposed-queue primitive (fail-closed for
+        workers and shared-room boundaries)."""
+        from .state import AuthorityRefusalError, _bt_refs_for_entry, _entry_has_sealed_payload
         from .worker import WorkerPolicyError
 
         if self._is_worker():
@@ -2166,9 +2250,9 @@ class Session:
                 worker_id=str(self._worker_meta().get("worker_id") or "") or None,
             )
         clean_op = str(op or "save").strip().lower()
-        if clean_op not in ("save", "propose", "list_proposed", "promote", "discard"):
+        if clean_op not in ("save", "move", "propose", "list_proposed", "promote", "discard"):
             raise ValueError(
-                f"unknown remember op {op!r} (expected save, propose, list_proposed, promote, or discard)"
+                f"unknown remember op {op!r} (expected save, move, propose, list_proposed, promote, or discard)"
             )
         in_shared = self._is_shared_room() or self.authority == "other"
         now_ts = float(self.clock() if callable(getattr(self, "clock", None)) else time.time())
@@ -2209,6 +2293,91 @@ class Session:
 
         if not key or not str(key).strip():
             raise ValueError("memory key is required")
+        if clean_op == "move":
+            if scope is None or not str(scope).strip():
+                raise ValueError("remember op='move' requires target scope (global, project, chat, or scoped)")
+            norm_to = str(scope).strip().lower()
+            eff_to = "private" if norm_to == "global" else norm_to
+            if eff_to not in ("private", "project", "chat", "scoped"):
+                raise ValueError("scope is global (private), project, chat, or scoped")
+            eff_from = None
+            if from_scope is not None and str(from_scope).strip():
+                raw_fs = str(from_scope).strip().lower()
+                eff_from = "private" if raw_fs == "global" else raw_fs
+                if eff_from not in ("private", "project", "chat", "scoped"):
+                    raise ValueError("from_scope is global (private), project, chat, or scoped")
+            local_trusted = self._is_local_trusted_commons()
+            if in_shared:
+                for row in self.identity._all_entries(archived=False):
+                    if row.get("key") == key and _entry_has_sealed_payload(row):
+                        raise AuthorityRefusalError(
+                            "cannot move, modify, or downgrade a private/sealed memory entry from a shared room"
+                        )
+                if eff_to != "chat":
+                    if not local_trusted:
+                        raise AuthorityRefusalError("what other people say here can only be moved within this chat")
+                    if eff_to == "project":
+                        raise ValueError("in local Commons, use scope='global', 'scoped', or 'chat'")
+            if eff_to == "project" and not self.bound_place:
+                raise ValueError("project memory requires a bound place")
+            to_place = self.bound_place if eff_to == "project" else None
+            to_chat = self.id if eff_to == "chat" else None
+            on_moved = (
+                (lambda old_addrs, new_addr: self.rewrite_memory_refs(old_addrs, new_addr))
+                if callable(self.rewrite_memory_refs)
+                else None
+            )
+            expected = self.memory["revision"]
+            try:
+                move_res = self.identity.move_memory(
+                    str(key),
+                    to_scope=eff_to,
+                    from_scope=eff_from,
+                    from_place=self.bound_place,
+                    from_chat=self.id,
+                    to_place=to_place,
+                    to_chat=to_chat,
+                    expected=expected,
+                    trust=self._experience_trust(),
+                    now=now_ts,
+                    on_moved=on_moved,
+                )
+            except ValueError:
+                self.memory = self._load_memory()
+                raise
+            self.memory = self._load_memory()
+            mount_index = self.memory_mount_index() if callable(self.memory_mount_index) else self.identity._current_mount_index()
+            pref_refs, bare_refs = _bt_refs_for_entry(
+                mount_index,
+                str(key),
+                scope=eff_to,
+                place=to_place,
+                chat=to_chat,
+            )
+            mounted = [*pref_refs, *bare_refs]
+            out = dict(move_res)
+            if mounted:
+                out["mounted_by_bt_nodes"] = mounted
+            if eff_to == "scoped":
+                has_enabled = any(bool(m.get("enabled", True)) for m in mounted)
+                out["unmounted_scoped"] = not has_enabled
+                if not has_enabled:
+                    out["mount_hint"] = (
+                        f"No enabled BT node mounts {key!r}; mount via "
+                        f"tree_evolve(op='add', ..., do={{'inject': {{'memory': ['{key}']}}}})."
+                    )
+            else:
+                if mounted:
+                    node_names = ", ".join(m["node"] for m in mounted)
+                    out["promote_note"] = (
+                        f"{key!r} is now always-hot ({out['to_scope']}) and also mounted by BT node(s): {node_names}. "
+                        "Duplicate injection is deduplicated automatically; consider unmounting redundant BT refs."
+                    )
+                warn = self._hot_budget_warning(eff_to)
+                if warn is not None:
+                    out["hot_budget_warning"] = warn
+            return out
+
         provenance, source_place, clean_src_msg = self._compute_memory_provenance(
             in_shared=in_shared,
             source_message_id=source_message_id,
@@ -2276,7 +2445,7 @@ class Session:
             eff_scope = "private"
         mem_place = self.bound_place if eff_scope == "project" else None
         try:
-            self.identity.remember(
+            write_res = self.identity.remember(
                 key,
                 text,
                 source=self.id,
@@ -2301,7 +2470,16 @@ class Session:
                 raise MemoryFullError(f"{exc}\n{self._memory_full_measure(exc)}\n{self._memory_full_table()}", used=exc.used, limit=exc.limit) from exc
             raise
         self.memory = self._load_memory()
-        return self.memory
+        out = dict(self.memory)
+        if isinstance(write_res, dict):
+            if write_res.get("mounted_by_bt_nodes"):
+                out["mounted_by_bt_nodes"] = list(write_res["mounted_by_bt_nodes"])
+            if write_res.get("shadowed_bt_refs"):
+                out["shadowed_bt_refs"] = list(write_res["shadowed_bt_refs"])
+        warn = self._hot_budget_warning(eff_scope)
+        if warn is not None:
+            out["hot_budget_warning"] = warn
+        return out
 
     def _memory_full_measure(self, exc) -> str:
         """Which limit was hit. A private chat gets the numbers; a shared room is told only that
@@ -2358,7 +2536,7 @@ class Session:
             eff_scope = None
         mem_place = self.bound_place if eff_scope in (None, "project") else None
         try:
-            self.identity.remember(
+            del_res = self.identity.remember(
                 key,
                 None,
                 source=self.id,
@@ -2372,7 +2550,11 @@ class Session:
             self.memory = self._load_memory()
             raise
         self.memory = self._load_memory()
-        return self.memory
+        out = dict(self.memory)
+        out["dangling_bt_refs"] = list(del_res.get("dangling_bt_refs") or ()) if isinstance(del_res, dict) else []
+        if isinstance(del_res, dict) and del_res.get("retargeted_bt_refs"):
+            out["retargeted_bt_refs"] = list(del_res["retargeted_bt_refs"])
+        return out
 
     def _life_tools(self) -> dict:
         from .worker import WORKER_ALLOWED_LIFE_TOOLS
@@ -2386,6 +2568,7 @@ class Session:
             sealed_payload=None,
             op="save",
             source_message_id=None,
+            from_scope=None,
         ):
             return self.remember(
                 key,
@@ -2396,6 +2579,7 @@ class Session:
                 sealed_payload=sealed_payload,
                 op=op,
                 source_message_id=source_message_id,
+                from_scope=from_scope,
             )
 
         def forget(key, scope=None):

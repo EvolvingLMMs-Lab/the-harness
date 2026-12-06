@@ -883,10 +883,11 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         self.assertIsNotNone(life.tree.node("safety"))
 
         # 3. LIFO eviction rollback: when `evict_oldest_maintenance` evicts an older maintenance key
-        #    to write a new key near hard `MEMORY_CHARS`, rollback MUST be strictly LIFO (removing
-        #    `new_maint` BEFORE restoring `old_maint`). Prove order sensitivity directly: attempting
-        #    non-LIFO restore of `old_maint` while `new_maint` still occupies memory MUST fail
-        #    `restore_memory_entry`'s `MEMORY_CHARS` check, while LIFO rollback succeeds cleanly!
+        #    to write a new hot key near `HOT_GLOBAL_CHARS` (4000 chars), rollback MUST be strictly
+        #    LIFO (removing `new_maint` BEFORE restoring `old_maint`). Prove order sensitivity
+        #    directly via a spy recording exact restore call order!
+        from harness_agent.state import HOT_GLOBAL_CHARS
+
         life2, ident2, _, _ = self._make_life("g04c-evict")
         ev2 = life2.experience.append(
             chat=MAIN,
@@ -896,23 +897,12 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
             speaker_role="owner",
             text="Eviction LIFO seed",
         )
-        # Seed an old maintenance entry, then fill memory near hard MEMORY_CHARS with owner entries
-        # so that (a) `new_maint` (1000 chars) only fits after evicting `old_maint` (1200 chars),
-        # and (b) after `new_maint` lands, remaining capacity < 1200 chars so restoring `old_maint`
-        # before removing `new_maint` overflows MEMORY_CHARS!
+        # Seed an old maintenance entry (1200 chars), then fill hot memory near HOT_GLOBAL_CHARS
+        # with owner entries so that `new_maint` (1000 chars) exceeds 4000 until `old_maint` is evicted.
         ident2.remember("old_maint", "X" * 1200, source="builtin.update_memory", scope="private", visibility="private")
-        idx = 0
-        while True:
-            cur_rows = ident2._all_entries(archived=False)
-            cur_len = len(json.dumps({r["file"]: r["text"] for r in cur_rows}, ensure_ascii=False))
-            rem = MEMORY_CHARS - cur_len
-            if rem <= 700:
-                break
-            chunk = min(ENTRY_CHARS - 20, rem - 350)
-            if chunk < 50:
-                break
-            ident2.remember(f"owner_pad_{idx}", "P" * chunk, source="owner", scope="private", visibility="private")
-            idx += 1
+        ident2.remember("owner_pad_0", "P" * 1200, source="owner", scope="private", visibility="private")
+        ident2.remember("owner_pad_1", "P" * 1100, source="owner", scope="private", visibility="private")
+        self.assertLess(ident2.memory_state_stats()["hot_chars"], HOT_GLOBAL_CHARS)
         evict_res = life2.maintenance.run_update_memory(
             MAIN,
             proposals=[{"key": "new_maint", "text": "N" * 1000, "source_event_seqs": [ev2["seq"]]}],
@@ -922,22 +912,26 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         self.assertNotIn("old_maint", ident2.memory(private=True)["entries"])
         self.assertIn("new_maint", ident2.memory(private=True)["entries"])
 
-        # Counter-example proof of order sensitivity: restoring `old_maint` BEFORE deleting
-        # `new_maint` MUST fail `restore_memory_entry`'s hard `MEMORY_CHARS` capacity check!
         evict_batch = life2.get_consolidation_batch(evict_res["batch_id"])
         self.assertIsNotNone(evict_batch)
         self.assertEqual(
             [op["target_id"] for op in evict_batch["operations"]],
             ["private:old_maint", "private:new_maint"],
         )
-        old_maint_before = evict_batch["operations"][0]["before"]
-        with self.assertRaisesRegex(ValueError, "capacity"):
-            ident2.restore_memory_entry("old_maint", old_maint_before, scope="private")
 
-        # True LIFO rollback removes `private:new_maint` FIRST, then restores `private:old_maint`!
-        rb_evict = life2.rollback_consolidation_batch(evict_res["batch_id"], authority="owner")
+        # True LIFO rollback MUST remove `private:new_maint` FIRST, then restore `private:old_maint`!
+        restore_order: list[tuple[str, bool]] = []
+        orig_restore = ident2.restore_memory_entry
+
+        def _spy_restore(key, before_entry, **kw):
+            restore_order.append((key, before_entry is None))
+            return orig_restore(key, before_entry, **kw)
+
+        with mock.patch.object(ident2, "restore_memory_entry", side_effect=_spy_restore):
+            rb_evict = life2.rollback_consolidation_batch(evict_res["batch_id"], authority="owner")
         self.assertTrue(rb_evict["ok"], rb_evict)
         self.assertEqual(rb_evict["status"], "rolled_back")
+        self.assertEqual(restore_order, [("new_maint", True), ("old_maint", False)])
         self.assertEqual(
             [op["target_id"] for op in rb_evict["rolled_back_ops"]],
             ["private:new_maint", "private:old_maint"],
@@ -1344,9 +1338,10 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
     # ── G10: Silent failure interception, write read-back & capacity policy ──
 
     def test_g10_silent_failure_interception_write_readback_and_capacity_policy(self):
-        """G10 / I5: Hard MEMORY_CHARS overflow is never swallowed (`capacity_reached` + failed
-        ledger entry + cursor NOT advanced); `evict_oldest_maintenance` cleanly evicts oldest
-        maintenance entry and read-back verifies the new write."""
+        """G10 / I5: Hot-budget overflow & ENTRY_CHARS overflow are never swallowed
+        (`hot_budget_exceeded` / `entry_too_large` + failed ledger entry + cursor NOT advanced);
+        `evict_oldest_maintenance` cleanly evicts oldest maintenance entry and read-back verifies
+        the new write."""
         life, ident, _, _ = self._make_life("g10-cap")
         ev = life.experience.append(
             chat=MAIN,
@@ -1356,23 +1351,13 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
             speaker_role="owner",
             text="G10 capacity test event",
         )
-        # Fill memory near MEMORY_CHARS hard limit with waking entries + 1 maintenance entry.
+        # Fill hot memory near HOT_GLOBAL_CHARS (4000) with waking entries + 1 maintenance entry.
         ident.remember("g10_old_maint", "M" * 1200, source="builtin.update_memory", scope="private", visibility="private")
-        k = 0
-        while True:
-            cur_rows = ident._all_entries(archived=False)
-            cur_len = len(json.dumps({r["file"]: r["text"] for r in cur_rows}, ensure_ascii=False))
-            rem = MEMORY_CHARS - cur_len
-            if rem <= 1000:
-                break
-            chunk = min(ENTRY_CHARS - 20, rem - 400)
-            if chunk < 50:
-                break
-            ident.remember(f"g10_pad_{k}", "W" * chunk, source="owner", scope="private", visibility="private")
-            k += 1
+        ident.remember("g10_pad_0", "W" * 1200, source="owner", scope="private", visibility="private")
+        ident.remember("g10_pad_1", "W" * 1100, source="owner", scope="private", visibility="private")
 
         cursor_before = life.maintenance.state_snapshot()["cursors"]["update_memory"]
-        # 1. With policy='refuse', overflow MUST fail loudly (never swallowed) and NOT advance cursor!
+        # 1. With policy='refuse', hot overflow MUST fail loudly (never swallowed) and NOT advance cursor!
         refused = life.maintenance.run_update_memory(
             MAIN,
             proposals=[{"key": "g10_overflow", "text": "O" * 1100, "source_event_seqs": [ev["seq"]]}],
@@ -1380,14 +1365,24 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         )
         self.assertFalse(refused["ok"])
         self.assertEqual(refused["status"], "failed")
-        self.assertEqual(refused["rejected"][0]["reason"], "capacity_reached")
+        self.assertEqual(refused["rejected"][0]["reason"], "hot_budget_exceeded")
         self.assertEqual(life.maintenance.state_snapshot()["cursors"]["update_memory"], cursor_before)
         failed_rows = [
             e for e in life.experience.entries()
             if e.get("kind") == "maintenance" and e.get("skill") == "builtin.update_memory" and e.get("status") == "failed"
         ]
         self.assertGreaterEqual(len(failed_rows), 1)
-        self.assertIn("capacity_reached", failed_rows[-1]["outcome"])
+        self.assertIn("hot_budget_exceeded", failed_rows[-1]["outcome"])
+
+        # 1b. Single entry > ENTRY_CHARS (2000) MUST fail loudly with `entry_too_large` (even in scoped).
+        too_big = life.maintenance.run_update_memory(
+            MAIN,
+            proposals=[{"key": "g10_huge", "text": "H" * (ENTRY_CHARS + 50), "scope": "scoped", "source_event_seqs": [ev["seq"]]}],
+            capacity_policy="refuse",
+        )
+        self.assertFalse(too_big["ok"])
+        self.assertEqual(too_big["rejected"][0]["reason"], "entry_too_large")
+        self.assertEqual(life.maintenance.state_snapshot()["cursors"]["update_memory"], cursor_before)
 
         # 2. With policy='evict_oldest_maintenance', evicts g10_old_maint (never owner pad entries!) & lands!
         evicted_ok = life.maintenance.run_update_memory(

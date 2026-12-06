@@ -300,6 +300,10 @@ class Life:
         self.waiting = {chat: list(rows) for chat, rows in (saved.get("waiting") or {}).items()}
         self.reply_to = {}
         self.tree = Tree(identity)
+        if hasattr(self.identity, "__dict__"):
+            self.identity._mount_index_provider = lambda: self.tree.memory_mount_index()
+        self._inject_errors: list[dict] = []
+        self._archived_skip_counts: dict[str, int] = {}
         self.intentions = read(identity.directory / "intentions.json", [])
         self._fired_intentions: list[dict] = [
             {**_compact_fired_intention(row), "_restored": True}
@@ -3175,6 +3179,7 @@ class Life:
         job_kind: str = "owner",
         record_use: bool = False,
         exclude_nodes: set[str] | frozenset[str] | None = None,
+        hot_memory_addresses: set[str] | frozenset[str] | None = None,
     ) -> dict:
         """Evaluate the Behavior Tree's `inject` subtrees (Parallel merge + Selector
         override + Sequence) for any cognitive entry or action, returning stateless provider
@@ -3265,41 +3270,171 @@ class Life:
         blocks: list[str] = []
         for txt in assembled["texts"]:
             blocks.append(f"- {txt}")
+        inject_errors: list[dict] = []
+        archived_skips: list[dict] = []
+        deduped_hot_keys: list[str] = []
         if assembled["memory"]:
-            try:
-                from .state import _entry_public_text, _entry_visible
+            import logging
+            from .state import (
+                _entry_public_text,
+                _entry_visible,
+                _memory_file,
+                canonical_address_for_row,
+                format_memory_address,
+                parse_memory_address,
+                resolve_memory_ref,
+            )
 
-                place_id = self.chats.meta(chat).get("place")
-                # Resolve across scoped (on-demand) + project + global + chat while enforcing
-                # L4 confidentiality (`private=not is_shared` blocks existence-hidden private
-                # entries and exposes ONLY clean-side `outline` for sealed entries in shared rooms).
-                rows = [
-                    r for r in self.identity._all_entries(archived=False)
-                    if _entry_visible(
-                        r, chat=chat, place=place_id, private=not is_shared, allow_cross_project=True,
-                    )
-                ]
-                prio = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
-                lookup: dict[str, tuple[int, str, str]] = {}
-                for r in rows:
-                    k = str(r.get("key") or "")
-                    p = prio.get(r.get("scope", "private"), 0)
-                    disp = (_entry_public_text(r) or "") if is_shared else str(r.get("text") or "")
-                    if k and disp and (k not in lookup or p >= lookup[k][0]):
-                        lookup[k] = (p, disp, str(r.get("file") or ""))
-                mem_sources = assembled.get("memory_sources") or {}
-                used_files: list[str] = []
-                for key in assembled["memory"]:
-                    if key in lookup and lookup[key][1]:
-                        via = [str(n) for n in (mem_sources.get(key) or ()) if str(n)]
-                        tag = f"{key} | via {', '.join(via)}" if via else key
-                        blocks.append(f"- [{tag}] {lookup[key][1]}")
-                        used_files.append(lookup[key][2])
-                # Only a real turn's assembly counts as a use; previews pass record_use=False.
-                if record_use and used_files and hasattr(self.identity, "record_memory_use"):
-                    self.identity.record_memory_use(used_files, via="inject")
+            _log = logging.getLogger(__name__)
+            place_id = self.chats.meta(chat).get("place")
+            mem_sources = assembled.get("memory_sources") or {}
+            used_files: list[str] = []
+            read_errors: list[dict] = []
+            active_rows: list[dict] = []
+            archived_rows: list[dict] = []
+            store_read_exc: Exception | None = None
+            try:
+                active_rows = self.identity._all_entries(archived=False, errors=read_errors)
+            except Exception as exc:
+                store_read_exc = exc
+            try:
+                archived_rows = self.identity._all_entries(archived=True)
             except Exception:
-                pass
+                archived_rows = []
+            read_error_by_file = {str(e.get("file") or ""): str(e.get("error") or "read_error") for e in read_errors}
+
+            cached_hot_addrs: set[str] | None = (
+                set(hot_memory_addresses) if hot_memory_addresses is not None else None
+            )
+
+            def _hot_addrs() -> set[str]:
+                nonlocal cached_hot_addrs
+                if cached_hot_addrs is not None:
+                    return cached_hot_addrs
+                addrs: set[str] = set()
+                try:
+                    mctx = self.identity.memory_context(chat=chat, place=place_id, private=not is_shared)
+                    for k in (mctx.get("global") or {}):
+                        addrs.add(format_memory_address(k, scope="private"))
+                    for k in (mctx.get("project") or {}):
+                        if place_id:
+                            addrs.add(format_memory_address(k, scope="project", place=place_id))
+                    for k in (mctx.get("chat") or {}):
+                        addrs.add(format_memory_address(k, scope="chat", chat=chat))
+                except Exception:
+                    pass
+                cached_hot_addrs = addrs
+                return cached_hot_addrs
+
+            def _candidate_filenames_for_ref(ref: str) -> set[str]:
+                r_sc, r_pl, r_ch, r_key = parse_memory_address(ref)
+                if not r_key:
+                    return set()
+                if r_sc is not None:
+                    return {_memory_file(r_key, scope=r_sc, place=r_pl, chat=r_ch)}
+                cands = {
+                    _memory_file(r_key, scope="scoped"),
+                    _memory_file(r_key, scope="private"),
+                    _memory_file(r_key, scope="chat", chat=chat),
+                }
+                if place_id:
+                    cands.add(_memory_file(r_key, scope="project", place=place_id))
+                return cands
+
+            for mem_ref in assembled["memory"]:
+                via = [str(n) for n in (mem_sources.get(mem_ref) or ()) if str(n)]
+                try:
+                    if store_read_exc is not None:
+                        raise store_read_exc
+                    ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(mem_ref)
+                    if not ref_key:
+                        continue
+                    # Per-key isolated filtering so a visibility error on one entry never kills healthy siblings.
+                    matching_active = [r for r in active_rows if str(r.get("key") or "") == ref_key]
+                    visible_active = [
+                        r for r in matching_active
+                        if _entry_visible(
+                            r,
+                            chat=chat,
+                            place=place_id,
+                            private=not is_shared,
+                            allow_cross_project=True,
+                        )
+                    ]
+                    target_row = resolve_memory_ref(mem_ref, visible_active, place=place_id, chat=chat)
+                    if target_row is None:
+                        # Check whether a corrupt/unreadable file on disk matches this key.
+                        if read_error_by_file:
+                            for cand_file in _candidate_filenames_for_ref(mem_ref):
+                                if cand_file in read_error_by_file:
+                                    raise RuntimeError(f"failed to read memory entry ({read_error_by_file[cand_file]})")
+                        # Check whether the target is archived (reversible skip + accounting, never an error).
+                        matching_arch = [r for r in archived_rows if str(r.get("key") or "") == ref_key]
+                        visible_arch = [
+                            r for r in matching_arch
+                            if _entry_visible(
+                                r,
+                                chat=chat,
+                                place=place_id,
+                                private=not is_shared,
+                                allow_cross_project=True,
+                            )
+                        ]
+                        arch_row = resolve_memory_ref(mem_ref, visible_arch, place=place_id, chat=chat)
+                        if arch_row is not None:
+                            arch_addr = canonical_address_for_row(arch_row)
+                            self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
+                            archived_skips.append({
+                                "key": mem_ref,
+                                "nodes": via,
+                                "address": arch_addr,
+                                "count": self._archived_skip_counts[arch_addr],
+                            })
+                        continue
+
+                    # Promote deduplication: never inject a non-scoped entry twice when already in full hot slice.
+                    target_addr = canonical_address_for_row(target_row)
+                    if target_row.get("scope", "private") != "scoped" and target_addr in _hot_addrs():
+                        deduped_hot_keys.append(mem_ref)
+                        continue
+
+                    disp = (_entry_public_text(target_row) or "") if is_shared else str(target_row.get("text") or "")
+                    if disp:
+                        tag = f"{mem_ref} | via {', '.join(via)}" if via else mem_ref
+                        blocks.append(f"- [{tag}] {disp}")
+                        if target_row.get("file"):
+                            used_files.append(str(target_row["file"]))
+                except Exception as exc:
+                    err_type = type(exc).__name__
+                    err_summary = f"{err_type}: {str(exc)[:160]}" if str(exc) else err_type
+                    err_rec = {
+                        "key": mem_ref,
+                        "nodes": via,
+                        "error": err_summary,
+                        "chat": chat,
+                        "time": float(self.clock()),
+                    }
+                    inject_errors.append({"key": mem_ref, "nodes": via, "error": err_summary})
+                    self._inject_errors.append(err_rec)
+                    if len(self._inject_errors) > 64:
+                        del self._inject_errors[:-64]
+                    _log.warning("memory inject error for %r (via %s) in chat %s: %s", mem_ref, via, chat, err_summary)
+                    # L4 isolation: in shared rooms, NEVER emit the memory key, error text, or path —
+                    # only the triggering BT node name(s) and a generic failure notice.
+                    if is_shared:
+                        via_tag = f" | via {', '.join(via)}" if via else ""
+                        blocks.append(
+                            f"- [inject_error{via_tag}] memory injection failed; inspect details in private workspace"
+                        )
+                    else:
+                        tag = f"inject_error:{mem_ref} | via {', '.join(via)}" if via else f"inject_error:{mem_ref}"
+                        blocks.append(f"- [{tag}] {err_summary}")
+            # Only a real turn's assembly counts as a use; previews pass record_use=False.
+            if record_use and used_files and hasattr(self.identity, "record_memory_use"):
+                try:
+                    self.identity.record_memory_use(used_files, via="inject")
+                except Exception as exc:
+                    _log.warning("record_memory_use failed in chat %s: %s", chat, exc)
         if assembled["skills"]:
             for sname in assembled["skills"]:
                 try:
@@ -3322,6 +3457,9 @@ class Life:
             "rendered": rendered,
             "full_rendered": "\n\n".join(full_parts),
             **({"first_fire_provenance": first_fire_provenance} if first_fire_provenance else {}),
+            **({"inject_errors": inject_errors} if inject_errors else {}),
+            **({"archived_skips": archived_skips} if archived_skips else {}),
+            **({"deduped_hot_keys": deduped_hot_keys} if deduped_hot_keys else {}),
         }
 
     _EXPERIENCE_PROVIDERS = frozenset({"action_ledger", "experience", "curated_experience_shared"})
@@ -5796,6 +5934,7 @@ class Life:
             session.assemble_context = lambda action, chat=chat, **kw: self.assemble_context(chat, action, **kw)
             session.experience_providers = lambda job_kind="owner", chat=chat: self._active_experience_providers(chat, job_kind=job_kind)
             session.memory_mount_index = lambda: self.tree.memory_mount_index()
+            session.rewrite_memory_refs = lambda old_addrs, new_addr: self.tree.rewrite_memory_refs(old_addrs, new_addr)
             session.resolve_mentions = lambda text, chat=chat: self.resolve_mentions(chat, text)
             session.explain = lambda error, chat=chat: self.model_problem(chat, error)
             session.on_live = lambda text, reasoning, chat=chat: self._live(chat, text, reasoning)

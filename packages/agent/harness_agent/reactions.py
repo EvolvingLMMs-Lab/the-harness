@@ -1699,7 +1699,7 @@ class Tree:
                     and _has_clause(cand.get("when"), {"fact": "unconsolidated_memories", "gte": 12})
                     and not _has_clause(cand.get("when"), {"fact": "substantive_turns_since_dream", "gte": 12})
                 )
-                prev_default_dream_when = {
+                prev_store_ratio_dream_when = {
                     "any": [
                         {"all": [
                             {"not": {"fact": "desktop_input_active", "is": True}},
@@ -1719,12 +1719,16 @@ class Tree:
                                     {"fact": "hot_memory_ratio", "gte": 0.75},
                                     {"fact": "memory_delta_count", "gte": 1},
                                 ]},
+                                {"all": [
+                                    {"fact": "store_memory_ratio", "gte": 0.85},
+                                    {"fact": "memory_delta_count", "gte": 1},
+                                ]},
                             ]},
                         ]},
                     ]
                 }
-                legacy_no_store_ratio_dream = cand.get("when") == prev_default_dream_when
-                if legacy_timer_dream or legacy_raw_count_dream or legacy_no_store_ratio_dream:
+                legacy_store_ratio_dream = cand.get("when") == prev_store_ratio_dream_when
+                if legacy_timer_dream or legacy_raw_count_dream or legacy_store_ratio_dream:
                     cand["when"] = deepcopy(canon["when"])
                     cand["about"] = canon["about"]
                     modified = True
@@ -2366,8 +2370,107 @@ class Tree:
                     continue
                 bucket = index.setdefault(k, [])
                 if not any(item["node"] == name for item in bucket):
-                    bucket.append(ref)
+                    bucket.append({**ref, "address": k})
         return index
+
+    def _check_inject_memory_ambiguity(self, do: dict | None, *, private: bool = True) -> None:
+        """Reject mounting an ambiguous bare `key` in `do.inject.memory` when >1 active memory
+        entries exist across different `(scope, place/chat)` targets (and no canonical prefix
+        disambiguates it), listing the candidate canonical addresses."""
+        if not isinstance(do, dict) or not isinstance(do.get("inject"), dict):
+            return
+        mem_refs = do["inject"].get("memory")
+        if not isinstance(mem_refs, list) or not mem_refs:
+            return
+        if self.identity is None or not hasattr(self.identity, "_all_entries"):
+            return
+        from .state import (
+            _entry_has_sealed_payload,
+            canonical_address_for_row,
+            parse_memory_address,
+        )
+
+        active = self.identity._all_entries(archived=False)
+        for raw_ref in mem_refs:
+            ref = str(raw_ref or "").strip()
+            if not ref:
+                continue
+            ref_scope, _, _, ref_key = parse_memory_address(ref)
+            if ref_scope is not None:
+                continue
+            matches = [
+                r for r in active
+                if str(r.get("key") or "") == ref_key
+                and (private or not _entry_has_sealed_payload(r))
+            ]
+            addrs = sorted({canonical_address_for_row(r) for r in matches})
+            if len(addrs) > 1:
+                raise ValueError(
+                    f"ambiguous bare memory key {ref!r} matches multiple active entries ({', '.join(addrs)}); "
+                    "use an explicit canonical address (e.g. scoped:<key>, global:<key>, project:<place>:<key>, chat:<chat>:<key>)"
+                )
+
+    def rewrite_memory_refs(
+        self,
+        old_addresses: set[str] | list[str] | tuple[str, ...],
+        new_address: str,
+    ) -> list[dict[str, Any]]:
+        """Atomically rewrite any Behavior Tree `do.inject.memory` prefixed pointers matching
+        `old_addresses` to `new_address` in a single Git commit. Returns the list of rewritten
+        nodes `[{node, enabled, old_address, new_address}]`."""
+        old_set = {str(a).strip() for a in (old_addresses or ()) if str(a).strip()}
+        target_addr = str(new_address or "").strip()
+        if not old_set or not target_addr or target_addr in old_set:
+            return []
+        rewritten: list[dict[str, Any]] = []
+        with self._mutation_lock(sync_disk=True):
+            proposed = self._raw_nodes_map()
+            changed_names: set[str] = set()
+            for nname, node in list(proposed.items()):
+                if node.get("invariant") == "hard":
+                    continue
+                do = node.get("do")
+                if not isinstance(do, dict):
+                    continue
+                inj = do.get("inject")
+                if not isinstance(inj, dict):
+                    continue
+                mem_list = inj.get("memory")
+                if not isinstance(mem_list, list) or not mem_list:
+                    continue
+                new_mem: list[str] = []
+                node_changed = False
+                for entry in mem_list:
+                    s = str(entry or "").strip()
+                    if s in old_set:
+                        if target_addr not in new_mem:
+                            new_mem.append(target_addr)
+                        rewritten.append({
+                            "node": nname,
+                            "enabled": bool(node.get("enabled", True)),
+                            "old_address": s,
+                            "new_address": target_addr,
+                        })
+                        node_changed = True
+                    elif s and s not in new_mem:
+                        new_mem.append(s)
+                if node_changed:
+                    updated = _canonical_node_payload(node)
+                    updated_inj = dict(updated["do"]["inject"])
+                    updated_inj["memory"] = new_mem
+                    updated["do"] = {**updated["do"], "inject": updated_inj}
+                    proposed[nname] = updated
+                    changed_names.add(nname)
+            if not changed_names:
+                return []
+            self._validate_loaded_nodes(proposed)
+            self._commit_nodes(
+                f"rewrite memory pointers to {target_addr} ({', '.join(sorted(changed_names))})",
+                changed=[proposed[n] for n in sorted(changed_names)],
+                author="agent",
+            )
+            self._reload_from_disk()
+        return rewritten
 
     def behaviors_for_place(self, place_id: str) -> list[str]:
         """Return sorted learned behavior names that have active `inject` branches scoped to
@@ -2830,6 +2933,7 @@ class Tree:
                         raise ValueError(f"batch ops[{idx}]: parallel policy must be one of {', '.join(PARALLEL_POLICIES)}")
                 if authority == "own":
                     self._check_own_skill_and_leaf(checked_when, checked_do, kind=eff_kind, skills=skills)
+                self._check_inject_memory_ambiguity(checked_do, private=True)
                 eff_parent, eff_order = self._resolve_parent_and_order(
                     parent=sub_parent,
                     before=spec.get("before"),
@@ -2946,6 +3050,8 @@ class Tree:
                     updated["do"] = check_answer(spec["do"])
                 if authority == "own":
                     self._check_own_skill_and_leaf(updated["when"], updated.get("do"), kind=updated["kind"], skills=skills)
+                if "do" in spec:
+                    self._check_inject_memory_ambiguity(updated.get("do"), private=True)
                 proposed[sub_name] = updated
                 changed_names.add(sub_name)
                 applied.append(f"edit:{sub_name}")
@@ -3100,6 +3206,7 @@ class Tree:
                     eff_kind = "selector" if is_situation(checked_when) else "leaf"
                 if authority == "own":
                     self._check_own_skill_and_leaf(checked_when, checked_do, kind=eff_kind, skills=skills)
+                self._check_inject_memory_ambiguity(checked_do, private=True)
                 node_origin = dict(origin) if isinstance(origin, dict) else {}
                 if authority == "owner" and "by" not in node_origin:
                     node_origin["by"] = "owner"
@@ -3131,6 +3238,8 @@ class Tree:
                 new_kind = kind or existing.get("kind") or _infer_kind(existing)
                 if authority == "own":
                     self._check_own_skill_and_leaf(new_when, new_do, kind=new_kind, skills=skills)
+                if do is not None:
+                    self._check_inject_memory_ambiguity(new_do, private=True)
                 return self.edit(
                     name,
                     about=about,

@@ -369,12 +369,15 @@ class Learning:
 
     def _memory_pressure(self, last_consolidated: float) -> tuple[int, float, float]:
         """Return `(memory_delta_count, hot_memory_ratio, store_memory_ratio)` without scanning
-        individual entry files on idle ticks when cached stats are up to date."""
-        from .state import HOT_GLOBAL_CHARS
+        individual entry files on idle ticks when cached stats are up to date.
+
+        Phase 1a compatibility: `store_memory_ratio` is explicitly pinned to `hot_memory_ratio`
+        (never `store_chars / 64000`) so legacy custom trees containing `store_memory_ratio >= 0.85`
+        never loop on >64KB unbounded `scoped` blackboards."""
+        from .state import HOT_GLOBAL_CHARS, compute_hot_view_pressure
 
         last_rev_raw = self.state.get("last_consolidated_memory_rev")
         last_rev = int(last_rev_raw) if last_rev_raw is not None else 0
-        store_limit = max(1, int(state_mod.MEMORY_CHARS))
         stats = None
         if hasattr(self.identity, "memory_state_stats"):
             try:
@@ -386,11 +389,9 @@ class Learning:
             hot_chars = stats.get("hot_chars")
             hot_limit = max(1, int(stats.get("hot_limit") or HOT_GLOBAL_CHARS))
             hot_ratio = round(float(hot_chars) / float(hot_limit), 4) if isinstance(hot_chars, (int, float)) else None
-            store_chars = stats.get("store_chars")
-            store_ratio = round(float(store_chars) / float(store_limit), 4) if isinstance(store_chars, (int, float)) else None
-            if store_ratio is not None:
+            if hot_ratio is not None:
                 if last_rev_raw is not None and mem_rev == last_rev:
-                    return 0, float(hot_ratio or 0.0), float(store_ratio)
+                    return 0, float(hot_ratio), float(hot_ratio)
                 key_revs = stats.get("key_revs")
                 if isinstance(key_revs, dict):
                     maint_revs = self.state.get("maintenance_memory_revs") or {}
@@ -399,32 +400,29 @@ class Learning:
                         for k, r in key_revs.items()
                         if int(r or 0) > last_rev and int(r or 0) != int(maint_revs.get(k) or -1)
                     )
-                    return int(delta), float(hot_ratio or 0.0), float(store_ratio)
+                    return int(delta), float(hot_ratio), float(hot_ratio)
             elif last_rev_raw is not None and mem_rev == last_rev:
-                # Pre-upgrade `.state.json` lacking `store_chars`: compute exact whole-store ratio once.
-                delta = 0
                 if hasattr(self.identity, "_all_entries"):
                     try:
                         entries = self.identity._all_entries(archived=False)
-                        sc = len(json.dumps({r["file"]: r["text"] for r in entries}, ensure_ascii=False))
-                        store_ratio = round(float(sc) / float(store_limit), 4)
+                        hc, hl, _ = compute_hot_view_pressure(entries)
+                        hot_ratio = round(float(hc) / float(max(1, hl)), 4)
                     except Exception:
-                        store_ratio = 0.0
-                return delta, float(hot_ratio or 0.0), float(store_ratio or 0.0)
+                        hot_ratio = 0.0
+                return 0, float(hot_ratio or 0.0), float(hot_ratio or 0.0)
         else:
             mem_rev = self._memory_revision()
             hot_ratio = None
-            store_ratio = None
             if last_rev_raw is not None and mem_rev == last_rev:
                 return 0, 0.0, 0.0
 
-        # Fallback for legacy `.state.json` lacking `key_revs` / `hot_chars` / `store_chars`:
+        # Fallback for legacy `.state.json` lacking `key_revs` / `hot_chars`:
         if not hasattr(self.identity, "_all_entries"):
-            return 0, float(hot_ratio or 0.0), float(store_ratio or 0.0)
+            return 0, float(hot_ratio or 0.0), float(hot_ratio or 0.0)
         try:
             entries = self.identity._all_entries(archived=False)
         except Exception:
-            return 0, float(hot_ratio or 0.0), float(store_ratio or 0.0)
+            return 0, float(hot_ratio or 0.0), float(hot_ratio or 0.0)
         if last_consolidated > 0:
             delta_keys = {
                 str(r.get("key") or "")
@@ -434,16 +432,9 @@ class Learning:
         else:
             delta_keys = {str(r.get("key") or "") for r in entries if r.get("key")}
         if hot_ratio is None:
-            hc = sum(
-                len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
-                for r in entries
-                if r.get("scope") != "scoped"
-            )
-            hot_ratio = round(float(hc) / float(max(1, HOT_GLOBAL_CHARS)), 4)
-        if store_ratio is None:
-            sc = len(json.dumps({r["file"]: r["text"] for r in entries}, ensure_ascii=False))
-            store_ratio = round(float(sc) / float(store_limit), 4)
-        return len(delta_keys), float(hot_ratio), float(store_ratio)
+            hc, hl, _ = compute_hot_view_pressure(entries)
+            hot_ratio = round(float(hc) / float(max(1, hl)), 4)
+        return len(delta_keys), float(hot_ratio), float(hot_ratio)
 
     def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict:
         """Pure objective Blackboard measurements for the Behavior Tree (zero hidden thresholds).
@@ -1488,7 +1479,8 @@ class Learning:
         hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
         has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
         store_stats = self._memory_store_stats()
-        store_pressure = store_stats["ratio"] >= DREAM_STORE_MEMORY_RATIO
+        _, hot_ratio_now, _ = self._memory_pressure(0.0)
+        hot_pressure = hot_ratio_now >= 0.75
         if (
             self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
@@ -1497,7 +1489,7 @@ class Learning:
                 len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
                 or hot_chars > HOT_MEMORY_CHARS
                 or has_long_hot
-                or (store_pressure and bool(hot_active))
+                or (hot_pressure and bool(hot_active))
             )
         ):
             use_of = self._memory_use_lookup()
@@ -1514,7 +1506,7 @@ class Learning:
                 }
                 for r in hot_active
             ]
-            if len(payload) >= 2 or has_long_hot or (store_pressure and len(payload) >= 1):
+            if len(payload) >= 2 or has_long_hot or (hot_pressure and len(payload) >= 1):
                 try:
                     vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
                     req = {
@@ -2090,12 +2082,13 @@ class Learning:
             scoped_active = [r for r in active if r.get("scope") == "scoped"]
             hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
             has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
-            store_pressure = self._memory_store_stats()["ratio"] >= DREAM_STORE_MEMORY_RATIO
+            _, hot_ratio_acp, _ = self._memory_pressure(0.0)
+            hot_pressure = hot_ratio_acp >= 0.75
             needs_mem = bool(
                 len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
                 or hot_chars > HOT_MEMORY_CHARS
                 or has_long_hot
-                or store_pressure
+                or hot_pressure
             )
             custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
             custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
@@ -2106,7 +2099,7 @@ class Learning:
                 or len(custom_lines) >= 2
                 or len(scoped_active) >= 2
                 or has_near_limit_scoped
-                or store_pressure
+                or hot_pressure
             )
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                 usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None

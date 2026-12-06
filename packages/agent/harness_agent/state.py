@@ -47,11 +47,15 @@ from . import cards, keys
 FORMAT = 2
 # learning.admission's level that only an identity has: as each environment says.
 OWN_ADMISSION = "by_environment"
-# Characters of one memory entry, the active store ceiling, and the bounded hot prompt budget.
+# Characters of one memory entry, legacy store-size reference, and bounded hot prompt budgets.
 ENTRY_CHARS, MEMORY_CHARS = 2000, 64000
 HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
+HOT_OVERFLOW_NOTICE_LIMIT = 8
+# Documented bare-key resolution priority within current (chat, place) L4 visibility boundary:
+# scoped > project > global (private) > chat.
+MEMORY_RESOLUTION_PRIORITY = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
 # A memory entry's use is recorded at most once an hour; the usage file keeps this many entries.
 MEMORY_USE_THROTTLE, MEMORY_USE_MAX_ENTRIES = 3600.0, 4000
 MEMORY_SCOPES = ("private", "project", "chat", "scoped")
@@ -63,6 +67,207 @@ TEMPLATES = {
 }
 
 
+def format_memory_address(
+    key: str,
+    *,
+    scope: str = "private",
+    place: str | None = None,
+    chat: str | None = None,
+) -> str:
+    """Format the canonical address for a memory entry:
+    `scoped:<key>`, `global:<key>`, `project:<place>:<key>`, or `chat:<chat>:<key>`."""
+    norm = _norm_memory_scope(scope)
+    clean_key = str(key or "").strip()
+    if norm == "scoped":
+        return f"scoped:{clean_key}"
+    if norm == "project":
+        return f"project:{str(place or '').strip()}:{clean_key}"
+    if norm == "chat":
+        return f"chat:{str(chat or '').strip()}:{clean_key}"
+    return f"global:{clean_key}"
+
+
+def canonical_address_for_row(row: dict) -> str:
+    """Canonical address of a parsed memory entry row."""
+    return format_memory_address(
+        str(row.get("key") or ""),
+        scope=str(row.get("scope") or "private"),
+        place=row.get("place"),
+        chat=row.get("chat"),
+    )
+
+
+def parse_memory_address(ref: str) -> tuple[str | None, str | None, str | None, str]:
+    """Parse an optional canonical prefix from a BT `inject.memory` reference.
+
+    Returns `(scope, place, chat, key)` where `scope` is None for bare keys, or one of
+    `("scoped", "private", "project", "chat")` for canonical prefixes:
+      - `scoped:<key>`
+      - `global:<key>` / `private:<key>`
+      - `project:<place>:<key>`
+      - `chat:<chat>:<key>`
+    """
+    raw = str(ref or "").strip()
+    if not raw or ":" not in raw:
+        return None, None, None, raw
+    head, rest = raw.split(":", 1)
+    head_l = head.strip().lower()
+    if head_l == "scoped" and rest.strip():
+        return "scoped", None, None, rest.strip()
+    if head_l in ("global", "private") and rest.strip():
+        return "private", None, None, rest.strip()
+    if head_l == "project" and ":" in rest:
+        pl, k = rest.split(":", 1)
+        if pl.strip() and k.strip():
+            return "project", pl.strip(), None, k.strip()
+    if head_l == "chat" and ":" in rest:
+        ch, k = rest.split(":", 1)
+        if ch.strip() and k.strip():
+            return "chat", None, ch.strip(), k.strip()
+    return None, None, None, raw
+
+
+def _memory_ref_aliases(
+    key: str,
+    *,
+    scope: str = "private",
+    place: str | None = None,
+    chat: str | None = None,
+) -> set[str]:
+    """Return all canonical prefixed strings that address this entry."""
+    norm = _norm_memory_scope(scope)
+    clean_key = str(key or "").strip()
+    if not clean_key:
+        return set()
+    addr = format_memory_address(clean_key, scope=norm, place=place, chat=chat)
+    out = {addr}
+    if norm == "private":
+        out.add(f"private:{clean_key}")
+    return out
+
+
+def resolve_memory_ref(
+    ref: str,
+    rows: list[dict],
+    *,
+    place: str | None = None,
+    chat: str | None = None,
+) -> dict | None:
+    """Resolve a bare key or canonical address against pre-filtered visible `rows`.
+
+    Bare-key priority: `scoped > project > global (private) > chat` (newest updated breaks ties).
+    """
+    ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(ref)
+    if not ref_key:
+        return None
+    if ref_scope is not None:
+        matches = [
+            r for r in rows
+            if str(r.get("key") or "") == ref_key
+            and _norm_memory_scope(r.get("scope", "private")) == ref_scope
+            and (ref_scope != "project" or str(r.get("place") or "") == str(ref_place or ""))
+            and (ref_scope != "chat" or str(r.get("chat") or "") == str(ref_chat or ""))
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda r: float(r.get("updated") or 0.0))
+
+    best_row = None
+    best_rank = (-1, -1, -1.0)
+    for r in rows:
+        if str(r.get("key") or "") != ref_key:
+            continue
+        sc = _norm_memory_scope(r.get("scope", "private"))
+        prio = MEMORY_RESOLUTION_PRIORITY.get(sc, 0)
+        exact_ctx = 0
+        if sc == "project" and place is not None and r.get("place") == place:
+            exact_ctx = 1
+        elif sc == "chat" and chat is not None and r.get("chat") == chat:
+            exact_ctx = 1
+        rank = (prio, exact_ctx, float(r.get("updated") or 0.0))
+        if rank >= best_rank:
+            best_rank = rank
+            best_row = r
+    return best_row
+
+
+def _bt_refs_for_entry(
+    mount_index: dict[str, list[dict]] | None,
+    key: str,
+    *,
+    scope: str = "private",
+    place: str | None = None,
+    chat: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Return `(prefixed_refs, bare_refs)` from `mount_index` referencing this entry."""
+    if not isinstance(mount_index, dict) or not key:
+        return [], []
+    aliases = _memory_ref_aliases(key, scope=scope, place=place, chat=chat)
+    prefixed: list[dict] = []
+    seen_pref: set[tuple[str, str]] = set()
+    for addr in sorted(aliases):
+        for item in mount_index.get(addr) or ():
+            node = str(item.get("node") or "")
+            if not node or (node, addr) in seen_pref:
+                continue
+            seen_pref.add((node, addr))
+            prefixed.append({
+                "node": node,
+                "enabled": bool(item.get("enabled", True)),
+                "address": addr,
+            })
+    bare: list[dict] = []
+    seen_bare: set[str] = set()
+    for item in mount_index.get(key) or ():
+        node = str(item.get("node") or "")
+        if not node or node in seen_bare:
+            continue
+        seen_bare.add(node)
+        bare.append({
+            "node": node,
+            "enabled": bool(item.get("enabled", True)),
+            "address": key,
+        })
+    return prefixed, bare
+
+
+def compute_hot_view_pressure(active_rows: list[dict]) -> tuple[int, int, int]:
+    """Compute true worst-case single-view hot prompt pressure `(hot_chars, hot_limit, global_hot_chars)`.
+
+    Avoids lumping every chat's and every project's entries across the entire identity into a
+    single 4,000-char denominator:
+      - No-place view (`main` / unattached chat): `global + max_single_chat` vs `HOT_GLOBAL_CHARS` (4,000)
+      - Place view (`project` + `global` + `chat`): `global + max_single_chat + max_single_project` vs `HOT_MEMORY_CHARS` (8,000)
+    Returns whichever view has the highest occupancy ratio.
+    """
+    global_hot = 0
+    by_chat: dict[str, int] = {}
+    by_proj: dict[str, int] = {}
+    for r in active_rows:
+        sc = str(r.get("scope") or "private")
+        if sc == "scoped":
+            continue
+        cost = len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
+        if sc == "project":
+            pid = str(r.get("place") or "")
+            by_proj[pid] = by_proj.get(pid, 0) + cost
+        elif sc == "chat":
+            cid = str(r.get("chat") or "")
+            by_chat[cid] = by_chat.get(cid, 0) + cost
+        else:
+            global_hot += cost
+    max_chat = max(by_chat.values(), default=0)
+    max_proj = max(by_proj.values(), default=0)
+    no_place_used = global_hot + max_chat
+    no_place_limit = HOT_GLOBAL_CHARS
+    if max_proj > 0:
+        place_used = global_hot + max_chat + max_proj
+        place_limit = HOT_MEMORY_CHARS
+        if (place_used / float(max(1, place_limit))) > (no_place_used / float(max(1, no_place_limit))):
+            return int(place_used), int(place_limit), int(global_hot)
+    return int(no_place_used), int(no_place_limit), int(global_hot)
+
+
 def classify_memory_provenance(
     row: dict,
     mount_index: dict[str, list[dict]] | None = None,
@@ -70,7 +275,8 @@ def classify_memory_provenance(
     """SSOT provenance classifier shared by `life__recall`, `assemble_context`, and the App UI.
 
     Returns `{why_loaded, mounted_by}` where:
-      - `mounted_by`: list of `{node, enabled, when, about}` Behavior Tree `inject.memory` refs.
+      - `mounted_by`: list of `{node, enabled, when, about}` Behavior Tree `inject.memory` refs
+        matching either the bare key or its canonical address.
       - `why_loaded`: one of:
           * `"archived"`
           * `"bt_on_demand"` (scoped entry referenced by at least one enabled BT inject node)
@@ -78,15 +284,27 @@ def classify_memory_provenance(
           * `"always_hot:global"` / `"always_hot:project"` / `"always_hot:chat"`
     """
     key = str(row.get("key") or "")
-    mounts = [dict(item) for item in ((mount_index or {}).get(key) or ())]
+    raw_scope = str(row.get("scope") or row.get("mem_scope") or "private").strip().lower()
+    norm_scope = "private" if raw_scope in ("global", "") else raw_scope
+    aliases = _memory_ref_aliases(key, scope=norm_scope, place=row.get("place"), chat=row.get("chat")) if key else set()
+    mounts: list[dict] = []
+    seen_nodes: set[tuple[str, str]] = set()
+    if isinstance(mount_index, dict) and key:
+        for lookup_key in (key, *sorted(aliases)):
+            for item in mount_index.get(lookup_key) or ():
+                node_name = str(item.get("node") or "")
+                addr = str(item.get("address") or lookup_key)
+                if (node_name, addr) in seen_nodes:
+                    continue
+                seen_nodes.add((node_name, addr))
+                mounts.append(dict(item))
     if row.get("tier") == "archive" or row.get("archived"):
         return {"why_loaded": "archived", "mounted_by": mounts}
-    raw_scope = str(row.get("scope") or row.get("mem_scope") or "private").strip().lower()
-    if raw_scope == "scoped":
+    if norm_scope == "scoped":
         has_enabled = any(bool(m.get("enabled", True)) for m in mounts)
         why = "bt_on_demand" if has_enabled else "unmounted_scoped"
         return {"why_loaded": why, "mounted_by": mounts}
-    public_scope = "global" if raw_scope in ("private", "global", "") else raw_scope
+    public_scope = "global" if norm_scope in ("private", "global", "") else norm_scope
     return {"why_loaded": f"always_hot:{public_scope}", "mounted_by": mounts}
 
 
@@ -927,17 +1145,68 @@ class Identity:
 
     # Memory: memory/<entry>.md (active), memory/archive/<entry>.md (cold), MEMORY.md its index.
 
-    def _all_entries(self, *, archived=False) -> list[dict]:
+    def _all_entries(self, *, archived=False, errors: list[dict] | None = None) -> list[dict]:
         found = []
         folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
         for path in sorted(folder.glob("*.md")) if folder.is_dir() else ():
             try:
-                entry = _parse_entry(path.read_text(encoding="utf-8", errors="replace"))
-            except OSError:
+                raw_text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                if errors is not None:
+                    errors.append({"file": path.name, "error": f"{type(exc).__name__}: {exc}"})
                 continue
-            if entry is not None and entry.get("status") != "proposed":
+            entry = _parse_entry(raw_text)
+            if entry is None:
+                if errors is not None:
+                    errors.append({"file": path.name, "error": "corrupt_entry_format"})
+                continue
+            if entry.get("status") != "proposed":
                 found.append({**entry, "file": path.name, "tier": "archive" if archived else "core"})
         return found
+
+    def _current_mount_index(self, mount_index: dict[str, list[dict]] | None = None) -> dict[str, list[dict]]:
+        """Return `{memory_ref: [{node, enabled, address}, ...]}` from an explicit index,
+        attached live tree provider, or a lightweight read-only scan of `tree/nodes/*.json`."""
+        if isinstance(mount_index, dict):
+            return mount_index
+        provider = getattr(self, "_mount_index_provider", None)
+        if callable(provider):
+            try:
+                idx = provider()
+                if isinstance(idx, dict):
+                    return idx
+            except Exception:
+                pass
+        nodes_dir = self.directory / "tree" / "nodes"
+        if not nodes_dir.is_dir():
+            return {}
+        out: dict[str, list[dict]] = {}
+        for path in sorted(nodes_dir.glob("*.json")):
+            try:
+                node = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(node, dict):
+                continue
+            do = node.get("do")
+            if not isinstance(do, dict):
+                continue
+            inj = do.get("inject")
+            if not isinstance(inj, dict):
+                continue
+            mem_keys = inj.get("memory")
+            if not isinstance(mem_keys, list) or not mem_keys:
+                continue
+            nname = str(node.get("name") or path.stem)
+            enabled = bool(node.get("enabled", True))
+            for raw_k in mem_keys:
+                k = str(raw_k or "").strip()
+                if not k:
+                    continue
+                bucket = out.setdefault(k, [])
+                if not any(item.get("node") == nname for item in bucket):
+                    bucket.append({"node": nname, "enabled": enabled, "address": k})
+        return out
 
     def _all_proposed_entries(self) -> list[dict]:
         found = []
@@ -1034,11 +1303,7 @@ class Identity:
             **{f: r for f, r in entry_revs.items() if f in active_files},
             **dict(tombstones),
         }
-        hot_chars = sum(
-            len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
-            for r in active
-            if r.get("scope") != "scoped"
-        )
+        hot_chars, hot_limit, global_hot_chars = compute_hot_view_pressure(active)
         store_chars = len(json.dumps({r["file"]: r["text"] for r in active}, ensure_ascii=False))
         (self.directory / "memory").mkdir(exist_ok=True)
         save(
@@ -1048,7 +1313,8 @@ class Identity:
                 "key_revs": key_revs,
                 "entry_revs": entry_revs,
                 "hot_chars": int(hot_chars),
-                "hot_limit": int(HOT_GLOBAL_CHARS),
+                "hot_limit": int(hot_limit),
+                "global_hot_chars": int(global_hot_chars),
                 "store_chars": int(store_chars),
                 "store_limit": int(MEMORY_CHARS),
             },
@@ -1252,15 +1518,17 @@ class Identity:
         hot_limit = (global_chars + project_chars) if place is not None else global_chars
 
         def _pack(rows_list, cap):
+            # Strict newest-first prefix packing so evicted entries are strictly oldest-updated.
             kept, spill, used = [], [], 0
-            for r in rows_list:
+            for idx, r in enumerate(rows_list):
                 disp = _ctx_text(r)
                 cost = len(r["key"]) + len(disp) + 8
                 if used + cost <= cap:
                     kept.append((r, disp))
                     used += cost
                 else:
-                    spill.append(r)
+                    spill.extend(rows_list[idx:])
+                    break
             return kept, spill, used
 
         if place is not None:
@@ -1277,7 +1545,11 @@ class Identity:
                 extra, spill_glob, added = _pack(spill_glob, spare_for_glob)
                 hot_glob.extend(extra)
                 used_glob += added
-            overflow = spill_proj + spill_glob
+            overflow = sorted(
+                spill_proj + spill_glob,
+                key=lambda r: float(r.get("updated") or 0),
+                reverse=True,
+            )
             hot_chars = used_proj + used_glob
         else:
             hot_proj = []
@@ -1287,8 +1559,14 @@ class Identity:
         chat_map = {r["key"]: disp for r, disp in hot_glob if r.get("scope") == "chat"}
         project_map = {r["key"]: disp for r, disp in hot_proj}
 
+        # Bounded non-silent overflow: show total count + at most HOT_OVERFLOW_NOTICE_LIMIT most
+        # recently evicted entries so evicted hot entries never vanish silently AND prompt size stays O(1).
+        evicted_window = overflow[:HOT_OVERFLOW_NOTICE_LIMIT]
+        evicted_keys = [str(r["key"]) for r in evicted_window]
+        evicted_omitted = max(0, len(overflow) - len(evicted_keys))
+
         more_lines, used_idx = [], 0
-        for r in overflow:
+        for r in evicted_window:
             tag = "project" if r.get("scope") == "project" else ("chat" if r.get("scope") == "chat" else "global")
             stub_src = _entry_public_text(r) if not private else (r.get("outline") or r.get("text") or "")
             stub = f"[{tag}] {r['key']}: {_preview_line(stub_src or '', 80)}"
@@ -1297,6 +1575,24 @@ class Identity:
             more_lines.append(stub)
             used_idx += len(stub) + 2
 
+        overflow_notice = None
+        if overflow:
+            shown_str = ", ".join(evicted_keys)
+            if evicted_omitted > 0:
+                overflow_notice = (
+                    f"{len(overflow)} hot entries outside this view's {hot_limit}-char budget "
+                    f"(showing {len(evicted_keys)} most recent: {shown_str}; +{evicted_omitted} more)"
+                )
+            else:
+                noun = "entry" if len(overflow) == 1 else "entries"
+                overflow_notice = (
+                    f"{len(overflow)} hot {noun} outside this view's {hot_limit}-char budget "
+                    f"({shown_str})"
+                )
+
+        total_hot_chars = hot_chars + sum(
+            len(str(r.get("key") or "")) + len(_ctx_text(r)) + 8 for r in overflow
+        )
         out = {
             "schema": 2,
             "revision": rev,
@@ -1305,14 +1601,20 @@ class Identity:
             **({"project": project_map} if project_map else {}),
             **({"chat": chat_map} if chat_map else {}),
             **({"more": more_lines} if more_lines else {}),
+            **({"evicted_keys": evicted_keys} if evicted_keys else {}),
+            **({"overflow_notice": overflow_notice} if overflow_notice else {}),
             **({"archived_count": archived_count} if archived_count else {}),
             "stats": {
                 "hot_chars": hot_chars,
+                "total_hot_chars": total_hot_chars,
                 "hot_limit": hot_limit,
                 "index_chars": used_idx,
                 "total_active": len(visible_active),
                 "scoped": scoped_count,
                 "overflow": len(overflow),
+                "overflow_shown": len(evicted_keys),
+                "overflow_omitted": evicted_omitted,
+                "overflow_limit": HOT_OVERFLOW_NOTICE_LIMIT,
                 "archived": archived_count,
             },
         }
@@ -1548,6 +1850,10 @@ class Identity:
                         raise AuthorityRefusalError("cannot modify, downgrade, or remove a private/sealed memory from a shared room")
             changed_file = None
             removed_file = None
+            deleted_row = None
+            overwritten_row = None
+            written_row = None
+            before_bare_target = None
             if is_delete:
                 found = self._find_entry_row(active, key, scope=scope if scope is not None else None, place=place, chat=chat)
                 if found is None and scope == "private" and (place is not None or chat is not None):
@@ -1563,6 +1869,7 @@ class Identity:
                     exists=(found is not None),
                 )
                 if found is not None:
+                    deleted_row = dict(found)
                     (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
                     removed_file = found["file"]
             else:
@@ -1572,6 +1879,14 @@ class Identity:
                 if norm_scope == "chat" and not str(chat or "").strip():
                     raise ValueError("chat memory requires a chat")
                 found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+                if found is not None:
+                    overwritten_row = dict(found)
+                else:
+                    visible_before = [
+                        r for r in active
+                        if _entry_visible(r, chat=chat, place=place, private=is_private_trust)
+                    ]
+                    before_bare_target = resolve_memory_ref(key, visible_before, place=place, chat=chat)
                 filename = found["file"] if found is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
                 self._check_entry_expected(
                     state,
@@ -1622,20 +1937,253 @@ class Identity:
                     **({"place": str(place).strip()} if norm_scope == "project" else {}),
                     **({"chat": str(chat).strip()} if norm_scope == "chat" else {}),
                 }
-                projected = {r["file"]: r["text"] for r in active}
-                projected[filename] = eff_text
-                if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                    raise MemoryFullError.store_full(projected)
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
                 changed_file = filename
+                written_row = {"key": key, **entry}
             self._bump_and_index(
                 changed_key=None if is_delete else key,
                 removed_key=key if is_delete else None,
                 changed_file=changed_file,
                 removed_file=removed_file,
             )
-            return self.memory(private=is_private_trust)
+            res = self.memory(private=is_private_trust)
+            mount_index = self._current_mount_index()
+            if is_delete and deleted_row is not None and mount_index:
+                pref_refs, bare_refs = _bt_refs_for_entry(
+                    mount_index,
+                    deleted_row["key"],
+                    scope=deleted_row.get("scope", "private"),
+                    place=deleted_row.get("place"),
+                    chat=deleted_row.get("chat"),
+                )
+                remaining_visible = [
+                    r for r in self._all_entries(archived=False)
+                    if _entry_visible(r, chat=chat, place=place, private=is_private_trust)
+                ]
+                fallback_row = resolve_memory_ref(deleted_row["key"], remaining_visible, place=place, chat=chat)
+                dangling: list[dict] = list(pref_refs)
+                retargeted: list[dict] = []
+                old_addr = canonical_address_for_row(deleted_row)
+                if fallback_row is None:
+                    dangling.extend(bare_refs)
+                else:
+                    new_addr = canonical_address_for_row(fallback_row)
+                    for ref in bare_refs:
+                        retargeted.append({
+                            **ref,
+                            "old_target": old_addr,
+                            "new_target": new_addr,
+                        })
+                if dangling:
+                    res["dangling_bt_refs"] = dangling
+                if retargeted:
+                    res["retargeted_bt_refs"] = retargeted
+            elif not is_delete and written_row is not None and mount_index:
+                pref_refs, bare_refs = _bt_refs_for_entry(
+                    mount_index,
+                    written_row["key"],
+                    scope=written_row.get("scope", "private"),
+                    place=written_row.get("place"),
+                    chat=written_row.get("chat"),
+                )
+                if overwritten_row is not None:
+                    mounted = [*pref_refs, *bare_refs]
+                    if mounted:
+                        res["mounted_by_bt_nodes"] = mounted
+                elif before_bare_target is not None and bare_refs:
+                    old_addr = canonical_address_for_row(before_bare_target)
+                    new_addr = canonical_address_for_row(written_row)
+                    old_prio = MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(before_bare_target.get("scope", "private")), 0)
+                    new_prio = MEMORY_RESOLUTION_PRIORITY.get(_norm_memory_scope(written_row.get("scope", "private")), 0)
+                    if new_addr != old_addr and new_prio >= old_prio:
+                        res["shadowed_bt_refs"] = [
+                            {**ref, "old_target": old_addr, "new_target": new_addr}
+                            for ref in bare_refs
+                        ]
+            return res
+
+    def move_memory(
+        self,
+        key: str,
+        *,
+        to_scope: str,
+        from_scope: str | None = None,
+        from_place: str | None = None,
+        from_chat: str | None = None,
+        to_place: str | None = None,
+        to_chat: str | None = None,
+        expected: int | None = None,
+        trust: str = "private_owner",
+        now: float | None = None,
+        on_moved=None,
+    ) -> dict:
+        """Atomically move an active memory entry to a different scope/target inside `.memory.lock`.
+
+        Preserves `key`, `text`, `visibility`, `provenance`, `recorded_at`, `outline`,
+        `sealed_payload`, `source`, `source_place`, `source_message_id`, `approved_by`, and
+        `approved_at` byte-for-byte. Enforces all L4 boundaries identically to `remember()`.
+        If `on_moved(old_aliases, new_address)` is provided, it runs inside `.memory.lock` right
+        after the file move (and rolls back the moved file cleanly if `on_moved` raises) so
+        prefixed BT pointers are rewritten atomically without breaking any pointer.
+        """
+        if not isinstance(key, str) or not key.strip() or len(key) > 160:
+            raise ValueError("memory key must be 1-160 characters")
+        clean_key = key.strip()
+        norm_to = _norm_memory_scope(to_scope)
+        if norm_to == "project" and not str(to_place or "").strip():
+            raise ValueError("project memory requires a place")
+        if norm_to == "chat" and not str(to_chat or "").strip():
+            raise ValueError("chat memory requires a chat")
+        norm_from = _norm_memory_scope(from_scope) if from_scope is not None else None
+        clean_trust = str(trust or "private_owner").strip()
+        is_private_trust = clean_trust == "private_owner"
+        now_ts = float(now if now is not None else time.time())
+        clean_to_place = str(to_place).strip() if norm_to == "project" else None
+        clean_to_chat = str(to_chat).strip() if norm_to == "chat" else None
+
+        with file_lock(self.directory / ".memory.lock"):
+            state = read(self.directory / "memory" / ".state.json", {"revision": 0})
+            active = self._all_entries(archived=False)
+            if not is_private_trust:
+                for row in active:
+                    if row.get("key") == clean_key and _entry_has_sealed_payload(row):
+                        raise AuthorityRefusalError(
+                            "cannot move, modify, or downgrade a private/sealed memory from a shared room"
+                        )
+            if norm_from is not None:
+                found = self._find_entry_row(active, clean_key, scope=norm_from, place=from_place, chat=from_chat)
+            else:
+                visible_matches = [
+                    r for r in active
+                    if r.get("key") == clean_key
+                    and _entry_visible(r, chat=from_chat, place=from_place, private=is_private_trust)
+                ]
+                if len(visible_matches) == 1:
+                    found = visible_matches[0]
+                elif len(visible_matches) > 1:
+                    cands = ", ".join(sorted(canonical_address_for_row(r) for r in visible_matches))
+                    raise ValueError(
+                        f"ambiguous memory move for {clean_key!r}: multiple active entries match ({cands}); "
+                        "specify from_scope"
+                    )
+                else:
+                    found = self._find_entry_row(active, clean_key, scope=None, place=from_place, chat=from_chat)
+            if found is None:
+                raise ValueError(
+                    f"no active memory {clean_key!r}" + (f" in scope {from_scope!r}" if from_scope else "")
+                )
+            if not is_private_trust and _entry_has_sealed_payload(found):
+                raise AuthorityRefusalError(
+                    "cannot move, modify, or downgrade a private/sealed memory from a shared room"
+                )
+            self._check_entry_expected(
+                state,
+                filename=found["file"],
+                key=clean_key,
+                expected=expected,
+                exists=True,
+            )
+            eff_text = str(found.get("text") or "")
+            if len(eff_text) > ENTRY_CHARS:
+                raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters (got {len(eff_text)}/{ENTRY_CHARS})")
+            src_scope = _norm_memory_scope(found.get("scope", "private"))
+            old_address = canonical_address_for_row(found)
+            new_address = format_memory_address(clean_key, scope=norm_to, place=clean_to_place, chat=clean_to_chat)
+            old_aliases = _memory_ref_aliases(
+                clean_key, scope=src_scope, place=found.get("place"), chat=found.get("chat")
+            )
+            if old_address == new_address:
+                return {
+                    "ok": True,
+                    "moved": False,
+                    "noop": True,
+                    "key": clean_key,
+                    "from_scope": "global" if src_scope == "private" else src_scope,
+                    "to_scope": "global" if norm_to == "private" else norm_to,
+                    "old_address": old_address,
+                    "new_address": new_address,
+                    "file": found["file"],
+                    "visibility": _norm_memory_visibility(found.get("visibility")),
+                    "rewritten_bt_nodes": [],
+                }
+            existing_target = self._find_entry_row(
+                active, clean_key, scope=norm_to, place=clean_to_place, chat=clean_to_chat
+            )
+            if existing_target is not None:
+                raise ValueError(
+                    f"target address {new_address!r} already exists; forget or merge it before moving {old_address!r}"
+                )
+            old_filename = found["file"]
+            new_filename = _memory_file(clean_key, scope=norm_to, place=clean_to_place, chat=clean_to_chat)
+            moved_entry = {
+                "text": eff_text,
+                "source": found.get("source") or "move",
+                "updated": now_ts,
+                "recorded_at": float(found["recorded_at"]) if isinstance(found.get("recorded_at"), (int, float)) else now_ts,
+                "scope": norm_to,
+                "visibility": _norm_memory_visibility(found.get("visibility")),
+                "file": new_filename,
+                **({"provenance": found["provenance"]} if found.get("provenance") else {}),
+                **({"source_place": found["source_place"]} if found.get("source_place") else {}),
+                **({"source_message_id": found["source_message_id"]} if found.get("source_message_id") else {}),
+                **({"approved_by": found["approved_by"]} if found.get("approved_by") else {}),
+                **({"approved_at": float(found["approved_at"])} if isinstance(found.get("approved_at"), (int, float)) else {}),
+                **({"outline": found["outline"]} if found.get("outline") else {}),
+                **({"sealed_payload": found["sealed_payload"]} if found.get("sealed_payload") else {}),
+                **({"place": clean_to_place} if norm_to == "project" and clean_to_place else {}),
+                **({"chat": clean_to_chat} if norm_to == "chat" and clean_to_chat else {}),
+            }
+            mem_dir = self.directory / "memory"
+            mem_dir.mkdir(exist_ok=True)
+            old_path = mem_dir / old_filename
+            new_path = mem_dir / new_filename
+            old_raw = old_path.read_text(encoding="utf-8", errors="replace") if old_path.is_file() else _entry_text(clean_key, found)
+            atomic_write(new_path, _entry_text(clean_key, moved_entry))
+            if new_filename != old_filename:
+                old_path.unlink(missing_ok=True)
+            rewritten_bt_nodes: list[dict] = []
+            if callable(on_moved):
+                try:
+                    rewritten_bt_nodes = list(on_moved(old_aliases, new_address) or ())
+                except Exception:
+                    # Roll back the file move atomically inside the same lock if BT rewrite fails.
+                    atomic_write(old_path, old_raw)
+                    if new_filename != old_filename:
+                        new_path.unlink(missing_ok=True)
+                    raise
+            # Best-effort usage record migration to new filename.
+            if new_filename != old_filename:
+                try:
+                    usage_path = mem_dir / ".usage.json"
+                    with file_lock(self.directory / ".memory-usage.lock"):
+                        usage = self.memory_usage()
+                        entries = usage["entries"]
+                        if old_filename in entries:
+                            entries[new_filename] = entries.pop(old_filename)
+                            save(usage_path, {"since": usage["since"], "entries": entries})
+                except Exception:
+                    pass
+            self._bump_and_index(
+                changed_key=clean_key,
+                changed_file=new_filename,
+                removed_file=(old_filename if new_filename != old_filename else None),
+            )
+            return {
+                "ok": True,
+                "moved": True,
+                "key": clean_key,
+                "from_scope": "global" if src_scope == "private" else src_scope,
+                "to_scope": "global" if norm_to == "private" else norm_to,
+                "old_address": old_address,
+                "new_address": new_address,
+                "old_file": old_filename,
+                "file": new_filename,
+                "visibility": moved_entry["visibility"],
+                **({"provenance": moved_entry["provenance"]} if moved_entry.get("provenance") else {}),
+                "recorded_at": moved_entry["recorded_at"],
+                "rewritten_bt_nodes": rewritten_bt_nodes,
+            }
 
     def propose_memory(
         self,
@@ -1782,10 +2330,8 @@ class Identity:
                 else _memory_file(clean_key, scope=eff_scope, place=eff_place, chat=eff_chat)
             )
             eff_text = str(found.get("text") or "")
-            projected = {r["file"]: r["text"] for r in active}
-            projected[filename] = eff_text
-            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise MemoryFullError.store_full(projected)
+            if len(eff_text) > ENTRY_CHARS:
+                raise ValueError(f"one memory entry is at most {ENTRY_CHARS} characters (got {len(eff_text)}/{ENTRY_CHARS})")
             entry = {
                 "text": eff_text,
                 "source": found.get("source") or clean_approver,
@@ -1933,10 +2479,6 @@ class Identity:
                 **({"place": str(eff_place).strip()} if eff_scope == "project" and eff_place else {}),
                 **({"chat": str(eff_chat).strip()} if eff_scope == "chat" and eff_chat else {}),
             }
-            projected = {r["file"]: r["text"] for r in active if found is None or r["file"] != found["file"]}
-            projected[filename] = eff_text
-            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise ValueError("memory capacity reached during rollback restore")
             path.parent.mkdir(exist_ok=True)
             atomic_write(path, _entry_text(key, entry))
             changed_file = filename
@@ -1946,8 +2488,20 @@ class Identity:
                 raise RuntimeError(f"memory rollback read-back mismatch for {key!r}")
             return dict(verify)
 
-    def archive_memory(self, key=None, *, expected=None, scope=None, place=None, chat=None, reason="archived", file=None) -> dict:
-        """Move an active memory entry into memory/archive/ (recoverable and still searchable via recall)."""
+    def archive_memory(
+        self,
+        key=None,
+        *,
+        expected=None,
+        scope=None,
+        place=None,
+        chat=None,
+        reason="archived",
+        file=None,
+        mount_index=None,
+    ) -> dict:
+        """Move an active memory entry into memory/archive/ (recoverable and still searchable via recall).
+        Never detaches Behavior Tree pointers; returns `archived_bt_refs` listing mounted BT nodes."""
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
             active = self._all_entries(archived=False)
@@ -1968,10 +2522,31 @@ class Identity:
             atomic_write(arch_dir / found["file"], _entry_text(found["key"], archived_entry))
             src.unlink(missing_ok=True)
             self._bump_and_index(removed_key=found.get("key"), removed_file=found["file"])
-            return self.memory()
+            res = self.memory()
+            idx = self._current_mount_index(mount_index)
+            pref_refs, bare_refs = _bt_refs_for_entry(
+                idx,
+                found["key"],
+                scope=found.get("scope", "private"),
+                place=found.get("place"),
+                chat=found.get("chat"),
+            )
+            res["archived_bt_refs"] = [*pref_refs, *bare_refs]
+            return res
 
-    def restore_memory(self, key=None, *, expected=None, scope=None, place=None, chat=None, file=None) -> dict:
-        """Restore an archived memory entry from memory/archive/ back into active memory/."""
+    def restore_memory(
+        self,
+        key=None,
+        *,
+        expected=None,
+        scope=None,
+        place=None,
+        chat=None,
+        file=None,
+        mount_index=None,
+    ) -> dict:
+        """Restore an archived memory entry from memory/archive/ back into active memory/.
+        Returns `reattached_bt_refs` listing Behavior Tree nodes now reconnected to the restored entry."""
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
             archived = self._all_entries(archived=True)
@@ -1985,20 +2560,25 @@ class Identity:
                 expected=expected,
                 exists=True,
             )
-            active = self._all_entries(archived=False)
-            projected = {r["file"]: r["text"] for r in active}
-            projected[found["file"]] = found["text"]
-            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise MemoryFullError.store_full(projected)
             restored = {k: v for k, v in found.items() if k not in ("key", "tier", "archived_at", "archive_reason")}
             restored["updated"] = time.time()
             atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
             (self.directory / "memory" / "archive" / found["file"]).unlink(missing_ok=True)
             self._bump_and_index(changed_key=found.get("key"), changed_file=found["file"])
-            return self.memory()
+            res = self.memory()
+            idx = self._current_mount_index(mount_index)
+            pref_refs, bare_refs = _bt_refs_for_entry(
+                idx,
+                found["key"],
+                scope=found.get("scope", "private"),
+                place=found.get("place"),
+                chat=found.get("chat"),
+            )
+            res["reattached_bt_refs"] = [*pref_refs, *bare_refs]
+            return res
 
     def save_memory_file(self, filename, raw_text, *, scope=None, place=None, chat=None, visibility=None, source="owner") -> dict:
-        """Validated single gateway for UI/file edits to memory/*.md (enforces limits & frontmatter)."""
+        """Validated single gateway for UI/file edits to memory/*.md (enforces ENTRY_CHARS & frontmatter)."""
         name = Path(str(filename or "")).name
         if not name or not name.endswith(".md") or name.startswith("."):
             raise ValueError(f"invalid memory file {filename!r}")
@@ -2029,11 +2609,6 @@ class Identity:
         if eff_scope == "chat" and not str(eff_chat or "").strip():
             raise ValueError("chat memory requires a chat")
         with file_lock(self.directory / ".memory.lock"):
-            active = self._all_entries(archived=False)
-            projected = {r["file"]: r["text"] for r in active}
-            projected[name] = body
-            if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise MemoryFullError.store_full(projected)
             entry = {
                 "text": body,
                 "source": eff_source,
@@ -2049,15 +2624,55 @@ class Identity:
             self._bump_and_index(changed_key=key, changed_file=name)
             return {"file": name, "key": key, "scope": eff_scope, "visibility": eff_vis, "place": entry.get("place")}
 
-    def delete_memory_file(self, filename, *, archived=False) -> dict:
+    def delete_memory_file(self, filename, *, archived=False, mount_index=None) -> dict:
         name = Path(str(filename or "")).name
         if not name or not name.endswith(".md") or name.startswith("."):
             raise ValueError(f"invalid memory file {filename!r}")
         with file_lock(self.directory / ".memory.lock"):
             folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
-            (folder / name).unlink(missing_ok=True)
+            deleted_row = None
+            target_path = folder / name
+            if target_path.is_file():
+                try:
+                    parsed = _parse_entry(target_path.read_text(encoding="utf-8", errors="replace"))
+                    if parsed is not None:
+                        deleted_row = {**parsed, "file": name}
+                except OSError:
+                    deleted_row = None
+            target_path.unlink(missing_ok=True)
             self._bump_and_index(removed_file=None if archived else name)
-            return self.memory()
+            res = self.memory()
+            dangling: list[dict] = []
+            retargeted: list[dict] = []
+            if not archived and deleted_row is not None:
+                idx = self._current_mount_index(mount_index)
+                if idx:
+                    pref_refs, bare_refs = _bt_refs_for_entry(
+                        idx,
+                        deleted_row["key"],
+                        scope=deleted_row.get("scope", "private"),
+                        place=deleted_row.get("place"),
+                        chat=deleted_row.get("chat"),
+                    )
+                    remaining = self._all_entries(archived=False)
+                    fallback = resolve_memory_ref(
+                        deleted_row["key"],
+                        remaining,
+                        place=deleted_row.get("place"),
+                        chat=deleted_row.get("chat"),
+                    )
+                    dangling.extend(pref_refs)
+                    if fallback is None:
+                        dangling.extend(bare_refs)
+                    else:
+                        old_addr = canonical_address_for_row(deleted_row)
+                        new_addr = canonical_address_for_row(fallback)
+                        for ref in bare_refs:
+                            retargeted.append({**ref, "old_target": old_addr, "new_target": new_addr})
+            res["dangling_bt_refs"] = dangling
+            if retargeted:
+                res["retargeted_bt_refs"] = retargeted
+            return res
 
     # Conversations.
 
