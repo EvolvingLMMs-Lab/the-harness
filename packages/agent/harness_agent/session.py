@@ -150,8 +150,9 @@ Host-owned `life` tools available inside <python> blocks (enforced by the host s
   in a project chat scope defaults to "project", use scope="global" for cross-project preferences;
   reuse an existing key to update outdated facts instead of duplicating)
 - life.forget(key, scope=None) -> memory dict
-- life.recall(query, limit=8, include_archive=True) -> {"matches": [...]} (search all visible active,
-  overflow, and archived memories scoped to this chat/project)
+- life.recall(query=None, limit=None, include_archive=True, *, op=None, key=None, scope=None, mounted=None, cursor=0) ->
+  {"matches": [...]} for lexical search, {"found": bool, "entry": ...} for exact key read, or
+  {"items": [...], "total": int, "next_cursor": int|None} for op="list" paginated enumeration
 - life.history(query) -> {"matches": [...]} (search earlier conversations)
 - life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", op="add", id=None)
 - life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)
@@ -245,15 +246,27 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "recall": (
-        "Search active, overflow, and archived memories visible to this chat or project.",
+        "Search, read by exact key, or paginated-list visible active and archived memories.",
         {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query."},
-                "limit": {"type": "integer", "description": "Maximum matches to return (default 8)."},
-                "include_archive": {"type": "boolean", "description": "Whether to search archived memories."},
+                "op": {
+                    "type": "string",
+                    "enum": ["search", "get", "list"],
+                    "description": "search (default), get (exact key), or list (paginated).",
+                },
+                "query": {"type": "string", "description": "Lexical search query."},
+                "key": {"type": "string", "description": "Exact key or canonical address for O(1) read."},
+                "scope": {
+                    "type": "string",
+                    "enum": ["global", "project", "chat", "scoped"],
+                    "description": "Optional scope filter.",
+                },
+                "mounted": {"type": "boolean", "description": "Filter list by BT mounted status."},
+                "cursor": {"type": "integer", "description": "Pagination offset for list (default 0)."},
+                "limit": {"type": "integer", "description": "Max results (8 search / 50 list)."},
+                "include_archive": {"type": "boolean", "description": "Include archived memories."},
             },
-            "required": ["query"],
             "additionalProperties": False,
         },
     ),
@@ -1762,8 +1775,8 @@ class Session:
             ("forget", "- life.forget(key, scope=None) -> memory dict"),
             (
                 "recall",
-                '- life.recall(query, limit=8, include_archive=True) -> {"matches": [...]} (search all visible active,\n'
-                "  overflow, and archived memories scoped to this chat/project)",
+                '- life.recall(query=None, limit=None, include_archive=True, *, op=None, key=None, scope=None, mounted=None, cursor=0)\n'
+                '  -> search ("matches"), exact key read (key="..."), or paginated list (op="list", cursor=0, limit=50)',
             ),
             ("history", '- life.history(query="", limit=8) -> {"matches": [...]} (search recent conversations; empty query lists latest chats)'),
             (
@@ -2308,11 +2321,14 @@ class Session:
                     raise ValueError("from_scope is global (private), project, chat, or scoped")
             local_trusted = self._is_local_trusted_commons()
             if in_shared:
-                for row in self.identity._all_entries(archived=False):
-                    if row.get("key") == key and _entry_has_sealed_payload(row):
-                        raise AuthorityRefusalError(
-                            "cannot move, modify, or downgrade a private/sealed memory entry from a shared room"
-                        )
+                if (
+                    self.identity.has_sealed_memory_key(key)
+                    if hasattr(self.identity, "has_sealed_memory_key")
+                    else any(row.get("key") == key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
+                ):
+                    raise AuthorityRefusalError(
+                        "cannot move, modify, or downgrade a private/sealed memory entry from a shared room"
+                    )
                 if eff_to != "chat":
                     if not local_trusted:
                         raise AuthorityRefusalError("what other people say here can only be moved within this chat")
@@ -2431,9 +2447,12 @@ class Session:
                 raise AuthorityRefusalError("outline authoring and sensitivity classification are only allowed in private owner chats")
             if sealed_payload is not None:
                 raise AuthorityRefusalError("cannot write sealed_payload from a shared room")
-            for row in self.identity._all_entries(archived=False):
-                if row.get("key") == key and _entry_has_sealed_payload(row):
-                    raise AuthorityRefusalError("cannot modify or downgrade a private/sealed memory entry from a shared room")
+            if (
+                self.identity.has_sealed_memory_key(key)
+                if hasattr(self.identity, "has_sealed_memory_key")
+                else any(row.get("key") == key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
+            ):
+                raise AuthorityRefusalError("cannot modify or downgrade a private/sealed memory entry from a shared room")
             if eff_scope != "chat":
                 if not local_trusted:
                     raise AuthorityRefusalError("what other people say here can only be remembered for this chat")
@@ -2523,9 +2542,12 @@ class Session:
         in_shared = self._is_shared_room() or self.authority == "other"
         local_trusted = self._is_local_trusted_commons()
         if in_shared:
-            for row in self.identity._all_entries(archived=False):
-                if row.get("key") == key and _entry_has_sealed_payload(row):
-                    raise AuthorityRefusalError("cannot remove a private/sealed memory entry from a shared room")
+            if (
+                self.identity.has_sealed_memory_key(key)
+                if hasattr(self.identity, "has_sealed_memory_key")
+                else any(row.get("key") == key and _entry_has_sealed_payload(row) for row in self.identity._all_entries(archived=False))
+            ):
+                raise AuthorityRefusalError("cannot remove a private/sealed memory entry from a shared room")
             if local_trusted and scope is not None:
                 norm = str(scope).strip().lower()
                 eff_scope = "private" if norm == "global" else norm
@@ -2560,6 +2582,70 @@ class Session:
             out["rebound_bt_refs"] = list(del_res["rebound_bt_refs"])
         return out
 
+    def recall(
+        self,
+        query=None,
+        limit=None,
+        include_archive=True,
+        *,
+        op=None,
+        key=None,
+        scope=None,
+        mounted=None,
+        cursor=0,
+    ) -> dict:
+        """Host-owned memory read head within the current chat/place L4 visibility boundary:
+        - Default lexical search (`query="..."`, `op="search"`) -> `{"matches": [...]}`
+        - Exact-address O(1) direct read (`key="..."` or `op="get"`) -> `{"found": bool, "entry": dict | None}`
+        - Deterministic paginated enumeration (`op="list"`) -> `{"items": [...], "total": int, "cursor": int, "next_cursor": int | None}`
+        """
+        mount_index = self.memory_mount_index() if callable(self.memory_mount_index) else None
+        clean_op = str(op or "").strip().lower()
+        clean_key = str(key or "").strip() if key is not None else ""
+        if clean_op == "list":
+            return self.identity.list_memories(
+                chat=self.id,
+                place=self.bound_place,
+                private=self._private(),
+                scope=scope,
+                mounted=mounted,
+                include_archive=bool(include_archive),
+                cursor=int(cursor or 0),
+                limit=int(limit if limit is not None else 50),
+                mount_index=mount_index,
+            )
+        if clean_op == "get" or (not clean_op and clean_key):
+            if not clean_key:
+                raise ValueError("recall op='get' requires a non-empty key")
+            entry = self.identity.recall_entry(
+                clean_key,
+                scope=scope,
+                chat=self.id,
+                place=self.bound_place,
+                private=self._private(),
+                include_archive=bool(include_archive),
+                mount_index=mount_index,
+                record_use=True,
+            )
+            return {"found": entry is not None, "entry": entry}
+        if clean_op and clean_op != "search":
+            raise ValueError("recall op must be 'search', 'get', or 'list'")
+        q = str(query or "").strip()
+        if not q:
+            raise ValueError("recall requires query, key, or op='list'")
+        return {
+            "matches": self.identity.recall(
+                q,
+                chat=self.id,
+                place=self.bound_place,
+                private=self._private(),
+                include_archive=bool(include_archive),
+                limit=int(limit if limit is not None else 8),
+                mount_index=mount_index,
+                record_use=True,
+            )
+        }
+
     def _life_tools(self) -> dict:
         from .worker import WORKER_ALLOWED_LIFE_TOOLS
 
@@ -2589,16 +2675,26 @@ class Session:
         def forget(key, scope=None):
             return self.forget(key, scope=scope)
 
-        def recall(query, limit=8, include_archive=True):
-            q = str(query or "").strip()
-            if not q:
-                raise ValueError("recall query is required")
-            mount_index = self.memory_mount_index() if callable(self.memory_mount_index) else None
-            return {"matches": self.identity.recall(
-                q, chat=self.id, place=self.bound_place, private=self._private(),
-                include_archive=bool(include_archive), limit=int(limit or 8),
-                mount_index=mount_index, record_use=True,
-            )}
+        def recall(
+            query=None,
+            limit=None,
+            include_archive=True,
+            op=None,
+            key=None,
+            scope=None,
+            mounted=None,
+            cursor=0,
+        ):
+            return self.recall(
+                query=query,
+                limit=limit,
+                include_archive=include_archive,
+                op=op,
+                key=key,
+                scope=scope,
+                mounted=mounted,
+                cursor=cursor,
+            )
 
         def history(query="", limit=8):
             if self.authority == "other" or self._is_shared_room():

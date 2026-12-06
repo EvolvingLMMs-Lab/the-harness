@@ -2390,7 +2390,8 @@ class Tree:
             parse_memory_address,
         )
 
-        active = self.identity._all_entries(archived=False)
+        use_idx = hasattr(self.identity, "memory_index_entries_for_key")
+        active = None if use_idx else self.identity._all_entries(archived=False)
         for raw_ref in mem_refs:
             ref = str(raw_ref or "").strip()
             if not ref:
@@ -2398,10 +2399,14 @@ class Tree:
             ref_scope, _, _, ref_key = parse_memory_address(ref)
             if ref_scope is not None:
                 continue
+            cands = (
+                self.identity.memory_index_entries_for_key(ref_key, include_archive=False)
+                if use_idx
+                else [r for r in (active or ()) if str(r.get("key") or "") == ref_key]
+            )
             matches = [
-                r for r in active
-                if str(r.get("key") or "") == ref_key
-                and (private or not _entry_has_sealed_payload(r))
+                r for r in cands
+                if private or not _entry_has_sealed_payload(r)
             ]
             addrs = sorted({canonical_address_for_row(r) for r in matches})
             if len(addrs) > 1:

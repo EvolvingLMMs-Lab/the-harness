@@ -3275,10 +3275,10 @@ class Life:
         deduped_hot_keys: list[str] = []
         if assembled["memory"]:
             import logging
+            from . import state as _state_mod
             from .state import (
                 MEMORY_RESOLUTION_PRIORITY,
                 _entry_public_text,
-                _entry_visible,
                 _memory_file,
                 _norm_memory_scope,
                 canonical_address_for_row,
@@ -3291,18 +3291,26 @@ class Life:
             place_id = self.chats.meta(chat).get("place")
             mem_sources = assembled.get("memory_sources") or {}
             used_files: list[str] = []
+            use_index = hasattr(self.identity, "load_memory_index") and hasattr(self.identity, "_read_single_entry")
+            mem_idx: dict | None = None
             read_errors: list[dict] = []
             active_rows: list[dict] = []
             archived_rows: list[dict] = []
             store_read_exc: Exception | None = None
-            try:
-                active_rows = self.identity._all_entries(archived=False, errors=read_errors)
-            except Exception as exc:
-                store_read_exc = exc
-            try:
-                archived_rows = self.identity._all_entries(archived=True)
-            except Exception:
-                archived_rows = []
+            if use_index:
+                try:
+                    mem_idx = self.identity.load_memory_index()
+                except Exception as exc:
+                    store_read_exc = exc
+            else:
+                try:
+                    active_rows = self.identity._all_entries(archived=False, errors=read_errors)
+                except Exception as exc:
+                    store_read_exc = exc
+                try:
+                    archived_rows = self.identity._all_entries(archived=True)
+                except Exception:
+                    archived_rows = []
             read_error_by_file = {str(e.get("file") or ""): str(e.get("error") or "read_error") for e in read_errors}
 
             cached_hot_addrs: set[str] | None = (
@@ -3343,6 +3351,34 @@ class Life:
                     cands.add(_memory_file(r_key, scope="project", place=place_id))
                 return cands
 
+            def _resolve_indexed_pair(idx_obj: dict, mref: str) -> tuple[dict | None, dict | None]:
+                m_active = self.identity._index_metas_for_ref(idx_obj, mref, archived=False)
+                m_arch = self.identity._index_metas_for_ref(idx_obj, mref, archived=True)
+                vis_act = [
+                    r for r in m_active
+                    if _state_mod._entry_visible(
+                        r,
+                        chat=chat,
+                        place=place_id,
+                        private=not is_shared,
+                        allow_cross_project=True,
+                    )
+                ]
+                vis_arc = [
+                    r for r in m_arch
+                    if _state_mod._entry_visible(
+                        r,
+                        chat=chat,
+                        place=place_id,
+                        private=not is_shared,
+                        allow_cross_project=True,
+                    )
+                ]
+                return (
+                    resolve_memory_ref(mref, vis_act, place=place_id, chat=chat),
+                    resolve_memory_ref(mref, vis_arc, place=place_id, chat=chat),
+                )
+
             for mem_ref in assembled["memory"]:
                 via = [str(n) for n in (mem_sources.get(mem_ref) or ()) if str(n)]
                 try:
@@ -3351,68 +3387,140 @@ class Life:
                     ref_scope, ref_place, ref_chat, ref_key = parse_memory_address(mem_ref)
                     if not ref_key:
                         continue
-                    # Per-key isolated filtering so a visibility error on one entry never kills healthy siblings.
-                    matching_active = [r for r in active_rows if str(r.get("key") or "") == ref_key]
-                    visible_active = [
-                        r for r in matching_active
-                        if _entry_visible(
-                            r,
-                            chat=chat,
-                            place=place_id,
-                            private=not is_shared,
-                            allow_cross_project=True,
-                        )
-                    ]
-                    target_row = resolve_memory_ref(mem_ref, visible_active, place=place_id, chat=chat)
-                    # Check archived entries BEFORE falling through to lower-priority active scopes:
-                    # archiving a higher-priority entry (e.g. `scoped:k`) MUST skip & record
-                    # `archived_skip` rather than silently falling through to lower-priority `global:k`!
-                    matching_arch = [r for r in archived_rows if str(r.get("key") or "") == ref_key]
-                    visible_arch = [
-                        r for r in matching_arch
-                        if _entry_visible(
-                            r,
-                            chat=chat,
-                            place=place_id,
-                            private=not is_shared,
-                            allow_cross_project=True,
-                        )
-                    ]
-                    arch_row = resolve_memory_ref(mem_ref, visible_arch, place=place_id, chat=chat)
-                    if arch_row is not None:
-                        arch_prio = MEMORY_RESOLUTION_PRIORITY.get(
-                            _norm_memory_scope(arch_row.get("scope", "private")), 0
-                        )
-                        active_prio = (
-                            MEMORY_RESOLUTION_PRIORITY.get(
-                                _norm_memory_scope(target_row.get("scope", "private")), 0
+                    target_row: dict | None = None
+                    arch_row: dict | None = None
+                    if use_index and mem_idx is not None:
+                        m_active = self.identity._index_metas_for_ref(mem_idx, mem_ref, archived=False)
+                        m_arch = self.identity._index_metas_for_ref(mem_idx, mem_ref, archived=True)
+                        if not m_active and not m_arch:
+                            healed, disk_err = self.identity._disk_fallback_for_ref(
+                                mem_ref,
+                                place=place_id,
+                                chat=chat,
+                                include_archive=True,
                             )
-                            if target_row is not None
-                            else -1
-                        )
-                        if target_row is None or arch_prio > active_prio:
-                            arch_addr = canonical_address_for_row(arch_row)
-                            self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
-                            archived_skips.append({
-                                "key": mem_ref,
-                                "nodes": via,
-                                "address": arch_addr,
-                                "count": self._archived_skip_counts[arch_addr],
-                            })
+                            if disk_err is not None:
+                                raise RuntimeError(f"failed to read memory entry ({disk_err})")
+                            if healed is not None:
+                                mem_idx = healed
+                        target_meta, arch_meta = _resolve_indexed_pair(mem_idx, mem_ref)
+                        if arch_meta is not None:
+                            arch_prio = MEMORY_RESOLUTION_PRIORITY.get(
+                                _norm_memory_scope(arch_meta.get("scope", "private")), 0
+                            )
+                            active_prio = (
+                                MEMORY_RESOLUTION_PRIORITY.get(
+                                    _norm_memory_scope(target_meta.get("scope", "private")), 0
+                                )
+                                if target_meta is not None
+                                else -1
+                            )
+                            if target_meta is None or arch_prio > active_prio:
+                                arch_addr = canonical_address_for_row(arch_meta)
+                                self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
+                                archived_skips.append({
+                                    "key": mem_ref,
+                                    "nodes": via,
+                                    "address": arch_addr,
+                                    "count": self._archived_skip_counts[arch_addr],
+                                })
+                                continue
+                        if target_meta is None:
                             continue
-                    if target_row is None:
-                        # Check whether a corrupt/unreadable file on disk matches this key.
-                        if read_error_by_file:
-                            for cand_file in _candidate_filenames_for_ref(mem_ref):
-                                if cand_file in read_error_by_file:
-                                    raise RuntimeError(f"failed to read memory entry ({read_error_by_file[cand_file]})")
-                        continue
-
-                    # Promote deduplication: never inject a non-scoped entry twice when already in full hot slice.
-                    target_addr = canonical_address_for_row(target_row)
-                    if target_row.get("scope", "private") != "scoped" and target_addr in _hot_addrs():
-                        deduped_hot_keys.append(mem_ref)
-                        continue
+                        # Promote deduplication before reading `.md` when non-scoped entry is already in full hot slice.
+                        target_addr = canonical_address_for_row(target_meta)
+                        if target_meta.get("scope", "private") != "scoped" and target_addr in _hot_addrs():
+                            deduped_hot_keys.append(mem_ref)
+                            continue
+                        target_row, read_err = self.identity._read_single_entry(target_meta["file"], archived=False)
+                        if read_err == "missing":
+                            mem_idx = self.identity.self_heal_memory_index(reason=f"assemble_missing:{mem_ref}")
+                            target_meta, arch_meta = _resolve_indexed_pair(mem_idx, mem_ref)
+                            if arch_meta is not None:
+                                arch_prio = MEMORY_RESOLUTION_PRIORITY.get(
+                                    _norm_memory_scope(arch_meta.get("scope", "private")), 0
+                                )
+                                active_prio = (
+                                    MEMORY_RESOLUTION_PRIORITY.get(
+                                        _norm_memory_scope(target_meta.get("scope", "private")), 0
+                                    )
+                                    if target_meta is not None
+                                    else -1
+                                )
+                                if target_meta is None or arch_prio > active_prio:
+                                    arch_addr = canonical_address_for_row(arch_meta)
+                                    self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
+                                    archived_skips.append({
+                                        "key": mem_ref,
+                                        "nodes": via,
+                                        "address": arch_addr,
+                                        "count": self._archived_skip_counts[arch_addr],
+                                    })
+                                    continue
+                            if target_meta is None:
+                                continue
+                            target_row, read_err = self.identity._read_single_entry(target_meta["file"], archived=False)
+                        if read_err is not None:
+                            raise RuntimeError(f"failed to read memory entry ({read_err})")
+                        if target_row is None:
+                            continue
+                    else:
+                        # Fallback path for mock identities without `.index.json`.
+                        matching_active = [r for r in active_rows if str(r.get("key") or "") == ref_key]
+                        visible_active = [
+                            r for r in matching_active
+                            if _state_mod._entry_visible(
+                                r,
+                                chat=chat,
+                                place=place_id,
+                                private=not is_shared,
+                                allow_cross_project=True,
+                            )
+                        ]
+                        target_row = resolve_memory_ref(mem_ref, visible_active, place=place_id, chat=chat)
+                        matching_arch = [r for r in archived_rows if str(r.get("key") or "") == ref_key]
+                        visible_arch = [
+                            r for r in matching_arch
+                            if _state_mod._entry_visible(
+                                r,
+                                chat=chat,
+                                place=place_id,
+                                private=not is_shared,
+                                allow_cross_project=True,
+                            )
+                        ]
+                        arch_row = resolve_memory_ref(mem_ref, visible_arch, place=place_id, chat=chat)
+                        if arch_row is not None:
+                            arch_prio = MEMORY_RESOLUTION_PRIORITY.get(
+                                _norm_memory_scope(arch_row.get("scope", "private")), 0
+                            )
+                            active_prio = (
+                                MEMORY_RESOLUTION_PRIORITY.get(
+                                    _norm_memory_scope(target_row.get("scope", "private")), 0
+                                )
+                                if target_row is not None
+                                else -1
+                            )
+                            if target_row is None or arch_prio > active_prio:
+                                arch_addr = canonical_address_for_row(arch_row)
+                                self._archived_skip_counts[arch_addr] = self._archived_skip_counts.get(arch_addr, 0) + 1
+                                archived_skips.append({
+                                    "key": mem_ref,
+                                    "nodes": via,
+                                    "address": arch_addr,
+                                    "count": self._archived_skip_counts[arch_addr],
+                                })
+                                continue
+                        if target_row is None:
+                            if read_error_by_file:
+                                for cand_file in _candidate_filenames_for_ref(mem_ref):
+                                    if cand_file in read_error_by_file:
+                                        raise RuntimeError(f"failed to read memory entry ({read_error_by_file[cand_file]})")
+                            continue
+                        target_addr = canonical_address_for_row(target_row)
+                        if target_row.get("scope", "private") != "scoped" and target_addr in _hot_addrs():
+                            deduped_hot_keys.append(mem_ref)
+                            continue
 
                     disp = (_entry_public_text(target_row) or "") if is_shared else str(target_row.get("text") or "")
                     if disp:

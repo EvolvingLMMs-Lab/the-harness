@@ -62,6 +62,7 @@ jobs:
             test_memory_usage_stats \
             test_memory_full_consolidation_deadlock \
             test_memory_blackboard_phase1a \
+            test_memory_blackboard_phase1b \
             test_commons_room_read_position \
             test_handoff_silent_delivery_receipt \
             test_unified_self_last_mile_live_visibility \

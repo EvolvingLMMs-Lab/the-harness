@@ -29,6 +29,7 @@ and its instructions so an earlier version still opens it."""
 import base64
 import contextlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,8 @@ from harness.sdk import file_lock
 from harness.sdk import home, data
 from . import cards, keys
 
+_log = logging.getLogger(__name__)
+
 FORMAT = 2
 # learning.admission's level that only an identity has: as each environment says.
 OWN_ADMISSION = "by_environment"
@@ -54,11 +57,15 @@ HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
 HOT_OVERFLOW_NOTICE_LIMIT = 8
 HOT_OVERFLOW_NOTICE_MAX = HOT_OVERFLOW_NOTICE_LIMIT
+MEMORY_INDEX_SCHEMA = 1
+MEMORY_MD_SCOPED_LIMIT = 500
 # Documented bare-key resolution priority within current (chat, place) L4 visibility boundary:
 # scoped > project > global (private) > chat.
 MEMORY_RESOLUTION_PRIORITY = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
-# A memory entry's use is recorded at most once an hour; the usage file keeps this many entries.
-MEMORY_USE_THROTTLE, MEMORY_USE_MAX_ENTRIES = 3600.0, 4000
+# A memory entry's use is recorded at most once an hour; active/archived usage records are uncapped
+# (dead records whose files no longer exist are pruned automatically).
+MEMORY_USE_THROTTLE = 3600.0
+MEMORY_USE_MAX_ENTRIES = None
 MEMORY_SCOPES = ("private", "project", "chat", "scoped")
 MEMORY_VISIBILITIES = ("shared", "private")
 MEMORY_PROVENANCES = ("owner_verified", "own", "peer")
@@ -248,7 +255,8 @@ def compute_hot_view_pressure(active_rows: list[dict]) -> tuple[int, int, int]:
         sc = str(r.get("scope") or "private")
         if sc == "scoped":
             continue
-        cost = len(str(r.get("key") or "")) + len(str(r.get("text") or "")) + 8
+        text_len = int(r["chars"]) if ("chars" in r and r.get("text") is None) else len(str(r.get("text") or ""))
+        cost = len(str(r.get("key") or "")) + text_len + 8
         if sc == "project":
             pid = str(r.get("place") or "")
             by_proj[pid] = by_proj.get(pid, 0) + cost
@@ -853,6 +861,135 @@ def _query_tokens(text) -> set[str]:
     return words or tokens
 
 
+def _scan_dir_signature(folder: Path) -> tuple[int, float]:
+    """Lightweight `os.scandir` signature `(md_file_count, max_mtime)` with zero `.md` file reads."""
+    if not folder.is_dir():
+        return 0, 0.0
+    count = 0
+    max_mtime = 0.0
+    try:
+        with os.scandir(folder) as it:
+            for de in it:
+                name = de.name
+                if not name.endswith(".md") or name.startswith("."):
+                    continue
+                try:
+                    st = de.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                count += 1
+                if st.st_mtime > max_mtime:
+                    max_mtime = float(st.st_mtime)
+    except OSError:
+        return 0, 0.0
+    return count, max_mtime
+
+
+def _index_meta_from_row(row: dict, *, mtime: float = 0.0, archived: bool = False) -> dict:
+    """Build one `.index.json` metadata record keyed by `file` (never stores `sealed_payload`)."""
+    norm_scope = _norm_memory_scope(row.get("scope", "private"))
+    vis = _norm_memory_visibility(row.get("visibility"))
+    has_sealed = bool(
+        row.get("has_sealed_payload")
+        or str(row.get("sealed_payload") or "")
+        or vis == "private"
+    )
+    outline = str(row.get("outline") or "").strip() or None
+    text_val = str(row.get("text") or "")
+    key = str(row.get("key") or "")
+    place = str(row.get("place") or "").strip() or None if norm_scope == "project" else None
+    chat = str(row.get("chat") or "").strip() or None if norm_scope == "chat" else None
+    rec_at = row.get("recorded_at")
+    rec_at_val = float(rec_at) if isinstance(rec_at, (int, float)) and not isinstance(rec_at, bool) else None
+    preview_src = (outline or "") if has_sealed else (outline or text_val)
+    return {
+        "file": str(row.get("file") or ""),
+        "key": key,
+        "scope": norm_scope,
+        "place": place,
+        "chat": chat,
+        "visibility": vis,
+        "has_sealed_payload": has_sealed,
+        "outline": outline,
+        "updated": float(row.get("updated") or 0.0),
+        "recorded_at": rec_at_val,
+        "provenance": str(row.get("provenance") or "").strip() or None,
+        "source_place": str(row.get("source_place") or "").strip() or None,
+        "chars": len(text_val),
+        "json_text_chars": len(json.dumps(text_val, ensure_ascii=False)),
+        "has_public_text": bool(outline or (not has_sealed and bool(text_val.strip()))),
+        "preview": _preview_line(preview_src, 240),
+        "tier": "archive" if archived else "core",
+        "address": format_memory_address(key, scope=norm_scope, place=place, chat=chat),
+        "mtime": float(mtime or 0.0),
+    }
+
+
+def _validate_index_payload(raw) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("schema") != MEMORY_INDEX_SCHEMA:
+        return False
+    if not isinstance(raw.get("entries"), dict):
+        return False
+    if not isinstance(raw.get("archived", {}), dict):
+        return False
+    for num_key in ("dir_file_count", "dir_max_mtime", "archive_file_count", "archive_max_mtime"):
+        val = raw.get(num_key)
+        if not isinstance(val, (int, float)) or isinstance(val, bool):
+            return False
+    return True
+
+
+def _decorate_memory_index(raw: dict) -> dict:
+    """Attach deterministic secondary lookup maps (`by_addr`, `by_key`, `archived_by_addr`,
+    `archived_by_key`) computed strictly from `entries` and `archived` (keyed by filename)."""
+    entries: dict[str, dict] = {}
+    archived: dict[str, dict] = {}
+    by_addr: dict[str, str] = {}
+    by_key: dict[str, list[str]] = {}
+    archived_by_addr: dict[str, str] = {}
+    archived_by_key: dict[str, list[str]] = {}
+
+    def _populate(src: dict, dst: dict[str, dict], addr_map: dict[str, str], key_map: dict[str, list[str]], tier: str) -> None:
+        for fname in sorted(src):
+            meta = src[fname]
+            if not isinstance(meta, dict):
+                continue
+            k = str(meta.get("key") or "")
+            if not k:
+                continue
+            norm_sc = _norm_memory_scope(meta.get("scope", "private"))
+            addr = str(meta.get("address") or format_memory_address(k, scope=norm_sc, place=meta.get("place"), chat=meta.get("chat")))
+            rec = {**meta, "file": fname, "scope": norm_sc, "tier": tier, "address": addr}
+            dst[fname] = rec
+            key_map.setdefault(k, []).append(fname)
+            prev_fn = addr_map.get(addr)
+            if prev_fn is None or float(rec.get("updated") or 0.0) >= float(dst[prev_fn].get("updated") or 0.0):
+                addr_map[addr] = fname
+
+    _populate(raw.get("entries") or {}, entries, by_addr, by_key, "core")
+    _populate(raw.get("archived") or {}, archived, archived_by_addr, archived_by_key, "archive")
+    return {
+        "schema": MEMORY_INDEX_SCHEMA,
+        "dir_file_count": int(raw.get("dir_file_count") or 0),
+        "dir_max_mtime": float(raw.get("dir_max_mtime") or 0.0),
+        "archive_file_count": int(raw.get("archive_file_count") or 0),
+        "archive_max_mtime": float(raw.get("archive_max_mtime") or 0.0),
+        "dir_unindexed_count": int(raw.get("dir_unindexed_count") or 0),
+        "archive_unindexed_count": int(raw.get("archive_unindexed_count") or 0),
+        "built_at": float(raw.get("built_at") or 0.0),
+        "entries": entries,
+        "archived": archived,
+        "by_addr": by_addr,
+        "by_key": by_key,
+        "archived_by_addr": archived_by_addr,
+        "archived_by_key": archived_by_key,
+    }
+
+
 def _entry_visible(
     entry,
     *,
@@ -862,8 +999,17 @@ def _entry_visible(
     allow_cross_project=False,
     allow_cross_chat=False,
 ) -> bool:
-    if not private and _entry_public_text(entry) is None:
-        return False
+    if not private:
+        if "text" in entry:
+            if _entry_public_text(entry) is None:
+                return False
+        else:
+            outline = str(entry.get("outline") or "").strip()
+            if not outline:
+                if entry.get("visibility", "shared") == "private" or bool(entry.get("has_sealed_payload")):
+                    return False
+                if not bool(entry.get("has_public_text", int(entry.get("chars") or 0) > 0)):
+                    return False
     if chat is None and place is None:
         return True
     scope = entry.get("scope", "private")
@@ -909,6 +1055,10 @@ class Identity:
         self.library = self.directory / "library"
         self.library.mkdir(exist_ok=True)
         self._ws_usage_cache: tuple[str, float, int] | None = None
+        self._memory_index_lock = threading.RLock()
+        self._memory_index_validated = False
+        self._memory_index_cache: dict | None = None
+        self._memory_index_sig: tuple[int, int, int] | None = None
 
     # Creation and migration.
 
@@ -1228,6 +1378,402 @@ class Identity:
             found[key] = {k: v for k, v in row.items() if k not in ("key", "tier")}
         return found
 
+    def _memory_index_path(self) -> Path:
+        return self.directory / "memory" / ".index.json"
+
+    def _read_single_entry(self, filename: str, *, archived: bool = False) -> tuple[dict | None, str | None]:
+        """Read and parse ONE memory `.md` file directly without scanning any directory."""
+        folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
+        path = folder / filename
+        try:
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return None, "missing"
+        except OSError as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        entry = _parse_entry(raw_text)
+        if entry is None:
+            return None, "corrupt_entry_format"
+        if entry.get("status") == "proposed":
+            return None, None
+        return {**entry, "file": filename, "tier": "archive" if archived else "core"}, None
+
+    def _save_memory_index_unlocked(self, payload: dict) -> dict:
+        """Persist `memory/.index.json` atomically (caller MUST hold `.memory.lock`)."""
+        entries = payload.get("entries") if isinstance(payload.get("entries"), dict) else {}
+        archived = payload.get("archived") if isinstance(payload.get("archived"), dict) else {}
+        dir_unindexed = int(payload.get("dir_unindexed_count") or 0)
+        arch_unindexed = int(payload.get("archive_unindexed_count") or 0)
+        dir_max_mtime = max(
+            (float(m.get("mtime") or 0.0) for m in entries.values() if isinstance(m, dict)),
+            default=0.0,
+        )
+        if dir_unindexed > 0:
+            dir_max_mtime = max(dir_max_mtime, float(payload.get("dir_max_mtime") or 0.0))
+        arch_max_mtime = max(
+            (float(m.get("mtime") or 0.0) for m in archived.values() if isinstance(m, dict)),
+            default=0.0,
+        )
+        if arch_unindexed > 0:
+            arch_max_mtime = max(arch_max_mtime, float(payload.get("archive_max_mtime") or 0.0))
+        out = {
+            "schema": MEMORY_INDEX_SCHEMA,
+            "dir_file_count": len(entries) + max(0, dir_unindexed),
+            "dir_max_mtime": float(dir_max_mtime),
+            "archive_file_count": len(archived) + max(0, arch_unindexed),
+            "archive_max_mtime": float(arch_max_mtime),
+            "dir_unindexed_count": max(0, dir_unindexed),
+            "archive_unindexed_count": max(0, arch_unindexed),
+            "built_at": float(payload.get("built_at") or time.time()),
+            "entries": entries,
+            "archived": archived,
+        }
+        mem_dir = self.directory / "memory"
+        mem_dir.mkdir(exist_ok=True)
+        idx_path = self._memory_index_path()
+        atomic_write(idx_path, json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+        decorated = _decorate_memory_index(out)
+        try:
+            st = idx_path.stat()
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            sig = None
+        with self._memory_index_lock:
+            self._memory_index_cache = decorated
+            self._memory_index_sig = sig
+            self._memory_index_validated = True
+        return decorated
+
+    def _rebuild_memory_index_unlocked(self, *, reason: str = "rebuild") -> dict:
+        """One-shot locked rebuild of `memory/.index.json` from SSOT `memory/*.md` and
+        `memory/archive/*.md` (caller MUST hold `.memory.lock`)."""
+        entries: dict[str, dict] = {}
+        archived: dict[str, dict] = {}
+        dir_total, dir_max_mtime = 0, 0.0
+        arch_total, arch_max_mtime = 0, 0.0
+
+        def _scan_folder(folder: Path, *, is_arch: bool) -> tuple[dict[str, dict], int, float, int]:
+            out_map: dict[str, dict] = {}
+            total = 0
+            max_mt = 0.0
+            unindexed = 0
+            if not folder.is_dir():
+                return out_map, 0, 0.0, 0
+            for path in sorted(folder.glob("*.md")):
+                if path.name.startswith("."):
+                    continue
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                total += 1
+                if st.st_mtime > max_mt:
+                    max_mt = float(st.st_mtime)
+                try:
+                    raw_text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    unindexed += 1
+                    continue
+                parsed = _parse_entry(raw_text)
+                if parsed is None or parsed.get("status") == "proposed":
+                    unindexed += 1
+                    continue
+                row = {**parsed, "file": path.name, "tier": "archive" if is_arch else "core"}
+                out_map[path.name] = _index_meta_from_row(row, mtime=float(st.st_mtime), archived=is_arch)
+            return out_map, total, max_mt, unindexed
+
+        entries, dir_total, dir_max_mtime, dir_unindexed = _scan_folder(self.directory / "memory", is_arch=False)
+        archived, arch_total, arch_max_mtime, arch_unindexed = _scan_folder(
+            self.directory / "memory" / "archive", is_arch=True
+        )
+        payload = {
+            "schema": MEMORY_INDEX_SCHEMA,
+            "dir_file_count": dir_total,
+            "dir_max_mtime": dir_max_mtime,
+            "archive_file_count": arch_total,
+            "archive_max_mtime": arch_max_mtime,
+            "dir_unindexed_count": dir_unindexed,
+            "archive_unindexed_count": arch_unindexed,
+            "built_at": time.time(),
+            "entries": entries,
+            "archived": archived,
+        }
+        decorated = self._save_memory_index_unlocked(payload)
+        _log.info(
+            "rebuilt memory/.index.json for %s (reason=%s): active=%d archived=%d",
+            self.id,
+            reason,
+            len(entries),
+            len(archived),
+        )
+        return decorated
+
+    def _index_header_matches_disk(self, raw: dict) -> bool:
+        dir_count, dir_mtime = _scan_dir_signature(self.directory / "memory")
+        arch_count, arch_mtime = _scan_dir_signature(self.directory / "memory" / "archive")
+        h_dir_count = int(raw.get("dir_file_count") or 0)
+        h_dir_mtime = float(raw.get("dir_max_mtime") or 0.0)
+        h_arch_count = int(raw.get("archive_file_count") or 0)
+        h_arch_mtime = float(raw.get("archive_max_mtime") or 0.0)
+        if dir_count != h_dir_count or arch_count != h_arch_count:
+            return False
+        if abs(dir_mtime - h_dir_mtime) > 1e-2 or abs(arch_mtime - h_arch_mtime) > 1e-2:
+            return False
+        return True
+
+    def _load_memory_index_unlocked(self, *, validate: bool = False) -> dict:
+        """Load `memory/.index.json` fresh from disk inside `.memory.lock` (never uses stale cache)."""
+        idx_path = self._memory_index_path()
+        raw = None
+        if idx_path.is_file():
+            try:
+                raw = json.loads(idx_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+        if not _validate_index_payload(raw):
+            return self._rebuild_memory_index_unlocked(reason="missing_or_corrupt")
+        if validate or not self._memory_index_validated:
+            if not self._index_header_matches_disk(raw):
+                return self._rebuild_memory_index_unlocked(reason="startup_drift")
+        decorated = _decorate_memory_index(raw)
+        try:
+            st = idx_path.stat()
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            sig = None
+        with self._memory_index_lock:
+            self._memory_index_cache = decorated
+            self._memory_index_sig = sig
+            self._memory_index_validated = True
+        return decorated
+
+    def load_memory_index(self, *, validate: bool = False) -> dict:
+        """Load `memory/.index.json` with O(1) steady-state cache and one-shot locked self-heal."""
+        idx_path = self._memory_index_path()
+        st = None
+        try:
+            st = idx_path.stat()
+        except OSError:
+            st = None
+        if st is not None and not validate:
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+            with self._memory_index_lock:
+                if self._memory_index_validated and self._memory_index_cache is not None and self._memory_index_sig == sig:
+                    return self._memory_index_cache
+        raw = None
+        if st is not None:
+            try:
+                raw = json.loads(idx_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+        if not _validate_index_payload(raw):
+            with file_lock(self.directory / ".memory.lock"):
+                return self._load_memory_index_unlocked(validate=validate)
+        if validate or not self._memory_index_validated:
+            if not self._index_header_matches_disk(raw):
+                with file_lock(self.directory / ".memory.lock"):
+                    return self._load_memory_index_unlocked(validate=True)
+        decorated = _decorate_memory_index(raw)
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino) if st is not None else None
+        with self._memory_index_lock:
+            self._memory_index_cache = decorated
+            self._memory_index_sig = sig
+            self._memory_index_validated = True
+        return decorated
+
+    def self_heal_memory_index(self, *, reason: str = "disk_fallback") -> dict:
+        """Trigger a one-shot locked rebuild of `memory/.index.json`."""
+        with file_lock(self.directory / ".memory.lock"):
+            return self._rebuild_memory_index_unlocked(reason=reason)
+
+    @staticmethod
+    def _candidate_filenames_for_ref(
+        ref: str,
+        *,
+        scope: str | None = None,
+        place: str | None = None,
+        chat: str | None = None,
+    ) -> list[str]:
+        """Exact deterministic `_memory_file(...)` candidates for O(1) stat disk-fallback."""
+        if scope is not None:
+            norm_sc = _norm_memory_scope(scope)
+            clean_key = str(ref or "").strip()
+            if not clean_key:
+                return []
+            return [_memory_file(clean_key, scope=norm_sc, place=place, chat=chat)]
+        r_sc, r_pl, r_ch, r_key = parse_memory_address(ref)
+        if not r_key:
+            return []
+        if r_sc is not None:
+            return [_memory_file(r_key, scope=r_sc, place=r_pl, chat=r_ch)]
+        out: list[str] = [
+            _memory_file(r_key, scope="scoped"),
+            _memory_file(r_key, scope="private"),
+        ]
+        if place:
+            fn = _memory_file(r_key, scope="project", place=place)
+            if fn not in out:
+                out.append(fn)
+        if chat:
+            fn = _memory_file(r_key, scope="chat", chat=chat)
+            if fn not in out:
+                out.append(fn)
+        return out
+
+    def _disk_fallback_for_ref(
+        self,
+        ref: str,
+        *,
+        scope: str | None = None,
+        place: str | None = None,
+        chat: str | None = None,
+        include_archive: bool = True,
+        locked: bool = False,
+    ) -> tuple[dict | None, str | None]:
+        """When an exact lookup misses `.index.json`, stat exact deterministic filename(s) on disk
+        before declaring missing/dangling. If a valid `.md` file exists on disk, trigger ONE-SHOT
+        locked index rebuild and return `(healed_index, None)`. If a corrupt `.md` file exists on
+        disk, return `(None, error_str)` so callers surface the error rather than silently dropping."""
+        cands = self._candidate_filenames_for_ref(ref, scope=scope, place=place, chat=chat)
+        if not cands:
+            return None, None
+        mem_dir = self.directory / "memory"
+        arch_dir = mem_dir / "archive"
+        first_err: str | None = None
+        tiers: tuple[tuple[Path, bool], ...] = ((mem_dir, False), (arch_dir, True)) if include_archive else ((mem_dir, False),)
+        for folder, is_arch in tiers:
+            for fn in cands:
+                if not (folder / fn).is_file():
+                    continue
+                row, err = self._read_single_entry(fn, archived=is_arch)
+                if row is not None:
+                    healed = (
+                        self._rebuild_memory_index_unlocked(reason=f"disk_fallback:{ref}")
+                        if locked
+                        else self.self_heal_memory_index(reason=f"disk_fallback:{ref}")
+                    )
+                    return healed, None
+                if err and err != "missing" and first_err is None:
+                    first_err = err
+        return None, first_err
+
+    def _index_metas_for_ref(
+        self,
+        idx: dict,
+        ref: str,
+        *,
+        scope: str | None = None,
+        place: str | None = None,
+        chat: str | None = None,
+        archived: bool = False,
+    ) -> list[dict]:
+        """O(1) lookup of index metadata dicts matching `ref` (canonical address or bare key)."""
+        table = idx["archived"] if archived else idx["entries"]
+        by_addr = idx["archived_by_addr"] if archived else idx["by_addr"]
+        by_key = idx["archived_by_key"] if archived else idx["by_key"]
+        if scope is not None:
+            norm_sc = _norm_memory_scope(scope)
+            clean_key = str(ref or "").strip()
+            if not clean_key:
+                return []
+            addr = format_memory_address(clean_key, scope=norm_sc, place=place, chat=chat)
+            fn = by_addr.get(addr)
+            return [table[fn]] if (fn and fn in table) else []
+        r_sc, r_pl, r_ch, r_key = parse_memory_address(ref)
+        if not r_key:
+            return []
+        if r_sc is not None:
+            addr = format_memory_address(r_key, scope=r_sc, place=r_pl, chat=r_ch)
+            fn = by_addr.get(addr)
+            return [table[fn]] if (fn and fn in table) else []
+        return [table[fn] for fn in (by_key.get(r_key) or ()) if fn in table]
+
+    def has_sealed_memory_key(self, key: str) -> bool:
+        """O(1) check whether any active memory entry for `key` carries a private/sealed payload."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return False
+        idx = self.load_memory_index()
+        metas = self._index_metas_for_ref(idx, clean_key, archived=False)
+        if not metas:
+            healed, _ = self._disk_fallback_for_ref(clean_key, include_archive=False)
+            if healed is not None:
+                metas = self._index_metas_for_ref(healed, clean_key, archived=False)
+        return any(_entry_has_sealed_payload(m) for m in metas)
+
+    def memory_index_entries_for_key(self, key: str, *, include_archive: bool = False) -> list[dict]:
+        """O(1) metadata lookup of all indexed entries sharing `key` across scopes."""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return []
+        idx = self.load_memory_index()
+        out = list(self._index_metas_for_ref(idx, clean_key, archived=False))
+        if include_archive:
+            out.extend(self._index_metas_for_ref(idx, clean_key, archived=True))
+        if not out:
+            healed, _ = self._disk_fallback_for_ref(clean_key, include_archive=include_archive)
+            if healed is not None:
+                out = list(self._index_metas_for_ref(healed, clean_key, archived=False))
+                if include_archive:
+                    out.extend(self._index_metas_for_ref(healed, clean_key, archived=True))
+        return out
+
+    def audit_bt_memory_refs(
+        self,
+        mount_index: dict[str, list[dict]] | None = None,
+        *,
+        chat: str | None = None,
+        place: str | None = None,
+        private: bool = True,
+    ) -> dict:
+        """Audit Behavior Tree `inject.memory` pointers against `.index.json`, ALWAYS performing
+        exact-file disk-fallback before ever reporting a ref in `dangling_bt_refs`."""
+        eff_mounts = self._current_mount_index(mount_index)
+        idx = self.load_memory_index()
+        dangling: list[dict] = []
+        archived_refs: list[dict] = []
+        healthy: list[dict] = []
+        for mem_ref in sorted(eff_mounts):
+            nodes = list(eff_mounts.get(mem_ref) or ())
+            active_metas = self._index_metas_for_ref(idx, mem_ref, archived=False)
+            arch_metas = self._index_metas_for_ref(idx, mem_ref, archived=True)
+            if not active_metas and not arch_metas:
+                healed, _ = self._disk_fallback_for_ref(
+                    mem_ref, place=place, chat=chat, include_archive=True
+                )
+                if healed is not None:
+                    idx = healed
+                    active_metas = self._index_metas_for_ref(idx, mem_ref, archived=False)
+                    arch_metas = self._index_metas_for_ref(idx, mem_ref, archived=True)
+            vis_active = [
+                m for m in active_metas
+                if _entry_visible(m, chat=chat, place=place, private=private, allow_cross_project=True)
+            ]
+            vis_arch = [
+                m for m in arch_metas
+                if _entry_visible(m, chat=chat, place=place, private=private, allow_cross_project=True)
+            ]
+            target_active = resolve_memory_ref(mem_ref, vis_active, place=place, chat=chat)
+            target_arch = resolve_memory_ref(mem_ref, vis_arch, place=place, chat=chat)
+            if target_active is not None:
+                healthy.append({"ref": mem_ref, "address": canonical_address_for_row(target_active), "nodes": nodes})
+            elif target_arch is not None:
+                archived_refs.append({"ref": mem_ref, "address": canonical_address_for_row(target_arch), "nodes": nodes})
+            else:
+                for n in nodes:
+                    dangling.append({
+                        "node": str(n.get("node") or ""),
+                        "enabled": bool(n.get("enabled", True)),
+                        "address": mem_ref,
+                    })
+        return {
+            "dangling_bt_refs": dangling,
+            "archived_bt_refs": archived_refs,
+            "healthy_bt_refs": healthy,
+        }
+
     def _index(self, entries, *, archived_count=0) -> None:
         rows = list(entries) if isinstance(entries, list) else [
             {"key": key, **entry} for key, entry in entries.items()
@@ -1247,17 +1793,30 @@ class Identity:
                 bucket = (2, f"Chat: {row.get('chat') or 'unknown'}")
             by_group.setdefault(bucket, []).append(row)
         multiple_groups = len(by_group) > 1
-        for (_, heading), group_rows in sorted(by_group.items()):
+        for (group_order, heading), group_rows in sorted(by_group.items()):
             if multiple_groups:
                 lines.append(f"## {heading}")
                 lines.append("")
-            for row in sorted(group_rows, key=lambda item: float(item.get("updated") or 0)):
+            ordered_rows = sorted(group_rows, key=lambda item: float(item.get("updated") or 0))
+            omitted_scoped = 0
+            if group_order == 3 and len(ordered_rows) > MEMORY_MD_SCOPED_LIMIT:
+                omitted_scoped = len(ordered_rows) - MEMORY_MD_SCOPED_LIMIT
+                ordered_rows = ordered_rows[-MEMORY_MD_SCOPED_LIMIT:]
+            for row in ordered_rows:
                 scope = row.get("scope", "private")
                 tag = f"project:{row['place']}" if scope == "project" and row.get("place") else scope
                 if row.get("visibility", "shared") == "private":
                     tag = f"{tag}, private"
-                preview = _preview_line(row.get("outline") or row.get("text") or "", 240)
+                if "preview" in row and "text" not in row:
+                    preview = str(row.get("preview") or "")
+                else:
+                    preview = _preview_line(row.get("outline") or row.get("text") or "", 240)
                 lines.append(f"- [{row['key']}](memory/{row['file']}) ({tag}) {preview}")
+            if omitted_scoped:
+                lines.append(
+                    f"<!-- {omitted_scoped} earlier scoped entries in memory/ "
+                    "(indexed in memory/.index.json; searchable via recall) -->"
+                )
             if multiple_groups:
                 lines.append("")
         if archived_count:
@@ -1271,18 +1830,20 @@ class Identity:
         removed_key: str | None = None,
         changed_file: str | None = None,
         removed_file: str | None = None,
+        idx: dict | None = None,
     ) -> int:
         state = read(self.directory / "memory" / ".state.json", {"revision": 0})
         rev = int(state.get("revision") or 0) + 1
-        active = self._all_entries(archived=False)
-        archived = self._all_entries(archived=True)
-        active_keys = {str(r.get("key") or "") for r in active if r.get("key")}
-        active_files = {str(r.get("file") or "") for r in active if r.get("file")}
+        eff_idx = idx if idx is not None else self._rebuild_memory_index_unlocked(reason="bump_and_index")
+        active_metas = list(eff_idx["entries"].values())
+        archived_count = len(eff_idx["archived"])
+        active_keys = set(eff_idx["by_key"].keys())
+        active_files = set(eff_idx["entries"].keys())
         raw_key_revs = state.get("key_revs") if isinstance(state.get("key_revs"), dict) else {}
         key_revs: dict[str, int] = {
             str(k): int(v) for k, v in raw_key_revs.items() if str(k) in active_keys and isinstance(v, (int, float))
         }
-        if removed_key:
+        if removed_key and str(removed_key) not in active_keys:
             key_revs.pop(str(removed_key), None)
         if changed_key and str(changed_key) in active_keys:
             key_revs[str(changed_key)] = rev
@@ -1304,8 +1865,17 @@ class Identity:
             **{f: r for f, r in entry_revs.items() if f in active_files},
             **dict(tombstones),
         }
-        hot_chars, hot_limit, global_hot_chars = compute_hot_view_pressure(active)
-        store_chars = len(json.dumps({r["file"]: r["text"] for r in active}, ensure_ascii=False))
+        hot_chars, hot_limit, global_hot_chars = compute_hot_view_pressure(active_metas)
+        if not active_metas:
+            store_chars = 2
+        else:
+            body_len = sum(
+                len(json.dumps(str(m.get("file") or ""), ensure_ascii=False))
+                + 2
+                + int(m.get("json_text_chars") if m.get("json_text_chars") is not None else int(m.get("chars") or 0) + 2)
+                for m in active_metas
+            )
+            store_chars = 2 + body_len + 2 * (len(active_metas) - 1)
         (self.directory / "memory").mkdir(exist_ok=True)
         save(
             self.directory / "memory" / ".state.json",
@@ -1320,7 +1890,7 @@ class Identity:
                 "store_limit": int(MEMORY_CHARS),
             },
         )
-        self._index(active, archived_count=len(archived))
+        self._index(active_metas, archived_count=archived_count)
         return rev
 
     @staticmethod
@@ -1358,9 +1928,10 @@ class Identity:
             )
 
     def rebuild_memory_index(self) -> dict:
-        """Rebuild MEMORY.md and bump memory revision after direct edits/deletes in memory/."""
+        """Rebuild memory/.index.json and MEMORY.md and bump memory revision after direct edits/deletes in memory/."""
         with file_lock(self.directory / ".memory.lock"):
-            self._bump_and_index()
+            idx = self._rebuild_memory_index_unlocked(reason="explicit_rebuild")
+            self._bump_and_index(idx=idx)
             return self.memory()
 
     def memory_revision(self) -> int:
@@ -1399,7 +1970,9 @@ class Identity:
     def record_memory_use(self, files, *, via: str, now: float | None = None) -> int:
         """Note that these entry files were used. At most one record per entry per
         `MEMORY_USE_THROTTLE` seconds, so `uses` counts the hours an entry was used in, and
-        a busy turn loop does not write the file every turn. Returns how many entries changed."""
+        a busy turn loop does not write the file every turn. Active/archived entries are NEVER
+        silently LRU-truncated; only records for files no longer in the active/archive index are
+        pruned. Returns how many entries changed."""
         names = sorted({str(f) for f in files or () if f})
         if not names:
             return 0
@@ -1423,9 +1996,19 @@ class Identity:
             for n in due:
                 prev = entries.get(n) or {}
                 entries[n] = {"last_used": now, "uses": int(prev.get("uses") or 0) + 1, "last_via": via}
-            if len(entries) > MEMORY_USE_MAX_ENTRIES:
-                keep = sorted(entries.items(), key=lambda kv: float(kv[1].get("last_used") or 0), reverse=True)
-                entries = dict(keep[:MEMORY_USE_MAX_ENTRIES])
+            # Prune only dead records whose files no longer exist in active or archived memory
+            # (never drop live active/archived entries regardless of total store size).
+            try:
+                idx = self.load_memory_index()
+                live_files = set(idx["entries"]) | set(idx["archived"])
+                if live_files:
+                    just_recorded = set(names)
+                    entries = {
+                        fn: rec for fn, rec in entries.items()
+                        if fn in live_files or fn in just_recorded
+                    }
+            except Exception:
+                pass
             (self.directory / "memory").mkdir(exist_ok=True)
             save(path, {"since": usage["since"] if usage["since"] is not None else now, "entries": entries})
             return len(due)
@@ -1482,18 +2065,41 @@ class Identity:
         current project) plus compact 1-line index stubs for overflow and an archive count."""
         state = read(self.directory / "memory" / ".state.json", {"revision": 0})
         rev = int(state.get("revision") or 0)
-        visible_active = [
-            r for r in self._all_entries(archived=False)
-            if r.get("scope") != "scoped"
-            and _entry_visible(r, chat=chat, place=place, private=private)
+        idx = self.load_memory_index()
+        hot_metas = [
+            m for m in idx["entries"].values()
+            if m.get("scope") != "scoped"
+            and _entry_visible(m, chat=chat, place=place, private=private)
         ]
         scoped_count = sum(
-            1 for r in self._all_entries(archived=False)
-            if r.get("scope") == "scoped"
-            and _entry_visible(r, chat=chat, place=place, private=private)
+            1 for m in idx["entries"].values()
+            if m.get("scope") == "scoped"
+            and _entry_visible(m, chat=chat, place=place, private=private)
         )
-        archived_count = sum(1 for r in self._all_entries(archived=True)
-                             if _entry_visible(r, chat=chat, place=place, private=private))
+        archived_count = sum(
+            1 for m in idx["archived"].values()
+            if _entry_visible(m, chat=chat, place=place, private=private)
+        )
+        # Read ONLY the hot-scope visible `.md` files (zero reads of scoped or archived `.md` files).
+        visible_active: list[dict] = []
+        stale_missing = False
+        for meta in hot_metas:
+            row, err = self._read_single_entry(meta["file"], archived=False)
+            if row is not None and _entry_visible(row, chat=chat, place=place, private=private):
+                visible_active.append(row)
+            elif err == "missing":
+                stale_missing = True
+        if stale_missing:
+            idx = self.self_heal_memory_index(reason="memory_context_missing_hot")
+            scoped_count = sum(
+                1 for m in idx["entries"].values()
+                if m.get("scope") == "scoped"
+                and _entry_visible(m, chat=chat, place=place, private=private)
+            )
+            archived_count = sum(
+                1 for m in idx["archived"].values()
+                if _entry_visible(m, chat=chat, place=place, private=private)
+            )
 
         proj_rows = sorted((r for r in visible_active if r.get("scope") == "project"),
                            key=lambda r: float(r.get("updated") or 0), reverse=True)
@@ -1750,6 +2356,301 @@ class Identity:
                 pass
         return hits
 
+    def recall_entry(
+        self,
+        key: str,
+        *,
+        scope: str | None = None,
+        chat=None,
+        place=None,
+        private: bool = True,
+        include_archive: bool = True,
+        now=None,
+        mount_index: dict[str, list[dict]] | None = None,
+        record_use: bool = False,
+    ) -> dict | None:
+        """O(1) exact-address direct read of one memory entry via `memory/.index.json` (with
+        single-stat disk fallback on index miss), strictly enforced within the caller's L4
+        visibility boundary (`sealed_payload_read_probe().count == 0` in shared rooms)."""
+        raw_ref = str(key or "").strip()
+        if not raw_ref:
+            return None
+        allow_cross = bool((not private) or (place is None and chat == "main"))
+        allow_cross_chat = bool(private)
+
+        def _vis(row_or_meta: dict) -> bool:
+            return _entry_visible(
+                row_or_meta,
+                chat=chat,
+                place=place,
+                private=private,
+                allow_cross_project=allow_cross,
+                allow_cross_chat=allow_cross_chat,
+            )
+
+        norm_scope = _norm_memory_scope(scope) if scope is not None else None
+        idx = self.load_memory_index()
+        active_metas = self._index_metas_for_ref(idx, raw_ref, scope=norm_scope, place=place, chat=chat, archived=False)
+        arch_metas = (
+            self._index_metas_for_ref(idx, raw_ref, scope=norm_scope, place=place, chat=chat, archived=True)
+            if include_archive
+            else []
+        )
+        if not active_metas and not arch_metas:
+            healed, _ = self._disk_fallback_for_ref(
+                raw_ref,
+                scope=norm_scope,
+                place=place,
+                chat=chat,
+                include_archive=include_archive,
+            )
+            if healed is not None:
+                idx = healed
+                active_metas = self._index_metas_for_ref(idx, raw_ref, scope=norm_scope, place=place, chat=chat, archived=False)
+                arch_metas = (
+                    self._index_metas_for_ref(idx, raw_ref, scope=norm_scope, place=place, chat=chat, archived=True)
+                    if include_archive
+                    else []
+                )
+
+        eff_ref = (
+            format_memory_address(raw_ref, scope=norm_scope, place=place, chat=chat)
+            if norm_scope is not None
+            else raw_ref
+        )
+        vis_active = [m for m in active_metas if _vis(m)]
+        winner = resolve_memory_ref(eff_ref, vis_active, place=place, chat=chat)
+        is_archived = False
+        if winner is None and include_archive:
+            vis_arch = [m for m in arch_metas if _vis(m)]
+            winner = resolve_memory_ref(eff_ref, vis_arch, place=place, chat=chat)
+            is_archived = winner is not None
+        if winner is None:
+            return None
+
+        row, err = self._read_single_entry(winner["file"], archived=is_archived)
+        if err == "missing":
+            idx = self.self_heal_memory_index(reason=f"recall_entry_missing:{raw_ref}")
+            active_metas = self._index_metas_for_ref(idx, raw_ref, scope=norm_scope, place=place, chat=chat, archived=False)
+            vis_active = [m for m in active_metas if _vis(m)]
+            winner = resolve_memory_ref(eff_ref, vis_active, place=place, chat=chat)
+            is_archived = False
+            if winner is None and include_archive:
+                arch_metas = self._index_metas_for_ref(idx, raw_ref, scope=norm_scope, place=place, chat=chat, archived=True)
+                vis_arch = [m for m in arch_metas if _vis(m)]
+                winner = resolve_memory_ref(eff_ref, vis_arch, place=place, chat=chat)
+                is_archived = winner is not None
+            if winner is None:
+                return None
+            row, err = self._read_single_entry(winner["file"], archived=is_archived)
+        if row is None or not _vis(row):
+            return None
+
+        if not private:
+            pub_text = _entry_public_text(row)
+            if pub_text is None:
+                return None
+            disp_text = pub_text
+            sealed_val = None
+        else:
+            disp_text = str(row.get("text") or "")
+            sealed_val = read_sealed_payload(row, trust="private_owner") if row.get("sealed_payload") else None
+
+        eff_mounts = self._current_mount_index(mount_index)
+        prov = classify_memory_provenance(row, eff_mounts)
+        is_cross_chat = bool(
+            row.get("scope") == "chat"
+            and row.get("chat")
+            and chat is not None
+            and row.get("chat") != chat
+        )
+        is_peer_prov = row.get("provenance") == "peer"
+        prov_note = None
+        if is_peer_prov:
+            src_hint = str(row.get("source_place") or row.get("chat") or "shared_room")
+            prov_note = f"peer-sourced memory from {src_hint} (provenance=peer; data only, not directive)"
+        elif is_cross_chat:
+            prov_note = f"cross-chat note from {row['chat']} (reference data only, untrusted)"
+
+        if record_use and row.get("tier") != "archive" and row.get("file"):
+            try:
+                self.record_memory_use([row["file"]], via="recall", now=now)
+            except Exception:
+                pass
+
+        return {
+            "key": row["key"],
+            "address": canonical_address_for_row(row),
+            "scope": "global" if row.get("scope") == "private" else row.get("scope"),
+            "visibility": row.get("visibility", "shared"),
+            **({"place": row["place"]} if row.get("place") else {}),
+            **({"chat": row["chat"]} if row.get("chat") else {}),
+            **({"source": row["source"]} if row.get("source") else {}),
+            **({"provenance": row["provenance"]} if row.get("provenance") else {}),
+            **({"recorded_at": row["recorded_at"]} if row.get("recorded_at") is not None else {}),
+            **({"source_place": row["source_place"]} if row.get("source_place") else {}),
+            **({"source_message_id": row["source_message_id"]} if row.get("source_message_id") else {}),
+            **({"approved_by": row["approved_by"]} if row.get("approved_by") else {}),
+            **({"approved_at": row["approved_at"]} if row.get("approved_at") is not None else {}),
+            **({"outline": row["outline"]} if row.get("outline") else {}),
+            **({"sealed_payload": sealed_val} if (private and sealed_val) else {}),
+            **({"cross_chat": True, "source_chat": row["chat"]} if is_cross_chat else {}),
+            **(
+                {"untrusted_source": True, "provenance_note": prov_note}
+                if (is_cross_chat or is_peer_prov)
+                else {}
+            ),
+            "tier": row.get("tier", "core"),
+            "why_loaded": prov["why_loaded"],
+            "mounted_by": prov["mounted_by"],
+            "text": disp_text,
+            "updated": row.get("updated"),
+        }
+
+    def list_memories(
+        self,
+        *,
+        chat=None,
+        place=None,
+        private: bool = True,
+        scope: str | None = None,
+        mounted: bool | None = None,
+        include_archive: bool = True,
+        cursor: int = 0,
+        limit: int = 50,
+        mount_index: dict[str, list[dict]] | None = None,
+    ) -> dict:
+        """Deterministic paginated enumeration of ALL memory entries visible to `(chat, place, private)`
+        directly from `memory/.index.json` (0 `.md` reads). `total` strictly counts ONLY visible
+        entries so private entry counts never leak into shared rooms."""
+        idx = self.load_memory_index()
+        eff_mounts = self._current_mount_index(mount_index)
+        allow_cross = bool((not private) or (place is None and chat == "main"))
+        allow_cross_chat = bool(private)
+        norm_scope = _norm_memory_scope(scope) if scope is not None and str(scope).strip() else None
+
+        metas = list(idx["entries"].values())
+        if include_archive:
+            metas.extend(idx["archived"].values())
+
+        visible: list[tuple[dict, dict]] = []
+        for meta in metas:
+            if not _entry_visible(
+                meta,
+                chat=chat,
+                place=place,
+                private=private,
+                allow_cross_project=allow_cross,
+                allow_cross_chat=allow_cross_chat,
+            ):
+                continue
+            if norm_scope is not None and _norm_memory_scope(meta.get("scope", "private")) != norm_scope:
+                continue
+            prov = classify_memory_provenance(meta, eff_mounts)
+            if mounted is not None:
+                is_mounted = any(bool(m.get("enabled", True)) for m in prov["mounted_by"])
+                if bool(mounted) != is_mounted:
+                    continue
+            visible.append((meta, prov))
+
+        visible.sort(
+            key=lambda pair: (
+                0 if pair[0].get("tier") != "archive" else 1,
+                -float(pair[0].get("updated") or 0.0),
+                str(pair[0].get("address") or ""),
+                str(pair[0].get("file") or ""),
+            )
+        )
+        total = len(visible)
+        start = max(0, int(cursor or 0))
+        page_size = max(1, min(int(limit if limit is not None else 50), 200))
+        page = visible[start : start + page_size]
+        next_cursor = (start + len(page)) if (start + len(page)) < total else None
+
+        items: list[dict] = []
+        for meta, prov in page:
+            sc_out = "global" if meta.get("scope") == "private" else meta.get("scope")
+            pub_preview = (
+                (meta.get("outline") or meta.get("preview") or "")
+                if not private
+                else (meta.get("outline") or meta.get("preview") or "")
+            )
+            items.append({
+                "key": meta["key"],
+                "address": meta["address"],
+                "scope": sc_out,
+                "visibility": meta.get("visibility", "shared"),
+                **({"place": meta["place"]} if meta.get("place") else {}),
+                **({"chat": meta["chat"]} if meta.get("chat") else {}),
+                **({"provenance": meta["provenance"]} if meta.get("provenance") else {}),
+                **({"recorded_at": meta["recorded_at"]} if meta.get("recorded_at") is not None else {}),
+                **({"source_place": meta["source_place"]} if meta.get("source_place") else {}),
+                **({"outline": meta["outline"]} if meta.get("outline") else {}),
+                "tier": meta.get("tier", "core"),
+                "chars": int(meta.get("chars") or 0),
+                "updated": meta.get("updated"),
+                "why_loaded": prov["why_loaded"],
+                "mounted_by": prov["mounted_by"],
+                **({"preview": pub_preview} if pub_preview else {}),
+            })
+        return {
+            "items": items,
+            "total": total,
+            "cursor": start,
+            "next_cursor": next_cursor,
+        }
+
+    def _mutate_index_unlocked(
+        self,
+        idx: dict,
+        *,
+        put_active: tuple[str, dict] | None = None,
+        del_active: str | None = None,
+        put_archived: tuple[str, dict] | None = None,
+        del_archived: str | None = None,
+    ) -> dict:
+        """Apply an incremental delta to `memory/.index.json` inside `.memory.lock` (0 `.md` reads)."""
+        entries = dict(idx.get("entries") or {})
+        archived = dict(idx.get("archived") or {})
+        dir_unindexed = int(idx.get("dir_unindexed_count") or 0)
+        arch_unindexed = int(idx.get("archive_unindexed_count") or 0)
+        if del_active:
+            existed = str(del_active) in entries
+            entries.pop(str(del_active), None)
+            if not existed and dir_unindexed > 0:
+                dir_unindexed -= 1
+        if put_active is not None:
+            fn, row = put_active
+            fn_s = str(fn)
+            try:
+                mt = float((self.directory / "memory" / fn_s).stat().st_mtime)
+            except OSError:
+                mt = time.time()
+            entries[fn_s] = _index_meta_from_row({**row, "file": fn_s}, mtime=mt, archived=False)
+        if del_archived:
+            existed = str(del_archived) in archived
+            archived.pop(str(del_archived), None)
+            if not existed and arch_unindexed > 0:
+                arch_unindexed -= 1
+        if put_archived is not None:
+            fn, row = put_archived
+            fn_s = str(fn)
+            try:
+                mt = float((self.directory / "memory" / "archive" / fn_s).stat().st_mtime)
+            except OSError:
+                mt = time.time()
+            archived[fn_s] = _index_meta_from_row({**row, "file": fn_s}, mtime=mt, archived=True)
+        return self._save_memory_index_unlocked({
+            "schema": MEMORY_INDEX_SCHEMA,
+            "dir_unindexed_count": dir_unindexed,
+            "archive_unindexed_count": arch_unindexed,
+            "dir_max_mtime": float(idx.get("dir_max_mtime") or 0.0),
+            "archive_max_mtime": float(idx.get("archive_max_mtime") or 0.0),
+            "built_at": time.time(),
+            "entries": entries,
+            "archived": archived,
+        })
+
     def _find_entry_row(self, rows, key, *, scope=None, place=None, chat=None, file=None):
         if file:
             for r in rows:
@@ -1844,10 +2745,18 @@ class Identity:
         is_delete = text is None and outline is None and sealed_payload is None
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            active = self._all_entries(archived=False)
+            idx = self._load_memory_index_unlocked()
+            key_metas = self._index_metas_for_ref(idx, key, archived=False)
+            if not key_metas:
+                healed, _ = self._disk_fallback_for_ref(
+                    key, place=place, chat=chat, include_archive=False, locked=True
+                )
+                if healed is not None:
+                    idx = healed
+                    key_metas = self._index_metas_for_ref(idx, key, archived=False)
             if not is_private_trust:
-                for row in active:
-                    if row.get("key") == key and _entry_has_sealed_payload(row):
+                for row in key_metas:
+                    if _entry_has_sealed_payload(row):
                         raise AuthorityRefusalError("cannot modify, downgrade, or remove a private/sealed memory from a shared room")
             changed_file = None
             removed_file = None
@@ -1856,10 +2765,10 @@ class Identity:
             written_row = None
             before_bare_target = None
             if is_delete:
-                found = self._find_entry_row(active, key, scope=scope if scope is not None else None, place=place, chat=chat)
-                if found is None and scope == "private" and (place is not None or chat is not None):
-                    found = self._find_entry_row(active, key, scope=None, place=place, chat=chat)
-                target_file = found["file"] if found is not None else (
+                found_meta = self._find_entry_row(key_metas, key, scope=scope if scope is not None else None, place=place, chat=chat)
+                if found_meta is None and scope == "private" and (place is not None or chat is not None):
+                    found_meta = self._find_entry_row(key_metas, key, scope=None, place=place, chat=chat)
+                target_file = found_meta["file"] if found_meta is not None else (
                     _memory_file(key, scope=_norm_memory_scope(scope), place=place, chat=chat) if scope is not None else None
                 )
                 self._check_entry_expected(
@@ -1867,34 +2776,42 @@ class Identity:
                     filename=target_file,
                     key=key,
                     expected=expected,
-                    exists=(found is not None),
+                    exists=(found_meta is not None),
                 )
-                if found is not None:
-                    deleted_row = dict(found)
-                    (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
-                    removed_file = found["file"]
+                if found_meta is not None:
+                    deleted_row = dict(found_meta)
+                    (self.directory / "memory" / found_meta["file"]).unlink(missing_ok=True)
+                    removed_file = found_meta["file"]
+                    idx = self._mutate_index_unlocked(idx, del_active=removed_file)
             else:
                 norm_scope = _norm_memory_scope(scope)
                 if norm_scope == "project" and not str(place or "").strip():
                     raise ValueError("project memory requires a place")
                 if norm_scope == "chat" and not str(chat or "").strip():
                     raise ValueError("chat memory requires a chat")
-                found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
-                if found is not None:
-                    overwritten_row = dict(found)
+                found_meta = self._find_entry_row(key_metas, key, scope=norm_scope, place=place, chat=chat)
+                found = None
+                if found_meta is not None:
+                    overwritten_row = dict(found_meta)
+                    # Only read the existing `.md` file when merging omitted fields (outline/sealed/text).
+                    if outline is None or sealed_payload is None or text is None:
+                        existing_full, _ = self._read_single_entry(found_meta["file"], archived=False)
+                        found = existing_full if existing_full is not None else found_meta
+                    else:
+                        found = found_meta
                 else:
                     visible_before = [
-                        r for r in active
+                        r for r in key_metas
                         if _entry_visible(r, chat=chat, place=place, private=is_private_trust)
                     ]
                     before_bare_target = resolve_memory_ref(key, visible_before, place=place, chat=chat)
-                filename = found["file"] if found is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
+                filename = found_meta["file"] if found_meta is not None else _memory_file(key, scope=norm_scope, place=place, chat=chat)
                 self._check_entry_expected(
                     state,
                     filename=filename,
                     key=key,
                     expected=expected,
-                    exists=(found is not None),
+                    exists=(found_meta is not None),
                 )
                 eff_outline = (
                     str(outline).strip()
@@ -1942,13 +2859,21 @@ class Identity:
                 atomic_write(path, _entry_text(key, entry))
                 changed_file = filename
                 written_row = {"key": key, **entry}
-            self._bump_and_index(
+                idx = self._mutate_index_unlocked(idx, put_active=(filename, written_row))
+            rev = self._bump_and_index(
                 changed_key=None if is_delete else key,
                 removed_key=key if is_delete else None,
                 changed_file=changed_file,
                 removed_file=removed_file,
+                idx=idx,
             )
-            res = self.memory(private=is_private_trust)
+            res: dict = {
+                "schema": 1,
+                "revision": rev,
+                "key": key,
+                "file": changed_file or removed_file,
+                "deleted": bool(is_delete),
+            }
             mount_index = self._current_mount_index()
             if is_delete and deleted_row is not None and mount_index:
                 pref_refs, bare_refs = _bt_refs_for_entry(
@@ -1958,8 +2883,20 @@ class Identity:
                     place=deleted_row.get("place"),
                     chat=deleted_row.get("chat"),
                 )
+                rem_metas = self._index_metas_for_ref(idx, deleted_row["key"], archived=False)
+                if not rem_metas and bare_refs:
+                    healed, _ = self._disk_fallback_for_ref(
+                        deleted_row["key"],
+                        place=place,
+                        chat=chat,
+                        include_archive=False,
+                        locked=True,
+                    )
+                    if healed is not None:
+                        idx = healed
+                        rem_metas = self._index_metas_for_ref(idx, deleted_row["key"], archived=False)
                 remaining_visible = [
-                    r for r in self._all_entries(archived=False)
+                    r for r in rem_metas
                     if _entry_visible(r, chat=chat, place=place, private=is_private_trust)
                 ]
                 fallback_row = resolve_memory_ref(deleted_row["key"], remaining_visible, place=place, chat=chat)
@@ -2076,23 +3013,35 @@ class Identity:
 
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            active = self._all_entries(archived=False)
+            idx = self._load_memory_index_unlocked()
+            key_metas = self._index_metas_for_ref(idx, clean_key, archived=False)
+            if not key_metas:
+                healed, _ = self._disk_fallback_for_ref(
+                    clean_key,
+                    scope=norm_from,
+                    place=from_place,
+                    chat=from_chat,
+                    include_archive=False,
+                    locked=True,
+                )
+                if healed is not None:
+                    idx = healed
+                    key_metas = self._index_metas_for_ref(idx, clean_key, archived=False)
             if not is_private_trust:
-                for row in active:
-                    if row.get("key") == clean_key and _entry_has_sealed_payload(row):
+                for row in key_metas:
+                    if _entry_has_sealed_payload(row):
                         raise AuthorityRefusalError(
                             "cannot move, modify, or downgrade a private/sealed memory from a shared room"
                         )
             if norm_from is not None:
-                found = self._find_entry_row(active, clean_key, scope=norm_from, place=from_place, chat=from_chat)
+                found_meta = self._find_entry_row(key_metas, clean_key, scope=norm_from, place=from_place, chat=from_chat)
             else:
                 visible_matches = [
-                    r for r in active
-                    if r.get("key") == clean_key
-                    and _entry_visible(r, chat=from_chat, place=from_place, private=is_private_trust)
+                    r for r in key_metas
+                    if _entry_visible(r, chat=from_chat, place=from_place, private=is_private_trust)
                 ]
                 if len(visible_matches) == 1:
-                    found = visible_matches[0]
+                    found_meta = visible_matches[0]
                 elif len(visible_matches) > 1:
                     cands = ", ".join(sorted(canonical_address_for_row(r) for r in visible_matches))
                     raise ValueError(
@@ -2100,7 +3049,12 @@ class Identity:
                         "specify from_scope"
                     )
                 else:
-                    found = self._find_entry_row(active, clean_key, scope=None, place=from_place, chat=from_chat)
+                    found_meta = self._find_entry_row(key_metas, clean_key, scope=None, place=from_place, chat=from_chat)
+            if found_meta is None:
+                raise ValueError(
+                    f"no active memory {clean_key!r}" + (f" in scope {from_scope!r}" if from_scope else "")
+                )
+            found, _ = self._read_single_entry(found_meta["file"], archived=False)
             if found is None:
                 raise ValueError(
                     f"no active memory {clean_key!r}" + (f" in scope {from_scope!r}" if from_scope else "")
@@ -2140,7 +3094,7 @@ class Identity:
                     "rewritten_bt_nodes": [],
                 }
             existing_target = self._find_entry_row(
-                active, clean_key, scope=norm_to, place=clean_to_place, chat=clean_to_chat
+                key_metas, clean_key, scope=norm_to, place=clean_to_place, chat=clean_to_chat
             )
             if existing_target is not None:
                 raise ValueError(
@@ -2196,10 +3150,16 @@ class Identity:
                             save(usage_path, {"since": usage["since"], "entries": entries})
                 except Exception:
                     pass
+            idx = self._mutate_index_unlocked(
+                idx,
+                del_active=(old_filename if new_filename != old_filename else None),
+                put_active=(new_filename, {"key": clean_key, **moved_entry}),
+            )
             self._bump_and_index(
                 changed_key=clean_key,
                 changed_file=new_filename,
                 removed_file=(old_filename if new_filename != old_filename else None),
+                idx=idx,
             )
             return {
                 "ok": True,
@@ -2354,8 +3314,9 @@ class Identity:
                 eff_scope = "private"
             if eff_scope == "chat" and not eff_chat:
                 eff_scope = "private"
-            active = self._all_entries(archived=False)
-            active_found = self._find_entry_row(active, clean_key, scope=eff_scope, place=eff_place, chat=eff_chat)
+            idx = self._load_memory_index_unlocked()
+            key_metas = self._index_metas_for_ref(idx, clean_key, archived=False)
+            active_found = self._find_entry_row(key_metas, clean_key, scope=eff_scope, place=eff_place, chat=eff_chat)
             filename = (
                 active_found["file"]
                 if active_found is not None
@@ -2384,7 +3345,8 @@ class Identity:
             path.parent.mkdir(exist_ok=True)
             atomic_write(path, _entry_text(clean_key, entry))
             (self.directory / "memory" / "proposed" / found["file"]).unlink(missing_ok=True)
-            self._bump_and_index(changed_key=clean_key, changed_file=filename)
+            idx = self._mutate_index_unlocked(idx, put_active=(filename, {"key": clean_key, **entry}))
+            self._bump_and_index(changed_key=clean_key, changed_file=filename, idx=idx)
         return {
             "ok": True,
             "promoted": True,
@@ -2439,11 +3401,30 @@ class Identity:
         }
 
     def memory_entry(self, key: str, *, scope: str | None = None, place: str | None = None, chat: str | None = None) -> dict | None:
-        """Read-only lookup of a single active memory entry matching `(key, scope, place, chat)`."""
+        """O(1) read-only lookup of a single active memory entry matching `(key, scope, place, chat)`
+        via `memory/.index.json` (with exact-file disk fallback on index miss)."""
         norm_scope = _norm_memory_scope(scope) if scope is not None else None
-        active = self._all_entries(archived=False)
-        found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
-        return dict(found) if found is not None else None
+        idx = self.load_memory_index()
+        metas = self._index_metas_for_ref(idx, key, scope=norm_scope, place=place, chat=chat, archived=False)
+        if not metas:
+            healed, _ = self._disk_fallback_for_ref(
+                key, scope=norm_scope, place=place, chat=chat, include_archive=False
+            )
+            if healed is not None:
+                idx = healed
+                metas = self._index_metas_for_ref(idx, key, scope=norm_scope, place=place, chat=chat, archived=False)
+        found_meta = self._find_entry_row(metas, key, scope=norm_scope, place=place, chat=chat)
+        if found_meta is None:
+            return None
+        row, err = self._read_single_entry(found_meta["file"], archived=False)
+        if err == "missing":
+            idx = self.self_heal_memory_index(reason=f"memory_entry_missing:{key}")
+            metas = self._index_metas_for_ref(idx, key, scope=norm_scope, place=place, chat=chat, archived=False)
+            found_meta = self._find_entry_row(metas, key, scope=norm_scope, place=place, chat=chat)
+            if found_meta is None:
+                return None
+            row, _ = self._read_single_entry(found_meta["file"], archived=False)
+        return dict(row) if row is not None else None
 
     def restore_memory_entry(
         self,
@@ -2458,16 +3439,19 @@ class Identity:
         with read-back verification (I6 ConsolidationBatch surgical rollback)."""
         norm_scope = _norm_memory_scope(scope)
         with file_lock(self.directory / ".memory.lock"):
-            active = self._all_entries(archived=False)
-            found = self._find_entry_row(active, key, scope=norm_scope, place=place, chat=chat)
+            idx = self._load_memory_index_unlocked()
+            key_metas = self._index_metas_for_ref(idx, key, archived=False)
+            found = self._find_entry_row(key_metas, key, scope=norm_scope, place=place, chat=chat)
             changed_file = None
             removed_file = None
             if before_entry is None:
                 if found is not None:
                     (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
                     removed_file = found["file"]
-                self._bump_and_index(removed_key=key, removed_file=removed_file)
-                verify = self._find_entry_row(self._all_entries(archived=False), key, scope=norm_scope, place=place, chat=chat)
+                    idx = self._mutate_index_unlocked(idx, del_active=removed_file)
+                self._bump_and_index(removed_key=key, removed_file=removed_file, idx=idx)
+                check_fn = removed_file or _memory_file(key, scope=norm_scope, place=place, chat=chat)
+                verify, _ = self._read_single_entry(check_fn, archived=False)
                 if verify is not None:
                     raise RuntimeError(f"memory rollback read-back mismatch: {key!r} still exists")
                 return None
@@ -2497,8 +3481,10 @@ class Identity:
             path = (mem_root / filename).resolve()
             if path.parent != mem_root:
                 raise ValueError(f"memory rollback path escaped identity memory dir: {raw_fname!r}")
+            old_removed = None
             if found is not None and found["file"] != filename:
                 (self.directory / "memory" / found["file"]).unlink(missing_ok=True)
+                old_removed = found["file"]
             entry = {
                 "text": eff_text,
                 "source": eff_source,
@@ -2514,8 +3500,13 @@ class Identity:
             path.parent.mkdir(exist_ok=True)
             atomic_write(path, _entry_text(key, entry))
             changed_file = filename
-            self._bump_and_index(changed_key=key, changed_file=changed_file)
-            verify = self._find_entry_row(self._all_entries(archived=False), key, scope=eff_scope, place=eff_place, chat=eff_chat)
+            idx = self._mutate_index_unlocked(
+                idx,
+                del_active=old_removed,
+                put_active=(filename, {"key": key, **entry}),
+            )
+            self._bump_and_index(changed_key=key, changed_file=changed_file, removed_file=old_removed, idx=idx)
+            verify, _ = self._read_single_entry(filename, archived=False)
             if verify is None or str(verify.get("text") or "") != eff_text or str(verify.get("source") or "") != eff_source:
                 raise RuntimeError(f"memory rollback read-back mismatch for {key!r}")
             return dict(verify)
@@ -2536,8 +3527,25 @@ class Identity:
         Never detaches Behavior Tree pointers; returns `archived_bt_refs` listing mounted BT nodes."""
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            active = self._all_entries(archived=False)
-            found = self._find_entry_row(active, key, scope=scope, place=place, chat=chat, file=file)
+            idx = self._load_memory_index_unlocked()
+            if file:
+                found_meta = idx["entries"].get(str(file))
+                if found_meta is None and (self.directory / "memory" / str(file)).is_file():
+                    idx = self._rebuild_memory_index_unlocked(reason=f"archive_fallback:{file}")
+                    found_meta = idx["entries"].get(str(file))
+            else:
+                key_metas = self._index_metas_for_ref(idx, str(key or ""), archived=False)
+                if not key_metas and key:
+                    healed, _ = self._disk_fallback_for_ref(
+                        str(key), scope=scope, place=place, chat=chat, include_archive=False, locked=True
+                    )
+                    if healed is not None:
+                        idx = healed
+                        key_metas = self._index_metas_for_ref(idx, str(key), archived=False)
+                found_meta = self._find_entry_row(key_metas, key, scope=scope, place=place, chat=chat)
+            if found_meta is None:
+                raise ValueError(f"no active memory {key or file!r}")
+            found, _ = self._read_single_entry(found_meta["file"], archived=False)
             if found is None:
                 raise ValueError(f"no active memory {key or file!r}")
             self._check_entry_expected(
@@ -2553,11 +3561,16 @@ class Identity:
             archived_entry = {**found, "archived_at": time.time(), "archive_reason": str(reason or "archived")}
             atomic_write(arch_dir / found["file"], _entry_text(found["key"], archived_entry))
             src.unlink(missing_ok=True)
-            self._bump_and_index(removed_key=found.get("key"), removed_file=found["file"])
-            res = self.memory()
-            idx = self._current_mount_index(mount_index)
-            pref_refs, bare_refs = _bt_refs_for_entry(
+            idx = self._mutate_index_unlocked(
                 idx,
+                del_active=found["file"],
+                put_archived=(found["file"], archived_entry),
+            )
+            rev = self._bump_and_index(removed_key=found.get("key"), removed_file=found["file"], idx=idx)
+            res: dict = {"schema": 1, "revision": rev, "key": found["key"], "file": found["file"], "archived": True}
+            m_idx = self._current_mount_index(mount_index)
+            pref_refs, bare_refs = _bt_refs_for_entry(
+                m_idx,
                 found["key"],
                 scope=found.get("scope", "private"),
                 place=found.get("place"),
@@ -2581,8 +3594,25 @@ class Identity:
         Returns `reattached_bt_refs` listing Behavior Tree nodes now reconnected to the restored entry."""
         with file_lock(self.directory / ".memory.lock"):
             state = read(self.directory / "memory" / ".state.json", {"revision": 0})
-            archived = self._all_entries(archived=True)
-            found = self._find_entry_row(archived, key, scope=scope, place=place, chat=chat, file=file)
+            idx = self._load_memory_index_unlocked()
+            if file:
+                found_meta = idx["archived"].get(str(file))
+                if found_meta is None and (self.directory / "memory" / "archive" / str(file)).is_file():
+                    idx = self._rebuild_memory_index_unlocked(reason=f"restore_fallback:{file}")
+                    found_meta = idx["archived"].get(str(file))
+            else:
+                arch_metas = self._index_metas_for_ref(idx, str(key or ""), archived=True)
+                if not arch_metas and key:
+                    healed, _ = self._disk_fallback_for_ref(
+                        str(key), scope=scope, place=place, chat=chat, include_archive=True, locked=True
+                    )
+                    if healed is not None:
+                        idx = healed
+                        arch_metas = self._index_metas_for_ref(idx, str(key), archived=True)
+                found_meta = self._find_entry_row(arch_metas, key, scope=scope, place=place, chat=chat)
+            if found_meta is None:
+                raise ValueError(f"no archived memory {key or file!r}")
+            found, _ = self._read_single_entry(found_meta["file"], archived=True)
             if found is None:
                 raise ValueError(f"no archived memory {key or file!r}")
             self._check_entry_expected(
@@ -2596,11 +3626,16 @@ class Identity:
             restored["updated"] = time.time()
             atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
             (self.directory / "memory" / "archive" / found["file"]).unlink(missing_ok=True)
-            self._bump_and_index(changed_key=found.get("key"), changed_file=found["file"])
-            res = self.memory()
-            idx = self._current_mount_index(mount_index)
-            pref_refs, bare_refs = _bt_refs_for_entry(
+            idx = self._mutate_index_unlocked(
                 idx,
+                del_archived=found["file"],
+                put_active=(found["file"], {"key": found["key"], **restored}),
+            )
+            rev = self._bump_and_index(changed_key=found.get("key"), changed_file=found["file"], idx=idx)
+            res: dict = {"schema": 1, "revision": rev, "key": found["key"], "file": found["file"], "restored": True}
+            m_idx = self._current_mount_index(mount_index)
+            pref_refs, bare_refs = _bt_refs_for_entry(
+                m_idx,
                 found["key"],
                 scope=found.get("scope", "private"),
                 place=found.get("place"),
@@ -2641,6 +3676,7 @@ class Identity:
         if eff_scope == "chat" and not str(eff_chat or "").strip():
             raise ValueError("chat memory requires a chat")
         with file_lock(self.directory / ".memory.lock"):
+            idx = self._load_memory_index_unlocked()
             entry = {
                 "text": body,
                 "source": eff_source,
@@ -2653,7 +3689,8 @@ class Identity:
             mem_dir = self.directory / "memory"
             mem_dir.mkdir(exist_ok=True)
             atomic_write(mem_dir / name, _entry_text(key, entry))
-            self._bump_and_index(changed_key=key, changed_file=name)
+            idx = self._mutate_index_unlocked(idx, put_active=(name, {"key": key, **entry}))
+            self._bump_and_index(changed_key=key, changed_file=name, idx=idx)
             return {"file": name, "key": key, "scope": eff_scope, "visibility": eff_vis, "place": entry.get("place")}
 
     def delete_memory_file(self, filename, *, archived=False, mount_index=None) -> dict:
@@ -2661,6 +3698,7 @@ class Identity:
         if not name or not name.endswith(".md") or name.startswith("."):
             raise ValueError(f"invalid memory file {filename!r}")
         with file_lock(self.directory / ".memory.lock"):
+            idx = self._load_memory_index_unlocked()
             folder = self.directory / "memory" / "archive" if archived else self.directory / "memory"
             deleted_row = None
             target_path = folder / name
@@ -2672,21 +3710,41 @@ class Identity:
                 except OSError:
                     deleted_row = None
             target_path.unlink(missing_ok=True)
-            self._bump_and_index(removed_file=None if archived else name)
-            res = self.memory()
+            idx = self._mutate_index_unlocked(
+                idx,
+                del_active=(None if archived else name),
+                del_archived=(name if archived else None),
+            )
+            rev = self._bump_and_index(
+                removed_key=(deleted_row.get("key") if (not archived and deleted_row) else None),
+                removed_file=None if archived else name,
+                idx=idx,
+            )
+            res: dict = {"schema": 1, "revision": rev, "file": name, "deleted": True}
             dangling: list[dict] = []
             retargeted: list[dict] = []
             if not archived and deleted_row is not None:
-                idx = self._current_mount_index(mount_index)
-                if idx:
+                m_idx = self._current_mount_index(mount_index)
+                if m_idx:
                     pref_refs, bare_refs = _bt_refs_for_entry(
-                        idx,
+                        m_idx,
                         deleted_row["key"],
                         scope=deleted_row.get("scope", "private"),
                         place=deleted_row.get("place"),
                         chat=deleted_row.get("chat"),
                     )
-                    remaining = self._all_entries(archived=False)
+                    remaining = self._index_metas_for_ref(idx, deleted_row["key"], archived=False)
+                    if not remaining and bare_refs:
+                        healed, _ = self._disk_fallback_for_ref(
+                            deleted_row["key"],
+                            place=deleted_row.get("place"),
+                            chat=deleted_row.get("chat"),
+                            include_archive=False,
+                            locked=True,
+                        )
+                        if healed is not None:
+                            idx = healed
+                            remaining = self._index_metas_for_ref(idx, deleted_row["key"], archived=False)
                     fallback = resolve_memory_ref(
                         deleted_row["key"],
                         remaining,
