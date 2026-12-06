@@ -67,6 +67,14 @@ class MemoryUsageRecordTests(unittest.TestCase):
         self.assertNotIn(f_tone, used)
         self.assertEqual(used[f_build]["last_via"], "recall")
 
+    def test_view_marks_always_hot_rows(self):
+        now = 10 * 86400.0
+        usage = {"since": now - 86400.0, "entries": {}}
+        for scope, loaded in (("private", "always_hot"), ("project", "always_hot"), ("chat", "always_hot"),
+                              ("scoped", "on_demand")):
+            self.assertEqual(memory_use_view({"file": "a.md", "scope": scope}, usage, now)["loaded"], loaded, scope)
+        self.assertNotIn("loaded", memory_use_view({"file": "a.md"}, usage, now))
+
     def test_view_tells_unrecorded_from_idle(self):
         now = 10 * 86400.0
         row = {"file": "a.md", "updated": now - 3 * 86400.0}
@@ -128,6 +136,7 @@ class MemoryUsageInjectTests(unittest.TestCase):
         self.assertIsNone(by_key["unmounted"]["idle_days"])
         self.assertIn("age_days", by_key["unmounted"])
         self.assertIn("chars", by_key["unmounted"])
+        self.assertEqual({by_key[k]["loaded"] for k in ("blog-style", "unmounted")}, {"on_demand"})
 
     def test_same_key_in_two_chats_keeps_its_own_use(self):
         for chat in ("room-a", "room-b"):
@@ -142,6 +151,7 @@ class MemoryUsageInjectTests(unittest.TestCase):
             hot, _ = self.life.learning._known_memories(chat=chat, private=False)
             row = next(r for r in hot if r["key"] == "standup")
             self.assertEqual(row["idle_days"] is not None, used, chat)
+            self.assertEqual(row["loaded"], "always_hot", chat)
 
 
 class MemoryFullTableTests(unittest.TestCase):
@@ -202,11 +212,29 @@ class MemoryFullTableTests(unittest.TestCase):
         self.assertTrue(msg.startswith("memory capacity reached"))
         lines = [ln for ln in msg.splitlines() if ln.startswith("- ")]
         self.assertEqual([ln.split()[1] for ln in lines], ["secret-plan", "tone"])
-        self.assertIn("no use recorded", lines[0])
-        self.assertIn("last used 0.0d ago, 1x", lines[1])
+        self.assertIn("always in context", lines[0])
+        self.assertIn("last recalled 0.0d ago, 1x", lines[1])
         self.assertIn("300 chars", lines[1])
         self.assertNotIn("stale", msg.lower())
         self.assertRegex(msg, r"limit hit: whole memory store, \d+/700 JSON chars")
+
+    def test_always_hot_entries_are_listed_apart_from_unused_on_demand_ones(self):
+        rev = self.ident.memory(private=True)["revision"]
+        self.ident.remember("old-gotcha", "g" * 100, source=MAIN, expected=rev, scope="scoped")
+        rev = self.ident.memory(private=True)["revision"]
+        self.ident.remember("used-gotcha", "u" * 50, source=MAIN, expected=rev, scope="scoped")
+        self.ident.record_memory_use([_file_of(self.ident, "used-gotcha")], via="inject")
+        msg = self._refused(self.make(MAIN))
+        body = msg.splitlines()
+        on_demand = body.index("loaded on demand, least recently used first:")
+        always = body.index("always in context, largest first:")
+        self.assertLess(on_demand, always)
+        self.assertEqual([ln.split()[1] for ln in body[on_demand + 1:always]], ["old-gotcha", "used-gotcha"])
+        self.assertRegex(body[on_demand + 1], r"no use recorded in \d+\.\dd of records$")
+        self.assertIn("last used 0.0d ago, 1x", body[on_demand + 2])
+        hot = [ln for ln in body[always + 1:] if ln.startswith("- ")]
+        self.assertEqual(sorted(ln.split()[1] for ln in hot), ["secret-plan", "tone"])
+        self.assertFalse(any("no use recorded" in ln for ln in hot), hot)
 
     def test_shared_room_does_not_list_private_entries(self):
         room = self.make("place-commons-room-lounge",

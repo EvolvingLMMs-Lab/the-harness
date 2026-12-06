@@ -505,37 +505,68 @@ class MemoryFullError(ValueError):
 
 
 def memory_full_table(rows, usage: dict | None, now: float | None = None, *, limit: int = 20) -> str:
-    """One line per entry, least recently used first (no recorded use before any recorded use),
-    then larger first. Only numbers: an old entry is often a standing rule, not a stale one."""
+    """One line per entry, in two groups. Entries loaded on demand (scoped notes a Behavior
+    Tree branch or a recall brings in) come first, least recently used first (no recorded use
+    before any recorded use), then larger first. Entries always in the prompt (global, project,
+    chat) follow, larger first: they are never "used" by loading, only by an explicit recall,
+    so a missing use says nothing about them; their size and whether they still belong in every
+    prompt do. Only numbers: an old entry is often a standing rule, not a stale one."""
     now = float(now if now is not None else time.time())
     lines = [(memory_use_view(r, usage, now), r) for r in rows]
+
+    def _size(r):
+        return len(str(r.get("text") or ""))
 
     def _order(item):
         v, r = item
         idle = v.get("idle_days")
-        return (0 if idle is None else 1, -(idle or 0.0), -len(str(r.get("text") or "")))
+        return (0 if idle is None else 1, -(idle or 0.0), -_size(r))
 
-    lines.sort(key=_order)
-    total = sum(len(str(r.get("text") or "")) for _, r in lines)
-    out = [f"entries visible here: {len(lines)}, {total} chars of text; least recently used first:"]
-    for v, r in lines[:limit]:
+    on_demand = sorted((x for x in lines if x[0].get("loaded") != "always_hot"), key=_order)
+    always = sorted((x for x in lines if x[0].get("loaded") == "always_hot"),
+                    key=lambda x: (-_size(x[1]), _order(x)))
+    total = sum(_size(r) for _, r in lines)
+    out = [f"entries visible here: {len(lines)}, {total} chars of text"]
+
+    def _line(v, r, *, hot):
         raw_scope = str(r.get("scope") or "private")
         scope = "global" if raw_scope == "private" else raw_scope
         idle = v.get("idle_days")
-        used = f"last used {idle}d ago, {v.get('uses', 0)}x" if idle is not None else "no use recorded"
+        if idle is not None:
+            used = f"last {'recalled' if hot else 'used'} {idle}d ago, {v.get('uses', 0)}x"
+        elif hot:
+            used = "always in context"
+        else:
+            window = v.get("unused_since_days")
+            used = "no use recorded" + (f" in {window}d of records" if window is not None else "")
         age = f"written {v['age_days']}d ago" if "age_days" in v else "written ?"
-        out.append(f"- {r.get('key')} [{scope}] {len(str(r.get('text') or ''))} chars, {age}, {used}")
-    if len(lines) > limit:
-        out.append(f"... and {len(lines) - limit} more")
+        return f"- {r.get('key')} [{scope}] {_size(r)} chars, {age}, {used}"
+
+    shown = 0
+    for title, group, hot in (("loaded on demand, least recently used first:", on_demand, False),
+                              ("always in context, largest first:", always, True)):
+        if not group:
+            continue
+        out.append(title)
+        for v, r in group[:max(0, limit - shown)]:
+            out.append(_line(v, r, hot=hot))
+            shown += 1
+    if len(lines) > shown:
+        out.append(f"... and {len(lines) - shown} more")
     return "\n".join(out)
 
 
 def memory_use_view(row: dict, usage: dict | None, now: float | None = None) -> dict:
     """What a reviewer needs to decide whether an entry is stale: days since it was last
     written (`age_days`), days since it was last used (`idle_days`, None when no use was
-    recorded since `usage['since']`) and how many hours it was used in (`uses`)."""
+    recorded since `usage['since']`) and how many hours it was used in (`uses`). A row that
+    names its scope also gets `loaded`: `always_hot` for entries in every prompt (their uses
+    count explicit recalls only, never the automatic load), `on_demand` for scoped notes."""
     now = float(now if now is not None else time.time())
     out: dict = {}
+    if row.get("scope") is not None:
+        why = classify_memory_provenance(row)["why_loaded"]
+        out["loaded"] = "always_hot" if why.startswith("always_hot") else "on_demand"
     updated = row.get("updated")
     if isinstance(updated, (int, float)):
         out["age_days"] = round(max(0.0, now - float(updated)) / 86400.0, 1)
