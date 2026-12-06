@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -40,6 +41,20 @@ class _DummyChat:
 
     def complete(self, messages, **kwargs):
         return {"text": "ok"}
+
+
+class _RecordingChat:
+    model = "fake-recording-model"
+
+    def __init__(self, reply: str = "checked post-restart state"):
+        self.reply = reply
+        self.calls: list[dict] = []
+
+    def complete(self, system, messages, **kwargs):
+        from harness.runtime.decision.model import USAGE, ChatReply
+
+        self.calls.append({"system": system, "messages": list(messages)})
+        return ChatReply(text=self.reply, usage=dict(USAGE))
 
 
 class _FakeServer:
@@ -358,6 +373,237 @@ class TestAgentSelfUpdate(unittest.TestCase):
         # Subsequent autonomous restart attempt is refused.
         refused = update.agent_update(server, op="restart", identity="neon", chat="main")
         self.assertFalse(refused["ok"])
+
+    def test_concurrent_reconcile_self_update_guard_notifies_exactly_once(self):
+        self._set_self_update(True)
+        guard_path = self.data_dir / update.GUARD_FILE
+        guard_path.write_text(
+            json.dumps(
+                {
+                    "target_version": "0.88.0-dev.315",
+                    "from_version": "0.88.0-dev.307",
+                    "attempts": 1,
+                    "identity": "neon",
+                    "chat": "main",
+                    "reason": "install dev.315",
+                    "pid": -1,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        notify_calls: list[tuple[str, dict, bool]] = []
+
+        def _fake_notify(chat, info):
+            # Callback must execute strictly after update._lock is released.
+            acquired = update._lock.acquire(blocking=False)
+            if acquired:
+                update._lock.release()
+            notify_calls.append((chat, dict(info), acquired))
+            return True
+
+        life_stub = SimpleNamespace(alive=True, notify_self_update_resumed=_fake_notify)
+        server = _FakeServer(self.data_dir, lives={"neon": life_stub})
+
+        orig_read = update._read_guard
+
+        def _slow_read(srv):
+            data = orig_read(srv)
+            time.sleep(0.05)
+            return data
+
+        barrier = threading.Barrier(2)
+        results: list = []
+
+        def _worker():
+            barrier.wait(timeout=5.0)
+            results.append(update.reconcile_self_update_guard(server, current_version="0.88.0-dev.315"))
+
+        with mock.patch.object(update, "_read_guard", side_effect=_slow_read):
+            t1 = threading.Thread(target=_worker)
+            t2 = threading.Thread(target=_worker)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+        self.assertEqual(len(notify_calls), 1, f"expected exactly 1 notify call, got {len(notify_calls)}")
+        self.assertTrue(notify_calls[0][2], "update._lock must not be held during notify_self_update_resumed callback")
+        self.assertEqual(sum(1 for r in results if r is not None), 1)
+        self.assertFalse(guard_path.exists())
+
+    def test_concurrent_reconcile_circuit_breaker_trips_exactly_once(self):
+        self._set_self_update(True)
+        guard_path = self.data_dir / update.GUARD_FILE
+        guard_path.write_text(
+            json.dumps(
+                {
+                    "target_version": "0.88.0-dev.315",
+                    "from_version": "0.88.0-dev.307",
+                    "attempts": update.MAX_FAILED_ATTEMPTS,
+                    "identity": "neon",
+                    "chat": "main",
+                    "reason": "second failed boot",
+                    "pid": -1,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        trip_calls: list[tuple[dict, bool]] = []
+
+        def _fake_tripped(info):
+            acquired = update._lock.acquire(blocking=False)
+            if acquired:
+                update._lock.release()
+            trip_calls.append((dict(info), acquired))
+
+        life_stub = SimpleNamespace(alive=True, notify_self_update_tripped=_fake_tripped)
+        server = _FakeServer(self.data_dir, lives={"neon": life_stub})
+
+        orig_read = update._read_guard
+
+        def _slow_read(srv):
+            data = orig_read(srv)
+            time.sleep(0.05)
+            return data
+
+        barrier = threading.Barrier(2)
+        results: list = []
+
+        def _worker():
+            barrier.wait(timeout=5.0)
+            results.append(update.reconcile_self_update_guard(server, current_version="0.88.0-dev.307"))
+
+        with mock.patch.object(update, "_read_guard", side_effect=_slow_read):
+            t1 = threading.Thread(target=_worker)
+            t2 = threading.Thread(target=_worker)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+        self.assertEqual(len(trip_calls), 1, f"expected exactly 1 trip call, got {len(trip_calls)}")
+        self.assertTrue(trip_calls[0][1], "update._lock must not be held during notify_self_update_tripped callback")
+        self.assertEqual(sum(1 for r in results if r is not None), 1)
+        self.assertFalse(update.agent_self_update_enabled(server))
+        self.assertFalse(guard_path.exists())
+
+    def test_life_notify_self_update_resumed_deduplicates_identical_transitions(self):
+        life = self._make_life("neon")
+        submitted = []
+        life._submit = lambda job, persist=True: submitted.append((job, persist))
+
+        info1 = {
+            "version": "0.88.0-dev.315",
+            "from_version": "0.88.0-dev.307",
+            "reason": "upgrade to dev.315",
+        }
+        self.assertTrue(life.notify_self_update_resumed(MAIN, info1))
+        self.assertFalse(life.notify_self_update_resumed(MAIN, info1))
+
+        self_updated_rows = [
+            r for r in life.chats.read(MAIN)
+            if r.get("event") == "life" and r.get("state") == "self_updated"
+        ]
+        self.assertEqual(len(self_updated_rows), 1)
+        self.assertEqual(len(submitted), 1)
+        ev = submitted[0][0].data["resume_events"][0]
+        self.assertNotIn("instruction", ev)
+
+        # Distinct version transition is still accepted.
+        info2 = {
+            "version": "0.88.0-dev.316",
+            "from_version": "0.88.0-dev.315",
+            "reason": "upgrade to dev.316",
+        }
+        self.assertTrue(life.notify_self_update_resumed(MAIN, info2))
+        self.assertEqual(len(submitted), 2)
+
+    def test_self_update_resume_renders_objective_metadata_and_stays_private_by_default(self):
+        recorder = _RecordingChat("Verified post-restart state silently.")
+        life = Life(
+            Identity("neon-su-meta"),
+            model=lambda *a, **k: recorder,
+            orient_on_start=False,
+        )
+        life.start()
+        self._lives.append(life)
+
+        assemble_calls: list[tuple[dict, str]] = []
+        orig_assemble = life.assemble_context
+
+        def _spy_assemble(chat, action, **kwargs):
+            assemble_calls.append((dict(action), str(kwargs.get("job_kind") or "")))
+            return orig_assemble(chat, action, **kwargs)
+
+        life.assemble_context = _spy_assemble
+
+        info = {
+            "version": "0.88.0-dev.315",
+            "from_version": "0.88.0-dev.307",
+            "reason": "install dev.315 fixes",
+        }
+        self.assertTrue(life.notify_self_update_resumed(MAIN, info))
+
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            rows = life.chats.read(MAIN)
+            if any(r.get("event") in ("done", "reply") for r in rows):
+                break
+            time.sleep(0.05)
+
+        self.assertEqual(len(recorder.calls), 1)
+        self.assertTrue(assemble_calls, "Life.notes() must assemble context for self-update wake")
+        self.assertEqual(assemble_calls[0][0].get("verb"), "wake")
+        self.assertEqual(assemble_calls[0][1], "wake")
+        flat = "\n".join(str(m.get("content") or "") for m in recorder.calls[0]["messages"])
+        self.assertIn("[Wake: resumed after host restart]", flat)
+        self.assertIn('"self_update": true', flat)
+        self.assertIn("0.88.0-dev.315", flat)
+        self.assertIn("0.88.0-dev.307", flat)
+        self.assertIn("install dev.315 fixes", flat)
+        self.assertNotIn('"instruction"', flat)
+        self.assertNotIn("Verify your post-restart state", flat)
+
+        rows = life.chats.read(MAIN)
+        reply_rows = [r for r in rows if r.get("event") == "reply"]
+        done_rows = [r for r in rows if r.get("event") == "done"]
+        self.assertEqual(len(reply_rows), 0, "self-update autonomous wake must stay private by default")
+        self.assertEqual(len(done_rows), 1)
+
+    def test_interrupted_owner_restart_resume_renders_objective_metadata_and_keeps_direct_reply(self):
+        recorder = _RecordingChat("Continued and finished the interrupted task.")
+        life = Life(
+            Identity("neon-owner-resume"),
+            model=lambda *a, **k: recorder,
+            orient_on_start=False,
+        )
+        life.start()
+        self._lives.append(life)
+
+        sess = life._session(MAIN)
+        legacy_resume_event = {
+            "kind": "resumed_after_restart",
+            "scope": "life",
+            "time": time.time(),
+            "reason": "host restarted during turn",
+            "interrupted_request": "finish the migration script",
+            "instruction": "Legacy scripted instruction that must be stripped.",
+        }
+        ans = sess.wake(["resumed_after_restart"], [legacy_resume_event])
+        self.assertEqual(ans, "Continued and finished the interrupted task.")
+        self.assertEqual(len(recorder.calls), 1)
+        flat = "\n".join(str(m.get("content") or "") for m in recorder.calls[0]["messages"])
+        self.assertIn("[Wake: resumed after host restart]", flat)
+        self.assertIn("host restarted during turn", flat)
+        self.assertIn("finish the migration script", flat)
+        self.assertNotIn('"instruction"', flat)
+        self.assertNotIn("Legacy scripted instruction that must be stripped.", flat)
+
+        reply_rows = [r for r in life.chats.read(MAIN) if r.get("event") == "reply"]
+        self.assertEqual(len(reply_rows), 1)
+        self.assertEqual(reply_rows[0]["text"], "Continued and finished the interrupted task.")
 
 
 if __name__ == "__main__":

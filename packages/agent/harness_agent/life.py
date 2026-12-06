@@ -120,6 +120,7 @@ from .session import (
     _NOISE_TURN_TOOLS,
     _strip_thought_tags,
     format_capability_header,
+    is_self_update_restart_event,
 )
 from .showcase import Showcase
 from .state import Identity, IdentityError, agents_root, first, identities, read, save, release
@@ -277,6 +278,7 @@ class Life:
         self.alive = False
         self._lock = threading.RLock()
         self._ready = threading.Condition(self._lock)   # a job may start, or the life closes
+        self._self_update_resumed_keys: set[tuple[str, str, str]] = set()
         self.queues = {}                       # chat -> the jobs that wait there, in order
         self.current = {}                      # chat -> the job whose turn runs there
         self.holding = set(saved.get("held") or ())   # chats whose queue the owner holds
@@ -602,11 +604,6 @@ class Life:
                 **({"resumable_run": info["resumable_run"]} if info.get("resumable_run") else {}),
                 **({"steps_done": info["steps_done"]} if info.get("steps_done") else {}),
                 **({"interrupted_request": info["text"]} if info.get("text") else {}),
-                "instruction": (
-                    "The app or session host restarted while you were in the middle of this work. "
-                    "Review the restored conversation history and continue seamlessly from where you left off "
-                    "without repeating already-completed work."
-                ),
             }
             cmeta = self.chats.meta(chat)
             is_del = bool(info.get("resumed_delegated") or cmeta.get("delegated_pending"))
@@ -7751,10 +7748,17 @@ class Life:
         """Assemble turn-level working context strictly by ticking the Behavior Tree's
         `context_assembly` subtree (Plane ②). Zero imperative context-slicing policy lives here."""
         current_job = self.current.get(chat)
+        resume_events = (
+            list(current_job.data.get("resume_events") or ())
+            + list(current_job.data.get("trigger_events") or ())
+            if current_job is not None
+            else []
+        )
         is_restart_resume = bool(
             job_kind == "wake"
             and current_job is not None
             and "resumed_after_restart" in (current_job.data.get("why") or ())
+            and not any(is_self_update_restart_event(ev) for ev in resume_events)
         )
         effective_kind = "owner" if is_restart_resume else job_kind
         entry_verb = "wake" if effective_kind == "wake" else "respond"
@@ -8205,6 +8209,11 @@ class Life:
         version = str((info or {}).get("version") or "")
         from_version = str((info or {}).get("from_version") or "")
         reason = str((info or {}).get("reason") or "agent self-update")
+        dedup_key = (target, version, from_version)
+        with self._lock:
+            if dedup_key in self._self_update_resumed_keys:
+                return False
+            self._self_update_resumed_keys.add(dedup_key)
         self.chats.record(
             target,
             "life",
@@ -8223,10 +8232,6 @@ class Life:
             "version": version,
             "from_version": from_version,
             "reason": reason,
-            "instruction": (
-                f"The desktop app completed your self-update restart to {version or 'the new version'}. "
-                "Verify your post-restart state, continue any follow-up work if needed, or end silently if done."
-            ),
         }
         self._submit(
             Job(

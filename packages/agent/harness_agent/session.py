@@ -79,6 +79,64 @@ def _format_clock_with_day(ts: float | None = None) -> str:
     lt = time.localtime(time.time() if ts is None else float(ts))
     return f"{time.strftime('%Y-%m-%d %H:%M', lt)} ({_WEEKDAYS[lt.tm_wday]})"
 
+
+_RESTART_OBJECTIVE_FIELDS = (
+    "kind",
+    "scope",
+    "time",
+    "at",
+    "self_update",
+    "version",
+    "from_version",
+    "reason",
+    "goal",
+    "resumable_run",
+    "steps_done",
+    "interrupted_request",
+)
+
+
+def is_self_update_restart_event(ev) -> bool:
+    """True iff `ev` is a `resumed_after_restart` event flagged as an autonomous self-update."""
+    if not isinstance(ev, dict) or ev.get("kind") != "resumed_after_restart":
+        return False
+    if ev.get("self_update"):
+        return True
+    data = ev.get("data")
+    return isinstance(data, dict) and bool(data.get("self_update"))
+
+
+def _objective_restart_events(events) -> list:
+    """Filter restart wake events to objective factual payloads: drop `turn.settled`,
+    strip legacy scripted `instruction` keys and empty/None fields."""
+    out = []
+    for ev in (events or ()):
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("kind") == "turn.settled":
+            continue
+        if ev.get("kind") == "resumed_after_restart":
+            cleaned = {}
+            for key in _RESTART_OBJECTIVE_FIELDS:
+                if key in ev:
+                    val = ev[key]
+                    if val is None or val == "":
+                        continue
+                    cleaned[key] = val
+            data = ev.get("data")
+            if isinstance(data, dict):
+                cleaned_data = {
+                    k: v for k, v in data.items()
+                    if k != "instruction" and v is not None and v != ""
+                }
+                if cleaned_data:
+                    cleaned["data"] = cleaned_data
+            if cleaned:
+                out.append(cleaned)
+        else:
+            out.append(ev)
+    return out
+
 SYSTEM = """You are a persistent autonomous assistant living in one continuous four-layer loop.
 - Reply in plain text (without XML tags) to answer the user directly and end the turn.
 - When you need to inspect or act on the workspace, run commands, read/write files, use connected
@@ -983,6 +1041,7 @@ class Session:
         self._in_turn = False
         self._cell_tool_steps = 0
         self._wake_restart_resume = False
+        self._wake_restart_self_update = False
         self._wake_sent_texts: list[str] = []
         self._wake_delivered_texts: list[str] = []
         self._current_wake_events: list = []
@@ -1219,8 +1278,12 @@ class Session:
 
     def _is_silent_by_default_wake(self) -> bool:
         """Autonomous wakes default to private silent thinking unless explicitly sending via
-        `send(...)`. Crash-restart resumes of interrupted owner turns keep direct reply semantics."""
-        return self._job_kind == "wake" and not getattr(self, "_wake_restart_resume", False)
+        `send(...)`. Crash-restart resumes of interrupted owner turns keep direct reply semantics,
+        while autonomous self-update restarts remain private-by-default."""
+        return self._job_kind == "wake" and (
+            not getattr(self, "_wake_restart_resume", False)
+            or getattr(self, "_wake_restart_self_update", False)
+        )
 
     def _live(self, text, reasoning) -> None:
         if (getattr(self, "_silent_only", False) or self._is_silent_by_default_wake()) and (
@@ -3515,6 +3578,7 @@ class Session:
             raise Interrupted(self.stopping)
         self._job_kind = "owner" if from_owner else "delegated"
         self._wake_restart_resume = False
+        self._wake_restart_self_update = False
         with file_lock(self.directory / ".turn.lock", blocking=False):
             if self.stopping:
                 raise Interrupted(self.stopping)
@@ -3733,6 +3797,10 @@ class Session:
         self._wake_restart_resume = bool(
             isinstance(why, (list, tuple, set)) and "resumed_after_restart" in why
         )
+        self._wake_restart_self_update = bool(
+            self._wake_restart_resume
+            and any(is_self_update_restart_event(e) for e in (events or ()))
+        )
         self._current_wake_events = list(events or ())
         self._current_action = {
             "name": "wake",
@@ -3766,10 +3834,15 @@ class Session:
                 cue = self._wake_cue(why, stamped_events, extra_context)
                 if self._wake_restart_resume:
                     blocks = [f"[{_format_clock(now_ts)} | wake] {cue}"]
+                    restart_events = _objective_restart_events(stamped_events)
+                    if restart_events:
+                        blocks.append(json.dumps(restart_events, ensure_ascii=False))
                     if isinstance(extra_context, dict) and extra_context.get("resume_note"):
                         note_txt = str(extra_context["resume_note"]).strip()
                         if note_txt:
                             blocks.append(note_txt)
+                    if summary:
+                        blocks.append(str(summary))
                     if explicit_prefill and not use_prefill:
                         blocks.append(explicit_prefill)
                     prompt = "\n\n".join(b for b in blocks if b)
@@ -3917,6 +3990,7 @@ class Session:
         finally:
             self._silent_only = False
             self._wake_restart_resume = False
+            self._wake_restart_self_update = False
             self._current_wake_events = []
             self._current_action = None
 

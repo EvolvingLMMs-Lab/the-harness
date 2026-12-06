@@ -216,7 +216,7 @@ def _write_guard(server, data: dict) -> None:
     if path is None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp.{os.getpid()}")
+    tmp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -285,77 +285,88 @@ def reconcile_self_update_guard(server, *, current_version: str | None = None, f
     if path is None:
         return None
     key = str(path.resolve())
+    succeeded_info: dict | None = None
+    succeeded_life = None
+    trip_guard: dict | None = None
+    trip_running = ""
+
     with _lock:
         if not force and key in _reconciled_for:
             return None
         shell_state = dict(_shell["state"]) if _present() else None
 
-    guard = _read_guard(server)
-    if not guard:
-        with _lock:
+        guard = _read_guard(server)
+        if not guard:
             _reconciled_for.add(key)
-        return None
+            return None
 
-    # Do not reconcile inside the same process that just handed off the restart to the shell
-    # (unless a caller explicitly forces reconciliation in tests).
-    if not force and guard.get("pid") == os.getpid():
-        return None
+        # Do not reconcile inside the same process that just handed off the restart to the shell
+        # (unless a caller explicitly forces reconciliation in tests).
+        if not force and guard.get("pid") == os.getpid():
+            return None
 
-    running = str(current_version or (shell_state or {}).get("current") or "").strip()
-    if not running:
-        # Wait until the desktop shell reports its current version on boot.
-        return None
+        running = str(current_version or (shell_state or {}).get("current") or "").strip()
+        if not running:
+            # Wait until the desktop shell reports its current version on boot.
+            return None
 
-    # If the agent background service exists in this host, wait until the initiating identity's
-    # Life has started so the post-restart wakeup or owner alert is never dropped during boot.
-    service = (getattr(server, "background", None) or {}).get("agent")
-    identity = guard.get("identity")
-    if service is not None and _find_life(server, identity) is None:
-        return None
-
-    target = str(guard.get("target_version") or "")
-    if _version_reached(running, target):
-        _clear_guard(server)
-        with _lock:
-            _reconciled_for.add(key)
-        info = {
-            "status": "succeeded",
-            "version": running,
-            "target_version": target,
-            "from_version": str(guard.get("from_version") or ""),
-            "identity": identity,
-            "chat": str(guard.get("chat") or "main"),
-            "reason": str(guard.get("reason") or ""),
-        }
+        # If the agent background service exists in this host, wait until the initiating identity's
+        # Life has started so the post-restart wakeup or owner alert is never dropped during boot.
+        service = (getattr(server, "background", None) or {}).get("agent")
+        identity = guard.get("identity")
         life = _find_life(server, identity)
-        if life is not None:
-            fn = getattr(life, "notify_self_update_resumed", None)
+        if service is not None and life is None:
+            return None
+
+        target = str(guard.get("target_version") or "")
+        if _version_reached(running, target):
+            _clear_guard(server)
+            _reconciled_for.add(key)
+            succeeded_info = {
+                "status": "succeeded",
+                "version": running,
+                "target_version": target,
+                "from_version": str(guard.get("from_version") or ""),
+                "identity": identity,
+                "chat": str(guard.get("chat") or "main"),
+                "reason": str(guard.get("reason") or ""),
+            }
+            succeeded_life = life
+        else:
+            attempts = int(guard.get("attempts") or 0)
+            if attempts >= MAX_FAILED_ATTEMPTS:
+                _clear_guard(server)
+                _reconciled_for.add(key)
+                trip_guard = dict(guard)
+                trip_running = running
+            else:
+                # First failed attempt: preserve the guard with updated diagnostics so a second failed
+                # attempt trips the circuit breaker.
+                guard["last_failed_at"] = time.time()
+                guard["last_running_version"] = running
+                _write_guard(server, guard)
+                _reconciled_for.add(key)
+                return {
+                    "status": "failed_attempt",
+                    "attempts": attempts,
+                    "target_version": target,
+                    "running_version": running,
+                }
+
+    # Invoke external callbacks strictly after releasing `_lock`.
+    if succeeded_info is not None:
+        if succeeded_life is not None:
+            fn = getattr(succeeded_life, "notify_self_update_resumed", None)
             if callable(fn):
                 try:
-                    info["woken"] = bool(fn(info["chat"], info))
+                    succeeded_info["woken"] = bool(fn(succeeded_info["chat"], succeeded_info))
                 except Exception:
-                    info["woken"] = False
-        return info
+                    succeeded_info["woken"] = False
+        return succeeded_info
 
-    attempts = int(guard.get("attempts") or 0)
-    if attempts >= MAX_FAILED_ATTEMPTS:
-        with _lock:
-            _reconciled_for.add(key)
-        return _trip_circuit_breaker(server, guard, running)
-
-    # First failed attempt: preserve the guard with updated diagnostics so a second failed
-    # attempt trips the circuit breaker.
-    guard["last_failed_at"] = time.time()
-    guard["last_running_version"] = running
-    _write_guard(server, guard)
-    with _lock:
-        _reconciled_for.add(key)
-    return {
-        "status": "failed_attempt",
-        "attempts": attempts,
-        "target_version": target,
-        "running_version": running,
-    }
+    if trip_guard is not None:
+        return _trip_circuit_breaker(server, trip_guard, trip_running)
+    return None
 
 
 def _present(now=None) -> bool:
@@ -410,7 +421,6 @@ def shell_report(server, state) -> dict:
     at_work = busy(server)
     active_owner = owner_active(server, now=now)
     self_update_ok = agent_self_update_enabled(server)
-    guard_to_write = None
     with _lock:
         requests = list(_requests)
         _requests.clear()
@@ -434,12 +444,11 @@ def shell_report(server, state) -> dict:
                     "dispatched_at": now,
                     "pid": os.getpid(),
                 }
+                _write_guard(server, guard_to_write)
                 _pending = None
         elif _pending and state.get("phase") == "ready" and (_pending.get("interrupt") or not at_work):
             restart = {key: _pending.get(key) for key in ("chat", "view", "interrupt")}
             _pending = None
-    if guard_to_write is not None:
-        _write_guard(server, guard_to_write)
     return {"mode": mode(server), "requests": requests, "restart": restart, "language": language(server)}
 
 
@@ -494,22 +503,48 @@ def agent_update(server, *, op: str = "status", identity: str | None = None,
         }
 
     # 2. Only verified desktop shell updates in `phase == "ready"` may be installed.
+    # 3. Force interrupt=False unconditionally; wait for all sessions idle and owner inactive.
+    # 4. Crash-loop circuit breaker check before queuing another restart.
+    clean_reason = str(reason or "").strip()[:300]
+    trip_guard: dict | None = None
+    running_version = ""
+    target_version = ""
     with _lock:
         state = dict(_shell["state"]) if _present() else None
-    if not state or state.get("phase") != "ready":
-        phase = (state or {}).get("phase") or "unavailable"
-        return {
-            "ok": False,
-            "op": "restart",
-            "phase": phase,
-            "error": f"no verified desktop update is ready to install (shell phase: {phase})",
-        }
+        if not state or state.get("phase") != "ready":
+            phase = (state or {}).get("phase") or "unavailable"
+            return {
+                "ok": False,
+                "op": "restart",
+                "phase": phase,
+                "error": f"no verified desktop update is ready to install (shell phase: {phase})",
+            }
 
-    # 4. Crash-loop circuit breaker check before queuing another restart.
-    running_version = str(state.get("current") or "").strip()
-    existing_guard = _read_guard(server)
-    if existing_guard and int(existing_guard.get("attempts") or 0) >= MAX_FAILED_ATTEMPTS:
-        tripped = _trip_circuit_breaker(server, existing_guard, running_version)
+        running_version = str(state.get("current") or "").strip()
+        existing_guard = _read_guard(server)
+        if existing_guard and int(existing_guard.get("attempts") or 0) >= MAX_FAILED_ATTEMPTS:
+            _clear_guard(server)
+            path = _guard_path(server)
+            if path is not None:
+                _reconciled_for.add(str(path.resolve()))
+            trip_guard = dict(existing_guard)
+        else:
+            target_version = str(state.get("version") or "").strip()
+            target_chat = str(chat or _last_chat.get("chat") or "main")
+            _pending = {
+                "chat": target_chat,
+                "view": None,
+                "interrupt": False,
+                "asked": time.time(),
+                "version": target_version,
+                "from_version": running_version,
+                "agent_initiated": True,
+                "identity": identity,
+                "reason": clean_reason,
+            }
+
+    if trip_guard is not None:
+        tripped = _trip_circuit_breaker(server, trip_guard, running_version)
         return {
             "ok": False,
             "op": "restart",
@@ -518,23 +553,6 @@ def agent_update(server, *, op: str = "status", identity: str | None = None,
                 "self-update circuit breaker tripped after repeated failed restart attempts; "
                 "app.agent_self_update has been turned off."
             ),
-        }
-
-    # 3. Force interrupt=False unconditionally; wait for all sessions idle and owner inactive.
-    target_version = str(state.get("version") or "").strip()
-    target_chat = str(chat or _last_chat.get("chat") or "main")
-    clean_reason = str(reason or "").strip()[:300]
-    with _lock:
-        _pending = {
-            "chat": target_chat,
-            "view": None,
-            "interrupt": False,
-            "asked": time.time(),
-            "version": target_version,
-            "from_version": running_version,
-            "agent_initiated": True,
-            "identity": identity,
-            "reason": clean_reason,
         }
     return {
         "ok": True,
