@@ -428,7 +428,8 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
                 && prev.every((r, i) => r && fresh[i] && r.seq === fresh[i].seq && r.event === fresh[i].event)
             if (!same) {
                 app.records[chat] = mergeChatRecords([], fresh)
-                app.last[chat] = fresh.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), 0)
+                const maxRecSeq = fresh.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), 0)
+                app.last[chat] = Math.max(maxRecSeq, typeof got.newest_seq === 'number' ? got.newest_seq : 0)
                 unseen = fresh
                 addedRecords = true
             }
@@ -442,8 +443,9 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
                 addedRecords = true
             }
         }
-    } else if (!fromStream && (app.last[chat] || 0) === 0 && typeof got.has_more === 'boolean') {
-        app.hasMore[chat] = got.has_more
+    } else if (!fromStream && (app.last[chat] || 0) === 0) {
+        if (typeof got.newest_seq === 'number' && got.newest_seq > 0) app.last[chat] = got.newest_seq
+        if (typeof got.has_more === 'boolean') app.hasMore[chat] = got.has_more
     }
     app.live[chat] = got.live || null
     if (got.context) app.context[chat] = got.context
@@ -529,7 +531,8 @@ async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id || app.isDraft(chat)) return
     const after = app.last[chat] || 0
-    const query = after === 0 ? { limit: INITIAL_CHAT_LIMIT, slim: 1 } : { limit: 0, slim: 1 }
+    const bgFlag = app.backgroundActivityMode() === 'collapsed' ? 1 : 0
+    const query = after === 0 ? { limit: INITIAL_CHAT_LIMIT, slim: 1, background: bgFlag } : { limit: 0, slim: 1, background: bgFlag }
     const reqOpts = { signal: identitySignal() }
     const [got, queue] = await Promise.all([agent.chat(id, chat, after, query, reqOpts), app.hasQueue ? agent.queue(id, chat, reqOpts) : null])
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
@@ -558,7 +561,8 @@ app.loadOlder = async (chat = app.chat) => {
     if (app.view === 'chat' && app.chat === chat) drawChat()
     let got = null
     try {
-        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT, slim: 1 }, { signal: identitySignal() })
+        const bgFlag = app.backgroundActivityMode() === 'collapsed' ? 1 : 0
+        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT, slim: 1, background: bgFlag }, { signal: identitySignal() })
     } finally {
         if (epoch === identityEpoch && app.identity.id === id) delete app.loadingOlder[chat]
     }
@@ -1103,6 +1107,17 @@ app.applied = (section, key, value) => {
         if (feed) feed._rows = ['']
         if (app.view === 'chat') thread.draw(app)
     }
+    if (section === 'general' && key === 'background_activity') {
+        app.records = {}
+        app.last = {}
+        app.loaded = {}
+        app.hasMore = {}
+        const feed = $('.pg-feed')
+        if (feed) feed._rows = ['']
+        if (app.view === 'chat' && !app.isDraft()) {
+            pull({ initial: true }).finally(() => ensureChatStream())
+        }
+    }
     if (section === 'approvals' && key === 'mode' && app.view === 'chat') {
         composer.draw(app)
         panel.scheduleOverviewRefresh(app, 0)
@@ -1121,6 +1136,12 @@ app.thinkingMode = () => {
     if (prefs.get('thinking.show', null) === false) return 'hidden'
     return 'collapsed'
 }
+// Background checks display mode: SSOT from general.background_activity ('hidden' | 'collapsed').
+app.backgroundActivityMode = () => {
+    const v = app.values && app.values.general && app.values.general.background_activity
+    return v === 'collapsed' ? 'collapsed' : 'hidden'
+}
+app.editingQueueId = (chat = app.chat) => composer.editingQueueId(app, chat)
 
 // The frame again in the page's language, on the view that was open.
 function redraw() {
@@ -1459,7 +1480,7 @@ function shortcuts() {
     keys.onEscape(30, closeDialog)
     keys.onEscape(40, () => within('.pg-findbar') && thread.closeFind())
     keys.onEscape(42, () => thread.escapeCard((code) => answer(code, false)))
-    keys.onEscape(44, () => within('.pg-queue') && composer.queueCancel(app))
+    keys.onEscape(44, () => (within('.pe-unread-wrap.editing') || within('.pg-queue')) && composer.queueCancel(app))
     keys.onEscape(46, () => sidebar.escape(app))
     keys.onEscape(50, () => thread.closeFind())
     keys.onEscape(55, () => app.view === 'calendar' && !app.section && calendar.escape())

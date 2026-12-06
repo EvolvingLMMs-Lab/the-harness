@@ -115,9 +115,9 @@ globalThis.document = {{ documentElement: {{ lang: 'en' }} }};
 const i18n = await import({json.dumps(i18n_js)});
 const mod = await import({json.dumps(chat_js)});
 i18n.setLanguage('en');
-const enRows = mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
+const enRows = mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }});
 i18n.setLanguage('zh');
-const zhRows = mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
+const zhRows = mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }});
 console.log(JSON.stringify({{ enRows, zhRows }}));
 """
             done = subprocess.run(
@@ -163,7 +163,7 @@ globalThis.document = {{ documentElement: {{ lang: 'en' }} }};
 const i18n = await import({json.dumps(i18n_js)});
 const mod = await import({json.dumps(chat_js)});
 i18n.setLanguage('en');
-console.log(JSON.stringify(mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }})));
+console.log(JSON.stringify(mod.rows({json.dumps(records)}, {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }})));
 """
             done = subprocess.run(
                 ["node", "--input-type=module", "-e", script],
@@ -201,7 +201,7 @@ globalThis.document = {{ documentElement: {{ lang: 'en' }} }};
 const i18n = await import({json.dumps(i18n_js)});
 const mod = await import({json.dumps(chat_js)});
 i18n.setLanguage('en');
-console.log(JSON.stringify(mod.rows({json.dumps(records)}, {{ name: 'Neon', titles: {{}}, thinking: false, busy: false }})));
+console.log(JSON.stringify(mod.rows({json.dumps(records)}, {{ name: 'Neon', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }})));
 """
             done = subprocess.run(
                 ["node", "--input-type=module", "-e", script],
@@ -245,9 +245,9 @@ globalThis.document = {{ documentElement: {{ lang: 'zh' }} }};
 const i18n = await import({json.dumps(i18n_js)});
 const mod = await import({json.dumps(chat_js)});
 i18n.setLanguage('zh');
-const zh = mod.rows({json.dumps(records)}, {{ name: 'astra', titles: {{}}, thinking: false, busy: false }});
+const zh = mod.rows({json.dumps(records)}, {{ name: 'astra', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }});
 i18n.setLanguage('en');
-const en = mod.rows({json.dumps(records)}, {{ name: 'astra', titles: {{}}, thinking: false, busy: false }});
+const en = mod.rows({json.dumps(records)}, {{ name: 'astra', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }});
 console.log(JSON.stringify({{ zh, en }}));
 """
             done = subprocess.run(

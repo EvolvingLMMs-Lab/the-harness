@@ -323,6 +323,12 @@ export function reconcileFeed(feed, html, { prepend = false } = {}) {
         const next = parseFragment(html[i])
         if (!cur || !next) break
         if (patchActivityRow(cur, next)) continue
+        const curQid = cur.getAttribute && cur.getAttribute('data-queue-id')
+        const nextQid = next.getAttribute && next.getAttribute('data-queue-id')
+        if (curQid && curQid === nextQid && cur.classList && cur.classList.contains('editing') && next.classList && next.classList.contains('editing')) {
+            // Preserve live inline textarea while the user is editing an unread message.
+            continue
+        }
         const curWg = cur.getAttribute && cur.getAttribute('data-widget-key')
         const nextWg = next.getAttribute && next.getAttribute('data-widget-key')
         if (curWg && curWg === nextWg) {
@@ -400,8 +406,21 @@ export function mount(app) {
         clearTimeout(saving)
         saving = setTimeout(() => { if (feed.dataset.chat === key(app)) positions.set(app, follow ? null : Math.round(distance(feed))) }, 200)
     }, { passive: true })
-    // an approval card under the keyboard: 1 and 2 choose; Enter in its reason field declines with it
+    // an approval card or inline unread editor under the keyboard
     feed.addEventListener('keydown', (e) => {
+        if (e.target && e.target.classList && e.target.classList.contains('unread-edit')) {
+            if (e.isComposing || e.keyCode === 229) return
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                const saveBtn = e.target.closest('.pe-unread-wrap')?.querySelector('[data-act="queue-save"]')
+                if (saveBtn) saveBtn.click()
+            } else if (e.key === 'Escape') {
+                e.preventDefault()
+                const cancelBtn = e.target.closest('.pe-unread-wrap')?.querySelector('[data-act="queue-cancel"]')
+                if (cancelBtn) cancelBtn.click()
+            }
+            return
+        }
         const card = e.target.closest && e.target.closest('.card.ask.waiting')
         if (!card || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return
         if (e.target.tagName === 'INPUT') { if (e.key === 'Enter') { e.preventDefault(); card.querySelector('[data-act="decline"]').click() } return }
@@ -463,6 +482,12 @@ export function draw(app, { anchorPrepend = false } = {}) {
         ? app.thinkingMode()
         : (app.values && app.values.general && app.values.general.thinking)
             || (prefs.get('thinking.show', null) === false ? 'hidden' : 'collapsed')
+    const backgroundActivity = typeof app.backgroundActivityMode === 'function'
+        ? app.backgroundActivityMode()
+        : (app.values && app.values.general && app.values.general.background_activity) || 'hidden'
+    const q = (app.queue && app.queue[chat]) || { held: false, running: null, queued: [] }
+    const queued = Array.isArray(q.queued) ? q.queued : []
+    const editingQueueId = typeof app.editingQueueId === 'function' ? app.editingQueueId(chat) : null
     const curRow = (app.chats || []).find((c) => c.chat === chat) || null
     const ctx = {
         name: app.identity.name,
@@ -472,13 +497,18 @@ export function draw(app, { anchorPrepend = false } = {}) {
         isSubChat: Boolean(curRow && curRow.parent_chat),
         titles: app.titles(),
         thinking,
+        backgroundActivity,
         busy,
         stopping,
         live,
+        queued,
+        queueHeld: Boolean(q.held),
+        runningKind: (q.running && q.running.kind) || null,
+        editingQueueId,
         handoffUrls: (app.handoff && app.handoff[chat]) || null,
     }
     let html
-    if (!app.loaded[chat] && !pending.length) {
+    if (!app.loaded[chat] && !pending.length && !queued.length) {
         html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : loading()]
     } else {
         const all = pending.length ? [...recs, ...pending] : recs
@@ -520,6 +550,12 @@ export function draw(app, { anchorPrepend = false } = {}) {
     }
     syncTimers(feed)
     hydrateWidgets(feed, app)
+    const unreadEditor = feed.querySelector('.pe-unread-wrap.editing textarea.unread-edit')
+    if (unreadEditor && document.activeElement !== unreadEditor && !unreadEditor.dataset.focused) {
+        unreadEditor.dataset.focused = '1'
+        unreadEditor.focus()
+        unreadEditor.setSelectionRange(unreadEditor.value.length, unreadEditor.value.length)
+    }
     if (anchorPrepend && !first) {
         feed.scrollTop = prevScrollTop + (feed.scrollHeight - prevScrollHeight)
         follow = distance(feed) < NEAR

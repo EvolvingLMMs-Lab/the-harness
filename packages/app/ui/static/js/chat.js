@@ -467,20 +467,21 @@ export function deriveFeedModel(records, ctx = {}) {
                 + forkBtn
                 + (isDelegated ? '' : `<button type="button" class="ma" data-act="msg-rewind" data-arg="${r.seq}" aria-label="${tt('回退到此处', 'Undo to this point')}" data-tip="${tt('回退到此处', 'Undo to this point')}">${icon('rewind', 12)}</button>`)
                 + `</span>`
-            const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}${acts}</div>`
+            const isUnreadOpt = Boolean(r.optimistic && r.unread)
+            const foot = `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}${isUnreadOpt ? `<span class="msg-unread-tag">${tt('未读', 'Unread')}</span>` : ''}${acts}</div>`
             const reactsHtml = renderReactions(r.reactions)
             const hasBody = !!(r.text || filesHtml)
             const sender = isDelegated
                 ? `<small>${esc(r.sender || ctx.name)} · ${tt('子任务', 'Delegated')}</small>`
                 : `<small>${tt('你', 'you')}${via}</small>`
-            const bubbleCls = isDelegated ? 'pe say me delegated' : 'pe say me'
+            const bubbleCls = isDelegated ? 'pe say me delegated' : (isUnreadOpt ? 'pe say me unread' : 'pe say me')
             const bubble = hasBody
                 ? `<div class="${bubbleCls}">${sender}${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${reactsHtml}${foot}</div>`
                 : `<div class="${bubbleCls} media-only">${sender}${reactsHtml}${foot}</div>`
             const wrapAttr = r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"`
             if (r.optimistic) {
                 // Optimistic placeholder must never prematurely settle an active synthetic tool group.
-                out.push({ kind: 'html', optimistic: true, html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
+                out.push({ kind: 'html', optimistic: true, unread: isUnreadOpt, html: `<div class="pe pe-user-wrap${isUnreadOpt ? ' pe-unread-wrap' : ''}" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
             } else {
                 push({ kind: 'html', html: `<div class="pe pe-user-wrap" ${wrapAttr}>${imagesHtml}${bubble}</div>` })
             }
@@ -643,24 +644,36 @@ export function deriveFeedModel(records, ctx = {}) {
         }
     }
 
-    const folded = foldQuietBackground(out)
+    const bgMode = backgroundActivityMode(ctx && ctx.backgroundActivity)
+    const folded = foldQuietBackground(out, { hide: bgMode === 'hidden' })
+    const optimisticUnreadRows = []
+    const mainFolded = []
+    for (const row of folded) {
+        if (row && row.optimistic && row.unread) optimisticUnreadRows.push(row)
+        else mainFolded.push(row)
+    }
     let last = null
-    for (let i = folded.length - 1; i >= 0; i--) {
-        if (!folded[i].artifact && !folded[i].optimistic) { last = folded[i]; break }
+    for (let i = mainFolded.length - 1; i >= 0; i--) {
+        if (!mainFolded[i].artifact && !mainFolded[i].optimistic) { last = mainFolded[i]; break }
     }
     const hasWaitingApproval = Boolean(last && last.kind === 'approval' && (!last.data.state || last.data.state === 'waiting'))
     const hasOpenActivity = Boolean(last && last.kind === 'activity' && last.actions.some((a) => !a.end))
+    const silentBgRunning = bgMode === 'hidden'
+        && Boolean(ctx && ctx.runningKind && ctx.runningKind !== 'owner')
+        && !hasLiveText
+        && !hasWaitingApproval
 
     // Single active phase state machine (total partition — guarantees at most ONE active indicator in the feed).
     let phase = 'idle'
     if (hasWaitingApproval) phase = 'waiting_approval'
     else if (hasCommentaryWithTool) phase = 'commentary_tool'
     else if (hasStreamingReply) phase = 'replying'
+    else if (silentBgRunning) phase = 'idle'
     else if (ctx.busy && hasOpenActivity) phase = 'activity_group'
     else if (live && (live.step || live.reasoning || ctx.busy)) phase = 'standalone_live'
     else if (ctx.busy) phase = 'standalone_working'
 
-    const recordHtml = folded.map((row, rowIdx) => {
+    const recordHtml = mainFolded.map((row, rowIdx) => {
         if (row.html) return row.html
         if (row.approval) return approvalCard(row.data, ctx)
         if (row.childChat) return childChatCard(row.data, ctx)
@@ -670,7 +683,7 @@ export function deriveFeedModel(records, ctx = {}) {
 
     let insertAt = recordHtml.length
     if (hasTrailingUnrepliedArtifact(records)) {
-        while (insertAt > 0 && folded[insertAt - 1] && folded[insertAt - 1].artifact) insertAt--
+        while (insertAt > 0 && mainFolded[insertAt - 1] && mainFolded[insertAt - 1].artifact) insertAt--
     }
 
     const html = recordHtml.slice()
@@ -688,6 +701,17 @@ export function deriveFeedModel(records, ctx = {}) {
         html.splice(insertAt, 0, liveRow(live, ctx, now))
     } else if (phase === 'standalone_working') {
         html.splice(insertAt, 0, working(ctx))
+    }
+
+    // Inline unread queued user messages appear chronologically after the active turn's live output,
+    // replacing the old composer queue drawer with direct IM-style bubbles + interrupt/edit/recall.
+    const queuedList = Array.isArray(ctx && ctx.queued) ? ctx.queued : []
+    for (const item of queuedList) {
+        if (!item || !item.id) continue
+        html.push(renderUnreadBubble(item, ctx))
+    }
+    for (const optRow of optimisticUnreadRows) {
+        if (optRow && optRow.html) html.push(optRow.html)
     }
 
     return { phase, recordHtml, html, insertAt }
@@ -728,11 +752,47 @@ function formatBgText(raw) {
     return hit ? tt(hit[0], hit[1]) : s
 }
 
-function foldQuietBackground(out) {
+function renderUnreadBubble(item, ctx = {}) {
+    const id = String(item.id || '')
+    const text = String(item.text || '')
+    const held = Boolean(ctx && ctx.queueHeld)
+    const editing = Boolean(ctx && ctx.editingQueueId && String(ctx.editingQueueId) === id)
+    const { imagesHtml, filesHtml } = renderAttachments(item.files || [], 'message', ctx)
+    if (editing) {
+        return `<div class="pe pe-user-wrap pe-unread-wrap editing" data-queue-id="${esc(id)}">`
+            + `${imagesHtml}`
+            + `<div class="pe say me unread editing"><small>${tt('你', 'you')}</small>`
+            + `<textarea class="unread-edit" rows="2" aria-label="${tt('编辑未读消息', 'Edit unread message')}">${esc(text)}</textarea>`
+            + `${filesHtml}`
+            + `<div class="msg-foot unread-edit-acts">`
+            + `<button type="button" class="b quiet" data-act="queue-cancel">${tt('取消', 'Cancel')}</button>`
+            + `<button type="button" class="b pri" data-act="queue-save">${tt('保存', 'Save')}</button>`
+            + `</div></div></div>`
+    }
+    const statusTag = `<span class="msg-unread-tag${held ? ' held' : ''}">${held ? tt('已暂停', 'Paused') : tt('未读', 'Unread')}</span>`
+    const interruptBtn = `<button type="button" class="ma-pill pri" data-act="queue-now" data-arg="${esc(id)}" data-tip="${esc(tt('打断当前任务并立即处理', 'Interrupt current turn and handle now'))}">${icon('send', 11)}<span>${tt('立即处理', 'Send now')}</span></button>`
+    const resumeBtn = held
+        ? `<button type="button" class="ma-pill" data-act="queue-resume">${icon('play', 11)}<span>${tt('继续', 'Resume')}</span></button>`
+        : ''
+    const editBtn = `<button type="button" class="ma" data-act="queue-edit" data-arg="${esc(id)}" aria-label="${tt('编辑', 'Edit')}" data-tip="${tt('编辑', 'Edit')}">${icon('edit', 12)}</button>`
+    const recallBtn = `<button type="button" class="ma" data-act="queue-remove" data-arg="${esc(id)}" aria-label="${tt('撤回', 'Recall')}" data-tip="${tt('撤回', 'Recall')}">${icon('trash', 12)}</button>`
+    const foot = `<div class="msg-foot unread-foot">${item.queued ? `<span>${esc(when(item.queued))}</span>` : ''}${statusTag}<span class="unread-acts">${interruptBtn}${resumeBtn}${editBtn}${recallBtn}</span></div>`
+    const hasBody = !!(text || filesHtml)
+    const bubble = hasBody
+        ? `<div class="pe say me unread"><small>${tt('你', 'you')}</small>${text ? `<div class="tx">${renderUserText(text)}</div>` : ''}${filesHtml}${foot}</div>`
+        : `<div class="pe say me unread media-only"><small>${tt('你', 'you')}</small>${foot}</div>`
+    return `<div class="pe pe-user-wrap pe-unread-wrap" data-queue-id="${esc(id)}">${imagesHtml}${bubble}</div>`
+}
+
+function foldQuietBackground(out, { hide = false } = {}) {
     const res = []
     let run = []
     const flushRun = () => {
         if (!run.length) return
+        if (hide) {
+            run = []
+            return
+        }
         if (run.length === 1 && !run[0].quietBg.foldAlone) {
             res.push(run[0])
             run = []
@@ -800,6 +860,12 @@ export function thinkingMode(val) {
     if (val === 'collapsed' || val === 'expanded' || val === 'hidden') return val
     if (val === false) return 'hidden'
     return 'collapsed'
+}
+
+// Normalize `ctx.backgroundActivity` into SSOT general.background_activity values ('hidden' | 'collapsed').
+export function backgroundActivityMode(val) {
+    if (val === 'collapsed') return 'collapsed'
+    return 'hidden'
 }
 
 function thoughtSummaryLabel(sec) {

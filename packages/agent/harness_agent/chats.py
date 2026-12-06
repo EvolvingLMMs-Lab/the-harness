@@ -257,6 +257,146 @@ def rewound_summary(rows, *, earlier: str | None = None, head: str = REWOUND_HEA
     return "\n".join([head, *([base_part] if base_part else []), *dialogue])
 
 
+_DIALOGUE_ANCHOR_EVENTS = (
+    "user",
+    "reply",
+    "commentary",
+    "artifact",
+    "preview",
+    "child_chat",
+    "approval",
+    "error",
+    "interrupted",
+    "asleep",
+    "spending_limit",
+    "channel",
+    "summary",
+    "calendar",
+)
+_BOOKKEEPING_SKIP_EVENTS = (
+    "model_request",
+    "model_reply",
+    "queued",
+    "wake_queued",
+    "turn_started",
+    "compacted",
+    "opened",
+    "intention",
+    "span_start",
+    "span_end",
+    "approval_answer",
+    "deferred",
+    "awake",
+    "dreamed",
+    "model_cancelled",
+    "queue",
+    "checkpoint",
+    "msg_reaction",
+)
+_INTERNAL_META_VERBS = frozenset({
+    "tree_evolve",
+    "learn_skill",
+    "forget_skill",
+    "remember",
+    "forget",
+    "intend",
+    "norm",
+    "persona",
+    "place_policy",
+    "note_parent",
+    "reaction",
+})
+_ANCHOR_SQL = ", ".join(f"'{ev}'" for ev in _DIALOGUE_ANCHOR_EVENTS)
+_BOOKKEEPING_SQL = ", ".join(f"'{ev}'" for ev in _BOOKKEEPING_SKIP_EVENTS)
+
+
+def _is_human_message_event(rec: dict) -> bool:
+    if rec.get("event") != "event":
+        return False
+    data = rec.get("data")
+    return isinstance(data, dict) and bool(data.get("text")) and bool(data.get("name") or data.get("from"))
+
+
+def _is_restart_resume_wake(rec: dict) -> bool:
+    if rec.get("event") != "woken":
+        return False
+    for item in (rec.get("why") or ()):
+        raw = item if isinstance(item, str) else (
+            (item.get("why") or item.get("kind") or "") if isinstance(item, dict) else ""
+        )
+        if raw == "resumed_after_restart":
+            return True
+    return False
+
+
+def _strip_silent_background_records(records: list[dict]) -> list[dict]:
+    """Drop silent background wake runs and quiet background/internal-meta records while
+    preserving all dialogue turns, substantive wake outputs (reply/artifact/approval/error),
+    and their associated tool steps."""
+    out: list[dict] = []
+    wake_buf: list[dict] | None = None
+
+    def _substantive_from_wake(buf: list[dict]) -> list[dict]:
+        kept: list[dict] = []
+        for item in buf:
+            iev = item.get("event")
+            if iev in ("action", "task_step", "outcome", "action_result"):
+                if iev in ("action", "outcome") and str(item.get("verb") or "") in _INTERNAL_META_VERBS:
+                    continue
+                kept.append(item)
+        return kept
+
+    for rec in records:
+        ev = rec.get("event")
+        if ev == "woken":
+            if _is_restart_resume_wake(rec):
+                wake_buf = None
+                out.append(rec)
+            else:
+                wake_buf = [rec]
+            continue
+        if wake_buf is not None:
+            if ev == "done":
+                wake_buf = None
+                continue
+            if ev in ("reaction", "learned", "review") or (ev == "event" and not _is_human_message_event(rec)):
+                wake_buf.append(rec)
+                continue
+            if ev in ("action", "task_step", "outcome", "action_result"):
+                failed = (
+                    (ev == "outcome" and rec.get("end") in ("failed", "refused"))
+                    or (ev == "task_step" and rec.get("ok") is False)
+                )
+                if failed:
+                    out.extend(_substantive_from_wake(wake_buf))
+                    out.append(rec)
+                    wake_buf = None
+                else:
+                    wake_buf.append(rec)
+                continue
+            if ev == "user":
+                wake_buf = None
+                out.append(rec)
+                continue
+            # Substantive wake output (reply, artifact, approval, error, interrupted, etc.)
+            out.extend(_substantive_from_wake(wake_buf))
+            out.append(rec)
+            wake_buf = None
+            continue
+        if ev in ("done", "reaction", "learned", "review"):
+            continue
+        if ev == "event" and not _is_human_message_event(rec):
+            continue
+        if ev == "life" and rec.get("state") in ("started", "stopped"):
+            continue
+        if ev in ("action", "outcome") and str(rec.get("verb") or "") in _INTERNAL_META_VERBS:
+            if ev == "outcome" and rec.get("end") in ("failed", "refused"):
+                out.append(rec)
+            continue
+        out.append(rec)
+    return out
+
+
 class Chats:
     """The chats of one identity (its sessions/ folder and sessions/chats.db SQLite WAL store)."""
 
@@ -1426,11 +1566,13 @@ class Chats:
             from_owner=bool(from_owner),
         )
 
-    def read_page(self, chat, *, after=0, before=None, limit=500, slim=False) -> dict:
+    def read_page(self, chat, *, after=0, before=None, limit=500, slim=False, include_background=True) -> dict:
         """Standard cursor-paginated read from SQLite WAL:
         - `before=<seq>`: fetch up to `limit` records strictly older than `before` (ascending)
         - `after=<seq>`: fetch records strictly newer than `after` (ascending; tail-capped if `limit > 0`)
         - `after=0, before=None`: fetch latest `limit` records (or all when `limit is None or limit <= 0`)
+        - `include_background=False`: paginate by visible dialogue anchors so silent background wakes
+          never push earlier conversation messages off the initial page, and strip silent background runs.
         Returns `{records, has_more, oldest_seq, newest_seq}`."""
         self._ensure_migrated(chat)
         after_seq = int(after or 0)
@@ -1440,7 +1582,55 @@ class Chats:
         with self._lock:
             conn = self._db()
             has_more = False
-            if before_seq is not None:
+            db_last_seq = self._last(chat)
+            window_oldest_seq: int | None = None
+            if not include_background and after_seq == 0:
+                if before_seq is not None:
+                    if lim is None:
+                        anchors = conn.execute(
+                            f"SELECT seq FROM records WHERE chat = ? AND seq < ? AND event IN ({_ANCHOR_SQL}) ORDER BY seq ASC",
+                            (chat, before_seq),
+                        ).fetchall()
+                    else:
+                        anchors = conn.execute(
+                            f"SELECT seq FROM records WHERE chat = ? AND seq < ? AND event IN ({_ANCHOR_SQL}) ORDER BY seq DESC LIMIT ?",
+                            (chat, before_seq, lim + 1),
+                        ).fetchall()
+                        has_more = len(anchors) > lim
+                        anchors = list(reversed(anchors[:lim]))
+                else:
+                    if lim is None:
+                        anchors = conn.execute(
+                            f"SELECT seq FROM records WHERE chat = ? AND event IN ({_ANCHOR_SQL}) ORDER BY seq ASC",
+                            (chat,),
+                        ).fetchall()
+                    else:
+                        anchors = conn.execute(
+                            f"SELECT seq FROM records WHERE chat = ? AND event IN ({_ANCHOR_SQL}) ORDER BY seq DESC LIMIT ?",
+                            (chat, lim + 1),
+                        ).fetchall()
+                        has_more = len(anchors) > lim
+                        anchors = list(reversed(anchors[:lim]))
+                if anchors:
+                    min_seq = int(anchors[0][0]) if has_more else 1
+                    window_oldest_seq = int(anchors[0][0])
+                    if before_seq is not None:
+                        raw_rows = conn.execute(
+                            f"SELECT seq, event, time, payload FROM records "
+                            f"WHERE chat = ? AND seq >= ? AND seq < ? AND event NOT IN ({_BOOKKEEPING_SQL}) "
+                            f"ORDER BY seq ASC",
+                            (chat, min_seq, before_seq),
+                        ).fetchall()
+                    else:
+                        raw_rows = conn.execute(
+                            f"SELECT seq, event, time, payload FROM records "
+                            f"WHERE chat = ? AND seq >= ? AND event NOT IN ({_BOOKKEEPING_SQL}) "
+                            f"ORDER BY seq ASC",
+                            (chat, min_seq),
+                        ).fetchall()
+                else:
+                    raw_rows = []
+            elif before_seq is not None:
                 if lim is None:
                     raw_rows = conn.execute(
                         "SELECT seq, event, time, payload FROM records "
@@ -1456,7 +1646,7 @@ class Chats:
                     has_more = len(raw_rows) > lim
                     raw_rows = list(reversed(raw_rows[:lim]))
             elif after_seq > 0:
-                if after_seq >= self._last(chat):
+                if after_seq >= db_last_seq:
                     return {"records": [], "has_more": False, "oldest_seq": None, "newest_seq": None}
                 if lim is None:
                     raw_rows = conn.execute(
@@ -1494,6 +1684,9 @@ class Chats:
                 if rec is not None:
                     result.append(rec)
 
+            if not include_background:
+                result = _strip_silent_background_records(result)
+
             # Attach checkpoint and msg_reaction rows onto matching user/reply records in this page
             # (including annotations recorded on later pages after a user/reply message).
             users_by_seq = {row["seq"]: row for row in result if row.get("event") == "user"}
@@ -1526,8 +1719,12 @@ class Chats:
                             "time": ann.get("time"),
                         })
 
-        oldest_seq = result[0]["seq"] if result else None
-        newest_seq = result[-1]["seq"] if result else None
+        oldest_seq = result[0]["seq"] if result else window_oldest_seq
+        newest_seq = (
+            db_last_seq
+            if (not include_background and before_seq is None and db_last_seq > 0)
+            else (result[-1]["seq"] if result else None)
+        )
         return {
             "records": result,
             "has_more": has_more,
@@ -1535,8 +1732,15 @@ class Chats:
             "newest_seq": newest_seq,
         }
 
-    def read(self, chat, after=0, limit=500, *, before=None, slim=False) -> list:
-        return self.read_page(chat, after=after, before=before, limit=limit, slim=slim)["records"]
+    def read(self, chat, after=0, limit=500, *, before=None, slim=False, include_background=True) -> list:
+        return self.read_page(
+            chat,
+            after=after,
+            before=before,
+            limit=limit,
+            slim=slim,
+            include_background=include_background,
+        )["records"]
 
     def prune(self, chat, before) -> int:
         """Drop the chat's records older than `before` (seconds): how many went. Their

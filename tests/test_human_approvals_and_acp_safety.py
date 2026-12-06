@@ -577,7 +577,7 @@ const foldedRows = mod.rows([
   {{ seq: 5, event: 'done', note: 'Routine git branch switch; no action needed.' }},
   {{ seq: 6, event: 'user', text: 'hello' }},
   {{ seq: 7, event: 'reply', text: 'hi there' }},
-], {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false }});
+], {{ name: 'Ghost', titles: {{}}, thinking: false, busy: false, backgroundActivity: 'collapsed' }});
 
 console.log(JSON.stringify({{ cardHtml, credCardHtml, approvedCardHtml, foldedRows }}));
 """

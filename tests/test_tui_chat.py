@@ -363,7 +363,7 @@ class WorkingTests(Driven):
         self.assertIn("› first task", self.printed)
         await self.press("then this", ENTER, "and this", ENTER)
         await self.until(lambda: len(chat.queue["queued"]) == 2)
-        self.assertEqual(self.text(chat._queued()), "› then this\n› and this")
+        self.assertEqual(self.text(chat._queued()), "› [unread] then this\n› [unread] and this")
         self.assertNotIn("› then this", self.printed)  # not said yet: it waits its turn
         self.assertIn("Press up to edit queued messages", self.text(chat._hint()))
         await self.press("my draft", "\x01", UP)   # Up from the first row takes the queue back

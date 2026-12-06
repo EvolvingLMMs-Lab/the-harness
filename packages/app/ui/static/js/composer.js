@@ -858,11 +858,12 @@ export async function send(app, given) {
         mine.files = mine.files.filter((f) => !sentFiles.includes(f))
         if (key(app) === originKey) drawFiles(app)
     }
-    if (isIdle && typeof app.addPending === 'function') {
+    if (typeof app.addPending === 'function') {
         const pendingFiles = toPendingFiles(sentFiles)
         app.addPending(chat, {
             event: 'user',
             optimistic: true,
+            unread: !isIdle,
             clientId,
             afterSeq: (app.last && app.last[chat]) || 0,
             text,
@@ -1065,27 +1066,18 @@ export function attachPreview(app, index) {
 }
 export function attachPick() { $('.pg-compose input[type=file]').click() }
 
-// ── the queue above the composer ──
+// ── inline unread messages (backed by the host queue SSOT; no separate drawer above composer) ──
 const queueOf = (app) => app.queue[app.chat] || { held: false, running: null, queued: [] }
+export function editingQueueId(app, chat = app && app.chat) {
+    if (!app || !app.identity || !chat) return null
+    const k = `${app.identity.id}/${chat}`
+    const st = state.get(k)
+    return (st && st.editing) || null
+}
 function drawQueue(app) {
     const box = $('.pg-queue'), q = queueOf(app), mine = of(app)
     if (mine.editing && !q.queued.some((m) => m.id === mine.editing)) mine.editing = null // it started, or was removed elsewhere
-    if (mine.editing && box.querySelector('textarea')) return // being edited: left alone until saved or cancelled
-    const n = q.queued.length
-    if (!n) { box.hidden = true; box.innerHTML = ''; box._html = ''; return }
-    const open = queueOpen || q.held
-    const html = `<div class="qh"><button type="button" class="qt" data-act="queue-toggle" aria-expanded="${open}">${icon(open ? 'down' : 'right', 12)}${icon('clock', 14)}<b>${tt(`${n} 条在排队`, `${n} queued`)}</b>`
-        + `<span>${q.held ? tt('队列已暂停，点击“继续”发送', 'Queue paused; click Resume to send') : open ? '' : esc(q.queued[0].text)}</span></button>`
-        + (q.held ? `<button type="button" class="b" data-act="queue-resume">${icon('play', 12)}${tt('继续', 'Resume')}</button>` : '')
-        + (n > 1 ? `<button type="button" class="b" data-act="queue-clear">${tt('清空全部', 'Clear all')}</button>` : '') + `</div>`
-        + (open ? `<ol class="ql">${q.queued.map((m) => (m.id === mine.editing
-            ? `<li data-id="${esc(m.id)}" class="editing"><textarea rows="2" aria-label="${tt('编辑排队消息', 'Edit queued message')}">${esc(m.text)}</textarea><span class="qa"><button type="button" class="b" data-act="queue-save">${tt('保存', 'Save')}</button><button type="button" class="b quiet" data-act="queue-cancel">${tt('取消', 'Cancel')}</button></span></li>`
-            : `<li data-id="${esc(m.id)}"><span class="qx">${esc(m.text)}</span><span class="qa">${ic('send', tt('立即发送（停止当前任务）', 'Send now (stops current turn)'), { act: 'queue-now', attrs: `data-arg="${esc(m.id)}"` })}${ic('edit', tt('编辑', 'Edit'), { act: 'queue-edit', attrs: `data-arg="${esc(m.id)}"` })}${ic('trash', tt('删除', 'Delete'), { act: 'queue-remove', attrs: `data-arg="${esc(m.id)}"` })}</span></li>`)).join('')}</ol>` : '')
-    box.hidden = false
-    if (box._html === html) return
-    box._html = html; box.innerHTML = html
-    const editor = box.querySelector('textarea')
-    if (editor) { editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length) }
+    if (box) { box.hidden = true; box.innerHTML = ''; box._html = '' }
 }
 // One change of the queue: the host answers with the queue after it.
 async function queueDo(app, action, more) {
@@ -1093,31 +1085,40 @@ async function queueDo(app, action, more) {
     const r = await agent.queueAct(app.identity.id, chat, action, more)
     if (!r.ok) { said(r); app.kick(); return false }
     if (r.data && Array.isArray(r.data.queued)) app.queue[chat] = r.data
-    if (app.chat === chat) drawQueue(app)
+    if (app.chat === chat) {
+        drawQueue(app)
+        if (typeof app.redrawChat === 'function') app.redrawChat()
+    }
     app.kick()
     return true
 }
-export function queueToggle(app) { queueOpen = !(queueOpen || queueOf(app).held); $('.pg-queue')._html = ''; drawQueue(app) }
-export function queueEdit(app, id) { of(app).editing = id; queueOpen = true; $('.pg-queue')._html = ''; $('.pg-queue').innerHTML = ''; drawQueue(app) }
+export function queueToggle(app) { queueOpen = !(queueOpen || queueOf(app).held); drawQueue(app) }
+export function queueEdit(app, id) {
+    of(app).editing = id
+    drawQueue(app)
+    if (typeof app.redrawChat === 'function') app.redrawChat()
+}
 export function queueCancel(app) {
     const mine = of(app)
     if (!mine.editing) return false
     mine.editing = null
-    $('.pg-queue').innerHTML = ''; $('.pg-queue')._html = ''
-    drawQueue(app); focus()
+    drawQueue(app)
+    if (typeof app.redrawChat === 'function') app.redrawChat()
+    focus()
     return true
 }
 export async function queueSave(app) {
-    const mine = of(app), editor = $('.pg-queue textarea')
+    const mine = of(app)
+    const editor = $('.pg-feed .pe-unread-wrap.editing textarea.unread-edit') || $('.pg-queue textarea')
     if (!mine.editing || !editor) return
     const text = editor.value.trim(), id = mine.editing
     if (!text) return queueRemoveNow(app, id)
     mine.editing = null
-    $('.pg-queue').innerHTML = ''; $('.pg-queue')._html = ''
+    drawQueue(app)
     await queueDo(app, 'edit', { id, text })
     focus()
 }
-async function queueRemoveNow(app, id) { of(app).editing = null; $('.pg-queue').innerHTML = ''; $('.pg-queue')._html = ''; await queueDo(app, 'remove', { id }); focus() }
+async function queueRemoveNow(app, id) { of(app).editing = null; drawQueue(app); await queueDo(app, 'remove', { id }); focus() }
 export const queueRemove = (app, id) => queueDo(app, 'remove', { id })
 export const queueNow = (app, id) => queueDo(app, 'send_now', { id })
 export const queueResume = (app) => queueDo(app, 'resume')

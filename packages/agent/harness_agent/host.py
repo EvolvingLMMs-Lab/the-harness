@@ -583,6 +583,8 @@ def chat(server, body):
     before = int(raw_before) if (raw_before is not None and str(raw_before).strip() != "") else None
     full = body.get("all") is True or _flag(body.get("all"))
     slim = body.get("slim") is True or _flag(body.get("slim"))
+    raw_bg = _one(body.get("background"))
+    include_background = True if raw_bg is None or str(raw_bg).strip() == "" else _flag(raw_bg)
     raw_limit = _one(body.get("limit"))
     if full:
         limit = None
@@ -596,11 +598,19 @@ def chat(server, body):
         limit = 500
     with found.chats.together():
         # Together: a reply is either still being written or in the records, never both or neither.
-        page = found.chats.read_page(name, after=after, before=before, limit=limit, slim=slim)
+        page = found.chats.read_page(
+            name,
+            after=after,
+            before=before,
+            limit=limit,
+            slim=slim,
+            include_background=include_background,
+        )
         live = _live_copy(found.live.get(name))
     records = page["records"]
     has_more = bool(page["has_more"])
     oldest_seq = page["oldest_seq"]
+    newest_seq = page["newest_seq"]
     if after <= 0 and before is None:
         records = _merge_commons_room_history(found, name, records, limit=limit)
     complete = after <= 0 and before is None and not has_more
@@ -613,6 +623,7 @@ def chat(server, body):
         "stopping": bool(found.stopping(name)) if callable(getattr(found, "stopping", None)) else False,
         "has_more": has_more,
         **({"oldest_seq": oldest_seq} if oldest_seq is not None else {}),
+        **({"newest_seq": newest_seq} if newest_seq is not None else {}),
         **({"complete": True} if complete else {}),
     }
     if before is None:

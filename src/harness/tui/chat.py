@@ -283,12 +283,14 @@ class Chat(Commands):
         return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]
 
     def _queued(self):
-        """The messages that wait their turn, dim, each on a line."""
+        """Unread messages waiting their turn, each on a line with unread status."""
         rows = self.queue["queued"]
+        held = bool(self.queue.get("held"))
+        tag = "[paused] " if held else "[unread] "
         out = []
         for row in rows[:QUEUE_ROWS]:
             first, _, more = row["text"].partition("\n")
-            out += [("class:queued", "› " + formats.clip(first, max(self._columns() - 6, 10)) + (" …" if more else "")),
+            out += [("class:queued", "› " + tag + formats.clip(first, max(self._columns() - 6 - len(tag), 10)) + (" …" if more else "")),
                     ("", "\n")]
         if len(rows) > QUEUE_ROWS:
             out += [("class:queued", f"  and {len(rows) - QUEUE_ROWS} more"), ("", "\n")]
@@ -855,6 +857,10 @@ class Chat(Commands):
         self.vim = (values.get("terminal") or {}).get("editor_mode") == "vim"
         thinking = (values.get("general") or {}).get("thinking")
         self.thinking_mode = thinking if thinking in ("collapsed", "expanded", "hidden") else "collapsed"
+        bg_activity = (values.get("general") or {}).get("background_activity")
+        self.background_activity_mode = bg_activity if bg_activity in ("hidden", "collapsed") else "hidden"
+        if isinstance(self.conversation, life.AgentChat):
+            self.conversation.background_activity_mode = self.background_activity_mode
         app = self.__dict__.get("app")
         if app is not None:
             app.editing_mode = EditingMode.VI if self.vim else EditingMode.EMACS
@@ -1177,10 +1183,11 @@ class Chat(Commands):
         if kind == "error" and live:
             self._give_back()
         thinking_mode = getattr(self, "thinking_mode", "collapsed")
+        bg_mode = getattr(self, "background_activity_mode", "hidden")
         rendered_lines = None
         if kind == "task_step":
             step_kind = record.get("kind") or "status"
-            rendered_lines = life.lines(record, thinking=thinking_mode)
+            rendered_lines = life.lines(record, thinking=thinking_mode, background_activity=bg_mode)
             if live and rendered_lines:
                 label = rendered_lines[0][0].lstrip(" ·✓✗").strip()
                 self.task_step = formats.clip(label, 60)
@@ -1191,7 +1198,7 @@ class Chat(Commands):
                 self.app.invalidate()
                 return
             self._last_task_step = rendered_lines
-        for line in (rendered_lines if rendered_lines is not None else life.lines(record, thinking=thinking_mode)):
+        for line in (rendered_lines if rendered_lines is not None else life.lines(record, thinking=thinking_mode, background_activity=bg_mode)):
             if line[0] == "answer":
                 out += [Answer(line[1]), Text("")]
             else:

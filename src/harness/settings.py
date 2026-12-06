@@ -57,6 +57,9 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "thinking": ("collapsed", "choice", ("collapsed", "expanded", "hidden"),
                      "how model thinking is shown in chats: collapsed (single-line header, click or Ctrl+O to inspect), "
                      "expanded (streamed while thinking), or hidden", "now"),
+        "background_activity": ("hidden", "choice", ("hidden", "collapsed"),
+                                "how silent background wakes and checks appear in chats: hidden (dialogue only) "
+                                "or collapsed (folded summary rows)", "now"),
         "open_browser": (True, "bool", None, "open the page in the browser when the app starts", "app_start"),
         "notifications": (True, "bool", None, "a notification when the agent asks or finishes, while the page "
                                               "is in the background", "now"),
@@ -211,6 +214,9 @@ _WORDS = {
     "general.thinking": (_t("Thinking display", "思考过程"), "对话中思考过程的显示方式：默认折叠（单行状态，点击或 Ctrl+O 查看）、展开（思考时实时展开）或隐藏。",
                          _labels(("collapsed", "Collapsed", "默认折叠"), ("expanded", "Expanded", "展开"),
                                  ("hidden", "Hidden", "隐藏"))),
+    "general.background_activity": (_t("Background checks", "后台观察"),
+                                    "对话中后台唤醒与静默观察的显示方式：隐藏（仅显示对话）或折叠（单行摘要）。",
+                                    _labels(("hidden", "Hidden", "隐藏"), ("collapsed", "Collapsed", "折叠"))),
     "general.open_browser": (_t("Open the page at start", "启动时打开页面"), "app 启动时在浏览器里打开页面。", None),
     "general.notifications": (_t("System notifications", "系统通知"),
                               "只在要你决定或知道的事上发系统通知：等你批准、额度用完、失败或结果不确定、渠道登录过期。", None),

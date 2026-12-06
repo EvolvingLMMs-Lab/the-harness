@@ -255,11 +255,16 @@ class AgentChat:
         """Its record from the last HISTORY shown records on, then as it grows via
         /api/agent/stream SSE (falling back cleanly to HTTP polling when unavailable);
         every LOOK seconds refreshes life (spending) and cross-chat notices."""
-        initial = self.client.get("chat", chat=self.chat, after=0, all=1, slim=1)
+        bg_mode = _background_activity_mode(getattr(self, "background_activity_mode", "hidden"))
+        bg_flag = 1 if bg_mode == "collapsed" else 0
+        initial = self.client.get("chat", chat=self.chat, after=0, all=1, slim=1, background=bg_flag)
         if self._sync_meta(initial.get("meta")):
             yield self._meta_record()
         rows = initial["records"]
-        after = max((int(row.get("seq") or 0) for row in rows), default=0)
+        after = max(
+            max((int(row.get("seq") or 0) for row in rows), default=0),
+            int(initial.get("newest_seq") or 0),
+        )
         try:   # read through what is shown: what comes after it stays new
             # Nothing shown (all of it pruned for its age): plainly opened, as before.
             self.client.post("opened", {"chat": self.chat, **({"through": after} if after > 0 else {})})
@@ -275,7 +280,7 @@ class AgentChat:
             shown = rows[first_idx:]
         # What still waits for the owner, however far back it was asked.
         shown = [row for row in self.pending.values() if row not in shown] + shown
-        shown = fold_quiet_records(shown)
+        shown = fold_quiet_records(shown, mode=bg_mode)
         last_shown_idx = max((idx for idx, row in enumerate(shown) if row.get("event") not in QUIET), default=-1)
         for idx, row in enumerate(shown):
             extra = {"agent_chat": self.chat, "history": True}
@@ -746,11 +751,16 @@ def _is_quiet_bg_step(record: dict) -> bool:
     return False
 
 
-def fold_quiet_records(records: list) -> list:
-    """Collapse runs of consecutive silent background records (including clean tool steps
-    inside silent wakes) into a single compact `quiet_cluster` summary record while leaving
+def _background_activity_mode(value) -> str:
+    return "collapsed" if value == "collapsed" else "hidden"
+
+
+def fold_quiet_records(records: list, *, mode: str = "collapsed") -> list:
+    """Collapse (``mode="collapsed"``) or omit (``mode="hidden"``) runs of consecutive
+    silent background records (including clean tool steps inside silent wakes) while leaving
     all dialogue, replies, approvals, failed actions, and errors unfolded (1:1 parity with
     Web `chat.js` `foldQuietBackground`)."""
+    hide = _background_activity_mode(mode) == "hidden"
     out: list = []
     run: list[dict] = []
     wake_buf: list[dict] | None = None
@@ -763,6 +773,9 @@ def fold_quiet_records(records: list) -> list:
 
     def _flush() -> None:
         if not run:
+            return
+        if hide:
+            run.clear()
             return
         if len(run) == 1 and run[0].get("event") not in ("learned", "review") and not _is_internal_meta_action(run[0]):
             out.append(run[0])
@@ -890,12 +903,18 @@ def presence_text(life_status) -> str:
     return _text(pres.get("text"), 48)
 
 
-def lines(record, *, thinking: str = "collapsed") -> list:
+def lines(record, *, thinking: str = "collapsed", background_activity: str = "collapsed") -> list:
     """A record of a chat as (text, style) lines; ("answer", text) for a reply in Markdown."""
     mode = _thinking_mode(thinking)
+    bg_mode = _background_activity_mode(background_activity)
     kind = record.get("event")
     if kind in QUIET or kind == "agent_state":
         return []
+    if bg_mode == "hidden":
+        if kind == "quiet_cluster":
+            return []
+        if kind not in ("learned", "review") and (_is_quiet_bg_record(record) or _is_internal_meta_action(record)):
+            return []
     if kind == "quiet_cluster":
         events = int(record.get("events") or 0)
         wakes = int(record.get("wakes") or 0)
