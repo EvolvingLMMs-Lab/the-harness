@@ -1886,14 +1886,23 @@ class Session:
             if isinstance(verified, dict) and verified.get("id"):
                 return "owner_verified", source_place, clean_src_msg
             return "peer", source_place, clean_src_msg
+        active_owner_flags: list[bool] = []
         for ev in self._active_turn_events():
             if not isinstance(ev, dict):
                 continue
             edata = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            is_owner = (
+                ev.get("from_owner") is True
+                or edata.get("from_owner") is True
+                or edata.get("owner") is True
+            )
             if edata.get("passive_context") is True:
+                if not is_owner and ev.get("own") is not True:
+                    return "peer", source_place, clean_src_msg
                 continue
-            if ev.get("from_owner") is True or edata.get("from_owner") is True or edata.get("owner") is True:
-                return "owner_verified", source_place, clean_src_msg
+            active_owner_flags.append(is_owner)
+        if active_owner_flags and all(active_owner_flags):
+            return "owner_verified", source_place, clean_src_msg
         return "peer", source_place, clean_src_msg
 
     def remember(

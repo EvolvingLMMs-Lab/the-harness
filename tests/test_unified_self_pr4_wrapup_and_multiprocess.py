@@ -879,6 +879,144 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
         finally:
             life2.close()
 
+    def test_11_shared_room_mixed_turn_provenance_fail_closed(self) -> None:
+        """Mixed active turns and turns carrying passive peer context must fail closed to `peer`
+        unless an explicit host-verified owner `source_message_id` is supplied."""
+        ident, life = self._make_life("prov_mixed")
+        try:
+            room_chat = self._make_room_chat(life, "lounge")
+            owner_msg_1 = life.commons_space.post_message(
+                "lounge",
+                "Owner directive 1.",
+                sender_id="owner",
+                sender_name="Owner",
+                from_owner=True,
+            )
+            owner_msg_2 = life.commons_space.post_message(
+                "lounge",
+                "Owner directive 2.",
+                sender_id="owner",
+                sender_name="Owner",
+                from_owner=True,
+            )
+            peer_msg = life.commons_space.post_message(
+                "lounge",
+                "Peer suggestion piggybacking on turn.",
+                sender_id="opus",
+                sender_name="Opus",
+                from_owner=False,
+            )
+            self_msg = life.commons_space.post_message(
+                "lounge",
+                "My own earlier room note.",
+                sender_id=ident.id,
+                sender_name=ident.name,
+                from_owner=False,
+            )
+
+            room_sess = life._session(room_chat)
+            room_sess.authority = "other"
+            room_sess._job_kind = "wake"
+
+            # 1. Mixed active turn [owner_msg, peer_msg] without source_message_id -> save & propose both peer
+            room_sess._current_wake_events = [
+                {"kind": "commons.message", "data": {"id": owner_msg_1["id"], "owner": True, "text": owner_msg_1["text"]}},
+                {"kind": "commons.message", "data": {"id": peer_msg["id"], "owner": False, "text": peer_msg["text"]}},
+            ]
+            room_sess.remember("mixed_save_no_id", "Unattributed mixed note", scope="global", op="save")
+            self.assertEqual(ident.memory_entry("mixed_save_no_id").get("provenance"), "peer")
+            prop_mixed = room_sess.remember("mixed_prop_no_id", "Unattributed mixed proposal", scope="global", op="propose")
+            self.assertEqual(prop_mixed.get("provenance"), "peer")
+
+            # 2. Mixed active turn with explicit verified owner source_message_id -> owner_verified
+            room_sess.remember(
+                "mixed_save_owner_id",
+                "Explicit owner directive",
+                scope="global",
+                op="save",
+                source_message_id=owner_msg_1["id"],
+            )
+            self.assertEqual(ident.memory_entry("mixed_save_owner_id").get("provenance"), "owner_verified")
+
+            # 3. Mixed active turn with peer source_message_id -> peer
+            room_sess.remember(
+                "mixed_save_peer_id",
+                "Explicit peer note",
+                scope="global",
+                op="save",
+                source_message_id=peer_msg["id"],
+            )
+            self.assertEqual(ident.memory_entry("mixed_save_peer_id").get("provenance"), "peer")
+
+            # 4. Turn with passive_context peer message + active owner message
+            room_sess._current_wake_events = [
+                {
+                    "kind": "commons.message",
+                    "own": False,
+                    "data": {"id": peer_msg["id"], "owner": False, "passive_context": True, "text": peer_msg["text"]},
+                },
+                {
+                    "kind": "commons.message",
+                    "own": False,
+                    "data": {"id": owner_msg_1["id"], "owner": True, "text": owner_msg_1["text"]},
+                },
+            ]
+            room_sess.remember("passive_peer_no_id", "Could be from passive peer", scope="global", op="save")
+            self.assertEqual(ident.memory_entry("passive_peer_no_id").get("provenance"), "peer")
+            room_sess.remember(
+                "passive_peer_owner_id",
+                "Verified owner amidst passive peer",
+                scope="global",
+                op="save",
+                source_message_id=owner_msg_1["id"],
+            )
+            self.assertEqual(ident.memory_entry("passive_peer_owner_id").get("provenance"), "owner_verified")
+
+            # 5. Pure owner active turns: single, multi, and with own passive_context -> owner_verified
+            room_sess._current_wake_events = [
+                {"kind": "commons.message", "data": {"id": owner_msg_1["id"], "owner": True, "text": owner_msg_1["text"]}},
+            ]
+            room_sess.remember("pure_owner_single", "Single owner", scope="global")
+            self.assertEqual(ident.memory_entry("pure_owner_single").get("provenance"), "owner_verified")
+
+            room_sess._current_wake_events = [
+                {"kind": "commons.message", "data": {"id": owner_msg_1["id"], "owner": True, "text": owner_msg_1["text"]}},
+                {"kind": "commons.message", "data": {"id": owner_msg_2["id"], "owner": True, "text": owner_msg_2["text"]}},
+            ]
+            room_sess.remember("pure_owner_multi", "Multiple owner messages", scope="global")
+            self.assertEqual(ident.memory_entry("pure_owner_multi").get("provenance"), "owner_verified")
+
+            room_sess._current_wake_events = [
+                {
+                    "kind": "commons.message",
+                    "own": True,
+                    "data": {"id": self_msg["id"], "owner": False, "passive_context": True, "text": self_msg["text"]},
+                },
+                {
+                    "kind": "commons.message",
+                    "own": False,
+                    "data": {"id": owner_msg_1["id"], "owner": True, "text": owner_msg_1["text"]},
+                },
+            ]
+            room_sess.remember("pure_owner_with_self_passive", "Owner with self passive history", scope="global")
+            self.assertEqual(ident.memory_entry("pure_owner_with_self_passive").get("provenance"), "owner_verified")
+
+            # 6. Empty events or passive-only owner message (no active trigger) without id -> peer
+            room_sess._current_wake_events = []
+            room_sess.remember("empty_events_no_id", "Empty turn", scope="global")
+            self.assertEqual(ident.memory_entry("empty_events_no_id").get("provenance"), "peer")
+
+            room_sess._current_wake_events = [
+                {
+                    "kind": "commons.message",
+                    "data": {"id": owner_msg_1["id"], "owner": True, "passive_context": True, "text": owner_msg_1["text"]},
+                },
+            ]
+            room_sess.remember("passive_only_owner_no_id", "Passive-only owner turn", scope="global")
+            self.assertEqual(ident.memory_entry("passive_only_owner_no_id").get("provenance"), "peer")
+        finally:
+            life.close()
+
 
 if __name__ == "__main__":
     unittest.main()
