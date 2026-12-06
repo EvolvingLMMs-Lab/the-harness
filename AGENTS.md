@@ -50,6 +50,7 @@ Keep the four-layer structure and its diagram in both English and Chinese: **lan
 ## Code and release notes
 
 - Keep `src/harness` standard-library Python 3.11 at import; heavy dependencies live in packages, worker processes, or service environments. Packages import The Harness only through `harness.sdk`.
+- Document every configuration key read by code in the dictionary next to its validator, and keep API keys and secrets in environment variables, never in files.
 - A pull request changes no version and no changelog. For user-visible code changes, add `changes/<slug>.md` (`minor` for new capabilities or behavior changes, `patch` for fixes; empty header `---`/`---` for internal code refactors) and validate with `python tools/release.py check-pr --base origin/main`. Docs, tests, and CI-only PRs need no change note.
 - One topic per pull request; a multi-step change is one PR with one commit per step.
 - Preserve original observations, action receipts, and errors in traces. Never weaken L4 safety, privacy, or approval boundaries, and never commit credentials, checkpoints, environments, or run artifacts.
@@ -63,7 +64,7 @@ Follow [docs/TESTING.md](docs/TESTING.md) and match `.github/workflows/checks.ym
 - **Core & recovery tests**: targeted `python -m unittest discover -s tests -p <file>.py` (e.g. `test_packages.py`, `test_cli.py`, `test_model_attribution.py`, `test_*_recovery.py`, `test_release_notes.py`)
 - **Desktop app frontend JS**: `node --test packages/app/ui/static/js/*.test.mjs`
 - **Agent & Commons contracts**: run with worktree `PYTHONPATH` so imports resolve to the current checkout rather than an editable install elsewhere:
-  `PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests python -m unittest -v test_commons_ergonomics_and_safety test_memory_usage_stats test_commons_room_read_position test_handoff_silent_delivery_receipt test_unified_self_last_mile_live_visibility test_unified_self_continuity test_commons_unicode_room_creation test_commons_room_and_message_mgmt` (use `;` instead of `:` on Windows)
+  `PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests python -m unittest -v test_commons_ergonomics_and_safety test_memory_usage_stats test_memory_full_consolidation_deadlock test_commons_room_read_position test_handoff_silent_delivery_receipt test_unified_self_last_mile_live_visibility test_unified_self_continuity test_commons_unicode_room_creation test_commons_room_and_message_mgmt` (use `;` instead of `:` on Windows)
 - **Terminal TUI**: `python -m unittest discover -s tests -p 'test_tui_*.py'`
 - **Release notes & versions**: `python tools/release.py check-pr --base origin/main`
 

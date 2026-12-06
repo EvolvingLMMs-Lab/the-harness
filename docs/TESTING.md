@@ -23,6 +23,7 @@ PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests 
   python -m unittest -v \
     test_commons_ergonomics_and_safety \
     test_memory_usage_stats \
+    test_memory_full_consolidation_deadlock \
     test_commons_room_read_position \
     test_handoff_silent_delivery_receipt \
     test_unified_self_last_mile_live_visibility \
@@ -72,7 +73,7 @@ runs are separate, explicitly scoped tasks with their own budget and provenance.
 The whole suite (`python -m unittest discover -s tests`) also covers the terminal chat
 and the npm launcher. Before running it, install the terminal libraries the chat pins
 (`harness.tui.LIBRARIES`), and have tmux and Node.js 18 or newer (the launcher's
-`engines`) on the `PATH`, or name that Node.js in `HARNESS_TEST_NODE`:
+`engines.node`; CI runs Node.js 24) on the `PATH`, or name that Node.js in `HARNESS_TEST_NODE`:
 
 ```bash
 python -m pip install "prompt_toolkit==3.0.52" "rich==15.0.0"

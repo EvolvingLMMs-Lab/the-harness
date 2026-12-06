@@ -16,7 +16,7 @@ The core (`src/harness`) requires Python 3.11+ and its standard library only. Pa
 the-harness install ./packages/agent ./packages/app ./packages/external-agents ./packages/workspace --link --yes
 ```
 
-- **Desktop app frontend tests** (`packages/app/ui/static/js/*.test.mjs`) use Node.js 24.
+- **Desktop app frontend tests & npm launcher** (`packages/app/ui/static/js/*.test.mjs`, `npm/`): Node.js 18 or newer (`npm/package.json` `engines.node`; CI runs Node.js 24).
 - **Documentation site** (`docs/`) uses Deno 2.9.x.
 
 ## Conventions
@@ -70,6 +70,7 @@ PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests 
   python -m unittest -v \
     test_commons_ergonomics_and_safety \
     test_memory_usage_stats \
+    test_memory_full_consolidation_deadlock \
     test_commons_room_read_position \
     test_handoff_silent_delivery_receipt \
     test_unified_self_last_mile_live_visibility \
@@ -130,4 +131,4 @@ Open an issue with what you did, what you expected, what happened, and `the-harn
 
 ## Community changes
 
-Open contributions against this public repository. Maintainers review each change, validate affected integrations, and merge the original PR with its author and discussion intact. A changed PR head requires fresh validation. Public CI and contributor tooling must never require private-repository access or secrets.
+Open contributions against this public repository. Maintainers coordinate each reviewed change with the development source, validate affected integrations, and merge the original public PR with its author and discussion intact. A changed PR head requires fresh validation. Public CI and contributor tooling must never require development-repository access or secrets. Source synchronization does not publish a package version.

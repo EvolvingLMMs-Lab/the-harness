@@ -49,9 +49,7 @@ Requires Python 3.11 or newer.
 
 ```bash
 npm install -g @lmmslab/harness   # or: pip install the-harness
-the-harness                       # open interactive terminal chat (alias: harness)
-the-harness ghost                 # manage Ghost Bot identities, memory, calendar & life
-the-harness app                   # open the desktop web UI
+the-harness
 ```
 
 On first launch, The Harness asks which model provider or ACP agent you want to connect.
@@ -80,7 +78,7 @@ Ghost Bot runs on The Harness's four-layer architecture—each layer operates at
 |---|---|
 | **Language model** | On-demand reasoning, planning, open-ended exploration, authoring skills and growing the reaction tree. |
 | **Programs and learned policies** | Bounded local programs and self-tested skills that run recurring tasks without calling the model. |
-| **Reactive layer** | Always-on, Git-backed Behavior Tree evaluating incoming events in milliseconds at zero token cost. |
+| **Reactive layer** | Always-on, Git-backed Behavior Tree evaluating incoming events locally at zero token cost. |
 | **Safety layer** | Boundary enforcement for place permissions, explicit owner approvals, daily budget caps, desktop yield, and prompt isolation. |
 
 The core install (`pip` / `npm`) stays small and standard-library Python. Environments come as packages installed automatically on first use:
