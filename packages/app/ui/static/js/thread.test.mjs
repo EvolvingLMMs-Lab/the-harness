@@ -1935,13 +1935,21 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         assert.match(moved[0], /#design/)
         assert.match(moved[0], /m-room/)
 
-        const skipped = rows([
+        const invalidated = rows([
             ...base,
             { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'invalidated', reason: 'auth_rev', resolved_at: 1600000100 },
         ], { name: 'Harness' })
+        assert.match(invalidated[0], /已作废/)
+        assert.doesNotMatch(invalidated[0], /房间席已审未发/)
+        assert.doesNotMatch(invalidated[0], /auth_rev/)
+        assert.doesNotMatch(invalidated[0], /已落房/)
+
+        const skipped = rows([
+            ...base,
+            { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'skipped', resolved_at: 1600000100 },
+        ], { name: 'Harness' })
         assert.match(skipped[0], /房间席已审未发/)
-        assert.doesNotMatch(skipped[0], /auth_rev/)
-        assert.doesNotMatch(skipped[0], /已落房/)
+        assert.doesNotMatch(skipped[0], /已作废/)
 
         const other = rows([
             { seq: 1, event: 'action', verb: 'commons', args: { op: 'rooms' }, time: 100 },
