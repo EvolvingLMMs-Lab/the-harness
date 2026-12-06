@@ -402,7 +402,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         from harness_agent.state import Identity
         from harness.tui.agent import AgentChat
 
-        now = [1000.0]
+        now = [1_750_000_000.0]
         def _tick(step=10.0):
             now[0] += step
             return now[0]
@@ -864,6 +864,284 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(reply_legacy["reply_preview"]["name"], "OldBot")
         reacted = commons_reloaded.add_reaction("lounge", "👍", message_id="m1-20979", sender_id="alpha", sender_name="Alpha")
         self.assertEqual(reacted["message_id"], "m1-20979")
+
+    def test_14_feed_source_type_detection_and_legacy_fallback(self):
+        from harness_agent.feeds import FeedWatch, parse_feed_payload, parse_feed_payload_with_type
+
+        rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Harbor RSS</title>
+        <item><guid>r1</guid><title>Tide Note</title><link>http://x/1</link><pubDate>Sat, 05 Dec 2026 10:00:00 GMT</pubDate><description>Low tide.</description></item>
+        </channel></rss>"""
+        atom = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Lab Atom</title>
+        <entry><id>a1</id><title>Release</title><link href="http://x/a1"/><updated>2026-12-05T11:00:00Z</updated><summary>Notes</summary></entry>
+        </feed>"""
+        jfeed = json.dumps({
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "JSON Feed",
+            "items": [{"id": "j1", "title": "Sketch", "url": "http://x/j1", "date_published": "2026-12-05T12:00:00Z", "summary": "Line"}],
+        }).encode("utf-8")
+        html = b"<html><head><title>Plain Page</title></head><body><p>Snapshot text.</p></body></html>"
+
+        self.assertEqual(parse_feed_payload_with_type(rss, "http://x/rss")[2], "rss")
+        self.assertEqual(parse_feed_payload_with_type(atom, "http://x/atom")[2], "atom")
+        self.assertEqual(parse_feed_payload_with_type(jfeed, "http://x/feed.json", content_type="application/json")[2], "json")
+        self.assertEqual(parse_feed_payload_with_type(html, "http://x/page", content_type="text/html")[2], "html")
+        # Backward-compatible 2-tuple helper stays unchanged
+        self.assertEqual(len(parse_feed_payload(rss, "http://x/rss")), 2)
+
+        payloads = {
+            "http://example.test/rss": (rss, "application/rss+xml"),
+            "http://example.test/page": (html, "text/html"),
+        }
+        store_dir = Path(self.tmp.name) / "feeds_types"
+        watch = FeedWatch(store_dir, fetcher=lambda u: payloads[u], scope="shared")
+        sub_rss = watch.subscribe("http://example.test/rss", added_by="Neon")
+        sub_html = watch.subscribe("http://example.test/page", added_by="Grok")
+        self.assertEqual(sub_rss["subscribed"]["source_type"], "rss")
+        self.assertEqual(sub_rss["subscribed"]["added_by"], "Neon")
+        self.assertEqual(sub_rss["subscribed"]["scope"], "shared")
+        self.assertEqual(sub_html["subscribed"]["source_type"], "html")
+        self.assertEqual(sub_html["subscribed"]["added_by"], "Grok")
+
+        # Reload from disk preserves source_type and added_by
+        reloaded = FeedWatch(store_dir, fetcher=lambda u: payloads[u], scope="shared")
+        by_url = {f["url"]: f for f in reloaded.list()}
+        self.assertEqual(by_url["http://example.test/rss"]["source_type"], "rss")
+        self.assertEqual(by_url["http://example.test/rss"]["added_by"], "Neon")
+        self.assertEqual(by_url["http://example.test/page"]["source_type"], "html")
+        self.assertEqual(by_url["http://example.test/page"]["added_by"], "Grok")
+        items = reloaded.read_items()
+        self.assertTrue(all(it.get("scope") == "shared" and it.get("source_type") in ("rss", "html") for it in items))
+
+        # Legacy feeds.json without source_type infers "html" for page-* items and None otherwise
+        legacy_dir = Path(self.tmp.name) / "feeds_legacy"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "feeds.json").write_text(json.dumps({
+            "feeds": [
+                {"id": "f_page", "url": "http://legacy/p", "title": "P", "items": [{"id": "page-1234", "title": "P"}]},
+                {"id": "f_unknown", "url": "http://legacy/u", "title": "U", "items": [{"id": "guid-1", "title": "U"}]},
+            ]
+        }), encoding="utf-8")
+        legacy_watch = FeedWatch(legacy_dir)
+        legacy_by_id = {f["id"]: f for f in legacy_watch.list()}
+        self.assertEqual(legacy_by_id["f_page"]["source_type"], "html")
+        self.assertIsNone(legacy_by_id["f_unknown"]["source_type"])
+        self.assertEqual(legacy_by_id["f_page"]["scope"], "personal")
+
+    def test_15_shared_commons_feeds_visibility_single_poller_and_l4_isolation(self):
+        from harness_agent import host
+        from harness_agent.commons import CommonsSpace
+        from harness_agent.life import Life
+        from harness_agent.state import Identity
+
+        now = [1_750_000_000.0]
+        state = {
+            "entries": [("s1", "Initial Shared Entry", "First shared summary", "2026-12-05T10:00:00Z")],
+            "personal_entries": [("p1", "Alpha Secret Feed", "Private note", "2026-12-05T10:05:00Z")],
+            "shared_hits": 0,
+            "hold_fetch": threading.Event(),
+            "fetch_entered": threading.Event(),
+        }
+        hit_lock = threading.Lock()
+        state["hold_fetch"].set()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/shared.xml":
+                    with hit_lock:
+                        state["shared_hits"] += 1
+                    state["fetch_entered"].set()
+                    state["hold_fetch"].wait(timeout=5.0)
+                    rows = state["entries"]
+                    title = "Shared Commons Atom"
+                else:
+                    rows = state["personal_entries"]
+                    title = "Personal Private Atom"
+                entries_xml = "".join(
+                    f"<entry><id>{eid}</id><title>{et}</title><link href='http://127.0.0.1/{eid}'/>"
+                    f"<updated>{pub}</updated><summary>{body}</summary></entry>"
+                    for eid, et, body, pub in rows
+                )
+                payload = (
+                    f"<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'>"
+                    f"<title>{title}</title>{entries_xml}</feed>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/atom+xml")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_args):
+                pass
+
+        srv_http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = srv_http.server_address[1]
+        th = threading.Thread(target=srv_http.serve_forever, daemon=True)
+        th.start()
+        try:
+            shared_url = f"http://127.0.0.1:{port}/shared.xml"
+            personal_url = f"http://127.0.0.1:{port}/personal.xml"
+
+            commons = CommonsSpace(Path(self.tmp.name) / "shared_feeds_commons", clock=lambda: now[0])
+            commons.start()
+            self.closables.append(commons)
+
+            id_a = Identity("alpha")
+            id_a.rename("Alpha")
+            id_b = Identity("beta")
+            id_b.rename("Beta")
+            life_a = Life(id_a, model=lambda *a, **k: _StubChat([]), clock=lambda: now[0])
+            life_b = Life(id_b, model=lambda *a, **k: _StubChat([]), clock=lambda: now[0])
+            life_a.start()
+            life_b.start()
+            self.closables.extend([life_a, life_b])
+
+            life_a.attach_commons(commons)
+            life_b.attach_commons(commons)
+            _wait_for(lambda: life_a.places["commons"].online and life_b.places["commons"].online)
+
+            # Alpha subscribes to one shared feed and one personal feed
+            sub_shared = life_a.feeds_action("main", {
+                "op": "subscribe",
+                "scope": "shared",
+                "url": shared_url,
+                "interval_seconds": 60,
+            })
+            self.assertEqual(sub_shared.get("scope"), "shared")
+            self.assertEqual(sub_shared["subscribed"]["source_type"], "atom")
+            self.assertEqual(sub_shared["subscribed"]["added_by"], "Alpha")
+            shared_fid = sub_shared["subscribed"]["id"]
+            self.assertTrue((commons.root / "feeds.json").is_file())
+
+            sub_personal = life_a.feeds_action("main", {
+                "op": "subscribe",
+                "url": personal_url,
+                "interval_seconds": 60,
+            })
+            self.assertEqual(sub_personal.get("scope"), "personal")
+            personal_fid = sub_personal["subscribed"]["id"]
+
+            # 1. Both identities see the shared feed via feeds_action and room-safe commons_action
+            b_list = life_b.feeds_action("main", {"op": "list"})
+            self.assertEqual([f["id"] for f in b_list["feeds"]], [shared_fid])
+            self.assertEqual(b_list["feeds"][0]["added_by"], "Alpha")
+            self.assertEqual(b_list["counts"], {shared_fid: 1})
+            self.assertEqual(b_list["scope_counts"], {"shared": 1, "personal": 0})
+
+            a_list_all = life_a.feeds_action("main", {"op": "list"})
+            self.assertEqual({f["id"] for f in a_list_all["feeds"]}, {shared_fid, personal_fid})
+            self.assertEqual(a_list_all["scope_counts"], {"shared": 1, "personal": 1})
+
+            lounge_chat = "place-commons-room-lounge"
+            life_a.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+            life_b.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
+
+            # Strict L4 isolation: shared room commons_action exposes ONLY shared feeds, NEVER Alpha's personal feed!
+            room_feeds_a = life_a.commons_action(lounge_chat, {"op": "feeds"})
+            self.assertEqual(room_feeds_a["scope"], "shared")
+            self.assertEqual([f["id"] for f in room_feeds_a["feeds"]], [shared_fid])
+            self.assertNotIn(personal_fid, [f["id"] for f in room_feeds_a["feeds"]])
+
+            room_items_b = life_b.commons_action(lounge_chat, {"op": "feed_items", "feed_id": shared_fid, "limit": 10})
+            self.assertEqual(room_items_b["scope"], "shared")
+            self.assertEqual(len(room_items_b["items"]), 1)
+            self.assertEqual(room_items_b["items"][0]["title"], "Initial Shared Entry")
+            self.assertEqual(room_items_b["items"][0]["feed_id"], shared_fid)
+            self.assertEqual(room_items_b["items"][0]["published"], "2026-12-05T10:00:00Z")
+
+            # Shared room cannot mutate feeds via commons_action or feeds_action
+            self.assertIn("error", life_a.commons_action(lounge_chat, {"op": "subscribe", "url": shared_url}))
+            self.assertIn("error", life_a.feeds_action(lounge_chat, {"op": "subscribe", "scope": "shared", "url": shared_url}))
+            life_b.levels["ext-room"] = "other"
+            self.assertIn("error", life_b.feeds_action("ext-room", {"op": "unsubscribe", "id": shared_fid}))
+            life_b.chats.ensure("place-ext-1", kind="place", title="Ext", place="ext", thing="group:1")
+            self.assertIn("error", life_b.commons_action("place-ext-1", {"op": "feeds"}))
+
+            # 2. Host HTTP API `/api/agent/feeds` works WITHOUT `identity`, defaults to scope="shared",
+            #    and returns exact @grok contract (`id`, `url`, `title`, `source_type`, `added_by`, `counts: {fid: n}`)
+            class _FakeService:
+                def life(self, name):
+                    return life_a if name == "alpha" else life_b
+
+                def get_commons(self):
+                    return commons
+
+            srv = SimpleNamespace(background={"agent": _FakeService()})
+            g_shared = host.feeds(srv, {})
+            self.assertEqual(g_shared["scope"], "shared")
+            self.assertIsNone(g_shared["identity"])
+            self.assertEqual([f["id"] for f in g_shared["feeds"]], [shared_fid])
+            f0 = g_shared["feeds"][0]
+            for key in ("id", "url", "title", "source_type", "added_by"):
+                self.assertIn(key, f0)
+            self.assertEqual(f0["source_type"], "atom")
+            self.assertEqual(f0["added_by"], "Alpha")
+            self.assertEqual(g_shared["counts"], {shared_fid: 1})
+            it0 = g_shared["items"][0]
+            for key in ("id", "feed_id", "title", "link", "published"):
+                self.assertIn(key, it0)
+            self.assertEqual(it0["feed_id"], shared_fid)
+
+            # Owner HTTP subscribe without identity defaults added_by="Owner", then unsubscribe cleanly
+            p_sub = host.feeds(srv, {
+                "action": "subscribe",
+                "url": f"http://127.0.0.1:{port}/owner.xml",
+                "title": "Owner Pick",
+            })
+            self.assertTrue(p_sub["ok"])
+            self.assertEqual(p_sub["scope"], "shared")
+            self.assertEqual(p_sub["subscribed"]["added_by"], "Owner")
+            owner_fid = p_sub["subscribed"]["id"]
+            p_unsub = host.feeds(srv, {"action": "unsubscribe", "id": owner_fid})
+            self.assertTrue(p_unsub["ok"])
+            self.assertEqual(p_unsub["scope"], "shared")
+
+            # 3. Single-poller deduplication: two active Lives tick concurrently -> HTTP hit ONCE,
+            #    BOTH Lives receive `feed.new_item` in private MAIN, ZERO messages in #lounge!
+            with hit_lock:
+                state["shared_hits"] = 0
+            state["entries"].insert(0, ("s2", "Shared Update 2", "Deduplicated delta", "2026-12-05T10:30:00Z"))
+            now[0] += 120.0  # past interval_seconds=60
+            state["fetch_entered"].clear()
+            state["hold_fetch"].clear()
+
+            # Pause route-time LLM turns while keeping _feeds_tick checkable by calling commons.poll_feeds_if_due via both ticks
+            life_a._feeds_tick(now[0])
+            _wait_for(lambda: state["fetch_entered"].is_set(), timeout=5.0)
+            # Second identity ticks while first poll is in-flight -> must NOT launch a second HTTP request!
+            life_b._feeds_tick(now[0])
+            state["hold_fetch"].set()
+
+            _wait_for(
+                lambda: any(
+                    r.get("kind") == "feed.new_item" and (r.get("data") or {}).get("id") == "s2"
+                    for r in life_a.chats.read("main", limit=None)
+                )
+                and any(
+                    r.get("kind") == "feed.new_item" and (r.get("data") or {}).get("id") == "s2"
+                    for r in life_b.chats.read("main", limit=None)
+                ),
+                timeout=15.0,
+            )
+            with hit_lock:
+                self.assertEqual(state["shared_hits"], 1)
+            # Verify event payload carries scope="shared" & source_type="atom"
+            ev_b = next(
+                r for r in life_b.chats.read("main", limit=None)
+                if r.get("kind") == "feed.new_item" and (r.get("data") or {}).get("id") == "s2"
+            )
+            self.assertEqual(ev_b["data"]["scope"], "shared")
+            self.assertEqual(ev_b["data"]["source_type"], "atom")
+            self.assertEqual(ev_b["data"]["title"], "Shared Update 2")
+            # NEVER auto-posts to #lounge!
+            self.assertEqual(commons.read_room("lounge")["messages"], [])
+
+            # Closing life_b unregisters its listener cleanly
+            life_b.close()
+            self.assertNotIn("beta", commons._feed_listeners)
+        finally:
+            state["hold_fetch"].set()
+            srv_http.shutdown()
+            srv_http.server_close()
 
 
 if __name__ == "__main__":

@@ -206,13 +206,25 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Local Commons rooms & files (private send hands off to room seat; overwrite needs expected_sha or append=true).",
+        "Local Commons rooms, files & shared feeds (private send hands off to room seat; overwrite needs expected_sha or append=true).",
         {
             "type": "object",
             "properties": {
                 "op": {
                     "type": "string",
-                    "enum": ["rooms", "read", "send", "react", "create_room", "files", "read_file", "write_file", "delete_file"],
+                    "enum": [
+                        "rooms",
+                        "read",
+                        "send",
+                        "react",
+                        "create_room",
+                        "files",
+                        "read_file",
+                        "write_file",
+                        "delete_file",
+                        "feeds",
+                        "feed_items",
+                    ],
                 },
                 "room": {"type": "string"},
                 "title": {"type": "string"},
@@ -230,6 +242,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "target_seq": {"type": "integer"},
                 "reaction": {"type": "string"},
                 "limit": {"type": "integer"},
+                "feed_id": {"type": "string"},
                 "path": {"type": "string"},
                 "prefix": {"type": "string"},
                 "content": {"type": "string"},
@@ -241,11 +254,12 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "feeds": (
-        "Manage world subscriptions (list/subscribe/unsubscribe/read/poll).",
+        "Manage world subscriptions (list/subscribe/unsubscribe/read/poll; scope: all/shared/personal).",
         {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": ["list", "subscribe", "unsubscribe", "read", "poll"]},
+                "scope": {"type": "string", "enum": ["all", "shared", "personal"]},
                 "url": {"type": "string"},
                 "title": {"type": "string"},
                 "id": {"type": "string"},
@@ -1650,8 +1664,8 @@ class Session:
             ),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
             ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
-            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file", room="lounge", text="", reply_to=None, handoff_id=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="")  # private send hands off to room seat; overwrite needs expected_sha or append=True'),
-            ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", url=None, title="", id=None, limit=20)'),
+            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file|feeds|feed_items", room="lounge", text="", reply_to=None, handoff_id=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="", feed_id=None, limit=20)  # private send hands off to room seat; overwrite needs expected_sha or append=True'),
+            ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", scope="all|shared|personal", url=None, title="", id=None, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
             ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),
             ("place_policy", '- life.place_policy(place, proactive) -> change a connected place policy ("off"|"learn"|"do"; downgrades apply at once, upgrades ask owner approval)'),

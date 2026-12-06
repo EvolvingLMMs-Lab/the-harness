@@ -372,6 +372,8 @@ class Life:
         self.hooks["action:commons"] = self.commons_action
         self.hooks["action:feeds"] = self.feeds_action
         self.hooks["action:showcase"] = self.showcase_action
+        if self.commons_space is not None:
+            self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
 
     # Starting and stopping.
 
@@ -1137,6 +1139,11 @@ class Life:
             self.chats.record(chat, "interrupted", reason="the host quit", **extra)
         for place in self.places.values():
             place.close()
+        if self.commons_space is not None:
+            try:
+                self.commons_space.unregister_feed_listener(self.identity.id)
+            except Exception:
+                pass
         self.chats.record(MAIN, "life", state="stopped")
         self.alive = False
         self.chats.notify()
@@ -1305,7 +1312,9 @@ class Life:
                 "budget": spent["daily_budget"] if spent is not None else None,
                 "intentions": len(self.intentions),
                 "showcase_count": len(self.showcase_store.list()),
-                "feeds_count": len(self.feeds.list()),
+                "feeds_count": len(self.feeds.list()) + (
+                    len(self.commons_space.feeds.list()) if self.commons_space is not None else 0
+                ),
                 "commons_rooms": len(self.commons_space.list_rooms()) if self.commons_space is not None else 0}
 
     # What comes in.
@@ -7937,7 +7946,13 @@ class Life:
 
     def attach_commons(self, commons_space: CommonsSpace, *, connect_place: bool = True) -> None:
         """Attach this identity to the local multi-agent Commons space (zero-config ASP v0)."""
+        if self.commons_space is not None and self.commons_space is not commons_space:
+            try:
+                self.commons_space.unregister_feed_listener(self.identity.id)
+            except Exception:
+                pass
         self.commons_space = commons_space
+        commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
         pres = self.identity.presence() or {}
         commons_space.register_member(
             self.identity.id,
@@ -7956,10 +7971,18 @@ class Life:
             }
             self._open_place(row)
 
+    def _on_shared_feed_items(self, deltas: list[dict]) -> None:
+        """Receive deduplicated shared Commons feed deltas into this identity's private MAIN event bus."""
+        if self.closing.is_set() or not deltas:
+            return
+        self.inbox.put(("feed_items", deltas))
+
     def _feeds_tick(self, now: float) -> None:
         """Non-blocking L3 0-LLM-cost feed delta check triggered by Life._tick()."""
         if self.paused or self.closing.is_set():
             return
+        if self.commons_space is not None:
+            self.commons_space.poll_feeds_if_due(now)
         if not self.feeds.has_due(now):
             return
         with self._feeds_poll_lock:
@@ -8884,6 +8907,19 @@ class Life:
                 return {"ok": True, "file": self.commons_space.read_file(str(req.get("path") or ""))}
             except ValueError as err:
                 return {"error": str(err)}
+        if op == "feeds":
+            feeds_list = self.commons_space.feeds.list()
+            return {
+                "feeds": feeds_list,
+                "counts": {f["id"]: int(f.get("item_count") or 0) for f in feeds_list},
+                "scope": "shared",
+            }
+        if op == "feed_items":
+            fid = req.get("feed_id") or req.get("id")
+            return {
+                "items": self.commons_space.feeds.read_items(fid, limit=int(req.get("limit") or 20)),
+                "scope": "shared",
+            }
         if op == "write_file":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not write shared files"}
@@ -9268,44 +9304,128 @@ class Life:
         return {
             "error": (
                 f"unknown commons op {op!r} (expected rooms, read, send, react, create_room, "
-                "files, read_file, write_file, delete_file)"
+                "files, read_file, write_file, delete_file, feeds, feed_items)"
             )
         }
 
     def feeds_action(self, chat, request) -> dict:
         """Manage zero-domain-prior world subscriptions:
-        op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'poll'."""
+        op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'poll',
+        scope='all' | 'shared' | 'personal'."""
         denied = self._deny_if_worker(chat, "feeds")
         if denied is not None:
             return denied
         req = request if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
+        raw_scope = str(req.get("scope") or "").strip().lower()
+        if raw_scope not in ("", "all", "shared", "personal"):
+            return {"error": f"unknown feeds scope {raw_scope!r} (expected all, shared, or personal)"}
+        shared_watch = self.commons_space.feeds if self.commons_space is not None else None
+
         if op == "list":
-            return {"feeds": self.feeds.list()}
+            scope = raw_scope or "all"
+            shared_feeds = shared_watch.list() if shared_watch is not None else []
+            personal_feeds = self.feeds.list()
+            if scope == "shared":
+                feeds_list = shared_feeds
+            elif scope == "personal":
+                feeds_list = personal_feeds
+            else:
+                feeds_list = shared_feeds + personal_feeds
+            return {
+                "scope": scope,
+                "feeds": feeds_list,
+                "counts": {f["id"]: int(f.get("item_count") or 0) for f in feeds_list},
+                "scope_counts": {
+                    "shared": len(shared_feeds),
+                    "personal": len(personal_feeds),
+                },
+            }
         if op == "read":
-            return {"items": self.feeds.read_items(req.get("id"), limit=int(req.get("limit") or 20))}
-        if self.levels.get(chat) == "other":
+            scope = raw_scope or "all"
+            fid = req.get("id")
+            lim = max(1, int(req.get("limit") or 20))
+            if scope == "shared":
+                items = shared_watch.read_items(fid, limit=lim) if shared_watch is not None else []
+            elif scope == "personal":
+                items = self.feeds.read_items(fid, limit=lim)
+            else:
+                items = (shared_watch.read_items(fid, limit=lim) if shared_watch is not None else []) + (
+                    self.feeds.read_items(fid, limit=lim)
+                )
+                items.sort(key=lambda r: -float(r.get("seen_at") or 0.0))
+                items = items[:lim]
+            return {"scope": scope, "items": items}
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
             return {"error": "other participants cannot modify your feed subscriptions"}
         if op == "subscribe":
+            scope = raw_scope or "personal"
+            if scope not in ("personal", "shared"):
+                return {"error": "subscribe requires scope 'personal' or 'shared'"}
+            if scope == "shared":
+                if shared_watch is None:
+                    return {"error": "local Commons space is not attached"}
+                target_watch = shared_watch
+            else:
+                target_watch = self.feeds
+            added_by = str(req.get("added_by") or self.identity.name or self.identity.id).strip()[:80]
             try:
-                return self.feeds.subscribe(
+                res = target_watch.subscribe(
                     str(req.get("url") or ""),
                     title=str(req.get("title") or ""),
                     interval_seconds=req.get("interval_seconds"),
                     seed_existing=bool(req.get("seed_existing", True)),
+                    added_by=added_by,
                 )
             except ValueError as err:
                 return {"error": str(err)}
+            return {**res, "scope": scope}
         if op == "unsubscribe":
+            target_id = str(req.get("id") or req.get("url") or "")
+            if raw_scope == "shared":
+                if shared_watch is None:
+                    return {"error": "local Commons space is not attached"}
+                try:
+                    return {**shared_watch.unsubscribe(target_id), "scope": "shared"}
+                except ValueError as err:
+                    return {"error": str(err)}
+            if raw_scope == "personal":
+                try:
+                    return {**self.feeds.unsubscribe(target_id), "scope": "personal"}
+                except ValueError as err:
+                    return {"error": str(err)}
             try:
-                return self.feeds.unsubscribe(str(req.get("id") or req.get("url") or ""))
-            except ValueError as err:
-                return {"error": str(err)}
+                return {**self.feeds.unsubscribe(target_id), "scope": "personal"}
+            except ValueError as personal_err:
+                if shared_watch is not None:
+                    try:
+                        return {**shared_watch.unsubscribe(target_id), "scope": "shared"}
+                    except ValueError:
+                        pass
+                return {"error": str(personal_err)}
         if op == "poll":
-            deltas = self.feeds.poll(req.get("id"), force=True)
-            if deltas and bool(req.get("emit", False)):
-                self.inbox.put(("feed_items", deltas))
-            return {"new_items": deltas, "count": len(deltas)}
+            fid = req.get("id")
+            emit = bool(req.get("emit", False))
+            if raw_scope == "shared":
+                if shared_watch is None or self.commons_space is None:
+                    return {"error": "local Commons space is not attached"}
+                deltas = shared_watch.poll(fid, force=True)
+                if deltas and emit:
+                    self.commons_space.emit_feed_deltas(deltas)
+                return {"scope": "shared", "new_items": deltas, "count": len(deltas)}
+            if raw_scope == "personal":
+                deltas = self.feeds.poll(fid, force=True)
+                if deltas and emit:
+                    self.inbox.put(("feed_items", deltas))
+                return {"scope": "personal", "new_items": deltas, "count": len(deltas)}
+            personal_deltas = self.feeds.poll(fid, force=True)
+            if personal_deltas and emit:
+                self.inbox.put(("feed_items", personal_deltas))
+            shared_deltas = shared_watch.poll(fid, force=True) if shared_watch is not None else []
+            if shared_deltas and emit and self.commons_space is not None:
+                self.commons_space.emit_feed_deltas(shared_deltas)
+            deltas = shared_deltas + personal_deltas
+            return {"scope": raw_scope or "all", "new_items": deltas, "count": len(deltas)}
         return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, poll)"}
 
     def showcase_action(self, chat, request) -> dict:
@@ -10611,7 +10731,7 @@ class Life:
         if verb == "calendar":
             return op == "list"
         if verb == "commons":
-            return op in ("read", "rooms", "files", "read_file")
+            return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items")
         if verb == "feeds":
             return op in ("read", "list")
         if verb == "showcase":

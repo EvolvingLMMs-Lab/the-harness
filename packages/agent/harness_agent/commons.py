@@ -34,6 +34,8 @@ from agent_space.space import Refused, Space
 from agent_space.util import now as asp_now
 from harness.sdk import atomic_write, file_lock
 
+from .feeds import FeedWatch
+
 DEFAULT_ROOM = "lounge"
 DEFAULT_ROOM_TITLE = "Lounge"
 REACTION_MAX_LEN = 16
@@ -372,7 +374,7 @@ def normalize_idempotency_key(raw: Any) -> str | None:
 class CommonsSpace:
     """Persistent zero-config local multi-agent Commons server speaking ASP v0."""
 
-    def __init__(self, root: Path, *, clock=time.time):
+    def __init__(self, root: Path, *, clock=time.time, feed_fetcher=None):
         self.root = Path(root)
         self.rooms_dir = self.root / "rooms"
         self.rooms_dir.mkdir(parents=True, exist_ok=True)
@@ -384,6 +386,10 @@ class CommonsSpace:
         self.files_meta_path = self.root / "files.json"
         self.clock = clock
         self._lock = threading.RLock()
+        self.feeds = FeedWatch(self.root, clock=clock, fetcher=feed_fetcher, scope="shared")
+        self._feed_listeners: dict[str, Any] = {}
+        self._feeds_poll_lock = threading.Lock()
+        self._feeds_polling = False
         self._rooms: dict[str, dict[str, Any]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
@@ -677,6 +683,64 @@ class CommonsSpace:
             lines = [f"[#{m['room']}] {m['name']}: {m['text']}" for m in recent]
             out["forms"] = {"text": {"media": "text/plain", "data": "\n".join(lines) or "(no messages)"}}
         return out
+
+    # -- shared world feeds (single-poller + private listener fanout) --------------------
+
+    def register_feed_listener(self, identity_id: str, callback) -> None:
+        """Register an identity's private event callback for newly discovered shared feed items."""
+        key = str(identity_id or "").strip()
+        if not key or not callable(callback):
+            return
+        with self._lock:
+            self._feed_listeners[key] = callback
+
+    def unregister_feed_listener(self, identity_id: str) -> None:
+        """Remove an identity's shared feed listener (e.g. on Life.close())."""
+        key = str(identity_id or "").strip()
+        if not key:
+            return
+        with self._lock:
+            self._feed_listeners.pop(key, None)
+
+    def emit_feed_deltas(self, deltas: list[dict[str, Any]]) -> int:
+        """Fan out shared feed deltas silently to each registered identity's private event bus.
+        Never posts to #lounge or any Commons room."""
+        if not deltas:
+            return 0
+        with self._lock:
+            listeners = list(self._feed_listeners.items())
+        delivered = 0
+        for _ident_id, callback in listeners:
+            try:
+                callback(list(deltas))
+                delivered += 1
+            except Exception:
+                pass
+        return delivered
+
+    def poll_feeds_if_due(self, now: float) -> bool:
+        """Deduplicated single-poller for shared Commons feeds.
+        Returns True if a background poll was launched, False if nothing was due or already polling."""
+        if not self.feeds.has_due(now):
+            return False
+        with self._feeds_poll_lock:
+            if self._feeds_polling:
+                return False
+            self._feeds_polling = True
+
+        def _poll_bg() -> None:
+            try:
+                deltas = self.feeds.poll(now=now, force=False)
+                if deltas:
+                    self.emit_feed_deltas(deltas)
+            except Exception:
+                pass
+            finally:
+                with self._feeds_poll_lock:
+                    self._feeds_polling = False
+
+        threading.Thread(target=_poll_bg, name="commons-feeds", daemon=True).start()
+        return True
 
     # -- public synchronous domain API (SSOT for Host HTTP, TUI, CLI, Life) --------------
 

@@ -51,12 +51,35 @@ def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
 
 
-def parse_feed_payload(raw_bytes: bytes, url: str, *, content_type: str = "") -> tuple[str, list[dict[str, Any]]]:
+SOURCE_TYPES = ("rss", "atom", "json", "html")
+
+
+def _infer_source_type(row: dict[str, Any]) -> str | None:
+    """Resolve persisted source_type, or gracefully infer for legacy feeds.json rows."""
+    raw = str(row.get("source_type") or "").strip().lower()
+    if raw in SOURCE_TYPES:
+        return raw
+    items = row.get("items") or []
+    if items and isinstance(items[0], dict):
+        first_id = str(items[0].get("id") or "")
+        if first_id.startswith("page-"):
+            return "html"
+    return None
+
+
+def parse_feed_payload_with_type(
+    raw_bytes: bytes,
+    url: str,
+    *,
+    content_type: str = "",
+) -> tuple[str, list[dict[str, Any]], str]:
     """Parse RSS 2.0, Atom 1.0, JSON Feed, or arbitrary webpage text into
-    `(detected_title, items)` where each item has `{id, title, link, summary, published}`."""
+    `(detected_title, items, source_type)` where `source_type` is one of
+    `'rss' | 'atom' | 'json' | 'html'` and each item has
+    `{id, title, link, summary, published}`."""
     text = raw_bytes.decode("utf-8", errors="replace").strip()
     if not text:
-        return ("", [])
+        return ("", [], "html")
 
     # 1. JSON Feed (https://jsonfeed.org/)
     if text.startswith("{") or "json" in content_type.lower():
@@ -85,7 +108,7 @@ def parse_feed_payload(raw_bytes: bytes, url: str, *, content_type: str = "") ->
                             "summary": es,
                             "published": ep,
                         })
-                return (title, items)
+                return (title, items, "json")
         except ValueError:
             pass
 
@@ -123,7 +146,7 @@ def parse_feed_payload(raw_bytes: bytes, url: str, *, content_type: str = "") ->
                                 "summary": es,
                                 "published": ep,
                             })
-                return (feed_title, items[:MAX_ITEMS_PER_FEED])
+                return (feed_title, items[:MAX_ITEMS_PER_FEED], "rss")
             if rtag == "feed":
                 feed_title = ""
                 items = []
@@ -157,7 +180,7 @@ def parse_feed_payload(raw_bytes: bytes, url: str, *, content_type: str = "") ->
                                 "summary": es,
                                 "published": ep,
                             })
-                return (feed_title, items[:MAX_ITEMS_PER_FEED])
+                return (feed_title, items[:MAX_ITEMS_PER_FEED], "atom")
         except ET.ParseError:
             pass
 
@@ -175,7 +198,15 @@ def parse_feed_payload(raw_bytes: bytes, url: str, *, content_type: str = "") ->
             "summary": plain,
             "published": "",
         }],
+        "html",
     )
+
+
+def parse_feed_payload(raw_bytes: bytes, url: str, *, content_type: str = "") -> tuple[str, list[dict[str, Any]]]:
+    """Parse RSS 2.0, Atom 1.0, JSON Feed, or arbitrary webpage text into
+    `(detected_title, items)` where each item has `{id, title, link, summary, published}`."""
+    title, items, _source_type = parse_feed_payload_with_type(raw_bytes, url, content_type=content_type)
+    return (title, items)
 
 
 def _validate_url(url: str) -> str:
@@ -187,12 +218,13 @@ def _validate_url(url: str) -> str:
 
 
 class FeedWatch:
-    """Per-identity persistent world watch / feed subscription store + zero-LLM delta detector."""
+    """Persistent world watch / feed subscription store + zero-LLM delta detector."""
 
-    def __init__(self, directory: Path, *, clock=time.time, fetcher=None):
+    def __init__(self, directory: Path, *, clock=time.time, fetcher=None, scope: str = "personal"):
         self.directory = Path(directory)
         self.path = self.directory / "feeds.json"
         self.clock = clock
+        self.scope = str(scope or "personal").strip() or "personal"
         self._fetcher = fetcher or self._default_fetch
         self._lock = threading.RLock()
         self._polling = False
@@ -226,6 +258,9 @@ class FeedWatch:
                     "id": f["id"],
                     "url": f["url"],
                     "title": f.get("title") or f["url"],
+                    "source_type": _infer_source_type(f),
+                    "added_by": str(f.get("added_by") or ""),
+                    "scope": self.scope,
                     "interval_seconds": float(f.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS),
                     "created": f.get("created"),
                     "last_checked": f.get("last_checked"),
@@ -242,15 +277,19 @@ class FeedWatch:
         title: str = "",
         interval_seconds: float | None = None,
         seed_existing: bool = True,
+        added_by: str = "",
     ) -> dict[str, Any]:
         clean_url = _validate_url(url)
         iv = max(MIN_INTERVAL_SECONDS, float(interval_seconds or DEFAULT_INTERVAL_SECONDS))
+        clean_added_by = str(added_by or "").strip()[:80]
         with self._lock:
             feeds = self._data.setdefault("feeds", [])
             for existing in feeds:
                 if existing.get("url") == clean_url:
                     if title:
                         existing["title"] = str(title).strip()[:120]
+                    if clean_added_by and not existing.get("added_by"):
+                        existing["added_by"] = clean_added_by
                     existing["interval_seconds"] = iv
                     self._save()
                     return {"subscribed": self._public_feed(existing), "already": True}
@@ -260,6 +299,8 @@ class FeedWatch:
                 "id": fid,
                 "url": clean_url,
                 "title": str(title or urllib.parse.urlparse(clean_url).netloc or clean_url).strip()[:120],
+                "source_type": None,
+                "added_by": clean_added_by,
                 "interval_seconds": iv,
                 "created": now_ts,
                 "last_checked": None,
@@ -295,11 +336,14 @@ class FeedWatch:
             for f in self._data.get("feeds") or []:
                 if feed_id and f.get("id") != feed_id:
                     continue
+                stype = _infer_source_type(f)
                 for item in f.get("items") or []:
                     rows.append({
                         **item,
                         "feed_id": f["id"],
                         "feed_title": f.get("title") or f["url"],
+                        "source_type": stype,
+                        "scope": self.scope,
                     })
             rows.sort(key=lambda r: -float(r.get("seen_at") or 0.0))
             return rows[: max(1, int(limit or 20))]
@@ -309,6 +353,9 @@ class FeedWatch:
             "id": f["id"],
             "url": f["url"],
             "title": f.get("title") or f["url"],
+            "source_type": _infer_source_type(f),
+            "added_by": str(f.get("added_by") or ""),
+            "scope": self.scope,
             "interval_seconds": float(f.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS),
             "last_checked": f.get("last_checked"),
             "last_error": f.get("last_error"),
@@ -324,7 +371,11 @@ class FeedWatch:
         now_ts = self.clock()
         try:
             raw_bytes, ctype = self._fetcher(url)
-            detected_title, parsed_items = parse_feed_payload(raw_bytes, url, content_type=ctype)
+            detected_title, parsed_items, source_type = parse_feed_payload_with_type(
+                raw_bytes,
+                url,
+                content_type=ctype,
+            )
         except Exception as exc:
             with self._lock:
                 row = next((f for f in (self._data.get("feeds") or []) if f.get("id") == feed_id), None)
@@ -339,6 +390,9 @@ class FeedWatch:
             row = next((f for f in (self._data.get("feeds") or []) if f.get("id") == feed_id), None)
             if row is None:
                 return []
+            if raw_bytes.strip() or row.get("source_type") is None:
+                row["source_type"] = source_type
+            resolved_stype = _infer_source_type(row)
             if detected_title and (not row.get("title") or row["title"] == urllib.parse.urlparse(url).netloc or row["title"] == url):
                 row["title"] = detected_title[:120]
             seen = list(row.get("seen_ids") or [])
@@ -358,6 +412,8 @@ class FeedWatch:
                         "feed_id": row["id"],
                         "feed_title": row.get("title") or url,
                         "feed_url": url,
+                        "source_type": resolved_stype,
+                        "scope": self.scope,
                         **stamped,
                     })
             if new_entries:

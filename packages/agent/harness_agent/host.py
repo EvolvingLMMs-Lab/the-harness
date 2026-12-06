@@ -1479,22 +1479,85 @@ def showcase(server, body):
 
 
 def feeds(server, body):
-    """GET {identity, id?, limit?}: list subscribed world feeds and recent items.
-    POST {identity, action: subscribe | unsubscribe | poll, ...}: manage feeds."""
-    found = _life(server, body)
+    """GET {scope?, identity?, id?, limit?}: list subscribed world feeds and recent items.
+    Defaults to `scope='shared'` (Commons-wide shared subscriptions; `identity` optional).
+    POST {action: subscribe | unsubscribe | poll, scope?, ...}: manage feeds."""
     action = str(_one(body.get("action")) or "").strip().lower()
+    scope = str(_one(body.get("scope")) or "shared").strip().lower()
+    if scope not in ("shared", "personal", "all"):
+        raise Problem(f"unknown feeds scope {scope!r}", "use shared, personal, or all", code="bad_scope")
     feed_id = _one(body.get("id"))
+    limit = max(1, int(_one(body.get("limit")) or 30))
+    space = _commons_space(server)
+    raw_ident = _one(body.get("identity"))
+    ident_id = str(raw_ident).strip() if raw_ident else None
+
     if not action:
+        found = None
+        if scope == "personal":
+            found = _life(server, body)
+        elif scope == "all" or ident_id:
+            try:
+                found = _life(server, body)
+            except Exception:
+                found = None
+        shared_feeds = space.feeds.list()
+        personal_feeds = found.feeds.list() if found is not None else []
+        if scope == "shared":
+            feeds_list = shared_feeds
+            items_list = space.feeds.read_items(feed_id, limit=limit)
+        elif scope == "personal":
+            feeds_list = personal_feeds
+            items_list = found.feeds.read_items(feed_id, limit=limit)
+        else:
+            feeds_list = shared_feeds + personal_feeds
+            items_list = space.feeds.read_items(feed_id, limit=limit) + (
+                found.feeds.read_items(feed_id, limit=limit) if found is not None else []
+            )
+            items_list.sort(key=lambda r: -float(r.get("seen_at") or 0.0))
+            items_list = items_list[:limit]
+        counts = {f["id"]: int(f.get("item_count") or 0) for f in feeds_list}
         return {
-            "identity": found.identity.id,
-            "feeds": found.feeds.list(),
-            "items": found.feeds.read_items(feed_id, limit=int(_one(body.get("limit")) or 30)),
+            "scope": scope,
+            "identity": (found.identity.id if found is not None else ident_id),
+            "feeds": feeds_list,
+            "items": items_list,
+            "counts": counts,
+            "scope_counts": {
+                "shared": len(shared_feeds),
+                "personal": len(personal_feeds),
+            },
         }
     if action in ("subscribe", "unsubscribe", "poll"):
-        res = found.feeds_action("main", {**body, "op": action, "emit": bool(body.get("emit", True))})
+        if scope == "shared":
+            if action == "subscribe":
+                added_by = str(body.get("added_by") or body.get("owner_name") or "Owner").strip()[:80] or "Owner"
+                try:
+                    res = space.feeds.subscribe(
+                        str(body.get("url") or ""),
+                        title=str(body.get("title") or ""),
+                        interval_seconds=body.get("interval_seconds"),
+                        seed_existing=bool(body.get("seed_existing", True)),
+                        added_by=added_by,
+                    )
+                except ValueError as err:
+                    raise Problem(str(err), "check the feed URL or ID", code="bad_feed") from None
+                return {"ok": True, "scope": "shared", **res}
+            if action == "unsubscribe":
+                try:
+                    res = space.feeds.unsubscribe(str(body.get("id") or body.get("url") or ""))
+                except ValueError as err:
+                    raise Problem(str(err), "check the feed URL or ID", code="bad_feed") from None
+                return {"ok": True, "scope": "shared", **res}
+            deltas = space.feeds.poll(feed_id, force=True)
+            if deltas and bool(body.get("emit", True)):
+                space.emit_feed_deltas(deltas)
+            return {"ok": True, "scope": "shared", "new_items": deltas, "count": len(deltas)}
+        found = _life(server, body)
+        res = found.feeds_action("main", {**body, "op": action, "scope": scope, "emit": bool(body.get("emit", True))})
         if res.get("error"):
             raise Problem(str(res["error"]), "check the feed URL or ID", code="bad_feed")
-        return res
+        return {"ok": True, **res}
     raise Problem(f"unknown feeds action {action!r}", "use subscribe, unsubscribe, or poll", code="no_action")
 
 
