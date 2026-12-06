@@ -585,6 +585,17 @@ def memory_use_view(row: dict, usage: dict | None, now: float | None = None) -> 
     return out
 
 
+def least_recently_used_first(rows: list[dict]) -> list[dict]:
+    """Order review rows that carry `idle_days`/`chars`/`key` the way `memory_full_table` lists
+    on-demand entries: no recorded use first, then longest idle, then larger, then by key so the
+    order is stable between runs."""
+    def _key(r):
+        idle = r.get("idle_days")
+        return (0 if idle is None else 1, -(idle or 0.0), -int(r.get("chars") or 0), str(r.get("key") or ""))
+
+    return sorted(rows, key=_key)
+
+
 def _preview_line(text, limit=240) -> str:
     flat = " ".join(str(text or "").split())
     if len(flat) <= limit:

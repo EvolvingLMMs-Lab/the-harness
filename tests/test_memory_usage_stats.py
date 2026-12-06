@@ -18,7 +18,13 @@ from unittest import mock
 import helpers  # noqa: F401
 from harness_agent.chats import Chats
 from harness_agent.life import MAIN, Life
-from harness_agent.state import MEMORY_USE_THROTTLE, Identity, memory_full_table, memory_use_view
+from harness_agent.state import (
+    MEMORY_USE_THROTTLE,
+    Identity,
+    least_recently_used_first,
+    memory_full_table,
+    memory_use_view,
+)
 
 
 def _file_of(identity: Identity, key: str) -> str:
@@ -110,6 +116,18 @@ class MemoryUsageRecordTests(unittest.TestCase):
                          {"idle_days": None, "uses": 0, "unused_since_days": 2.0})
 
 
+class LeastRecentlyUsedOrderTests(unittest.TestCase):
+    def test_idle_then_size_then_key(self):
+        rows = [
+            {"key": "b", "idle_days": 0.5, "chars": 10},
+            {"key": "c", "idle_days": 2.0, "chars": 10},
+            {"key": "a", "idle_days": None, "chars": 5},
+            {"key": "e", "idle_days": 2.0, "chars": 30},
+            {"key": "d", "idle_days": 0.5, "chars": 10},
+        ]
+        self.assertEqual([r["key"] for r in least_recently_used_first(rows)], ["a", "e", "c", "b", "d"])
+
+
 class MemoryUsageInjectTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -161,6 +179,31 @@ class MemoryUsageInjectTests(unittest.TestCase):
         self.assertIn("age_days", by_key["unmounted"])
         self.assertIn("chars", by_key["unmounted"])
         self.assertEqual({by_key[k]["loaded"] for k in ("blog-style", "unmounted")}, {"on_demand"})
+
+    def _remember_scoped(self, key, text):
+        rev = self.identity.memory(private=True)["revision"]
+        self.identity.remember(key, text, source=MAIN, expected=rev, scope="scoped")
+
+    def test_review_payload_lists_least_recently_used_first(self):
+        self.life.assemble_context(MAIN, {"name": "draw_films", "verb": "draw_films"}, record_use=True)
+        self._remember_scoped("zz-never-long", "A much longer note that nobody has used yet at all.")
+        self._remember_scoped("kk-tie", "Twenty three chars here")
+        self._remember_scoped("aa-never-short", "x")
+        _, scoped = self.life.learning._known_memories(chat=MAIN, private=True)
+        self.assertEqual(len("Twenty three chars here"), len("Nobody mounts this one."))
+        self.assertEqual([r["key"] for r in scoped],
+                         ["zz-never-long", "kk-tie", "unmounted", "aa-never-short", "blog-style"])
+
+    def test_review_payload_keeps_the_coldest_entry_when_capped(self):
+        for i in range(41):
+            self._remember_scoped(f"a{i:02d}", f"used note {i}")
+        self._remember_scoped("zzz-cold", "never used")
+        files = [r["file"] for r in self.identity._all_entries(archived=False)
+                 if r.get("scope") == "scoped" and r["key"].startswith("a")]
+        self.identity.record_memory_use(files, via="recall")
+        _, scoped = self.life.learning._known_memories(chat=MAIN, private=True)
+        self.assertEqual(len(scoped), 40)
+        self.assertEqual({r["key"] for r in scoped[:3]}, {"blog-style", "unmounted", "zzz-cold"})
 
     def test_same_key_in_two_chats_keeps_its_own_use(self):
         for chat in ("room-a", "room-b"):

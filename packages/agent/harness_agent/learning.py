@@ -35,7 +35,7 @@ from pathlib import Path
 
 from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs
 from .chats import MAIN
-from .state import ENTRY_CHARS, memory_use_view, read, save
+from .state import ENTRY_CHARS, least_recently_used_first, memory_use_view, read, save
 
 MAX_MEMORY_ENTRY_CHARS = ENTRY_CHARS
 
@@ -700,8 +700,7 @@ class Learning:
                         **use_of(r["key"], "scoped", r),
                         "text": " ".join(raw_text.split())[:600],
                     })
-                    if len(scoped_known) >= 40:
-                        break
+            scoped_known = least_recently_used_first(scoped_known)[:40]
         return hot_known, scoped_known
 
     def review(self, chat) -> dict:
@@ -1777,7 +1776,7 @@ class Learning:
                     }
                     for r in hot_active[:40]
                 ]
-                scoped_payload = [
+                scoped_payload = least_recently_used_first([
                     {
                         "key": r["key"],
                         "chars": len(r.get("text") or ""),
@@ -1785,8 +1784,8 @@ class Learning:
                         **memory_use_view(r, usage, now),
                         "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
-                    for r in scoped_active[:30]
-                ]
+                    for r in scoped_active
+                ])[:30]
                 if self.life.submit_quiet_dream(
                     hot_memories=hot_payload,
                     scoped_memories=scoped_payload,
