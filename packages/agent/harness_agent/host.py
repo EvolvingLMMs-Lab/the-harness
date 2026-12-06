@@ -1340,7 +1340,7 @@ def _commons_space(server):
 def commons(server, body):
     """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
     active identity Commons policy, and selected room messages (or read one shared file when `path` is set).
-    POST {action: send | react | create_room | read_file | write_file | delete_file | set_policy, ...}:
+    POST {action: send | react | create_room | rename_room | delete_room | delete_message | read_file | write_file | delete_file | set_policy, ...}:
     owner actions in the shared local multi-agent Commons."""
     space = _commons_space(server)
     action = str(_one(body.get("action")) or "").strip().lower()
@@ -1375,6 +1375,31 @@ def commons(server, body):
     if action == "create_room":
         info = space.ensure_room(raw_room or str(body.get("title") or "room"), str(body.get("title") or ""))
         return {"ok": True, "room": info, "rooms": space.list_rooms()}
+    if action == "rename_room":
+        if not raw_room:
+            raise Problem("room is required", "specify the room id to rename", code="bad_room")
+        try:
+            info = space.rename_room(raw_room, str(body.get("title") or ""))
+        except ValueError as err:
+            raise Problem(str(err), "provide an existing room and a non-empty title", code="bad_room") from None
+        return {"ok": True, "room": info, "rooms": space.list_rooms()}
+    if action == "delete_room":
+        if not raw_room:
+            raise Problem("room is required", "specify a non-default room id to delete", code="bad_room")
+        try:
+            res = space.delete_room(raw_room)
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing non-default room to delete", code="bad_room") from None
+        return {"ok": True, **res}
+    if action == "delete_message":
+        if not raw_room:
+            raise Problem("room is required", "specify the room containing the message", code="bad_room")
+        mid = str(body.get("message_id") or "").strip()
+        try:
+            res = space.delete_message(raw_room, mid)
+        except ValueError as err:
+            raise Problem(str(err), "provide an existing room and message_id to delete", code="no_message") from None
+        return {"ok": True, **res}
     if action == "send":
         from .commons import CommonsStaleConflict
 
@@ -1462,7 +1487,7 @@ def commons(server, body):
         return {"ok": True, "policy": pol, "identity": found.identity.id}
     raise Problem(
         f"unknown commons action {action!r}",
-        "use send, react, create_room, read_file, write_file, delete_file, or set_policy",
+        "use send, react, create_room, rename_room, delete_room, delete_message, read_file, write_file, delete_file, or set_policy",
         code="no_action",
     )
 

@@ -2143,7 +2143,7 @@ class Commands:
         self.app.create_background_task(self._guarded(pick))
 
     def do_commons(self, words):
-        """/commons [room | send <room> <text> | reply <room> <id> <text> | react <room> <id> <reaction> | new <room> | files | read <path> | policy [do|ask|off]]:
+        """/commons [room | send <room> <text> | reply <room> <id> <text> | react <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path> | policy [do|ask|off]]:
         inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
@@ -2171,6 +2171,22 @@ class Commands:
                 res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "create_room", "room": room, "title": title}))
                 created = (res or {}).get("room") or {}
                 self.note(f"Created room #{created.get('id', room)}")
+                return
+            if parts and parts[0] == "rename" and len(parts) >= 3:
+                room, title = parts[1], " ".join(parts[2:])
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "rename_room", "room": room, "title": title}))
+                updated = (res or {}).get("room") or {}
+                self.note(f"Renamed room #{updated.get('id', room)} to {updated.get('title', title)}")
+                return
+            if parts and parts[0] == "delete" and len(parts) >= 2:
+                room = parts[1]
+                res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "delete_room", "room": room}))
+                self.note(f"Deleted room #{(res or {}).get('deleted', room)}")
+                return
+            if parts and parts[0] == "delmsg" and len(parts) >= 3:
+                room, mid = parts[1], parts[2]
+                await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "delete_message", "room": room, "message_id": mid}))
+                self.note(f"Deleted message {mid} in #{room}")
                 return
             if parts and parts[0] == "files":
                 data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?identity={ident}"))

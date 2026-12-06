@@ -4,7 +4,7 @@
 // and `/api/agent/feeds` identically to TUI (/commons, /showcase, /feeds) and CLI.
 import { agent } from './api.js'
 import { esc, tt, when } from './i18n.js'
-import { $, ic, on, toast, ask, confirm, empty } from './ui.js'
+import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -425,13 +425,19 @@ function renderFileViewer(file) {
 }
 
 function renderRoomListHtml(rooms, curRoomId) {
-    return rooms.map((r) => `
-      <button type="button" class="cm-room-btn${!selectedFilePath && r.id === curRoomId ? ' on' : ''}" data-act="commons-room" data-arg="${esc(r.id)}">
-        <span class="cm-room-hash">#</span>
-        <span class="cm-room-name">${esc(r.title || r.id)}</span>
-        <span class="cm-count">${Number(r.message_count || 0)}</span>
-      </button>
-    `).join('')
+    return rooms.map((r) => {
+        const isOn = !selectedFilePath && r.id === curRoomId
+        return `
+      <div class="cm-room-row${isOn ? ' on' : ''}" data-room="${esc(r.id)}">
+        <button type="button" class="cm-room-btn${isOn ? ' on' : ''}" data-act="commons-room" data-arg="${esc(r.id)}" data-room="${esc(r.id)}">
+          <span class="cm-room-hash">#</span>
+          <span class="cm-room-name">${esc(r.title || r.id)}</span>
+          <span class="cm-count">${Number(r.message_count || 0)}</span>
+        </button>
+        ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: r.id, cls: 'cm-room-more' })}
+      </div>
+    `
+    }).join('')
 }
 
 export function buildSharedFileTree(files, { query = '' } = {}) {
@@ -696,7 +702,8 @@ function renderRoomBarHtml(curRoom, msgCount, policy) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
-          ${renderPolicyControl(policy)}`
+          ${renderPolicyControl(policy)}
+          ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
 
 function replyExcerpt(text, limit = 100) {
@@ -731,6 +738,8 @@ function renderMessageHtml(app, curRoomId, m, byId = null) {
         + QUICK_REACTIONS.map((tok) =>
             `<button type="button" class="cm-qreact" data-act="commons-react" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" data-arg="${esc(tok)}" title="${esc(tok)}">${esc(tok)}</button>`
         ).join('')
+        + `<button type="button" class="cm-qreact cm-qic" data-act="commons-msg-copy" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" title="${esc(tt('复制消息', 'Copy message'))}" aria-label="${esc(tt('复制消息', 'Copy message'))}">${icon('copy', 12)}</button>`
+        + `<button type="button" class="cm-qreact cm-qic cm-qdel" data-act="commons-msg-delete" data-room="${esc(curRoomId)}" data-mid="${esc(m.id)}" title="${esc(tt('删除消息', 'Delete message'))}" aria-label="${esc(tt('删除消息', 'Delete message'))}">${icon('trash', 12)}</button>`
     let rp = m.reply_preview || null
     if (!rp && m.reply_to && byId && byId.has(String(m.reply_to))) {
         const orig = byId.get(String(m.reply_to))
@@ -858,7 +867,7 @@ function renderCommonsBody(app) {
           <div class="cm-reply-slot"${replyBarHtml ? '' : ' hidden'}>${replyBarHtml}</div>
           <form class="cm-compose" data-room="${esc(curRoom.id)}">
             <div class="cm-mention-pop" hidden role="listbox" aria-label="${esc(tt('提及成员', 'Mention member'))}"></div>
-            <input type="text" class="cm-input" name="text" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言，输入 @ 可提及成员…`, `Message #${curRoom.title || curRoom.id}, type @ to mention...`))}">
+            <textarea class="cm-input" name="text" rows="1" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言，输入 @ 可提及成员…`, `Message #${curRoom.title || curRoom.id}, type @ to mention...`))}"></textarea>
             <button type="submit" class="cm-send-btn" aria-label="${esc(tt('发送', 'Send'))}" title="${esc(tt('发送', 'Send'))}">${icon('send', 14)}</button>
           </form>
         </div>`
@@ -1034,6 +1043,215 @@ function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members
     }
 }
 
+function autoResizeInput(inp) {
+    if (!inp || inp.tagName !== 'TEXTAREA') return
+    inp.style.height = 'auto'
+    inp.style.height = `${Math.min(140, Math.max(28, inp.scrollHeight || 28))}px`
+}
+
+function bindRoomsKeyboard(root, app) {
+    const roomsEl = root && root.querySelector('.cm-rooms')
+    if (!roomsEl || roomsEl._kbBound) return
+    roomsEl._kbBound = true
+    roomsEl.addEventListener('keydown', (e) => {
+        const row = e.target && e.target.closest && e.target.closest('.cm-room-row')
+        if (!row || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+        const rid = row.dataset.room
+        if (!rid) return
+        const rows = [...roomsEl.querySelectorAll('.cm-room-row')]
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            const next = rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]
+            const btn = next && next.querySelector('.cm-room-btn')
+            if (btn) btn.focus()
+        } else if (e.key === 'F2') {
+            e.preventDefault()
+            renameRoom(app, rid)
+        } else if (e.key === 'Delete' && rid !== 'lounge') {
+            e.preventDefault()
+            deleteRoom(app, rid)
+        } else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+            e.preventDefault()
+            if (app && app.openCommonsRoomMenu) app.openCommonsRoomMenu(rid, row.querySelector('.cm-room-more') || row)
+        }
+    })
+}
+
+export function getRoomById(roomId) {
+    const rooms = (commonsData && commonsData.rooms) || []
+    return rooms.find((r) => r && String(r.id) === String(roomId)) || null
+}
+
+export function getMessageById(mid) {
+    const msgs = (commonsData && commonsData.messages) || []
+    return msgs.find((m) => m && String(m.id) === String(mid)) || null
+}
+
+export function getFileByPath(path) {
+    const files = (commonsData && commonsData.files) || []
+    return files.find((f) => f && String(f.path) === String(path)) || null
+}
+
+export function copyRoomName(roomId) {
+    const r = getRoomById(roomId)
+    const label = `#${(r && r.title) || roomId || ''}`
+    if (label.length > 1) copy(label, tt('已复制', 'Copied'))
+}
+
+export async function renameRoom(app = boundApp, roomId = activeRoom) {
+    if (!roomId) return
+    const cur = getRoomById(roomId) || { id: roomId, title: roomId }
+    const curTitle = cur.title || cur.id
+    const name = await ask({
+        title: tt('重命名房间', 'Rename room'),
+        label: tt('房间名', 'Room name'),
+        value: curTitle,
+        yes: tt('重命名', 'Rename'),
+    })
+    const clean = name === null ? '' : String(name).trim()
+    if (!clean || clean === curTitle) return
+    const r = await agent.commonsAct('rename_room', { room: roomId, title: clean })
+    if (!r.ok) return toast(r.error || tt('重命名失败', 'Failed to rename room'))
+    await refresh(app)
+    draw(app, { force: true })
+}
+
+export async function deleteRoom(app = boundApp, roomId = activeRoom) {
+    if (!roomId || roomId === 'lounge') return
+    const cur = getRoomById(roomId) || { id: roomId, title: roomId }
+    const label = cur.title || cur.id
+    const ok = await confirm({
+        title: tt(`删除房间“#${label}”？`, `Delete "#${label}"?`),
+        text: tt('该房间的历史消息将被永久删除，无法恢复。', 'All messages in this room will be permanently deleted.'),
+        yes: tt('删除', 'Delete'),
+        danger: true,
+    })
+    if (!ok) return
+    const r = await agent.commonsAct('delete_room', { room: roomId })
+    if (!r.ok) return toast(r.error || tt('删除房间失败', 'Failed to delete room'))
+    roomScroll.delete(String(roomId))
+    initializedRooms.delete(String(roomId))
+    if (replyTarget && String(replyTarget.room || '') === String(roomId)) replyTarget = null
+    if (String(activeRoom) === String(roomId)) {
+        const remaining = (r.data && Array.isArray(r.data.rooms) && r.data.rooms) || []
+        const fallback = remaining.find((x) => x && x.id === 'lounge') || remaining[0]
+        activeRoom = (fallback && fallback.id) || 'lounge'
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
+    }
+    await refresh(app)
+    draw(app, { force: true })
+}
+
+export async function deleteMessage(app = boundApp, roomId = activeRoom, mid = '') {
+    if (!roomId || !mid) return
+    const ok = await confirm({
+        title: tt('删除这条消息？', 'Delete this message?'),
+        text: tt('删除后无法恢复。', 'This message will be permanently deleted.'),
+        yes: tt('删除', 'Delete'),
+        danger: true,
+    })
+    if (!ok) return
+    const r = await agent.commonsAct('delete_message', { room: roomId, message_id: mid })
+    if (!r.ok) return toast(r.error || tt('删除失败', 'Failed to delete message'))
+    if (replyTarget && String(replyTarget.id) === String(mid)) {
+        replyTarget = null
+        syncReplyBar($('.pg-commons'), roomId)
+    }
+    await refresh(app)
+}
+
+export function replyToMessage(roomId = activeRoom, mid = '') {
+    if (!mid) return
+    const found = getMessageById(mid)
+    if (!found) return
+    replyTarget = {
+        room: roomId || activeRoom,
+        id: String(found.id),
+        name: String(found.name || found.sender || ''),
+        excerpt: replyExcerpt(found.text),
+    }
+    const root = $('.pg-commons')
+    syncReplyBar(root, replyTarget.room)
+    const inp = root && root.querySelector('.cm-compose .cm-input')
+    if (inp) inp.focus()
+}
+
+export function mentionMember(app = boundApp, handle = '') {
+    if (!handle) return
+    if (selectedFilePath) {
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
+        draw(app, { force: true })
+    }
+    const inp = $('.pg-commons .cm-compose .cm-input')
+    if (!inp) return
+    const cur = inp.value || ''
+    const sep = cur && !/\s$/.test(cur) ? ' ' : ''
+    inp.value = `${cur}${sep}@${handle} `
+    autoResizeInput(inp)
+    inp.focus()
+    const end = inp.value.length
+    try { inp.setSelectionRange(end, end) } catch {}
+}
+
+export function insertComposerText(text, app = boundApp) {
+    const chunk = String(text || '')
+    if (!chunk) return
+    if (selectedFilePath) {
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
+        draw(app, { force: true })
+    }
+    const inp = $('.pg-commons .cm-compose .cm-input')
+    if (!inp) return
+    const start = typeof inp.selectionStart === 'number' ? inp.selectionStart : inp.value.length
+    const end = typeof inp.selectionEnd === 'number' ? inp.selectionEnd : inp.value.length
+    const cur = inp.value || ''
+    const sep = start > 0 && !/\s$/.test(cur.slice(0, start)) ? '\n' : ''
+    const next = cur.slice(0, start) + sep + chunk + cur.slice(end)
+    inp.value = next
+    autoResizeInput(inp)
+    inp.focus()
+    const pos = start + sep.length + chunk.length
+    try { inp.setSelectionRange(pos, pos) } catch {}
+}
+
+export async function openSharedFile(app = boundApp, path = '', { edit = false } = {}) {
+    if (!path) return
+    snapshotCurrentFeed()
+    selectedFilePath = path
+    expandAncestorsForPath(path)
+    const det = await agent.commons(activeRoom, { path })
+    selectedFileDetail = (det && det.file) || null
+    const isBinaryImg = selectedFileDetail && selectedFileDetail.kind === 'image' && selectedFileDetail.content_b64
+    fileEditMode = Boolean(edit && !isBinaryImg)
+    draw(app, { force: true })
+}
+
+export async function deleteSharedFile(app = boundApp, path = selectedFilePath) {
+    if (!path) return
+    const ok = await confirm({
+        title: tt(`删除共享文件“${path}”？`, `Delete "${path}"?`),
+        text: tt('删除后无法恢复。', 'This file will be permanently removed from Commons.'),
+        yes: tt('删除', 'Delete'),
+        danger: true,
+    })
+    if (!ok) return
+    const r = await agent.commonsAct('delete_file', { path })
+    if (!r.ok) return toast(r.error || tt('删除失败', 'Failed to delete'))
+    if (selectedFilePath === path) {
+        selectedFilePath = null
+        selectedFileDetail = null
+        fileEditMode = false
+    }
+    await refresh(app)
+    draw(app, { force: true })
+}
+
 export function draw(app = boundApp, { force = false } = {}) {
     const root = $('.pg-commons')
     if (!root || !app) return
@@ -1089,12 +1307,14 @@ export function draw(app = boundApp, { force = false } = {}) {
 
     root.innerHTML = `${renderHeader()}<div class="cm-body">${body}</div>`
     bindFilesFilterInput(root)
+    bindRoomsKeyboard(root, app)
 
     const form = root.querySelector('.cm-compose')
     if (form) {
         const inp = form.querySelector('.cm-input')
         const pop = form.querySelector('.cm-mention-pop')
         if (inp && draftText) inp.value = draftText
+        if (inp) autoResizeInput(inp)
         if (inp && hadFocus) {
             inp.focus()
             if (selStart != null && selEnd != null && typeof inp.setSelectionRange === 'function') {
@@ -1171,17 +1391,25 @@ export function draw(app = boundApp, { force = false } = {}) {
             }
         }
         if (inp) {
-            inp.oninput = updatePop
+            inp.oninput = () => { autoResizeInput(inp); updatePop() }
             inp.onclick = updatePop
             inp.onblur = () => setTimeout(hidePop, 120)
             inp.onkeydown = (e) => {
-                if (e.key === 'Escape' && (!pop || pop.hidden) && replyTarget) {
+                if (e.isComposing || e.keyCode === 229) return
+                const popOpen = Boolean(pop && !pop.hidden && acItems.length)
+                if (!popOpen && e.key === 'Escape' && replyTarget) {
                     e.preventDefault()
                     replyTarget = null
                     syncReplyBar(root, curRoom.id)
                     return
                 }
-                if (!pop || pop.hidden || !acItems.length) return
+                if (!popOpen && e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                    e.preventDefault()
+                    if (typeof form.requestSubmit === 'function') form.requestSubmit()
+                    else form.dispatchEvent(new Event('submit', { cancelable: true }))
+                    return
+                }
+                if (!popOpen) return
                 if (e.key === 'ArrowDown') {
                     e.preventDefault()
                     acIndex = (acIndex + 1) % acItems.length
@@ -1209,7 +1437,7 @@ export function draw(app = boundApp, { force = false } = {}) {
             hidePop()
             const text = String((inp && inp.value) || '').trim()
             if (!text) return
-            if (inp) inp.value = ''
+            if (inp) { inp.value = ''; autoResizeInput(inp) }
             const targetRoom = form.dataset.room || activeRoom
             const pendingReply = replyTarget && String(replyTarget.room || '') === String(targetRoom) ? replyTarget : null
             if (pendingReply) {
@@ -1415,13 +1643,7 @@ export function actions(app) {
     on('commons-file-open', async (n) => {
         const path = n && n.dataset && n.dataset.arg
         if (!path) return
-        snapshotCurrentFeed()
-        selectedFilePath = path
-        expandAncestorsForPath(path)
-        fileEditMode = false
-        const det = await agent.commons(activeRoom, { path })
-        selectedFileDetail = (det && det.file) || null
-        draw(app, { force: true })
+        await openSharedFile(app, path, { edit: false })
     })
     on('commons-file-close', () => {
         selectedFilePath = null
@@ -1453,20 +1675,12 @@ export function actions(app) {
     on('commons-file-delete', async (n) => {
         const path = (n && n.dataset && n.dataset.arg) || selectedFilePath
         if (!path) return
-        const ok = await confirm({
-            title: tt(`删除共享文件“${path}”？`, `Delete "${path}"?`),
-            text: tt('删除后无法恢复。', 'This file will be permanently removed from Commons.'),
-            yes: tt('删除', 'Delete'),
-            danger: true,
-        })
-        if (!ok) return
-        const r = await agent.commonsAct('delete_file', { path })
-        if (!r.ok) return toast(r.error || tt('删除失败', 'Failed to delete'))
-        selectedFilePath = null
-        selectedFileDetail = null
-        fileEditMode = false
-        await refresh(app)
-        draw(app, { force: true })
+        await deleteSharedFile(app, path)
+    })
+    on('commons-room-menu', (n) => {
+        const rid = n && n.dataset && n.dataset.arg
+        if (!rid || !app || !app.openCommonsRoomMenu) return
+        app.openCommonsRoomMenu(rid, n)
     })
     on('commons-policy', async (n) => {
         const pol = n && n.dataset && n.dataset.arg
@@ -1480,20 +1694,7 @@ export function actions(app) {
     on('commons-mention', (n) => {
         const handle = n && n.dataset && n.dataset.arg
         if (!handle) return
-        if (selectedFilePath) {
-            selectedFilePath = null
-            selectedFileDetail = null
-            fileEditMode = false
-            draw(app, { force: true })
-        }
-        const inp = $('.pg-commons .cm-compose .cm-input')
-        if (!inp) return
-        const cur = inp.value || ''
-        const sep = cur && !/\s$/.test(cur) ? ' ' : ''
-        inp.value = `${cur}${sep}@${handle} `
-        inp.focus()
-        const end = inp.value.length
-        try { inp.setSelectionRange(end, end) } catch {}
+        mentionMember(app, handle)
     })
     on('commons-react', async (n) => {
         const room = (n && n.dataset && n.dataset.room) || activeRoom
@@ -1504,23 +1705,22 @@ export function actions(app) {
         if (!r.ok) return toast(r.error || tt('表态失败', 'Reaction failed'))
         await refresh(app)
     })
+    on('commons-msg-copy', (n) => {
+        const mid = n && n.dataset && n.dataset.mid
+        const found = getMessageById(mid)
+        if (found && found.text) copy(found.text, tt('已复制', 'Copied'))
+    })
+    on('commons-msg-delete', async (n) => {
+        const room = (n && n.dataset && n.dataset.room) || activeRoom
+        const mid = n && n.dataset && n.dataset.mid
+        if (!mid) return
+        await deleteMessage(app, room, mid)
+    })
     on('commons-reply', (n) => {
         const room = (n && n.dataset && n.dataset.room) || activeRoom
         const mid = n && n.dataset && n.dataset.mid
         if (!mid) return
-        const msgs = (commonsData && commonsData.messages) || []
-        const found = msgs.find((m) => String((m && m.id) || '') === String(mid))
-        if (!found) return
-        replyTarget = {
-            room,
-            id: String(found.id),
-            name: String(found.name || found.sender || ''),
-            excerpt: replyExcerpt(found.text),
-        }
-        const root = $('.pg-commons')
-        syncReplyBar(root, room)
-        const inp = root && root.querySelector('.cm-compose .cm-input')
-        if (inp) inp.focus()
+        replyToMessage(room, mid)
     })
     on('commons-reply-cancel', () => {
         replyTarget = null

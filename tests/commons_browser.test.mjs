@@ -19,10 +19,12 @@ const fixture = `<!doctype html><html lang="en" data-theme="light"><meta charset
 <div class="app" data-view="commons">
   <main class="pg-main"></main>
   <section class="pg-commons" aria-label="Commons"></section>
+  <div class="pg-layer"></div>
 </div>
 <output id="result">RUNNING</output>
 <script type="module">
 import * as commons from '/js/commons.js'
+import * as contextmenu from '/js/contextmenu.js'
 import { setLanguage } from '/js/i18n.js'
 import { wireActions } from '/js/ui.js'
 
@@ -41,6 +43,24 @@ try {
         text: 'Message #' + (i + 1) + ' — ' + 'Long enough body text to ensure the room feed has plenty of vertical scroll height for testing real browser scroll persistence and anchoring.',
         reactions: [],
     }))
+    let rooms = [
+        { id: 'lounge', title: 'Lounge' },
+        { id: 'scratch', title: 'Scratch' },
+    ]
+    let roomMessages = {
+        lounge: messages,
+        scratch: [
+            {
+                id: 's-1',
+                sender: 'deepseek',
+                name: 'deepseek',
+                time: baseTime + 60,
+                text: 'Scratch room hello message.',
+                reactions: [],
+            },
+        ],
+    }
+    const mgmtActions = []
     let presence = 'idle'
     let sentCounter = 0
     let sharedFile = {
@@ -63,10 +83,13 @@ try {
             if (u.searchParams.get('path') === sharedFile.path) {
                 return Response.json({ ok: true, file: { ...sharedFile } })
             }
+            const reqRoom = u.searchParams.get('room') || 'lounge'
+            const cur = rooms.find((r) => r.id === reqRoom) || rooms[0]
+            const curMsgs = roomMessages[cur.id] || []
             return Response.json({
-                room: { id: 'lounge', title: 'Lounge', message_count: messages.length },
-                rooms: [{ id: 'lounge', title: 'Lounge', message_count: messages.length }],
-                messages: messages.map((m) => ({ ...m })),
+                room: { ...cur, message_count: curMsgs.length },
+                rooms: rooms.map((r) => ({ ...r, message_count: (roomMessages[r.id] || []).length })),
+                messages: curMsgs.map((m) => ({ ...m })),
                 members: [
                     { id: 'deepseek', name: 'deepseek', online: true, presence },
                     { id: 'fable', name: 'fable', online: true, presence: '' },
@@ -77,6 +100,27 @@ try {
         }
         if (u.pathname === '/api/agent/commons' && opts && opts.method === 'POST') {
             const body = JSON.parse(opts.body || '{}')
+            if (body.action === 'rename_room') {
+                mgmtActions.push(body)
+                const hit = rooms.find((r) => r.id === body.room)
+                if (!hit) return Response.json({ ok: false, error: 'unknown room' }, { status: 400 })
+                hit.title = body.title
+                return Response.json({ ok: true, room: { ...hit }, rooms: rooms.map((r) => ({ ...r, message_count: (roomMessages[r.id] || []).length })) })
+            }
+            if (body.action === 'delete_room') {
+                mgmtActions.push(body)
+                if (body.room === 'lounge') return Response.json({ ok: false, error: 'cannot delete lounge' }, { status: 400 })
+                rooms = rooms.filter((r) => r.id !== body.room)
+                delete roomMessages[body.room]
+                return Response.json({ ok: true, deleted: body.room, rooms: rooms.map((r) => ({ ...r, message_count: (roomMessages[r.id] || []).length })) })
+            }
+            if (body.action === 'delete_message') {
+                mgmtActions.push(body)
+                const list = roomMessages[body.room] || []
+                roomMessages[body.room] = list.filter((m) => m.id !== body.message_id)
+                if (body.room === 'lounge') messages = roomMessages.lounge
+                return Response.json({ ok: true, deleted: body.message_id, room: body.room })
+            }
             if (body.action === 'write_file') {
                 writePayloads.push(body)
                 if (!body.expected_sha || body.expected_sha !== sharedFile.sha256) {
@@ -96,7 +140,8 @@ try {
             }
             if (body.action === 'send') {
                 sentCounter += 1
-                const target = body.reply_to ? messages.find((m) => m.id === body.reply_to) : null
+                const list = roomMessages[body.room || 'lounge'] || messages
+                const target = body.reply_to ? list.find((m) => m.id === body.reply_to) : null
                 const row = {
                     id: 'm-sent-' + sentCounter,
                     sender: 'owner',
@@ -110,7 +155,7 @@ try {
                     row.reply_to = target.id
                     row.reply_preview = { id: target.id, sender: target.sender, name: target.name, excerpt: target.text.slice(0, 80) }
                 }
-                messages.push(row)
+                list.push(row)
                 return Response.json({ ok: true, data: { id: row.id } })
             }
             return Response.json({ ok: true, data: {} })
@@ -129,6 +174,7 @@ try {
 
     commons.actions(app)
     wireActions(document.body)
+    contextmenu.mount(app)
 
     // 1. Initial open lands at bottom and hides jump-to-latest button
     await commons.open(app)
@@ -180,6 +226,7 @@ try {
 
     // 5. Sliding-window top trim (oldest message dropped while newest appended) keeps reading anchor motionless
     messages = messages.slice(2)
+    roomMessages.lounge = messages
     messages.push({
         id: 'm-42',
         sender: 'deepseek',
@@ -295,6 +342,107 @@ try {
     check(writePayloads.length === 2 && writePayloads[1].expected_sha === 'sha-v1', 'retry save sent matching expected_sha')
     check(!document.querySelector('[data-file-editor]') && sharedFile.content === '# Plan v2', 'matching expected_sha saved cleanly and closed editor')
 
+    // Return to room view for desktop interaction checks
+    document.querySelector('[data-act="commons-file-close"]').click()
+    await nextFrame()
+
+    // 13. Text selection is enabled on Commons messages (not blocked by body user-select:none)
+    const msgTextEl = document.querySelector('.cm-msg-text')
+    check(msgTextEl, 'message text renders')
+    const cs = getComputedStyle(msgTextEl)
+    check(cs.userSelect === 'text' || cs.webkitUserSelect === 'text', 'Commons message text must be selectable, got ' + cs.userSelect)
+
+    // 14. Right-click #lounge omits Delete room; right-click #scratch shows Rename + Copy + Delete room
+    const loungeBtn = document.querySelector('.cm-room-btn[data-arg="lounge"]')
+    loungeBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }))
+    await nextFrame()
+    let menuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
+    check(menuLabels.some((t) => t.includes('Rename')), 'lounge menu includes Rename, got ' + JSON.stringify(menuLabels))
+    check(!menuLabels.some((t) => t.includes('Delete room')), 'lounge menu must omit Delete room')
+
+    // Right-click #scratch -> Rename -> verify dialog & live DOM update
+    const scratchBtn = document.querySelector('.cm-room-btn[data-arg="scratch"]')
+    scratchBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 150 }))
+    await nextFrame()
+    menuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
+    check(menuLabels.some((t) => t.includes('Delete room')), 'non-default room menu includes Delete room')
+    const renameItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Rename'))
+    renameItem.click()
+    await nextFrame()
+    const askInput = document.querySelector('.pg-layer .dlg input')
+    check(askInput, 'rename opens ask dialog input')
+    askInput.value = 'Scratchpad'
+    const askSubmit = document.querySelector('.pg-layer .dlg [data-yes]')
+    check(askSubmit, 'rename dialog has submit button')
+    askSubmit.click()
+    await new Promise((r) => setTimeout(r, 80))
+    await nextFrame()
+    check(mgmtActions.some((a) => a.action === 'rename_room' && a.room === 'scratch' && a.title === 'Scratchpad'), 'rename_room POST fired')
+    check(document.querySelector('.cm-room-btn[data-arg="scratch"] .cm-room-name').textContent.trim() === 'Scratchpad', 'renamed room title updated in rail')
+
+    // Switch to #scratch, right-click it -> Delete room -> confirm -> falls back to #lounge
+    document.querySelector('.cm-room-btn[data-arg="scratch"]').click()
+    await new Promise((r) => setTimeout(r, 60))
+    await nextFrame()
+    check(document.querySelector('.cm-feed').dataset.room === 'scratch', 'switched to scratch room')
+    document.querySelector('.cm-room-btn[data-arg="scratch"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 150 }))
+    await nextFrame()
+    const delRoomItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Delete room'))
+    check(delRoomItem, 'Delete room menu item present')
+    delRoomItem.click()
+    await nextFrame()
+    const confirmDelBtn = document.querySelector('.pg-layer .dlg [data-yes]')
+    check(confirmDelBtn, 'delete room opens danger confirm dialog')
+    confirmDelBtn.click()
+    await new Promise((r) => setTimeout(r, 80))
+    await nextFrame()
+    check(mgmtActions.some((a) => a.action === 'delete_room' && a.room === 'scratch'), 'delete_room POST fired')
+    check(!document.querySelector('.cm-room-btn[data-arg="scratch"]'), 'deleted room removed from rail')
+    check(document.querySelector('.cm-feed').dataset.room === 'lounge', 'deleting active room falls back cleanly to lounge')
+
+    // 15. Right-click a Commons message -> Reply / Copy / Mention / Delete message -> delete removes DOM row
+    const targetMsg = document.querySelector('.cm-msg[data-mid="m-40"]')
+    check(targetMsg, 'target message m-40 exists')
+    targetMsg.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 300 }))
+    await nextFrame()
+    const msgMenuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
+    check(msgMenuLabels.some((t) => t.includes('Reply')), 'message context menu includes Reply')
+    check(msgMenuLabels.some((t) => t.includes('Copy message')), 'message context menu includes Copy message')
+    check(msgMenuLabels.some((t) => t.includes('Delete message')), 'message context menu includes Delete message')
+    const delMsgItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Delete message'))
+    delMsgItem.click()
+    await nextFrame()
+    const confirmDelMsg = document.querySelector('.pg-layer .dlg [data-yes]')
+    check(confirmDelMsg, 'delete message opens danger confirm dialog')
+    confirmDelMsg.click()
+    await new Promise((r) => setTimeout(r, 80))
+    await nextFrame()
+    check(mgmtActions.some((a) => a.action === 'delete_message' && a.room === 'lounge' && a.message_id === 'm-40'), 'delete_message POST fired')
+    check(!document.querySelector('.cm-msg[data-mid="m-40"]'), 'deleted message removed from live DOM')
+
+    // 16. Right-click a shared file row -> shows Open / Edit / Copy path / Delete
+    const railFileBtn = document.querySelector('.cm-file-btn[data-arg="notes/plan.md"]')
+    check(railFileBtn, 'shared file row exists in rail')
+    railFileBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 220 }))
+    await nextFrame()
+    const fileMenuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
+    check(fileMenuLabels.some((t) => t.includes('Open file')) && fileMenuLabels.some((t) => t.includes('Edit file')) && fileMenuLabels.some((t) => t.includes('Delete')), 'shared file context menu renders all actions, got ' + JSON.stringify(fileMenuLabels))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextFrame()
+
+    // 17. Multiline textarea composer: Shift+Enter does not submit; Enter submits cleanly
+    const ta = document.querySelector('.cm-compose textarea.cm-input')
+    check(ta, 'composer renders multiline textarea')
+    const sentBefore = sentCounter
+    ta.value = 'Line 1\\nLine 2'
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
+    await nextFrame()
+    check(sentCounter === sentBefore, 'Shift+Enter does not submit')
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: false, bubbles: true, cancelable: true }))
+    await new Promise((r) => setTimeout(r, 80))
+    await nextFrame()
+    check(sentCounter === sentBefore + 1, 'Enter submits multiline composer message')
+
     $('#result').textContent = 'PASS'
 } catch (err) {
     $('#result').textContent = 'FAIL: ' + (err && err.stack ? err.stack : String(err))
@@ -313,7 +461,7 @@ test('commons preserves scroll across polls/view switches and provides Jump-to-l
     const server = createServer(async (req, res) => {
         const path = new URL(req.url, 'http://localhost').pathname
         if (path === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fixture)
-        if (!/^\/(?:tokens\.css|app\.css|archive\/[a-z0-9/_.-]+|js\/[a-z0-9_.-]+\.js|vendor\/[a-z0-9_.-]+\.js)$/i.test(path)) {
+        if (!/^\/(?:tokens\.css|app\.css|archive\/[a-z0-9/_.-]+|js\/[a-z0-9/_.-]+\.js|vendor\/[a-z0-9/_.-]+\.js)$/i.test(path)) {
             return res.writeHead(404).end()
         }
         try {

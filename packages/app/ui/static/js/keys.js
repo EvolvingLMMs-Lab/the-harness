@@ -101,6 +101,9 @@ const SCOPE_SELECTORS = [
     '.fv-body',
     '.art-view',
     '.pg-diff',
+    '.cm-file-view',
+    '.cm-sc-detail-body',
+    '.cm-feed',
     '.pg-feed',
 ]
 
@@ -113,9 +116,9 @@ export function findSelectableScope(hintNode = null) {
         }
     }
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null
-    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.pg-feed']) {
+    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.cm-feed', '.pg-feed']) {
         const hit = document.querySelector(sel)
-        if (hit && !hit.hidden) return hit
+        if (hit && !hit.hidden && (hit.clientHeight === undefined || hit.clientHeight > 0)) return hit
     }
     return null
 }

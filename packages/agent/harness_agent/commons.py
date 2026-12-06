@@ -242,6 +242,9 @@ VOCABULARY: dict[str, Any] = {
         "commons.message": {"line": "A message was posted in a Commons room.", "perceived": "all"},
         "commons.reaction": {"line": "A reaction was added to a message in a Commons room.", "perceived": "all"},
         "commons.room_created": {"line": "A new room was created in Commons.", "perceived": "all"},
+        "commons.room_renamed": {"line": "A Commons room title was updated.", "perceived": "all"},
+        "commons.room_deleted": {"line": "A Commons room was deleted.", "perceived": "all"},
+        "commons.message_deleted": {"line": "A message was deleted from a Commons room.", "perceived": "all"},
         "commons.presence": {"line": "A participant updated their ambient presence in Commons.", "perceived": "all"},
         "commons.file_updated": {"line": "A shared file in Commons was created, updated, or removed.", "perceived": "all"},
     },
@@ -454,11 +457,14 @@ class CommonsSpace:
                     for rid, info in raw.items():
                         if isinstance(info, dict):
                             slug = slugify_room(rid)
-                            self._rooms[slug] = {
+                            room_entry: dict[str, Any] = {
                                 "id": slug,
                                 "title": str(info.get("title") or slug),
                                 "created": float(info.get("created") or self.clock()),
                             }
+                            if int(info.get("high_seq") or 0) > 0:
+                                room_entry["high_seq"] = int(info["high_seq"])
+                            self._rooms[slug] = room_entry
             except (OSError, ValueError):
                 pass
         for path in sorted(self.rooms_dir.glob("*.jsonl")):
@@ -829,6 +835,126 @@ class CommonsSpace:
             self._emit_asp("commons.room_created", {"room": slug, "title": info["title"], "chat": f"room:{slug}"})
         return info
 
+    def _require_existing_room_unlocked(self, room: str) -> str:
+        """Resolve an existing room strictly (never silently falling back to `lounge`).
+        Must be called while holding `self._lock`."""
+        norm = str(room or "").strip()
+        if not norm:
+            raise ValueError("room is required")
+        slug = self._resolve_room_slug(norm)
+        if slug not in self._rooms:
+            raise ValueError(f"unknown room {norm!r}")
+        return slug
+
+    def _rewrite_room_log_unlocked(self, slug: str, msgs: list[dict[str, Any]]) -> None:
+        """Atomically rewrite `<rooms_dir>/<slug>.jsonl` from surviving messages and their reactions.
+        Must be called while holding `self._lock` and `self._room_lock(slug)`."""
+        lines: list[str] = []
+        for msg in msgs:
+            reactions = list(msg.get("reactions") or ())
+            base_row = {**msg, "reactions": []}
+            lines.append(json.dumps(base_row, ensure_ascii=False))
+            for r in reactions:
+                lines.append(
+                    json.dumps(
+                        {
+                            "record": "reaction",
+                            "room": slug,
+                            "message_id": str(msg["id"]),
+                            "target_seq": int(msg.get("seq") or 0),
+                            "reaction": str(r.get("reaction") or ""),
+                            "sender": str(r.get("sender") or ""),
+                            "name": str(r.get("name") or r.get("sender") or ""),
+                            "time": r.get("time"),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+        path = self.rooms_dir / f"{slug}.jsonl"
+        payload = ("\n".join(lines) + "\n") if lines else ""
+        atomic_write(path, payload)
+        try:
+            self._room_file_sizes[slug] = path.stat().st_size
+        except OSError:
+            self._room_file_sizes[slug] = len(payload.encode("utf-8"))
+
+    def rename_room(self, room: str, title: str, *, source: str | None = None) -> dict[str, Any]:
+        """Rename an existing Commons room's display title (keeping its slug id intact)."""
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            raise ValueError("room title must be non-empty")
+        if len(clean_title) > 120:
+            raise ValueError("room title must be <= 120 characters")
+        with self._lock:
+            slug = self._require_existing_room_unlocked(room)
+            self._rooms[slug]["title"] = clean_title
+            self._save_meta()
+            info = dict(self._rooms[slug])
+        self._emit_asp(
+            "commons.room_renamed",
+            {"room": slug, "title": info["title"], "chat": f"room:{slug}"},
+            source=source,
+        )
+        return info
+
+    def delete_room(self, room: str, *, source: str | None = None) -> dict[str, Any]:
+        """Delete a non-default Commons room along with its persisted message log."""
+        with self._lock:
+            slug = self._require_existing_room_unlocked(room)
+            if slug == DEFAULT_ROOM:
+                raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
+            with self._room_lock(slug):
+                self._rooms.pop(slug, None)
+                self._messages.pop(slug, None)
+                self._idempotency_index.pop(slug, None)
+                self._room_file_sizes.pop(slug, None)
+                log_path = self.rooms_dir / f"{slug}.jsonl"
+                try:
+                    log_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                self._save_meta()
+            remaining = self.list_rooms()
+        self._emit_asp(
+            "commons.room_deleted",
+            {"room": slug, "chat": f"room:{slug}"},
+            source=source,
+        )
+        return {"deleted": slug, "rooms": remaining}
+
+    def delete_message(self, room: str, message_id: str, *, source: str | None = None) -> dict[str, Any]:
+        """Delete a single persisted message (and its reactions / idempotency entry) from a room."""
+        target_id = str(message_id or "").strip()
+        if not target_id:
+            raise ValueError("message_id is required")
+        with self._lock:
+            slug = self._require_existing_room_unlocked(room)
+            with self._room_lock(slug):
+                self._sync_room_from_disk_unlocked(slug)
+                msgs = list(self._messages.get(slug) or ())
+                idx = next((i for i, m in enumerate(msgs) if str(m.get("id") or "") == target_id), -1)
+                if idx < 0:
+                    raise ValueError(f"no message {target_id!r} in room {slug!r}")
+                deleted_seq = int(msgs[idx].get("seq") or 0)
+                remaining = msgs[:idx] + msgs[idx + 1 :]
+                self._messages[slug] = remaining
+                new_idem: dict[str, dict[str, Any]] = {}
+                for m in remaining:
+                    ik = str(m.get("idempotency_key") or "").strip()
+                    if ik and ik not in new_idem:
+                        new_idem[ik] = m
+                self._idempotency_index[slug] = new_idem
+                if deleted_seq > int(self._rooms[slug].get("high_seq") or 0):
+                    self._rooms[slug]["high_seq"] = deleted_seq
+                    self._save_meta()
+                self._rewrite_room_log_unlocked(slug, remaining)
+        self._emit_asp(
+            "commons.message_deleted",
+            {"room": slug, "message_id": target_id, "chat": f"room:{slug}"},
+            source=source,
+        )
+        return {"deleted": target_id, "room": slug}
+
     def list_rooms(self) -> list[dict[str, Any]]:
         with self._lock:
             out = []
@@ -1103,7 +1229,8 @@ class CommonsSpace:
                     "name": str(target.get("name") or target.get("sender") or ""),
                     "excerpt": self._reply_excerpt(str(target.get("text") or "")),
                 }
-            seq = (current_seq + 1) if msgs else 1
+            high_seq = max(current_seq, int((self._rooms.get(slug) or {}).get("high_seq") or 0))
+            seq = high_seq + 1
             now_ts = self.clock()
             existing_ids = {str(m.get("id") or "") for m in msgs}
             while True:

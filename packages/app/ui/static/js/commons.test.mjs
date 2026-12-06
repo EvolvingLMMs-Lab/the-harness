@@ -297,3 +297,29 @@ describe('Commons collapsible shared-file tree and filter', () => {
         assert.match(css, /\.cm-files-filter\s*\{/)
     })
 })
+
+describe('Commons room/message management and desktop interaction parity', () => {
+    it('exports room/message/file management actions and wires hover menus, keyboard shortcuts, and multiline composer', async () => {
+        const mod = await import('./commons.js')
+        for (const fn of [
+            'renameRoom', 'deleteRoom', 'deleteMessage', 'replyToMessage',
+            'mentionMember', 'copyRoomName', 'openSharedFile', 'deleteSharedFile',
+            'insertComposerText', 'getRoomById', 'getMessageById', 'getFileByPath',
+        ]) {
+            assert.equal(typeof mod[fn], 'function', `expected commons.js to export ${fn}`)
+        }
+        const js = readFileSync(join(__dirname, 'commons.js'), 'utf8')
+        const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
+        assert.match(js, /class="cm-room-row/)
+        assert.match(js, /act:\s*'commons-room-menu'/)
+        assert.match(js, /data-act="commons-msg-copy"/)
+        assert.match(js, /data-act="commons-msg-delete"/)
+        assert.match(js, /<textarea class="cm-input" name="text" rows="1"/)
+        assert.match(js, /on\('commons-room-menu'/)
+        assert.match(js, /on\('commons-msg-copy'/)
+        assert.match(js, /on\('commons-msg-delete'/)
+        assert.match(css, /\.cm-room-row\s*\{/)
+        assert.match(css, /\.cm-room-more\s*\{/)
+        assert.match(css, /\.cm-qdel:hover\s*\{/)
+    })
+})
