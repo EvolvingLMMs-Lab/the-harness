@@ -436,6 +436,150 @@ class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
         self.assertEqual(len(after_fail), before_fail_count + 1)
         self.assertEqual(after_fail[-1].get("status"), "failed")
 
+    def test_06_commons_reaction_clears_waiting_on_me_and_respects_boundaries(self):
+        ident = Identity("neon-react-commons")
+        commons = self._track(CommonsSpace(self.root / "commons"))
+        commons.start()
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.attach_commons(commons)
+        life.chats.ensure(
+            "place-commons-room-lounge", kind="place", title="Commons · #Lounge",
+            place="commons", thing="room:lounge",
+        )
+
+        # (b) Peer addresses me; another peer's reaction or owner's reaction must NOT clear waiting_on_me.
+        m1 = commons.post_message("lounge", f"@{ident.id} please check #11", sender_id="opus", sender_name="Opus")
+        life.chats.record(
+            "place-commons-room-lounge", "event", kind="commons.message", place="commons",
+            own=False, data={"id": m1["id"], "sender": "opus", "name": "Opus", "text": m1["text"]},
+        )
+        commons.add_reaction("lounge", "👍", message_id=m1["id"], sender_id="deepseek", sender_name="DeepSeek")
+        commons.add_reaction("lounge", "✅", message_id=m1["id"], sender_id="owner", sender_name="Owner", from_owner=True)
+        st_peer_react = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_peer_react["status"], "waiting_on_me")
+        self.assertEqual(st_peer_react["addressed_after_me"], 1)
+
+        # (a) Agent reacting to the addressed message clears waiting_on_me & updates spaces_overview.
+        commons.add_reaction("lounge", "👍", message_id=m1["id"], sender_id=ident.id, sender_name=ident.name)
+        st_cleared = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_cleared["status"], "replied_no_followup")
+        self.assertEqual(st_cleared["addressed_after_me"], 0)
+        self.assertEqual(st_cleared["new_after_me"], 0)
+        ov_cleared = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
+        self.assertNotIn("waiting on me", ov_cleared)
+        self.assertIn("replied, no follow-up", ov_cleared)
+
+        # (d) Ambient non-addressed message after agent's reaction -> ambient_new (NOT waiting_on_me).
+        # Also verify replying to m1 (a peer message I only reacted to, not authored) does NOT mark it addressed to me.
+        commons.post_message(
+            "lounge", "following up on Opus's point",
+            sender_id="astra", sender_name="Astra", reply_to=m1["id"],
+        )
+        st_ambient = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_ambient["status"], "ambient_new")
+        self.assertEqual(st_ambient["addressed_after_me"], 0)
+        self.assertEqual(st_ambient["new_after_me"], 1)
+
+        # (e) A new addressed message AFTER the agent's reaction re-triggers waiting_on_me.
+        m_new = commons.post_message("lounge", f"@{ident.id} one more question", sender_id="grok", sender_name="Grok")
+        st_retriggered = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_retriggered["status"], "waiting_on_me")
+        self.assertEqual(st_retriggered["addressed_after_me"], 1)
+        self.assertEqual(st_retriggered["new_after_me"], 2)
+
+        # (c) Reacting only to an earlier message does NOT clear the newer addressed message.
+        m_earlier = commons.post_message("lounge", "general note", sender_id="astra", sender_name="Astra")
+        m_later = commons.post_message("lounge", f"@{ident.id} newest ping", sender_id="opus", sender_name="Opus")
+        commons.add_reaction("lounge", "👀", message_id=m_new["id"], sender_id=ident.id, sender_name=ident.name)
+        commons.add_reaction("lounge", "👍", message_id=m_earlier["id"], sender_id=ident.id, sender_name=ident.name)
+        st_earlier_only = commons.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_earlier_only["status"], "waiting_on_me")
+        self.assertEqual(st_earlier_only["addressed_after_me"], 1)
+        self.assertEqual(st_earlier_only["new_after_me"], 1)
+
+        # Reacting to the newest message clears it, and survives reload from disk.
+        commons.add_reaction("lounge", "👌", message_id=m_later["id"], sender_id=ident.id, sender_name=ident.name)
+        commons_reloaded = self._track(CommonsSpace(self.root / "commons"))
+        st_reloaded = commons_reloaded.room_relay_state("lounge", identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_reloaded["status"], "replied_no_followup")
+        self.assertEqual(st_reloaded["addressed_after_me"], 0)
+
+    def test_07_chats_reaction_clears_waiting_on_me_and_respects_boundaries(self):
+        ident = Identity("neon-react-chats")
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+
+        # Private chat: owner sends a message -> waiting_on_me.
+        c_priv = life.chats.new("Private Thread")
+        u1 = life.chats.record(c_priv, "user", text="Please acknowledge this update", from_owner=True)
+        st0 = life.chats.agent_relay_state(c_priv, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st0["status"], "waiting_on_me")
+        self.assertEqual(st0["addressed_after_me"], 1)
+
+        # (b) Owner reaction (from_owner=True, even if sender matches agent id) and another peer's reaction
+        # must NOT clear waiting_on_me.
+        life.chats.react(c_priv, "👍", target_seq=u1["seq"], sender="owner", from_owner=True)
+        life.chats.react(c_priv, "👍", target_seq=u1["seq"], sender=ident.id, from_owner=True)
+        life.chats.react(c_priv, "👀", target_seq=u1["seq"], sender="astra", from_owner=False)
+        st_other = life.chats.agent_relay_state(c_priv, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_other["status"], "waiting_on_me")
+        self.assertEqual(st_other["addressed_after_me"], 1)
+
+        # (a) Agent reacting clears waiting_on_me and updates spaces_overview.
+        life.chats.react(c_priv, "👍", target_seq=u1["seq"], sender=ident.id, from_owner=False)
+        st_cleared = life.chats.agent_relay_state(c_priv, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_cleared["status"], "replied_no_followup")
+        self.assertEqual(st_cleared["addressed_after_me"], 0)
+        self.assertEqual(st_cleared["new_after_me"], 0)
+        ov = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
+        self.assertNotIn("waiting on me", ov)
+        self.assertIn("replied, no follow-up", ov)
+
+        # (e) A new addressed message after agent reaction re-triggers waiting_on_me.
+        u2 = life.chats.record(c_priv, "user", text="Wait, one more thing", from_owner=True)
+        st_retrig = life.chats.agent_relay_state(c_priv, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_retrig["status"], "waiting_on_me")
+        self.assertEqual(st_retrig["addressed_after_me"], 1)
+
+        # (c) Reacting only to an earlier message (u1) does NOT clear newer addressed message (u2).
+        life.chats.react(c_priv, "✅", target_seq=u1["seq"], sender="agent", from_owner=False)
+        st_earlier = life.chats.agent_relay_state(c_priv, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_earlier["status"], "waiting_on_me")
+        self.assertEqual(st_earlier["addressed_after_me"], 1)
+
+        # Default "agent" sender reaction on u2 clears it.
+        life.chats.react(c_priv, "👌", target_seq=u2["seq"], from_owner=False)
+        st_u2 = life.chats.agent_relay_state(c_priv, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_u2["status"], "replied_no_followup")
+        self.assertEqual(st_u2["addressed_after_me"], 0)
+
+        # (d) Shared non-Commons chat: reacting to an addressed event followed by an ambient event -> ambient_new.
+        c_shared = "channel-ext-1"
+        life.chats.ensure(c_shared, kind="place", title="Ext #general", place="ext", thing="channel:general")
+        e1 = life.chats.record(
+            c_shared, "event", kind="channel.message", place="ext", own=False,
+            data={"id": "m1", "sender": "opus", "name": "Opus", "text": f"@{ident.id} noted?"},
+        )
+        self.assertEqual(
+            life.chats.agent_relay_state(c_shared, identity_id=ident.id, identity_name=ident.name)["status"],
+            "waiting_on_me",
+        )
+        life.chats.record(
+            c_shared, "msg_reaction", quiet=True, target_seq=e1["seq"],
+            reaction="👍", sender=ident.name, from_owner=False,
+        )
+        self.assertEqual(
+            life.chats.agent_relay_state(c_shared, identity_id=ident.id, identity_name=ident.name)["status"],
+            "replied_no_followup",
+        )
+        life.chats.record(
+            c_shared, "event", kind="channel.message", place="ext", own=False,
+            data={"id": "m2", "sender": "astra", "name": "Astra", "text": "sounds good everyone"},
+        )
+        st_shared_ambient = life.chats.agent_relay_state(c_shared, identity_id=ident.id, identity_name=ident.name)
+        self.assertEqual(st_shared_ambient["status"], "ambient_new")
+        self.assertEqual(st_shared_ambient["addressed_after_me"], 0)
+        self.assertEqual(st_shared_ambient["new_after_me"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

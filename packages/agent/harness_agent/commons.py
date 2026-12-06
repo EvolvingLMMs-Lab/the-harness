@@ -981,7 +981,7 @@ class CommonsSpace:
         identity_name: str = "",
     ) -> dict[str, Any]:
         """Compute agent-perspective relay status for a Commons room strictly relative to
-        `identity_id`'s own latest message (mentions, `@all`, or replies to my messages)."""
+        `identity_id`'s own latest message or reaction (mentions, `@all`, or replies to my messages)."""
         slug = self._resolve_room_slug(room)
         id_cf = str(identity_id or "").strip().casefold()
         name_cf = str(identity_name or "").strip().casefold()
@@ -999,6 +999,11 @@ class CommonsSpace:
                 mid = str(m.get("id") or "").strip()
                 if mid:
                     my_msg_ids.add(mid)
+            if id_cf:
+                for r in m.get("reactions") or ():
+                    if isinstance(r, dict) and str(r.get("sender") or "").strip().casefold() == id_cf:
+                        last_me_idx = max(last_me_idx, idx)
+                        break
 
         tail = msgs[last_me_idx + 1:]
         new_after = len(tail)

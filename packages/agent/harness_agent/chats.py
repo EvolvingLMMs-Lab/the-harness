@@ -1187,36 +1187,46 @@ class Chats:
         identity_name: str | None = None,
         limit: int = 80,
     ) -> dict:
-        """Compute agent-perspective relay status for `chat` strictly from message records
-        relative to the agent's own latest message (never owner UI `meta['unread']`)."""
+        """Compute agent-perspective relay status for `chat` strictly from message and reaction
+        records relative to the agent's own latest reply or reaction (never owner UI `meta['unread']`)."""
         self._ensure_migrated(chat)
         meta = self.meta(chat)
         shared = False if chat == MAIN else bool(meta.get("thing") and not str(meta["thing"]).startswith("private:"))
         with self._lock:
             raw_rows = self._db().execute(
-                "SELECT payload FROM records WHERE chat = ? AND event IN ('user', 'reply', 'event') "
+                "SELECT seq, payload FROM records WHERE chat = ? AND event IN ('user', 'reply', 'event', 'msg_reaction') "
                 "ORDER BY seq DESC LIMIT ?",
                 (chat, max(1, int(limit))),
             ).fetchall()
         id_cf = str(identity_id or "").strip().casefold()
         name_cf = str(identity_name or "").strip().casefold()
+        agent_senders = {"agent", ""}
+        if id_cf:
+            agent_senders.add(id_cf)
+        if name_cf:
+            agent_senders.add(name_cf)
 
         messages: list[dict] = []
+        seq_to_idx: dict[int, int] = {}
         my_msg_ids: set[str] = set()
-        for (payload,) in reversed(raw_rows):
+        agent_reaction_targets: list[int] = []
+        for rec_seq, payload in reversed(raw_rows):
             try:
                 row = json.loads(payload)
             except ValueError:
                 continue
             ev = row.get("event")
+            row_seq = int(rec_seq)
             if ev == "reply":
                 text = _compact_preview(row.get("text"))
                 if text:
-                    messages.append({"is_me": True, "addressed": False})
+                    seq_to_idx[row_seq] = len(messages)
+                    messages.append({"is_me": True, "addressed": False, "seq": row_seq})
             elif ev == "user":
                 text = _compact_preview(row.get("text"))
                 if text:
-                    messages.append({"is_me": False, "addressed": True})
+                    seq_to_idx[row_seq] = len(messages)
+                    messages.append({"is_me": False, "addressed": True, "seq": row_seq})
             elif ev == "event":
                 data = row.get("data") if isinstance(row.get("data"), dict) else {}
                 text = _compact_preview(data.get("text"))
@@ -1228,7 +1238,8 @@ class Chats:
                 if is_me:
                     if msg_id:
                         my_msg_ids.add(msg_id)
-                    messages.append({"is_me": True, "addressed": False})
+                    seq_to_idx[row_seq] = len(messages)
+                    messages.append({"is_me": True, "addressed": False, "seq": row_seq})
                 else:
                     body_cf = str(data.get("text") or "").casefold()
                     mentions_cf = {str(m).casefold() for m in (data.get("mentions") or []) if m}
@@ -1245,7 +1256,20 @@ class Chats:
                         or "@all" in body_cf
                         or "@所有人" in body_cf
                     )
-                    messages.append({"is_me": False, "addressed": addressed})
+                    seq_to_idx[row_seq] = len(messages)
+                    messages.append({"is_me": False, "addressed": addressed, "seq": row_seq})
+            elif ev == "msg_reaction":
+                if row.get("from_owner"):
+                    continue
+                sender_cf = str(row.get("sender") or "").strip().casefold()
+                if sender_cf not in agent_senders:
+                    continue
+                try:
+                    target_seq = int(row.get("target_seq"))
+                except (TypeError, ValueError):
+                    continue
+                if target_seq <= row_seq:
+                    agent_reaction_targets.append(target_seq)
 
         if not messages:
             return {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""}
@@ -1254,6 +1278,15 @@ class Chats:
         for idx, m in enumerate(messages):
             if m["is_me"]:
                 last_me_idx = idx
+        for target_seq in agent_reaction_targets:
+            target_idx = seq_to_idx.get(target_seq)
+            if target_idx is None:
+                for idx in range(len(messages) - 1, -1, -1):
+                    if messages[idx]["seq"] <= target_seq:
+                        target_idx = idx
+                        break
+            if target_idx is not None:
+                last_me_idx = max(last_me_idx, target_idx)
         tail = messages[last_me_idx + 1:]
         new_after = len(tail)
         addressed_after = sum(1 for m in tail if m["addressed"])
