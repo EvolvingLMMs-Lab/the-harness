@@ -2079,11 +2079,29 @@ class Session:
                 source_message_id=clean_src_msg,
                 now=now_ts,
             )
-        except ValueError:
+        except ValueError as exc:
             self.memory = self._load_memory()
+            from .state import MemoryFullError
+            if isinstance(exc, MemoryFullError):
+                raise MemoryFullError(f"{exc}\n{self._memory_full_table()}") from exc
             raise
         self.memory = self._load_memory()
         return self.memory
+
+    def _memory_full_table(self) -> str:
+        """The entries this chat may see, with sizes and use, for a write refused as full. In a
+        shared room only what the room may see is listed (L4: private entries stay hidden)."""
+        from .state import _entry_visible, memory_full_table
+
+        try:
+            rows = [
+                r for r in self.identity._all_entries(archived=False)
+                if _entry_visible(r, chat=self.id, place=self.bound_place, private=self._private())
+            ]
+            usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None
+            return memory_full_table(rows, usage)
+        except Exception:
+            return ""
 
     def forget(self, key, scope=None):
         """Host-owned memory deletion primitive (fail-closed for workers and shared-room boundaries)."""
@@ -2167,7 +2185,7 @@ class Session:
             return {"matches": self.identity.recall(
                 q, chat=self.id, place=self.bound_place, private=self._private(),
                 include_archive=bool(include_archive), limit=int(limit or 8),
-                mount_index=mount_index,
+                mount_index=mount_index, record_use=True,
             )}
 
         def history(query="", limit=8):

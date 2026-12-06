@@ -3250,19 +3250,24 @@ class Life:
                     )
                 ]
                 prio = {"chat": 1, "private": 2, "project": 3, "scoped": 4}
-                lookup: dict[str, tuple[int, str]] = {}
+                lookup: dict[str, tuple[int, str, str]] = {}
                 for r in rows:
                     k = str(r.get("key") or "")
                     p = prio.get(r.get("scope", "private"), 0)
                     disp = (_entry_public_text(r) or "") if is_shared else str(r.get("text") or "")
                     if k and disp and (k not in lookup or p >= lookup[k][0]):
-                        lookup[k] = (p, disp)
+                        lookup[k] = (p, disp, str(r.get("file") or ""))
                 mem_sources = assembled.get("memory_sources") or {}
+                used_files: list[str] = []
                 for key in assembled["memory"]:
                     if key in lookup and lookup[key][1]:
                         via = [str(n) for n in (mem_sources.get(key) or ()) if str(n)]
                         tag = f"{key} | via {', '.join(via)}" if via else key
                         blocks.append(f"- [{tag}] {lookup[key][1]}")
+                        used_files.append(lookup[key][2])
+                # Only a real turn's assembly counts as a use; previews pass record_use=False.
+                if record_use and used_files and hasattr(self.identity, "record_memory_use"):
+                    self.identity.record_memory_use(used_files, via="inject")
             except Exception:
                 pass
         if assembled["skills"]:

@@ -52,6 +52,8 @@ ENTRY_CHARS, MEMORY_CHARS = 2000, 64000
 HOT_GLOBAL_CHARS, HOT_PROJECT_CHARS = 4000, 4000
 HOT_MEMORY_CHARS = HOT_GLOBAL_CHARS + HOT_PROJECT_CHARS
 HOT_INDEX_CHARS = 2000
+# A memory entry's use is recorded at most once an hour; the usage file keeps this many entries.
+MEMORY_USE_THROTTLE, MEMORY_USE_MAX_ENTRIES = 3600.0, 4000
 MEMORY_SCOPES = ("private", "project", "chat", "scoped")
 MEMORY_VISIBILITIES = ("shared", "private")
 MEMORY_PROVENANCES = ("owner_verified", "own", "peer")
@@ -480,6 +482,63 @@ def _parse_entry(text):
     entry["has_sealed_payload"] = bool(entry.get("sealed_payload") or entry["visibility"] == "private")
     entry["text"] = rest.rstrip("\n")
     return entry
+
+
+class MemoryFullError(ValueError):
+    """The active memory store is at `MEMORY_CHARS`. The session that hit it appends a table of the
+    entries it may see (size, days since written, days since used), so the writer can choose what
+    to merge or forget at the moment the write fails."""
+
+
+def memory_full_table(rows, usage: dict | None, now: float | None = None, *, limit: int = 20) -> str:
+    """One line per entry, least recently used first (no recorded use before any recorded use),
+    then larger first. Only numbers: an old entry is often a standing rule, not a stale one."""
+    now = float(now if now is not None else time.time())
+    lines = [(memory_use_view(r, usage, now), r) for r in rows]
+
+    def _order(item):
+        v, r = item
+        idle = v.get("idle_days")
+        return (0 if idle is None else 1, -(idle or 0.0), -len(str(r.get("text") or "")))
+
+    lines.sort(key=_order)
+    total = sum(len(str(r.get("text") or "")) for _, r in lines)
+    out = [f"memory you can see here: {len(lines)} entries, {total} chars of text (whole store limit "
+           f"{MEMORY_CHARS}); least recently used first:"]
+    for v, r in lines[:limit]:
+        raw_scope = str(r.get("scope") or "private")
+        scope = "global" if raw_scope == "private" else raw_scope
+        idle = v.get("idle_days")
+        used = f"last used {idle}d ago, {v.get('uses', 0)}x" if idle is not None else "no use recorded"
+        age = f"written {v['age_days']}d ago" if "age_days" in v else "written ?"
+        out.append(f"- {r.get('key')} [{scope}] {len(str(r.get('text') or ''))} chars, {age}, {used}")
+    if len(lines) > limit:
+        out.append(f"... and {len(lines) - limit} more")
+    return "\n".join(out)
+
+
+def memory_use_view(row: dict, usage: dict | None, now: float | None = None) -> dict:
+    """What a reviewer needs to decide whether an entry is stale: days since it was last
+    written (`age_days`), days since it was last used (`idle_days`, None when no use was
+    recorded since `usage['since']`) and how many hours it was used in (`uses`)."""
+    now = float(now if now is not None else time.time())
+    out: dict = {}
+    updated = row.get("updated")
+    if isinstance(updated, (int, float)):
+        out["age_days"] = round(max(0.0, now - float(updated)) / 86400.0, 1)
+    rec = ((usage or {}).get("entries") or {}).get(str(row.get("file") or "")) or {}
+    last = rec.get("last_used")
+    if isinstance(last, (int, float)):
+        out["idle_days"] = round(max(0.0, now - float(last)) / 86400.0, 1)
+        out["uses"] = int(rec.get("uses") or 0)
+    else:
+        out["idle_days"] = None
+        out["uses"] = 0
+        since = (usage or {}).get("since")
+        out["unused_since_days"] = (
+            round(max(0.0, now - float(since)) / 86400.0, 1) if isinstance(since, (int, float)) else None
+        )
+    return out
 
 
 def _preview_line(text, limit=240) -> str:
@@ -982,6 +1041,54 @@ class Identity:
             "hot_limit": int(raw.get("hot_limit") or HOT_GLOBAL_CHARS),
         }
 
+    def memory_usage(self) -> dict:
+        """When each memory entry was last really used (`memory/.usage.json`), keyed by entry file.
+
+        A use is recorded when a Behavior Tree branch mounts the entry into a real turn, or when a
+        search of memory returns it. Hot entries ride in every prompt, so being in context is not a
+        use. `since` is when recording began: an entry with no record has not been used since then,
+        which is not the same as never."""
+        raw = read(self.directory / "memory" / ".usage.json", {}, recover=True)
+        if not isinstance(raw, dict):
+            raw = {}
+        entries = raw.get("entries") if isinstance(raw.get("entries"), dict) else {}
+        since = raw.get("since") if isinstance(raw.get("since"), (int, float)) else None
+        return {"since": since, "entries": {str(k): v for k, v in entries.items() if isinstance(v, dict)}}
+
+    def record_memory_use(self, files, *, via: str, now: float | None = None) -> int:
+        """Note that these entry files were used. At most one record per entry per
+        `MEMORY_USE_THROTTLE` seconds, so `uses` counts the hours an entry was used in, and
+        a busy turn loop does not write the file every turn. Returns how many entries changed."""
+        names = sorted({str(f) for f in files or () if f})
+        if not names:
+            return 0
+        now = float(now if now is not None else time.time())
+        via = str(via or "")[:80]
+
+        def _due(cur: dict) -> list[str]:
+            return [
+                n for n in names
+                if not isinstance((cur.get(n) or {}).get("last_used"), (int, float))
+                or now - float(cur[n]["last_used"]) >= MEMORY_USE_THROTTLE
+            ]
+
+        if not _due(self.memory_usage()["entries"]):
+            return 0
+        path = self.directory / "memory" / ".usage.json"
+        with file_lock(self.directory / ".memory-usage.lock"):
+            usage = self.memory_usage()
+            entries = usage["entries"]
+            due = _due(entries)
+            for n in due:
+                prev = entries.get(n) or {}
+                entries[n] = {"last_used": now, "uses": int(prev.get("uses") or 0) + 1, "last_via": via}
+            if len(entries) > MEMORY_USE_MAX_ENTRIES:
+                keep = sorted(entries.items(), key=lambda kv: float(kv[1].get("last_used") or 0), reverse=True)
+                entries = dict(keep[:MEMORY_USE_MAX_ENTRIES])
+            (self.directory / "memory").mkdir(exist_ok=True)
+            save(path, {"since": usage["since"] if usage["since"] is not None else now, "entries": entries})
+            return len(due)
+
     def memory(self, chat=None, *, place=None, private=True, include_archive=False):
         """Visible memory entries. For a chat/place: private (global) + that place's project
         entries (when private) + that chat's entries. Without chat/place: all entries."""
@@ -1148,9 +1255,11 @@ class Identity:
         limit=8,
         now=None,
         mount_index: dict[str, list[dict]] | None = None,
+        record_use: bool = False,
     ) -> list[dict]:
         """Scoped lexical + recency search across active and archived memory entries,
-        annotated with SSOT provenance (`why_loaded` and `mounted_by`)."""
+        annotated with SSOT provenance (`why_loaded` and `mounted_by`). With `record_use`, the
+        active entries returned count as used (see `record_memory_use`)."""
         raw_q = str(query or "").strip()
         if not raw_q:
             return []
@@ -1252,9 +1361,17 @@ class Identity:
                 "text": (_entry_public_text(row) or "") if not private else (row.get("text") or ""),
                 "updated": row.get("updated"),
                 "score": final_score,
+                "_file": row.get("file") if row.get("tier") != "archive" else None,
             })
         hits.sort(key=lambda item: (-item["score"], -float(item.get("updated") or 0)))
-        return hits[:max(1, min(int(limit), 20))]
+        hits = hits[:max(1, min(int(limit), 20))]
+        files = [h.pop("_file") for h in hits]
+        if record_use:
+            try:
+                self.record_memory_use(files, via="recall", now=now)
+            except Exception:
+                pass
+        return hits
 
     def _find_entry_row(self, rows, key, *, scope=None, place=None, chat=None, file=None):
         if file:
@@ -1434,7 +1551,7 @@ class Identity:
                 projected = {r["file"]: r["text"] for r in active}
                 projected[filename] = eff_text
                 if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                    raise ValueError("memory capacity reached; consolidate or forget an entry")
+                    raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
                 path.parent.mkdir(exist_ok=True)
                 atomic_write(path, _entry_text(key, entry))
                 changed_file = filename
@@ -1594,7 +1711,7 @@ class Identity:
             projected = {r["file"]: r["text"] for r in active}
             projected[filename] = eff_text
             if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise ValueError("memory capacity reached; consolidate or forget an entry")
+                raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
             entry = {
                 "text": eff_text,
                 "source": found.get("source") or clean_approver,
@@ -1798,7 +1915,7 @@ class Identity:
             projected = {r["file"]: r["text"] for r in active}
             projected[found["file"]] = found["text"]
             if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise ValueError("memory capacity reached; consolidate or forget an entry")
+                raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
             restored = {k: v for k, v in found.items() if k not in ("key", "tier", "archived_at", "archive_reason")}
             restored["updated"] = time.time()
             atomic_write(self.directory / "memory" / found["file"], _entry_text(found["key"], restored))
@@ -1842,7 +1959,7 @@ class Identity:
             projected = {r["file"]: r["text"] for r in active}
             projected[name] = body
             if len(json.dumps(projected, ensure_ascii=False)) > MEMORY_CHARS:
-                raise ValueError("memory capacity reached; consolidate or forget an entry")
+                raise MemoryFullError("memory capacity reached; consolidate or forget an entry")
             entry = {
                 "text": body,
                 "source": eff_source,

@@ -35,7 +35,7 @@ from pathlib import Path
 
 from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs
 from .chats import MAIN
-from .state import ENTRY_CHARS, read, save
+from .state import ENTRY_CHARS, memory_use_view, read, save
 
 MAX_MEMORY_ENTRY_CHARS = ENTRY_CHARS
 
@@ -606,11 +606,33 @@ class Learning:
         account.charge(model, usage, {"kind": "learning", "id": chat, "whose": "own"})
         return _extract_json_object(reply.text)
 
+    def _memory_use_lookup(self):
+        """A function (key, scope, row) -> age/idle/uses fields for review prompts, so a reviewer
+        can tell a stale entry from a live one. Rows from `identity.memory()` carry no file, so the
+        file is found by key and scope."""
+        if not hasattr(self.identity, "memory_usage") or not hasattr(self.identity, "_all_entries"):
+            return lambda key, scope, row: {}
+        try:
+            usage = self.identity.memory_usage()
+            files = {(str(r.get("key")), str(r.get("scope") or "private")): r.get("file")
+                     for r in self.identity._all_entries(archived=False)}
+        except Exception:
+            return lambda key, scope, row: {}
+        now = self.life.clock() if hasattr(self.life, "clock") else None
+
+        def _use_of(key, scope, row):
+            full = dict(row or {})
+            full.setdefault("file", files.get((str(key), str(scope or "private"))))
+            return memory_use_view(full, usage, now)
+
+        return _use_of
+
     def _known_memories(self, *, chat: str | None = None, place: str | None = None, private: bool = True) -> tuple[list[dict], list[dict]]:
         """Single source of truth for hot `memory` and cold `scoped_memories` visible to background
         review/dreaming prompts, preserving strict L4 isolation for shared chats."""
         hot_known: list[dict] = []
         scoped_known: list[dict] = []
+        use_of = self._memory_use_lookup()
         if not private:
             if chat and hasattr(self.identity, "memory"):
                 visible = self.identity.memory(chat=chat, place=None, private=False).get("entries") or {}
@@ -622,6 +644,7 @@ class Learning:
                             "scope": "chat",
                             "chars": len(raw_text),
                             "limit": MAX_MEMORY_ENTRY_CHARS,
+                            **use_of(k, "chat", v),
                             "text": " ".join(raw_text.split())[:300],
                         })
             return hot_known, scoped_known
@@ -635,6 +658,7 @@ class Learning:
                     "scope": sc,
                     "chars": len(raw_text),
                     "limit": MAX_MEMORY_ENTRY_CHARS,
+                    **use_of(k, v.get("scope", "private"), v),
                     "text": " ".join(raw_text.split())[:300],
                 }
                 if v.get("place"):
@@ -650,6 +674,7 @@ class Learning:
                         "scope": "global" if sc_raw == "private" else sc_raw,
                         "chars": len(raw_text),
                         "limit": MAX_MEMORY_ENTRY_CHARS,
+                        **use_of(r["key"], sc_raw, r),
                         "text": " ".join(raw_text.split())[:300],
                     }
                     if r.get("place"):
@@ -667,6 +692,7 @@ class Learning:
                         "key": r["key"],
                         "chars": len(raw_text),
                         "limit": MAX_MEMORY_ENTRY_CHARS,
+                        **use_of(r["key"], "scoped", r),
                         "text": " ".join(raw_text.split())[:600],
                     })
                     if len(scoped_known) >= 40:
@@ -1732,6 +1758,7 @@ class Learning:
                 or has_near_limit_scoped
             )
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
+                usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None
                 hot_payload = [
                     {
                         "key": r["key"],
@@ -1740,6 +1767,7 @@ class Learning:
                         **({"chat": r["chat"]} if r.get("chat") else {}),
                         "chars": len(r.get("text") or ""),
                         "limit": ENTRY_CHARS,
+                        **memory_use_view(r, usage, now),
                         "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
                     for r in hot_active[:40]
@@ -1749,6 +1777,7 @@ class Learning:
                         "key": r["key"],
                         "chars": len(r.get("text") or ""),
                         "limit": ENTRY_CHARS,
+                        **memory_use_view(r, usage, now),
                         "text": (r.get("text") or "")[:ENTRY_CHARS],
                     }
                     for r in scoped_active[:30]
