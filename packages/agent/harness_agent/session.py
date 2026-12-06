@@ -42,6 +42,38 @@ def _format_clock(ts: float | None = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", lt)
 
 
+def _room_position_line(position) -> str:
+    """One line for a Commons room wake: the seq this session had read before the wake, how
+    many messages others posted since, and whether the wake lists all of them."""
+    if not isinstance(position, dict) or not position.get("room"):
+        return ""
+    room = str(position["room"])
+    read_seq = int(position.get("read_seq") or 0)
+    latest_seq = int(position.get("latest_seq") or 0)
+    head = f"[#{room} read position:"
+    if read_seq <= 0:
+        return (
+            f"{head} none kept from before this wake (latest seq {latest_seq}); "
+            "earlier messages are not listed below]"
+        )
+    if "new" not in position:
+        return f"{head} seq {read_seq} before this wake (latest seq {latest_seq})]"
+    new = int(position.get("new") or 0)
+    listed = min(new, int(position.get("listed") or 0))
+    if new <= 0:
+        return f"{head} seq {read_seq} before this wake; no new messages since]"
+    since = f"{new} new message{'s' if new != 1 else ''} since (latest seq {latest_seq})"
+    if listed >= new:
+        return f"{head} seq {read_seq} before this wake; {since}, all listed below]"
+    missing = new - listed
+    span = max(new, int(position.get("span") or 0))
+    return (
+        f"{head} seq {read_seq} before this wake; {since}; {listed} listed below, "
+        f"{missing} not listed: "
+        f'commons(op="read", room="{room}", limit={span}) returns all of them]'
+    )
+
+
 def _format_clock_with_day(ts: float | None = None) -> str:
     """Compact local wall-clock timestamp with weekday (`YYYY-MM-DD HH:MM (Wed)`)."""
     lt = time.localtime(time.time() if ts is None else float(ts))
@@ -3720,6 +3752,11 @@ class Session:
                     if e not in handoff_events and e not in peer_handoff_events
                 ]
                 blocks = [f"[{_format_clock(now_ts)} | wake] {cue}"]
+                position_line = _room_position_line(
+                    extra_context.get("room_position") if isinstance(extra_context, dict) else None
+                )
+                if position_line:
+                    blocks.append(position_line)
                 if other_events:
                     blocks.append(json.dumps(other_events, ensure_ascii=False))
                 for ph in peer_handoff_events:

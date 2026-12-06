@@ -364,7 +364,14 @@ class Life:
         self._pending_room_handoffs: dict[str, list[str]] = {}
         self._pending_handoff_meta: dict[str, dict] = {}
         self._bootstrap_experience_if_needed()
-        self._commons_seen_seq: dict[str, int] = {}      # room_chat -> highest Commons seq already delivered/seen by that room session
+        # room_chat -> highest Commons seq already delivered/seen by that room session (kept across restarts)
+        self._commons_seen_seq: dict[str, int] = {}
+        for seen_chat, seen_value in (saved.get("commons_seen") or {}).items():
+            try:
+                if int(seen_value) > 0:
+                    self._commons_seen_seq[str(seen_chat)] = int(seen_value)
+            except (TypeError, ValueError):
+                continue
         self._last_room_to_personal_wake_at: float | None = None
         self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
         self.showcase_store = Showcase(identity, clock=clock)
@@ -1185,6 +1192,7 @@ class Life:
                                    "oriented": self._oriented,
                                    "last_activity_at": self._last_activity_at,
                                    "idle_settled": self._idle_settled,
+                                   **({"commons_seen": dict(self._commons_seen_seq)} if self._commons_seen_seq else {}),
                                    **({"error_wake_streak": self._error_wake_streak,
                                        "fault_backoff_until": self._fault_backoff_until,
                                        **({"fault_backoff_chat": self._fault_backoff_chat} if self._fault_backoff_chat else {})}
@@ -8201,9 +8209,38 @@ class Life:
                         keep_q.append(qjob)
                 if cancelled_job:
                     self.queues[chat] = keep_q
-        if pruned or cancelled_job:
+        if pruned or cancelled_job or new_seen != prev:
             self._persist()
         return new_seen
+
+    def _commons_room_position(self, room: str, seen_seq: int, latest_seq: int, events) -> dict:
+        """Where a Commons room session stood when a wake began: the seq it had read (0 when
+        none was kept), the room's latest seq, how many messages other participants posted in
+        between (`new`), how many of those the wake's `events` carry (`listed`), and how many
+        messages of anyone lie in between (`span`, the limit a read needs to return them all)."""
+        position = {"room": room, "read_seq": int(seen_seq or 0), "latest_seq": int(latest_seq or 0)}
+        if position["read_seq"] <= 0:
+            return position
+        try:
+            newer = (
+                self.commons_space.read_room(room, limit=0, after_seq=position["read_seq"]) or {}
+            ).get("messages") or []
+        except Exception:
+            return position
+        new_ids = {
+            str(m.get("id") or "")
+            for m in newer
+            if str(m.get("sender") or "") != self.identity.id
+        }
+        listed_ids = {
+            str((e.get("data") or {}).get("id") or "")
+            for e in (events or ())
+            if isinstance(e, dict) and e.get("kind") == "commons.message" and isinstance(e.get("data"), dict)
+        }
+        position["new"] = len(new_ids)
+        position["listed"] = len(new_ids & listed_ids)
+        position["span"] = len(newer)
+        return position
 
     def _check_commons_freshness(self, chat: str, room: str, *, force: bool = False) -> dict | None:
         """Pre-send freshness guard for Commons room turns: if newer messages from other
@@ -11554,6 +11591,7 @@ class Life:
             )
             self._persist()
             commons_room = self._commons_room_of(chat)
+            room_position = None
             if commons_room and self.commons_space is not None:
                 h_ids: list[str] = []
                 for e in events:
@@ -11629,10 +11667,13 @@ class Life:
                         if missed:
                             events = missed + events
                     latest_seq = int(room_msgs[-1].get("seq") or 0)
+                    room_position = self._commons_room_position(commons_room, seen_seq, latest_seq, events)
                     session._turn_commons_seq = latest_seq
                     new_seen = max(seen_seq, latest_seq)
                     session._last_seen_commons_seq = new_seen
-                    self._commons_seen_seq[chat] = new_seen
+                    if self._commons_seen_seq.get(chat) != new_seen:
+                        self._commons_seen_seq[chat] = new_seen
+                        self._persist()
                 else:
                     session._turn_commons_seq = 0
                 if (
@@ -11663,6 +11704,8 @@ class Life:
                         "reflex_miss": True,
                         "tree_outline": self.tree.describe() + "\n\n" + guide,
                     }
+            if room_position is not None:
+                wake_meta["room_position"] = room_position
             primary_ev = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
             turn_facts = (
                 dict(job.data["trigger_facts"])
