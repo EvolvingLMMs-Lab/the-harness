@@ -802,11 +802,33 @@ class PolicyCompiler:
                 for tname in touched_nodes:
                     if tname in visited_touched:
                         continue
-                    tnode = after_tree.node(tname) or before_tree.node(tname)
+                    t_tree = after_tree if after_tree.node(tname) is not None else before_tree
+                    tnode = t_tree.node(tname)
                     if tnode is None or not tnode.get("enabled", True):
                         continue
                     tdo = tnode.get("do")
                     if isinstance(tdo, dict) and "inject" in tdo:
+                        continue
+                    # In Kleene 3-valued logic, an unvisited child under an ancestor whose guard
+                    # is definitively False (or disabled) cannot apply to this row (`False AND Unknown = False`).
+                    anc_blocks = False
+                    for anc_name in t_tree.path_of(tname)[:-1]:
+                        anc = t_tree.node(anc_name)
+                        if anc is None or not anc.get("enabled", True):
+                            anc_blocks = True
+                            break
+                        if (
+                            legacy_routing_view is not None
+                            and anc_name in _LEGACY_DISPATCH_ROUTING_NODES
+                            and anc_name not in touched_nodes
+                        ):
+                            anc_view = {**strict_view, "facts": legacy_routing_view["facts"]}
+                        else:
+                            anc_view = strict_view
+                        if holds_tri(anc["when"], anc_view) is False:
+                            anc_blocks = True
+                            break
+                    if anc_blocks:
                         continue
                     tmissing: set[str] = set()
                     tverdict = holds_tri(tnode["when"], strict_view, missing_out=tmissing)

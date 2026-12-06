@@ -2414,29 +2414,39 @@ class Tree:
     ) -> TickResult:
         """Evaluate event/outcome-driven control leaves via canonical `tick(root)`.
         Returns the full `TickResult` so multi-step `Sequence` subtrees execute in order and
-        `Selector` fallbacks can advance cleanly when a prior skill leaf fails at runtime."""
+        `Selector` fallbacks can advance cleanly when a prior skill leaf fails at runtime.
+
+        A leaf qualifies when it or any ancestor composite along `path_of(leaf)` is genuinely
+        event/outcome-driven for `view`, so composite subtrees that factor out an `event` or
+        `outcome` guard dispatch their pure-fact and fallback children without falling through
+        to lower-priority catchers, while hybrid `any(event, facts)` ancestors/leaves still
+        never steal unrelated events."""
         no_event = {**view, "event": None}
         excluded = set(exclude_nodes or ())
-        if eval_when is None:
-            accept_fn = lambda n: (
-                str(n.get("name") or "") not in excluded
-                and not (isinstance(n.get("do"), dict) and "inject" in n["do"])
-                and not is_situation(n["when"])
-                and (not holds(n["when"], no_event) or _matches_event_or_outcome(n["when"], view))
-            )
-        else:
-            def accept_fn(n):
-                if str(n.get("name") or "") in excluded:
-                    return False
-                if isinstance(n.get("do"), dict) and "inject" in n["do"]:
-                    return False
-                if is_situation(n["when"]):
-                    return False
-                cond_eval = lambda c, v, _n=n: eval_when({**_n, "when": c}, v)
-                return (
-                    not eval_when(n, no_event)
-                    or _matches_event_or_outcome(n["when"], view, cond_eval=cond_eval)
-                )
+
+        def _node_matches_event_drive(node: dict[str, Any]) -> bool:
+            when = node.get("when")
+            if not isinstance(when, dict) or is_situation(when):
+                return False
+            if eval_when is None:
+                return _matches_event_or_outcome(when, view) or not holds(when, no_event)
+            cond_eval = lambda c, v, _n=node: eval_when({**_n, "when": c}, v)
+            return _matches_event_or_outcome(when, view, cond_eval=cond_eval) or not eval_when(node, no_event)
+
+        def accept_fn(n: dict[str, Any]) -> bool:
+            name = str(n.get("name") or "")
+            if name in excluded:
+                return False
+            if isinstance(n.get("do"), dict) and "inject" in n["do"]:
+                return False
+            if _node_matches_event_drive(n):
+                return True
+            for anc_name in reversed(self.path_of(name)[:-1]):
+                anc = self._by_name.get(anc_name)
+                if anc is not None and _node_matches_event_drive(anc):
+                    return True
+            return False
+
         return self.tick(
             view,
             accept=accept_fn,

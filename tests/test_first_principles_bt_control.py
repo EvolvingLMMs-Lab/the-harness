@@ -327,6 +327,428 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
         self.assertEqual(recent2, [])
         self.assertIsNotNone(summary2)
 
+    def test_judge_tick_respects_ancestor_composite_selector_event_guard(self):
+        life, _ident, clk = self._make_life()
+        life.tree.evolve(
+            authority="own",
+            op="batch",
+            ops=[
+                {
+                    "op": "add",
+                    "name": "feed_digest_gate",
+                    "kind": "selector",
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                    "when": {"event": "feed.new_item"},
+                    "about": "route new feed items by hour and busyness",
+                },
+                {
+                    "op": "add",
+                    "name": "feed_quiet_hours",
+                    "kind": "leaf",
+                    "parent": "feed_digest_gate",
+                    "when": {"fact": "hour", "in": [0, 1, 2, 3, 4, 5, 6, 7]},
+                    "do": {"nothing": True},
+                    "about": "skip feed items during quiet hours",
+                },
+                {
+                    "op": "add",
+                    "name": "feed_daytime_router",
+                    "kind": "selector",
+                    "parent": "feed_digest_gate",
+                    "when": {"fact": "hour", "gte": 8},
+                    "about": "daytime feed routing",
+                },
+                {
+                    "op": "add",
+                    "name": "feed_browse_paced",
+                    "kind": "leaf",
+                    "parent": "feed_daytime_router",
+                    "when": {"fact": "busy", "is": False},
+                    "do": {"wake": {"whose": "own", "mode": "wake"}},
+                    "about": "browse feed item when idle during daytime",
+                },
+                {
+                    "op": "add",
+                    "name": "feed_browse_skip_excess",
+                    "kind": "leaf",
+                    "parent": "feed_daytime_router",
+                    "when": {"always": True},
+                    "do": {"nothing": True},
+                    "about": "skip feed item when busy",
+                },
+            ],
+        )
+
+        base_facts = {
+            "asleep": False,
+            "paused": False,
+            "pace_ok": True,
+            "proactive_mode": "on",
+            "learning_mode": "on",
+            "chat_busy": False,
+            "place_thread_busy": False,
+            "owner_active": False,
+            "working_in": [],
+        }
+        feed_ev = {"kind": "feed.new_item", "scope": "world", "place": "feeds", "data": {"title": "hello"}}
+        commons_ev = {"kind": "commons.message", "scope": "world", "place": "commons", "data": {"text": "hi"}}
+
+        # 1. Quiet hours (hour=2) -> matches feed_quiet_hours (nothing), never falls through to unhandled_world.
+        res_quiet = life.tree.judge_tick(
+            {"event": feed_ev, "facts": {**base_facts, "hour": 2, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertIsNotNone(res_quiet.primary)
+        self.assertEqual(res_quiet.primary["node"], "feed_quiet_hours")
+        self.assertEqual(res_quiet.primary["answer"], {"nothing": True})
+        self.assertIn({"event": "feed.new_item"}, res_quiet.primary["matched_conditions"])
+
+        # 2. Daytime idle (hour=14, busy=False) -> nested composite depth 2 matches feed_browse_paced (wake).
+        res_day_idle = life.tree.judge_tick(
+            {"event": feed_ev, "facts": {**base_facts, "hour": 14, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertIsNotNone(res_day_idle.primary)
+        self.assertEqual(res_day_idle.primary["node"], "feed_browse_paced")
+        self.assertIn("wake", res_day_idle.primary["answer"])
+
+        # 3. Daytime busy (hour=14, busy=True) -> always-fallback child matches feed_browse_skip_excess (nothing).
+        res_day_busy = life.tree.judge_tick(
+            {"event": feed_ev, "facts": {**base_facts, "hour": 14, "busy": True}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertIsNotNone(res_day_busy.primary)
+        self.assertEqual(res_day_busy.primary["node"], "feed_browse_skip_excess")
+        self.assertEqual(res_day_busy.primary["answer"], {"nothing": True})
+
+        # 4. Unrelated event (commons.message) -> ancestor gate fails; falls through to unhandled_world.
+        res_unrelated = life.tree.judge_tick(
+            {"event": commons_ev, "facts": {**base_facts, "hour": 2, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertIsNotNone(res_unrelated.primary)
+        self.assertEqual(res_unrelated.primary["node"], "unhandled_world")
+
+        # 5. Situation evaluation (event=None) -> NONE of the event-gated children ever fire as situations.
+        for h, b in ((2, False), (14, False), (14, True)):
+            fired = life.tree.judge_situations(
+                {"event": None, "facts": {**base_facts, "hour": h, "busy": b}, "now": clk.now},
+                set(),
+            )
+            fired_names = {f["node"] for f in fired}
+            self.assertFalse(
+                fired_names & {"feed_quiet_hours", "feed_browse_paced", "feed_browse_skip_excess"},
+                f"event-gated children must not fire on event=None: {fired_names}",
+            )
+            self.assertEqual(
+                life.tree.judge_tick(
+                    {"event": None, "facts": {**base_facts, "hour": h, "busy": b}, "now": clk.now},
+                    record_use=False,
+                ).taken,
+                [],
+            )
+
+    def test_judge_tick_respects_ancestor_sequence_event_guard(self):
+        life, _ident, clk = self._make_life()
+        life.tree.evolve(
+            authority="owner",
+            op="batch",
+            ops=[
+                {
+                    "op": "add",
+                    "name": "folder_pipeline",
+                    "kind": "sequence",
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                    "when": {"event": "folder.changed", "place": "repo"},
+                    "about": "run two-step skill pipeline on repo change",
+                },
+                {
+                    "op": "add",
+                    "name": "pipeline_step_1",
+                    "kind": "leaf",
+                    "parent": "folder_pipeline",
+                    "when": {"fact": "busy", "is": False},
+                    "do": {"skill": "lint_repo"},
+                    "about": "step 1 lint",
+                },
+                {
+                    "op": "add",
+                    "name": "pipeline_step_2",
+                    "kind": "leaf",
+                    "parent": "folder_pipeline",
+                    "when": {"always": True},
+                    "do": {"skill": "summarize_repo"},
+                    "about": "step 2 summarize",
+                },
+            ],
+        )
+
+        base_facts = {
+            "asleep": False,
+            "paused": False,
+            "pace_ok": True,
+            "proactive_mode": "on",
+            "learning_mode": "on",
+            "chat_busy": False,
+            "place_thread_busy": False,
+            "owner_active": False,
+            "working_in": [],
+        }
+        repo_ev = {"kind": "folder.changed", "scope": "world", "place": "repo", "data": {"files": ["a.py"]}}
+        other_ev = {"kind": "commons.message", "scope": "world", "place": "commons", "data": {"text": "hi"}}
+
+        # Matching event + busy=False -> Sequence returns both skill leaves in order.
+        res_ok = life.tree.judge_tick(
+            {"event": repo_ev, "facts": {**base_facts, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertEqual([t["node"] for t in res_ok.taken], ["pipeline_step_1", "pipeline_step_2"])
+
+        # Matching event + busy=True -> step 1 fails, Sequence aborts and falls through to unhandled_world.
+        res_busy = life.tree.judge_tick(
+            {"event": repo_ev, "facts": {**base_facts, "busy": True}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertEqual([t["node"] for t in res_busy.taken], ["unhandled_world"])
+
+        # Unrelated event -> does not execute pipeline.
+        res_other = life.tree.judge_tick(
+            {"event": other_ev, "facts": {**base_facts, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertEqual([t["node"] for t in res_other.taken], ["unhandled_world"])
+
+    def test_judge_tick_hybrid_ancestor_never_steals_unrelated_events(self):
+        life, _ident, clk = self._make_life()
+        life.tree.evolve(
+            authority="own",
+            op="batch",
+            ops=[
+                {
+                    "op": "add",
+                    "name": "hybrid_feed_or_idle",
+                    "kind": "selector",
+                    "parent": "paced_own",
+                    "before": "unhandled_world",
+                    "when": {
+                        "any": [
+                            {"event": "feed.new_item"},
+                            {"fact": "busy", "is": False},
+                        ]
+                    },
+                    "about": "hybrid event or idle composite",
+                },
+                {
+                    "op": "add",
+                    "name": "hybrid_child_always",
+                    "kind": "leaf",
+                    "parent": "hybrid_feed_or_idle",
+                    "when": {"always": True},
+                    "do": {"nothing": True},
+                    "about": "always child under hybrid composite",
+                },
+            ],
+        )
+
+        base_facts = {
+            "asleep": False,
+            "paused": False,
+            "pace_ok": True,
+            "proactive_mode": "on",
+            "learning_mode": "on",
+            "chat_busy": False,
+            "place_thread_busy": False,
+            "owner_active": False,
+            "working_in": [],
+        }
+        commons_ev = {"kind": "commons.message", "scope": "world", "place": "commons", "data": {"text": "hi"}}
+        feed_ev = {"kind": "feed.new_item", "scope": "world", "place": "feeds", "data": {"title": "news"}}
+
+        # Unrelated event when facts hold (busy=False) MUST NOT be stolen by hybrid_child_always.
+        res_unrelated = life.tree.judge_tick(
+            {"event": commons_ev, "facts": {**base_facts, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertEqual(res_unrelated.primary["node"], "unhandled_world")
+
+        # Explicit event matches both when busy=False and when busy=True.
+        res_match_idle = life.tree.judge_tick(
+            {"event": feed_ev, "facts": {**base_facts, "busy": False}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertEqual(res_match_idle.primary["node"], "hybrid_child_always")
+
+        res_match_busy = life.tree.judge_tick(
+            {"event": feed_ev, "facts": {**base_facts, "busy": True}, "now": clk.now},
+            record_use=False,
+        )
+        self.assertEqual(res_match_busy.primary["node"], "hybrid_child_always")
+
+        # On event=None with busy=False, hybrid composite still fires cleanly as a situation.
+        fired = life.tree.judge_situations(
+            {"event": None, "facts": {**base_facts, "busy": False}, "now": clk.now},
+            set(),
+        )
+        self.assertIn("hybrid_child_always", {f["node"] for f in fired})
+
+    def test_preview_evolve_respects_ancestor_composite_event_guard_and_kleene_undetermined(self):
+        from datetime import datetime
+
+        t_now = datetime(2026, 12, 5, 16, 0, 0).timestamp()
+        t_night = datetime(2026, 12, 5, 2, 15, 0).timestamp()
+        t_day = datetime(2026, 12, 5, 14, 15, 0).timestamp()
+        life, _ident, _clk = self._make_life(clock=_Clock(t_now))
+
+        base_facts = {
+            "asleep": False,
+            "paused": False,
+            "pace_ok": True,
+            "proactive_mode": "on",
+            "learning_mode": "on",
+            "chat_busy": False,
+            "place_thread_busy": False,
+            "owner_active": False,
+            "working_in": [],
+        }
+        # 1. Recorded traces with full facts: 1 quiet-hour feed, 1 daytime busy feed, 1 unrelated commons message.
+        life.compiler.trace.append({
+            "time": t_night,
+            "chat": MAIN,
+            "place": "feeds",
+            "trigger_node": "unhandled_world",
+            "event_kind": "feed.new_item",
+            "scope": "world",
+            "addressed": False,
+            "decision": "silent_done",
+            "facts": {**base_facts, "hour": 2, "busy": False},
+        })
+        life.compiler.trace.append({
+            "time": t_day,
+            "chat": MAIN,
+            "place": "feeds",
+            "trigger_node": "unhandled_world",
+            "event_kind": "feed.new_item",
+            "scope": "world",
+            "addressed": False,
+            "decision": "silent_done",
+            "facts": {**base_facts, "hour": 14, "busy": True},
+        })
+        life.compiler.trace.append({
+            "time": t_day + 60,
+            "chat": MAIN,
+            "place": "commons",
+            "trigger_node": "unhandled_world",
+            "event_kind": "commons.message",
+            "scope": "world",
+            "addressed": False,
+            "decision": "replied",
+            "facts": {**base_facts, "hour": 14, "busy": False},
+        })
+
+        preview = life.tree_evolve(
+            MAIN,
+            {
+                "op": "preview",
+                "preview_op": "batch",
+                "ops": [
+                    {
+                        "op": "add",
+                        "name": "feed_digest_gate",
+                        "kind": "selector",
+                        "parent": "paced_own",
+                        "before": "unhandled_world",
+                        "when": {"event": "feed.new_item"},
+                        "about": "feed gate",
+                    },
+                    {
+                        "op": "add",
+                        "name": "feed_quiet_hours",
+                        "kind": "leaf",
+                        "parent": "feed_digest_gate",
+                        "when": {"fact": "hour", "in": [0, 1, 2, 3, 4, 5, 6, 7]},
+                        "do": {"nothing": True},
+                        "about": "quiet hours skip",
+                    },
+                    {
+                        "op": "add",
+                        "name": "feed_browse_skip_excess",
+                        "kind": "leaf",
+                        "parent": "feed_digest_gate",
+                        "when": {"always": True},
+                        "do": {"nothing": True},
+                        "about": "fallback skip",
+                    },
+                ],
+            },
+        )
+        self.assertTrue(preview["valid"])
+        self.assertEqual(preview["replayed_events"], 3)
+        self.assertEqual(preview["changed_count"], 2)
+        self.assertEqual(preview["newly_absorbed_count"], 2)
+        self.assertEqual(preview["undetermined_count"], 0)
+        after_nodes = [c["after_node"] for c in preview["changes"]]
+        self.assertEqual(after_nodes, ["feed_quiet_hours", "feed_browse_skip_excess"])
+
+        # 2. Legacy traces missing `busy`: only the 2 feed.new_item rows are undetermined,
+        #    NOT the 1 unrelated commons.message row whose ancestor composite guard is definitively False.
+        life.compiler.trace.path.unlink(missing_ok=True)
+        for ts in (t_night, t_day):
+            life.compiler.trace.append({
+                "time": ts,
+                "chat": MAIN,
+                "place": "feeds",
+                "trigger_node": "unhandled_world",
+                "event_kind": "feed.new_item",
+                "scope": "world",
+                "addressed": False,
+                "decision": "silent_done",
+            })
+        life.compiler.trace.append({
+            "time": t_day + 60,
+            "chat": MAIN,
+            "place": "commons",
+            "trigger_node": "unhandled_world",
+            "event_kind": "commons.message",
+            "scope": "world",
+            "addressed": False,
+            "decision": "replied",
+        })
+
+        preview_legacy = life.tree_evolve(
+            MAIN,
+            {
+                "op": "preview",
+                "preview_op": "batch",
+                "ops": [
+                    {
+                        "op": "add",
+                        "name": "feed_busy_gate",
+                        "kind": "selector",
+                        "parent": "paced_own",
+                        "before": "unhandled_world",
+                        "when": {"event": "feed.new_item"},
+                        "about": "feed gate",
+                    },
+                    {
+                        "op": "add",
+                        "name": "feed_skip_when_not_busy",
+                        "kind": "leaf",
+                        "parent": "feed_busy_gate",
+                        "when": {"not": {"fact": "busy", "is": True}},
+                        "do": {"nothing": True},
+                        "about": "skip feed when not busy",
+                    },
+                ],
+            },
+        )
+        self.assertTrue(preview_legacy["valid"])
+        self.assertEqual(preview_legacy["replayed_events"], 3)
+        self.assertEqual(preview_legacy["changed_count"], 0)
+        self.assertEqual(preview_legacy["undetermined_count"], 2)
+        self.assertEqual(preview_legacy["missing_facts"], ["busy"])
+
 
 if __name__ == "__main__":
     unittest.main()
