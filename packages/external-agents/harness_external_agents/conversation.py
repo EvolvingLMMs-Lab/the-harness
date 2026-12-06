@@ -35,7 +35,7 @@ from typing import Any
 
 from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
-from .acp import AcpError
+from .acp import AcpError, format_acp_notice
 from .acp_runtime import (
     PEERS,
     SharedAcpPeer,
@@ -46,6 +46,13 @@ from .acp_runtime import (
     resume_method,
     system_prompt_channel,
     system_prompt_session_fields,
+)
+from .codex_config import (
+    apply_codex_instructions_budget,
+    effective_codex_project_doc_max_bytes,
+    is_codex_agent,
+    resolve_codex_home,
+    resolve_harness_instructions_max_bytes,
 )
 from .tool_bridge import ConnectorBridgeServer, HostToolServer, session_meta
 
@@ -411,6 +418,7 @@ class AcpConversationRun:
         self._updates: Queue = Queue()
         self._shared_peer: SharedAcpPeer | None = None
         self._peer_scope_key: str | None = None
+        self._dedicated_peer: bool = False
         self._restricted_codex_auth_path: Path | None = None
         self._session_id: str | None = None
         self._resumed_remote = False
@@ -704,11 +712,20 @@ class AcpConversationRun:
         if emit_model_change is not None:
             self.trace.emit("model_changed", **emit_model_change)
 
+    def _emit_notice(self, update: dict, *, replay: bool = False) -> None:
+        payload = format_acp_notice(update)
+        if replay:
+            payload["replay"] = True
+        self.trace.emit("external_notice", **payload)
+
     def on_acp_update(self, update: dict) -> None:
         if self._replaying:
             self._replay_buffer.append(update)
             return
         su = update.get("sessionUpdate")
+        if su == "notice":
+            self._emit_notice(update)
+            return
         if su == "usage_update":
             self._apply_usage_update(update, emit=True)
             return
@@ -1107,15 +1124,33 @@ class AcpConversationRun:
             )
         return session_meta(self.agent, ("*",))
 
+    def _is_dedicated_peer(self) -> bool:
+        """True when this session owns a dedicated per-session ACP peer process."""
+        return bool(self._is_restricted_session() or self._host_tools or self.workspace_tools or self.mcp_servers)
+
+    def _effective_codex_doc_max_bytes(self) -> int | None:
+        if not is_codex_agent(self.agent):
+            return None
+        target = resolve_harness_instructions_max_bytes(self.config)
+        return effective_codex_project_doc_max_bytes(target, env=self.environment)
+
     def _compute_peer_scope_key(self) -> str | None:
         """Compute `SharedPeerPool` isolation key. Restricted sessions (`shared_room` or
         `authority == "other"`) ALWAYS receive a distinct `restricted:` scope key so they
-        never share an ACP peer process with unrestricted private sessions."""
+        never share an ACP peer process with unrestricted private sessions. Codex sessions
+        also include their effective `project_doc_max_bytes` so pooled peers stay consistent
+        when the instructions budget changes."""
         if self._is_restricted_session():
-            return f"restricted:{self.directory.resolve()}"
-        has_scoped_tools = bool(self._host_tools or self.workspace_tools)
-        has_connector = bool(self.mcp_servers)
-        return str(self.directory.resolve()) if (has_scoped_tools or has_connector) else None
+            base: str | None = f"restricted:{self.directory.resolve()}"
+        elif bool(self._host_tools or self.workspace_tools or self.mcp_servers):
+            base = str(self.directory.resolve())
+        else:
+            base = None
+        budget = self._effective_codex_doc_max_bytes()
+        if budget is not None:
+            suffix = f"codex_doc_max={budget}"
+            return f"{base}:{suffix}" if base else suffix
+        return base
 
     def _prepare_restricted_codex_launch(
         self, argv: list[str], env: dict[str, str]
@@ -1133,12 +1168,8 @@ class AcpConversationRun:
         """
         from harness.config import dumps as dump_toml
 
-        raw_home = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
-        if raw_home:
-            source_home = Path(raw_home).expanduser()
-        else:
-            home_dir = env.get("HOME") or env.get("USERPROFILE") or str(Path.home())
-            source_home = Path(home_dir) / ".codex"
+        source_home = resolve_codex_home(env)
+        budget_target = resolve_harness_instructions_max_bytes(self.config)
 
         src_auth = source_home / "auth.json"
         has_file_auth = src_auth.is_file()
@@ -1187,6 +1218,9 @@ class AcpConversationRun:
             data["features"] = features
             if has_file_auth:
                 data["cli_auth_credentials_store"] = "file"
+            doc_override = effective_codex_project_doc_max_bytes(budget_target, env=env, toml_data=data)
+            if doc_override is not None:
+                data["project_doc_max_bytes"] = doc_override
             atomic_write(
                 isolated_home / "config.toml",
                 dump_toml(data, comment="Harness restricted shared-room Codex config"),
@@ -1220,6 +1254,9 @@ class AcpConversationRun:
         for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
             cfg_features[feat] = False
         merged_cfg["features"] = cfg_features
+        doc_override = effective_codex_project_doc_max_bytes(budget_target, env=env)
+        if doc_override is not None:
+            merged_cfg["project_doc_max_bytes"] = doc_override
         env["CODEX_CONFIG"] = json.dumps(merged_cfg, ensure_ascii=False)
 
         exe_stem = Path(argv[0]).stem.lower() if argv else ""
@@ -1234,6 +1271,7 @@ class AcpConversationRun:
                 "-c", "features.plugins=false",
                 "-c", "features.shell_tool=false",
                 "-c", "features.unified_exec=false",
+                *(["-c", f"project_doc_max_bytes={doc_override}"] if doc_override is not None else []),
             ]
         return argv, env
 
@@ -1303,6 +1341,14 @@ class AcpConversationRun:
         if "opencode" in agent_low:
             return argv, self._prepare_restricted_opencode_env(env)
         return argv, (dict(self.environment) if self.environment is not None else None)
+
+    def _prepare_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
+        """Return `(argv, environment)` for spawning the ACP peer, applying restricted-room
+        lockdown when required and bridging Harness's `instructions.max_bytes` into Codex."""
+        argv, env = self._prepare_restricted_peer_launch()
+        if not self._is_restricted_session() and is_codex_agent(self.agent):
+            return apply_codex_instructions_budget(self.agent, argv, env, config=self.config)
+        return argv, env
 
     def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:
         if not callable(self.approval_handler):
@@ -1436,7 +1482,8 @@ class AcpConversationRun:
         has_connector = bool(not self._is_restricted_session() and self.mcp_servers)
         scope_key = self._compute_peer_scope_key()
         self._peer_scope_key = scope_key
-        launch_argv, launch_env = self._prepare_restricted_peer_launch()
+        self._dedicated_peer = self._is_dedicated_peer()
+        launch_argv, launch_env = self._prepare_peer_launch()
         shared = self._peer_pool.get(
             self.agent,
             launch_argv,
@@ -1528,6 +1575,8 @@ class AcpConversationRun:
                             self._apply_usage_update(replayed, emit=False)
                         elif rsu == "config_option_update" and isinstance(replayed.get("configOptions"), list):
                             replayed_options = [dict(row) for row in replayed["configOptions"] if isinstance(row, dict)]
+                        elif rsu == "notice":
+                            self._emit_notice(replayed, replay=True)
                 self._replaying = False
                 self._replay_buffer.clear()
 
@@ -1714,11 +1763,11 @@ class AcpConversationRun:
             self._save()
         except Exception:
             pass
-        sid, shared, scope_key = self._session_id, self._shared_peer, self._peer_scope_key
+        sid, shared, dedicated = self._session_id, self._shared_peer, self._dedicated_peer
         if sid and shared is not None:
             shared.unregister(sid, close_remote=close_remote)
         self._session_id = None
-        if scope_key and shared is not None:
+        if dedicated and shared is not None:
             # Dedicated per-session peer (bound to this directory's host-bridge/connector-bridge):
             # release & close it on teardown so hibernated/closed chats never leak ACP processes.
             release_fn = getattr(self._peer_pool, "release", None)
@@ -1726,6 +1775,7 @@ class AcpConversationRun:
                 release_fn(shared, close=True)
             self._shared_peer = None
             self._peer_scope_key = None
+            self._dedicated_peer = False
         if self._tool_server is not None:
             self._tool_server.close()
             self._tool_server = None
@@ -2191,6 +2241,8 @@ class AcpConversationRun:
                         self._emit_tool_update(update)
                     elif ukind == "usage_update":
                         self._apply_usage_update(update, emit=True)
+                    elif ukind == "notice":
+                        self._emit_notice(update)
 
                 if forced_abort:
                     self._flush_active_tools("interrupted")

@@ -9,6 +9,7 @@ import shutil
 from harness.sdk import home
 
 from .acp import AcpSession, Peer
+from .codex_config import apply_codex_instructions_budget
 from . import registry
 from .project import Project
 from .terminal import TerminalSession
@@ -201,6 +202,8 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     if terminal and (model or effort):
         raise ValueError("choose the model or effort in the terminal agent itself")
     argv, env = command(settings), environment(settings, noninteractive=not terminal)
+    if not terminal:
+        argv, env = apply_codex_instructions_budget(name, argv, env)
     project = Project(cwd, isolation, directory.name)
     session = (TerminalSession(directory, name, project.cwd, argv, env) if terminal else
                AcpSession(directory, name, project.cwd, argv, model, effort, env, restore=restore))

@@ -18,7 +18,7 @@ import weakref
 
 from harness.sdk import resolve_acp_model_choice
 
-from .acp import Peer
+from .acp import Peer, client_capabilities
 
 _BRACKET_MODEL_RE = re.compile(r"([^\[\]]+)\[([^\[\]]*=[^\[\]]*)\]")
 _CONTEXT_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([km])")
@@ -351,6 +351,7 @@ class SharedAcpPeer:
         self._peer: Peer | None = None
         self._starting: Peer | None = None
         self._handlers: dict[str, object] = {}
+        self._pending_updates: dict[str, list[dict]] = {}
         self.capabilities: dict = {}
         self.available_commands: list[dict] = []
         self._base_cwd = Path(tempfile.gettempdir())
@@ -374,10 +375,7 @@ class SharedAcpPeer:
                     "initialize",
                     {
                         "protocolVersion": 1,
-                        "clientCapabilities": {
-                            "elicitation": {"form": {}},
-                            "_meta": {"parameterizedModelPicker": True},
-                        },
+                        "clientCapabilities": client_capabilities(),
                         "clientInfo": {"name": "the-harness", "version": "1"},
                     },
                 ).result(30)
@@ -397,6 +395,10 @@ class SharedAcpPeer:
     def register(self, session_id: str, handler) -> None:
         with self._lock:
             self._handlers[session_id] = handler
+            pending = self._pending_updates.pop(session_id, [])
+        if pending and hasattr(handler, "on_acp_update"):
+            for update in pending:
+                handler.on_acp_update(update)
 
     def unregister(self, session_id: str, *, close_remote: bool = False) -> None:
         with self._lock:
@@ -422,6 +424,7 @@ class SharedAcpPeer:
         with self._lock:
             peer, self._peer = self._peer, None
             self._handlers.clear()
+            self._pending_updates.clear()
         if peer is not None:
             peer.close()
 
@@ -440,6 +443,13 @@ class SharedAcpPeer:
                         self.available_commands = [dict(row) for row in cmds if isinstance(row, dict)]
             with self._lock:
                 handler = self._handlers.get(sid)
+                if handler is None and isinstance(sid, str) and sid:
+                    buf = self._pending_updates.setdefault(sid, [])
+                    if len(buf) < 64:
+                        buf.append(update)
+                    if len(self._pending_updates) > 32:
+                        oldest = next(iter(self._pending_updates))
+                        self._pending_updates.pop(oldest, None)
             if handler is not None and hasattr(handler, "on_acp_update"):
                 handler.on_acp_update(update)
             return
@@ -482,6 +492,7 @@ class SharedAcpPeer:
         with self._lock:
             handlers = list(self._handlers.values())
             self._handlers.clear()
+            self._pending_updates.clear()
             self._peer = None
         for handler in handlers:
             if hasattr(handler, "on_acp_lost"):

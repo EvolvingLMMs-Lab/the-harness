@@ -16,8 +16,8 @@ hops, not inside code spans or fenced blocks), when it lies inside the project r
 data directory; an import elsewhere is left as text with a warning. Block-level HTML
 comments are left out.
 
-The files read at the start share instructions.max_bytes (default 32768, as Codex's
-project_doc_max_bytes; the user file has its own). A file a program's touch brings in is cut
+The files read at the start share instructions.max_bytes (default 65536, matching
+settings.py; the user file has its own). A file a program's touch brings in is cut
 at 40,000 characters (Claude Code). A file over 4 MiB is skipped. Where something is cut the
 model is told how to read the rest, and the user is warned.
 
@@ -36,7 +36,7 @@ from .paths import data
 
 USER_FILES = ("AGENTS.override.md", "AGENTS.md")
 DEFAULTS = {"load": "all", "files": "AGENTS.override.md, AGENTS.md, CLAUDE.md", "root_markers": ".git",
-            "max_bytes": 32768, "exclude": ""}
+            "max_bytes": 65536, "exclude": ""}
 LOCAL_FILE = "CLAUDE.local.md"
 NESTED_CHARS = 40_000
 SKIP_BYTES = 4 * 1024 * 1024

@@ -30,6 +30,28 @@ MAX_FRAME = 16 * 1024 * 1024
 AUTH_REQUIRED = -32000
 
 
+def client_capabilities() -> dict:
+    """Standard ACP v1 clientCapabilities advertised by Harness sessions."""
+    return {
+        "elicitation": {"form": {}},
+        "session": {"notices": {}},
+        "_meta": {"parameterizedModelPicker": True},
+    }
+
+
+def format_acp_notice(update: dict) -> dict:
+    """Normalize an ACP `sessionUpdate == 'notice'` payload for `external_notice` trace events."""
+    severity = str(update.get("severity") or "info").strip() or "info"
+    title = str(update.get("title") or "").strip()
+    description = str(update.get("description") or "").strip()
+    payload = {"source": "acp", "severity": severity}
+    if title:
+        payload["title"] = title
+    if description:
+        payload["description"] = description
+    return payload
+
+
 class AcpError(RuntimeError):
     """A request the agent answered with an error: its `code` and what it said. With
     AUTH_REQUIRED the agent wants its user signed in first (host.agent_sign_in does that
@@ -167,6 +189,7 @@ class AcpSession(Session):
         self.stopping = False
         self.next_prompt = None
         self.reply_chunks = []
+        self._pending_updates = {}
         self.tools = {}
         self.cancel_timer = None
         self.restore = restore
@@ -202,8 +225,7 @@ class AcpSession(Session):
             self.peer = Peer(self.argv, self.cwd, self.receive, self.disconnected, self.environment)
             self.peer.start()
         answer = self.peer.request("initialize", {"protocolVersion": 1,
-                                                "clientCapabilities": {"elicitation": {"form": {}},
-                                                                       "_meta": {"parameterizedModelPicker": True}},
+                                                "clientCapabilities": client_capabilities(),
                                                 "clientInfo": {"name": "the-harness", "version": "1"}}).result(20)
         if answer.get("protocolVersion") != 1:
             raise ValueError("the agent did not negotiate ACP v1")
@@ -253,6 +275,9 @@ class AcpSession(Session):
                 return
             self.external_id = identifier
             self.session_metadata["external_id"] = self.external_id
+            for pending in self._pending_updates.pop(identifier, ()):
+                self.update(pending)
+            self._pending_updates.clear()
             if self.replay is not None:
                 self._merge_replay()
                 self.replay = None
@@ -466,9 +491,15 @@ class AcpSession(Session):
         method, params = message["method"], message.get("params") or {}
         identifier = message.get("id")
         with self.lock:
-            if method == "session/update" and identifier is None and params.get("sessionId") == self.external_id:
+            if method == "session/update" and identifier is None:
                 if not self.ended:
-                    self.update(params.get("update") or {})
+                    sid = params.get("sessionId")
+                    if sid == self.external_id:
+                        self.update(params.get("update") or {})
+                    elif self.external_id is None and isinstance(sid, str) and sid:
+                        buf = self._pending_updates.setdefault(sid, [])
+                        if len(buf) < 64:
+                            buf.append(params.get("update") or {})
             elif method == "session/request_permission" and identifier is not None:
                 self._permission(identifier, params)
             elif method == "elicitation/create" and identifier is not None:
@@ -603,6 +634,12 @@ class AcpSession(Session):
         elif kind == "plan":
             self.trace.emit("plan", steps=[{"step": item.get("content"), "done": item.get("status") == "completed"}
                                           for item in value.get("entries") or []])
+        elif kind == "notice":
+            self.trace.emit(
+                "external_notice",
+                **format_acp_notice(value),
+                **({"replay": True} if self.replay is not None else {}),
+            )
         elif kind in ("current_mode_update", "session_info_update"):
             self.trace.emit("external_update", update=value)
 

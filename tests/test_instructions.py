@@ -67,3 +67,16 @@ class InstructionFilesTests(unittest.TestCase):
         found = instructions.nested(self.repo, "pkg/sub/main.py", {}, told)
         self.assertEqual([item.text for item in found], ["sub rule"])
         self.assertEqual(instructions.nested(self.repo, "pkg/sub/other.py", {}, told), [])
+
+    def test_defaults_match_settings_schema_ssot(self):
+        from harness import settings
+
+        schema_inst = settings.SCHEMA["instructions"]
+        self.assertEqual(set(instructions.DEFAULTS.keys()), set(schema_inst.keys()))
+        for key, default in instructions.DEFAULTS.items():
+            self.assertEqual(
+                default,
+                schema_inst[key][0],
+                f"instructions.DEFAULTS[{key!r}] ({default!r}) drifted from settings.SCHEMA ({schema_inst[key][0]!r})",
+            )
+
