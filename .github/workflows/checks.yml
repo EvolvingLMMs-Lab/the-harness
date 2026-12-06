@@ -26,6 +26,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Install core and linter
         run: python -m pip install -e . ruff==0.14.4
       - name: Lint Python syntax and control flow
@@ -48,6 +51,8 @@ jobs:
           python -m unittest discover -s tests -p test_cli_prepare.py
       - name: Test change notes and releases
         run: python -m unittest discover -s tests -p test_release_notes.py
+      - name: Test desktop app frontend JS
+        run: node --test packages/app/ui/static/js/*.test.mjs
       - name: Versions change only in a release; a code change comes with a change note
         if: github.event_name == 'pull_request'
         env:
