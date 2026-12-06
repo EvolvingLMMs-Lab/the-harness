@@ -1156,9 +1156,14 @@ class Learning:
                 if not entry.get("waiting") and not (self.identity.library / entry["file"]).exists():
                     continue  # archived (listed below) or removed
                 origin = read(self.skills_root / name / "origin.json", {}, recover=True)
+                has_program = (self.skills_root / name / "program.py").exists()
+                has_skill_md = (self.skills_root / name / "SKILL.md").exists()
+                instructions_only = (not has_program) and has_skill_md
+                kind = "program" if has_program else (origin.get("kind") or ("behavior" if has_skill_md else "program"))
                 rows[name] = {"name": name, "description": entry.get("summary"), "evidence": _level(entry),
                               "uses": entry.get("uses", 0), "success_rate": entry.get("success_rate"),
                               "loaded": entry.get("loaded"), "waiting": entry.get("waiting"), "file": entry["file"],
+                              "instructions_only": instructions_only, "kind": kind,
                               "source": origin or {"source": entry.get("origin")}, "archived": False}
         for folder in sorted(self.skills_root.iterdir()) if self.skills_root.is_dir() else ():
             if folder.name in rows or not (folder / "SKILL.md").exists():
@@ -1168,6 +1173,7 @@ class Learning:
             except ValueError:
                 continue
             origin = read(folder / "origin.json", {}, recover=True)
+            has_program = (folder / "program.py").exists()
             rows[folder.name] = {
                 "name": folder.name,
                 "description": parsed["description"],
@@ -1175,8 +1181,8 @@ class Learning:
                 "uses": int(origin.get("uses") or 0),
                 "success_rate": None,
                 "loaded": self.mode() != "off",
-                "instructions_only": not (folder / "program.py").exists(),
-                "kind": origin.get("kind") or ("behavior" if not (folder / "program.py").exists() else "program"),
+                "instructions_only": not has_program,
+                "kind": "program" if has_program else (origin.get("kind") or "behavior"),
                 "source": origin,
                 "archived": False,
             }
@@ -2133,8 +2139,9 @@ class Learning:
                 ):
                     acp_dream_scheduled = True
         receipt = mem_result.get("receipt") or {"merged": [], "moved": [], "archived": [], "summary": "no changes"}
+        skills_map = {r["name"]: r for r in self.skills()}
         result = {"merged": merged, "archived": archived, "promoted": promoted,
-                  "tree_audit": self.life.tree.audit(), "memory": mem_result,
+                  "tree_audit": self.life.tree.audit(skills=skills_map), "memory": mem_result,
                   "memory_receipt": receipt,
                   "topology": topo_result,
                   "compiled_nodes": compiled.get("compiled") or []}

@@ -18,7 +18,7 @@ from typing import Any
 
 from harness.sdk import atomic_write
 from . import places as places_module
-from .reactions import EVIDENCE_RANK, FACTS, holds, holds_tri
+from .reactions import EVIDENCE_RANK, FACTS, holds, holds_tri, is_executable_skill_row
 
 DECISION_TRACE_MAX = 200
 REPLAY_MIN_PRECISION = 0.80
@@ -1058,12 +1058,18 @@ class PolicyCompiler:
             for n in self.life.tree.data.get("nodes", ())
             if n.get("invariant") == "soft" and n.get("name") not in SEED_NODE_NAMES
         ]
-        skills_by_name = {r["name"]: r for r in self.life.learning.skills() if not r.get("archived")}
+        skills_by_name = {
+            r["name"]: r
+            for r in self.life.learning.skills()
+            if is_executable_skill_row(r)
+        }
         compiled: list[str] = []
         rejected: list[dict[str, Any]] = []
         before_target = "paced_own" if self.life.tree.node("paced_own") is not None else None
 
         for (place_id, ev_kind), rows in sorted(groups.items(), key=lambda kv: (str(kv[0][0] or ""), kv[0][1])):
+            if self._internal(ev_kind, rows):
+                continue
             when: dict[str, Any] = {"event": ev_kind}
             if place_id:
                 when["place"] = place_id

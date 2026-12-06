@@ -182,6 +182,20 @@ PROMOTE_USES, PROMOTE_RATE = 1, 0.8
 # known and fewer than DEMOTE_RATE of them succeeded.
 DEMOTE_USES, DEMOTE_RATE, RECENT_OUTCOMES = 3, 0.25, 10
 
+
+def is_executable_skill_row(srow: dict[str, Any] | None) -> bool:
+    """True when `srow` represents a live, non-archived executable program skill
+    (not a `SKILL.md`-only behavior without `program.py`)."""
+    if not isinstance(srow, dict) or not srow:
+        return False
+    if srow.get("archived"):
+        return False
+    if srow.get("instructions_only"):
+        return False
+    if str(srow.get("kind") or "program").strip().lower() == "behavior":
+        return False
+    return True
+
 _FACT_OPS = frozenset({
     "is", "not_is", "in", "not_in", "has", "contains", "matches",
     "below", "lte", "above", "gte", "exists",
@@ -2661,9 +2675,9 @@ class Tree:
 
     # ── Externalized Telemetry & Auto-Demotion ──
 
-    def counted(self, name: str, done: bool) -> bool:
+    def counted(self, name: str, done: bool, *, force_demote: bool = False) -> bool:
         """Record execution outcome in `tree-stats.json`; auto-demote failing non-seed soft nodes
-        (`_keeps_failing`) via an explicit Git commit."""
+        (`_keeps_failing`, or immediately when `force_demote=True`) via an explicit Git commit."""
         should_demote = False
         with self._lock:
             node = self.node(name)
@@ -2684,7 +2698,7 @@ class Tree:
                 and name not in SEED_NODE_NAMES
                 and not is_owner
                 and node.get("enabled", True)
-                and self._keeps_failing(name)
+                and (force_demote or self._keeps_failing(name))
             ):
                 should_demote = True
             else:
@@ -2700,7 +2714,7 @@ class Tree:
                 and name not in SEED_NODE_NAMES
                 and (node.get("origin") or {}).get("by") != "owner"
                 and node.get("enabled", True)
-                and self._keeps_failing(name)
+                and (force_demote or self._keeps_failing(name))
             ):
                 st = self._node_stats(name)
                 node["enabled"] = False
@@ -2712,8 +2726,9 @@ class Tree:
             self._save_stats()
         return demoted
 
-    def audit(self) -> dict[str, list[str]]:
-        """Consolidation health audit: promote effective nodes in telemetry and auto-demote failing ones."""
+    def audit(self, *, skills: dict[str, Any] | None = None) -> dict[str, list[str]]:
+        """Consolidation health audit: promote effective nodes in telemetry and auto-demote
+        failing or non-executable skill nodes."""
         promoted, demoted = [], []
         with self._mutation_lock(sync_disk=True):
             demoted_nodes: list[dict[str, Any]] = []
@@ -2728,7 +2743,13 @@ class Tree:
                 done = int(st.get("done") or 0)
                 failed = int(st.get("failed") or 0)
                 total = done + failed
-                if self._keeps_failing(name) and node.get("enabled", True):
+                do = node.get("do")
+                broken_skill = False
+                if skills is not None and isinstance(do, dict) and "skill" in do:
+                    sname = str(do.get("skill") or "")
+                    if not sname.startswith("builtin."):
+                        broken_skill = not is_executable_skill_row(skills.get(sname))
+                if (self._keeps_failing(name) or broken_skill) and node.get("enabled", True):
                     node["enabled"] = False
                     st["evidence"] = "proposed"
                     node["evidence"] = "proposed"
@@ -2736,7 +2757,8 @@ class Tree:
                     demoted_nodes.append(node)
                     stats_changed = True
                 elif (
-                    total >= PROMOTE_USES
+                    not broken_skill
+                    and total >= PROMOTE_USES
                     and done / total >= PROMOTE_RATE
                     and node.get("evidence") in ("proposed", "own_test", "replayed")
                 ):
@@ -2863,6 +2885,19 @@ class Tree:
             return parent, (prev_order + named_order) / 2.0
         return parent, (max(float(s["order"]) for s in sibs) + 10.0) if sibs else 100.0
 
+    def _check_executable_skill_do(self, do: dict | None, *, skills=None) -> None:
+        if not (isinstance(do, dict) and "skill" in do) or skills is None:
+            return
+        sname = do["skill"]
+        if sname.startswith("builtin."):
+            return
+        srow = skills.get(sname)
+        if srow and not srow.get("archived") and not is_executable_skill_row(srow):
+            raise ValueError(
+                f"skill {sname!r} is an instruction-only behavior (no program.py) and cannot run as a "
+                "0-LLM tree skill; mount its context via do={'inject': ...} or invoke it manually via run_skill"
+            )
+
     def _check_own_skill_and_leaf(self, when: dict, do: dict | None, *, kind: str, skills=None) -> None:
         is_container = kind in ("selector", "sequence", "parallel") or (do is None and is_situation(when))
         if not do and not is_container:
@@ -2878,6 +2913,7 @@ class Tree:
                 srow = skills.get(sname)
                 if not srow or srow.get("archived"):
                     raise ValueError(f"skill {sname!r} does not exist or is archived")
+                self._check_executable_skill_do(do, skills=skills)
                 ev_level = srow.get("evidence", "proposed")
                 if EVIDENCE_RANK.get(ev_level, 0) < EVIDENCE_RANK["own_test"]:
                     raise ValueError(f"skill {sname!r} has not passed own_test")
@@ -2940,6 +2976,8 @@ class Tree:
                         raise ValueError(f"batch ops[{idx}]: parallel policy must be one of {', '.join(PARALLEL_POLICIES)}")
                 if authority == "own":
                     self._check_own_skill_and_leaf(checked_when, checked_do, kind=eff_kind, skills=skills)
+                elif skills is not None:
+                    self._check_executable_skill_do(checked_do, skills=skills)
                 self._check_inject_memory_ambiguity(checked_do, private=True)
                 eff_parent, eff_order = self._resolve_parent_and_order(
                     parent=sub_parent,
@@ -3057,6 +3095,8 @@ class Tree:
                     updated["do"] = check_answer(spec["do"])
                 if authority == "own":
                     self._check_own_skill_and_leaf(updated["when"], updated.get("do"), kind=updated["kind"], skills=skills)
+                elif skills is not None:
+                    self._check_executable_skill_do(updated.get("do"), skills=skills)
                 if "do" in spec:
                     self._check_inject_memory_ambiguity(updated.get("do"), private=True)
                 proposed[sub_name] = updated
@@ -3090,6 +3130,8 @@ class Tree:
                 if node is None:
                     raise ValueError(f"batch ops[{idx}]: no node {sub_name!r}")
                 _guard_existing(node, sub_op)
+                if sub_op == "enable" and skills is not None:
+                    self._check_executable_skill_do(node.get("do"), skills=skills)
                 updated = _canonical_node_payload(node)
                 updated["enabled"] = (sub_op == "enable")
                 proposed[sub_name] = updated
@@ -3213,6 +3255,8 @@ class Tree:
                     eff_kind = "selector" if is_situation(checked_when) else "leaf"
                 if authority == "own":
                     self._check_own_skill_and_leaf(checked_when, checked_do, kind=eff_kind, skills=skills)
+                elif skills is not None:
+                    self._check_executable_skill_do(checked_do, skills=skills)
                 self._check_inject_memory_ambiguity(checked_do, private=True)
                 node_origin = dict(origin) if isinstance(origin, dict) else {}
                 if authority == "owner" and "by" not in node_origin:
@@ -3245,6 +3289,8 @@ class Tree:
                 new_kind = kind or existing.get("kind") or _infer_kind(existing)
                 if authority == "own":
                     self._check_own_skill_and_leaf(new_when, new_do, kind=new_kind, skills=skills)
+                elif skills is not None:
+                    self._check_executable_skill_do(new_do, skills=skills)
                 if do is not None:
                     self._check_inject_memory_ambiguity(new_do, private=True)
                 return self.edit(
@@ -3262,6 +3308,8 @@ class Tree:
             if op == "move":
                 return self.move(name, parent=eff_parent, before=before, after=after, order=order, authority=authority)
             if op in ("enable", "disable"):
+                if op == "enable" and skills is not None:
+                    self._check_executable_skill_do(existing.get("do"), skills=skills)
                 return self.enable(name, op == "enable", authority=authority)
             if op == "remove":
                 self.remove(name, authority=authority)

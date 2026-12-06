@@ -63,7 +63,7 @@ from datetime import date as Date, datetime
 from . import channels as channels_module
 from . import places as places_module
 from .chats import MAIN, Chats, _format_elapsed, outcome_fields
-from .reactions import FACTS, PRIVATE_CONTEXT_PROVIDERS, Tree, extract_matched_condition
+from .reactions import FACTS, PRIVATE_CONTEXT_PROVIDERS, Tree, extract_matched_condition, is_executable_skill_row
 from harness.sdk import authority as safety
 from .approvals import Approvals, parse as parse_code
 from .calendar import Calendar, iso as calendar_iso
@@ -3909,12 +3909,13 @@ class Life:
                 return False
             outcome = runner(chat, answer["skill"], answer.get("args") or {}, event, taken)
             ok = (outcome or {}).get("end") == "done"
+            force_demote = bool((outcome or {}).get("_permanent_skill_error"))
             if ok and isinstance(event, dict) and event.get("seq") is not None:
                 rows = self.waiting.get(chat)
                 if rows:
                     self.waiting[chat] = [e for e in rows if e.get("seq") != event.get("seq")]
                     self._persist()
-            demoted = self.tree.counted(taken["node"], ok)
+            demoted = self.tree.counted(taken["node"], ok, force_demote=force_demote)
             if demoted:
                 self.chats.record(chat, "learned", kind="reaction", name=taken["node"], evidence="demoted")
             return ok
@@ -10617,7 +10618,7 @@ class Life:
             "observed_events": observed_events,
             "valid_skills": sorted(
                 str(s["name"]) for s in self.learning.skills()
-                if not s.get("archived") and s.get("name")
+                if is_executable_skill_row(s) and s.get("name")
             ),
             "valid_facts": list(FACTS),
             "parent_nodes": self.tree.parent_nodes(),
@@ -11337,8 +11338,10 @@ class Life:
         executed = False
         elapsed = 0.0
         escalate_reason = None
+        permanent_missing_program = False
         if row is None or row.get("archived") or not program_path.exists():
             outcome = {"end": "refused", "reason": f"no skill {name!r} with a program"}
+            permanent_missing_program = not is_manual
         elif kind == "ssh":
             outcome = {"end": "refused", "reason": "local skill programs cannot execute directly inside a remote SSH workspace"}
         elif place is not None and place_policy == "off":
@@ -11511,6 +11514,8 @@ class Life:
                 "situated_context": assembled["rendered"],
                 **({"context_nodes": assembled["nodes"]} if assembled.get("nodes") else {}),
             }
+        if permanent_missing_program and isinstance(outcome, dict):
+            return {**outcome, "_permanent_skill_error": True}
         return outcome
 
     def _read_skill_action(self, chat, request) -> dict:
