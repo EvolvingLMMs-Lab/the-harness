@@ -282,9 +282,83 @@ export function isMessageRecord(r) {
     return false
 }
 
+function asResultObject(value) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    if (typeof value !== 'string') return null
+    const text = value.trim()
+    if (!text.startsWith('{')) return null
+    try {
+        const parsed = JSON.parse(text)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch {
+        return null
+    }
+}
+
+function queuedHandoffPayload(result) {
+    const top = asResultObject(result)
+    if (!top) return null
+    const direct = queuedHandoffFields(top)
+    if (direct) return direct
+    return top.value !== undefined ? queuedHandoffFields(asResultObject(top.value)) : null
+}
+
+function queuedHandoffFields(obj) {
+    if (!obj) return null
+    const id = String(obj.action_id || '').trim()
+    if (!id) return null
+    if (obj.delivery_status === 'queued' || obj.status === 'queued_for_room_seat') return obj
+    return null
+}
+
+function handoffSeq(rec) {
+    const n = Number(rec && rec.seq)
+    return Number.isFinite(n) ? n : -Infinity
+}
+
+function indexHandoffReceipts(records) {
+    const map = new Map()
+    for (const rec of records || []) {
+        if (!rec || rec.event !== 'handoff_status') continue
+        const id = String(rec.action_id || '').trim()
+        if (!id) continue
+        const prev = map.get(id)
+        if (!prev || handoffSeq(rec) >= handoffSeq(prev)) map.set(id, rec)
+    }
+    return map
+}
+
+function roomSlug(value) {
+    return String(value || '').trim().replace(/^#/, '').toLowerCase()
+}
+
+function handoffReceiptCard(queued, receipt) {
+    const id = esc(String(queued.action_id || '').trim())
+    const status = receipt ? String(receipt.status || '') : ''
+    let title
+    const bits = []
+    if (status === 'delivered') {
+        title = tt('已落房', 'Delivered')
+        const stamp = when(receipt.resolved_at)
+        if (stamp) bits.push(stamp)
+        const msg = String(receipt.msg_id || '').trim()
+        if (msg) bits.push(msg)
+    } else if (status === 'skipped' || status === 'invalidated') {
+        title = tt('房间席已审未发', 'Reviewed, not sent')
+    } else {
+        title = tt('排队中', 'Queued')
+    }
+    const landed = roomSlug(receipt && receipt.room)
+    if (landed && landed !== roomSlug(queued.room)) bits.push(`#${landed}`)
+    const detail = bits.length ? `<p>${esc(bits.join(' · '))}</p>` : ''
+    return `<div class="handoff-receipt" data-action-id="${id}"><div class="ah"><b>${esc(title)}</b></div>${detail}</div>`
+}
+
 // Pure single-source-of-truth projection from chat records + live state -> typed feed rows + single active phase
 // (Plan B / T3 Code model: when an activity group is open and busy, its header owns the ONLY spinner in the feed).
 export function deriveFeedModel(records, ctx = {}) {
+    const handoffByAction = indexHandoffReceipts(records)
+    ctx = { ...ctx, handoffByAction }
     const out = [], approvals = new Map(), childCards = new Map()
     const pendingArtifacts = new Map()
     let group = null // the run of actions being gathered
@@ -376,6 +450,7 @@ export function deriveFeedModel(records, ctx = {}) {
         const r = records[ri]
         const ev = r.event
         if (HIDDEN.has(ev)) continue
+        if (ev === 'handoff_status') continue
         if (ev === 'action') {
             if (r.verb === 'task') {
                 settleSynthetic()
@@ -1412,6 +1487,10 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
             ? renderLiveStep(liveStep, now, { spin: false })
             : (liveReasoning && showLiveThought ? renderLiveThoughtRow(liveReasoning) : ''))
         : ''
+    const queuedHandoff = queuedHandoffPayload(a.result)
+    const handoffHtml = queuedHandoff
+        ? handoffReceiptCard(queuedHandoff, ctx.handoffByAction && ctx.handoffByAction.get(String(queuedHandoff.action_id || '').trim()))
+        : ''
     const hasInput = given !== undefined && given !== null && given !== ''
     const stepHeading = (!a.synthetic || hasInput)
         ? `<div class="dk">${esc(tt(`执行步骤 (${grouped.length})`, `Steps (${grouped.length})`))}</div>`
@@ -1423,7 +1502,7 @@ function action(a, dk = '', liveInfo = null, now = null, ctx = {}) {
         hasInput ? `<div class="dk">${esc(tt('输入', 'Input'))}</div><pre>${esc(pretty(given))}</pre>` : '',
         stepLog,
         a.reason ? `<div class="dk">${esc(tt('结果', 'Outcome'))}</div><pre>${esc(pretty(a.reason))}</pre>` : '',
-        a.result !== undefined && a.result !== null ? `<div class="dk">${esc(tt('输出', 'Output'))}</div><pre>${esc(pretty(a.result))}</pre>` : '',
+        handoffHtml || (a.result !== undefined && a.result !== null ? `<div class="dk">${esc(tt('输出', 'Output'))}</div><pre>${esc(pretty(a.result))}</pre>` : ''),
         a.run ? `<div class="dk">${esc(tt('任务', 'Task'))}</div><pre>${esc(a.run)}</pre>` : '',
     ].join('')
     const dur = a.end && a.stop && a.start ? seconds(a.stop - a.start) : ''

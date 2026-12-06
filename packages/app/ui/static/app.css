@@ -339,6 +339,10 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .acts .ad { margin: 2px 0 6px 19px; padding-left: 10px; border-left: 1px solid var(--ar-line); }
 .acts .dk { margin-top: 6px; font: 500 10.5px var(--ar-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ar-dim); }
 .acts pre { margin: 2px 0 0; padding: 6px 8px; max-height: 260px; overflow: auto; background: var(--ar-surface); color: var(--ar-fg); font: 400 12px/1.5 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.acts .handoff-receipt { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--ar-line); border-radius: var(--r-md, 10px); background: var(--ar-surface); }
+.acts .handoff-receipt .ah { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.acts .handoff-receipt b { font: 500 13px var(--ar-body); color: var(--ar-fg); }
+.acts .handoff-receipt p { margin: 4px 0 0; color: var(--ar-muted); font: 400 12px/1.45 var(--ar-mono); overflow-wrap: anywhere; }
 /* cards: approvals, failed turns, the limit, the summary */
 .pe.card { padding: 10px 14px; border: 1px solid var(--ar-line); background: var(--ar-surface); font-size: 14px; }
 .pe.card .ah { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }

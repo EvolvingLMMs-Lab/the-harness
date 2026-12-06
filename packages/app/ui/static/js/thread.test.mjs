@@ -1874,3 +1874,82 @@ test('python action preview skips boilerplate imports and path assignments to su
         setLanguage(prevLang)
     }
 })
+
+test('handoff receipt replaces the queued output in place and does not add a bubble', () => {
+    const prevLang = language()
+    setLanguage('zh')
+    try {
+        const queued = {
+            ok: true,
+            action_id: '#handoff-abc',
+            room: 'ghost-in-the-shell',
+            status: 'queued_for_room_seat',
+            delivery_status: 'queued',
+            message: 'Handed off to your #ghost-in-the-shell room seat',
+        }
+        const base = [
+            { seq: 1, event: 'action', verb: 'commons', args: { op: 'send', room: 'ghost-in-the-shell' }, time: 100 },
+            { seq: 2, event: 'outcome', verb: 'commons', end: 'done', result: queued, time: 101 },
+        ]
+        assert.equal(isMessageRecord({ seq: 3, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered' }), false)
+
+        const queuedRows = rows(base, { name: 'Harness' })
+        assert.equal(queuedRows.length, 1)
+        assert.match(queuedRows[0], /data-action-id="#handoff-abc"/)
+        assert.match(queuedRows[0], /排队中/)
+        assert.doesNotMatch(queuedRows[0], /queued_for_room_seat/)
+        assert.doesNotMatch(queuedRows[0], /Handed off/)
+        assert.equal((queuedRows[0].match(/data-action-id=/g) || []).length, 1)
+
+        const asString = rows([
+            base[0],
+            { ...base[1], result: JSON.stringify(queued) },
+        ], { name: 'Harness' })
+        assert.match(asString[0], /排队中/)
+        assert.match(asString[0], /data-action-id="#handoff-abc"/)
+
+        const wrapped = rows([
+            base[0],
+            { ...base[1], result: { value: JSON.stringify(queued) } },
+        ], { name: 'Harness' })
+        assert.match(wrapped[0], /data-action-id="#handoff-abc"/)
+
+        const delivered = rows([
+            ...base,
+            { seq: 4, event: 'handoff_status', action_id: '#handoff-abc', status: 'skipped', resolved_at: 1600000000 },
+            { seq: 9, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered', resolved_at: 1600000100, msg_id: 'm-new' },
+            { seq: 3, event: 'handoff_status', action_id: '#handoff-other', status: 'skipped' },
+        ], { name: 'Harness' })
+        assert.equal(delivered.length, 1)
+        assert.match(delivered[0], /已落房/)
+        assert.match(delivered[0], /m-new/)
+        assert.doesNotMatch(delivered[0], /房间席已审未发/)
+        assert.doesNotMatch(delivered[0], /#ghost-in-the-shell/)
+        assert.equal((delivered[0].match(/data-action-id=/g) || []).length, 1)
+        assert.doesNotMatch(delivered[0], /class="pe say/)
+
+        const moved = rows([
+            ...base,
+            { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'delivered', resolved_at: 1600000100, msg_id: 'm-room', room: 'design' },
+        ], { name: 'Harness' })
+        assert.match(moved[0], /#design/)
+        assert.match(moved[0], /m-room/)
+
+        const skipped = rows([
+            ...base,
+            { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'invalidated', reason: 'auth_rev', resolved_at: 1600000100 },
+        ], { name: 'Harness' })
+        assert.match(skipped[0], /房间席已审未发/)
+        assert.doesNotMatch(skipped[0], /auth_rev/)
+        assert.doesNotMatch(skipped[0], /已落房/)
+
+        const other = rows([
+            { seq: 1, event: 'action', verb: 'commons', args: { op: 'rooms' }, time: 100 },
+            { seq: 2, event: 'outcome', verb: 'commons', end: 'done', result: { ok: true, rooms: ['lounge'] }, time: 101 },
+        ], { name: 'Harness' })
+        assert.match(other[0], /<pre>/)
+        assert.doesNotMatch(other[0], /handoff-receipt/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})
