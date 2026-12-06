@@ -105,3 +105,59 @@
   @keyframes how-down{0%{top:0;opacity:0}12%{opacity:1}88%{opacity:1}100%{top:calc(100% - 7px);opacity:0}}
   .gb-b .head{flex-direction:column;align-items:start}
 }
+
+/* Between the two statements: one day of Ghost Bot in four tabs over the app's own window
+   (b/life.js; the app pages are film/app/, taken from the app by film-capture). */
+.gb-b .life-mid{padding-block:8px 24px}
+.life-mid{--dim:rgba(15,23,42,.07);--dim2:rgba(15,23,42,.13)}
+[data-theme="dark"] .life-mid{--dim:rgba(0,0,0,.26);--dim2:rgba(0,0,0,.38)}
+.life-mid .lm-tabs{display:flex;border-bottom:1px solid var(--ar-line);margin-bottom:20px}
+.life-mid .lm-tabs button{flex:1;font:500 14px var(--ar-display);color:var(--ar-muted);background:none;border:0;padding:14px 8px 12px;cursor:pointer;position:relative;text-align:left}
+.life-mid .lm-tabs button small{display:block;font:11px var(--ar-mono);letter-spacing:.06em;margin-bottom:4px}
+.life-mid .lm-tabs button.on{color:var(--ar-fg)}
+.life-mid .lm-tabs button.on small{color:var(--ar-accent)}
+.life-mid .lm-tabs button:after{content:"";position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--ar-accent)}
+.life-mid .lm-tabs button.on:after{animation:lm-fill var(--hold,7s) linear forwards}
+.life-mid .lm-tabs.paused button.on:after{animation:none;width:100%}
+@keyframes lm-fill{to{width:100%}}
+/* all four texts sit in one grid cell, so the block is always as tall as the tallest one */
+.life-mid .lm-stack{display:grid;margin-bottom:20px}
+.life-mid .lm-copy{grid-area:1/1;display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:8px 36px;align-items:start;opacity:0;visibility:hidden;transition:opacity .35s,visibility 0s .35s}
+.life-mid .lm-copy.on{opacity:1;visibility:visible;transition:opacity .35s .1s,visibility 0s}
+.life-mid .lm-copy h2{font:500 clamp(19px,1.6vw,23px)/1.25 var(--ar-display);letter-spacing:-.02em;margin:0;color:var(--ar-fg)}
+.life-mid .lm-copy h2 em{font-style:normal;color:var(--ar-accent)}
+.life-mid .lm-copy p{font-size:14px;line-height:1.55;color:var(--ar-muted);margin:0}
+.life-mid .lm-copy p code{font:12.5px var(--ar-mono);color:var(--ar-fg)}
+.life-mid .lm-stats{display:flex;flex-wrap:wrap;margin-top:8px;gap:22px;align-items:baseline}
+.life-mid .lm-stats div{display:flex;gap:7px;align-items:baseline}
+.life-mid .lm-stats b{font:600 20px/1 var(--ar-display);color:var(--ar-fg)}
+.life-mid .lm-stats span{font:11px/1.4 var(--ar-mono);color:var(--ar-muted);text-transform:uppercase;letter-spacing:.06em}
+/* the app window: the whole real app, never cropped; one soft spotlight on what matters */
+.life-mid .lm-win{max-width:min(880px,calc(60vh * 1200 / 752));margin:0 auto}
+.life-mid .lm-shot{position:relative;aspect-ratio:1200/752;overflow:hidden;border-radius:12px;background:var(--ar-surface);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--ar-fg) 12%,transparent),0 2px 4px rgba(15,23,42,.06),0 24px 60px -18px rgba(15,23,42,.38)}
+.life-mid .lm-shot iframe{position:absolute;left:0;top:0;width:1200px;height:752px;border:0;transform-origin:0 0;opacity:0;pointer-events:none}
+.life-mid .lm-shot iframe.on{opacity:1}
+.life-mid .lm-shot iframe,.life-mid .lm-chrome{transition:opacity .28s ease,transform .7s cubic-bezier(.65,0,.35,1)}
+/* the app's own title bar and sidebar sit back a step; the story area keeps its real brightness */
+.life-mid .lm-chrome{position:absolute;left:0;top:0;width:1200px;height:752px;transform-origin:0 0;z-index:1;pointer-events:none}
+.life-mid .lm-chrome i{position:absolute;background:var(--dim)}
+.life-mid .lm-spot{position:absolute;z-index:2;pointer-events:none;border-radius:10px;opacity:0;
+  box-shadow:0 0 0 2px var(--ar-accent),0 0 0 6px color-mix(in srgb,var(--ar-accent) 14%,transparent),0 14px 34px -12px rgba(15,23,42,.28);
+  transition:left .7s cubic-bezier(.65,0,.35,1),top .7s cubic-bezier(.65,0,.35,1),width .7s cubic-bezier(.65,0,.35,1),height .7s cubic-bezier(.65,0,.35,1),opacity .35s}
+[data-theme="dark"] .life-mid .lm-spot{box-shadow:0 0 0 2px var(--ar-accent),0 0 0 200vmax rgba(8,12,22,.18)}
+.life-mid .lm-spot.on{opacity:1}
+.life-mid .lm-under{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:12px;font:12px var(--ar-mono);color:var(--ar-muted)}
+.life-mid .lm-under b{font-weight:500;color:var(--ar-fg);margin-right:10px}
+.life-mid .lm-dots{display:flex;gap:6px}
+.life-mid .lm-dots i{width:18px;height:3px;border-radius:2px;background:var(--ar-line);transition:background .3s}
+.life-mid .lm-dots i.on{background:var(--ar-accent)}
+@media (max-width:860px){.life-mid .lm-copy{grid-template-columns:1fr}.life-mid .lm-shot{border-radius:8px}.life-mid .lm-tabs button{font-size:12px}}
+/* phones: keep the app's text readable; the window keeps a 340px height and pans to the box */
+@media (max-width:640px){
+  .life-mid .lm-shot{aspect-ratio:auto;height:340px}
+  .life-mid .lm-win{max-width:none}
+  .life-mid .lm-tabs button{font-size:0;padding:12px 4px 10px}
+  .life-mid .lm-tabs button small{font-size:11px;margin:0}
+  .life-mid .lm-under{align-items:flex-start;min-height:3.2em}
+}
