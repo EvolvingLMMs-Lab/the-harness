@@ -35,13 +35,17 @@ from typing import Any
 
 from harness.sdk import Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
+from .acp import AcpError
 from .acp_runtime import (
     PEERS,
     SharedAcpPeer,
     configure_session,
     extract_context_window,
     extract_model_and_effort,
+    merge_session_meta,
     resume_method,
+    system_prompt_channel,
+    system_prompt_session_fields,
 )
 from .tool_bridge import ConnectorBridgeServer, HostToolServer, session_meta
 
@@ -410,6 +414,7 @@ class AcpConversationRun:
         self._restricted_codex_auth_path: Path | None = None
         self._session_id: str | None = None
         self._resumed_remote = False
+        self._system_prompt_delivery: str | None = None
         self._context_sent: str = ""
         self._turn_context_sent: str = ""
         self._turn_context_body_sent: str = ""
@@ -1316,6 +1321,69 @@ class AcpConversationRun:
                     seen.add(name)
         return specs
 
+    def _resolve_static_context(self) -> str:
+        """Resolve static session-level identity/workspace framing (`workspace_note` + `system_extra`)."""
+        ctx = ""
+        if callable(self.system_extra):
+            try:
+                ctx = str(self.system_extra() or "").strip()
+            except Exception:
+                ctx = ""
+        return "\n\n".join(part for part in (self.workspace_note, ctx) if part).strip()
+
+    def _is_isolated_managed_cwd(self) -> bool:
+        """True ONLY when `self.cwd` is a Harness-owned isolated per-session directory
+        (never a user-connected project folder or git repository)."""
+        if str(self.workspace_kind or "none") == "project":
+            return False
+        try:
+            cwd_res = self.cwd.resolve()
+            dir_res = self.directory.resolve()
+        except OSError:
+            return False
+        if not cwd_res.is_relative_to(dir_res):
+            return False
+        if (cwd_res / ".git").exists():
+            return False
+        return True
+
+    def _is_gemini_agent(self) -> bool:
+        """True when this ACP run targets Gemini CLI (which defaults to GEMINI.md unless
+        `.gemini/settings.json` points `context.fileName` to the unified `AGENTS.md`)."""
+        if "gemini" in str(self.agent or "").lower():
+            return True
+        return any("gemini" in Path(part).name.lower() for part in (self.argv or ())[:2])
+
+    def _sync_isolated_agents_md(self, ctx: str) -> bool:
+        """Write unified `AGENTS.md` SSOT into a Harness-managed isolated session `cwd`.
+        NEVER called for user project folders. For Gemini CLI, also configures
+        `.gemini/settings.json` -> `context.fileName = 'AGENTS.md'` (no separate GEMINI.md)."""
+        clean = str(ctx or "").strip()
+        if not clean or not self._is_isolated_managed_cwd():
+            return False
+        try:
+            self.cwd.mkdir(parents=True, exist_ok=True)
+            atomic_write(self.cwd / "AGENTS.md", clean + "\n")
+            if self._is_gemini_agent():
+                settings_dir = self.cwd / ".gemini"
+                settings_dir.mkdir(parents=True, exist_ok=True)
+                settings_path = settings_dir / "settings.json"
+                data: dict[str, Any] = {}
+                if settings_path.is_file():
+                    try:
+                        parsed = json.loads(settings_path.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict):
+                            data = dict(parsed)
+                    except (OSError, ValueError):
+                        data = {}
+                context_cfg = dict(data.get("context") or {}) if isinstance(data.get("context"), dict) else {}
+                context_cfg["fileName"] = "AGENTS.md"
+                data["context"] = context_cfg
+                atomic_write(settings_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            return True
+        except OSError:
+            return False
+
     def _open_session(self) -> tuple[bool, Any]:
         if self._tool_server is not None:
             self._tool_server.close()
@@ -1363,6 +1431,17 @@ class AcpConversationRun:
             )
         mcp_servers = self._mcp_server_specs()
         session_meta = self._session_meta()
+        static_ctx = self._resolve_static_context()
+        sp_channel = system_prompt_channel(shared.capabilities) if static_ctx else None
+        sp_params, sp_meta = system_prompt_session_fields(sp_channel, static_ctx)
+        effective_meta = merge_session_meta(session_meta, sp_meta)
+        self._system_prompt_delivery = None
+
+        # Tier 2 (unified AGENTS.md SSOT in Harness-managed isolated cwd ONLY) when the
+        # adapter does not advertise protocol-native systemPrompt (Cursor, Gemini CLI).
+        tier2_synced = False
+        if static_ctx and sp_channel is None and self._is_isolated_managed_cwd():
+            tier2_synced = self._sync_isolated_agents_md(static_ctx)
 
         resumed = False
         session_answer: dict = {}
@@ -1399,7 +1478,8 @@ class AcpConversationRun:
                         "sessionId": saved_sid,
                         "cwd": str(self.cwd),
                         "mcpServers": mcp_servers,
-                        **({"_meta": session_meta} if session_meta else {}),
+                        **sp_params,
+                        **({"_meta": effective_meta} if effective_meta else {}),
                     },
                 ).result(45)
                 self._session_id = saved_sid
@@ -1426,14 +1506,27 @@ class AcpConversationRun:
                 self._context_used = None
                 self._compaction_baseline_used = None
                 self._compaction_baseline_session_id = None
-            ans = peer.request(
-                "session/new",
-                {
+            new_payload = {
+                "cwd": str(self.cwd),
+                "mcpServers": mcp_servers,
+                **sp_params,
+                **({"_meta": effective_meta} if effective_meta else {}),
+            }
+            try:
+                ans = peer.request("session/new", new_payload).result(60)
+            except AcpError:
+                if not (sp_params or sp_meta):
+                    raise
+                # Adapter rejected protocol-native systemPrompt; degrade cleanly to Tier 2/3.
+                sp_channel = None
+                if static_ctx and self._is_isolated_managed_cwd():
+                    tier2_synced = self._sync_isolated_agents_md(static_ctx)
+                fallback_payload = {
                     "cwd": str(self.cwd),
                     "mcpServers": mcp_servers,
                     **({"_meta": session_meta} if session_meta else {}),
-                },
-            ).result(60)
+                }
+                ans = peer.request("session/new", fallback_payload).result(60)
             self._session_id = str(ans["sessionId"])
             with self._lock:
                 self._compaction_baseline_session_id = self._session_id
@@ -1445,6 +1538,15 @@ class AcpConversationRun:
                 self._compaction_baseline_session_id = self._session_id
                 self._compaction_baseline_used = self._context_used
                 self._configuring_session = True
+
+        if sp_channel is not None and static_ctx:
+            self._system_prompt_delivery = sp_channel
+            self._context_sent = static_ctx
+        elif tier2_synced and static_ctx:
+            self._system_prompt_delivery = "agents_md"
+            self._context_sent = static_ctx
+        else:
+            self._system_prompt_delivery = "prompt"
 
         raw_resumed_options = (
             list(session_answer.get("configOptions") or ())
@@ -1612,24 +1714,25 @@ class AcpConversationRun:
         blocks: list[dict[str, Any]] = []
         prefix_parts: list[str] = []
 
-        # If we fell back to a fresh ACP session while prior messages exist, provide a concise
-        # continuity reference once so the agent has context without overriding its system prompt.
-        if not self._resumed_remote and not self._history_seeded and self.messages:
+        # If we fell back to a fresh ACP session while prior restored messages exist, provide a
+        # concise continuity reference once on the first turn (never re-echoing turn 1 into turn 2).
+        if not self._history_seeded:
             self._history_seeded = True
-            recent = self.messages[-8:]
-            lines = [f"[{m.get('role', 'user')}] {str(m.get('content') or '')[:1500]}" for m in recent]
-            prefix_parts.append("[Earlier conversation reference]\n" + "\n".join(lines))
+            if not self._resumed_remote and self.messages:
+                recent = self.messages[-8:]
+                lines = [f"[{m.get('role', 'user')}] {str(m.get('content') or '')[:1500]}" for m in recent]
+                prefix_parts.append("[Earlier conversation reference]\n" + "\n".join(lines))
 
-        ctx = ""
-        if callable(self.system_extra):
-            try:
-                ctx = str(self.system_extra() or "").strip()
-            except Exception:
-                ctx = ""
-        ctx = "\n\n".join(part for part in (self.workspace_note, ctx) if part)
+        ctx = self._resolve_static_context()
         if ctx and ctx != self._context_sent:
-            self._context_sent = ctx
-            prefix_parts.append("[Reference context]\n" + ctx)
+            if self._system_prompt_delivery == "agents_md" and self._is_isolated_managed_cwd():
+                self._sync_isolated_agents_md(ctx)
+                self._context_sent = ctx
+                if self._is_gemini_agent():
+                    prefix_parts.append(ctx)
+            else:
+                self._context_sent = ctx
+                prefix_parts.append(ctx)
 
         if callable(self.turn_context):
             try:

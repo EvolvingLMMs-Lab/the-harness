@@ -202,6 +202,94 @@ def marks_cache(model: str) -> bool:
     return model.startswith("anthropic/") or "qwen" in model.lower()
 
 
+def supports_mid_conversation_system(provider: str, base_url: str | None, model: str) -> bool:
+    """Whether this provider/model wire protocol accepts chronological ``role: "system"``
+    messages after message #0 (preserving message #0 immutability for KV cache).
+
+    Anthropic Messages, Google Gemini, Gemma, and Mistral strict templates reject
+    mid-conversation ``role: "system"`` and require folding into the adjacent user turn.
+    OpenAI, DeepSeek, xAI/Grok, Qwen, Moonshot/Kimi, Zhipu/GLM, and standard OpenAI-compatible
+    chat servers accept mid-conversation ``role: "system"`` natively.
+    """
+    low_model = str(model or "").strip().lower()
+    low_url = str(base_url or "").strip().lower()
+    if "anthropic.com" in low_url or "googleapis.com" in low_url:
+        return False
+    if low_model.startswith(("anthropic/", "claude", "google/", "gemini", "gemma", "mistral", "mistralai/")):
+        return False
+    if "/claude" in low_model or "/gemini" in low_model or "/gemma" in low_model or "/mistral" in low_model:
+        return False
+    return True
+
+
+def _fold_mid_system_into_user(converted: list[dict], *, has_initial_system: bool) -> list[dict]:
+    """Fold any mid-conversation ``role: "system"`` messages (index > 0 when initial system
+    exists) into the immediately following ``role: "user"`` message, merging consecutive user
+    messages cleanly while keeping message #0 untouched."""
+    start = 1 if (has_initial_system and converted and converted[0].get("role") == "system") else 0
+    out: list[dict] = list(converted[:start])
+    pending_sys: list[str] = []
+
+    def _as_parts(content) -> list[dict]:
+        if isinstance(content, list):
+            return list(content)
+        if isinstance(content, str) and content:
+            return [{"type": "text", "text": content}]
+        return []
+
+    def _prepend_sys_to_user(user_entry: dict, sys_texts: list[str]) -> dict:
+        prefix = "[Current context]\n" + "\n\n".join(sys_texts)
+        content = user_entry.get("content")
+        if isinstance(content, str):
+            text = f"{prefix}\n\n---\n\n{content}" if content else prefix
+            return {**user_entry, "content": text}
+        if isinstance(content, list):
+            return {
+                **user_entry,
+                "content": [{"type": "text", "text": prefix + "\n\n---"}, *content],
+            }
+        return {**user_entry, "content": prefix}
+
+    def _append_user(entry: dict) -> None:
+        if len(out) > start and out[-1].get("role") == "user":
+            prev = out[-1]
+            prev_c, cur_c = prev.get("content"), entry.get("content")
+            if isinstance(prev_c, str) and isinstance(cur_c, str):
+                joined = f"{prev_c}\n\n{cur_c}" if (prev_c and cur_c) else (prev_c or cur_c)
+                out[-1] = {**prev, "content": joined}
+            else:
+                out[-1] = {**prev, "content": [*_as_parts(prev_c), *_as_parts(cur_c)]}
+            return
+        out.append(entry)
+
+    for entry in converted[start:]:
+        role = entry.get("role")
+        if role == "system":
+            content = entry.get("content")
+            if isinstance(content, str):
+                txt = content.strip()
+            elif isinstance(content, list):
+                txt = "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict)).strip()
+            else:
+                txt = ""
+            if txt:
+                pending_sys.append(txt)
+            continue
+        if role == "user":
+            if pending_sys:
+                entry = _prepend_sys_to_user(entry, pending_sys)
+                pending_sys = []
+            _append_user(entry)
+            continue
+        if pending_sys:
+            _append_user({"role": "user", "content": "[Current context]\n" + "\n\n".join(pending_sys)})
+            pending_sys = []
+        out.append(entry)
+    if pending_sys:
+        _append_user({"role": "user", "content": "[Current context]\n" + "\n\n".join(pending_sys)})
+    return out
+
+
 class AgentChoice:
     """An agent chosen where a model is chosen (Claude Code, Codex, any other that speaks ACP).
     It runs its own turns with its own prompt and tools (extensions.py conversation_runner), so
@@ -324,6 +412,8 @@ class ChatModel:
                 if message.get("name"):
                     entry["name"] = message["name"]
             converted.append(entry)
+        if not supports_mid_conversation_system(self.provider, self.base_url, self.model):
+            converted = _fold_mid_system_into_user(converted, has_initial_system=bool(system))
         if (self.provider == "openrouter" or urlsplit(self.url).hostname == "openrouter.ai") and marks_cache(self.model):
             targets = [converted[0]] if system else []
             # Never convert a `role: "tool"` message's string content into list-of-parts

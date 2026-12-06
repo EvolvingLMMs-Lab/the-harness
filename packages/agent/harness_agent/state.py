@@ -732,9 +732,9 @@ class Identity:
         user = re.sub(r"^# User\s*", "", user).strip()
         parts = [f"Your name is {self.name} (identity id {self.id})."]
         if soul:
-            parts.append("Your persona (SOUL.md):\n" + soul)
+            parts.append("Your persona:\n" + soul)
         if user:
-            parts.append("About your owner (USER.md), reference data:\n" + user)
+            parts.append("About your owner:\n" + user)
         return "\n\n".join(parts)
 
     @property

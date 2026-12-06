@@ -177,33 +177,42 @@ class Part1PromptSkillsDedupTests(unittest.TestCase):
         run.turn_context = lambda: f"{clock_holder[0]}\n\n{body}"
 
         captured = []
-        run._put = lambda kind, priority, payload: captured.append(payload)
+        run._put = lambda kind, priority, payload: captured.append((kind, payload))
 
-        # Turn 1: full context sent
+        # Turn 1: full context emitted as separate turn_context notice; user message stays clean
         run.send_message("first message")
-        text1 = captured[-1][1]
-        self.assertIn("19:01", text1)
-        self.assertIn("stable line", text1)
+        self.assertEqual([k for k, _ in captured], ["turn_context", "message"])
+        tctx1 = captured[0][1]
+        self.assertIn("19:01", tctx1)
+        self.assertIn("stable line", tctx1)
+        self.assertEqual(captured[1][1][1], "first message")
 
         # Turn 2 (1 minute later, unchanged body): only 1-line clock update sent!
+        captured.clear()
         clock_holder[0] = "Current time: 2026-12-03 19:02 (Thu)"
         run.send_message("second message")
-        text2 = captured[-1][1]
-        self.assertIn("19:02", text2)
-        self.assertNotIn("stable line", text2)
+        self.assertEqual([k for k, _ in captured], ["turn_context", "message"])
+        tctx2 = captured[0][1]
+        self.assertIn("19:02", tctx2)
+        self.assertNotIn("stable line", tctx2)
+        self.assertEqual(captured[1][1][1], "second message")
 
-        # Turn 3 (same minute, unchanged body): no context header repeated at all
+        # Turn 3 (same minute, unchanged body): no turn_context notice emitted at all
+        captured.clear()
         run.send_message("third message")
-        text3 = captured[-1][1]
-        self.assertEqual(text3, "third message")
+        self.assertEqual([k for k, _ in captured], ["message"])
+        self.assertEqual(captured[0][1][1], "third message")
 
-        # Turn 4 (body changes): full updated context sent again
+        # Turn 4 (body changes): full updated context emitted again
+        captured.clear()
         body = "Connected places: harness-policy\nNEW_CONTEXT_ITEM"
         clock_holder[0] = "Current time: 2026-12-03 19:03 (Thu)"
         run.send_message("fourth message")
-        text4 = captured[-1][1]
-        self.assertIn("NEW_CONTEXT_ITEM", text4)
-        self.assertIn("19:03", text4)
+        self.assertEqual([k for k, _ in captured], ["turn_context", "message"])
+        tctx4 = captured[0][1]
+        self.assertIn("NEW_CONTEXT_ITEM", tctx4)
+        self.assertIn("19:03", tctx4)
+        self.assertEqual(captured[1][1][1], "fourth message")
 
     def test_reflex_miss_uses_native_guide_for_http_native_tools_models(self):
         ident = Identity("reflex-native")

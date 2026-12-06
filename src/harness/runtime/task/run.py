@@ -467,11 +467,12 @@ class TaskRun:
                 # (The roles' calls that judged without it are stale.)
                 self._thoughts.cancel_where(
                     lambda item: item.role in ("verifier", "observer", "vlm", "pointer", "reflection"), "user message")
-            # A new user/wake turn resets the per-turn system freeze and appends dynamic
-            # turn context chronologically onto this turn's input (never mutating message #0).
+            # A new user/wake turn resets the per-turn system freeze and emits dynamic
+            # turn context chronologically as a mid-conversation `role: "system"` message
+            # right before the turn input (never mutating message #0).
             self._frozen_system_extra = None
             self._pending_prefill = str(prefill) if prefill else None
-            model_text = text
+            tctx_block = ""
             if callable(self.turn_context):
                 try:
                     tctx = str(self.turn_context() or "").strip()
@@ -496,17 +497,13 @@ class TaskRun:
                         self._last_turn_context = tctx
                         self._last_turn_context_body = body
                         self._last_turn_clock = clock_line
-                        if sender == "internal":
-                            model_text = f"{tctx}\n\n{text}" if text else tctx
-                        else:
-                            model_text = f"[Current context]\n{tctx}\n\n---\n\n{text}" if text else f"[Current context]\n{tctx}"
+                        tctx_block = tctx
                     elif clock_line and clock_line != self._last_turn_clock:
                         self._last_turn_clock = clock_line
-                        if sender == "internal":
-                            model_text = f"{clock_line}\n\n{text}" if text else clock_line
-                        else:
-                            model_text = f"[Current context]\n{clock_line}\n\n---\n\n{text}" if text else f"[Current context]\n{clock_line}"
-            self._put("message", NEXT, (sender, model_text, parts))
+                        tctx_block = clock_line
+            if tctx_block:
+                self._put("turn_context", NEXT, tctx_block)
+            self._put("message", NEXT, (sender, text, parts))
 
     def pause(self) -> None:
         """Pause: every unit of the model stops at its next execution step or wait, and
@@ -2440,6 +2437,12 @@ class TaskRun:
     def _tell(self, content) -> None:
         """Add a user message to the history."""
         self.messages.append({"role": "user", "content": content})
+
+    def _tell_system(self, content: str) -> None:
+        """Add a chronological mid-conversation system context message (never mutating message #0)."""
+        text = str(content or "").strip()
+        if text:
+            self.messages.append({"role": "system", "content": text})
 
     @property
     def uses_native_tools(self) -> bool:
@@ -4429,7 +4432,12 @@ class TaskRun:
         trace, cameras = self.trace, self.cameras
         order = ("unit_end", "program_end", "escalation", "error")
         content, looks, outlines, reason, taken, state, programs = list(outcome), [], {}, None, None, None, 0
+        turn_ctx_blocks: list[str] = []
         for notice in notices:
+            if notice.kind == "turn_context":
+                if isinstance(notice.data, str) and notice.data.strip():
+                    turn_ctx_blocks.append(notice.data.strip())
+                continue
             if notice.kind != "unit":
                 content += self._notice_parts(notice)
                 continue
@@ -4518,6 +4526,8 @@ class TaskRun:
             self._ambient_before = dict(getattr(self, "_reflex_told", {})), self._learning_told
         content.append(self._ambient(loop))
         with self._condition:
+            if turn_ctx_blocks:
+                self._tell_system("\n\n".join(turn_ctx_blocks))
             self._say(content)
             if (state or {}).get("ended"):
                 self._run_end = "episode_ended"

@@ -70,6 +70,66 @@ def resume_method(capabilities: dict | None) -> str | None:
     return None
 
 
+def system_prompt_channel(capabilities: dict | None) -> str | None:
+    """Detect whether an ACP adapter supports protocol-native system prompt append.
+
+    Returns:
+    - ``"standard"`` when the adapter advertises standard ACP
+      ``sessionCapabilities.systemPrompt`` (Claude Code, Codex, and future ACP v1/v2 adapters).
+    - ``"antigravity_meta"`` when the adapter advertises
+      ``_meta.antigravity.systemPrompt.append`` (Antigravity / ``agy acp``).
+    - ``None`` otherwise (adapters without protocol-level system prompt support such as
+      Cursor or Gemini CLI).
+    """
+    caps = capabilities if isinstance(capabilities, dict) else {}
+    lifecycle = caps.get("sessionCapabilities")
+    if isinstance(lifecycle, dict) and isinstance(lifecycle.get("systemPrompt"), dict):
+        return "standard"
+    meta = caps.get("_meta")
+    if isinstance(meta, dict):
+        agy = meta.get("antigravity")
+        if isinstance(agy, dict):
+            sp = agy.get("systemPrompt")
+            if isinstance(sp, dict) and sp.get("append"):
+                return "antigravity_meta"
+    return None
+
+
+def system_prompt_session_fields(channel: str | None, text: str) -> tuple[dict, dict]:
+    """Build ``(extra_params, extra_meta)`` for ``session/new`` / ``session/resume`` / ``session/load``
+    using the negotiated protocol-native system prompt channel."""
+    clean = str(text or "").strip()
+    if not clean or not channel:
+        return {}, {}
+    if channel == "standard":
+        return (
+            {
+                "systemPrompt": {
+                    "mode": "append",
+                    "content": [{"type": "text", "text": clean}],
+                }
+            },
+            {},
+        )
+    if channel == "antigravity_meta":
+        return {}, {"antigravity": {"systemPrompt": {"append": clean}}}
+    return {}, {}
+
+
+def merge_session_meta(base: dict | None, extra: dict | None) -> dict:
+    """Shallow-to-one-level merge for ACP ``_meta`` dicts without mutating inputs."""
+    merged: dict = dict(base) if isinstance(base, dict) else {}
+    if not isinstance(extra, dict):
+        return merged
+    for key, val in extra.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(val, dict):
+            merged[key] = {**existing, **val}
+        else:
+            merged[key] = val
+    return merged
+
+
 def extract_context_window(options: list[dict] | None) -> int | None:
     """Seed context window size from an explicit ACP `context` config option when available."""
     ctx_opt = next((row for row in (options or ()) if isinstance(row, dict) and row.get("id") == "context"), None)
