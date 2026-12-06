@@ -53,6 +53,19 @@ jobs:
         run: python -m unittest discover -s tests -p test_release_notes.py
       - name: Test desktop app frontend JS
         run: node --test packages/app/ui/static/js/*.test.mjs
+      - name: Test agent memory, Commons, and unified-self contracts
+        env:
+          PYTHONPATH: src:packages/agent:packages/external-agents:packages/workspace:tests
+        run: |
+          python -m unittest -v \
+            test_commons_ergonomics_and_safety \
+            test_memory_usage_stats \
+            test_commons_room_read_position \
+            test_handoff_silent_delivery_receipt \
+            test_unified_self_last_mile_live_visibility \
+            test_unified_self_continuity \
+            test_commons_unicode_room_creation \
+            test_commons_room_and_message_mgmt
       - name: Versions change only in a release; a code change comes with a change note
         if: github.event_name == 'pull_request'
         env:

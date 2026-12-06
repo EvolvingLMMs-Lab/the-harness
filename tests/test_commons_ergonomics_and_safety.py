@@ -274,9 +274,9 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
             tools["remember"]("bad_priv", "secret", scope="chat", visibility="private")
 
         # 3. Overwriting or removing an existing visibility='private' entry from Commons is blocked (L4).
-        with self.assertRaisesRegex(ValueError, "private memory"):
+        with self.assertRaisesRegex(ValueError, "private/sealed memory"):
             tools["remember"]("owner_secret_key", "tampered", scope="global")
-        with self.assertRaisesRegex(ValueError, "private memory"):
+        with self.assertRaisesRegex(ValueError, "private/sealed memory"):
             tools["forget"]("owner_secret_key", scope="global")
 
         # 4. External untrusted group chat stays strictly locked to scope='chat'.
