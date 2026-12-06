@@ -587,6 +587,10 @@ EXT_LEARNING_NODES: tuple[dict[str, Any], ...] = (
                         {"fact": "hot_memory_ratio", "gte": 0.75},
                         {"fact": "memory_delta_count", "gte": 1},
                     ]},
+                    {"all": [
+                        {"fact": "store_memory_ratio", "gte": 0.85},
+                        {"fact": "memory_delta_count", "gte": 1},
+                    ]},
                 ]},
             ]},
         ]},

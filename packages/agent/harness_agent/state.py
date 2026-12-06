@@ -1039,6 +1039,7 @@ class Identity:
             for r in active
             if r.get("scope") != "scoped"
         )
+        store_chars = len(json.dumps({r["file"]: r["text"] for r in active}, ensure_ascii=False))
         (self.directory / "memory").mkdir(exist_ok=True)
         save(
             self.directory / "memory" / ".state.json",
@@ -1048,6 +1049,8 @@ class Identity:
                 "entry_revs": entry_revs,
                 "hot_chars": int(hot_chars),
                 "hot_limit": int(HOT_GLOBAL_CHARS),
+                "store_chars": int(store_chars),
+                "store_limit": int(MEMORY_CHARS),
             },
         )
         self._index(active, archived_count=len(archived))
@@ -1098,8 +1101,8 @@ class Identity:
         return int(read(self.directory / "memory" / ".state.json", {"revision": 0}).get("revision") or 0)
 
     def memory_state_stats(self) -> dict:
-        """O(1) cached memory revision, per-key change revisions, and hot-memory character stats
-        from `memory/.state.json` (never scans individual memory entry files)."""
+        """O(1) cached memory revision, per-key change revisions, hot-memory and whole-store
+        character stats from `memory/.state.json` (never scans individual memory entry files)."""
         raw = read(self.directory / "memory" / ".state.json", {"revision": 0})
         if not isinstance(raw, dict):
             raw = {"revision": 0}
@@ -1108,6 +1111,8 @@ class Identity:
             "key_revs": dict(raw["key_revs"]) if isinstance(raw.get("key_revs"), dict) else None,
             "hot_chars": int(raw["hot_chars"]) if isinstance(raw.get("hot_chars"), (int, float)) else None,
             "hot_limit": int(raw.get("hot_limit") or HOT_GLOBAL_CHARS),
+            "store_chars": int(raw["store_chars"]) if isinstance(raw.get("store_chars"), (int, float)) else None,
+            "store_limit": int(MEMORY_CHARS),
         }
 
     def memory_usage(self) -> dict:

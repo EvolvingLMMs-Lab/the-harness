@@ -152,6 +152,7 @@ FACTS = (
     "substantive_turns_since_dream",
     "memory_delta_count",
     "hot_memory_ratio",
+    "store_memory_ratio",
     "since_consolidated",
     "workspace_used_mb",
     "workspace_quota_mb",
@@ -1698,7 +1699,32 @@ class Tree:
                     and _has_clause(cand.get("when"), {"fact": "unconsolidated_memories", "gte": 12})
                     and not _has_clause(cand.get("when"), {"fact": "substantive_turns_since_dream", "gte": 12})
                 )
-                if legacy_timer_dream or legacy_raw_count_dream:
+                prev_default_dream_when = {
+                    "any": [
+                        {"all": [
+                            {"not": {"fact": "desktop_input_active", "is": True}},
+                            {"not": {"fact": "owner_active", "is": True}},
+                            {"event": "learning.consolidate_ready"},
+                        ]},
+                        {"all": [
+                            {"not": {"fact": "desktop_input_active", "is": True}},
+                            {"not": {"fact": "owner_active", "is": True}},
+                            {"fact": "busy", "is": False},
+                            {"not": {"fact": "has_pending_work", "is": True}},
+                            {"fact": "dreaming", "is": False},
+                            {"any": [
+                                {"fact": "substantive_turns_since_dream", "gte": 12},
+                                {"fact": "memory_delta_count", "gte": 5},
+                                {"all": [
+                                    {"fact": "hot_memory_ratio", "gte": 0.75},
+                                    {"fact": "memory_delta_count", "gte": 1},
+                                ]},
+                            ]},
+                        ]},
+                    ]
+                }
+                legacy_no_store_ratio_dream = cand.get("when") == prev_default_dream_when
+                if legacy_timer_dream or legacy_raw_count_dream or legacy_no_store_ratio_dream:
                     cand["when"] = deepcopy(canon["when"])
                     cand["about"] = canon["about"]
                     modified = True

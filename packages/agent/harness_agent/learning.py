@@ -34,8 +34,17 @@ from datetime import datetime
 from pathlib import Path
 
 from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs
+from . import state as state_mod
 from .chats import MAIN
-from .state import ENTRY_CHARS, least_recently_used_first, memory_use_view, read, save
+from .state import (
+    ENTRY_CHARS,
+    MemoryFullError,
+    classify_memory_provenance,
+    least_recently_used_first,
+    memory_use_view,
+    read,
+    save,
+)
 
 MAX_MEMORY_ENTRY_CHARS = ENTRY_CHARS
 
@@ -72,6 +81,7 @@ MODES = ("on", "review_first", "frozen", "off", "replay_always")
 DREAM_SUBSTANTIVE_TURNS = 12
 DREAM_MEMORY_DELTA = 5
 DREAM_HOT_MEMORY_RATIO = 0.75
+DREAM_STORE_MEMORY_RATIO = 0.85
 MEMORY_CONSOLIDATE_MIN_COUNT = DREAM_MEMORY_DELTA
 NEAR_LIMIT_SCOPED_CHARS = 1600
 TEST_SECONDS = 120
@@ -103,6 +113,9 @@ Also use `tree_evolve` for objective recurring reactions using ONLY facts, place
 `you_know`. Do not duplicate existing skills, tree nodes, or memories; reuse an existing memory key to update.
 Keep every memory entry under the 2,000-character limit; if updating an entry would exceed 2,000 characters,
 compress or split it into a focused new `scoped` key rather than dropping the update.
+Check `you_know.memory_store` (`used`/`limit`/`ratio`) when present: when store occupancy is high (`ratio >= 0.85`),
+avoid adding new memory keys unless compressing/updating an existing key or archiving an obsolete entry
+(`{"op":"archive","key":"...","scope":"global|project|chat|scoped","reason":"..."}`).
 `you_know.memory` lists existing hot memories, `you_know.scoped_memories` lists existing cold `scoped` memories,
 and `you_know.custom_tree` shows your custom Behavior Tree context branches. NEVER recreate, duplicate, or replace
 an existing `memory` or `scoped_memories` entry from truncated turn titles or log excerpts, and NEVER rewire an
@@ -110,10 +123,10 @@ existing `inject` leaf to a lossy summary when an exact entry in `scoped_memorie
 nothing genuinely new and complete is missing, return {"propose":"nothing"}."""
 
 MEMORY_CONSOLIDATE = """I am consolidating my active memory entries during quiet maintenance.
-Given active entries grouped by scope/place, identify:
+Given active entries grouped by scope/place/chat (and `you_know.memory_store` whole-store capacity), identify:
 1. Exact/semantic duplicates to merge (`merge`);
-2. Superseded/obsolete entries to archive (`archive`);
-3. Hot entries (`private`/`project`) that mix declarative facts with long situational rules, style guides,
+2. Superseded/obsolete entries to archive (`archive`) — prioritize freeing space when `memory_store.ratio >= 0.85`;
+3. Hot entries (`private`/`project`/`chat`) that mix declarative facts with long situational rules, style guides,
    checklists, or gotchas (`extract_context`) — split each into:
    - a concise declarative fact kept in hot memory (`fact_key`, `fact_text`),
    - an optional general reusable behavior (`skill`: `{name, description, body}`),
@@ -121,23 +134,25 @@ Given active entries grouped by scope/place, identify:
    - one or more Behavior Tree `tree_evolve` nodes (`tree_nodes`: `[{op:"add", name, about, kind, policy?, parent?, when, do}]`)
      that mount those `scoped` memories on the right dimension(s) (`action`, `chat_place`, `hour`/`weekday`, etc.).
 Return one JSON object:
-{"merge":[{"into":"surviving key","scope":"private|project","place":null,"from":["old key"],"text":"concise merged fact (<= 1200 chars)"}],
- "archive":[{"key":"stale key","scope":"private|project","place":null,"reason":"brief reason"}],
- "extract_context":[{"from_key":"mixed key","scope":"private|project","place":null,"fact_key":"short_fact_key","fact_text":"concise declarative fact",
+{"merge":[{"into":"surviving key","scope":"private|project|chat","place":null,"chat":null,"from":["old key"],"text":"concise merged fact (<= 1200 chars)"}],
+ "archive":[{"key":"stale key","scope":"private|project|chat","place":null,"chat":null,"reason":"brief reason"}],
+ "extract_context":[{"from_key":"mixed key","scope":"private|project|chat","place":null,"chat":null,"fact_key":"short_fact_key","fact_text":"concise declarative fact",
                      "skill":null,"scoped_memories":[{"key":"scoped_key","text":"situational rules"}],"tree_nodes":[...]}]}
-Only merge entries within the SAME scope and place. Never invent facts or drop distinct useful information.
+Only merge entries within the SAME scope, place, and chat. Never invent facts or drop distinct useful information.
 If nothing needs consolidation, return {"merge":[],"archive":[],"extract_context":[]}."""
 
 TOPOLOGY_CONSOLIDATE = """I am auditing my learned behaviors, `scoped` memories, and custom Behavior Tree context branches
-during quiet consolidation.
+during quiet consolidation (`memory_store` shows whole-store capacity; `scoped_memories` lists `why_loaded`, `mounted_by`,
+`idle_days`, and `uses`, coldest/unmounted first).
 Check whether my context topology can be factored more cleanly WITHOUT inventing any new facts or rules:
 1. **Unify narrow behaviors**: If multiple learned behaviors are really project-specific variants of the same
    general task/intent, merge them into one stable project-agnostic behavior (`skills`: `[{name, description, body, supersedes:[...]}]`).
-2. **Factor orthogonal dimensions & near-limit entries**: If a `scoped` memory mixes universal cross-project rules with
-   place-specific, time-specific, or audience-specific rules, OR approaches the 2,000-character cap (`chars >= 1600`),
-   proactively split or tighten it into focused `scoped_memories` (`[{key, text}]`) so universal rules apply across all
-   projects, place/time overrides stay isolated, and future updates do not hit the 2,000-char limit (`archive_scoped`
-   lists replaced keys).
+2. **Factor orthogonal dimensions, near-limit entries & obsolete scoped memories**: If a `scoped` memory mixes universal
+   cross-project rules with place-specific, time-specific, or audience-specific rules, OR approaches the 2,000-character
+   cap (`chars >= 1600`), proactively split or tighten it into focused `scoped_memories` (`[{key, text}]`) so universal
+   rules apply across all projects, place/time overrides stay isolated, and future updates do not hit the 2,000-char limit
+   (`archive_scoped` lists replaced or obsolete/unmounted stale keys — pure `archive_scoped` cleanup is valid even with
+   no `tree_ops` or `scoped_memories`, especially when `memory_store.ratio >= 0.85`).
 3. **Refactor flat sibling leaves into nested Standard BT subtrees**: Use `tree_ops` (applied atomically as one
    `tree_evolve` `op:"batch"` commit; each op is `add|wrap|edit|move|remove`) to compose:
    - `Parallel` (`kind:"parallel", policy:"collect"`) for orthogonal dimensions that stack simultaneously
@@ -328,13 +343,38 @@ class Learning:
                 return 0
         return 0
 
-    def _memory_pressure(self, last_consolidated: float) -> tuple[int, float]:
-        """Return `(memory_delta_count, hot_memory_ratio)` without scanning individual entry
-        files on idle ticks when memory has not changed since the last consolidation."""
+    def _memory_store_stats(self) -> dict:
+        """Whole-store active memory occupancy (`used`, `limit`, `ratio`) matching `state.MEMORY_CHARS`."""
+        limit = max(1, int(state_mod.MEMORY_CHARS))
+        used = None
+        if hasattr(self.identity, "memory_state_stats"):
+            try:
+                stats = self.identity.memory_state_stats()
+                if isinstance(stats, dict) and isinstance(stats.get("store_chars"), (int, float)):
+                    used = int(stats["store_chars"])
+            except Exception:
+                used = None
+        if used is None and hasattr(self.identity, "_all_entries"):
+            try:
+                active = self.identity._all_entries(archived=False)
+                used = len(json.dumps({r["file"]: r["text"] for r in active}, ensure_ascii=False))
+            except Exception:
+                used = 0
+        used = int(used or 0)
+        return {
+            "used": used,
+            "limit": limit,
+            "ratio": round(float(used) / float(limit), 4),
+        }
+
+    def _memory_pressure(self, last_consolidated: float) -> tuple[int, float, float]:
+        """Return `(memory_delta_count, hot_memory_ratio, store_memory_ratio)` without scanning
+        individual entry files on idle ticks when cached stats are up to date."""
         from .state import HOT_GLOBAL_CHARS
 
         last_rev_raw = self.state.get("last_consolidated_memory_rev")
         last_rev = int(last_rev_raw) if last_rev_raw is not None else 0
+        store_limit = max(1, int(state_mod.MEMORY_CHARS))
         stats = None
         if hasattr(self.identity, "memory_state_stats"):
             try:
@@ -346,30 +386,45 @@ class Learning:
             hot_chars = stats.get("hot_chars")
             hot_limit = max(1, int(stats.get("hot_limit") or HOT_GLOBAL_CHARS))
             hot_ratio = round(float(hot_chars) / float(hot_limit), 4) if isinstance(hot_chars, (int, float)) else None
-            if last_rev_raw is not None and mem_rev == last_rev:
-                return 0, float(hot_ratio or 0.0)
-            key_revs = stats.get("key_revs")
-            if isinstance(key_revs, dict):
-                maint_revs = self.state.get("maintenance_memory_revs") or {}
-                delta = sum(
-                    1
-                    for k, r in key_revs.items()
-                    if int(r or 0) > last_rev and int(r or 0) != int(maint_revs.get(k) or -1)
-                )
-                return int(delta), float(hot_ratio or 0.0)
+            store_chars = stats.get("store_chars")
+            store_ratio = round(float(store_chars) / float(store_limit), 4) if isinstance(store_chars, (int, float)) else None
+            if store_ratio is not None:
+                if last_rev_raw is not None and mem_rev == last_rev:
+                    return 0, float(hot_ratio or 0.0), float(store_ratio)
+                key_revs = stats.get("key_revs")
+                if isinstance(key_revs, dict):
+                    maint_revs = self.state.get("maintenance_memory_revs") or {}
+                    delta = sum(
+                        1
+                        for k, r in key_revs.items()
+                        if int(r or 0) > last_rev and int(r or 0) != int(maint_revs.get(k) or -1)
+                    )
+                    return int(delta), float(hot_ratio or 0.0), float(store_ratio)
+            elif last_rev_raw is not None and mem_rev == last_rev:
+                # Pre-upgrade `.state.json` lacking `store_chars`: compute exact whole-store ratio once.
+                delta = 0
+                if hasattr(self.identity, "_all_entries"):
+                    try:
+                        entries = self.identity._all_entries(archived=False)
+                        sc = len(json.dumps({r["file"]: r["text"] for r in entries}, ensure_ascii=False))
+                        store_ratio = round(float(sc) / float(store_limit), 4)
+                    except Exception:
+                        store_ratio = 0.0
+                return delta, float(hot_ratio or 0.0), float(store_ratio or 0.0)
         else:
             mem_rev = self._memory_revision()
             hot_ratio = None
+            store_ratio = None
             if last_rev_raw is not None and mem_rev == last_rev:
-                return 0, 0.0
+                return 0, 0.0, 0.0
 
-        # Fallback for legacy `.state.json` lacking `key_revs` / `hot_chars`:
+        # Fallback for legacy `.state.json` lacking `key_revs` / `hot_chars` / `store_chars`:
         if not hasattr(self.identity, "_all_entries"):
-            return 0, float(hot_ratio or 0.0)
+            return 0, float(hot_ratio or 0.0), float(store_ratio or 0.0)
         try:
             entries = self.identity._all_entries(archived=False)
         except Exception:
-            return 0, float(hot_ratio or 0.0)
+            return 0, float(hot_ratio or 0.0), float(store_ratio or 0.0)
         if last_consolidated > 0:
             delta_keys = {
                 str(r.get("key") or "")
@@ -385,7 +440,10 @@ class Learning:
                 if r.get("scope") != "scoped"
             )
             hot_ratio = round(float(hc) / float(max(1, HOT_GLOBAL_CHARS)), 4)
-        return len(delta_keys), float(hot_ratio)
+        if store_ratio is None:
+            sc = len(json.dumps({r["file"]: r["text"] for r in entries}, ensure_ascii=False))
+            store_ratio = round(float(sc) / float(store_limit), 4)
+        return len(delta_keys), float(hot_ratio), float(store_ratio)
 
     def blackboard_facts(self, now: float, *, chat: str | None = None) -> dict:
         """Pure objective Blackboard measurements for the Behavior Tree (zero hidden thresholds).
@@ -394,7 +452,7 @@ class Learning:
         last_activity = float(self.state.get("last_activity") or 0.0)
         idle_s = max(0.0, now - last_activity) if last_activity > 0 else max(0.0, now - float(getattr(self.life, "_started_at", now)))
         since_cons = max(0.0, now - last_consolidated) if last_consolidated > 0 else 1e9
-        memory_delta_count, hot_memory_ratio = self._memory_pressure(last_consolidated)
+        memory_delta_count, hot_memory_ratio, store_memory_ratio = self._memory_pressure(last_consolidated)
         substantive_turns = int(self.state.get("substantive_turns_since_dream") or 0)
         out = {
             "dreaming": bool(self._dreaming),
@@ -405,6 +463,7 @@ class Learning:
             "unconsolidated_memories": int(memory_delta_count),
             "memory_delta_count": int(memory_delta_count),
             "hot_memory_ratio": float(hot_memory_ratio),
+            "store_memory_ratio": float(store_memory_ratio),
             "pending_reviews_count": len(self.reviews),
         }
         target_chat = chat
@@ -743,6 +802,7 @@ class Learning:
             "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
             "tree": self.life.tree.describe(),
             "memory": mem_known,
+            **({"memory_store": self._memory_store_stats()} if is_private else {}),
             **({"scoped_memories": scoped_known} if is_private else {}),
             **({"custom_tree": self.life.tree.describe_custom_context()}
                if is_private and hasattr(self.life.tree, "describe_custom_context") else {}),
@@ -846,7 +906,8 @@ class Learning:
                                        evidence=row.get("evidence", "proposed"), under=row.get("under"), op=op)
                 return {"learned": row["name"], "op": op}
             return {"evolved": proposal.get("name"), "op": op}
-        if kind == "memory" and proposal.get("key") and proposal.get("text"):
+        if kind == "memory" and proposal.get("key"):
+            raw_op = str(proposal.get("op") or "save").strip().lower()
             raw_scope = str(proposal.get("scope") or "").strip().lower()
             if not private:
                 eff_scope, eff_place = "chat", None
@@ -854,16 +915,71 @@ class Learning:
                 eff_scope, eff_place = "scoped", None
             elif raw_scope in ("global", "private"):
                 eff_scope, eff_place = "private", None
+            elif raw_scope == "chat":
+                eff_scope, eff_place = "chat", None
             elif place:
                 eff_scope, eff_place = "project", place
             else:
                 eff_scope, eff_place = "private", None
-            self.identity.remember(str(proposal["key"])[:160], str(proposal["text"])[:1200], source=chat,
-                                   expected=self.identity.memory()["revision"], scope=eff_scope, place=eff_place, chat=chat)
-            self.life.chats.record(chat, "learned", kind="memory", name=proposal["key"],
-                                   scope="global" if eff_scope == "private" else eff_scope,
-                                   **({"place": eff_place} if eff_place else {}))
-            return {"learned": proposal["key"], "scope": eff_scope, **({"place": eff_place} if eff_place else {})}
+            key = str(proposal["key"]).strip()[:160]
+            if not key:
+                return {"propose": "nothing"}
+            if raw_op in ("archive", "forget"):
+                if not private:
+                    return {"propose": "nothing", "why": "memory archival in review requires private scope"}
+                if hasattr(self.identity, "archive_memory"):
+                    try:
+                        arch_scope = eff_scope if raw_scope else None
+                        self.identity.archive_memory(
+                            key,
+                            expected=self.identity.memory()["revision"],
+                            scope=arch_scope,
+                            place=eff_place if arch_scope == "project" else place,
+                            chat=chat if arch_scope == "chat" else None,
+                            reason=str(proposal.get("reason") or "background review cleanup")[:120],
+                        )
+                        self.life.chats.record(
+                            chat,
+                            "learned",
+                            kind="memory_archived",
+                            name=key,
+                            scope="global" if eff_scope == "private" else eff_scope,
+                        )
+                        return {"archived": key, "scope": eff_scope}
+                    except ValueError as exc:
+                        self._record_diagnostic("memory", key, str(exc))
+                        self.life.chats.record(chat, "learning_rejected", kind="memory", name=key, reason=str(exc))
+                        return {"propose": "nothing", "why": str(exc)}
+                return {"propose": "nothing"}
+            if not proposal.get("text"):
+                return {"propose": "nothing"}
+            try:
+                self.identity.remember(
+                    key,
+                    str(proposal["text"])[:1200],
+                    source=chat,
+                    expected=self.identity.memory()["revision"],
+                    scope=eff_scope,
+                    place=eff_place,
+                    chat=chat,
+                )
+            except MemoryFullError as exc:
+                self._record_diagnostic("memory", key, str(exc))
+                self.life.chats.record(chat, "learning_rejected", kind="memory", name=key, reason=str(exc))
+                return {"propose": "nothing", "why": str(exc), "memory_full": True}
+            except ValueError as exc:
+                self._record_diagnostic("memory", key, str(exc))
+                self.life.chats.record(chat, "learning_rejected", kind="memory", name=key, reason=str(exc))
+                return {"propose": "nothing", "why": str(exc)}
+            self.life.chats.record(
+                chat,
+                "learned",
+                kind="memory",
+                name=key,
+                scope="global" if eff_scope == "private" else eff_scope,
+                **({"place": eff_place} if eff_place else {}),
+            )
+            return {"learned": key, "scope": eff_scope, **({"place": eff_place} if eff_place else {})}
         if kind == "practice" and proposal.get("what") and self.life.proactive_allows("learn"):
             mins = proposal.get("minutes")
             self.life.intend(chat, {"what": f"practise: {proposal['what']}", "kind": "practice",
@@ -1371,24 +1487,34 @@ class Learning:
         hot_active = [r for r in active if r.get("scope", "private") in ("private", "project", "chat")]
         hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
         has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
+        store_stats = self._memory_store_stats()
+        store_pressure = store_stats["ratio"] >= DREAM_STORE_MEMORY_RATIO
         if (
             self.mode() in ("on", "review_first", "replay_always")
             and self.life.proactive_allows("learn")
             and not self._uses_acp_backend()
-            and (len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT or hot_chars > HOT_MEMORY_CHARS or has_long_hot)
+            and (
+                len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
+                or hot_chars > HOT_MEMORY_CHARS
+                or has_long_hot
+                or (store_pressure and bool(hot_active))
+            )
         ):
+            use_of = self._memory_use_lookup()
             payload = [
                 {
                     "key": r["key"],
                     "scope": r.get("scope", "private"),
                     **({"place": r["place"]} if r.get("place") else {}),
                     **({"chat": r["chat"]} if r.get("chat") else {}),
+                    "chars": len(r.get("text") or ""),
                     "updated": r.get("updated"),
+                    **use_of(r["key"], r.get("scope", "private"), r),
                     "text": r.get("text") or "",
                 }
                 for r in hot_active
             ]
-            if len(payload) >= 2 or has_long_hot:
+            if len(payload) >= 2 or has_long_hot or (store_pressure and len(payload) >= 1):
                 try:
                     vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
                     req = {
@@ -1397,12 +1523,40 @@ class Learning:
                             "places": vocab.get("places") or [],
                             "skills": vocab.get("skills") or [row["name"] for row in self.skills()],
                             "tree": self.life.tree.describe(),
+                            "memory_store": store_stats,
                         },
                     }
                     plan = self._ask(MEMORY_CONSOLIDATE, json.dumps(req, ensure_ascii=False)[-48000:], MAIN)
                 except Exception:
                     plan = {}
                 if isinstance(plan, dict):
+                    # 2a. Archive obsolete entries FIRST so full stores immediately free capacity.
+                    for item in (plan.get("archive") or [])[:12]:
+                        if not isinstance(item, dict):
+                            continue
+                        akey = str(item.get("key") or "").strip()
+                        raw_sc = str(item.get("scope") or "private").strip().lower()
+                        sc = "private" if raw_sc == "global" else raw_sc
+                        pl = item.get("place") if sc == "project" else None
+                        ch = item.get("chat") if sc == "chat" else None
+                        if (
+                            not akey
+                            or sc not in ("private", "project", "chat")
+                            or (sc == "project" and not pl)
+                            or (sc == "chat" and not ch)
+                        ):
+                            continue
+                        reason = str(item.get("reason") or "superseded")[:120]
+                        try:
+                            self.identity.archive_memory(akey, expected=self.identity.memory()["revision"],
+                                                         scope=sc, place=pl, chat=ch, reason=reason)
+                            archived.append(akey)
+                            receipt_archived.append({"key": akey, "scope": sc, "reason": reason})
+                        except ValueError:
+                            pass
+
+                    # 2b. Merge duplicates (capacity-safe: on MemoryFullError, archive sources first,
+                    #     retry `into`, and restore archived sources if `into` still overflows).
                     for item in (plan.get("merge") or [])[:8]:
                         if not isinstance(item, dict):
                             continue
@@ -1435,26 +1589,39 @@ class Learning:
                                     pass
                             merged.append(into)
                             receipt_merged.append({"into": into, "from": merged_from, "scope": sc})
+                        except MemoryFullError:
+                            pre_archived: list[tuple[str, str]] = []
+                            for src_key in sources:
+                                entry = self.identity.memory_entry(src_key, scope=sc, place=pl, chat=ch)
+                                if entry is None or not entry.get("file"):
+                                    continue
+                                try:
+                                    self.identity.archive_memory(
+                                        file=entry["file"],
+                                        expected=self.identity.memory()["revision"],
+                                        reason=f"merged into {into}",
+                                    )
+                                    pre_archived.append((src_key, entry["file"]))
+                                except ValueError:
+                                    pass
+                            if not pre_archived:
+                                continue
+                            try:
+                                self.identity.remember(into, text, source="dream", expected=self.identity.memory()["revision"],
+                                                       scope=sc, place=pl, chat=ch)
+                                merged.append(into)
+                                receipt_merged.append({"into": into, "from": [k for k, _ in pre_archived], "scope": sc})
+                            except ValueError:
+                                for _, fname in reversed(pre_archived):
+                                    try:
+                                        self.identity.restore_memory(file=fname, expected=self.identity.memory()["revision"])
+                                    except ValueError:
+                                        pass
                         except ValueError:
                             pass
-                    for item in (plan.get("archive") or [])[:12]:
-                        if not isinstance(item, dict):
-                            continue
-                        akey = str(item.get("key") or "").strip()
-                        raw_sc = str(item.get("scope") or "private").strip().lower()
-                        sc = "private" if raw_sc == "global" else raw_sc
-                        pl = item.get("place") if sc == "project" else None
-                        ch = item.get("chat") if sc == "chat" else None
-                        if not akey or sc not in ("private", "project", "chat"):
-                            continue
-                        reason = str(item.get("reason") or "superseded")[:120]
-                        try:
-                            self.identity.archive_memory(akey, expected=self.identity.memory()["revision"],
-                                                         scope=sc, place=pl, chat=ch, reason=reason)
-                            archived.append(akey)
-                            receipt_archived.append({"key": akey, "scope": sc, "reason": reason})
-                        except ValueError:
-                            pass
+
+                    # 2c. Extract mixed hot entries into declarative fact + scoped memories + BT nodes
+                    #     (capacity-safe: pre-archive `from_key` on MemoryFullError with full LIFO rollback).
                     for item in (plan.get("extract_context") or [])[:6]:
                         if not isinstance(item, dict):
                             continue
@@ -1480,58 +1647,138 @@ class Learning:
                                 self.learn_skill(MAIN, item["skill"])
                             except Exception:
                                 pass
+                        from_entry = self.identity.memory_entry(from_key, scope=sc, place=pl, chat=ch)
+                        before_scoped = {
+                            str(sm["key"]).strip()[:160]: self.identity.memory_entry(str(sm["key"]).strip()[:160], scope="scoped")
+                            for sm in scoped_items[:8]
+                        }
                         written_scoped: list[str] = []
+                        pre_archived_from: str | None = None
+                        scoped_failed = False
+
+                        def _rollback_extract() -> None:
+                            for sk in reversed(written_scoped):
+                                try:
+                                    self.identity.restore_memory_entry(sk, before_scoped.get(sk), scope="scoped")
+                                except Exception:
+                                    pass
+                            written_scoped.clear()
+                            if pre_archived_from:
+                                try:
+                                    self.identity.restore_memory(file=pre_archived_from, expected=self.identity.memory()["revision"])
+                                except ValueError:
+                                    pass
+
                         for sm in scoped_items[:8]:
                             skey = str(sm["key"]).strip()[:160]
+                            stext = str(sm["text"]).strip()[:ENTRY_CHARS]
                             try:
                                 self.identity.remember(
                                     skey,
-                                    str(sm["text"]).strip()[:ENTRY_CHARS],
+                                    stext,
                                     source="dream",
                                     expected=self.identity.memory()["revision"],
                                     scope="scoped",
                                 )
                                 written_scoped.append(skey)
+                            except MemoryFullError:
+                                if pre_archived_from is None and from_entry is not None and from_entry.get("file"):
+                                    try:
+                                        self.identity.archive_memory(
+                                            file=from_entry["file"],
+                                            expected=self.identity.memory()["revision"],
+                                            reason="split into declarative fact + Behavior Tree context",
+                                        )
+                                        pre_archived_from = from_entry["file"]
+                                    except ValueError:
+                                        scoped_failed = True
+                                        break
+                                    try:
+                                        self.identity.remember(
+                                            skey,
+                                            stext,
+                                            source="dream",
+                                            expected=self.identity.memory()["revision"],
+                                            scope="scoped",
+                                        )
+                                        written_scoped.append(skey)
+                                    except ValueError:
+                                        scoped_failed = True
+                                        break
+                                else:
+                                    scoped_failed = True
+                                    break
                             except ValueError:
                                 pass
+                        if scoped_failed:
+                            _rollback_extract()
+                            continue
                         admitted_nodes: list[str] = []
                         for node_spec in tree_nodes[:8]:
                             res = self.take(MAIN, {"propose": "tree_evolve", **node_spec}, place=pl, private=True)
                             if res.get("learned") or res.get("evolved"):
                                 admitted_nodes.append(str(node_spec.get("name") or ""))
-                        if admitted_nodes:
-                            if fact_key and fact_text:
-                                try:
-                                    self.identity.remember(
-                                        fact_key,
-                                        fact_text,
-                                        source="dream",
-                                        expected=self.identity.memory()["revision"],
-                                        scope=sc,
-                                        place=pl,
-                                        chat=ch,
-                                    )
-                                except ValueError:
-                                    pass
-                            if fact_key != from_key:
-                                try:
-                                    self.identity.archive_memory(
-                                        from_key,
-                                        expected=self.identity.memory()["revision"],
-                                        scope=sc,
-                                        place=pl,
-                                        chat=ch,
-                                        reason="split into declarative fact + Behavior Tree context",
-                                    )
-                                except ValueError:
-                                    pass
-                            extracted.append(from_key)
-                            moved.append({
-                                "from": from_key,
-                                "to_scoped": written_scoped,
-                                "nodes": admitted_nodes,
-                                "scope": sc,
-                            })
+                        if not admitted_nodes:
+                            if pre_archived_from is not None or written_scoped:
+                                _rollback_extract()
+                            continue
+                        if fact_key and fact_text:
+                            try:
+                                self.identity.remember(
+                                    fact_key,
+                                    fact_text,
+                                    source="dream",
+                                    expected=self.identity.memory()["revision"],
+                                    scope=sc,
+                                    place=pl,
+                                    chat=ch,
+                                )
+                            except MemoryFullError:
+                                if (
+                                    pre_archived_from is None
+                                    and fact_key != from_key
+                                    and from_entry is not None
+                                    and from_entry.get("file")
+                                ):
+                                    try:
+                                        self.identity.archive_memory(
+                                            file=from_entry["file"],
+                                            expected=self.identity.memory()["revision"],
+                                            reason="split into declarative fact + Behavior Tree context",
+                                        )
+                                        pre_archived_from = from_entry["file"]
+                                        self.identity.remember(
+                                            fact_key,
+                                            fact_text,
+                                            source="dream",
+                                            expected=self.identity.memory()["revision"],
+                                            scope=sc,
+                                            place=pl,
+                                            chat=ch,
+                                        )
+                                    except ValueError:
+                                        pass
+                            except ValueError:
+                                pass
+                        if fact_key != from_key and pre_archived_from is None:
+                            try:
+                                self.identity.archive_memory(
+                                    from_key,
+                                    expected=self.identity.memory()["revision"],
+                                    scope=sc,
+                                    place=pl,
+                                    chat=ch,
+                                    reason="split into declarative fact + Behavior Tree context",
+                                )
+                            except ValueError:
+                                pass
+                        extracted.append(from_key)
+                        moved.append({
+                            "from": from_key,
+                            "to_scoped": written_scoped,
+                            "nodes": admitted_nodes,
+                            "scope": sc,
+                        })
         return {
             "merged": merged,
             "moved": moved,
@@ -1559,32 +1806,66 @@ class Learning:
             for s in self.skills()
             if not s.get("archived") and s.get("loaded", True)
         ]
-        scoped = (
+        use_of = self._memory_use_lookup()
+        mount_index = self.life.tree.memory_mount_index() if hasattr(self.life.tree, "memory_mount_index") else {}
+        scoped_raw = (
             [
-                {"key": r["key"], "chars": len(r.get("text") or ""), "text": r.get("text") or ""}
+                {
+                    "key": r["key"],
+                    "chars": len(r.get("text") or ""),
+                    "why_loaded": prov["why_loaded"],
+                    "mounted_by": len(prov["mounted_by"]),
+                    **use_of(r["key"], "scoped", r),
+                    "text": r.get("text") or "",
+                }
                 for r in self.identity._all_entries(archived=False)
                 if r.get("scope") == "scoped"
+                for prov in (classify_memory_provenance(r, mount_index),)
             ]
             if hasattr(self.identity, "_all_entries")
             else []
         )
+        scoped = (
+            least_recently_used_first([s for s in scoped_raw if s["why_loaded"] == "unmounted_scoped"])
+            + least_recently_used_first([s for s in scoped_raw if s["why_loaded"] != "unmounted_scoped"])
+        )
         custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
         custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
         has_near_limit_scoped = any(int(s.get("chars") or 0) >= NEAR_LIMIT_SCOPED_CHARS for s in scoped)
-        if len(behaviors) < 2 and len(custom_lines) < 2 and len(scoped) < 2 and not has_near_limit_scoped:
+        store_stats = self._memory_store_stats()
+        store_pressure = store_stats["ratio"] >= DREAM_STORE_MEMORY_RATIO
+        if (
+            len(behaviors) < 2
+            and len(custom_lines) < 2
+            and len(scoped) < 2
+            and not has_near_limit_scoped
+            and not (store_pressure and scoped)
+        ):
             return empty
         places = [
             {"id": p.id, "kind": p.kind, "title": p.row.get("title") or p.id}
             for p in self.life.places.values()
         ]
+        if len(scoped) > 30:
+            scoped_payload = [
+                (
+                    s
+                    if idx < 30 or int(s.get("chars") or 0) >= NEAR_LIMIT_SCOPED_CHARS
+                    else {**s, "text": " ".join(str(s.get("text") or "").split())[:400]}
+                )
+                for idx, s in enumerate(scoped[:60])
+            ]
+        else:
+            scoped_payload = scoped
         payload = {
             "places": places,
             "behaviors": behaviors[:30],
-            "scoped_memories": scoped[:30],
+            "scoped_memories": scoped_payload,
             "custom_tree": custom_tree,
+            "memory_store": store_stats,
         }
         try:
-            plan = self._ask(TOPOLOGY_CONSOLIDATE, json.dumps(payload, ensure_ascii=False), MAIN)
+            plan = self._ask(TOPOLOGY_CONSOLIDATE, json.dumps(payload, ensure_ascii=False)[-48000:], MAIN)
         except Exception:
             return empty
         if not isinstance(plan, dict) or plan.get("noop"):
@@ -1593,7 +1874,7 @@ class Learning:
         skill_specs = [s for s in (plan.get("skills") or []) if isinstance(s, dict) and s.get("name")]
         scoped_specs = [m for m in (plan.get("scoped_memories") or []) if isinstance(m, dict) and m.get("key") and m.get("text")]
         archive_scoped = [str(k).strip() for k in (plan.get("archive_scoped") or []) if str(k or "").strip()]
-        if not tree_ops and not skill_specs and not scoped_specs:
+        if not tree_ops and not skill_specs and not scoped_specs and not archive_scoped:
             return empty
 
         learned_skills: list[str] = []
@@ -1611,6 +1892,31 @@ class Learning:
                 pass
 
         # 2. Write split/factored `scoped` memories BEFORE tree ops reference them.
+        #    Capacity-safe: if writing hits MemoryFullError and `archive_scoped` has entries not
+        #    being updated in place, pre-archive them first and roll back (LIFO) on overflow or tree failure.
+        planned_update_keys = {str(sm["key"]).strip()[:160] for sm in scoped_specs[:12]}
+        before_scoped = {
+            k: self.identity.memory_entry(k, scope="scoped")
+            for k in planned_update_keys
+        } if hasattr(self.identity, "memory_entry") else {}
+        archive_candidates = [k for k in archive_scoped[:12] if k not in planned_update_keys]
+        pre_archived: list[tuple[str, str]] = []
+        scoped_overflow = False
+
+        def _rollback_topology_memory() -> None:
+            for k in reversed(updated_scoped):
+                try:
+                    self.identity.restore_memory_entry(k, before_scoped.get(k), scope="scoped")
+                except Exception:
+                    pass
+            updated_scoped.clear()
+            for _, fname in reversed(pre_archived):
+                try:
+                    self.identity.restore_memory(file=fname, expected=self.identity.memory()["revision"])
+                except ValueError:
+                    pass
+            pre_archived.clear()
+
         for sm in scoped_specs[:12]:
             key = str(sm["key"]).strip()[:160]
             text = str(sm["text"]).strip()[:1200]
@@ -1623,12 +1929,45 @@ class Learning:
                     scope="scoped",
                 )
                 updated_scoped.append(key)
+            except MemoryFullError:
+                if not pre_archived and archive_candidates and hasattr(self.identity, "memory_entry"):
+                    for akey in archive_candidates:
+                        entry = self.identity.memory_entry(akey, scope="scoped")
+                        if entry is None or not entry.get("file"):
+                            continue
+                        try:
+                            self.identity.archive_memory(
+                                file=entry["file"],
+                                expected=self.identity.memory()["revision"],
+                                reason="refactored into factored scoped memories + nested BT subtree",
+                            )
+                            pre_archived.append((akey, entry["file"]))
+                        except ValueError:
+                            pass
+                    if pre_archived:
+                        try:
+                            self.identity.remember(
+                                key,
+                                text,
+                                source="dream",
+                                expected=self.identity.memory()["revision"],
+                                scope="scoped",
+                            )
+                            updated_scoped.append(key)
+                            continue
+                        except ValueError:
+                            pass
+                scoped_overflow = True
+                break
             except ValueError:
                 pass
 
         # 3. Atomically refactor the Behavior Tree in one Git commit.
-        tree_ok = True
-        if tree_ops:
+        tree_ok = not scoped_overflow
+        if scoped_overflow:
+            _rollback_topology_memory()
+            self._record_diagnostic("topology_consolidate", "scoped_memories", "MemoryFullError: rolled back split")
+        elif tree_ops:
             skills_map = {r["name"]: r for r in self.skills()}
             places_map = {pid: {"kind": p.kind} for pid, p in self.life.places.items()}
             try:
@@ -1644,12 +1983,15 @@ class Learning:
             except (ValueError, TypeError) as error:
                 tree_ok = False
                 self._record_diagnostic("topology_consolidate", "batch", str(error))
+                _rollback_topology_memory()
 
-        # 4. Archive superseded scoped memories only if tree refactoring succeeded cleanly.
+        # 4. Archive superseded/obsolete scoped memories only if tree refactoring succeeded cleanly.
         if tree_ok:
             keep_keys = set(updated_scoped)
+            archived_scoped.extend(k for k, _ in pre_archived)
+            already_archived = set(archived_scoped)
             for akey in archive_scoped[:12]:
-                if akey in keep_keys:
+                if akey in keep_keys or akey in already_archived:
                     continue
                 try:
                     self.identity.archive_memory(
@@ -1659,11 +2001,12 @@ class Learning:
                         reason="refactored into factored scoped memories + nested BT subtree",
                     )
                     archived_scoped.append(akey)
+                    already_archived.add(akey)
                 except ValueError:
                     pass
 
         return {
-            "refactored": bool(learned_skills or updated_scoped or applied_ops),
+            "refactored": bool(learned_skills or updated_scoped or applied_ops or archived_scoped),
             "skills": learned_skills,
             "scoped_updated": updated_scoped,
             "scoped_archived": archived_scoped,
@@ -1710,6 +2053,7 @@ class Learning:
                             else ""
                         ),
                         "memory": mem_known,
+                        "memory_store": self._memory_store_stats(),
                         "scoped_memories": scoped_known,
                         "recent_wakes": wake_summary["recent_wakes"],
                         "repeat_patterns": wake_summary["repeat_patterns"],
@@ -1746,10 +2090,12 @@ class Learning:
             scoped_active = [r for r in active if r.get("scope") == "scoped"]
             hot_chars = sum(len(r["key"]) + len(r.get("text") or "") for r in hot_active)
             has_long_hot = any(len(r.get("text") or "") >= 500 for r in hot_active)
+            store_pressure = self._memory_store_stats()["ratio"] >= DREAM_STORE_MEMORY_RATIO
             needs_mem = bool(
                 len(hot_active) >= MEMORY_CONSOLIDATE_MIN_COUNT
                 or hot_chars > HOT_MEMORY_CHARS
                 or has_long_hot
+                or store_pressure
             )
             custom_tree = self.life.tree.describe_custom_context() if hasattr(self.life.tree, "describe_custom_context") else ""
             custom_lines = [ln for ln in custom_tree.splitlines() if ln.strip()]
@@ -1760,6 +2106,7 @@ class Learning:
                 or len(custom_lines) >= 2
                 or len(scoped_active) >= 2
                 or has_near_limit_scoped
+                or store_pressure
             )
             if (needs_mem or needs_topology or len(turns) >= 2) and hasattr(self.life, "submit_quiet_dream"):
                 usage = self.identity.memory_usage() if hasattr(self.identity, "memory_usage") else None
@@ -1831,6 +2178,7 @@ class Learning:
             lines.append(
                 f"- Topology consolidated: ops={', '.join(topo_result.get('tree_ops') or ()) or 'none'}"
                 + (f"; skills={', '.join(topo_result['skills'])}" if topo_result.get("skills") else "")
+                + (f"; scoped_archived={', '.join(topo_result['scoped_archived'])}" if topo_result.get("scoped_archived") else "")
             )
         if result.get("acp_dream_scheduled"):
             lines.append("- Scheduled silent ACP dreaming consolidation wake on main")
