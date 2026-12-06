@@ -18,7 +18,7 @@ from unittest import mock
 import helpers  # noqa: F401
 from harness_agent.chats import Chats
 from harness_agent.life import MAIN, Life
-from harness_agent.state import MEMORY_USE_THROTTLE, Identity, memory_use_view
+from harness_agent.state import MEMORY_USE_THROTTLE, Identity, memory_full_table, memory_use_view
 
 
 def _file_of(identity: Identity, key: str) -> str:
@@ -74,6 +74,18 @@ class MemoryUsageRecordTests(unittest.TestCase):
                               ("scoped", "on_demand")):
             self.assertEqual(memory_use_view({"file": "a.md", "scope": scope}, usage, now)["loaded"], loaded, scope)
         self.assertNotIn("loaded", memory_use_view({"file": "a.md"}, usage, now))
+
+    def test_table_drops_a_group_title_with_no_room_left(self):
+        rows = [{"key": f"note-{i}", "scope": "scoped", "file": f"n{i}.md", "text": "n" * (10 + i)} for i in range(3)]
+        rows.append({"key": "tone", "scope": "private", "file": "t.md", "text": "t" * 5})
+        usage = {"since": 0.0, "entries": {}}
+        full = memory_full_table(rows, usage, 86400.0, limit=3).splitlines()
+        self.assertNotIn("always in context, largest first:", full)
+        self.assertEqual(full[-1], "... and 1 more")
+        self.assertEqual(sum(ln.startswith("- ") for ln in full), 3)
+        roomy = memory_full_table(rows, usage, 86400.0, limit=4).splitlines()
+        self.assertEqual(roomy[-2:], ["always in context, largest first:",
+                                      "- tone [global] 5 chars, written ?, always in context"])
 
     def test_view_tells_unrecorded_from_idle(self):
         now = 10 * 86400.0

@@ -545,7 +545,7 @@ def memory_full_table(rows, usage: dict | None, now: float | None = None, *, lim
     shown = 0
     for title, group, hot in (("loaded on demand, least recently used first:", on_demand, False),
                               ("always in context, largest first:", always, True)):
-        if not group:
+        if not group or shown >= limit:
             continue
         out.append(title)
         for v, r in group[:max(0, limit - shown)]:
