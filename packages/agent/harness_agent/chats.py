@@ -47,7 +47,7 @@ DEFAULT_TITLES = ("", "New chat", "New conversation", "新对话")
 QUIET = {"model_request", "model_reply", "model_cancelled", "wake_queued", "compacted", "opened", "intention",
          "turn_started", "queue", "task_step", "checkpoint", "life", "dreamed", "deferred", "awake",
          "approval_answer", "queued", "action", "outcome", "reaction", "learned", "summary", "interrupted",
-         "woken", "done"}
+         "woken", "done", "handoff_status"}
 # Whitelist of user-facing records that mark a chat unread and represent real conversation activity.
 _ALERT_EVENTS = frozenset({"reply", "reminder", "channel", "error", "asleep", "spending_limit"})
 _SYSTEM_EVENT_KINDS = frozenset({"agent.reset", "folder.changed"})
@@ -329,10 +329,36 @@ def _is_restart_resume_wake(rec: dict) -> bool:
     return False
 
 
+_HANDOFF_ACTION_ID_RE = re.compile(r"#handoff-[0-9A-Za-z_-]+")
+
+
+def _extract_page_handoff_ids(records: list[dict]) -> set[str]:
+    """Collect `#handoff-...` action IDs initiated by tool/action records on a page."""
+    found: set[str] = set()
+    for rec in records:
+        if rec.get("event") not in ("task_step", "outcome", "action_result"):
+            continue
+        res = rec.get("result")
+        if isinstance(res, dict):
+            direct = res.get("action_id")
+            if isinstance(direct, str) and direct.startswith("#handoff-"):
+                found.add(direct)
+            val = res.get("value")
+            if isinstance(val, dict):
+                nested = val.get("action_id")
+                if isinstance(nested, str) and nested.startswith("#handoff-"):
+                    found.add(nested)
+            elif isinstance(val, str) and "#handoff-" in val:
+                found.update(_HANDOFF_ACTION_ID_RE.findall(val))
+        elif isinstance(res, str) and "#handoff-" in res:
+            found.update(_HANDOFF_ACTION_ID_RE.findall(res))
+    return found
+
+
 def _strip_silent_background_records(records: list[dict]) -> list[dict]:
     """Drop silent background wake runs and quiet background/internal-meta records while
     preserving all dialogue turns, substantive wake outputs (reply/artifact/approval/error),
-    and their associated tool steps."""
+    their associated tool steps, and silent `handoff_status` receipts."""
     out: list[dict] = []
     wake_buf: list[dict] | None = None
 
@@ -358,6 +384,9 @@ def _strip_silent_background_records(records: list[dict]) -> list[dict]:
         if wake_buf is not None:
             if ev == "done":
                 wake_buf = None
+                continue
+            if ev == "handoff_status":
+                out.append(rec)
                 continue
             if ev in ("reaction", "learned", "review") or (ev == "event" and not _is_human_message_event(rec)):
                 wake_buf.append(rec)
@@ -626,6 +655,14 @@ class Chats:
 
     def folder(self, chat) -> Path:
         return self.root / identifier(chat)
+
+    def exists(self, chat) -> bool:
+        """Whether `chat` exists on disk (meta.json or state.json) without creating a folder."""
+        try:
+            folder = self.folder(chat)
+        except Exception:
+            return False
+        return folder.is_dir() and ((folder / "meta.json").exists() or (folder / "state.json").exists())
 
     def _normalize_title_source(self, chat, meta: dict) -> dict:
         if meta.get("title_source") not in TITLE_SOURCES:
@@ -1725,6 +1762,28 @@ class Chats:
             if (not include_background and before_seq is None and db_last_seq > 0)
             else (result[-1]["seq"] if result else None)
         )
+
+        # When loading an older page (`before=seq`), carry along any later-page `handoff_status`
+        # receipts whose `action_id` was initiated on this page without shifting page cursors.
+        if before_seq is not None and result:
+            page_handoff_ids = _extract_page_handoff_ids(result)
+            if page_handoff_ids:
+                present_seqs = {int(r["seq"]) for r in result if r.get("seq") is not None}
+                with self._lock:
+                    later_rows = self._db().execute(
+                        "SELECT seq, event, time, payload FROM records "
+                        "WHERE chat = ? AND event = 'handoff_status' AND seq >= ? "
+                        "ORDER BY seq ASC",
+                        (chat, before_seq),
+                    ).fetchall()
+                for seq, ev, ts, payload in later_rows:
+                    if int(seq) in present_seqs:
+                        continue
+                    rec = _slim_row(int(seq), str(ev), ts, payload, slim=slim)
+                    if rec is not None and str(rec.get("action_id") or "") in page_handoff_ids:
+                        result.append(rec)
+                        present_seqs.add(int(seq))
+
         return {
             "records": result,
             "has_more": has_more,

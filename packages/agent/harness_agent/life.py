@@ -8030,6 +8030,7 @@ class Life:
                 continue
             targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
             row_room = slugify_room(str(targs.get("room") or "")) if targs.get("room") else ""
+            row_chat = str(row.get("chat") or "").strip()
             status = str(row.get("status") or "").strip()
             outcome = str(row.get("outcome") or "").strip()
             task_id = str(targs.get("task_id") or "").strip() or None
@@ -8063,6 +8064,7 @@ class Life:
                     "invalidated": True,
                     "invalidation_reason": inv_reason,
                     "room": row_room or slug,
+                    **({"source_chat": row_chat} if row_chat else {}),
                     **({"task_id": task_id} if task_id else {}),
                     **({"expected_auth_rev": exp_auth} if exp_auth is not None else {}),
                     **({"current_auth_rev": cur_auth} if cur_auth is not None else {}),
@@ -8070,6 +8072,8 @@ class Life:
                 }
             if status == "queued":
                 recovered: dict = {"room": row_room or slug}
+                if row_chat:
+                    recovered["source_chat"] = row_chat
                 if task_id:
                     recovered["task_id"] = task_id
                 if exp_auth is not None:
@@ -8079,6 +8083,86 @@ class Life:
                 return recovered
             return None
         return None
+
+    def _emit_handoff_status_receipt(
+        self,
+        action_id: str,
+        *,
+        status: str,
+        source_chat: str | None = None,
+        resolved_at: float | None = None,
+        msg_id: str | None = None,
+        target_room: str | None = None,
+        original_room: str | None = None,
+        reason: str | None = None,
+    ) -> dict | None:
+        """Push a silent, zero-LLM `handoff_status` record onto the originating private chat
+        so the UI updates queued handoff badges in-place via SSE without waking the model,
+        marking unread, or changing the sidebar preview."""
+        aid = str(action_id or "").strip()
+        st = str(status or "").strip()
+        if not aid or st not in ("delivered", "skipped", "invalidated"):
+            return None
+        src = str(source_chat or "").strip()
+        orig_room = str(original_room or "").strip()
+        if not src or not orig_room:
+            meta = self._pending_handoff_meta.get(aid)
+            if isinstance(meta, dict):
+                if not src:
+                    src = str(meta.get("source_chat") or meta.get("origin_chat") or "").strip()
+                if not orig_room:
+                    orig_room = str(meta.get("room") or "").strip()
+        if not src or not orig_room:
+            try:
+                entries = self.experience.entries()
+            except Exception:
+                entries = []
+            for row in reversed(entries):
+                if row.get("kind") != "self_action" or str(row.get("action_id") or "").strip() != aid:
+                    continue
+                if not src:
+                    src = str(row.get("chat") or "").strip()
+                if not orig_room:
+                    targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
+                    if targs.get("room"):
+                        orig_room = str(targs.get("room") or "").strip()
+                    else:
+                        trig = str(row.get("trigger") or "").strip()
+                        if trig.startswith("commons.send(#") and trig.endswith(")"):
+                            orig_room = trig[len("commons.send(#"):-1].strip()
+                        else:
+                            summary = str(row.get("action_summary") or "").strip()
+                            if summary.startswith("handoff to #") and ":" in summary:
+                                orig_room = summary[len("handoff to #"):summary.index(":")].strip()
+                break
+        if not src or self._commons_room_of(src) is not None or self._is_shared_chat(src):
+            return None
+        if not self.chats.exists(src):
+            return None
+        ts = (
+            float(resolved_at)
+            if isinstance(resolved_at, (int, float)) and not isinstance(resolved_at, bool)
+            else float(self.clock())
+        )
+        payload: dict = {
+            "action_id": aid,
+            "status": st,
+            "resolved_at": ts,
+        }
+        clean_msg_id = str(msg_id or "").strip()
+        if st == "delivered" and clean_msg_id:
+            payload["msg_id"] = clean_msg_id
+        norm_target = slugify_room(str(target_room or "")) if str(target_room or "").strip() else ""
+        norm_orig = slugify_room(orig_room) if orig_room else ""
+        if norm_target and norm_orig and norm_target != norm_orig:
+            payload["room"] = norm_target
+        clean_reason = str(reason or "").strip()
+        if st == "invalidated" and clean_reason:
+            payload["reason"] = clean_reason
+        try:
+            return self.chats.record(src, "handoff_status", quiet=True, **payload)
+        except Exception:
+            return None
 
     def _invalidate_pending_handoff(self, clean_hid: str, slug: str, err: TaskAuthError) -> None:
         """Permanently invalidate a pending private->room handoff on task auth drift or
@@ -8092,8 +8176,12 @@ class Life:
             resolved = self._resolve_handoff_auth_meta(hid, slug)
             if isinstance(resolved, dict):
                 existing = dict(resolved)
+        already_invalidated = bool(existing.get("invalidated") is True)
+        source_chat = str(existing.get("source_chat") or existing.get("origin_chat") or "").strip() or None
+        orig_room = str(existing.get("room") or slug or "").strip() or None
         tombstone = {
-            "room": existing.get("room") or slug,
+            "room": orig_room or slug,
+            **({"source_chat": source_chat} if source_chat else {}),
             "invalidated": True,
             "invalidation_reason": err.reason,
             "current_auth_rev": err.current_auth_rev,
@@ -8126,6 +8214,16 @@ class Life:
             )
         except Exception:
             pass
+        if not already_invalidated:
+            self._emit_handoff_status_receipt(
+                hid,
+                status="invalidated",
+                source_chat=source_chat,
+                resolved_at=float(self.clock()),
+                target_room=slug,
+                original_room=orig_room,
+                reason=err.reason,
+            )
 
     def _prepare_task_commons_send(
         self,
@@ -8711,11 +8809,15 @@ class Life:
                     self._pending_room_handoffs[room_chat] = remaining
                 else:
                     self._pending_room_handoffs.pop(room_chat, None)
+            meta_by_aid: dict[str, dict] = {}
             for aid in matched_aids:
-                self._pending_handoff_meta.pop(aid, None)
+                meta = self._pending_handoff_meta.pop(aid, None)
+                if isinstance(meta, dict):
+                    meta_by_aid[aid] = meta
             msg_id = str((msg or {}).get("id") or "").strip()
             outcome = f"sent to #{slug} (msg_id={msg_id})" if msg_id else f"sent to #{slug}"
             ts = (msg or {}).get("time")
+            resolved_ts = float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else float(self.clock())
             for aid in matched_aids:
                 self.experience.update_action_outcome(
                     action_id=aid,
@@ -8723,6 +8825,16 @@ class Life:
                     outcome=outcome,
                     updated_by_chat=room_chat,
                     timestamp=float(ts) if isinstance(ts, (int, float)) else None,
+                )
+                meta = meta_by_aid.get(aid) or {}
+                self._emit_handoff_status_receipt(
+                    aid,
+                    status="delivered",
+                    source_chat=meta.get("source_chat") or meta.get("origin_chat"),
+                    resolved_at=resolved_ts,
+                    msg_id=msg_id or None,
+                    target_room=slug,
+                    original_room=meta.get("room"),
                 )
             return list(matched_aids)
         except Exception:
@@ -9002,6 +9114,7 @@ class Life:
                 "addressed": True,
                 "from_private_workspace": True,
                 "origin_chat": chat,
+                "source_chat": chat,
                 "handoff_action_id": action_id,
                 "text": text,
                 "stamped_at": stamped_at,
@@ -9057,6 +9170,7 @@ class Life:
                     "text": text,
                     "reply_to": reply_to,
                     "room": slug,
+                    "source_chat": chat,
                     "stamped_at": stamped_at,
                     "stamped_time": stamped_time,
                     **({"result_summary": clean_res_summary} if clean_res_summary else {}),
@@ -9099,6 +9213,7 @@ class Life:
                 "room": slug,
                 "room_chat": room_chat,
                 "status": "queued_for_room_seat",
+                "delivery_status": "queued",
                 "stamped_at": stamped_at,
                 "stamped_time": stamped_time,
                 **({"result_summary": clean_res_summary} if clean_res_summary else {}),
@@ -10856,6 +10971,9 @@ class Life:
                                     "reply_to": str(edata.get("reply_to") or "").strip() or None,
                                     "room": str(edata.get("room") or commons_room),
                                 }
+                                src_chat = str(edata.get("source_chat") or edata.get("origin_chat") or "").strip()
+                                if src_chat:
+                                    meta_entry["source_chat"] = src_chat
                                 if edata.get("idempotency_key") is not None:
                                     meta_entry["idempotency_key"] = edata.get("idempotency_key")
                                 if edata.get("task_id"):
@@ -11059,6 +11177,22 @@ class Life:
                 if (has_substantive_work and job.data.get("emit_settled", True))
                 else {}
             )
+            if commons_room:
+                remaining_handoffs = list(getattr(session, "_pending_handoff_action_ids", ()) or ())
+                if remaining_handoffs:
+                    skipped_ts = float(self.clock())
+                    for aid in remaining_handoffs:
+                        meta = self._pending_handoff_meta.get(aid)
+                        if isinstance(meta, dict) and meta.get("invalidated") is True:
+                            continue
+                        self._emit_handoff_status_receipt(
+                            aid,
+                            status="skipped",
+                            source_chat=(meta.get("source_chat") or meta.get("origin_chat")) if isinstance(meta, dict) else None,
+                            resolved_at=skipped_ts,
+                            target_room=commons_room,
+                            original_room=meta.get("room") if isinstance(meta, dict) else None,
+                        )
             return {
                 "answer": answer,
                 "chat": chat,
