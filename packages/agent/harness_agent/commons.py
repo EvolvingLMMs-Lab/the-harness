@@ -32,7 +32,7 @@ from typing import Any
 
 from agent_space.space import Refused, Space
 from agent_space.util import now as asp_now
-from harness.sdk import file_lock
+from harness.sdk import atomic_write, file_lock
 
 DEFAULT_ROOM = "lounge"
 DEFAULT_ROOM_TITLE = "Lounge"
@@ -387,6 +387,7 @@ class CommonsSpace:
         self._rooms: dict[str, dict[str, Any]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
         self._idempotency_index: dict[str, dict[str, dict[str, Any]]] = {}
+        self._room_file_sizes: dict[str, int] = {}
         self._files_meta: dict[str, dict[str, Any]] = {}
         self._members: dict[str, dict[str, Any]] = {}  # sender_id -> {id, name, presence, online, updated}
         self._presence_map: dict[str, tuple[str, str]] = {}  # asp presence -> (sender_id, sender_name)
@@ -484,6 +485,10 @@ class CommonsSpace:
                 pass
             self._messages[slug] = msgs
             self._idempotency_index[slug] = by_idem
+            try:
+                self._room_file_sizes[slug] = path.stat().st_size
+            except OSError:
+                self._room_file_sizes[slug] = 0
         if self.files_meta_path.is_file():
             try:
                 raw_f = json.loads(self.files_meta_path.read_text(encoding="utf-8"))
@@ -495,14 +500,63 @@ class CommonsSpace:
                 pass
 
     def _save_meta(self) -> None:
-        tmp = self.meta_path.with_name(f".{self.meta_path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-        tmp.write_text(json.dumps(self._rooms, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.meta_path)
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._locks_dir / "rooms-meta.lock"):
+            atomic_write(self.meta_path, json.dumps(self._rooms, ensure_ascii=False, indent=2))
 
     def _save_files_meta(self) -> None:
-        tmp = self.files_meta_path.with_name(f".{self.files_meta_path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-        tmp.write_text(json.dumps(self._files_meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.files_meta_path)
+        self._locks_dir.mkdir(parents=True, exist_ok=True)
+        with file_lock(self._locks_dir / "files-meta.lock"):
+            atomic_write(self.files_meta_path, json.dumps(self._files_meta, ensure_ascii=False, indent=2))
+
+    def _sync_room_from_disk_unlocked(self, slug: str) -> None:
+        """Refresh in-memory room messages & idempotency index if another process appended to disk.
+
+        Must be called while holding `self._lock` and `self._room_lock(slug)`."""
+        path = self.rooms_dir / f"{slug}.jsonl"
+        if not path.is_file():
+            return
+        try:
+            disk_size = path.stat().st_size
+        except OSError:
+            return
+        known_size = self._room_file_sizes.get(slug, -1)
+        if disk_size == known_size:
+            return
+        msgs: list[dict[str, Any]] = []
+        by_id: dict[str, dict[str, Any]] = {}
+        by_idem: dict[str, dict[str, Any]] = {}
+        try:
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        for line in raw_text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            rec_type = row.get("record") or "message"
+            if rec_type == "message" and row.get("id"):
+                row.setdefault("reactions", [])
+                msgs.append(row)
+                by_id[str(row["id"])] = row
+                ik = str(row.get("idempotency_key") or "").strip()
+                if ik and ik not in by_idem:
+                    by_idem[ik] = row
+            elif rec_type == "reaction" and row.get("message_id") in by_id:
+                by_id[str(row["message_id"])].setdefault("reactions", []).append({
+                    "reaction": row.get("reaction") or "",
+                    "sender": row.get("sender") or "",
+                    "name": row.get("name") or row.get("sender") or "",
+                    "time": row.get("time"),
+                })
+        self._messages[slug] = msgs
+        self._idempotency_index[slug] = by_idem
+        self._room_file_sizes[slug] = disk_size
 
     @contextlib.contextmanager
     def _file_lock(self, rel: str):
@@ -891,6 +945,7 @@ class CommonsSpace:
         with self._lock, self._room_lock(slug):
             if slug not in self._rooms:
                 self.ensure_room(slug)
+            self._sync_room_from_disk_unlocked(slug)
             msgs = self._messages.setdefault(slug, [])
             idem_map = self._idempotency_index.setdefault(slug, {})
             if idem_key is not None:
@@ -956,6 +1011,10 @@ class CommonsSpace:
             if idem_key is not None:
                 idem_map[idem_key] = row
             self._append_room_row(slug, row)
+            try:
+                self._room_file_sizes[slug] = (self.rooms_dir / f"{slug}.jsonl").stat().st_size
+            except OSError:
+                pass
             self.register_member(sender_id, sender_name or sender_id, online=True)
         # Broadcast over ASP v0 so every connected identity's SpacePlace perceives it immediately.
         # Keep `addressed: False` on the broadcast envelope; each receiving Life sets `addressed: True`

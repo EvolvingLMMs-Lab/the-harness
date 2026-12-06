@@ -46,6 +46,7 @@ wait stay where they are until the queue is resumed. While the model writes a re
 it has written so far is in `live` for the frontends to show."""
 import ast
 import copy
+import fnmatch
 import inspect
 import json
 import math
@@ -81,6 +82,7 @@ from .task_board import (
     TaskAuthError,
     TaskBoard,
     TaskStaleError,
+    _clean_text as _clean_board_text,
 )
 from .worker import (
     WORKER_ALLOWED_LIFE_TOOLS,
@@ -451,10 +453,19 @@ class Life:
         for row in self._shutdown_interrupted:
             chat = row.get("chat")
             if chat and chat in chat_ids:
+                cmeta = self.chats.meta(chat)
+                is_del = bool(
+                    row.get("kind") == "delegated"
+                    or row.get("resumed_delegated")
+                    or cmeta.get("delegated_pending")
+                )
+                default_whose = str(cmeta.get("delegated_whose") or "own") if is_del else "owner"
                 candidates[chat] = {
-                    "whose": str(row.get("whose") or "owner"),
+                    "whose": str(row.get("whose") or default_whose),
                     "reason": "the host quit",
                     "auto_resume_attempt": int(row.get("auto_resume_attempt") or 0),
+                    **({"resumed_delegated": True} if is_del else {}),
+                    **({"batch_id": row.get("batch_id") or cmeta.get("batch_id")} if (row.get("batch_id") or cmeta.get("batch_id")) else {}),
                     **({"text": row["text"]} if row.get("text") else {}),
                     **({"resumable_run": row["resumable_run"]} if row.get("resumable_run") else {}),
                     **({"goal": row["goal"]} if row.get("goal") else {}),
@@ -468,9 +479,22 @@ class Life:
             if chat and chat in chat_ids:
                 interrupted_chats.setdefault(chat, {})
                 if row.get("kind") != "compact":
-                    whose = str(row.get("whose") or "owner") if row.get("kind") == "wake" else "owner"
+                    cmeta = self.chats.meta(chat)
+                    is_del = bool(
+                        row.get("kind") == "delegated"
+                        or row.get("resumed_delegated")
+                        or cmeta.get("delegated_pending")
+                    )
+                    if row.get("kind") in ("wake", "delegated"):
+                        whose = str(row.get("whose") or (cmeta.get("delegated_whose") if is_del else "owner") or "owner")
+                    else:
+                        whose = str(cmeta.get("delegated_whose") or "owner") if is_del else "owner"
                     entry = candidates.setdefault(chat, {"whose": whose, "reason": "interrupted by unexpected shutdown", "auto_resume_attempt": 0})
                     entry["auto_resume_attempt"] = max(entry["auto_resume_attempt"], int(row.get("auto_resume_attempt") or 0))
+                    if is_del:
+                        entry["resumed_delegated"] = True
+                        if row.get("batch_id") or cmeta.get("batch_id"):
+                            entry["batch_id"] = row.get("batch_id") or cmeta.get("batch_id")
                     if row.get("kind") == "owner" and row.get("text") and not entry.get("text"):
                         entry["text"] = str(row["text"])[:400]
         if self._interrupted_on_boot:
@@ -520,6 +544,32 @@ class Life:
         for chat, extra in interrupted_chats.items():
             self.chats.record(chat, "interrupted", reason="interrupted by unexpected shutdown", **extra)
 
+        queued_chats = {row.get("chat") for row in self._queued.values()}
+        for chat in self.chats.ids():
+            cmeta = self.chats.meta(chat)
+            if cmeta.get("delegated_completed_unnotified"):
+                self.chats.update(chat, delegated_completed_unnotified=False)
+                if cmeta.get("delegated_pending"):
+                    fin_job = Job(
+                        "delegated",
+                        chat,
+                        whose=cmeta.get("delegated_whose") or "own",
+                        **({"batch_id": cmeta["batch_id"]} if cmeta.get("batch_id") else {}),
+                    )
+                    fin_job.result = {"answer": str(cmeta.get("delegated_completed_answer") or "")}
+                    try:
+                        self._on_delegated_finished(chat, fin_job, had_error=False)
+                    except Exception:
+                        pass
+            elif cmeta.get("delegated_pending") and chat not in candidates and chat not in queued_chats:
+                candidates[chat] = {
+                    "whose": str(cmeta.get("delegated_whose") or "own"),
+                    "reason": "interrupted by unexpected shutdown",
+                    "auto_resume_attempt": 0,
+                    "resumed_delegated": True,
+                    **({"batch_id": cmeta["batch_id"]} if cmeta.get("batch_id") else {}),
+                }
+
         if not candidates or self.paused or not self._auto_resume_enabled():
             return []
         queued_owner_chats = {row.get("chat") for row in self._queued.values() if row.get("kind") == "owner"}
@@ -547,13 +597,18 @@ class Life:
                     "without repeating already-completed work."
                 ),
             }
+            cmeta = self.chats.meta(chat)
+            is_del = bool(info.get("resumed_delegated") or cmeta.get("delegated_pending"))
+            batch_id = info.get("batch_id") or cmeta.get("batch_id")
             resume_jobs.append(Job(
                 "wake",
                 chat,
                 why=["resumed_after_restart"],
-                whose=info.get("whose") or "owner",
+                whose=info.get("whose") or (cmeta.get("delegated_whose") if is_del else "owner") or "owner",
                 auto_resume_attempt=attempt + 1,
                 resume_events=[resume_event],
+                **({"resumed_delegated": True} if is_del else {}),
+                **({"batch_id": batch_id} if batch_id else {}),
             ))
         return resume_jobs
 
@@ -1016,9 +1071,22 @@ class Life:
                 job = self.current.get(chat)
                 if job is None or job.kind == "compact" or job.stopped:
                     continue
-                whose = job.data.get("whose", "owner") if job.kind == "wake" else "owner"
+                whose = job.data.get("whose", "owner") if job.kind in ("wake", "delegated") else "owner"
                 attempt = int(job.data.get("auto_resume_attempt") or 0)
-                row = {"chat": chat, "kind": job.kind, "whose": whose, "auto_resume_attempt": attempt}
+                cmeta = self.chats.meta(chat)
+                is_del = bool(
+                    job.kind == "delegated"
+                    or job.data.get("resumed_delegated")
+                    or cmeta.get("delegated_pending")
+                )
+                row = {
+                    "chat": chat,
+                    "kind": job.kind,
+                    "whose": whose,
+                    "auto_resume_attempt": attempt,
+                    **({"resumed_delegated": True} if is_del else {}),
+                    **({"batch_id": job.data.get("batch_id") or cmeta.get("batch_id")} if (job.data.get("batch_id") or cmeta.get("batch_id")) else {}),
+                }
                 if job.kind == "owner" and job.data.get("text"):
                     row["text"] = str(job.data["text"])[:400]
                 shutdown_jobs[chat] = (job, row)
@@ -1045,6 +1113,12 @@ class Life:
         for chat, (job, row) in shutdown_jobs.items():
             # If the turn actually finished cleanly before interrupt landed, do not re-run it on next boot.
             if job.done.is_set() and isinstance(job.result, dict) and "interrupted" not in job.result and "error" not in job.result:
+                if self.chats.meta(chat).get("delegated_pending"):
+                    self.chats.update(
+                        chat,
+                        delegated_completed_unnotified=True,
+                        delegated_completed_answer=str(job.result.get("answer") or "")[:800],
+                    )
                 continue
             state = read(self.chats.folder(chat) / "state.json", {})
             it = state.get("interrupted_task") if isinstance(state, dict) else None
@@ -5211,6 +5285,7 @@ class Life:
             session.make_checkpoint = lambda chat=chat: self._checkpoint_for(chat)
             session.approval_handler = self._session_approval(chat, row)
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
+            session.verify_commons_owner_message = lambda msg_id, chat=chat: self._verify_commons_owner_message(chat, msg_id)
             session.clock = self.clock
             session.extras = {"state": lambda request=None, chat=chat: self.state_snapshot(chat),
                               "send": lambda request, chat=chat: self.send_message(chat, request),
@@ -5237,6 +5312,16 @@ class Life:
         else:
             session.mode = self._chat_mode(chat)
         return session
+
+    def _verify_commons_owner_message(self, chat: str, message_id: str) -> dict | None:
+        """Host-verified lookup confirming `message_id` in `chat`'s Commons room has `from_owner=True`."""
+        room = self._commons_room_of(chat)
+        if not room or self.commons_space is None:
+            return None
+        try:
+            return self.commons_space.verify_owner_message(room, str(message_id or "").strip())
+        except Exception:
+            return None
 
     def _user_profile_populated(self) -> bool:
         """True if USER.md contains real owner information beyond the blank default template."""
@@ -5706,6 +5791,26 @@ class Life:
                         return {"error": f"place {t_place!r} proactive policy is 'off'"}
             cur_job = self.current.get(chat)
             batch_id = str(req.get("batch_id") or meta.get("batch_id") or (cur_job.id if cur_job is not None else "")).strip() or None
+            bound_task_id = str(req.get("task_id") or meta.get("task_id") or "").strip() or None
+            bound_auth_rev = req.get("expected_auth_rev") if req.get("expected_auth_rev") is not None else meta.get("task_auth_rev")
+            if bound_task_id and not self._is_worker_chat(target):
+                tb_row = self.task_board.get(bound_task_id)
+                if tb_row is not None:
+                    try:
+                        auth_row = self.task_board.assert_authorized(bound_task_id, expected_auth_rev=bound_auth_rev)
+                        pinned_rev = int(auth_row.get("auth_rev") or 1)
+                        self.task_board.upsert(
+                            task_id=bound_task_id,
+                            state="running",
+                            last_reported_at=self.clock(),
+                            expected_auth_rev=pinned_rev,
+                        )
+                        bound_auth_rev = pinned_rev
+                    except TaskAuthError as err:
+                        if req.get("task_id"):
+                            return err.to_dict()
+                    except (OutboxTransitionError, ValueError):
+                        pass
             job = Job(
                 "delegated",
                 target,
@@ -5716,6 +5821,18 @@ class Life:
                 queued=self.clock(),
                 **({"batch_id": batch_id} if batch_id else {}),
             )
+            send_meta_updates: dict = {
+                "delegated_pending": True,
+                "delegated_job_id": job.id,
+                "delegated_whose": whose,
+            }
+            if batch_id:
+                send_meta_updates["batch_id"] = batch_id
+            if bound_task_id and not self._is_worker_chat(target):
+                send_meta_updates["task_id"] = bound_task_id
+                if bound_auth_rev is not None:
+                    send_meta_updates["task_auth_rev"] = int(bound_auth_rev)
+            self.chats.update(target, **send_meta_updates)
             self._submit(job)
             self.chats.notify(target)
             return {"ok": True, "chat": target, "queued": job.id}
@@ -5863,6 +5980,8 @@ class Life:
         batch_id = str(req.get("batch_id") or (cur_job.id if (relation in ("sub", "worker") and cur_job is not None) else "")).strip() or None
 
         worker_rec: dict | None = None
+        bound_task_id: str | None = None
+        bound_task_auth_rev: int | None = None
         if is_worker:
             try:
                 worker_rec = self.worker_registry.register(
@@ -5884,6 +6003,26 @@ class Life:
                 return err.to_dict()
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+        else:
+            raw_tid = str(req.get("task_id") or "").strip()
+            if raw_tid:
+                tb_row = self.task_board.get(raw_tid)
+                if tb_row is not None:
+                    try:
+                        auth_row = self.task_board.assert_authorized(
+                            raw_tid,
+                            expected_auth_rev=req.get("expected_auth_rev"),
+                        )
+                    except TaskAuthError as err:
+                        return err.to_dict()
+                    except ValueError as exc:
+                        return {"ok": False, "error": str(exc)}
+                    bound_task_id = raw_tid
+                    bound_task_auth_rev = int(auth_row.get("auth_rev") or 1)
+                else:
+                    bound_task_id = raw_tid
+                    if req.get("expected_auth_rev") is not None:
+                        bound_task_auth_rev = int(req["expected_auth_rev"])
 
         new_id = self.chats.new(
             title,
@@ -5909,6 +6048,10 @@ class Life:
                     meta_updates["worker_task_id"] = worker_rec["task_id"]
                 if worker_rec.get("expected_auth_rev") is not None:
                     meta_updates["worker_auth_rev"] = worker_rec["expected_auth_rev"]
+            elif bound_task_id:
+                meta_updates["task_id"] = bound_task_id
+                if bound_task_auth_rev is not None:
+                    meta_updates["task_auth_rev"] = bound_task_auth_rev
             self.chats.update(new_id, **meta_updates)
             if req.get("model") or req.get("effort"):
                 self.chat_change(
@@ -5969,6 +6112,18 @@ class Life:
         )
         if prompt:
             whose = "owner" if (actor_level == "owner" and not is_worker) else "own"
+            if bound_task_id and not is_worker:
+                tb_row = self.task_board.get(bound_task_id)
+                if tb_row is not None:
+                    try:
+                        self.task_board.upsert(
+                            task_id=bound_task_id,
+                            state="running",
+                            last_reported_at=self.clock(),
+                            expected_auth_rev=bound_task_auth_rev,
+                        )
+                    except (TaskAuthError, OutboxTransitionError, ValueError):
+                        pass
             job = Job(
                 "delegated",
                 new_id,
@@ -5980,6 +6135,12 @@ class Life:
                 **({"tainted": True} if child_ceiling.tainted else {}),
                 **({"worker_id": worker_rec["worker_id"]} if worker_rec else {}),
                 **({"batch_id": batch_id} if batch_id else {}),
+            )
+            self.chats.update(
+                new_id,
+                delegated_pending=True,
+                delegated_job_id=job.id,
+                delegated_whose=whose,
             )
             self._submit(job)
         self.chats.notify()
@@ -5999,6 +6160,8 @@ class Life:
             "started": bool(prompt),
             "notify_parent": notify_parent,
             **({"batch_id": batch_id} if batch_id else {}),
+            **({"task_id": bound_task_id} if bound_task_id else {}),
+            **({"expected_auth_rev": bound_task_auth_rev} if (bound_task_id and bound_task_auth_rev is not None) else {}),
         }
         if is_worker and worker_rec is not None:
             out["worker"] = True
@@ -6678,8 +6841,12 @@ class Life:
             pass
 
     def _on_delegated_finished(self, chat: str, job: Job, *, had_error: bool) -> None:
-        """Notify a sub-window's parent chat when an agent-delegated turn finishes."""
+        """Notify a sub-window's parent chat when an agent-delegated turn (or its post-restart
+        resumption) finishes, and sync bounded result_summary back to any bound TaskBoard task."""
         meta = self.chats.meta(chat)
+        delegation_id = str(meta.get("delegated_job_id") or getattr(job, "id", None) or "").strip()
+        if delegation_id and meta.get("delegated_notified_job_id") == delegation_id:
+            return
         parent = meta.get("parent_chat")
         notify = meta.get("notify_parent") or "none"
         res = job.result if isinstance(job.result, dict) else {}
@@ -6694,8 +6861,22 @@ class Life:
         else:
             status = "done"
             raw_output = str(res.get("answer") or "").strip()
+            if not raw_output:
+                try:
+                    for rec in reversed(self.chats.read(chat)[-12:]):
+                        if rec.get("event") in ("assistant", "message") and rec.get("text"):
+                            raw_output = str(rec["text"]).strip()
+                            break
+                except Exception:
+                    pass
             summary = raw_output[:800]
         title = meta.get("title") or chat
+        self.chats.update(
+            chat,
+            delegated_pending=False,
+            delegated_completed_unnotified=False,
+            **({"delegated_notified_job_id": delegation_id} if delegation_id else {}),
+        )
         if self._is_worker_chat(chat):
             wid = str(meta.get("worker_id") or "").strip()
             if wid:
@@ -6750,6 +6931,25 @@ class Life:
                         summary=receipt["summary"],
                     )
             return
+        bound_task_id = str(meta.get("task_id") or "").strip()
+        if bound_task_id:
+            tb_row = self.task_board.get(bound_task_id)
+            if tb_row is not None:
+                tb_state = "completed" if status == "done" else ("failed" if status == "failed" else "blocked")
+                bounded_summary = _clean_board_text(summary or f"{title}: {status}", 240)
+                pinned_rev = meta.get("task_auth_rev")
+                try:
+                    self.task_board.upsert(
+                        task_id=bound_task_id,
+                        state=tb_state,
+                        result_summary=bounded_summary,
+                        last_progress=bounded_summary,
+                        last_reported_at=self.clock(),
+                        exit_code=0 if status == "done" else 1,
+                        expected_auth_rev=int(pinned_rev) if pinned_rev is not None else None,
+                    )
+                except (TaskAuthError, OutboxTransitionError, ValueError):
+                    pass
         child_place = meta.get("place")
         exp_place = f"project:{child_place}" if child_place else "main"
         exp_text = f"Sub-window '{title}' ({status}): {summary}" if summary else f"Sub-window '{title}' ({status})"
@@ -6845,7 +7045,7 @@ class Life:
                 **({"batch_results": batch_results} if len(batch_results) > 1 else {}),
             },
         }
-        whose = job.data.get("whose", "own")
+        whose = job.data.get("whose") or meta.get("delegated_whose") or "own"
         self.wake(parent, f"sub-window finished: {title}", whose=whose, trigger_events=[ev])
 
     def state_snapshot(self, chat: str = MAIN) -> dict:
@@ -6874,6 +7074,23 @@ class Life:
             maint_summary = self.maintenance.snapshot() if hasattr(self, "maintenance") else None
         except Exception:
             maint_summary = None
+        proposed_memories_out = None
+        if self._is_verified_private_owner_audience(chat) and hasattr(self.identity, "list_proposed_memories"):
+            try:
+                raw_prop = self.identity.list_proposed_memories()
+                proposed_memories_out = [
+                    {
+                        "key": str(p.get("key") or ""),
+                        "scope": str(p.get("scope") or "global"),
+                        "provenance": str(p.get("provenance") or "peer"),
+                        "recorded_at": p.get("recorded_at"),
+                        **({"source_place": p["source_place"]} if p.get("source_place") else {}),
+                        "text": " ".join(str(p.get("text") or "").split())[:160],
+                    }
+                    for p in raw_prop[:20]
+                ]
+            except Exception:
+                proposed_memories_out = []
         return {
             "identity": self.identity.id,
             "name": self.identity.name,
@@ -6890,6 +7107,14 @@ class Life:
             "pace_ok": bool(view_facts.get("pace_ok")),
             "has_user_profile": self._user_profile_populated(),
             "has_memory": has_mem,
+            **(
+                {
+                    "proposed_memories": proposed_memories_out,
+                    "proposed_memories_count": len(proposed_memories_out),
+                }
+                if proposed_memories_out is not None
+                else {}
+            ),
             "workspace": workspace,
             **({"schema_health": schema_health} if schema_health is not None else {}),
             **({"maintenance": maint_summary} if maint_summary is not None else {}),
@@ -7199,6 +7424,7 @@ class Life:
                 expected_auth_rev=req.get("expected_auth_rev"),
                 outline=req.get("outline"),
                 last_progress=req.get("last_progress"),
+                result_summary=req.get("result_summary"),
                 heartbeat_stale_seconds=req.get("heartbeat_stale_seconds"),
                 exit_code=req.get("exit_code"),
                 raw_evidence_ref=req.get("raw_evidence_ref"),
@@ -8738,6 +8964,18 @@ class Life:
             room_title = str(room_info.get("title") or slug.replace("-", " ").title())
             reply_to = str(req.get("reply_to") or "").strip() or None
             action_id = f"#handoff-{secrets.token_hex(3)}"
+            stamped_at = float(self.clock())
+            stamped_time = time.strftime("%H:%M:%S", time.localtime(stamped_at))
+            raw_res_summary = req.get("result_summary")
+            if raw_res_summary is None and guard_ctx.get("task_id"):
+                tb_for_handoff = self.task_board.get(guard_ctx["task_id"])
+                if (
+                    isinstance(tb_for_handoff, dict)
+                    and str(tb_for_handoff.get("audience") or "") in ("shared", f"room:{slug}")
+                    and tb_for_handoff.get("result_summary")
+                ):
+                    raw_res_summary = tb_for_handoff.get("result_summary")
+            clean_res_summary = _clean_board_text(raw_res_summary, 240) if raw_res_summary is not None else ""
             handoff_data = {
                 "room": slug,
                 "chat": f"room:{slug}",
@@ -8748,6 +8986,9 @@ class Life:
                 "origin_chat": chat,
                 "handoff_action_id": action_id,
                 "text": text,
+                "stamped_at": stamped_at,
+                "stamped_time": stamped_time,
+                **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                 **({"reply_to": reply_to} if reply_to else {}),
                 **({"idempotency_key": idem_key} if idem_key else {}),
                 **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
@@ -8798,6 +9039,9 @@ class Life:
                     "text": text,
                     "reply_to": reply_to,
                     "room": slug,
+                    "stamped_at": stamped_at,
+                    "stamped_time": stamped_time,
+                    **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                     **({"idempotency_key": idem_key} if idem_key else {}),
                     **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
                     **({"expected_auth_rev": guard_ctx["expected_auth_rev"]} if guard_ctx.get("expected_auth_rev") is not None else {}),
@@ -8837,6 +9081,9 @@ class Life:
                 "room": slug,
                 "room_chat": room_chat,
                 "status": "queued_for_room_seat",
+                "stamped_at": stamped_at,
+                "stamped_time": stamped_time,
+                **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                 "message": (
                     f"Handed off to your #{slug} room seat — it will read the latest room context "
                     "and speak in one continuous voice."
@@ -9061,6 +9308,124 @@ class Life:
             "parent_nodes": self.tree.parent_nodes(),
         }
 
+    def _event_inject_warnings(self, row: dict) -> list[str]:
+        """Return non-blocking warnings when an enabled pure `inject` leaf gates on an explicit
+        event (other than `*`) that no enabled wake/dispatch leaf in the active tree matches."""
+        if not isinstance(row, dict) or not row.get("enabled", True) or row.get("kind") != "leaf":
+            return []
+        do = row.get("do")
+        if not isinstance(do, dict) or "inject" not in do:
+            return []
+        if any(k in do for k in ("wake", "skill", "stop", "remind", "nothing")):
+            return []
+
+        def _extract_event_clauses(expr) -> list[dict]:
+            if not isinstance(expr, dict) or "not" in expr:
+                return []
+            found: list[dict] = []
+            if "event" in expr:
+                found.append(expr)
+            for branch_key in ("all", "any"):
+                sub = expr.get(branch_key)
+                if isinstance(sub, list):
+                    for child in sub:
+                        found.extend(_extract_event_clauses(child))
+            return found
+
+        explicit_events: list[str] = []
+        seen_ev: set[str] = set()
+        for clause in _extract_event_clauses(row.get("when")):
+            raw = clause.get("event")
+            items = raw if isinstance(raw, list) else [raw]
+            for item in items:
+                s = str(item or "").strip()
+                if s and s != "*" and s not in seen_ev:
+                    seen_ev.add(s)
+                    explicit_events.append(s)
+        if not explicit_events:
+            return []
+
+        nodes = [n for n in (self.tree.data.get("nodes") or ()) if isinstance(n, dict) and n.get("name")]
+        by_name = {str(n["name"]): n for n in nodes}
+
+        def _chain_enabled(node: dict) -> bool:
+            cur: dict | None = node
+            visited: set[str] = set()
+            while cur is not None:
+                cname = str(cur.get("name") or "")
+                if cname in visited:
+                    break
+                visited.add(cname)
+                if cur.get("enabled", True) is False:
+                    return False
+                pname = cur.get("parent")
+                cur = by_name.get(str(pname)) if pname else None
+            return True
+
+        def _infer_scope(ev_name: str) -> str:
+            if (
+                ev_name.startswith((
+                    "session.", "turn.", "chat.", "intention.", "calendar.",
+                    "learning.", "room.", "skill.", "sleep.", "life.",
+                ))
+                or ev_name in ("world.ready", "resumed_after_restart")
+            ):
+                return "internal"
+            if ev_name.startswith("owner."):
+                return "owner"
+            return "world"
+
+        def _has_dispatcher(ev_name: str, ev_scope: str) -> bool:
+            for cand in nodes:
+                if cand.get("kind") != "leaf" or not _chain_enabled(cand):
+                    continue
+                cdo = cand.get("do")
+                if not isinstance(cdo, dict) or not any(k in cdo for k in ("wake", "skill", "remind", "stop")):
+                    continue
+                # Collect positive event clauses on this leaf and its ancestors.
+                clauses: list[dict] = []
+                cur: dict | None = cand
+                visited: set[str] = set()
+                while cur is not None:
+                    cname = str(cur.get("name") or "")
+                    if cname in visited:
+                        break
+                    visited.add(cname)
+                    clauses.extend(_extract_event_clauses(cur.get("when")))
+                    pname = cur.get("parent")
+                    cur = by_name.get(str(pname)) if pname else None
+                for cl in clauses:
+                    m = cl.get("match") if isinstance(cl.get("match"), dict) else {}
+                    req_scope = m.get("scope")
+                    if req_scope is not None and str(req_scope) != ev_scope:
+                        continue
+                    raw = cl.get("event")
+                    pats = raw if isinstance(raw, list) else [raw]
+                    for pat in pats:
+                        ps = str(pat or "").strip()
+                        if not ps:
+                            continue
+                        if ps == "*":
+                            # A wildcard event catcher (e.g. `unhandled_world`) only covers arbitrary
+                            # events when its match filter adds no extra required predicates beyond
+                            # `scope` (so `named` with `match={'addressed': True}` never masks unaddressed
+                            # internal events like `session.compacted`).
+                            if set(m.keys()) <= {"scope"}:
+                                return True
+                        elif fnmatch.fnmatchcase(ev_name, ps):
+                            return True
+            return False
+
+        warnings: list[str] = []
+        for ev_name in explicit_events:
+            ev_scope = _infer_scope(ev_name)
+            if not _has_dispatcher(ev_name, ev_scope):
+                warnings.append(
+                    f"Event {ev_name!r} (scope={ev_scope}) has no enabled wake/dispatch node in the active tree; "
+                    f"pure inject leaf {row['name']!r} will not wake on its own unless another branch handles {ev_name!r}."
+                )
+        return warnings
+
     def tree_evolve(self, chat, request) -> dict:
         """Governed evolution of the single-root Standard Behavior Tree (add | edit | move |
         wrap | enable | disable | remove | batch | preview | git_*), backed by native Git with
@@ -9177,7 +9542,12 @@ class Life:
         if isinstance(row, dict) and row.get("name"):
             self.chats.record(chat, "learned", kind="reaction", name=row["name"],
                               evidence=row.get("evidence", authority), under=row.get("parent"), op=op)
-            return ({**({"added": row} if op == "add" else {"evolved": row, "op": op}), **ctx_extra})
+            warnings = self._event_inject_warnings(row) if op in ("add", "edit") else []
+            return ({
+                **({"added": row} if op == "add" else {"evolved": row, "op": op}),
+                **ctx_extra,
+                **({"warnings": warnings} if warnings else {}),
+            })
         self.chats.record(chat, "learned", kind="reaction", name=str(request.get("name") or op),
                           evidence=authority, op=op)
         return {"evolved": row, "op": op, **ctx_extra}
@@ -9454,7 +9824,17 @@ class Life:
                 if acquired_body:
                     body.release()
                 self._over(chat, job)
-                if job.kind == "delegated" and not self.closing.is_set():
+                is_resumed_delegated = bool(
+                    job.kind == "wake"
+                    and (
+                        job.data.get("resumed_delegated")
+                        or (
+                            "resumed_after_restart" in (job.data.get("why") or ())
+                            and self.chats.meta(chat).get("delegated_pending")
+                        )
+                    )
+                )
+                if (job.kind == "delegated" or is_resumed_delegated) and not self.closing.is_set():
                     try:
                         self._on_delegated_finished(chat, job, had_error=had_error)
                     except Exception:

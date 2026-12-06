@@ -47,6 +47,7 @@ _SHARED_PROJECTION_FIELDS = (
     "state",
     "outline",
     "last_progress",
+    "result_summary",
     "last_reported_at",
     "heartbeat_stale",
     "exit_code",
@@ -742,6 +743,7 @@ class TaskBoard:
         expected_auth_rev: int | None = None,
         outline: str | None = None,
         last_progress: str | None = None,
+        result_summary: str | None = None,
         last_reported_at: float | None = None,
         heartbeat_stale_seconds: float | None = None,
         exit_code: int | None = None,
@@ -847,6 +849,11 @@ class TaskBoard:
                     if last_progress is not None
                     else (str(existing.get("last_progress") or "") if existing else "")
                 )
+                eff_result_summary = (
+                    _clean_text(result_summary, 240)
+                    if result_summary is not None
+                    else (str(existing.get("result_summary") or "") if existing else "")
+                )
                 eff_reported_at = float(last_reported_at) if last_reported_at is not None else now
                 if heartbeat_stale_seconds is not None:
                     eff_stale_sec = max(1.0, float(heartbeat_stale_seconds))
@@ -891,6 +898,7 @@ class TaskBoard:
                     "revocation_reason": existing.get("revocation_reason") if existing else None,
                     "outline": eff_outline,
                     "last_progress": eff_progress,
+                    "result_summary": eff_result_summary,
                     "last_reported_at": eff_reported_at,
                     "heartbeat_stale_seconds": eff_stale_sec,
                     "exit_code": eff_exit_code,
@@ -1129,6 +1137,7 @@ class TaskBoard:
                 "state": state,
                 "outline": str(row.get("outline") or ""),
                 "last_progress": str(row.get("last_progress") or ""),
+                "result_summary": str(row.get("result_summary") or ""),
                 "last_reported_at": last_rep,
                 "heartbeat_stale": stale,
                 "exit_code": row.get("exit_code"),
@@ -1199,6 +1208,8 @@ class TaskBoard:
                 details.append(f"outline={item['outline']}")
             if item.get("last_progress"):
                 details.append(f"progress={item['last_progress']}")
+            if item.get("result_summary"):
+                details.append(f"result={item['result_summary']}")
             if item.get("exit_code") is not None:
                 details.append(f"exit_code={item['exit_code']}")
             last_rep = float(item.get("last_reported_at") or 0.0)
