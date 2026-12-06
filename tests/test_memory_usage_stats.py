@@ -129,9 +129,19 @@ class MemoryUsageInjectTests(unittest.TestCase):
         self.assertIn("age_days", by_key["unmounted"])
         self.assertIn("chars", by_key["unmounted"])
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_same_key_in_two_chats_keeps_its_own_use(self):
+        for chat in ("room-a", "room-b"):
+            rev = self.identity.memory(private=True)["revision"]
+            self.identity.remember("standup", f"notes for {chat}", source=chat, expected=rev,
+                                   scope="chat", chat=chat)
+        files = {r["chat"]: r["file"] for r in self.identity._all_entries(archived=False)
+                 if r["key"] == "standup"}
+        self.assertEqual(len(set(files.values())), 2)
+        self.identity.record_memory_use([files["room-a"]], via="recall")
+        for chat, used in (("room-a", True), ("room-b", False)):
+            hot, _ = self.life.learning._known_memories(chat=chat, private=False)
+            row = next(r for r in hot if r["key"] == "standup")
+            self.assertEqual(row["idle_days"] is not None, used, chat)
 
 
 class MemoryFullTableTests(unittest.TestCase):
@@ -206,3 +216,6 @@ class MemoryFullTableTests(unittest.TestCase):
         self.assertNotIn("secret-plan", msg)
         self.assertIn("including entries not visible here", msg)
         self.assertNotRegex(msg, r"\d+/700")
+
+if __name__ == "__main__":
+    unittest.main()

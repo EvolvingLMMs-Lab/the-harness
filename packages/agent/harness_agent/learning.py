@@ -609,12 +609,17 @@ class Learning:
     def _memory_use_lookup(self):
         """A function (key, scope, row) -> age/idle/uses fields for review prompts, so a reviewer
         can tell a stale entry from a live one. Rows from `identity.memory()` carry no file, so the
-        file is found by key and scope."""
+        file is found by key, scope, chat and place (chat entries of different chats may share a key)."""
+
+        def _use_index(key, scope, row):
+            r = row or {}
+            return (str(key), str(scope or "private"), str(r.get("chat") or ""), str(r.get("place") or ""))
+
         if not hasattr(self.identity, "memory_usage") or not hasattr(self.identity, "_all_entries"):
             return lambda key, scope, row: {}
         try:
             usage = self.identity.memory_usage()
-            files = {(str(r.get("key")), str(r.get("scope") or "private")): r.get("file")
+            files = {_use_index(r.get("key"), r.get("scope"), r): r.get("file")
                      for r in self.identity._all_entries(archived=False)}
         except Exception:
             return lambda key, scope, row: {}
@@ -622,7 +627,7 @@ class Learning:
 
         def _use_of(key, scope, row):
             full = dict(row or {})
-            full.setdefault("file", files.get((str(key), str(scope or "private"))))
+            full.setdefault("file", files.get(_use_index(key, scope, full)))
             return memory_use_view(full, usage, now)
 
         return _use_of
