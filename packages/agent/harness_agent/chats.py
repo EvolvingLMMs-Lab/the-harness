@@ -1791,6 +1791,26 @@ class Chats:
             "newest_seq": newest_seq,
         }
 
+    def read_handoff_statuses(self, chat, *, after_seq: int = 0, limit: int = 8) -> list[dict]:
+        """Return silent `handoff_status` records for `chat` strictly newer than `after_seq`,
+        bounded to the latest `limit` rows in ascending `seq` order."""
+        self._ensure_migrated(chat)
+        after = max(0, int(after_seq or 0))
+        lim = max(1, int(limit or 8))
+        with self._lock:
+            raw_rows = self._db().execute(
+                "SELECT seq, event, time, payload FROM records "
+                "WHERE chat = ? AND event = 'handoff_status' AND seq > ? "
+                "ORDER BY seq DESC LIMIT ?",
+                (chat, after, lim),
+            ).fetchall()
+        rows: list[dict] = []
+        for seq, ev, ts, payload in reversed(raw_rows):
+            rec = _slim_row(int(seq), str(ev), ts, payload, slim=False)
+            if rec is not None:
+                rows.append(rec)
+        return rows
+
     def read(self, chat, after=0, limit=500, *, before=None, slim=False, include_background=True) -> list:
         return self.read_page(
             chat,

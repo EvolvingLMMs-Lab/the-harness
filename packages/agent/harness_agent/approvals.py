@@ -16,6 +16,7 @@ import threading
 import time
 
 from .chats import MAIN, outcome_fields
+from .experience import scrub_secrets
 from .state import read, save
 
 NOTIFY = ("approval", "limit", "failed", "login")
@@ -23,6 +24,40 @@ KEEP = 200
 CODE = re.compile(r"^\s*([A-Za-z]\d{1,3})\s+(approve|approved|yes|ok|reject|rejected|no|同意|批准|拒绝|不同意)\b",
                   re.I)
 ACCEPT = ("approve", "approved", "yes", "ok", "同意", "批准")
+_UNSAFE_BOARD_LABEL_RE = re.compile(r"[/\\=?@`'\"]|--|://|:\s*[A-Za-z]:")
+_SAFE_VERB_RE = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,47}$")
+_GENERIC_BOARD_VERBS = frozenset({"", "other", "tool", "action", "task step", "acp tool", "mcp"})
+
+
+def _sanitize_approval_board_label(structured_title, canonical_verb: str, eff: str, effect_label=None) -> str:
+    """Return a strictly sanitized category/verb label for TaskBoard mirroring.
+
+    L4 Hard Invariant: NEVER leak raw file paths, URLs, tokens, secrets, or command arguments
+    into shared-visible `TaskBoard.last_progress`."""
+    candidates: list[str] = []
+    if isinstance(structured_title, dict):
+        en = " ".join(str(structured_title.get("en") or "").split()).strip()
+        if en:
+            candidates.append(en)
+    verb = " ".join(str(canonical_verb or "").split()).strip()
+    if verb and verb.lower() not in _GENERIC_BOARD_VERBS and _SAFE_VERB_RE.fullmatch(verb):
+        candidates.append(verb)
+    if isinstance(effect_label, dict):
+        eff_en = " ".join(str(effect_label.get("en") or "").split()).strip()
+        if eff_en:
+            candidates.append(eff_en)
+    clean_eff = " ".join(str(eff or "").split()).strip()
+    if clean_eff and _SAFE_VERB_RE.fullmatch(clean_eff):
+        candidates.append(clean_eff)
+    for cand in candidates:
+        if len(cand) > 64:
+            continue
+        if _UNSAFE_BOARD_LABEL_RE.search(cand):
+            continue
+        if scrub_secrets(cand) != cand:
+            continue
+        return cand
+    return "action"
 
 
 def parse(text):
@@ -167,6 +202,18 @@ class Approvals:
             # Kept here: an answer may come (and take it from _waits) before the card is out.
             waited = self._waits[req_id] = threading.Event()
             self._save()
+        sync_cb = getattr(self.life, "_on_approval_board_sync", None)
+        if callable(sync_cb):
+            try:
+                sanitized_label = _sanitize_approval_board_label(
+                    structured_title,
+                    canonical_verb,
+                    eff,
+                    structured_effect_label,
+                )
+                sync_cb(chat=chat, req_id=req_id, state="waiting", label=sanitized_label)
+            except Exception:
+                pass
         card = {
             "id": req_id,
             "what": clean_what,
@@ -251,6 +298,12 @@ class Approvals:
         self.life.chats.record(MAIN, "approval", **card)
         if row["chat"] != MAIN:
             self.life.chats.record(row["chat"], "approval", **card)
+        sync_cb = getattr(self.life, "_on_approval_board_sync", None)
+        if callable(sync_cb):
+            try:
+                sync_cb(chat=row["chat"], req_id=canonical_id, state=state, label="")
+            except Exception:
+                pass
         if waited is not None:
             waited.set()
 

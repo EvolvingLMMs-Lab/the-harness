@@ -711,6 +711,35 @@ class TaskBoard:
                 return dict(row)
         return None
 
+    def list_rows(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        """Internal host read of full task rows (never pass raw output to shared rooms)."""
+        rows = self._snapshot()
+        if active_only:
+            return [dict(r) for r in rows if str(r.get("state") or "") in _ACTIVE_TASK_STATES]
+        return [dict(r) for r in rows]
+
+    def find_by_intention_id(self, intention_id: str) -> dict[str, Any] | None:
+        """Find a task linked to `intention_id` via `handoff-<id>` or `linked_intention_ids`."""
+        iid = str(intention_id or "").strip()
+        if not iid:
+            return None
+        direct_tid = f"handoff-{iid}"
+        matches: list[dict[str, Any]] = []
+        for row in self._snapshot():
+            tid = str(row.get("task_id") or "")
+            linked = row.get("linked_intention_ids")
+            if tid == direct_tid or (isinstance(linked, list) and iid in linked):
+                matches.append(dict(row))
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda r: (
+                0 if str(r.get("state") or "") in _ACTIVE_TASK_STATES else 1,
+                -float(r.get("updated_at") or 0.0),
+            )
+        )
+        return matches[0]
+
     def assert_authorized(
         self,
         task_id: str,
@@ -751,6 +780,9 @@ class TaskBoard:
         origin_chat: str | None = None,
         origin_place: str | None = None,
         place: str | None = None,
+        linked_intention_ids: list[str] | tuple[str, ...] | None = None,
+        add_intention_id: str | None = None,
+        remove_intention_id: str | None = None,
     ) -> dict[str, Any]:
         """Create or update a task on the unified Live Task Board atomically with version + auth CAS.
 
@@ -910,6 +942,27 @@ class TaskBoard:
                     record["revoked_at"] = existing["revoked_at"]
                 if existing and isinstance(existing.get("worker_receipts"), list) and existing["worker_receipts"]:
                     record["worker_receipts"] = [dict(r) for r in existing["worker_receipts"][-20:]]
+                eff_linked: list[str] = (
+                    [str(x).strip() for x in (existing.get("linked_intention_ids") or ()) if str(x).strip()]
+                    if existing and isinstance(existing.get("linked_intention_ids"), list)
+                    else []
+                )
+                if linked_intention_ids is not None:
+                    eff_linked = []
+                    for raw_iid in linked_intention_ids:
+                        clean_iid = str(raw_iid or "").strip()
+                        if clean_iid and clean_iid not in eff_linked:
+                            eff_linked.append(clean_iid)
+                if add_intention_id is not None:
+                    clean_add = str(add_intention_id or "").strip()
+                    if clean_add and clean_add not in eff_linked:
+                        eff_linked.append(clean_add)
+                if remove_intention_id is not None:
+                    clean_rm = str(remove_intention_id or "").strip()
+                    if clean_rm:
+                        eff_linked = [x for x in eff_linked if x != clean_rm]
+                if eff_linked:
+                    record["linked_intention_ids"] = eff_linked[-50:]
                 if eff_origin_chat:
                     record["origin_chat"] = eff_origin_chat
                 if eff_origin_place:

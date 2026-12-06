@@ -82,6 +82,7 @@ from .task_board import (
     TaskAuthError,
     TaskBoard,
     TaskStaleError,
+    _ACTIVE_TASK_STATES,
     _clean_text as _clean_board_text,
 )
 from .worker import (
@@ -356,6 +357,7 @@ class Life:
         self.commons_space: CommonsSpace | None = commons_space
         self.experience = ExperienceStream(identity.directory, clock=clock)
         self.task_board = TaskBoard(identity, clock=clock)
+        self._approval_blocked_tasks: dict[str, list[str]] = {}
         self.worker_registry = WorkerRegistry(identity, task_board=self.task_board, clock=clock)
         self.maintenance = MaintenanceEngine(self)
         self._experience_bootstrapped_v1 = bool(saved.get("experience_bootstrapped_v1"))
@@ -4118,6 +4120,7 @@ class Life:
                 "status": "incubating",
                 "what": row["what"],
                 **({"note": note_text} if note_text else {}),
+                **({"task_id": row["task_id"]} if row.get("task_id") else {}),
                 "handoff": True,
                 "provenance": "shared_room",
                 "source_room": source_room,
@@ -4215,6 +4218,334 @@ class Life:
             "message": msg,
         }
 
+    @staticmethod
+    def _format_room_handoff_progress(wake_receipt: dict) -> str:
+        wake_status = str((wake_receipt or {}).get("wake_status") or "")
+        if wake_status == "cooldown":
+            next_at = str(wake_receipt.get("next_wake_at") or "").strip()
+            retry_sec = wake_receipt.get("retry_after_seconds")
+            return f"queued — wake cooling down (next wake at {next_at}, ~{retry_sec}s)"
+        if wake_status == "woken" and wake_receipt.get("queued_behind_active_turn"):
+            return "queued behind active personal-space turn"
+        if wake_status == "woken":
+            return "personal space woken; starting"
+        wake_reason = str(wake_receipt.get("wake_reason") or "waiting for next personal turn").strip()
+        return f"queued passively ({wake_reason})"
+
+    def _bind_room_handoff_task(
+        self,
+        chat: str,
+        commons_room: str,
+        row: dict,
+        *,
+        requested_task_id: str | None,
+        now_ts: float,
+    ) -> tuple[str, bool]:
+        """Create or coalesce a room-visible `TaskBoard` row for a local-Commons handoff.
+
+        Zero-existence-oracle L4 invariant: `requested_task_id` attaches ONLY if it already
+        exists with `audience == f'room:{room_slug}'`, is active, and is not revoked; otherwise
+        a fresh `handoff-<id>` is minted silently without leaking whether `requested_task_id`
+        exists in private space or another room."""
+        room_slug = slugify_room(commons_room)
+        room_audience = f"room:{room_slug}"
+        req_tid = str(requested_task_id or "").strip()
+        if req_tid:
+            existing = self.task_board.get(req_tid)
+            if (
+                existing is not None
+                and str(existing.get("audience") or "") == room_audience
+                and str(existing.get("state") or "") in _ACTIVE_TASK_STATES
+                and not existing.get("revoked")
+            ):
+                try:
+                    self.task_board.upsert(
+                        task_id=req_tid,
+                        last_reported_at=now_ts,
+                        add_intention_id=row["id"],
+                        expected_auth_rev=int(existing.get("auth_rev") or 1),
+                    )
+                    return req_tid, True
+                except (TaskAuthError, OutboxTransitionError, ValueError):
+                    pass
+        fresh_tid = f"handoff-{row['id']}"
+        task_name = _clean_board_text(row.get("what") or "", 120) or f"Room #{room_slug} handoff"
+        try:
+            self.task_board.upsert(
+                task_id=fresh_tid,
+                task_name=task_name,
+                audience=room_audience,
+                state="queued",
+                last_progress="queued for personal space",
+                last_reported_at=now_ts,
+                origin_chat=chat,
+                origin_place=room_audience,
+                add_intention_id=row["id"],
+            )
+        except (TaskAuthError, OutboxTransitionError, ValueError):
+            pass
+        return fresh_tid, False
+
+    def _update_room_handoff_task_progress(
+        self,
+        task_id: str,
+        wake_receipt: dict,
+        *,
+        coalesced: bool,
+        followup_what: str,
+        now_ts: float,
+    ) -> None:
+        cur = self.task_board.get(task_id)
+        if cur is None or cur.get("revoked") or str(cur.get("state") or "") not in _ACTIVE_TASK_STATES:
+            return
+        progress_text = self._format_room_handoff_progress(wake_receipt)
+        if coalesced:
+            followup_tag = _clean_board_text(followup_what, 80)
+            new_progress = f"{progress_text}; follow-up: {followup_tag}" if followup_tag else progress_text
+        else:
+            # Avoid clobbering `running` if MAIN already raced ahead and picked up the handoff.
+            if str(cur.get("state") or "") != "queued":
+                return
+            new_progress = progress_text
+        try:
+            self.task_board.upsert(
+                task_id=task_id,
+                last_progress=new_progress,
+                last_reported_at=now_ts,
+                expected_auth_rev=int(cur.get("auth_rev") or 1),
+            )
+        except (TaskAuthError, OutboxTransitionError, ValueError):
+            pass
+
+    def _mark_handoff_task_running(self, intention_id: str, *, task_id: str | None = None) -> None:
+        """Transition a room-originated handoff task to `running` when MAIN picks it up."""
+        row = self.task_board.get(task_id) if task_id else None
+        if row is None:
+            row = self.task_board.find_by_intention_id(intention_id)
+        if row is None or row.get("revoked") or str(row.get("state") or "") not in _ACTIVE_TASK_STATES:
+            return
+        try:
+            self.task_board.upsert(
+                task_id=row["task_id"],
+                state="running",
+                last_progress="running in personal space",
+                last_reported_at=self.clock(),
+                expected_auth_rev=int(row.get("auth_rev") or 1),
+            )
+        except (TaskAuthError, OutboxTransitionError, ValueError):
+            pass
+
+    def _sync_task_board_on_intention_change(
+        self,
+        intention_id: str,
+        *,
+        op: str,
+        note: str | None = None,
+        task_id: str | None = None,
+    ) -> None:
+        """Mirror `Life.intend(op='update'|'complete'|'drop'|'cancel')` onto any linked `TaskBoard` row."""
+        tb_row = self.task_board.get(task_id) if task_id else None
+        if tb_row is None:
+            tb_row = self.task_board.find_by_intention_id(intention_id)
+        if tb_row is None or tb_row.get("revoked") or str(tb_row.get("state") or "") not in _ACTIVE_TASK_STATES:
+            return
+        tid = str(tb_row["task_id"])
+        auth_rev = int(tb_row.get("auth_rev") or 1)
+        clean_note = _clean_board_text(note, 240) if (note is not None and str(note).strip()) else ""
+        now_ts = self.clock()
+        if op == "update":
+            if not clean_note:
+                return
+            try:
+                self.task_board.upsert(
+                    task_id=tid,
+                    last_progress=clean_note,
+                    last_reported_at=now_ts,
+                    expected_auth_rev=auth_rev,
+                )
+            except (TaskAuthError, OutboxTransitionError, ValueError):
+                pass
+            return
+        if op in ("complete", "drop", "cancel"):
+            active_iids = {
+                str(r.get("id") or "")
+                for r in (*self.intentions, *self._fired_intentions)
+                if isinstance(r, dict) and r.get("id")
+            }
+            linked = [str(x).strip() for x in (tb_row.get("linked_intention_ids") or ()) if str(x).strip()]
+            other_active = [x for x in linked if x != intention_id and x in active_iids]
+            if other_active:
+                try:
+                    self.task_board.upsert(
+                        task_id=tid,
+                        last_progress=clean_note or None,
+                        last_reported_at=now_ts,
+                        remove_intention_id=intention_id,
+                        expected_auth_rev=auth_rev,
+                    )
+                except (TaskAuthError, OutboxTransitionError, ValueError):
+                    pass
+                return
+            if op == "complete":
+                target_state = "completed"
+                summary = clean_note or "completed in personal space"
+            else:
+                target_state = "cancelled"
+                default_msg = "dropped in personal space" if op == "drop" else "cancelled in personal space"
+                summary = clean_note or default_msg
+            try:
+                self.task_board.upsert(
+                    task_id=tid,
+                    state=target_state,
+                    result_summary=summary,
+                    last_progress=summary,
+                    last_reported_at=now_ts,
+                    remove_intention_id=intention_id,
+                    expected_auth_rev=auth_rev,
+                )
+            except (TaskAuthError, OutboxTransitionError, ValueError):
+                pass
+
+    def _on_approval_board_sync(
+        self,
+        *,
+        chat: str,
+        req_id: str,
+        state: str,
+        label: str = "",
+    ) -> None:
+        """Mirror owner-approval wait/resolution states onto active linked `TaskBoard` rows
+        using only L4-sanitized category/verb labels (never raw paths, tokens, or args)."""
+        clean_state = str(state or "").strip().lower()
+        clean_req = str(req_id or "").strip()
+        if not clean_req or not clean_state:
+            return
+        now_ts = self.clock()
+        if clean_state == "waiting":
+            clean_label = _clean_board_text(label or "action", 80) or "action"
+            meta = self.chats.meta(chat) if self.chats.exists(chat) else {}
+            candidates: list[dict] = []
+            seen_tids: set[str] = set()
+            bound_tid = str(meta.get("task_id") or meta.get("worker_task_id") or "").strip()
+            if bound_tid:
+                row = self.task_board.get(bound_tid)
+                if row is not None and not row.get("revoked") and str(row.get("state") or "") in _ACTIVE_TASK_STATES:
+                    candidates.append(row)
+                    seen_tids.add(bound_tid)
+            is_main_scope = (
+                chat == MAIN
+                or str(meta.get("parent_chat") or "") == MAIN
+                or str(meta.get("spawned_from") or "") == MAIN
+            )
+            if is_main_scope:
+                for row in self.task_board.list_rows(active_only=True):
+                    tid = str(row.get("task_id") or "")
+                    if not tid or tid in seen_tids or row.get("revoked"):
+                        continue
+                    if str(row.get("state") or "") != "running":
+                        continue
+                    aud = str(row.get("audience") or "")
+                    if aud.startswith("room:") or tid.startswith("handoff-"):
+                        candidates.append(row)
+                        seen_tids.add(tid)
+            transitioned: list[str] = []
+            for row in candidates:
+                tid = str(row["task_id"])
+                try:
+                    self.task_board.upsert(
+                        task_id=tid,
+                        state="blocked",
+                        last_progress=f"waiting for owner approval: {clean_label}",
+                        last_reported_at=now_ts,
+                        expected_auth_rev=int(row.get("auth_rev") or 1),
+                    )
+                    transitioned.append(tid)
+                except (TaskAuthError, OutboxTransitionError, ValueError):
+                    pass
+            if transitioned:
+                with self._lock:
+                    self._approval_blocked_tasks[clean_req] = transitioned
+            return
+
+        with self._lock:
+            tracked_ids = list(self._approval_blocked_tasks.pop(clean_req, ()))
+            still_blocked_elsewhere = {
+                tid
+                for tids in self._approval_blocked_tasks.values()
+                for tid in tids
+            }
+        if not tracked_ids:
+            return
+        if clean_state == "approved":
+            for tid in tracked_ids:
+                if tid in still_blocked_elsewhere:
+                    continue
+                row = self.task_board.get(tid)
+                if row is None or row.get("revoked") or str(row.get("state") or "") != "blocked":
+                    continue
+                try:
+                    self.task_board.upsert(
+                        task_id=tid,
+                        state="running",
+                        last_progress="owner approved; resuming",
+                        last_reported_at=now_ts,
+                        expected_auth_rev=int(row.get("auth_rev") or 1),
+                    )
+                except (TaskAuthError, OutboxTransitionError, ValueError):
+                    pass
+        elif clean_state in ("rejected", "denied", "cancelled"):
+            for tid in tracked_ids:
+                row = self.task_board.get(tid)
+                if row is None or row.get("revoked") or str(row.get("state") or "") not in _ACTIVE_TASK_STATES:
+                    continue
+                try:
+                    self.task_board.upsert(
+                        task_id=tid,
+                        last_progress=f"owner approval {clean_state}",
+                        last_reported_at=now_ts,
+                        expected_auth_rev=int(row.get("auth_rev") or 1),
+                    )
+                except (TaskAuthError, OutboxTransitionError, ValueError):
+                    pass
+
+    def _self_live_status_pulse(self) -> str:
+        """Zero-secret coarse live status pulse for `local_commons` room seats ONLY.
+
+        L4 Hard Invariant: reports only coarse counts + wait age + wall-clock HH:MM.
+        NEVER includes private chat titles, folder paths, approval targets/args, or private counts."""
+        now_ts = float(self.clock())
+        active_private = sum(
+            1
+            for c in list(self.busy)
+            if not self._is_shared_chat(c) and self._commons_room_of(c) is None
+        )
+        space_part = f"personal_space=busy ({active_private} active)" if active_private > 0 else "personal_space=idle"
+        pending_approvals = (
+            list(self.approvals.pending())
+            if hasattr(self, "approvals") and self.approvals is not None
+            else []
+        )
+        pending_count = len(pending_approvals)
+        if pending_count > 0:
+            oldest_created = min(float(r.get("created") or now_ts) for r in pending_approvals)
+            wait_sec = max(0.0, now_ts - oldest_created)
+            if wait_sec < 60.0:
+                age_str = "<1m"
+            elif wait_sec < 3600.0:
+                age_str = f"{int(wait_sec // 60)}m"
+            else:
+                hours = int(wait_sec // 3600)
+                rem_mins = int((wait_sec % 3600) // 60)
+                age_str = f"{hours}h{rem_mins}m" if rem_mins else f"{hours}h"
+            approval_part = f"pending_owner_approvals={pending_count} (oldest waiting {age_str})"
+        else:
+            approval_part = "pending_owner_approvals=0"
+        as_of = time.strftime("%H:%M", time.localtime(now_ts))
+        return (
+            f"Self live status (host-maintained; read-only): "
+            f"{space_part} | {approval_part} | as_of={as_of}"
+        )
+
     def intend(self, chat, request) -> dict:
         """Manage persistent multi-lifecycle intentions, open threads & incubating ideas:
         op='add' (default) | 'update' | 'complete' | 'drop' | 'cancel'.
@@ -4282,6 +4613,17 @@ class Life:
                 "created": now_ts,
                 "touched_at": now_ts,
             }
+            bound_task_id: str | None = None
+            coalesced_task = False
+            if commons_room:
+                bound_task_id, coalesced_task = self._bind_room_handoff_task(
+                    chat,
+                    commons_room,
+                    row,
+                    requested_task_id=request.get("task_id"),
+                    now_ts=now_ts,
+                )
+                row["task_id"] = bound_task_id
             self.intentions = [*self.intentions, row][-INTENTIONS:]
             save(self.identity.directory / "intentions.json", self.intentions)
             self.chats.record(chat, "intention", **{k: v for k, v in row.items() if k != "chat"})
@@ -4295,9 +4637,18 @@ class Life:
                 note_text=note_text,
                 now_ts=now_ts,
             )
+            if bound_task_id:
+                self._update_room_handoff_task_progress(
+                    bound_task_id,
+                    wake_receipt,
+                    coalesced=coalesced_task,
+                    followup_what=what,
+                    now_ts=now_ts,
+                )
             return {
                 "handed_off": True,
                 "id": row["id"],
+                **({"task_id": bound_task_id} if bound_task_id else {}),
                 "status": "queued_for_personal_review",
                 "stored_status": "incubating",
                 **wake_receipt,
@@ -4355,6 +4706,12 @@ class Life:
             elif in_fired is not None:
                 self._persist()
             save(self.identity.directory / "intentions.json", self.intentions)
+            self._sync_task_board_on_intention_change(
+                target_id,
+                op=op,
+                note=request.get("note"),
+                task_id=row.get("task_id"),
+            )
             if op == "complete" and was_restored_fired:
                 return {"ok": True, "complete": target_id, "already_completed": True}
             self.chats.record(chat, "intention", op=op, id=target_id)
@@ -4407,6 +4764,12 @@ class Life:
             row["updated"] = now_ts
             row["touched_at"] = now_ts
             save(self.identity.directory / "intentions.json", self.intentions)
+            self._sync_task_board_on_intention_change(
+                target_id,
+                op="update",
+                note=request.get("note"),
+                task_id=row.get("task_id"),
+            )
             return {"updated": row}
         what = str(request.get("what") or "").strip()
         if not what:
@@ -5300,6 +5663,7 @@ class Life:
             session.approval_handler = self._session_approval(chat, row)
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
             session.verify_commons_owner_message = lambda msg_id, chat=chat: self._verify_commons_owner_message(chat, msg_id)
+            session.self_live_status = lambda: self._self_live_status_pulse()
             session.clock = self.clock
             session.extras = {"state": lambda request=None, chat=chat: self.state_snapshot(chat),
                               "send": lambda request, chat=chat: self.send_message(chat, request),
@@ -11196,6 +11560,17 @@ class Life:
             )
             for ev in events:
                 if isinstance(ev, dict):
+                    if (
+                        not self._is_shared_chat(chat)
+                        and ev.get("kind") == "intention.due"
+                        and isinstance(ev.get("data"), dict)
+                        and ev["data"].get("handoff")
+                        and ev["data"].get("id")
+                    ):
+                        self._mark_handoff_task_running(
+                            str(ev["data"]["id"]),
+                            task_id=ev["data"].get("task_id"),
+                        )
                     self._record_experience_event(
                         chat,
                         ev.get("place"),
@@ -11205,6 +11580,8 @@ class Life:
                         others=bool(ev.get("others")),
                         timestamp=ev.get("time") if isinstance(ev.get("time"), (int, float)) else None,
                     )
+            if not self._is_shared_chat(chat) and job.data.get("intention"):
+                self._mark_handoff_task_running(str(job.data["intention"]))
             answer = session.wake(job.data.get("why") or [], recent, summary=summary, extra_context=wake_meta or None)
             if answer and not getattr(session, "_wake_delivered_texts", None):
                 self._deliver(chat, answer, events=events)

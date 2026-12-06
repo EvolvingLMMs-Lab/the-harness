@@ -698,6 +698,10 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
                 "type": "string",
                 "description": "Optional room message ID for host owner-provenance verification.",
             },
+            "task_id": {
+                "type": "string",
+                "description": "Optional existing room task_id to attach follow-up details onto instead of creating a separate task.",
+            },
         },
         "required": ["what"],
         "additionalProperties": False,
@@ -882,7 +886,7 @@ class Session:
     def __init__(self, identity, chat, tasks=None, *, session=None, max_calls=20, context_chars=48000,
                  chats=None, place=None, bound_place=None, actor=None, runner_factory=None,
                  idle_hibernate_seconds=DEFAULT_HIBERNATE_SECONDS, mode: str = "auto",
-                 experience=None, task_board=None):
+                 experience=None, task_board=None, self_live_status=None):
         self.identity, self.chat = identity, chat
         self.tasks = tasks  # retained only as an optional legacy parameter (unused in single-brain mode)
         self._owns_chats = chats is None
@@ -952,10 +956,12 @@ class Session:
         self._current_turn_events: list = []
         self._pending_experience_seq: int | None = None
         self._pending_experience_has_delta: bool = False
+        self._pending_handoff_status_seq: int | None = None
         self._turn_tools: list[str] = []
         self._last_private_outcome: str = ""
         self._pending_handoff_action_ids: list[str] = []
         self.verify_commons_owner_message = None
+        self.self_live_status = self_live_status
         self.clock = time.time
         self.experience = experience if experience is not None else (
             identity.experience(clock=self.clock) if hasattr(identity, "experience") else None
@@ -1733,6 +1739,34 @@ class Session:
             return evs
         return [e for e in (self._current_turn_events or ()) if isinstance(e, dict)]
 
+    def _resolve_handoff_room(self, action_id: str, explicit_room: str | None = None) -> str:
+        """Resolve the target room slug for a silent `handoff_status` receipt without breaking
+        PR #437's same-room `room` omission in `chats.db`."""
+        clean_explicit = str(explicit_room or "").strip().lstrip("#")
+        if clean_explicit:
+            return clean_explicit
+        aid = str(action_id or "").strip()
+        if not aid or self.experience is None or not hasattr(self.experience, "entries"):
+            return ""
+        try:
+            entries = self.experience.entries()
+        except Exception:
+            return ""
+        for row in reversed(entries):
+            if row.get("kind") != "self_action" or str(row.get("action_id") or "").strip() != aid:
+                continue
+            targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
+            if targs.get("room"):
+                return str(targs.get("room") or "").strip().lstrip("#")
+            trig = str(row.get("trigger") or "").strip()
+            if trig.startswith("commons.send(#") and trig.endswith(")"):
+                return trig[len("commons.send(#"):-1].strip().lstrip("#")
+            summary = str(row.get("action_summary") or "").strip()
+            if summary.startswith("handoff to #") and ":" in summary:
+                return summary[len("handoff to #"):summary.index(":")].strip().lstrip("#")
+            break
+        return ""
+
     def _turn_context(self) -> str:
         """Append-only per-turn dynamic snapshot: current wall-clock time, connected place &
         proactive policy, live notes/tree/intentions, wake options (on wakes only), bounded
@@ -1811,15 +1845,57 @@ class Session:
                     src_bit = f" @ {p_src}" if p_src else ""
                     prop_lines.append(f"- [{p_key} | scope={p_scope} | provenance={p_prov}{src_bit}] {p_txt}")
                 parts.append("\n".join(prop_lines))
+        exp_trust = self._experience_trust()
         if self.task_board is not None:
             try:
                 tb_block = self.task_board.render_projection(
-                    trust=self._experience_trust(),
+                    trust=exp_trust,
                     room=self._commons_room_slug(),
                     now=now_ts,
                 )
                 if tb_block:
                     parts.append(tb_block)
+            except Exception:
+                pass
+        if exp_trust == "local_commons" and callable(self.self_live_status):
+            try:
+                pulse_line = str(self.self_live_status() or "").strip()
+                if pulse_line:
+                    parts.append(pulse_line)
+            except Exception:
+                pass
+        self._pending_handoff_status_seq = None
+        if (
+            exp_trust == "private_owner"
+            and self.chats is not None
+            and hasattr(self.chats, "read_handoff_statuses")
+        ):
+            try:
+                after_hs_seq = int(self.state.get("last_handoff_status_seq") or 0)
+                hs_rows = self.chats.read_handoff_statuses(self.id, after_seq=after_hs_seq, limit=8)
+                if hs_rows:
+                    self._pending_handoff_status_seq = int(hs_rows[-1].get("seq") or 0)
+                    hs_lines = ["Recent room-handoff receipts (silent; no extra wake):"]
+                    for rec in hs_rows:
+                        aid = str(rec.get("action_id") or "").strip()
+                        st = str(rec.get("status") or "").strip()
+                        if not aid or st not in ("delivered", "skipped", "invalidated"):
+                            continue
+                        room_slug = self._resolve_handoff_room(aid, rec.get("room"))
+                        target_part = f"{aid} -> #{room_slug}" if room_slug else aid
+                        bits = [target_part, st]
+                        msg_id = str(rec.get("msg_id") or "").strip()
+                        if st == "delivered" and msg_id:
+                            bits.append(f"msg_id={msg_id}")
+                        reason_txt = str(rec.get("reason") or "").strip()
+                        if st == "invalidated" and reason_txt:
+                            bits.append(f"reason={reason_txt}")
+                        resolved_at = rec.get("resolved_at")
+                        if isinstance(resolved_at, (int, float)) and not isinstance(resolved_at, bool):
+                            bits.append(f"at={time.strftime('%H:%M:%S', time.localtime(float(resolved_at)))}")
+                        hs_lines.append(f"- [{' | '.join(bits)}]")
+                    if len(hs_lines) > 1:
+                        parts.append("\n".join(hs_lines))
             except Exception:
                 pass
         self._pending_experience_has_delta = False
@@ -3226,6 +3302,7 @@ class Session:
         self._wake_delivered_texts = []
         self._pending_experience_seq = None
         self._pending_experience_has_delta = False
+        self._pending_handoff_status_seq = None
         self._turn_tools = []
         self._last_private_outcome = ""
         self._in_turn = True
@@ -3266,6 +3343,7 @@ class Session:
         if self.stopping or reason == "interrupted":
             self._pending_experience_seq = None
             self._pending_experience_has_delta = False
+            self._pending_handoff_status_seq = None
             raw_written = self._raw
             if self._inline_title_active:
                 _, raw_written, holding = strip_inline_title_stream(raw_written)
@@ -3278,10 +3356,12 @@ class Session:
         if reason == "spending":
             self._pending_experience_seq = None
             self._pending_experience_has_delta = False
+            self._pending_handoff_status_seq = None
             raise SpendingLimit(self._last_spending or "spending limit reached")
         if reason == "error":
             self._pending_experience_seq = None
             self._pending_experience_has_delta = False
+            self._pending_handoff_status_seq = None
             err = self._last_error
             if err is not None:
                 raise (self.explain(err) if self.explain is not None else err) from None
@@ -3290,11 +3370,21 @@ class Session:
         pending_seq = self._pending_experience_seq
         self._pending_experience_seq = None
         self._pending_experience_has_delta = False
+        pending_hs_seq = self._pending_handoff_status_seq
+        self._pending_handoff_status_seq = None
+        state_dirty = False
         if pending_seq is not None:
             prev_seq = int(self.state.get("last_experience_seq") or 0)
             if int(pending_seq) > prev_seq:
                 self.state["last_experience_seq"] = int(pending_seq)
-                self._save()
+                state_dirty = True
+        if pending_hs_seq is not None:
+            prev_hs_seq = int(self.state.get("last_handoff_status_seq") or 0)
+            if int(pending_hs_seq) > prev_hs_seq:
+                self.state["last_handoff_status_seq"] = int(pending_hs_seq)
+                state_dirty = True
+        if state_dirty:
+            self._save()
         if self._is_silent_by_default_wake():
             if not self._wake_sent_texts and not self._last_private_outcome:
                 clean_res = _strip_thought_tags(result) if isinstance(result, str) else ""
