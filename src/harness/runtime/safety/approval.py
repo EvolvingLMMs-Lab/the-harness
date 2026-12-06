@@ -156,7 +156,7 @@ EFFECT_LABELS: dict[str, dict[str, str]] = {
 }
 
 _HOST_BRIDGE_RE = re.compile(
-    r"(?:^|[\s:])(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+([a-z0-9_.:-]+))?(?:$|[\s—–])",
+    r"(?:^|(?<![:./])\s)(?:mcp[._/:]+)?harness[-_]host(?:_[0-9a-f]{4,16})?(?:[._/:]+\s*([a-z0-9_.:-]+))?(?:$|[\s—–])",
     re.I,
 )
 _HOST_CONTROL_TOOLS = frozenset({"end_turn_silent"})
@@ -264,6 +264,40 @@ _MCP_PREFIXED_SERVER_RE = re.compile(
 )
 
 
+_MCP_COLON_TOOL_RE = re.compile(
+    r"^\s*([a-z0-9][a-z0-9_.-]{0,63}):\s+([a-z0-9_.:-]+)\s*$",
+    re.I,
+)
+_NON_MCP_COLON_PREFIXES = frozenset({
+    "mcp",
+    "tool",
+    "action",
+    "read",
+    "edit",
+    "write",
+    "delete",
+    "run",
+    "call",
+    "execute",
+    "exec",
+    "search",
+    "fetch",
+    "shell",
+    "bash",
+    "command",
+    "cmd",
+    "terminal",
+    "web",
+    "file",
+    "dir",
+    "folder",
+    "glob",
+    "grep",
+    "think",
+})
+_MCP_SERVER_KEYS = ("server", "serverName", "providerIdentifier", "serverIdentifier")
+
+
 def _match_mcp_prefixed_server(text: str) -> str | None:
     match = _MCP_PREFIXED_SERVER_RE.match(text)
     if not match:
@@ -274,22 +308,42 @@ def _match_mcp_prefixed_server(text: str) -> str | None:
     return None
 
 
+def _match_mcp_colon_server(text: str) -> str | None:
+    """Match Cursor-style `<server>: <tool>` titles (including qualified
+    `mcp_<server>_<tool>: <tool>`), while ignoring generic prefixes (`MCP: tool`,
+    `Read: ...`) and Cursor's duplicate-name fallback (`life__send: life__send`)."""
+    match = _MCP_COLON_TOOL_RE.match(text)
+    if not match:
+        return None
+    left = match.group(1).strip().lower()
+    right = match.group(2).strip().lower()
+    if not left or left in _NON_MCP_COLON_PREFIXES or left == right:
+        return None
+    if left.startswith(("mcp_", "mcp.", "mcp:", "mcp/")):
+        if left.startswith("mcp_") and right and left.endswith(f"_{right}"):
+            inner = left[4 : -(len(right) + 1)].strip("_")
+            if inner:
+                return inner
+        return None
+    return left
+
+
 def explicit_mcp_server(tool_or_request) -> str | None:
     """Return the normalized MCP server identifier when a tool payload or name explicitly
-    names one (via `server`/`serverName` or an `mcp__<server>__` / `mcp.<server>.` prefix),
-    else `None`."""
+    names one (via `server`/`serverName`/`providerIdentifier`/`serverIdentifier`, an
+    `mcp__<server>__` / `mcp.<server>.` prefix, or a `<server>: <tool>` title), else `None`."""
     if isinstance(tool_or_request, str):
-        return _match_mcp_prefixed_server(tool_or_request)
+        return _match_mcp_prefixed_server(tool_or_request) or _match_mcp_colon_server(tool_or_request)
     if not isinstance(tool_or_request, dict):
         return None
-    for key in ("server", "serverName"):
+    for key in _MCP_SERVER_KEYS:
         val = tool_or_request.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip().lower()
     for nested_key in ("rawInput", "input", "args"):
         nested_in = tool_or_request.get(nested_key)
         if isinstance(nested_in, dict) and not nested_in.get("command"):
-            for key in ("server", "serverName"):
+            for key in _MCP_SERVER_KEYS:
                 val = nested_in.get(key)
                 if isinstance(val, str) and val.strip():
                     return val.strip().lower()
@@ -298,12 +352,18 @@ def explicit_mcp_server(tool_or_request) -> str | None:
         found = explicit_mcp_server(nested)
         if found:
             return found
+    kind = str(tool_or_request.get("kind") or "").strip().lower()
+    allow_colon_title = kind not in _LOCAL_FILE_TOOL_KINDS
     for key in ("tool", "name", "title", "target"):
         val = tool_or_request.get(key)
         if isinstance(val, str) and val.strip():
             found = _match_mcp_prefixed_server(val)
             if found:
                 return found
+            if allow_colon_title:
+                found = _match_mcp_colon_server(val)
+                if found:
+                    return found
     return None
 
 

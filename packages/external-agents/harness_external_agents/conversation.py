@@ -432,6 +432,8 @@ class AcpConversationRun:
         self._active_tools: dict[str, dict[str, Any]] = {}
         self._seen_tool_calls: dict[str, dict[str, Any]] = {}
         self._suppressed_tools: set[str] = set()
+        self._deferred_mcp_tools: dict[str, dict[str, Any]] = {}
+        self._unmatched_host_calls: int = 0
         self._pending_permissions: set[Any] = set()
         self._turn_refusals: list[dict[str, str]] = []
         self._host_tools: dict[str, Any] = {}
@@ -514,6 +516,8 @@ class AcpConversationRun:
         return merged
 
     def _on_host_tool_call(self, short_name: str, arguments: dict, ok: bool, result: Any, error: str | None) -> None:
+        with self._lock:
+            self._unmatched_host_calls += 1
         if short_name == "end_turn_silent":
             return
         self.trace.emit(
@@ -688,9 +692,36 @@ class AcpConversationRun:
             if call_id:
                 with self._lock:
                     prev = dict(self._seen_tool_calls.get(call_id) or {})
-                    for key in ("title", "name", "tool", "server", "serverName", "kind", "rawInput"):
+                    for key in (
+                        "title",
+                        "name",
+                        "tool",
+                        "toolName",
+                        "server",
+                        "serverName",
+                        "providerIdentifier",
+                        "serverIdentifier",
+                        "kind",
+                        "rawInput",
+                    ):
                         val = update.get(key)
-                        if val is not None and val != "":
+                        if val is None or val == "":
+                            continue
+                        if key == "rawInput" and isinstance(val, dict) and isinstance(prev.get("rawInput"), dict):
+                            merged_in = dict(prev["rawInput"])
+                            for rk, rv in val.items():
+                                if rv is not None and rv != "":
+                                    merged_in[rk] = rv
+                            prev["rawInput"] = merged_in
+                        elif (
+                            key == "title"
+                            and isinstance(val, str)
+                            and val.strip().lower() in ("mcp: tool", "mcp tool", "mcp")
+                            and isinstance(prev.get("title"), str)
+                            and prev["title"].strip().lower() not in ("", "mcp: tool", "mcp tool", "mcp")
+                        ):
+                            continue
+                        else:
                             prev[key] = val
                     prev["toolCallId"] = call_id
                     self._seen_tool_calls[call_id] = prev
@@ -810,14 +841,14 @@ class AcpConversationRun:
     @staticmethod
     def _host_tool_candidates(tool: dict) -> str:
         parts: list[str] = []
-        for k in ("title", "name", "tool"):
+        for k in ("title", "name", "tool", "toolName"):
             v = tool.get(k)
             if isinstance(v, str) and v.strip():
                 parts.append(v.strip())
         for nested_key in ("rawInput", "input", "args"):
             nested = tool.get(nested_key)
             if isinstance(nested, dict):
-                for k in ("tool", "name", "title"):
+                for k in ("tool", "toolName", "name", "title"):
                     v = nested.get(k)
                     if isinstance(v, str) and v.strip():
                         parts.append(v.strip())
@@ -861,14 +892,14 @@ class AcpConversationRun:
         if not registered:
             return False
         tokens: list[str] = []
-        for k in ("title", "name", "tool"):
+        for k in ("title", "name", "tool", "toolName"):
             v = tool.get(k)
             if isinstance(v, str) and v.strip():
                 tokens.append(v.strip())
         for nested_key in ("rawInput", "input", "args"):
             nested = tool.get(nested_key)
             if isinstance(nested, dict):
-                for k in ("tool", "name", "title"):
+                for k in ("tool", "toolName", "name", "title"):
                     v = nested.get(k)
                     if isinstance(v, str) and v.strip():
                         tokens.append(v.strip())
@@ -878,6 +909,10 @@ class AcpConversationRun:
                 if cleaned.startswith(prefix):
                     cleaned = cleaned[len(prefix):].strip()
                     break
+            if ": " in cleaned:
+                left, right = cleaned.split(": ", 1)
+                if left.strip().lower() == right.strip().lower():
+                    cleaned = right.strip()
             if cleaned in registered:
                 return True
         return False
@@ -1645,22 +1680,91 @@ class AcpConversationRun:
                 })
         return blocks
 
+    @staticmethod
+    def _is_generic_mcp_placeholder(tool: dict) -> bool:
+        """True for Cursor-style initial anonymous MCP tool_call placeholders
+        (`title="MCP: tool"`, `kind="other"`, no resolved MCP server yet)."""
+        if approval.is_builtin_local_tool(tool):
+            return False
+        if approval.explicit_mcp_server(tool) is not None:
+            return False
+        kind = str(tool.get("kind") or "").strip().lower()
+        if kind not in ("", "other", "mcp", "tool"):
+            return False
+        title = str(tool.get("title") or tool.get("name") or tool.get("tool") or "").strip().lower()
+        return title in ("mcp: tool", "mcp tool", "mcp")
+
     def _emit_tool_update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         call_id = str(update.get("toolCallId") or "")
         if not call_id:
             return
         status_now = str(update.get("status") or "").lower()
+        merged = self._hydrate_tool_call(update, call_id=call_id)
         # Host-bridge MCP tools (harness-host: end_turn_silent, life__*) are already
         # handled by `_on_host_tool_call` (which emits clean `host_tool` events and
         # omits `end_turn_silent`). Suppress their raw ACP `tool_call` telemetry so
         # silent turns are not misclassified as external skill actions and host tools
         # are not duplicated as raw skill steps.
-        if call_id in self._suppressed_tools or approval.is_host_bridge_tool(update):
+        if (
+            call_id in self._suppressed_tools
+            or approval.is_host_bridge_tool(merged)
+            or self._is_host_bridge_permission(merged)
+        ):
+            self._deferred_mcp_tools.pop(call_id, None)
             if status_now in ("completed", "failed"):
                 self._suppressed_tools.discard(call_id)
+                with self._lock:
+                    if self._unmatched_host_calls > 0:
+                        self._unmatched_host_calls -= 1
             else:
                 self._suppressed_tools.add(call_id)
+            return
+        if self._is_generic_mcp_placeholder(merged):
+            if status_now in ("completed", "failed"):
+                deferred = self._deferred_mcp_tools.pop(call_id, None)
+                with self._lock:
+                    matched_host = self._unmatched_host_calls > 0
+                    if matched_host:
+                        self._unmatched_host_calls -= 1
+                if matched_host:
+                    return
+                if call_id not in self._active_tools:
+                    base = deferred["update"] if deferred else merged
+                    skill = _normalize_tool_skill(base)
+                    args = _tool_args_from_update(base, skill=skill)
+                    span_id = f"acp-{self._turns}-{call_id}"
+                    self._active_tools[call_id] = {
+                        "span_id": span_id,
+                        "skill": skill,
+                        "args": args,
+                        "started": deferred["started"] if deferred else time.monotonic(),
+                    }
+                    self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
+                self._finish_tool(call_id, status_now, merged)
+                return
+            if call_id not in self._deferred_mcp_tools and call_id not in self._active_tools:
+                self._deferred_mcp_tools[call_id] = {
+                    "update": dict(merged),
+                    "started": time.monotonic(),
+                }
+            elif call_id in self._deferred_mcp_tools:
+                self._deferred_mcp_tools[call_id]["update"] = dict(merged)
+            return
+        deferred = self._deferred_mcp_tools.pop(call_id, None)
+        if deferred is not None and call_id not in self._active_tools:
+            skill = _normalize_tool_skill(merged)
+            args = _tool_args_from_update(merged, skill=skill)
+            span_id = f"acp-{self._turns}-{call_id}"
+            self._active_tools[call_id] = {
+                "span_id": span_id,
+                "skill": skill,
+                "args": args,
+                "started": deferred["started"],
+            }
+            self.trace.emit("span_start", id=span_id, lane="skill", name=skill, parameters=args)
+            if status_now in ("completed", "failed"):
+                self._finish_tool(call_id, status_now, merged)
             return
         if kind == "tool_call":
             skill = _normalize_tool_skill(update)
@@ -1738,6 +1842,9 @@ class AcpConversationRun:
             self.trace.emit("span_end", id=entry["span_id"], status=status)
         self._active_tools.clear()
         self._suppressed_tools.clear()
+        self._deferred_mcp_tools.clear()
+        with self._lock:
+            self._unmatched_host_calls = 0
 
     def _charge_turn_usage(self, usage: dict[str, Any], *, seconds: float | None = None) -> None:
         """Record completed ACP turn usage into the identity spending account (`whose` parity with API TaskRun)."""
@@ -1787,6 +1894,8 @@ class AcpConversationRun:
                 self._cancelling = False
                 self._cancel_started = None
                 self._force_cancel = False
+                self._unmatched_host_calls = 0
+            self._deferred_mcp_tools.clear()
             self._silent_note = None
             self.status = "RUNNING"
 

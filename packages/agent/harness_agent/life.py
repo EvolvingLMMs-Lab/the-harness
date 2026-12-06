@@ -6792,6 +6792,11 @@ class Life:
                     shown = verbs[:12]
                     extra = f" (+{len(verbs) - len(shown)})" if len(verbs) > len(shown) else ""
                     action_summary = "tools: " + ", ".join(shown) + extra
+            pending_handoffs = [
+                str(aid).strip()
+                for aid in (getattr(session, "_pending_handoff_action_ids", ()) or ())
+                if str(aid).strip()
+            ]
             # Host-verified ledger invariant: NEVER record a 0-tool model text self-claim into
             # `self_action`. Non-commitment 0-tool turns are skipped; commitment-triggered
             # 0-tool turns record a host-written objective closure note (never model prose).
@@ -6812,6 +6817,18 @@ class Life:
             elif failed_outcomes:
                 entry_status = "failed"
                 entry_outcome = "; ".join(failed_outcomes)
+            elif "room.handoff" in ev_kinds and pending_handoffs:
+                entry_status = "handled"
+                room_slug = next(
+                    (
+                        str((e.get("data") or {}).get("room") or "").strip()
+                        for e in reversed(events or ())
+                        if isinstance(e, dict) and e.get("kind") == "room.handoff"
+                    ),
+                    "",
+                )
+                room_lbl = f"#{room_slug}" if room_slug else "shared room"
+                entry_outcome = f"room.handoff reviewed without posting to {room_lbl} (no send executed)"
             else:
                 entry_status = "completed"
                 entry_outcome = outcome_text or action_summary
@@ -7494,10 +7511,11 @@ class Life:
             except (WorkerPolicyError, ValueError) as exc:
                 return {"error": str(exc)}
 
-        if raw_ref.startswith("experience:"):
-            ekey = raw_ref.split(":", 1)[1].strip()
+        if raw_ref.startswith(("experience:", "#handoff-", "#act-")):
+            ekey = raw_ref.split(":", 1)[1].strip() if raw_ref.startswith("experience:") else raw_ref
+            ekey_candidates = {ekey, ekey.lstrip("#"), f"#{ekey.lstrip('#')}"}
             for row in reversed(self.experience.entries()):
-                if str(row.get("action_id") or "") == ekey or str(row.get("seq") or "") == ekey:
+                if str(row.get("action_id") or "") in ekey_candidates or str(row.get("seq") or "") == ekey:
                     return {"ok": True, "kind": "experience", "ref_id": raw_ref, "entry": row}
             return {"error": f"experience entry not found: {ekey!r}"}
 
