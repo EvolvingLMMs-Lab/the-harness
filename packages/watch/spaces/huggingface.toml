@@ -1,0 +1,28 @@
+# A space this package serves: `python -m harness.space.serve huggingface --config FILE` runs it
+# (signed in with `hf auth login`), and a conversation enters it with `--workspace space --space ADDRESS`.
+line = "Hugging Face notifications: discussions, pull requests, comments, papers, posts and mentions"
+entry = "harness_watch.huggingface:main"
+
+[channel]
+name = { en = "Hugging Face", zh = "Hugging Face" }
+about = { en = "Your Hugging Face notifications, with the token `hf auth login` keeps", zh = "你的 Hugging Face 通知，使用 `hf auth login` 保存的 token" }
+serve = ["--config", "{config}", "--wake", "{wake}"]
+
+[[channel.fields]]
+id = "wake"
+kind = "choice"
+label = { en = "Wake the agent for", zh = "哪些通知唤醒 agent" }
+help = { en = "Every notification is recorded; only these wake the model", zh = "每条通知都会记录，只有这些会唤醒模型" }
+default = "all"
+choices = [
+    { value = "all", en = "Every notification", zh = "每条通知" },
+    { value = "off", en = "None: record only", zh = "都不唤醒，只记录" },
+]
+
+[channel.login]
+text = { en = "It reads your notifications with your Hugging Face token: run `hf auth login` once if it is not signed in.", zh = "它用你的 Hugging Face token 读取通知：如果还没登录，先运行一次 `hf auth login`。" }
+verb = "huggingface.login"
+online = "huggingface.online"
+
+[channel.messages]
+event = "huggingface.notification"
