@@ -1,8 +1,9 @@
 """Contract tests for the Scope Hierarchy & Write Locality model:
 1. Pure scope lattice: strict one-way downward read visibility (`can_read_scope`) & external L4 isolation.
 2. Local write ownership (`can_write_folder`, `find_command_foreign_place`) & L4 `_mediate_approval` guard.
-3. Autonomous delegation routing (`intend(place=...)`, `calendar(place=...)`) strictly targets canonical
-   `kind='place'` chats and never wakes reactive-only `kind='new'` threads.
+3. Autonomous delegation routing (`intend(place=...)`, `calendar(place=...)`) targets canonical
+   `kind='place'` chats for cross-place delegation & calendar blocks, while explicit timed/follow-up
+   intentions created inside an active private `kind='new'` thread wake and report back in that thread.
 4. Realtime mid-turn self-echo suppression (`_sync_turn_folder_writes` + `_is_folder_self_echo`).
 5. User-started non-worktree `new` threads defer concurrent `unhandled_world` wakes on the same folder.
 6. Downward-only `state_snapshot()['visible_scopes']` and optional agent-judged `life.note_parent(...)`.
@@ -113,12 +114,18 @@ class ScopeHierarchyLifeTests(TestCase):
         self.env.stop()
         self.folder.cleanup()
 
-    def _make_life(self, *, clock=None):
+    def _make_life(self, *, clock=None, model=None, orient_on_start=False):
         from harness_agent.life import Life
         from harness_agent.places import FolderPlace
         from harness_agent.state import Identity
 
-        life = Life(Identity("default"), model=lambda: Recorder([]), tasks=lambda row: NoTasks(), clock=clock or time.time)
+        life = Life(
+            Identity("default"),
+            model=model or (lambda: Recorder([])),
+            tasks=lambda row: NoTasks(),
+            clock=clock or time.time,
+            orient_on_start=orient_on_start,
+        )
         life.places["proj_a"] = FolderPlace({"id": "proj_a", "kind": "folder", "title": "Project A", "folder": str(self.proj_a), "proactive": "do"}, lambda *_: None)
         life.places["proj_b"] = FolderPlace({"id": "proj_b", "kind": "folder", "title": "Project B", "folder": str(self.proj_b), "proactive": "do"}, lambda *_: None)
         life.chats.ensure("place-proj_a", kind="place", title="Project A", place="proj_a")
@@ -155,7 +162,7 @@ class ScopeHierarchyLifeTests(TestCase):
         self.assertFalse(ok_sib)
         self.assertIn("proj_b", reason_sib)
 
-    def test_place_routing_targets_canonical_place_chat_and_never_wakes_new_thread(self):
+    def test_place_routing_targets_canonical_place_chat_for_delegation_and_calendar(self):
         now = [1_760_000_000.0]
         life = self._make_life(clock=lambda: now[0])
         life.chats.ensure("c-new-a", kind="new", title="User thread A", place="proj_a")
@@ -170,11 +177,17 @@ class ScopeHierarchyLifeTests(TestCase):
         self.assertTrue(any(c == "place-proj_a" and k == "intention.due" for c, _, k in woken))
         self.assertFalse(any(c == "c-new-a" for c, _, _ in woken))
 
-        # Intention created inside a `new` chat with no place still never wakes the `new` chat (falls back to main).
+        # Cross-place delegation from a `new` thread targets the destination canonical `place` chat.
         woken.clear()
-        life.intend("c-new-free", {"what": "global follow-up", "in_minutes": 0})
+        life.intend("c-new-a", {"what": "delegate to proj_b", "place": "proj_b", "in_minutes": 0})
         life._intentions_due(now[0])
-        self.assertTrue(any(c == "main" and k == "intention.due" for c, _, k in woken))
+        self.assertTrue(any(c == "place-proj_b" and k == "intention.due" for c, _, k in woken))
+        self.assertFalse(any(c == "c-new-a" for c, _, _ in woken))
+
+        woken.clear()
+        life.intend("c-new-free", {"what": "delegate to proj_a", "place": "proj_a", "in_minutes": 0})
+        life._intentions_due(now[0])
+        self.assertTrue(any(c == "place-proj_a" and k == "intention.due" for c, _, k in woken))
         self.assertFalse(any(c == "c-new-free" for c, _, _ in woken))
 
         # Calendar entry with place="proj_a" routes strictly to place-proj_a when due.
@@ -186,6 +199,136 @@ class ScopeHierarchyLifeTests(TestCase):
         life._calendar_due(now[0])
         self.assertTrue(any(c == "place-proj_a" and k == "calendar.due" for c, _, k in woken))
         self.assertFalse(any(c in ("main", "c-new-a") for c, _, _ in woken))
+
+    def test_new_thread_explicit_intentions_wake_originating_thread(self):
+        now = [1_760_000_000.0]
+        life = self._make_life(clock=lambda: now[0])
+        life.chats.ensure("c-new-a", kind="new", title="User thread A", place="proj_a")
+        life.chats.ensure("c-new-free", kind="new", title="User thread free")
+
+        # Scope autonomy stays False for `new` threads so passive world/idle events never spam them.
+        self.assertFalse(life.scope("c-new-a").autonomous)
+        self.assertFalse(life.scope("c-new-free").autonomous)
+
+        seen_views = []
+        orig_judge = life.tree.judge
+
+        def _spy_judge(view):
+            seen_views.append((view.get("facts", {}).get("chat"), view.get("facts", {}).get("chat_place")))
+            return orig_judge(view)
+
+        woken = []
+        life._answer = lambda chat, taken, event=None: woken.append((chat, taken["node"], (event or {}).get("kind")))
+
+        with mock.patch.object(life.tree, "judge", side_effect=_spy_judge):
+            # 1. Free `new` thread with no place -> wakes originating thread.
+            life.intend("c-new-free", {"what": "check back in free thread", "in_minutes": 0})
+            life._intentions_due(now[0])
+            self.assertEqual([(c, k) for c, _, k in woken], [("c-new-free", "intention.due")])
+            self.assertEqual(seen_views[-1], ("c-new-free", None))
+
+            # 2. Place-bound `new` thread with no place -> wakes originating thread.
+            woken.clear()
+            life.intend("c-new-a", {"what": "check back in thread A", "in_minutes": 0})
+            life._intentions_due(now[0])
+            self.assertEqual([(c, k) for c, _, k in woken], [("c-new-a", "intention.due")])
+            self.assertEqual(seen_views[-1], ("c-new-a", "proj_a"))
+
+            # 3. Place-bound `new` thread with same place (by id or title) -> wakes originating thread.
+            woken.clear()
+            life.intend("c-new-a", {"what": "check proj_a run", "place": "proj_a", "in_minutes": 0})
+            life._intentions_due(now[0])
+            self.assertEqual([(c, k) for c, _, k in woken], [("c-new-a", "intention.due")])
+            self.assertEqual(seen_views[-1], ("c-new-a", "proj_a"))
+
+            woken.clear()
+            life.intend("c-new-a", {"what": "check Project A run", "place": "Project A", "in_minutes": 0})
+            life._intentions_due(now[0])
+            self.assertEqual([(c, k) for c, _, k in woken], [("c-new-a", "intention.due")])
+            self.assertEqual(seen_views[-1], ("c-new-a", "proj_a"))
+
+    def test_archived_deleted_worker_and_shared_intentions_fallback_cleanly(self):
+        now = [1_760_000_000.0]
+        life = self._make_life(clock=lambda: now[0])
+        life.chats.ensure("c-archived", kind="new", title="Archived A", place="proj_a")
+        life.chats.archive("c-archived", True)
+        life.chats.ensure("c-deleted", kind="new", title="Deleted A", place="proj_a")
+        life.chats.ensure("c-worker-flag", kind="new", title="Worker flag", place="proj_a")
+        life.chats.update("c-worker-flag", worker=True)
+        life.chats.ensure("c-worker-rel", kind="new", title="Worker rel", place="proj_a")
+        life.chats.update("c-worker-rel", relation="worker")
+        life.chats.ensure("c-new-a", kind="new", title="Active A", place="proj_a")
+        life.chats.ensure("place-tg-grp", kind="place", title="TG Group", place="tg", thing="group:42")
+
+        woken = []
+        life._answer = lambda chat, taken, event=None: woken.append((chat, taken["node"], (event or {}).get("kind")))
+
+        # Archived `new` thread -> falls back to canonical place chat or main.
+        life.intend("c-archived", {"what": "archived place follow-up", "place": "proj_a", "in_minutes": 0})
+        life.intend("c-archived", {"what": "archived plain follow-up", "in_minutes": 0})
+        life._intentions_due(now[0])
+        self.assertEqual([c for c, _, _ in woken], ["place-proj_a", "main"])
+
+        # Deleted `new` thread -> falls back to canonical place chat or main.
+        woken.clear()
+        life.intend("c-deleted", {"what": "deleted place follow-up", "place": "proj_a", "in_minutes": 0})
+        life.intend("c-deleted", {"what": "deleted plain follow-up", "in_minutes": 0})
+        life.chats.delete("c-deleted")
+        life._intentions_due(now[0])
+        self.assertEqual([c for c, _, _ in woken], ["place-proj_a", "main"])
+
+        # Worker `new` threads (either `worker=True` or `relation="worker"`) never wake themselves.
+        woken.clear()
+        life.intentions.append({"id": "iw1", "what": "worker flag follow-up", "kind": "act", "status": "active", "chat": "c-worker-flag", "place": "proj_a", "at": now[0]})
+        life.intentions.append({"id": "iw2", "what": "worker rel follow-up", "kind": "act", "status": "active", "chat": "c-worker-rel", "at": now[0]})
+        life._intentions_due(now[0])
+        self.assertEqual([c for c, _, _ in woken], ["place-proj_a", "main"])
+
+        # Shared-room, `others=True`, and `untrusted_source=True` intentions never wake `new` or shared threads.
+        woken.clear()
+        life.intentions.append({"id": "is1", "what": "shared room follow-up", "kind": "act", "status": "active", "chat": "place-tg-grp", "at": now[0]})
+        life.intentions.append({"id": "is2", "what": "others flag follow-up", "kind": "act", "status": "active", "chat": "c-new-a", "others": True, "place": "proj_a", "at": now[0]})
+        life.intentions.append({"id": "is3", "what": "untrusted follow-up", "kind": "act", "status": "active", "chat": "c-new-a", "untrusted_source": True, "at": now[0]})
+        life._intentions_due(now[0])
+        self.assertEqual([c for c, _, _ in woken], ["main", "place-proj_a", "main"])
+        self.assertFalse(any(c in ("place-tg-grp", "c-new-a") for c, _, _ in woken))
+
+    def test_end_to_end_new_thread_intention_wakes_and_delivers_in_originating_thread(self):
+        now = [1_760_000_000.0]
+        model = Recorder([
+            '<python>\nlife.send("Follow-up report delivered in thread A")\n</python>',
+            "<done>reported back to originating thread</done>",
+        ])
+        life = self._make_life(clock=lambda: now[0], model=lambda: model, orient_on_start=False)
+        life.chats.ensure("c-new-a", kind="new", title="Comparing experiments", place="proj_a")
+        life.start()
+        try:
+            life.intend("c-new-a", {"what": "check experiment results", "place": "proj_a", "in_minutes": 0})
+            life._intentions_due(now[0])
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                any_reply = any(
+                    r.get("event") == "reply"
+                    for cid in ("c-new-a", "place-proj_a", "main")
+                    for r in life.chats.read(cid)
+                )
+                if any_reply and not life.busy and not life._queued:
+                    break
+                time.sleep(0.05)
+
+            thread_records = life.chats.read("c-new-a")
+            thread_replies = [r for r in thread_records if r.get("event") == "reply"]
+            thread_reactions = [r for r in thread_records if r.get("event") == "reaction"]
+            self.assertTrue(
+                any("Follow-up report delivered in thread A" in str(r.get("text") or "") for r in thread_replies),
+                f"expected follow-up reply in c-new-a, got records={thread_records}",
+            )
+            self.assertTrue(any(r.get("node") == "intention_due" for r in thread_reactions))
+
+            place_records = life.chats.read("place-proj_a")
+            self.assertFalse(any(r.get("event") in ("reply", "reaction") for r in place_records), f"place-proj_a was unexpectedly woken: {place_records}")
+        finally:
+            life.close()
 
     def test_new_thread_is_strictly_reactive_and_busy_new_thread_coalesces_place_world_wake(self):
         life = self._make_life()

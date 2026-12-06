@@ -1954,6 +1954,30 @@ class Life:
             return fallback_chat
         return MAIN
 
+    def _intention_target_chat(self, row: dict, target_place: str | None = None) -> str:
+        """Resolve the target chat for a due intention.
+
+        Explicit intentions created inside an active, non-worker, private `kind=='new'`
+        thread wake and report back in that originating thread unless they explicitly
+        delegate to a different place. All other intentions fall back to
+        `_autonomous_target_chat`.
+        """
+        origin_chat = str(row.get("chat") or "").strip()
+        if (
+            origin_chat
+            and not row.get("others")
+            and not row.get("untrusted_source")
+            and origin_chat in self.chats.ids()
+            and not self._is_shared_chat(origin_chat)
+        ):
+            meta = self.chats.meta(origin_chat)
+            is_worker = bool(meta.get("worker")) or str(meta.get("relation") or "").strip().lower() == "worker"
+            if meta.get("kind") == "new" and not meta.get("archived") and not is_worker:
+                origin_place = self._resolve_place_id(meta.get("place")) if meta.get("place") else None
+                if target_place is None or target_place == origin_place:
+                    return origin_chat
+        return self._autonomous_target_chat(target_place, fallback_chat=origin_chat or None)
+
     def _sync_turn_folder_writes(self, chat: str) -> None:
         """Incrementally record files written/deleted during an active folder turn so OS file
         watchers firing mid-turn recognize them immediately as self-echo."""
@@ -5307,7 +5331,7 @@ class Life:
         changed = False
         for row in rows:
             target_place = self._resolve_place_id(row.get("place")) if row.get("place") else None
-            target_chat = self._autonomous_target_chat(target_place, fallback_chat=row.get("chat"))
+            target_chat = self._intention_target_chat(row, target_place)
             ev = {
                 "kind": "intention.due",
                 "scope": "internal",
@@ -5335,7 +5359,7 @@ class Life:
                     ),
                 },
             }
-            taken = self.tree.judge(self._view(ev))
+            taken = self.tree.judge(self._view(ev, chat=target_chat))
             if taken is not None:
                 self._mark_active(now)
                 if row.get("status") == "incubating" or row.get("kind") == "idea":
