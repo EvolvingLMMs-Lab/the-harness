@@ -250,8 +250,14 @@ VOCABULARY: dict[str, Any] = {
 
 
 def slugify_room(raw: str) -> str:
-    clean = _SLUG_RE.sub("-", str(raw or "").strip().lower()).strip("-_")[:48]
-    return clean or DEFAULT_ROOM
+    norm = str(raw or "").strip()
+    if not norm:
+        return DEFAULT_ROOM
+    clean = _SLUG_RE.sub("-", norm.lower()).strip("-_")[:48]
+    if clean:
+        return clean
+    digest = hashlib.sha256(norm.lower().encode("utf-8")).hexdigest()[:8]
+    return f"room-{digest}"
 
 
 def parse_bool_flag(raw: Any, *, name: str = "append", default: bool = False) -> bool:
@@ -757,14 +763,62 @@ class CommonsSpace:
             self._members[str(member_id)] = row
             return dict(row)
 
+    def _resolve_room_slug(self, room: str) -> str:
+        norm = str(room or "").strip()
+        if not norm:
+            return DEFAULT_ROOM
+        slug = slugify_room(norm)
+        with self._lock:
+            if slug in self._rooms and slug == norm.lower():
+                return slug
+            cf = norm.casefold()
+            for rid, info in self._rooms.items():
+                if str(info.get("title") or "").strip().casefold() == cf:
+                    return rid
+            if slug in self._rooms:
+                return slug
+        return slug
+
     def ensure_room(self, room: str, title: str = "") -> dict[str, Any]:
-        slug = slugify_room(room)
+        norm_room = str(room or "").strip()
+        clean_title = str(title or "").strip()[:120]
+        effective_title = clean_title or (norm_room[:120] if (norm_room and not norm_room.isascii()) else "")
+        slug = slugify_room(norm_room)
         created = False
         with self._lock:
+            existing = self._rooms.get(slug)
+            if existing is not None:
+                existing_title_cf = str(existing.get("title") or "").strip().casefold()
+                if (
+                    not effective_title
+                    or existing_title_cf == effective_title.casefold()
+                    or (norm_room and slug == norm_room.lower())
+                ):
+                    return dict(existing)
+                # Explicit new room creation whose non-ASCII chars were stripped and collided
+                # with an existing room of a different title: match by title first for idempotency.
+                target_cf = effective_title.casefold()
+                for info_row in self._rooms.values():
+                    if str(info_row.get("title") or "").strip().casefold() == target_cf:
+                        return dict(info_row)
+                digest = hashlib.sha256(effective_title.lower().encode("utf-8")).hexdigest()[:8]
+                base = slug[:39].rstrip("-_") or "room"
+                candidate = f"{base}-{digest}"
+                suffix = 2
+                while candidate in self._rooms:
+                    candidate = f"{base[:35].rstrip('-_') or 'room'}-{digest}-{suffix}"
+                    suffix += 1
+                slug = candidate
+            elif effective_title:
+                target_cf = effective_title.casefold()
+                for info_row in self._rooms.values():
+                    if str(info_row.get("title") or "").strip().casefold() == target_cf:
+                        return dict(info_row)
             if slug not in self._rooms:
+                display_title = effective_title or slug.replace("-", " ").title()
                 self._rooms[slug] = {
                     "id": slug,
-                    "title": str(title or slug.replace("-", " ").title()).strip()[:120] or slug,
+                    "title": str(display_title).strip()[:120] or slug,
                     "created": self.clock(),
                 }
                 self._messages.setdefault(slug, [])
@@ -802,7 +856,7 @@ class CommonsSpace:
     ) -> dict[str, Any]:
         """Compute agent-perspective relay status for a Commons room strictly relative to
         `identity_id`'s own latest message (mentions, `@all`, or replies to my messages)."""
-        slug = slugify_room(room)
+        slug = self._resolve_room_slug(room)
         id_cf = str(identity_id or "").strip().casefold()
         name_cf = str(identity_name or "").strip().casefold()
         with self._lock:
@@ -876,7 +930,7 @@ class CommonsSpace:
         return rows
 
     def read_room(self, room: str = DEFAULT_ROOM, *, limit: int = 50, after_seq: int = 0) -> dict[str, Any]:
-        slug = slugify_room(room)
+        slug = self._resolve_room_slug(room)
         with self._lock:
             info = self._rooms.get(slug)
             if info is None:
@@ -898,7 +952,7 @@ class CommonsSpace:
             return None
         with self._lock:
             if room:
-                slugs = [slugify_room(room)]
+                slugs = [self._resolve_room_slug(room)]
             else:
                 slugs = list(self._messages.keys())
             for slug in slugs:
@@ -913,7 +967,7 @@ class CommonsSpace:
         """Look up `message_id` in `room`'s persisted log and return a host-verified receipt
         ONLY when an exact matching message exists with `from_owner is True` (never spoofable
         by peer message text or cross-room IDs). Returns `None` otherwise."""
-        slug = slugify_room(room)
+        slug = self._resolve_room_slug(room)
         target_id = str(message_id or "").strip()
         if not target_id:
             return None
@@ -969,7 +1023,7 @@ class CommonsSpace:
         idem_key = normalize_idempotency_key(idempotency_key)
         if not idem_key:
             return None
-        slug = slugify_room(room)
+        slug = self._resolve_room_slug(room)
         with self._lock:
             existing = (self._idempotency_index.get(slug) or {}).get(idem_key)
             return dict(existing) if existing is not None else None
@@ -987,7 +1041,7 @@ class CommonsSpace:
         idempotency_key: str | None = None,
         expected_seq: int | None = None,
     ) -> dict[str, Any]:
-        slug = slugify_room(room)
+        slug = self._resolve_room_slug(room)
         body = str(text or "").strip()
         if not body:
             raise ValueError("message text must be non-empty")
@@ -1008,7 +1062,7 @@ class CommonsSpace:
         mentions = self.parse_mentions(body)
         with self._lock, self._room_lock(slug):
             if slug not in self._rooms:
-                self.ensure_room(slug)
+                self.ensure_room(room)
             self._sync_room_from_disk_unlocked(slug)
             msgs = self._messages.setdefault(slug, [])
             idem_map = self._idempotency_index.setdefault(slug, {})
@@ -1115,7 +1169,7 @@ class CommonsSpace:
         from_owner: bool = False,
         source: str | None = None,
     ) -> dict[str, Any]:
-        slug = slugify_room(room)
+        slug = self._resolve_room_slug(room)
         token = " ".join(str(reaction or "").split()).strip()
         if not token or len(token) > REACTION_MAX_LEN:
             raise ValueError(f"reaction must be 1..{REACTION_MAX_LEN} characters")

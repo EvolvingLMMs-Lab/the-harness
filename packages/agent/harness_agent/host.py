@@ -1344,7 +1344,8 @@ def commons(server, body):
     owner actions in the shared local multi-agent Commons."""
     space = _commons_space(server)
     action = str(_one(body.get("action")) or "").strip().lower()
-    room = str(_one(body.get("room")) or "lounge").strip()
+    raw_room = str(_one(body.get("room")) or "").strip()
+    room = raw_room or "lounge"
     life_obj = None
     try:
         life_obj = _life(server, body)
@@ -1372,7 +1373,7 @@ def commons(server, body):
             "policy": policy,
         }
     if action == "create_room":
-        info = space.ensure_room(room or str(body.get("title") or "room"), str(body.get("title") or ""))
+        info = space.ensure_room(raw_room or str(body.get("title") or "room"), str(body.get("title") or ""))
         return {"ok": True, "room": info, "rooms": space.list_rooms()}
     if action == "send":
         from .commons import CommonsStaleConflict

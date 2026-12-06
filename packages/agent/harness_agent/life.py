@@ -9610,7 +9610,7 @@ class Life:
             text = str(req.get("text") or "").strip()
             if not text:
                 return {"error": "commons send requires non-empty text"}
-            slug = slugify_room(room)
+            slug = self.commons_space._resolve_room_slug(room)
             current_room = self._commons_room_of(chat)
             is_shared_caller = bool(
                 current_room is not None
@@ -9851,7 +9851,7 @@ class Life:
         if op == "react":
             if session is not None and getattr(session, "_silent_only", False):
                 return {"error": "this quiet review turn does not react to messages"}
-            slug = slugify_room(room)
+            slug = self.commons_space._resolve_room_slug(room)
             current_room = self._commons_room_of(chat)
             is_shared_caller = bool(
                 current_room is not None
