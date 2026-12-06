@@ -1642,7 +1642,7 @@ test('consecutive silent background wakes with tool steps collapse into one expa
             recs.push({ seq: seq++, event: 'done', note: 'nothing changed', time: t + 4 })
             t += 300
         }
-        const rendered = rows(recs, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: false })
+        const rendered = rows(recs, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: false, backgroundActivity: 'collapsed' })
         assert.equal(rendered.length, 3, `expected user + reply + 1 folded quiet-run row, got ${rendered.length}`)
         assert.match(rendered[2], /class="pe quiet-run"/)
         assert.match(rendered[2], /data-dk="bg:3"/)
@@ -1658,7 +1658,7 @@ test('consecutive silent background wakes with tool steps collapse into one expa
             { seq: seq++, event: 'woken', why: ['active_idle'], time: t },
             { seq: seq++, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'git diff' }, result: {}, time: t + 1 },
         ]
-        const liveModel = deriveFeedModel(withLiveWake, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: true })
+        const liveModel = deriveFeedModel(withLiveWake, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: true, backgroundActivity: 'collapsed' })
         assert.equal(liveModel.phase, 'activity_group')
         assert.equal(liveModel.recordHtml.length, 4)
 
@@ -1669,7 +1669,7 @@ test('consecutive silent background wakes with tool steps collapse into one expa
             { seq: seq++, event: 'task_step', kind: 'skill', skill: 'run', ok: true, args: { command: 'pytest' }, result: { exit_code: 0 }, time: t + 1 },
             { seq: seq++, event: 'reply', text: '测试全部通过。', time: t + 5 },
         ]
-        const replyRows = rows(withReplyWake, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: false })
+        const replyRows = rows(withReplyWake, { name: 'WhaleBot', identity: 'default', chat: 'c-bg-fold', titles: {}, thinking: 'collapsed', busy: false, backgroundActivity: 'collapsed' })
         assert.equal(replyRows.length, 5, 'expected user + reply + 1 quiet-run (6 prior wakes + 7th woken) + visible activity card + reply')
         assert.match(replyRows[3], /pytest/)
         assert.match(replyRows[4], /测试全部通过/)
@@ -1750,7 +1750,7 @@ test('internal self-evolution records (learned + tree_evolve) fold cleanly witho
             { seq: 5, event: 'outcome', verb: 'tree_evolve', end: 'done', time: 112 },
             { seq: 6, event: 'reply', text: '已经连上仓库并看完当前状态。', time: 115 },
         ]
-        const evoRows = rows(evoRecs, { name: 'Neon', identity: 'default', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false })
+        const evoRows = rows(evoRecs, { name: 'Neon', identity: 'default', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false, backgroundActivity: 'collapsed' })
         assert.equal(evoRows.length, 2, `expected 1 folded quiet-run + 1 reply, got ${evoRows.length}`)
         assert.match(evoRows[0], /class="pe quiet-run"/)
         assert.match(evoRows[0], /更新行为树 · add ignore_harness_policy_reconnect/)
@@ -1765,7 +1765,7 @@ test('internal self-evolution records (learned + tree_evolve) fold cleanly witho
             { seq: 4, event: 'outcome', verb: 'tree_evolve', end: 'done', time: 104 },
             { seq: 5, event: 'reply', text: '好的，记下了。', time: 105 },
         ]
-        const userRows = rows(userTurnEvo, { name: 'Neon', identity: 'default', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false })
+        const userRows = rows(userTurnEvo, { name: 'Neon', identity: 'default', chat: 'place-hp', titles: {}, thinking: 'collapsed', busy: false, backgroundActivity: 'collapsed' })
         assert.equal(userRows.length, 3, `expected user + 1 folded quiet-run + reply, got ${userRows.length}`)
         assert.match(userRows[1], /class="pe quiet-run"/)
         assert.match(userRows[1], /后台记录/)
@@ -1957,6 +1957,15 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         ], { name: 'Harness' })
         assert.match(other[0], /<pre>/)
         assert.doesNotMatch(other[0], /handoff-receipt/)
+
+        const plain = rows([
+            { seq: 1, event: 'action', verb: 'register', time: 100 },
+            { seq: 2, event: 'outcome', verb: 'register', end: 'done', result: { ok: true, action_id: '#plain', note: 'registered' }, time: 101 },
+        ], { name: 'Harness' })
+        assert.match(plain[0], /registered/)
+        assert.doesNotMatch(plain[0], /handoff-receipt/)
+        assert.doesNotMatch(plain[0], /data-action-id/)
+        assert.doesNotMatch(plain[0], /排队中/)
     } finally {
         setLanguage(prevLang)
     }

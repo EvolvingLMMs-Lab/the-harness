@@ -150,7 +150,7 @@ test('chat rows suppress redundant approval.waiting event and built-in reminder 
         { seq: 2, event: 'event', kind: 'approval.waiting', data: { id: 'apr_000000000002', what: 'Run tool' } },
         { seq: 3, event: 'reaction', node: 'approval_waiting', about: 'needs approval -> remind the owner' },
         { seq: 4, event: 'event', kind: 'folder.changed', data: { path: 'README.md' } },
-    ], { name: 'gemini', thinking: true, busy: false })
+    ], { name: 'gemini', thinking: true, busy: false, backgroundActivity: 'collapsed' })
     assert.equal(rendered.length, 2)
     assert.match(rendered[0], /card ask waiting/)
     assert.match(rendered[0], /data-approval-id="apr_000000000002"/)

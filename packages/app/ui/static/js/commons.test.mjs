@@ -323,3 +323,22 @@ describe('Commons room/message management and desktop interaction parity', () =>
         assert.match(css, /\.cm-qdel:hover\s*\{/)
     })
 })
+
+describe('shared feeds surface', () => {
+    it('lists and changes shared feeds without sending an identity', () => {
+        const api = readFileSync(join(__dirname, 'api.js'), 'utf8')
+        assert.match(api, /feeds:\s*\(id = ''\) => get\('\/api\/agent\/feeds', id \? \{ scope: 'shared', id \} : \{ scope: 'shared' \}\)/)
+        assert.doesNotMatch(api, /feeds:\s*\(identity/)
+        assert.match(api, /feedsAct:\s*\(action, body = \{\}\) => post\('\/api\/agent\/feeds', \{ \.\.\.body, scope: 'shared', action \}\)/)
+        assert.doesNotMatch(api, /feedsAct:\s*\(identity/)
+    })
+
+    it('labels webpage snapshots, shows returned counts, and does not poll', () => {
+        const src = readFileSync(join(__dirname, 'commons.js'), 'utf8')
+        assert.match(src, /网页快照/)
+        assert.match(src, /feedsData\.counts/)
+        assert.equal(src.includes('feeds-poll'), false)
+        assert.match(src, /agent\.feeds\(\)/)
+        assert.doesNotMatch(src, /agent\.feeds\(ident/)
+    })
+})
