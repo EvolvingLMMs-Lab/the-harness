@@ -274,9 +274,16 @@ class AcpSession(Session):
             with self.lock:
                 self.state("IDLE", "message")
 
-    def _tool_called(self, name, arguments, ok, result, error):
-        self.trace.emit("host_tool", name=name, kwargs=arguments, ok=ok,
-                        **({"result": result} if ok and result is not None else {}), **({"error": error} if error else {}))
+    def _tool_called(self, name, arguments, ok, result, error, *, refused=None):
+        self.trace.emit(
+            "host_tool",
+            name=name,
+            kwargs=arguments,
+            ok=ok,
+            **({"result": result} if ok and result is not None else {}),
+            **({"error": error} if error else {}),
+            **({"refused": bool(refused), "error_kind": "refused" if refused else "failed"} if not ok and refused is not None else {}),
+        )
 
     def ask(self, request):
         """Put a step of one of its tools to the user, as its own permission requests are, and

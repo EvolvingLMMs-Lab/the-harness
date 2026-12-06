@@ -537,7 +537,16 @@ class AcpConversationRun:
         merged["end_turn_silent"] = self._end_turn_silent
         return merged
 
-    def _on_host_tool_call(self, short_name: str, arguments: dict, ok: bool, result: Any, error: str | None) -> None:
+    def _on_host_tool_call(
+        self,
+        short_name: str,
+        arguments: dict,
+        ok: bool,
+        result: Any,
+        error: str | None,
+        *,
+        refused: bool | None = None,
+    ) -> None:
         with self._lock:
             self._unmatched_host_calls += 1
         if short_name == "end_turn_silent":
@@ -549,6 +558,7 @@ class AcpConversationRun:
             ok=bool(ok),
             **({"result": result} if ok and result is not None else {}),
             **({"error": error} if not ok and error else {}),
+            **({"refused": bool(refused), "error_kind": "refused" if refused else "failed"} if not ok and refused is not None else {}),
         )
 
     def _save(self) -> None:

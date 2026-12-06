@@ -1192,6 +1192,16 @@ class TaskRun:
             if still_current() or worker and self.kernel is kernel:
                 kernel.answer(request["id"], {"worker" if worker else "mcp": True, **reply})
 
+    @staticmethod
+    def _is_host_tool_refusal(exc: BaseException) -> bool:
+        """True when a host-tool exception represents a policy/authority/approval refusal
+        rather than a transient concurrency, capacity, or validation error."""
+        return (
+            isinstance(exc, PermissionError)
+            or bool(getattr(exc, "refused", False))
+            or getattr(exc, "error_kind", None) == "refused"
+        )
+
     def _host_tool_request(self, request: dict) -> None:
         """Execute a host-owned tool call requested from the kernel namespace via ask_host."""
         identifier = request.get("id")
@@ -1220,7 +1230,8 @@ class TaskRun:
         fn = tools.get(name) if isinstance(tools, dict) else None
         if not callable(fn):
             reply = {"error": f"unknown host tool {namespace}.{name}"}
-            self.trace.emit("host_tool", namespace=namespace, name=name, ok=False, error=reply["error"])
+            self.trace.emit("host_tool", namespace=namespace, name=name, ok=False, error=reply["error"],
+                            refused=False, error_kind="failed")
         else:
             try:
                 value = fn(*args, **kwargs)
@@ -1232,9 +1243,11 @@ class TaskRun:
                 self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=True,
                                 result=value)
             except Exception as error:
+                is_refused = self._is_host_tool_refusal(error)
                 reply = {"error": str(error) or type(error).__name__}
                 self.trace.emit("host_tool", namespace=namespace, name=name, args=args, kwargs=kwargs, ok=False,
-                                error=reply["error"])
+                                error=reply["error"], refused=is_refused,
+                                error_kind="refused" if is_refused else "failed")
         kernel = self.kernel
         if kernel is not None and identifier is not None:
             kernel.answer(identifier, reply)
@@ -3991,15 +4004,20 @@ class TaskRun:
         trace, summary, messages = self.trace, self.summary, self.messages
         silent_done_note: str | None = None
         turn_end: str | None = None
+        batch_errors: list[str] = []
+        interrupted_in_batch = False
+        deferred_silent: list[tuple[int, str, str, str, tuple[str, str] | None]] = []
 
-        def _append_tool_result(call_id: str, name: str, content: str) -> None:
+        def _append_tool_result(call_id: str, name: str, content: str, *, record: bool = True) -> int:
             messages.append({
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": name,
                 "content": content,
             })
-            self._record()
+            if record:
+                self._record()
+            return len(messages) - 1
 
         for tc in tool_calls:
             call_id = str(tc.get("id") or "call_0")
@@ -4008,6 +4026,7 @@ class TaskRun:
             with self._condition:
                 interrupted_now = self._interrupt
             if interrupted_now:
+                interrupted_in_batch = True
                 _append_tool_result(call_id, name or "tool", json.dumps({"interrupted": True}))
                 continue
             raw_args = fn.get("arguments") or "{}"
@@ -4017,26 +4036,17 @@ class TaskRun:
                     raise ValueError("tool arguments must be a JSON object")
             except Exception as err:
                 _append_tool_result(call_id, name or "unknown", json.dumps({"error": f"invalid JSON arguments: {err}"}))
+                batch_errors.append(f"{name or 'unknown'}: invalid JSON arguments")
                 self.reason = "error"
                 continue
 
-            # 1. Silent turn completion (`end_turn_silent`)
-            if name == "end_turn_silent":
+            # 1. Silent turn completion (`end_turn_silent`) — deferred until sibling calls in the
+            #    same batch finish so a failing sibling (in either order) is never swallowed silently.
+            if name == "end_turn_silent" or self._native_host_map.get(name) == ("life", "end_turn_silent"):
                 reason = str(args.get("reason") or "").strip() or "no reply needed"
-                host_target = self._native_host_map.get("end_turn_silent")
-                if host_target is not None:
-                    ns, sub = host_target
-                    host_fn = ((self.host_tools or {}).get(ns) or {}).get(sub)
-                    if callable(host_fn):
-                        try:
-                            val = host_fn(reason=reason)
-                            trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
-                                       ok=True, result=val)
-                        except Exception as err:
-                            trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
-                                       ok=False, error=str(err))
-                _append_tool_result(call_id, name, json.dumps({"ok": True, "silent": True, "note": reason}, ensure_ascii=False))
-                silent_done_note = reason
+                host_target = self._native_host_map.get(name) or self._native_host_map.get("end_turn_silent")
+                msg_idx = _append_tool_result(call_id, name, "", record=False)
+                deferred_silent.append((msg_idx, call_id, name, reason, host_target))
                 continue
 
             # 2. Host-owned tools (`life__*`, etc.) — direct host execution, 0ms kernel startup!
@@ -4045,20 +4055,24 @@ class TaskRun:
                 host_fn = ((self.host_tools or {}).get(ns) or {}).get(sub)
                 if not callable(host_fn):
                     _append_tool_result(call_id, name, json.dumps({"error": f"unknown host tool {name}"}))
+                    batch_errors.append(f"{name}: unknown host tool")
                     self.reason = "error"
                     continue
                 try:
                     value = host_fn(**args)
                     trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=True, result=value)
-                    if ns == "life" and sub == "end_turn_silent" and isinstance(value, dict) and value.get("silent"):
-                        silent_done_note = str(value.get("note") or "no reply needed")
+                    if isinstance(value, dict) and value.get("error") and value.get("ok") is not True:
+                        batch_errors.append(f"{name}: {str(value.get('error'))[:120]}")
                     serialized = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
                     _append_tool_result(call_id, name, serialized[:48000])
                     self.reason = "program_end"
                 except Exception as err:
                     err_text = str(err) or type(err).__name__
-                    trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=False, error=err_text)
+                    is_refused = self._is_host_tool_refusal(err)
+                    trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs=args, ok=False, error=err_text,
+                               refused=is_refused, error_kind="refused" if is_refused else "failed")
                     _append_tool_result(call_id, name, json.dumps({"error": err_text}, ensure_ascii=False))
+                    batch_errors.append(f"{name}: {err_text[:120]}")
                     self.reason = "error"
                 continue
 
@@ -4070,20 +4084,24 @@ class TaskRun:
                         name,
                         json.dumps({"error": "Python execution is disabled in shared or non-owner conversations."}),
                     )
+                    batch_errors.append("python: disabled in shared or non-owner conversations")
                     self.reason = "rejected"
                     continue
                 code = str(args.get("code") or "")
                 if not code.strip():
                     _append_tool_result(call_id, name, json.dumps({"error": "python tool requires non-empty 'code'"}))
+                    batch_errors.append("python: empty code")
                     self.reason = "rejected"
                     continue
                 if self._purpose_required and not loop.direct and not decisions.says_purpose(code):
                     trace.emit("program_refused", reason="no_purpose")
                     _append_tool_result(call_id, name, decisions.NO_PURPOSE)
+                    batch_errors.append("python: refused (no_purpose)")
                     self.reason = "rejected"
                     continue
                 if not self._approved(code):
                     _append_tool_result(call_id, name, "Program was not approved by the user; nothing ran.")
+                    batch_errors.append("python: not approved")
                     self.reason = "rejected"
                     continue
                 kernel = self._ensure_kernel()
@@ -4123,6 +4141,7 @@ class TaskRun:
                     trace.emit("span_end", id=span, error=f"KernelDied: {error}"[:300])
                     trace.emit("kernel_died", message=str(error))
                     _append_tool_result(call_id, name, f"KernelDied: {error}")
+                    batch_errors.append(f"python: KernelDied: {error}")
                     if self._interrupt:
                         self.kernel = None
                         continue
@@ -4156,6 +4175,8 @@ class TaskRun:
                         extra_parts += view_parts(result["looks"]) if self._images else self._described(result["looks"])
                     if extra_parts:
                         self._outcome.extend(extra_parts)
+                    if status == "error":
+                        batch_errors.append(f"python: {str(result.get('error') or 'execution error')[:120]}")
                     self.reason = {"escalated": "escalation", "error": "error"}.get(status, "program_end")
                     if status == "episode_ended":
                         turn_end = "episode_ended"
@@ -4213,6 +4234,7 @@ class TaskRun:
                     asked_req = self._asked.pop(0) if self._asked else None
                 if asked_req is None:
                     _append_tool_result(call_id, name, decisions.NO_QUESTION)
+                    batch_errors.append("answer_program: no pending question")
                     self.reason = "rejected"
                 else:
                     trace.emit("decide_answer", unit=asked_req.get("unit"), answer=answer_text)
@@ -4242,7 +4264,53 @@ class TaskRun:
 
             # 7. Unknown tool -> return clear error so the model can self-correct without 400
             _append_tool_result(call_id, name or "unknown", json.dumps({"error": f"unknown tool {name!r}"}))
+            batch_errors.append(f"unknown tool {name!r}")
             self.reason = "rejected"
+
+        if deferred_silent:
+            if batch_errors or interrupted_in_batch:
+                err_summary = "; ".join(batch_errors)[:300]
+                payload = json.dumps(
+                    {
+                        "ok": False,
+                        "silent": False,
+                        "error": (
+                            f"end_turn_silent was ignored because another tool call in the same batch failed "
+                            f"({err_summary}). Inspect the error above and decide whether to retry or stop."
+                            if batch_errors
+                            else "end_turn_silent was ignored because the turn was interrupted."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+                for msg_idx, _call_id, _name, _reason, _host_target in deferred_silent:
+                    messages[msg_idx]["content"] = payload
+                with self._condition:
+                    self._silent_done_note = None
+                silent_done_note = None
+                if batch_errors:
+                    self.reason = "error"
+            else:
+                for msg_idx, _call_id, _name, reason, host_target in deferred_silent:
+                    if host_target is not None:
+                        ns, sub = host_target
+                        host_fn = ((self.host_tools or {}).get(ns) or {}).get(sub)
+                        if callable(host_fn):
+                            try:
+                                val = host_fn(reason=reason)
+                                trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
+                                           ok=True, result=val)
+                            except Exception as err:
+                                is_refused = self._is_host_tool_refusal(err)
+                                trace.emit("host_tool", namespace=ns, name=sub, args=[], kwargs={"reason": reason},
+                                           ok=False, error=str(err), refused=is_refused,
+                                           error_kind="refused" if is_refused else "failed")
+                    messages[msg_idx]["content"] = json.dumps(
+                        {"ok": True, "silent": True, "note": reason},
+                        ensure_ascii=False,
+                    )
+                    silent_done_note = reason
+            self._record()
 
         if silent_done_note is not None:
             with self._condition:

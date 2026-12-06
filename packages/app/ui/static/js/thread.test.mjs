@@ -1972,3 +1972,35 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         setLanguage(prevLang)
     }
 })
+
+test('boundary done settles flushed wake synthetic activities so distant wakes never merge and paired remember renders semantic label', () => {
+    const prevLang = language()
+    setLanguage('zh')
+    try {
+        const records = [
+            // Flushed wake 1 at t=1000..1004 (paired remember action + failed outcome + note-free boundary done)
+            { seq: 2, event: 'task_step', kind: 'skill', skill: 'read', args: { path: 'a.py' }, ok: true, time: 1001 },
+            { seq: 3, event: 'action', verb: 'remember', args: { key: 'receipt_gate_test', text: 'v1' }, time: 1002 },
+            { seq: 4, event: 'outcome', verb: 'remember', end: 'failed', reason: 'memory changed', time: 1003 },
+            { seq: 5, event: 'done', time: 1004 },
+            // Flushed wake 2 330 minutes later at t=20835..20838
+            { seq: 10, event: 'task_step', kind: 'skill', skill: 'read', args: { path: 'b.py' }, ok: true, time: 20835 },
+            { seq: 11, event: 'action', verb: 'remember', args: { key: 'second_note', text: 'v2' }, time: 20836 },
+            { seq: 12, event: 'outcome', verb: 'remember', end: 'failed', reason: 'memory changed', time: 20837 },
+            { seq: 13, event: 'done', time: 20838 },
+        ]
+        const rendered = rows(records, { name: 'Grok', backgroundActivity: 'hidden', busy: false })
+        // Two separate activity rows — never merged into one 330-minute synthetic span!
+        assert.equal(rendered.length, 2, `expected 2 separate activity groups, got ${rendered.length}`)
+        const joined = rendered.join('\n')
+        assert.match(joined, /记住 · receipt_gate_test/)
+        assert.match(joined, /记住 · second_note/)
+        assert.doesNotMatch(joined, /remember\(\)/)
+        assert.doesNotMatch(joined, /330\s*分/)
+        assert.doesNotMatch(joined, /330\s*min/)
+        // Note-free boundary done emits zero quiet "完成" rows.
+        assert.doesNotMatch(joined, /class="pe quiet"/)
+    } finally {
+        setLanguage(prevLang)
+    }
+})

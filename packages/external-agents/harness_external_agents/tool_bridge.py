@@ -332,6 +332,16 @@ class HostToolServer:
         self._lock = threading.RLock()
         self._tools: dict[str, tuple[str, str, Callable]] = _flatten_tools(host_tools)
         self._on_call = on_call
+        self._on_call_accepts_refused = False
+        if callable(on_call):
+            try:
+                params = inspect.signature(on_call).parameters
+                self._on_call_accepts_refused = (
+                    "refused" in params
+                    or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                )
+            except (TypeError, ValueError):
+                self._on_call_accepts_refused = False
         self._max_schema_bytes = max(2048, int(max_schema_bytes))
         self._max_tool_schema_bytes = (
             max(256, int(max_tool_schema_bytes)) if max_tool_schema_bytes is not None else None
@@ -477,9 +487,17 @@ class HostToolServer:
             return {"ok": True, "text": text}
         except Exception as exc:
             err = str(exc) or type(exc).__name__
+            is_refused = (
+                isinstance(exc, PermissionError)
+                or bool(getattr(exc, "refused", False))
+                or getattr(exc, "error_kind", None) == "refused"
+            )
             if callable(self._on_call):
                 try:
-                    self._on_call(short_name, arguments, False, None, err)
+                    if self._on_call_accepts_refused:
+                        self._on_call(short_name, arguments, False, None, err, refused=is_refused)
+                    else:
+                        self._on_call(short_name, arguments, False, None, err)
                 except Exception:
                     pass
             return {"ok": False, "error": err}

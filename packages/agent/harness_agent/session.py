@@ -2155,7 +2155,7 @@ class Session:
         source_message_id=None,
     ):
         """Host-owned memory write & proposed-queue primitive (fail-closed for workers and shared-room boundaries)."""
-        from .state import _entry_has_sealed_payload
+        from .state import AuthorityRefusalError, _entry_has_sealed_payload
         from .worker import WorkerPolicyError
 
         if self._is_worker():
@@ -2174,7 +2174,7 @@ class Session:
         now_ts = float(self.clock() if callable(getattr(self, "clock", None)) else time.time())
         if clean_op in ("list_proposed", "promote", "discard"):
             if in_shared:
-                raise ValueError(
+                raise AuthorityRefusalError(
                     f"remember op={clean_op!r} is only allowed in clean private owner contexts"
                 )
             if clean_op == "list_proposed":
@@ -2216,11 +2216,11 @@ class Session:
         if clean_op == "propose":
             if in_shared:
                 if str(visibility or "").strip().lower() == "private":
-                    raise ValueError("cannot propose visibility='private' memory from a shared room")
+                    raise AuthorityRefusalError("cannot propose visibility='private' memory from a shared room")
                 if outline is not None:
-                    raise ValueError("outline authoring and sensitivity classification are only allowed in private owner chats")
+                    raise AuthorityRefusalError("outline authoring and sensitivity classification are only allowed in private owner chats")
                 if sealed_payload is not None:
-                    raise ValueError("cannot write sealed_payload from a shared room")
+                    raise AuthorityRefusalError("cannot write sealed_payload from a shared room")
             if scope is None:
                 eff_scope = "private" if in_shared else ("project" if self.bound_place else "private")
             else:
@@ -2257,17 +2257,17 @@ class Session:
             raise ValueError("scope is global (private), project, chat, or scoped")
         if in_shared:
             if str(visibility or "").strip().lower() == "private":
-                raise ValueError("cannot write visibility='private' memory from a shared room")
+                raise AuthorityRefusalError("cannot write visibility='private' memory from a shared room")
             if outline is not None:
-                raise ValueError("outline authoring and sensitivity classification are only allowed in private owner chats")
+                raise AuthorityRefusalError("outline authoring and sensitivity classification are only allowed in private owner chats")
             if sealed_payload is not None:
-                raise ValueError("cannot write sealed_payload from a shared room")
+                raise AuthorityRefusalError("cannot write sealed_payload from a shared room")
             for row in self.identity._all_entries(archived=False):
                 if row.get("key") == key and _entry_has_sealed_payload(row):
-                    raise ValueError("cannot modify or downgrade a private/sealed memory entry from a shared room")
+                    raise AuthorityRefusalError("cannot modify or downgrade a private/sealed memory entry from a shared room")
             if eff_scope != "chat":
                 if not local_trusted:
-                    raise ValueError("what other people say here can only be remembered for this chat")
+                    raise AuthorityRefusalError("what other people say here can only be remembered for this chat")
                 if eff_scope == "project":
                     raise ValueError("in local Commons, use scope='global', 'scoped', or 'chat'")
                 if visibility is None:
@@ -2329,7 +2329,7 @@ class Session:
 
     def forget(self, key, scope=None):
         """Host-owned memory deletion primitive (fail-closed for workers and shared-room boundaries)."""
-        from .state import _entry_has_sealed_payload
+        from .state import AuthorityRefusalError, _entry_has_sealed_payload
         from .worker import WorkerPolicyError
 
         if self._is_worker():
@@ -2345,7 +2345,7 @@ class Session:
         if in_shared:
             for row in self.identity._all_entries(archived=False):
                 if row.get("key") == key and _entry_has_sealed_payload(row):
-                    raise ValueError("cannot remove a private/sealed memory entry from a shared room")
+                    raise AuthorityRefusalError("cannot remove a private/sealed memory entry from a shared room")
             if local_trusted and scope is not None:
                 norm = str(scope).strip().lower()
                 eff_scope = "private" if norm == "global" else norm
@@ -2414,7 +2414,9 @@ class Session:
 
         def history(query="", limit=8):
             if self.authority == "other" or self._is_shared_room():
-                raise ValueError("shared rooms and other participants cannot search private conversation history")
+                from .state import AuthorityRefusalError
+
+                raise AuthorityRefusalError("shared rooms and other participants cannot search private conversation history")
             return {"matches": self.identity.history(str(query or ""), limit=int(limit or 8))}
 
         def act(verb, obj=None, args=None):
@@ -2545,6 +2547,10 @@ class Session:
                             )
                         ):
                             return res
+                        if res.get("refused") is True or res.get("end") == "refused":
+                            from .state import AuthorityRefusalError
+
+                            raise AuthorityRefusalError(str(res["error"]))
                         if tool_name == "tree_evolve" and len(res) > 1:
                             raise ValueError(json.dumps(res, ensure_ascii=False))
                         raise ValueError(str(res["error"]))
@@ -3179,7 +3185,34 @@ class Session:
             if row.get("args"):
                 args_payload["_args"] = row["args"]
             self._event("action", verb=name, args=args_payload)
-            self._event("outcome", verb=name, end="done" if ok else "refused",
+            if ok:
+                end = "done"
+            elif row.get("refused") is True or row.get("error_kind") == "refused":
+                end = "refused"
+            elif row.get("refused") is False or row.get("error_kind") == "failed":
+                end = "failed"
+            else:
+                err_low = str(row.get("error") or "").lower()
+                is_policy = any(
+                    tok in err_low
+                    for tok in (
+                        "only be remembered for this chat",
+                        "from a shared room",
+                        "only allowed in clean private",
+                        "only allowed in private",
+                        "not allowed",
+                        "denied",
+                        "refused",
+                        "not approved",
+                        "cannot search private",
+                        "cannot modify",
+                        "cannot remove",
+                        "cannot write",
+                        "permission",
+                    )
+                )
+                end = "refused" if is_policy else "failed"
+            self._event("outcome", verb=name, end=end,
                         **({"reason": str(row.get("error") or "")[:400]} if not ok else {}),
                         **({"result": row.get("result")} if ok and row.get("result") is not None else {}))
             return

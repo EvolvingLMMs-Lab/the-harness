@@ -484,6 +484,17 @@ def _parse_entry(text):
     return entry
 
 
+class AuthorityRefusalError(ValueError):
+    """Raised when an L4 authority, trust-boundary, or policy check refuses a host-tool call.
+
+    Subclasses `ValueError` for backwards compatibility with callers/tests catching `ValueError`,
+    while carrying `refused = True` so trace/UI layers record `end='refused'` instead of `end='failed'`.
+    """
+
+    refused = True
+    error_kind = "refused"
+
+
 class MemoryFullError(ValueError):
     """The active memory store is at `MEMORY_CHARS`. The session that hit it appends a table of the
     entries it may see (size, days since written, days since used), so the writer can choose what
@@ -1051,10 +1062,11 @@ class Identity:
         expected: int | None,
         exists: bool,
     ) -> None:
-        """Per-key optimistic concurrency guard inside `.memory.lock`.
+        """Per-file optimistic concurrency guard inside `.memory.lock`.
 
-        Allows concurrent writers on unrelated keys to succeed without false conflicts while
-        still rejecting stale overwrites/deletions of the same entry.
+        Allows concurrent writers on unrelated keys or different scopes (distinct filenames) to
+        succeed without false conflicts while still rejecting stale overwrites or tombstoned
+        deletions of the same entry file.
         """
         if expected is None:
             return
@@ -1063,14 +1075,16 @@ class Identity:
         cur_rev = 0
         if filename and filename in entry_revs and isinstance(entry_revs[filename], (int, float)):
             cur_rev = int(entry_revs[filename])
-        elif key and key in key_revs and isinstance(key_revs[key], (int, float)):
+        elif exists and not entry_revs and key and key in key_revs and isinstance(key_revs[key], (int, float)):
+            cur_rev = int(key_revs[key])
+        elif not filename and key and key in key_revs and isinstance(key_revs[key], (int, float)):
             cur_rev = int(key_revs[key])
         elif exists and not entry_revs and not key_revs:
             cur_rev = int(state.get("revision") or 0)
         if cur_rev > int(expected):
             raise ValueError(
                 f"memory changed for {key or filename!r} (entry revision {cur_rev} > expected {expected}); "
-                "read the current revision before updating"
+                "local revision cache has been refreshed — call recall to inspect the latest entry if needed and retry"
             )
 
     def rebuild_memory_index(self) -> dict:
@@ -1526,7 +1540,7 @@ class Identity:
             if not is_private_trust:
                 for row in active:
                     if row.get("key") == key and _entry_has_sealed_payload(row):
-                        raise ValueError("cannot modify, downgrade, or remove a private/sealed memory from a shared room")
+                        raise AuthorityRefusalError("cannot modify, downgrade, or remove a private/sealed memory from a shared room")
             changed_file = None
             removed_file = None
             if is_delete:

@@ -355,74 +355,189 @@ def _extract_page_handoff_ids(records: list[dict]) -> set[str]:
     return found
 
 
+_ACTIVITY_EVENTS = frozenset({"action", "task_step", "outcome", "action_result"})
+
+
+def _meta_action_key(action_rec: dict | None) -> str | None:
+    if not isinstance(action_rec, dict):
+        return None
+    args = action_rec.get("args")
+    if not isinstance(args, dict):
+        return None
+    for field in ("key", "name", "id"):
+        val = args.get(field)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return None
+
+
+def _filter_segment_activity(segment: list[dict]) -> tuple[list[dict], bool]:
+    """Filter one wake/turn segment's activity and internal meta-verb records.
+
+    - Keeps paired `action` + `outcome` for unresolved failed/refused internal meta verbs so
+      the UI renders semantic labels with args instead of an orphan `verb()`.
+    - Suppresses transient internal meta-verb failures when a subsequent call in the SAME
+      segment to the SAME `(verb, key)` finishes with `end='done'`.
+    - Drops ordinary successful/in-flight internal meta-verb records.
+    - Returns `(kept_records, has_unresolved_failure)`.
+    """
+    open_meta_actions: dict[str, list[int]] = {}
+    outcome_pair_action: dict[int, int | None] = {}
+    outcome_identity: dict[int, tuple[str, str | None]] = {}
+    last_done_idx: dict[tuple[str, str | None], int] = {}
+
+    for idx, item in enumerate(segment):
+        ev = item.get("event")
+        verb = str(item.get("verb") or "")
+        if ev == "action" and verb in _INTERNAL_META_VERBS:
+            open_meta_actions.setdefault(verb, []).append(idx)
+        elif ev == "outcome" and verb in _INTERNAL_META_VERBS:
+            stack = open_meta_actions.get(verb)
+            act_idx = stack.pop() if stack else None
+            outcome_pair_action[idx] = act_idx
+            key = _meta_action_key(segment[act_idx] if act_idx is not None else None)
+            ident = (verb, key)
+            outcome_identity[idx] = ident
+            if item.get("end") == "done":
+                last_done_idx[ident] = idx
+
+    keep_meta_indices: set[int] = set()
+    has_unresolved_failure = False
+
+    for idx, item in enumerate(segment):
+        ev = item.get("event")
+        if ev == "outcome" and str(item.get("verb") or "") in _INTERNAL_META_VERBS:
+            if item.get("end") in ("failed", "refused"):
+                ident = outcome_identity[idx]
+                if last_done_idx.get(ident, -1) > idx:
+                    continue
+                has_unresolved_failure = True
+                act_idx = outcome_pair_action.get(idx)
+                if act_idx is not None:
+                    keep_meta_indices.add(act_idx)
+                keep_meta_indices.add(idx)
+        elif ev == "outcome" and item.get("end") in ("failed", "refused"):
+            has_unresolved_failure = True
+        elif ev == "task_step" and item.get("ok") is False:
+            has_unresolved_failure = True
+
+    kept: list[dict] = []
+    for idx, item in enumerate(segment):
+        ev = item.get("event")
+        if ev in ("action", "outcome") and str(item.get("verb") or "") in _INTERNAL_META_VERBS:
+            if idx in keep_meta_indices:
+                kept.append(item)
+            continue
+        if ev in _ACTIVITY_EVENTS or ev == "handoff_status":
+            kept.append(item)
+    return kept, has_unresolved_failure
+
+
 def _strip_silent_background_records(records: list[dict]) -> list[dict]:
     """Drop silent background wake runs and quiet background/internal-meta records while
     preserving all dialogue turns, substantive wake outputs (reply/artifact/approval/error),
-    their associated tool steps, and silent `handoff_status` receipts."""
+    their associated tool steps (with paired meta `action`+`outcome` on unresolved failures),
+    note-free `done` boundaries after flushed activity runs, and silent `handoff_status` receipts."""
     out: list[dict] = []
     wake_buf: list[dict] | None = None
+    turn_buf: list[dict] = []
+    has_open_activity = False
 
-    def _substantive_from_wake(buf: list[dict]) -> list[dict]:
-        kept: list[dict] = []
-        for item in buf:
-            iev = item.get("event")
-            if iev in ("action", "task_step", "outcome", "action_result"):
-                if iev in ("action", "outcome") and str(item.get("verb") or "") in _INTERNAL_META_VERBS:
-                    continue
-                kept.append(item)
-        return kept
+    def _emit_activity(items: list[dict]) -> None:
+        nonlocal has_open_activity
+        for item in items:
+            out.append(item)
+            if item.get("event") in _ACTIVITY_EVENTS:
+                has_open_activity = True
+
+    def _flush_turn_buf() -> None:
+        if not turn_buf:
+            return
+        kept, _ = _filter_segment_activity(turn_buf)
+        turn_buf.clear()
+        _emit_activity(kept)
+
+    def _close_wake(*, force_substantive: bool = False) -> None:
+        nonlocal wake_buf
+        if wake_buf is None:
+            return
+        buf = wake_buf
+        wake_buf = None
+        kept, has_unresolved = _filter_segment_activity(buf)
+        if force_substantive or has_unresolved:
+            _emit_activity(kept)
+        else:
+            for item in buf:
+                if item.get("event") == "handoff_status":
+                    out.append(item)
 
     for rec in records:
         ev = rec.get("event")
         if ev == "woken":
+            if wake_buf is not None:
+                _close_wake(force_substantive=False)
+            else:
+                _flush_turn_buf()
             if _is_restart_resume_wake(rec):
-                wake_buf = None
                 out.append(rec)
+                has_open_activity = False
             else:
                 wake_buf = [rec]
             continue
+
         if wake_buf is not None:
             if ev == "done":
-                wake_buf = None
+                _close_wake(force_substantive=False)
+                if has_open_activity:
+                    out.append({k: v for k, v in rec.items() if k != "note"})
+                    has_open_activity = False
                 continue
             if ev == "handoff_status":
-                out.append(rec)
+                wake_buf.append(rec)
                 continue
             if ev in ("reaction", "learned", "review") or (ev == "event" and not _is_human_message_event(rec)):
                 wake_buf.append(rec)
                 continue
-            if ev in ("action", "task_step", "outcome", "action_result"):
-                failed = (
-                    (ev == "outcome" and rec.get("end") in ("failed", "refused"))
-                    or (ev == "task_step" and rec.get("ok") is False)
-                )
-                if failed:
-                    out.extend(_substantive_from_wake(wake_buf))
-                    out.append(rec)
-                    wake_buf = None
-                else:
-                    wake_buf.append(rec)
+            if ev == "life" and rec.get("state") in ("started", "stopped"):
+                wake_buf.append(rec)
+                continue
+            if ev in _ACTIVITY_EVENTS:
+                wake_buf.append(rec)
                 continue
             if ev == "user":
-                wake_buf = None
+                _close_wake(force_substantive=False)
                 out.append(rec)
+                has_open_activity = False
                 continue
             # Substantive wake output (reply, artifact, approval, error, interrupted, etc.)
-            out.extend(_substantive_from_wake(wake_buf))
+            _close_wake(force_substantive=True)
             out.append(rec)
-            wake_buf = None
+            has_open_activity = False
             continue
-        if ev in ("done", "reaction", "learned", "review"):
+
+        if ev in ("reaction", "learned", "review"):
             continue
         if ev == "event" and not _is_human_message_event(rec):
             continue
         if ev == "life" and rec.get("state") in ("started", "stopped"):
             continue
-        if ev in ("action", "outcome") and str(rec.get("verb") or "") in _INTERNAL_META_VERBS:
-            if ev == "outcome" and rec.get("end") in ("failed", "refused"):
-                out.append(rec)
+        if ev in _ACTIVITY_EVENTS or ev == "handoff_status":
+            turn_buf.append(rec)
             continue
+        if ev == "done":
+            _flush_turn_buf()
+            if has_open_activity:
+                out.append({k: v for k, v in rec.items() if k != "note"})
+                has_open_activity = False
+            continue
+        _flush_turn_buf()
         out.append(rec)
+        has_open_activity = False
+
+    if wake_buf is not None:
+        _close_wake(force_substantive=False)
+    else:
+        _flush_turn_buf()
     return out
 
 
