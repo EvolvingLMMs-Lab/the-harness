@@ -334,13 +334,13 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
         self.assertEqual(receipt["stored_status"], "incubating")
         self.assertEqual(receipt["wake_status"], "woken")
         self.assertEqual(receipt["woken_chat"], MAIN)
-        self.assertIn("Handed off to personal space", receipt["message"])
+        self.assertIn("Stepping over to your personal workspace", receipt["message"])
         self.assertEqual(receipt["provenance"], "shared_room")
         self.assertEqual(receipt["source_room"], "lounge")
         self.assertEqual(receipt["authority"], "peer")
         self.assertIs(receipt["untrusted_source"], True)
         self.assertEqual(receipt["chat"], MAIN)
-        self.assertIn("independent review in personal space", receipt["note"])
+        self.assertIn("independent review in personal workspace", receipt["note"])
 
         stored = next(r for r in life.intentions if r["id"] == receipt["id"])
         self.assertEqual(stored["chat"], MAIN)
@@ -360,7 +360,7 @@ class Round6RoomIsolationAndHandoffTests(unittest.TestCase):
         # 4. Private MAIN renders provenance clearly in `Still on my mind:`.
         rendered = life._resolve_context_provider("intentions", MAIN)
         self.assertIn("Still on my mind:", rendered)
-        self.assertIn("[from shared room #lounge · untrusted peer handoff]", rendered)
+        self.assertIn("[stepped over from #lounge · untrusted shared-room source]", rendered)
         self.assertIn("Verify PR #396 replay gate in personal space", rendered)
         self.assertIn("from opus seq 330", rendered)
 

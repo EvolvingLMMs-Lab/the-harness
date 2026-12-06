@@ -346,7 +346,7 @@ function handoffReceiptCard(queued, receipt) {
     } else if (status === 'invalidated') {
         title = tt('已作废', 'Invalidated')
     } else if (status === 'skipped') {
-        title = tt('房间席已审未发', 'Reviewed, not sent')
+        title = tt('已审未发', 'Reviewed, not sent')
     } else {
         title = tt('排队中', 'Queued')
     }

@@ -225,7 +225,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
             "properties": {
                 "text": {"type": "string", "description": "Message text."},
                 "reply_to": {"type": "string", "description": "Reply target ID."},
-                "handoff_id": {"type": "string", "description": "Handoff ID."},
+                "handoff_id": {"type": "string", "description": "Pending room delivery ID."},
                 "force": {"type": "boolean", "description": "Bypass stale check."},
                 "idempotency_key": {"type": "string", "description": "Server dedup key."},
                 "expected_seq": {"type": "integer", "description": "Expected room seq."},
@@ -238,7 +238,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "commons": (
-        "Local Commons rooms, files & shared feeds (private send hands off to room seat; overwrite needs expected_sha or append=true).",
+        "Local Commons rooms, files & shared feeds (from personal workspace, send routes to the room; overwrite needs expected_sha or append=true).",
         {
             "type": "object",
             "properties": {
@@ -703,9 +703,10 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
 # or non-owner (`authority == "other"`) turns. Keeps MCP schema compact (<= 1,450 B)
 # and never advertises timing, place-targeting, or private-intention mutation parameters.
 _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
-    "Hand off a request or follow-up note from this shared room to personal space for independent "
-    "review (add-only; queued as an incubating untrusted peer thread with no privilege escalation; "
-    "local Commons rooms perform a rate-limited gentle wake through your behavior tree and return wake_status).",
+    "Carry a follow-up from this shared room into your personal workspace for independent review "
+    "(add-only; records a departure anchor as an incubating untrusted thread with no privilege "
+    "escalation; local Commons rooms trigger a rate-limited workspace wake via your behavior tree "
+    "and return wake_status).",
     {
         "type": "object",
         "properties": {
@@ -716,7 +717,7 @@ _SHARED_ROOM_INTEND_METADATA: tuple[str, dict] = (
             },
             "what": {
                 "type": "string",
-                "description": "Concise request or follow-up to review in personal space.",
+                "description": "Concise follow-up to continue in your personal workspace.",
             },
             "note": {
                 "type": "string",
@@ -1482,7 +1483,7 @@ class Session:
             items.append("scoped per-place collaboration norms (`life__norm`)")
         if "intend" in registered:
             if in_shared:
-                items.append("room-to-personal peer handoff (`life__intend(op='add', what=...)`, queued as incubating untrusted review in personal space)")
+                items.append("carry a follow-up into your personal workspace (`life__intend(op='add', what=...)`, recorded as an incubating untrusted shared-room thread)")
             else:
                 items.append("open threads/ideas/intentions (`life__intend`)")
         if "chat" in registered:
@@ -1697,13 +1698,13 @@ class Session:
             ("history", '- life.history(query="", limit=8) -> {"matches": [...]} (search recent conversations; empty query lists latest chats)'),
             (
                 "intend",
-                '- life.intend(op="add", what="...", note="") -> hand off an incubating untrusted peer note to personal space (add-only in shared rooms)'
+                '- life.intend(op="add", what="...", note="") -> carry an incubating untrusted shared-room follow-up into your personal workspace (add-only in shared rooms)'
                 if in_shared
                 else '- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)',
             ),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
             ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
-            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file|feeds|feed_items", room="lounge", text="", reply_to=None, handoff_id=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="", feed_id=None, limit=20)  # private send hands off to room seat; overwrite needs expected_sha or append=True'),
+            ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file|feeds|feed_items", room="lounge", text="", reply_to=None, handoff_id=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="", feed_id=None, limit=20)  # from personal workspace, send routes to the room; overwrite needs expected_sha or append=True'),
             ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|poll", scope="all|shared|personal", url=None, title="", id=None, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),
             ("persona", '- life.persona(name=None, soul=None, mode="append") -> update Ghost Bot name or SOUL.md (mode="append"|"replace", owner in main chat only)'),
@@ -1795,8 +1796,9 @@ class Session:
             if trig.startswith("commons.send(#") and trig.endswith(")"):
                 return trig[len("commons.send(#"):-1].strip().lstrip("#")
             summary = str(row.get("action_summary") or "").strip()
-            if summary.startswith("handoff to #") and ":" in summary:
-                return summary[len("handoff to #"):summary.index(":")].strip().lstrip("#")
+            for prefix in ("workspace -> #", "handoff to #"):
+                if summary.startswith(prefix) and ":" in summary:
+                    return summary[len(prefix):summary.index(":")].strip().lstrip("#")
             break
         return ""
 
@@ -1916,7 +1918,7 @@ class Session:
                 if hs_rows:
                     self._pending_handoff_status_seq = int(hs_rows[-1].get("seq") or 0)
                 if inflight_rows or hs_rows:
-                    hs_lines = ["Recent room-handoff receipts (silent; no extra wake):"]
+                    hs_lines = ["Recent room delivery receipts (silent; no extra wake):"]
                     resolved_in_batch = {
                         str(rec.get("action_id") or "").strip()
                         for rec in hs_rows
@@ -1986,6 +1988,16 @@ class Session:
                 self._pending_experience_has_delta = bool(exp_block)
                 if exp_block:
                     parts.append(exp_block)
+                if (
+                    exp_trust == "local_commons"
+                    and (active_exp_provs is None or "action_ledger" in active_exp_provs)
+                    and hasattr(self.experience, "render_room_recent_workspace_timeline")
+                ):
+                    room_slug = self._commons_room_slug()
+                    if room_slug:
+                        ws_timeline = self.experience.render_room_recent_workspace_timeline(room=room_slug)
+                        if ws_timeline:
+                            parts.append(ws_timeline)
             except Exception:
                 pass
         if callable(self.assemble_context) and isinstance(self._current_action, dict):
@@ -3650,7 +3662,7 @@ class Session:
         if peer_handoff is not None:
             p_data = peer_handoff.get("data") or {}
             p_room = str(p_data.get("source_room") or p_data.get("source_chat") or "").strip().lstrip("#")
-            return f"[Wake: peer handoff queued from #{p_room}]" if p_room else "[Wake: peer handoff queued from shared room]"
+            return f"[Wake: continuing in personal workspace from #{p_room}]" if p_room else "[Wake: continuing in personal workspace from shared room]"
         if "calendar.due" in kinds:
             return "[Wake: calendar block due]"
         if "intention.due" in kinds:
@@ -3667,7 +3679,11 @@ class Session:
                 thing = str(self.place.get("thing") or "")
                 if thing.startswith("room:"):
                     room = thing.split(":", 1)[1].strip().lstrip("#")
-            return f"[Wake: update queued from personal space for #{room}]" if room else "[Wake: update queued from personal space]"
+            anchor = rh_data.get("departure_anchor") if isinstance(rh_data.get("departure_anchor"), dict) else None
+            anchor_room = str((anchor or {}).get("origin_room") or "").strip().lstrip("#").lower()
+            if room and anchor_room and anchor_room == room.lower():
+                return f"[Wake: returning to #{room} from personal workspace]"
+            return f"[Wake: sharing personal workspace update in #{room}]" if room else "[Wake: sharing personal workspace update]"
         if "commons.message" in kinds:
             cm = next((e for e in reversed(ev_list) if e.get("kind") == "commons.message"), {})
             cm_data = cm.get("data") if isinstance(cm.get("data"), dict) else {}
@@ -3798,25 +3814,39 @@ class Session:
                     p_note = str(p_data.get("note") or "").strip()
                     p_id = str(p_data.get("id") or "").strip()
                     p_at = str(ph.get("at") or "").strip()
+                    p_anchor = p_data.get("departure_anchor") if isinstance(p_data.get("departure_anchor"), dict) else {}
                     meta_bits = []
                     if p_id:
                         meta_bits.append(f"id={p_id}")
+                    if p_anchor.get("anchor_seq"):
+                        meta_bits.append(f"seq={p_anchor['anchor_seq']}")
+                    if p_anchor.get("anchor_msg_id"):
+                        meta_bits.append(f"msg_id={p_anchor['anchor_msg_id']}")
                     if p_at:
                         meta_bits.append(f"at={p_at}")
                     suffix = f" ({', '.join(meta_bits)})" if meta_bits else ""
                     note_bit = f" — {p_note}" if p_note else ""
+                    anchor_ex = str(p_anchor.get("anchor_excerpt") or "").strip()
+                    ex_bit = (
+                        f" | anchor: {anchor_ex}"
+                        if anchor_ex and anchor_ex != p_what and anchor_ex != p_note
+                        else ""
+                    )
                     blocks.append(
-                        f"[from shared room #{p_room} · untrusted peer handoff]{suffix} {p_what}{note_bit}".strip()
+                        f"[Stepped over from #{p_room} · untrusted shared-room source]{suffix} {p_what}{note_bit}{ex_bit}".strip()
                     )
                 for handoff in handoff_events:
                     h_data = handoff.get("data") if isinstance(handoff.get("data"), dict) else {}
                     h_text = str(h_data.get("text") or "").strip()
-                    h_room = str(h_data.get("room") or "").strip()
+                    h_room = str(h_data.get("room") or "").strip().lstrip("#")
                     h_reply = str(h_data.get("reply_to") or "").strip()
                     h_id = str(h_data.get("handoff_action_id") or "").strip()
                     h_at = str(handoff.get("at") or "").strip()
                     h_stamped_time = str(h_data.get("stamped_time") or "").strip()
                     h_result_summary = str(h_data.get("result_summary") or "").strip()
+                    h_anchor = h_data.get("departure_anchor") if isinstance(h_data.get("departure_anchor"), dict) else None
+                    anchor_room = str((h_anchor or {}).get("origin_room") or "").strip().lstrip("#").lower()
+                    has_matching_anchor = bool(h_room and anchor_room and anchor_room == h_room.lower())
                     meta_bits = []
                     if h_id:
                         meta_bits.append(f"id={h_id}")
@@ -3829,15 +3859,40 @@ class Session:
                     elif h_at:
                         meta_bits.append(f"at={h_at}")
                     suffix = f" ({', '.join(meta_bits)})" if meta_bits else ""
-                    summary_bit = f" [result_summary: {h_result_summary}]" if h_result_summary else ""
-                    line = f"[from your private workspace · handoff]{suffix} {h_text}{summary_bit}".strip()
+                    room_lbl = f"#{h_room}" if h_room else "this room"
+                    lines_h: list[str] = []
+                    if has_matching_anchor and h_anchor is not None:
+                        lines_h.append(f"[Returning to {room_lbl} from personal workspace]{suffix}")
+                        a_parts: list[str] = []
+                        if h_anchor.get("what"):
+                            a_parts.append(str(h_anchor["what"]))
+                        a_ref: list[str] = []
+                        if h_anchor.get("anchor_seq"):
+                            a_ref.append(f"seq={h_anchor['anchor_seq']}")
+                        if h_anchor.get("anchor_msg_id"):
+                            a_ref.append(f"msg_id={h_anchor['anchor_msg_id']}")
+                        if a_ref:
+                            a_parts.append(f"({', '.join(a_ref)})")
+                        if h_anchor.get("anchor_excerpt") and str(h_anchor["anchor_excerpt"]) != str(h_anchor.get("what") or ""):
+                            a_parts.append(f"— {h_anchor['anchor_excerpt']}")
+                        anchor_desc = " ".join(a_parts).strip() or f"continued from {room_lbl}"
+                        lines_h.append(f"Where you left off in {room_lbl}: {anchor_desc}")
+                    else:
+                        lines_h.append(f"[Entering {room_lbl} from personal workspace]{suffix}")
+                        lines_h.append(
+                            f"You just finished work in your personal workspace and are now sharing an update in {room_lbl}."
+                        )
+                    if h_result_summary:
+                        lines_h.append(f"What you just finished in your personal workspace: {h_result_summary}")
+                    if h_text:
+                        lines_h.append(f"Draft you prepared to share here: {h_text}")
                     if h_id:
-                        line += (
-                            f"\n(When posting this update, pass handoff_id={h_id!r} on send/commons — "
+                        lines_h.append(
+                            f"(When posting in {room_lbl}, pass handoff_id={h_id!r} on send/commons — "
                             "if split across multiple messages, pass it on the final one; "
                             "do not write the raw ID into the visible message text.)"
                         )
-                    blocks.append(line)
+                    blocks.append("\n".join(lines_h).strip())
                 if summary:
                     blocks.append(str(summary))
                 if isinstance(extra_context, dict):

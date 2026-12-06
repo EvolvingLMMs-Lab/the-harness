@@ -183,7 +183,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(receipt.get("stored_status"), "incubating")
         self.assertIs(receipt.get("untrusted_source"), True)
         self.assertEqual(receipt.get("chat"), MAIN)
-        self.assertIn("Handed off to personal space", receipt.get("message", ""))
+        self.assertIn("Noted for your personal workspace", receipt.get("message", ""))
         self.assertEqual(receipt.get("authority"), "peer")
         self.assertEqual(woken, [])
         self.assertEqual(len(self.life.intentions), 1)

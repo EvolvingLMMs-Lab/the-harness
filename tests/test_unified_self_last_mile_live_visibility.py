@@ -130,7 +130,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         life = self._make_life("neon-p1-substates", commons)
         room_chat = self._ensure_room_chat(life, commons, "agent", "Agent UX")
 
-        # 1. Idle MAIN -> woken ("personal space woken; starting")
+        # 1. Idle MAIN -> woken ("in personal workspace; starting")
         with mock.patch.object(life, "_answer"):
             r1 = life.intend(room_chat, {"op": "add", "what": "Check PR 441 tests"})
         self.assertTrue(r1.get("handed_off"))
@@ -142,7 +142,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         self.assertEqual(row1["audience"], "room:agent")
         self.assertEqual(row1["origin_place"], "room:agent")
         self.assertEqual(row1["state"], "queued")
-        self.assertEqual(row1["last_progress"], "personal space woken; starting")
+        self.assertEqual(row1["last_progress"], "in personal workspace; starting")
 
         # 2. Within cooldown -> cooldown progress with next_wake_at & retry_after
         self._now += 5.0
@@ -169,7 +169,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         self.assertEqual(r3.get("wake_status"), "woken")
         self.assertTrue(r3.get("queued_behind_active_turn"))
         row3 = life.task_board.get(r3["task_id"])
-        self.assertEqual(row3["last_progress"], "queued behind active personal-space turn")
+        self.assertEqual(row3["last_progress"], "queued behind my active workspace turn")
 
         # 4. Paused -> passive_next_turn
         self._now += 600.0
@@ -288,7 +288,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         life._run(MAIN, job)
         row = life.task_board.get(tid)
         self.assertEqual(row["state"], "running")
-        self.assertEqual(row["last_progress"], "running in personal space")
+        self.assertEqual(row["last_progress"], "working in personal workspace")
 
         # intend(op="update") updates last_progress and scrubs secrets
         upd = life.intend(
@@ -617,7 +617,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         self.assertEqual(reply1, "first private reply")
         self.assertGreaterEqual(len(stub.calls), 1)
         turn1_ctx = "\n".join(str(m.get("content") or "") for m in stub.calls[0][1]) + "\n" + stub.calls[0][0]
-        self.assertIn("Recent room-handoff receipts (silent; no extra wake):", turn1_ctx)
+        self.assertIn("Recent room delivery receipts (silent; no extra wake):", turn1_ctx)
         self.assertIn(f"{aids[0]} -> #agent | delivered | msg_id=msg-delivered-1", turn1_ctx)
         self.assertIn(f"{aids[1]} -> #agent | skipped", turn1_ctx)
         self.assertIn(f"{aids[2]} -> #agent | invalidated | reason=task_revoked", turn1_ctx)
@@ -631,8 +631,8 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         self.assertEqual(reply2, "second private reply")
         turn2_new_msgs = stub.calls[1][1][len(stub.calls[0][1]):]
         turn2_new_ctx = "\n".join(str(m.get("content") or "") for m in turn2_new_msgs)
-        self.assertNotIn("Recent room-handoff receipts (silent; no extra wake):", turn2_new_ctx)
-        self.assertNotIn("Recent room-handoff receipts (silent; no extra wake):", src_session._turn_context())
+        self.assertNotIn("Recent room delivery receipts (silent; no extra wake):", turn2_new_ctx)
+        self.assertNotIn("Recent room delivery receipts (silent; no extra wake):", src_session._turn_context())
 
         # Failed turn MUST NOT advance cursor for a newly arrived receipt
         life._emit_handoff_status_receipt(
@@ -659,7 +659,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         # Shared room session MUST NEVER inject private handoff receipts
         room_chat = self._ensure_room_chat(life, commons, "agent", "Agent UX")
         room_ctx = life._session(room_chat)._turn_context()
-        self.assertNotIn("Recent room-handoff receipts", room_ctx)
+        self.assertNotIn("Recent room delivery receipts", room_ctx)
 
     # ------------------------------------------------------------------
     # Peer Refinements (@grok seq 30 + @fable seq 31)
@@ -679,7 +679,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         aid2 = r2["action_id"]
 
         # Deliver H2 from room_chat with adapted wording (and verify secret scrubbing + <=120 char cap)
-        adapted_text = "Adapted live reply from room seat after checking peer context"
+        adapted_text = "Adapted live reply from room after checking peer context"
         sent = life.commons_action(
             room_chat,
             {"op": "send", "room": "agent", "text": adapted_text, "handoff_id": aid2},
@@ -695,14 +695,20 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         self.assertEqual(hs_rows[0]["msg_id"], msg_id2)
         self.assertEqual(hs_rows[0].get("excerpt"), adapted_text)
 
-        # Turn 1: private chat sees BOTH in-flight queued H1 AND delivered H2 (with msg_id + excerpt)
+        # Turn 1: private chat sees BOTH in-flight queued H1 AND delivered H2 (with msg_id + excerpt pinned
+        # directly on the receipt line itself so the separate room-message line cannot mask a missing excerpt!)
         src_session = life._session(src_chat)
         self.assertEqual(src_session.turn("Turn 1"), "turn 1 ok")
         t1_ctx = "\n".join(str(m.get("content") or "") for m in stub.calls[0][1])
-        self.assertIn("Recent room-handoff receipts (silent; no extra wake):", t1_ctx)
+        self.assertIn("Recent room delivery receipts (silent; no extra wake):", t1_ctx)
         self.assertIn(f"{aid1} -> #agent | queued", t1_ctx)
-        self.assertIn(f"{aid2} -> #agent | delivered | msg_id={msg_id2}", t1_ctx)
-        self.assertIn(adapted_text, t1_ctx)
+        receipt_lines = [
+            line
+            for line in t1_ctx.splitlines()
+            if f"{aid2} -> #agent | delivered | msg_id={msg_id2}" in line
+        ]
+        self.assertEqual(len(receipt_lines), 1, t1_ctx)
+        self.assertIn(f'excerpt="{adapted_text}"', receipt_lines[0])
 
         # Cross-restart fallback: clear in-memory _pending_handoff_meta; H1 still shows as queued from experience.jsonl!
         life._pending_handoff_meta.pop(aid1, None)
@@ -729,7 +735,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
 
         self.assertEqual(src_session.turn("Turn 4"), "turn 4 ok")
         t4_new = "\n".join(str(m.get("content") or "") for m in stub.calls[3][1][len(stub.calls[2][1]):])
-        self.assertNotIn("Recent room-handoff receipts (silent; no extra wake):", t4_new)
+        self.assertNotIn("Recent room delivery receipts (silent; no extra wake):", t4_new)
 
     def test_09_room_handoff_stale_timeout_600s_and_status_unknown_projection(self):
         commons = self._track(CommonsSpace(self.root / "commons-fable-stale"))

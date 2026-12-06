@@ -205,7 +205,7 @@ class TestSingleVoiceRoomHandoff(unittest.TestCase):
         # 4. Private window trying `commons(op="react")` is refused cleanly (no split-brain reactions).
         priv_react = life.commons_action(MAIN, {"op": "react", "room": "lounge", "message_id": msgs[0]["id"], "reaction": "👍"})
         self.assertIn("error", priv_react)
-        self.assertIn("room seat", priv_react["error"])
+        self.assertIn("while inside #lounge", priv_react["error"])
 
         # 5. Non-owner (`levels[chat] == "other"`) or external shared chat cannot forge a handoff.
         ext_chat = "place-slack-group-general"
@@ -278,7 +278,7 @@ class TestSingleVoiceRoomHandoff(unittest.TestCase):
         self.assertGreaterEqual(len(stub.calls), 1)
         sys_prompt, msgs_sent = stub.calls[0]
         joined_msgs = json.dumps(msgs_sent, ensure_ascii=False)
-        self.assertIn("[from your private workspace · handoff]", joined_msgs)
+        self.assertIn("[Entering #lounge from personal workspace]", joined_msgs)
         self.assertIn("Build passed all tests.", joined_msgs)
         self.assertIn(m_peer["id"], joined_msgs)
         # Latest room context was included even on the room seat's first wake!
@@ -351,7 +351,7 @@ class TestSingleVoiceRoomHandoff(unittest.TestCase):
                 DEFAULT_MAX_TOOL_SCHEMA_BYTES,
                 f"life__commons MCP schema exceeded {DEFAULT_MAX_TOOL_SCHEMA_BYTES} B ({sz} B)",
             )
-            self.assertIn("room seat", desc["description"].lower())
+            self.assertIn("routes to the room", desc["description"].lower())
         finally:
             srv.close()
 

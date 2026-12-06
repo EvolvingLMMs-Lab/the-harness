@@ -214,7 +214,7 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         # Room seat wakes with the formatted handoff block in its single continuous voice.
         self.assertTrue(_wait_for(lambda: len(stub.calls) >= 1, timeout=4.0))
         joined = str(stub.calls[0][1])
-        self.assertIn("[from your private workspace · handoff]", joined)
+        self.assertIn("[Entering #lounge from personal workspace]", joined)
         self.assertIn("Experiment batch_4 finished from 1:1", joined)
 
     def test_05_pre_send_freshness_guard_catches_stale_replies_and_allows_retry(self):

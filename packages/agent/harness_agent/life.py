@@ -2698,7 +2698,7 @@ class Life:
                 prov_bit = ""
                 if row.get("untrusted_source") or row.get("provenance") == "shared_room":
                     src_room = str(row.get("source_room") or row.get("source_chat") or "shared").strip().lstrip("#")
-                    prov_bit = f" [from shared room #{src_room} · untrusted peer handoff]"
+                    prov_bit = f" [stepped over from #{src_room} · untrusted shared-room source]"
                     vom = row.get("verified_owner_message")
                     if isinstance(vom, dict) and vom.get("id"):
                         vom_seq = f" seq={vom['seq']}" if vom.get("seq") else ""
@@ -3456,7 +3456,11 @@ class Life:
         if kind == "commons.message":
             return f"{data.get('name') or 'someone'} spoke in #{data.get('room') or COMMONS_DEFAULT_ROOM}"
         if kind == "room.handoff":
-            return f"handoff from private workspace for #{data.get('room') or COMMONS_DEFAULT_ROOM}"
+            room_name = str(data.get("room") or COMMONS_DEFAULT_ROOM).strip().lstrip("#")
+            anchor = data.get("departure_anchor")
+            if isinstance(anchor, dict) and str(anchor.get("origin_room") or "").strip().lstrip("#").lower() == room_name.lower():
+                return f"returning to #{room_name} from personal workspace"
+            return f"sharing personal workspace update in #{room_name}"
         if kind == "skill.escalated":
             return f"skill {data.get('skill') or 'reflex'} escalated: {data.get('reason') or ''}"
         if kind == "turn.settled":
@@ -4078,7 +4082,10 @@ class Life:
             return {
                 "wake_status": "passive_next_turn",
                 "wake_reason": "external_shared_room",
-                "message": "Handed off to personal space — queued for independent review on your next private turn.",
+                "message": (
+                    "Noted for your personal workspace — queued for independent review on your next private turn "
+                    "(untrusted shared-room source; no privileges escalated)."
+                ),
             }
         cooldown = float(ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS)
         with self._lock:
@@ -4096,7 +4103,7 @@ class Life:
                         "next_wake_at": next_wake_at,
                         "next_wake_epoch": next_wake_epoch,
                         "message": (
-                            f"Handed off to personal space — wake is cooling down "
+                            f"Noted for your personal workspace — workspace wake is cooling down "
                             f"({retry_after}s remaining; next wake allowed at {next_wake_at})."
                         ),
                     }
@@ -4105,7 +4112,7 @@ class Life:
                 "wake_status": "passive_next_turn",
                 "wake_reason": "paused",
                 "message": (
-                    "Handed off to personal space — no automatic wake triggered (paused); "
+                    "Noted for your personal workspace — no automatic wake triggered (paused); "
                     "queued for independent review on your next private turn."
                 ),
             }
@@ -4114,8 +4121,8 @@ class Life:
                 "wake_status": "passive_next_turn",
                 "wake_reason": "context_overflow_halted",
                 "message": (
-                    "Handed off to personal space — no automatic wake triggered "
-                    "(personal chat halted on context overflow); queued for independent review on your next private turn."
+                    "Noted for your personal workspace — no automatic wake triggered "
+                    "(workspace chat halted on context overflow); queued for independent review on your next private turn."
                 ),
             }
         handoff_ev = {
@@ -4132,6 +4139,7 @@ class Life:
                 "what": row["what"],
                 **({"note": note_text} if note_text else {}),
                 **({"task_id": row["task_id"]} if row.get("task_id") else {}),
+                **({"departure_anchor": row["departure_anchor"]} if isinstance(row.get("departure_anchor"), dict) else {}),
                 "handoff": True,
                 "provenance": "shared_room",
                 "source_room": source_room,
@@ -4176,7 +4184,7 @@ class Life:
                 "wake_status": "passive_next_turn",
                 "wake_reason": wake_reason,
                 "message": (
-                    f"Handed off to personal space — no automatic wake triggered ({label}); "
+                    f"Noted for your personal workspace — no automatic wake triggered ({label}); "
                     "queued for independent review on your next private turn."
                 ),
             }
@@ -4185,7 +4193,7 @@ class Life:
                 "wake_status": "passive_next_turn",
                 "wake_reason": "asleep",
                 "message": (
-                    "Handed off to personal space — no automatic wake triggered (asleep); "
+                    "Noted for your personal workspace — no automatic wake triggered (asleep); "
                     "queued for independent review on your next private turn."
                 ),
             }
@@ -4207,7 +4215,7 @@ class Life:
                         "next_wake_at": next_wake_at,
                         "next_wake_epoch": next_wake_epoch,
                         "message": (
-                            f"Handed off to personal space — wake is cooling down "
+                            f"Noted for your personal workspace — workspace wake is cooling down "
                             f"({retry_after}s remaining; next wake allowed at {next_wake_at})."
                         ),
                     }
@@ -4216,11 +4224,11 @@ class Life:
         self._mark_active(now_ts)
         self._answer(MAIN, taken, handoff_ev, view=view)
         msg = (
-            "Handed off to personal space — personal space is busy, so a gentle wake was queued "
-            "behind the active turn for independent review (no privileges escalated)."
+            "Stepping over to your personal workspace — queued behind your active workspace turn "
+            "for independent review (untrusted shared-room source; no privileges escalated)."
             if queued_behind_active_turn else
-            "Handed off to personal space — personal space was gently woken for independent review "
-            "(no privileges escalated)."
+            "Stepping over to your personal workspace — workspace woken to continue from this room "
+            "(untrusted shared-room source; no privileges escalated)."
         )
         return {
             "wake_status": "woken",
@@ -4237,10 +4245,10 @@ class Life:
             retry_sec = wake_receipt.get("retry_after_seconds")
             return f"queued — wake cooling down (next wake at {next_at}, ~{retry_sec}s)"
         if wake_status == "woken" and wake_receipt.get("queued_behind_active_turn"):
-            return "queued behind active personal-space turn"
+            return "queued behind my active workspace turn"
         if wake_status == "woken":
-            return "personal space woken; starting"
-        wake_reason = str(wake_receipt.get("wake_reason") or "waiting for next personal turn").strip()
+            return "in personal workspace; starting"
+        wake_reason = str(wake_receipt.get("wake_reason") or "waiting for next workspace turn").strip()
         return f"queued passively ({wake_reason})"
 
     def _bind_room_handoff_task(
@@ -4274,24 +4282,26 @@ class Life:
                         task_id=req_tid,
                         last_reported_at=now_ts,
                         add_intention_id=row["id"],
+                        departure_anchor=row.get("departure_anchor"),
                         expected_auth_rev=int(existing.get("auth_rev") or 1),
                     )
                     return req_tid, True
                 except (TaskAuthError, OutboxTransitionError, ValueError):
                     pass
         fresh_tid = f"handoff-{row['id']}"
-        task_name = _clean_board_text(row.get("what") or "", 120) or f"Room #{room_slug} handoff"
+        task_name = _clean_board_text(row.get("what") or "", 120) or f"Room #{room_slug} follow-up"
         try:
             self.task_board.upsert(
                 task_id=fresh_tid,
                 task_name=task_name,
                 audience=room_audience,
                 state="queued",
-                last_progress="queued for personal space",
+                last_progress="heading to personal workspace",
                 last_reported_at=now_ts,
                 heartbeat_stale_seconds=600.0,
                 origin_chat=chat,
                 origin_place=room_audience,
+                departure_anchor=row.get("departure_anchor"),
                 add_intention_id=row["id"],
             )
         except (TaskAuthError, OutboxTransitionError, ValueError):
@@ -4340,7 +4350,7 @@ class Life:
             self.task_board.upsert(
                 task_id=row["task_id"],
                 state="running",
-                last_progress="running in personal space",
+                last_progress="working in personal workspace",
                 last_reported_at=self.clock(),
                 expected_auth_rev=int(row.get("auth_rev") or 1),
             )
@@ -4400,10 +4410,10 @@ class Life:
                 return
             if op == "complete":
                 target_state = "completed"
-                summary = clean_note or "completed in personal space"
+                summary = clean_note or "completed in personal workspace"
             else:
                 target_state = "cancelled"
-                default_msg = "dropped in personal space" if op == "drop" else "cancelled in personal space"
+                default_msg = "dropped in personal workspace" if op == "drop" else "cancelled in personal workspace"
                 summary = clean_note or default_msg
             try:
                 self.task_board.upsert(
@@ -4648,14 +4658,14 @@ class Life:
             if op != "add":
                 return {
                     "error": (
-                        "shared rooms only allow life__intend(op='add') to queue an incubating "
-                        "peer handoff for personal space; reading or modifying private intentions "
+                        "shared rooms only allow life__intend(op='add') to carry an incubating "
+                        "follow-up into your personal workspace; reading or modifying private intentions "
                         "is not allowed from a shared room"
                     )
                 }
             what = str(request.get("what") or "").strip()
             if not what:
-                return {"error": "intend needs what to hand off to personal space"}
+                return {"error": "intend needs what to carry into your personal workspace"}
             note_text = str(request.get("note") or "").strip()
             breakpoint_text = str(request.get("breakpoint") or "").strip()
             raw_source_msg_id = str(request.get("source_message_id") or "").strip()
@@ -4670,6 +4680,45 @@ class Life:
             if raw_source_msg_id and commons_room and self.commons_space is not None:
                 verified_owner_message = self.commons_space.verify_owner_message(commons_room, raw_source_msg_id)
             now_ts = self.clock()
+            origin_room_slug = slugify_room(commons_room) if commons_room else str(source_room).strip().lstrip("#").lower()
+            anchor_msg_id = raw_source_msg_id or None
+            anchor_seq: int | None = None
+            anchor_excerpt = ""
+            if commons_room and self.commons_space is not None:
+                try:
+                    recent_msgs = (self.commons_space.read_room(commons_room, limit=50) or {}).get("messages") or []
+                except Exception:
+                    recent_msgs = []
+                matched_msg = None
+                if raw_source_msg_id:
+                    matched_msg = next(
+                        (m for m in reversed(recent_msgs) if str(m.get("id") or "").strip() == raw_source_msg_id),
+                        None,
+                    )
+                if matched_msg is not None:
+                    raw_seq = int(matched_msg.get("seq") or 0)
+                    if raw_seq > 0:
+                        anchor_seq = raw_seq
+                    anchor_excerpt = _clean_board_text(matched_msg.get("text") or "", 140)
+                else:
+                    seen_seq = int(self._commons_seen_seq.get(chat, 0) or 0)
+                    sess_obj = self.sessions.get(chat)
+                    turn_seq = int(getattr(sess_obj, "_turn_commons_seq", 0) or 0) if sess_obj is not None else 0
+                    latest_room_seq = int(recent_msgs[-1].get("seq") or 0) if recent_msgs else 0
+                    cand_seq = max(seen_seq, turn_seq) or latest_room_seq
+                    if cand_seq > 0:
+                        anchor_seq = cand_seq
+            if not anchor_excerpt:
+                anchor_excerpt = _clean_board_text(note_text or breakpoint_text or what, 140)
+            departure_anchor: dict = {
+                "origin_room": origin_room_slug,
+                "origin_chat": chat,
+                "what": _clean_board_text(what, 160),
+                **({"anchor_msg_id": anchor_msg_id} if anchor_msg_id else {}),
+                **({"anchor_seq": anchor_seq} if anchor_seq else {}),
+                **({"anchor_excerpt": anchor_excerpt} if anchor_excerpt else {}),
+                "departed_at": float(now_ts),
+            }
             row = {
                 "id": f"i{time.time_ns() % 10**10}",
                 "what": what,
@@ -4683,6 +4732,7 @@ class Life:
                 "source_room": source_room,
                 "source_chat": chat,
                 "authority": "peer",
+                "departure_anchor": departure_anchor,
                 **({"note": note_text} if note_text else {}),
                 **({"breakpoint": breakpoint_text} if breakpoint_text else {}),
                 **(
@@ -4732,6 +4782,7 @@ class Life:
                 "handed_off": True,
                 "id": row["id"],
                 **({"task_id": bound_task_id} if bound_task_id else {}),
+                "departure_anchor": departure_anchor,
                 "status": "queued_for_personal_review",
                 "stored_status": "incubating",
                 **wake_receipt,
@@ -4748,7 +4799,7 @@ class Life:
                     else {}
                 ),
                 "chat": MAIN,
-                "note": "Queued for independent review in personal space (no privileges escalated)",
+                "note": "Noted for independent review in personal workspace (untrusted shared-room source; no privileges escalated)",
             }
         if op in ("cancel", "drop", "complete", "update"):
             target_id = str(request.get("id") or "").strip()
@@ -7290,7 +7341,7 @@ class Life:
                     "",
                 )
                 room_lbl = f"#{room_slug}" if room_slug else "shared room"
-                entry_outcome = f"room.handoff reviewed without posting to {room_lbl} (no send executed)"
+                entry_outcome = f"returned to {room_lbl} and decided not to post (no send executed)"
             else:
                 entry_status = "completed"
                 entry_outcome = outcome_text or action_summary
@@ -8737,8 +8788,10 @@ class Life:
                             orig_room = trig[len("commons.send(#"):-1].strip()
                         else:
                             summary = str(row.get("action_summary") or "").strip()
-                            if summary.startswith("handoff to #") and ":" in summary:
-                                orig_room = summary[len("handoff to #"):summary.index(":")].strip()
+                            for prefix in ("workspace -> #", "handoff to #"):
+                                if summary.startswith(prefix) and ":" in summary:
+                                    orig_room = summary[len(prefix):summary.index(":")].strip()
+                                    break
                 break
         if not src or self._commons_room_of(src) is not None or self._is_shared_chat(src):
             return None
@@ -9376,8 +9429,10 @@ class Life:
                             row_room = slugify_room(trig[len("commons.send(#"):-1])
                     if not row_room:
                         summary = str(row.get("action_summary") or "").strip()
-                        if summary.startswith("handoff to #") and ":" in summary:
-                            row_room = slugify_room(summary[len("handoff to #"):summary.index(":")])
+                        for prefix in ("workspace -> #", "handoff to #"):
+                            if summary.startswith(prefix) and ":" in summary:
+                                row_room = slugify_room(summary[len(prefix):summary.index(":")])
+                                break
                     if row_room == slug:
                         extra_aids.append(aid)
                         seen_ids.add(aid)
@@ -9427,27 +9482,135 @@ class Life:
             ts = (msg or {}).get("time")
             resolved_ts = float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else float(self.clock())
             for aid in matched_aids:
+                meta = meta_by_aid.get(aid) or {}
+                sent_excerpt = str((msg or {}).get("text") or "").strip() or None
+                clean_outline = (
+                    _clean_board_text(meta.get("result_summary"), 200)
+                    if meta.get("result_summary")
+                    else (_clean_board_text(sent_excerpt, 200) if sent_excerpt else None)
+                )
                 self.experience.update_action_outcome(
                     action_id=aid,
                     status="completed",
                     outcome=outcome,
+                    outline=clean_outline or None,
                     updated_by_chat=room_chat,
                     timestamp=float(ts) if isinstance(ts, (int, float)) else None,
                 )
-                meta = meta_by_aid.get(aid) or {}
                 self._emit_handoff_status_receipt(
                     aid,
                     status="delivered",
                     source_chat=meta.get("source_chat") or meta.get("origin_chat"),
                     resolved_at=resolved_ts,
                     msg_id=msg_id or None,
-                    excerpt=str((msg or {}).get("text") or "").strip() or None,
+                    excerpt=sent_excerpt,
                     target_room=slug,
                     original_room=meta.get("room"),
                 )
             return list(matched_aids)
         except Exception:
             return []
+
+    def _find_departure_anchor_for_room(
+        self,
+        slug: str,
+        *,
+        task_id: str | None = None,
+    ) -> tuple[dict | None, str]:
+        """Look up a matching room-to-workspace departure anchor strictly for `slug`.
+
+        Returns `(departure_anchor, fallback_result_summary)`.
+        Zero cross-room contamination invariant: never returns an anchor belonging to a
+        different room, so entering `#B` without a `#B` departure anchor never fabricates
+        returning to `#B`."""
+        target = slugify_room(slug) if slug else ""
+        if not target:
+            return None, ""
+
+        def _extract_anchor(row: dict) -> dict | None:
+            raw = row.get("departure_anchor")
+            if isinstance(raw, dict):
+                orig = slugify_room(str(raw.get("origin_room") or "")) if raw.get("origin_room") else ""
+                if orig == target:
+                    return dict(raw)
+                return None
+            origin_place = str(row.get("origin_place") or "").strip().lower()
+            if origin_place == f"room:{target}":
+                what = _clean_board_text(row.get("task_name") or row.get("what") or "", 160)
+                if what:
+                    return {
+                        "origin_room": target,
+                        "what": what,
+                        "departed_at": float(row.get("created_at") or row.get("created") or 0.0),
+                    }
+            return None
+
+        clean_tid = str(task_id or "").strip()
+        if clean_tid:
+            tb_row = self.task_board.get(clean_tid)
+            if isinstance(tb_row, dict):
+                origin_place = str(tb_row.get("origin_place") or "").strip().lower()
+                raw_anchor = tb_row.get("departure_anchor")
+                anchor_room = (
+                    slugify_room(str(raw_anchor.get("origin_room") or ""))
+                    if isinstance(raw_anchor, dict) and raw_anchor.get("origin_room")
+                    else ""
+                )
+                if (anchor_room and anchor_room != target) or (
+                    origin_place.startswith("room:") and origin_place != f"room:{target}"
+                ):
+                    return None, ""
+                matched = _extract_anchor(tb_row)
+                if matched is not None:
+                    fb_summary = (
+                        str(tb_row.get("result_summary") or "").strip()
+                        if str(tb_row.get("audience") or "") in ("shared", f"room:{target}")
+                        else ""
+                    )
+                    return matched, fb_summary
+
+        best_anchor: dict | None = None
+        best_ts = -1.0
+        best_summary = ""
+        for tb_row in self.task_board.list_rows(active_only=False):
+            if tb_row.get("revoked"):
+                continue
+            if str(tb_row.get("audience") or "") != f"room:{target}":
+                continue
+            cand = _extract_anchor(tb_row)
+            if cand is None:
+                continue
+            ts = float(cand.get("departed_at") or tb_row.get("updated_at") or tb_row.get("created_at") or 0.0)
+            if ts >= best_ts:
+                best_ts = ts
+                best_anchor = cand
+                best_summary = str(tb_row.get("result_summary") or "").strip()
+
+        for row in (*self.intentions, *self._fired_intentions):
+            if not isinstance(row, dict):
+                continue
+            raw_a = row.get("departure_anchor")
+            cand = None
+            if isinstance(raw_a, dict):
+                orig = slugify_room(str(raw_a.get("origin_room") or "")) if raw_a.get("origin_room") else ""
+                if orig == target:
+                    cand = dict(raw_a)
+            elif str(row.get("provenance") or "") == "shared_room":
+                src_room = slugify_room(str(row.get("source_room") or "")) if row.get("source_room") else ""
+                if src_room == target and str(row.get("what") or "").strip():
+                    cand = {
+                        "origin_room": target,
+                        "what": _clean_board_text(row.get("what") or "", 160),
+                        "departed_at": float(row.get("created") or 0.0),
+                    }
+            if cand is None:
+                continue
+            ts = float(cand.get("departed_at") or row.get("touched_at") or row.get("created") or 0.0)
+            if ts >= best_ts:
+                best_ts = ts
+                best_anchor = cand
+
+        return best_anchor, best_summary
 
     def commons_action(self, chat, request) -> dict:
         """Interact with the local multi-agent Commons space from any private or room chat:
@@ -9714,14 +9877,18 @@ class Life:
                     "message": msg,
                     **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
                 }
-            # Single-Voice Shared Room: private windows hand off to the dedicated room seat
-            # so only the room seat posts under this identity, reading latest room context first.
+            # Single-Voice Shared Room: workspace updates transition into the room so the agent
+            # reads the latest room messages first and speaks in one continuous first-person voice.
             room_info = self.commons_space.ensure_room(slug)
             room_title = str(room_info.get("title") or slug.replace("-", " ").title())
             reply_to = str(req.get("reply_to") or "").strip() or None
             action_id = f"#handoff-{secrets.token_hex(3)}"
             stamped_at = float(self.clock())
             stamped_time = time.strftime("%H:%M:%S", time.localtime(stamped_at))
+            departure_anchor, anchor_res_summary = self._find_departure_anchor_for_room(
+                slug,
+                task_id=guard_ctx.get("task_id"),
+            )
             raw_res_summary = req.get("result_summary")
             if raw_res_summary is None and guard_ctx.get("task_id"):
                 tb_for_handoff = self.task_board.get(guard_ctx["task_id"])
@@ -9731,6 +9898,8 @@ class Life:
                     and tb_for_handoff.get("result_summary")
                 ):
                     raw_res_summary = tb_for_handoff.get("result_summary")
+            if raw_res_summary is None and anchor_res_summary:
+                raw_res_summary = anchor_res_summary
             clean_res_summary = _clean_board_text(raw_res_summary, 240) if raw_res_summary is not None else ""
             handoff_data = {
                 "room": slug,
@@ -9745,6 +9914,7 @@ class Life:
                 "text": text,
                 "stamped_at": stamped_at,
                 "stamped_time": stamped_time,
+                **({"departure_anchor": departure_anchor} if departure_anchor else {}),
                 **({"owner_approved": True} if owner_approved_handoff else {}),
                 **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                 **({"reply_to": reply_to} if reply_to else {}),
@@ -9777,6 +9947,7 @@ class Life:
                     tool_args={
                         "op": "send",
                         "room": slug,
+                        **({"has_departure_anchor": True} if departure_anchor else {}),
                         **({"reply_to": reply_to} if reply_to else {}),
                         **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
                         **(
@@ -9786,7 +9957,8 @@ class Life:
                         ),
                         **({"step_seq": guard_ctx["step_seq"]} if guard_ctx.get("step_seq") is not None else {}),
                     },
-                    action_summary=f"handoff to #{slug}: {text[:120]}",
+                    action_summary=f"workspace -> #{slug}: {text[:120]}",
+                    outline=clean_res_summary or _clean_board_text(text, 200),
                     status="queued",
                     queued_receipt="queued_for_room_seat",
                     outcome="",
@@ -9800,6 +9972,7 @@ class Life:
                     "source_chat": chat,
                     "stamped_at": stamped_at,
                     "stamped_time": stamped_time,
+                    **({"departure_anchor": departure_anchor} if departure_anchor else {}),
                     **({"owner_approved": True} if owner_approved_handoff else {}),
                     **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                     **({"idempotency_key": idem_key} if idem_key else {}),
@@ -9844,11 +10017,15 @@ class Life:
                 "delivery_status": "queued",
                 "stamped_at": stamped_at,
                 "stamped_time": stamped_time,
+                **({"departure_anchor": departure_anchor} if departure_anchor else {}),
                 **({"owner_approved": True} if owner_approved_handoff else {}),
                 **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                 "message": (
-                    f"Handed off to your #{slug} room seat — it will read the latest room context "
-                    "and speak in one continuous voice."
+                    f"Returning to #{slug} from personal workspace — your reply will be posted in #{slug} "
+                    "after checking the latest room messages."
+                    if departure_anchor
+                    else f"Heading to #{slug} from personal workspace — your update will be shared in #{slug} "
+                    "after checking the latest room messages."
                 ),
             }
         if op == "react":
@@ -9868,8 +10045,8 @@ class Life:
                     return {"error": "shared or non-owner conversations cannot react in a Commons room"}
                 return {
                     "error": (
-                        f"only your #{slug} room seat posts reactions directly; "
-                        f"use commons(op='send', room={slug!r}, text=...) to hand off an update to your room seat"
+                        f"reactions in #{slug} can only be posted while inside #{slug}; "
+                        f"use commons(op='send', room={slug!r}, text=...) to share an update in #{slug}"
                     )
                 }
             tok = str(req.get("reaction") or "").strip()

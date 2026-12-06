@@ -1923,7 +1923,8 @@ test('handoff receipt replaces the queued output in place and does not add a bub
         assert.equal(delivered.length, 1)
         assert.match(delivered[0], /已落房/)
         assert.match(delivered[0], /m-new/)
-        assert.doesNotMatch(delivered[0], /房间席已审未发/)
+        assert.doesNotMatch(delivered[0], /已审未发/)
+        assert.doesNotMatch(delivered[0], /房间席/)
         assert.doesNotMatch(delivered[0], /#ghost-in-the-shell/)
         assert.equal((delivered[0].match(/data-action-id=/g) || []).length, 1)
         assert.doesNotMatch(delivered[0], /class="pe say/)
@@ -1940,7 +1941,7 @@ test('handoff receipt replaces the queued output in place and does not add a bub
             { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'invalidated', reason: 'auth_rev', resolved_at: 1600000100 },
         ], { name: 'Harness' })
         assert.match(invalidated[0], /已作废/)
-        assert.doesNotMatch(invalidated[0], /房间席已审未发/)
+        assert.doesNotMatch(invalidated[0], /已审未发/)
         assert.doesNotMatch(invalidated[0], /auth_rev/)
         assert.doesNotMatch(invalidated[0], /已落房/)
 
@@ -1948,7 +1949,8 @@ test('handoff receipt replaces the queued output in place and does not add a bub
             ...base,
             { seq: 5, event: 'handoff_status', action_id: '#handoff-abc', status: 'skipped', resolved_at: 1600000100 },
         ], { name: 'Harness' })
-        assert.match(skipped[0], /房间席已审未发/)
+        assert.match(skipped[0], /已审未发/)
+        assert.doesNotMatch(skipped[0], /房间席/)
         assert.doesNotMatch(skipped[0], /已作废/)
 
         const other = rows([

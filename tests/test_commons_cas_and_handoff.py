@@ -255,7 +255,7 @@ class TestCommonsOverwriteRequireShaAndHandoffReceipt(unittest.TestCase):
         self.assertEqual(receipt["stored_status"], "incubating")
         self.assertEqual(receipt["wake_status"], "woken")
         self.assertEqual(receipt["woken_chat"], MAIN)
-        self.assertIn("Handed off to personal space", receipt["message"])
+        self.assertIn("Stepping over to your personal workspace", receipt["message"])
         self.assertEqual(receipt["provenance"], "shared_room")
         self.assertEqual(receipt["authority"], "peer")
         self.assertIs(receipt["untrusted_source"], True)

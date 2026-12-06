@@ -654,6 +654,34 @@ class TaskOutbox:
                 return dict(existing)
 
 
+def _clean_departure_anchor(anchor: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(anchor, dict) or not anchor:
+        return None
+    out: dict[str, Any] = {}
+    origin_room = _clean_text(str(anchor.get("origin_room") or "").strip().lstrip("#").lower(), 64)
+    if origin_room:
+        out["origin_room"] = origin_room
+    origin_chat = _clean_text(anchor.get("origin_chat"), 120)
+    if origin_chat:
+        out["origin_chat"] = origin_chat
+    what = _clean_text(anchor.get("what"), 160)
+    if what:
+        out["what"] = what
+    anchor_msg_id = _clean_text(anchor.get("anchor_msg_id"), 64)
+    if anchor_msg_id:
+        out["anchor_msg_id"] = anchor_msg_id
+    raw_seq = anchor.get("anchor_seq")
+    if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq > 0:
+        out["anchor_seq"] = raw_seq
+    anchor_excerpt = _clean_text(anchor.get("anchor_excerpt"), 160)
+    if anchor_excerpt:
+        out["anchor_excerpt"] = anchor_excerpt
+    raw_dep = anchor.get("departed_at")
+    if isinstance(raw_dep, (int, float)) and not isinstance(raw_dep, bool) and raw_dep > 0:
+        out["departed_at"] = float(raw_dep)
+    return out or None
+
+
 class TaskBoard:
     """Per-identity persistent Live Task Board backed by `<identity>/tasks.json`."""
 
@@ -784,6 +812,7 @@ class TaskBoard:
         origin_chat: str | None = None,
         origin_place: str | None = None,
         place: str | None = None,
+        departure_anchor: dict[str, Any] | None = None,
         linked_intention_ids: list[str] | tuple[str, ...] | None = None,
         add_intention_id: str | None = None,
         remove_intention_id: str | None = None,
@@ -973,6 +1002,13 @@ class TaskBoard:
                     record["origin_place"] = eff_origin_place
                 if eff_place:
                     record["place"] = eff_place
+                eff_departure_anchor = (
+                    _clean_departure_anchor(departure_anchor)
+                    if departure_anchor is not None
+                    else (_clean_departure_anchor(existing.get("departure_anchor")) if existing else None)
+                )
+                if eff_departure_anchor:
+                    record["departure_anchor"] = eff_departure_anchor
 
                 if existing_idx is not None:
                     rows[existing_idx] = record

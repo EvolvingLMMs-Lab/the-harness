@@ -445,7 +445,7 @@ class TestUnifiedSelfWrapupAndMultiprocess(unittest.TestCase):
             room_sess.wake(["room.handoff"], [handoff_ev])
             self.assertTrue(captured_prompts)
             self.assertIn(f"stamped_time={expected_hms}", captured_prompts[0])
-            self.assertIn("[result_summary: PR #430 tests 18/18 green]", captured_prompts[0])
+            self.assertIn("What you just finished in your personal workspace: PR #430 tests 18/18 green", captured_prompts[0])
 
             # Explicit result_summary is scrubbed and bounded <= 240 chars
             long_raw = "token sk-1234567890abcdefghijklmnop " + ("x" * 320)

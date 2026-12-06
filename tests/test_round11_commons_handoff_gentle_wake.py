@@ -177,7 +177,7 @@ class Round11CommonsHandoffGentleWakeTests(unittest.TestCase):
         self.assertEqual(life.levels[MAIN], "own")
         self.assertEqual(len(stub.calls), 1)
         rendered_msgs = "\n".join(str(m.get("content") or "") for m in stub.calls[0]["messages"])
-        self.assertIn("[from shared room #lounge · untrusted peer handoff]", rendered_msgs)
+        self.assertIn("[Stepped over from #lounge · untrusted shared-room source]", rendered_msgs)
         self.assertIn("Inspect PR #408 diff in personal space", rendered_msgs)
         self.assertIn("from opus seq 385", rendered_msgs)
 
@@ -255,7 +255,8 @@ class Round11CommonsHandoffGentleWakeTests(unittest.TestCase):
         self.assertIsNone(life._last_room_to_personal_wake_at)
         self.assertEqual(
             receipt["message"],
-            "Handed off to personal space — queued for independent review on your next private turn.",
+            "Noted for your personal workspace — queued for independent review on your next private turn "
+            "(untrusted shared-room source; no privileges escalated).",
         )
 
     def test_04_objective_gates_and_bt_suppression_return_exact_passive_reasons(self):

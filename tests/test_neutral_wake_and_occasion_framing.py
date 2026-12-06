@@ -144,7 +144,7 @@ class NeutralWakeAndOccasionFramingTests(TestCase):
                     "data": {"provenance": "shared_room", "source_room": "lounge", "what": "check PR"},
                 }],
                 None,
-                "[Wake: peer handoff queued from #lounge]",
+                "[Wake: continuing in personal workspace from #lounge]",
             ),
             (
                 "calendar_due",
@@ -179,7 +179,23 @@ class NeutralWakeAndOccasionFramingTests(TestCase):
                 ["room.handoff"],
                 [{"kind": "room.handoff", "scope": "world", "time": now, "data": {"room": "lounge", "text": "PR merged"}}],
                 None,
-                "[Wake: update queued from personal space for #lounge]",
+                "[Wake: sharing personal workspace update in #lounge]",
+            ),
+            (
+                "room_handoff_returning",
+                ["room.handoff"],
+                [{
+                    "kind": "room.handoff",
+                    "scope": "world",
+                    "time": now,
+                    "data": {
+                        "room": "lounge",
+                        "text": "PR merged",
+                        "departure_anchor": {"origin_room": "lounge", "what": "merge PR"},
+                    },
+                }],
+                None,
+                "[Wake: returning to #lounge from personal workspace]",
             ),
             (
                 "commons_message",

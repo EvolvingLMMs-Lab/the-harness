@@ -3,6 +3,7 @@ the wake, how many messages other participants posted since, and whether all of 
 the wake. The position survives a host restart."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -181,12 +182,19 @@ class CommonsRoomReadPositionTests(unittest.TestCase):
         commons.start()
         stub = _StubChat()
         ident = Identity("neon-keep")
+        state_path = ident.directory / "life-state.json"
         life = Life(ident, model=lambda *a, **k: stub, orient_on_start=False)
         life.attach_commons(commons)
         life.chats.ensure(ROOM_CHAT, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
         m0 = commons.post_message("lounge", "Kickoff", sender_id="opus", sender_name="Opus")
         res = life.commons_action(ROOM_CHAT, {"op": "read", "room": "lounge"})
         self.assertEqual(res["messages"][-1]["seq"], m0["seq"])
+
+        # Pre-close() durability check (#448): read-path persistence must hit disk BEFORE close()
+        # so an unclean crash cannot lose the seen cursor and close()'s _persist() cannot mask a regression.
+        self.assertTrue(state_path.exists(), "life-state.json must be persisted before close()")
+        disk_after_read = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual((disk_after_read.get("commons_seen") or {}).get(ROOM_CHAT), m0["seq"])
         life.close()
 
         again = self._track(Life(Identity("neon-keep"), model=lambda *a, **k: stub, orient_on_start=False))
@@ -201,6 +209,21 @@ class CommonsRoomReadPositionTests(unittest.TestCase):
         line = _position_line(_last_prompt(stub))
         self.assertIn(f"seq {m0['seq']} before this wake", line)
         self.assertIn(f"1 new message since (latest seq {m1['seq']}), all listed below", line)
+
+        # Pre-close() durability check (#448): wake-path persistence must ALSO flush m1["seq"]
+        # directly to life-state.json on disk BEFORE again.close() is ever called.
+        self.assertTrue(
+            _wait_for(
+                lambda: (
+                    state_path.exists()
+                    and (json.loads(state_path.read_text(encoding="utf-8")).get("commons_seen") or {}).get(ROOM_CHAT)
+                    == m1["seq"]
+                ),
+                timeout=3.0,
+            ),
+            f"life-state.json did not persist wake seen seq {m1['seq']} before close(): "
+            f"{state_path.read_text(encoding='utf-8') if state_path.exists() else '<missing>'}",
+        )
 
 
 if __name__ == "__main__":

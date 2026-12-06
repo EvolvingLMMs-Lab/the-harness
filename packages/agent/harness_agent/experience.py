@@ -102,6 +102,10 @@ _CURATED_EXPERIENCE_HEADER = (
     "Curated cross-place experience summaries "
     "(anchored to persisted events; visibility-gated):"
 )
+_WORKSPACE_TIMELINE_HEADER = (
+    "Your recent completed workspace actions "
+    "(first-person continuity; sanitized non-confidential summary):"
+)
 
 
 def _entry_visibility(row: dict[str, Any]) -> str:
@@ -846,6 +850,7 @@ class ExperienceStream:
         action_id: str,
         status: str,
         outcome: str = "",
+        outline: str | None = None,
         queued_receipt: str | None = None,
         updated_by_chat: str | None = None,
         timestamp: float | None = None,
@@ -859,6 +864,7 @@ class ExperienceStream:
         if clean_status not in _VALID_ACTION_STATUSES:
             clean_status = "completed"
         clean_outcome = _normalize_text(outcome, MAX_ENTRY_TEXT_CHARS) if outcome else ""
+        clean_outline = _normalize_text(outline, 240) if outline else ""
         clean_queued = _normalize_text(queued_receipt, 200) if queued_receipt else ""
         clean_updater = str(updated_by_chat or "").strip()
         ts = float(self.clock() if timestamp is None else timestamp)
@@ -881,6 +887,8 @@ class ExperienceStream:
             updated["status"] = clean_status
             if clean_queued:
                 updated["queued_receipt"] = clean_queued
+            if clean_outline:
+                updated["outline"] = clean_outline
             if clean_outcome:
                 updated["outcome"] = clean_outcome
                 updated["text"] = clean_outcome
@@ -1442,6 +1450,89 @@ class ExperienceStream:
             return ""
         lines.reverse()
         out = "\n".join([_CURATED_EXPERIENCE_HEADER, *lines])
+        return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
+
+    def render_room_recent_workspace_timeline(
+        self,
+        *,
+        room: str,
+        max_entries: int = 6,
+        max_chars: int = 900,
+    ) -> str:
+        """Render a bounded, multi-turn persistent first-person timeline of sanitized,
+        non-confidential completed workspace actions relevant to local Commons `#room`.
+
+        L4 Hard Invariants:
+        - NEVER reads `sealed_payload` (zero `sealed_payload_read_probe()` invocations).
+        - Excludes all `visibility == 'private'` and unapproved private deliberate actions.
+        - Strictly scopes room-bound workspace updates to `room` (zero cross-room leak).
+        - Independent of `last_experience_seq` so completed workspace work stays visible
+          across multiple subsequent room turns and host restarts."""
+        clean_room = str(room or "").strip().lstrip("#").lower()
+        if not clean_room:
+            return ""
+        rows = self.entries()
+        if not rows:
+            return ""
+        candidates: list[str] = []
+        for row in rows:
+            if row.get("kind") != "self_action":
+                continue
+            if str(row.get("visibility") or "").strip().lower() == "private":
+                continue
+            if str(row.get("status") or "").strip() != "completed":
+                continue
+            if not _is_private_origin_action(row):
+                continue
+            targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
+            row_room = str(targs.get("room") or "").strip().lstrip("#").lower()
+            if not row_room:
+                trig = str(row.get("trigger") or "").strip()
+                if trig.startswith("commons.send(#") and trig.endswith(")"):
+                    row_room = trig[len("commons.send(#"):-1].strip().lstrip("#").lower()
+            is_handoff = _is_commons_handoff_action(row)
+            clean_outline = _normalize_text(str(row.get("outline") or ""), 200)
+            if is_handoff:
+                if row_room != clean_room:
+                    continue
+                outcome = _normalize_text(str(row.get("outcome") or ""), 140)
+                summary = clean_outline or outcome
+                if not summary:
+                    continue
+                ts = _format_clock(row.get("time"))
+                dep_tag = f" (from #{clean_room})" if targs.get("has_departure_anchor") else ""
+                if outcome and outcome != summary:
+                    line = f"- [{ts}] Finished in personal workspace{dep_tag}: {summary} | {outcome}"
+                else:
+                    line = f"- [{ts}] Finished in personal workspace{dep_tag}: {summary}"
+                candidates.append(line)
+            else:
+                if not clean_outline:
+                    continue
+                if row_room and row_room != clean_room:
+                    continue
+                ts = _format_clock(row.get("time"))
+                candidates.append(f"- [{ts}] Finished in personal workspace: {clean_outline}")
+        if not candidates:
+            return ""
+        budget = max(180, int(max_chars or 900))
+        cap = max(1, int(max_entries or 6))
+        selected: list[str] = []
+        used = len(_WORKSPACE_TIMELINE_HEADER) + 1
+        for line in reversed(candidates[-cap:]):
+            add = len(line) + (1 if selected else 0)
+            if used + add > budget and selected:
+                break
+            if used + add > budget:
+                avail = max(40, budget - used - 1)
+                selected.append(line[: max(1, avail - 1)].rstrip() + "…")
+                break
+            selected.append(line)
+            used += add
+        if not selected:
+            return ""
+        selected.reverse()
+        out = "\n".join([_WORKSPACE_TIMELINE_HEADER, *selected])
         return out[: max(1, budget - 1)].rstrip() + "…" if len(out) > budget else out
 
     def render_for_providers(

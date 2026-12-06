@@ -577,7 +577,7 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
             self.assertEqual(stored["authority"], "peer")
             self.assertEqual(stored["verified_owner_message"], vom)
             wake_notes = life.notes(MAIN, job_kind="wake")
-            self.assertIn("[from shared room #lounge · untrusted peer handoff]", wake_notes)
+            self.assertIn("[stepped over from #lounge · untrusted shared-room source]", wake_notes)
             self.assertIn(owner_msg["id"], wake_notes)
             self.assertIn("host-verified owner message", wake_notes)
 
