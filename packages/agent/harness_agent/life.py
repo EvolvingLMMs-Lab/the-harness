@@ -2171,11 +2171,7 @@ class Life:
             taken = self._route(chat, event)
             if not own:
                 self._intentions_on(event)
-        absorbed = bool(
-            isinstance(taken, dict)
-            and isinstance(taken.get("answer"), dict)
-            and "nothing" in taken["answer"]
-        )
+        absorbed = self._is_nothing_answer(taken)
         if relevant_world and not absorbed:
             self._mark_active()
             self._persist()
@@ -7262,11 +7258,7 @@ class Life:
                     isinstance(r, dict)
                     and (
                         (r.get("event") == "action" and not self._is_readonly_quiet_action(r, ended_silently=False))
-                        or (
-                            r.get("event") == "task_step"
-                            and r.get("kind") == "skill"
-                            and not self._is_readonly_quiet_task_step(r, ended_silently=False)
-                        )
+                        or self._is_non_bridge_substantive_task_step(r, ended_silently=False)
                     )
                     for r in (turn_rows or ())
                 )
@@ -8666,11 +8658,14 @@ class Life:
                 "others": False,
             }
             self.waiting.setdefault(MAIN, []).append(ev)
-            self._mark_active()
             self._persist()
+            taken = None
             if not self.paused:
-                self._route(MAIN, ev)
+                taken = self._route(MAIN, ev)
                 self._intentions_on(ev)
+            if not self._is_nothing_answer(taken):
+                self._mark_active()
+                self._persist()
 
     def _resolve_handoff_auth_meta(self, clean_hid: str, slug: str) -> dict | None:
         """Resolve host-pinned handoff authorization metadata from in-memory table or
@@ -11554,6 +11549,41 @@ class Life:
             return True
         return False
 
+    @staticmethod
+    def _is_nothing_answer(taken) -> bool:
+        """True when a Behavior Tree `_route()` decision absorbed an event with `nothing`."""
+        return bool(
+            isinstance(taken, dict)
+            and isinstance(taken.get("answer"), dict)
+            and "nothing" in taken["answer"]
+        )
+
+    @staticmethod
+    def _is_host_bridge_task_step_skill(skill: str) -> bool:
+        """True when a `task_step(kind='skill')` name refers to Harness's own host-bridge
+        MCP tool (`harness-host`, `end_turn_silent`, or bare `life__*`/`browser__*` with no
+        external MCP server). Host-bridge calls are judged via their structured `action` rows."""
+        text = str(skill or "").strip()
+        if not text:
+            return False
+        from harness.sdk import approval as approval_ssot
+
+        if approval_ssot.is_host_bridge_tool(text):
+            return True
+        return (
+            approval_ssot.explicit_mcp_server(text) is None
+            and text.lower().startswith(("life__", "browser__"))
+        )
+
+    @classmethod
+    def _is_non_bridge_substantive_task_step(cls, row: dict, *, ended_silently: bool = False) -> bool:
+        """True when a `task_step(kind='skill')` represents substantive non-host-bridge work."""
+        if not isinstance(row, dict) or row.get("event") != "task_step" or row.get("kind") != "skill":
+            return False
+        if cls._is_host_bridge_task_step_skill(str(row.get("skill") or "")):
+            return False
+        return not cls._is_readonly_quiet_task_step(row, ended_silently=ended_silently)
+
     @classmethod
     def _is_substantive_dialogue_turn(cls, user_text: str, answer_text: str, turn_rows: list[dict]) -> bool:
         """True when a dialogue turn involved real tool/state work or substantive conversation
@@ -12057,11 +12087,7 @@ class Life:
                 or workspace_mutated
                 or any(
                     r.get("event") in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase")
-                    or (
-                        r.get("event") == "task_step"
-                        and r.get("kind") == "skill"
-                        and not self._is_readonly_quiet_task_step(r, ended_silently=ended_silently)
-                    )
+                    or self._is_non_bridge_substantive_task_step(r, ended_silently=ended_silently)
                     or (
                         r.get("event") == "action"
                         and not self._is_readonly_quiet_action(r, ended_silently=ended_silently)
@@ -12259,7 +12285,6 @@ class Life:
             primary = next((e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")), None)
             rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
             learned_names = {s["name"] for s in self.learning.skills() if not s.get("archived") and s.get("name")}
-            from harness.sdk import approval as approval_ssot
 
             used_skills: set[str] = set()
             substantive_skills: set[str] = set()
@@ -12269,7 +12294,7 @@ class Life:
                 ev_kind_row = r.get("event")
                 if ev_kind_row == "task_step" and r.get("kind") == "skill" and r.get("skill"):
                     skill_name = str(r["skill"])
-                    if not approval_ssot.is_host_bridge_tool(skill_name):
+                    if not self._is_host_bridge_task_step_skill(skill_name):
                         used_skills.add(skill_name)
                         if not self._is_readonly_quiet_task_step(r, ended_silently=silent_no_mutation):
                             substantive_skills.add(skill_name)

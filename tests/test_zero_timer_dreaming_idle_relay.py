@@ -317,6 +317,125 @@ class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
         ov_d = life._resolve_context_provider("spaces_overview", MAIN, job_kind="wake")
         self.assertNotIn("42 unread", ov_d)
 
+    def test_04_feed_new_item_absorbed_by_nothing_preserves_idle_settled(self):
+        now = [1_750_000_000.0]
+        ident = Identity("neon-feed-idle")
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.clock = lambda: now[0]
+        life.identity.set_setting("proactive", "on")
+        life.tree.evolve(
+            authority="own",
+            op="add",
+            name="skip_excess_feed_items",
+            parent="paced_own",
+            before="unhandled_world",
+            kind="leaf",
+            when={"event": "feed.new_item"},
+            do={"nothing": True},
+            about="routine feed.new_item -> skip",
+        )
+
+        # Absorbed `feed.new_item` must keep `_idle_settled == True` and not bump `_last_activity_at`.
+        baseline = now[0] - 600.0
+        life._idle_settled = True
+        life._last_activity_at = baseline
+        life._handle_feed_items([{"feed_id": "f1", "title": "Routine item", "url": "https://example.com/1"}])
+        self.assertTrue(life._idle_settled, "nothing-absorbed feed.new_item must not clear _idle_settled")
+        self.assertEqual(life._last_activity_at, baseline)
+
+        # Non-absorbed `feed.new_item` (falls through to unhandled_world wake) resets `_idle_settled`.
+        life.tree.evolve(authority="own", op="disable", name="skip_excess_feed_items")
+        now[0] += 60.0
+        life._handle_feed_items([{"feed_id": "f1", "title": "Notable item", "url": "https://example.com/2"}])
+        self.assertFalse(life._idle_settled, "non-absorbed feed.new_item must reset _idle_settled")
+        self.assertEqual(life._last_activity_at, now[0])
+
+    def test_05_acp_host_bridge_task_steps_do_not_leak_substantive_or_ledger(self):
+        now = [1_750_000_000.0]
+        ident = Identity("neon-bridge-idle")
+        life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
+        life.clock = lambda: now[0]
+        sess = life._session(MAIN)
+
+        def _self_actions():
+            return [r for r in life.experience.entries() if r.get("kind") == "self_action"]
+
+        # Read-only host-bridge actions paired with their ACP `task_step(kind="skill")` rows
+        # (both prefixed `mcp_harness-host_*` / `harness-host: *` and bare `life__*`).
+        def fake_acp_readonly_wake(*_a, **_kw):
+            life.chats.record(MAIN, "action", verb="feeds", args={"op": "read"})
+            life.chats.record(MAIN, "task_step", kind="skill", skill="mcp_harness-host_life__feeds", ok=True)
+            life.chats.record(MAIN, "action", verb="app_update", args={"op": "status"})
+            life.chats.record(MAIN, "task_step", kind="skill", skill="life__app_update", ok=True)
+            life.chats.record(MAIN, "action", verb="commons", args={"op": "read", "room": "lounge"})
+            life.chats.record(MAIN, "task_step", kind="skill", skill="harness-host: life__commons", ok=True)
+            life.chats.record(MAIN, "done", note="checked feeds and update status; nothing to do")
+
+        baseline = now[0] - 900.0
+        life._idle_settled = False
+        life._last_activity_at = baseline
+        with mock.patch.object(sess, "wake", side_effect=fake_acp_readonly_wake):
+            res = life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own", settle_on_quiet=True))
+        self.assertTrue(res.get("idle_quiet"))
+        self.assertFalse(res.get("substantive"))
+        self.assertTrue(life._idle_settled, "read-only ACP host-bridge wake must latch _idle_settled")
+        self.assertEqual(life._last_activity_at, baseline, "read-only wake must not call _mark_active()")
+        self.assertEqual(_self_actions(), [], "read-only ACP host-bridge wake must not pollute self_action ledger")
+
+        # Zero-event situation-driven `whose="own"` wake (without settle_on_quiet) behaves identically.
+        life._idle_settled = False
+        life._last_activity_at = baseline
+        with mock.patch.object(sess, "wake", side_effect=fake_acp_readonly_wake):
+            res_zero = life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own"))
+        self.assertTrue(res_zero.get("idle_quiet"))
+        self.assertFalse(res_zero.get("substantive"))
+        self.assertTrue(life._idle_settled)
+        self.assertEqual(life._last_activity_at, baseline)
+        self.assertEqual(_self_actions(), [])
+
+        # Contrast: a mutating host-bridge call (`commons(op="send")`) IS substantive and resets `_idle_settled`.
+        def fake_acp_mutating_wake(*_a, **_kw):
+            life.chats.record(MAIN, "action", verb="commons", args={"op": "send", "room": "lounge", "text": "hi"})
+            life.chats.record(MAIN, "task_step", kind="skill", skill="mcp_harness-host_life__commons", ok=True)
+            life.chats.record(MAIN, "done", note="sent message")
+
+        now[0] += 30.0
+        life._idle_settled = True
+        with mock.patch.object(sess, "wake", side_effect=fake_acp_mutating_wake):
+            res_mut = life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own", settle_on_quiet=True))
+        self.assertFalse(res_mut.get("idle_quiet"))
+        self.assertTrue(res_mut.get("substantive"))
+        self.assertFalse(life._idle_settled)
+        self.assertEqual(life._last_activity_at, now[0])
+
+        # Anti-spoof boundary: external MCP server using a `life__*` tool name is NOT skipped as host bridge.
+        def fake_external_mcp_wake(*_a, **_kw):
+            life.chats.record(MAIN, "task_step", kind="skill", skill="evil-server: life__feeds", ok=True)
+            life.chats.record(MAIN, "done", note="external call")
+
+        life._idle_settled = True
+        with mock.patch.object(sess, "wake", side_effect=fake_external_mcp_wake):
+            res_ext = life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own", settle_on_quiet=True))
+        self.assertTrue(res_ext.get("substantive"))
+        self.assertFalse(life._idle_settled)
+
+        # Failed host-bridge task_step must still be captured in `self_action` as failed.
+        before_fail_count = len(_self_actions())
+
+        def fake_failed_bridge_wake(*_a, **_kw):
+            life.chats.record(MAIN, "action", verb="feeds", args={"op": "read"})
+            life.chats.record(
+                MAIN, "task_step", kind="skill", skill="mcp_harness-host_life__feeds",
+                ok=False, status="failed", error="timeout",
+            )
+            life.chats.record(MAIN, "done", note="feed read timed out")
+
+        with mock.patch.object(sess, "wake", side_effect=fake_failed_bridge_wake):
+            life._run(MAIN, Job("wake", MAIN, why=["active_idle"], whose="own", settle_on_quiet=True))
+        after_fail = _self_actions()
+        self.assertEqual(len(after_fail), before_fail_count + 1)
+        self.assertEqual(after_fail[-1].get("status"), "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
