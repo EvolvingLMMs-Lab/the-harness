@@ -43,7 +43,15 @@ class Approvals:
         self.rows = saved.get("requests") or []
         self.notes = saved.get("notifications") or []
         self._waits = {}
-        self._session_allowed = set()
+        raw_session = saved.get("session_allowed") or []
+        self._session_allowed = {
+            (str(pair[0]), str(pair[1]))
+            for pair in raw_session
+            if isinstance(pair, (list, tuple))
+            and len(pair) == 2
+            and str(pair[1]).strip()
+            and str(pair[1]).strip().lower() not in ("login", "credentials")
+        }
         self._lock = threading.RLock()
         self._next = int(saved.get("next") or 1)
         # Requests still waiting from before a restart cannot be answered by the turn that
@@ -57,8 +65,12 @@ class Approvals:
 
     def _save(self) -> None:
         with self._lock:
-            save(self.path, {"requests": self.rows[-KEEP:], "notifications": self.notes[-KEEP:],
-                             "next": self._next})
+            save(self.path, {
+                "requests": self.rows[-KEEP:],
+                "notifications": self.notes[-KEEP:],
+                "next": self._next,
+                "session_allowed": [[chat, key] for chat, key in sorted(self._session_allowed)],
+            })
 
     def timeout(self) -> float:
         from harness.sdk import Settings, data
@@ -196,6 +208,7 @@ class Approvals:
         The first one wins: {id, state, handled_elsewhere}.
         `scope`: "once" (default) or "session" (auto-allow the same verb in this chat)."""
         scope = "session" if str(scope or "once") == "session" else "once"
+        sibling_ids: list[str] = []
         with self._lock:
             row = self._find_row(request_id)
             if row is None:
@@ -205,10 +218,24 @@ class Approvals:
                 return {"id": req_id, "state": row["state"], "handled_elsewhere": True}
             if accept and scope == "session":
                 key = str(row.get("verb") or row.get("effect") or "")
+                chat_id = str(row.get("chat") or "")
                 if key and row.get("effect") not in ("login", "credentials"):
-                    self._session_allowed.add((str(row.get("chat") or ""), key))
+                    self._session_allowed.add((chat_id, key))
+                    for other in self.rows:
+                        other_id = str(other.get("id") or other.get("code") or "")
+                        if (
+                            other.get("state") == "waiting"
+                            and other_id
+                            and other_id != req_id
+                            and str(other.get("chat") or "") == chat_id
+                            and str(other.get("verb") or other.get("effect") or "") == key
+                            and other.get("effect") not in ("login", "credentials")
+                        ):
+                            sibling_ids.append(other_id)
         default_reason = ("allowed for this session" if scope == "session" else "approved") if accept else "rejected"
         self._end(req_id, "approved" if accept else "rejected", reason or default_reason, by=by)
+        for other_id in sibling_ids:
+            self._end(other_id, "approved", reason or "allowed for this session", by=by)
         return {"id": req_id, "state": row["state"], "handled_elsewhere": False, "scope": scope}
 
     def _end(self, req_id, state, reason, by=None) -> None:

@@ -209,24 +209,32 @@ _LOCAL_FILE_TOOL_KINDS = frozenset({"edit", "write", "write_file", "edit_file", 
 _JSON_TAIL_RE = re.compile(r"\s*[—–-]\s*\{.*$", re.S)
 _GENERIC_VERBS = frozenset({"", "other", "tool", "action", "task step", "acp tool", "mcp"})
 
+_GIT_GLOBAL_OPTS = (
+    r"(?:\s+(?:"
+    r"(?:-[cC]|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)(?:=|\s+)(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+"
+    r"|--(?:no-pager|paginate|bare|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks)"
+    r"|-p"
+    r"))*"
+)
+_GIT_PUSH_RE = re.compile(rf"\bgit{_GIT_GLOBAL_OPTS}\s+push\b", re.I)
 _SHELL_PUBLISH_RE = re.compile(
     r"\b(?:npm\s+publish|pnpm\s+publish|yarn\s+publish|twine\s+upload|cargo\s+publish|"
     r"gh\s+release\s+create|docker\s+push|pip\s+upload)\b",
     re.I,
 )
 _SHELL_SEND_RE = re.compile(
-    r"\b(?:git\s+push|gh\s+pr\s+(?:create|merge)|gh\s+issue\s+create|scp\s|rsync\s|"
+    rf"\b(?:git{_GIT_GLOBAL_OPTS}\s+push|gh\s+pr\s+(?:create|merge)|gh\s+issue\s+create|scp\s|rsync\s|"
     r"curl\b[^\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--data|-d\s|-F\s))\b",
     re.I,
 )
 _SHELL_DELETE_RE = re.compile(
-    r"(?:\brm\s+(?:-[^\s]*[rf][^\s]*\s+|\S)|\brmdir\b|\bdel\s+|\berase\s+|\bRemove-Item\b|"
-    r"\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bgit\s+branch\s+-D\b|"
+    rf"(?:\brm\s+(?:-[^\s]*[rf][^\s]*\s+|\S)|\brmdir\b|\bdel\s+|\berase\s+|\bRemove-Item\b|"
+    rf"\bgit{_GIT_GLOBAL_OPTS}\s+reset\s+--hard\b|\bgit{_GIT_GLOBAL_OPTS}\s+clean\s+-[^\s]*f|\bgit{_GIT_GLOBAL_OPTS}\s+branch\s+-D\b|"
     r"\bDROP\s+(?:TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b)",
     re.I,
 )
 _SHELL_READ_HEAD_RE = re.compile(
-    r"^\s*(?:git\s+(?:status|diff|log|show|branch|rev-parse|describe|ls-files|remote\s+-v)\b|"
+    rf"^\s*(?:git{_GIT_GLOBAL_OPTS}\s+(?:status|diff|log|show|branch|rev-parse|describe|ls-files|remote\s+-v)\b|"
     r"ls\b|dir\b|pwd\b|cat\b|head\b|tail\b|rg\b|grep\b|find\b|wc\b|stat\b|file\b|which\b|where\b|"
     r"echo\b|Get-ChildItem\b|Get-Content\b|Select-String\b|Test-Path\b)",
     re.I,
@@ -707,7 +715,7 @@ def present(request: dict, *, place_name: str | None = None) -> dict:
         title = {"en": en, "zh": zh}
     elif verb == "place_policy":
         title = {"en": "Change autonomy policy", "zh": "调整自主权限"}
-    elif effect == "send" and re.search(r"\bgit\s+push\b", target or clean_desc, re.I):
+    elif effect == "send" and _GIT_PUSH_RE.search(target or clean_desc):
         title = {"en": "Push commits to remote", "zh": "推送提交到远端"}
     elif effect == "send":
         title = {"en": "Send or push externally", "zh": "对外发送或推送"}
