@@ -85,7 +85,7 @@ let selectedShowcaseId = null
 let commonsData = null
 let showcaseItems = []
 let showcaseDetail = null
-let feedsData = { feeds: [], items: [] }
+let feedsData = { feeds: [], items: [], counts: {} }
 let loadingTab = false
 let lastRenderKey = ''
 let lastMsgKey = ''
@@ -941,34 +941,48 @@ function renderShowcaseBody() {
     </div>`
 }
 
+function feedKindLabel(sourceType) {
+    const kind = String(sourceType || '').trim().toLowerCase()
+    if (kind === 'html') return tt('网页快照', 'Web snapshot')
+    return kind
+}
+
 function renderFeedsBody() {
     const feeds = (feedsData && feedsData.feeds) || []
     const items = (feedsData && feedsData.items) || []
+    const counts = (feedsData && feedsData.counts) || {}
 
     const feedsHtml = feeds.length
-        ? feeds.map((f) => `
+        ? feeds.map((f) => {
+            const kind = feedKindLabel(f.source_type)
+            const count = Number(Object.prototype.hasOwnProperty.call(counts, f.id) ? counts[f.id] : 0)
+            const meta = [f.id, kind, f.added_by].filter(Boolean).map((part) => esc(part)).join(' · ')
+            return `
           <div class="cm-feed-row">
             <div class="cm-feed-info">
               <b>${esc(f.title || f.url)}</b>
-              <div class="cm-muted">${esc(f.url)} · ${Number(f.item_count || 0)} ${esc(tt('条', 'items'))}${f.last_error ? ` · ${esc(f.last_error)}` : ''}</div>
+              <div class="cm-muted">${meta}</div>
+              <div class="cm-muted">${esc(f.url)} · ${count} ${esc(tt('条', 'items'))}${f.last_error ? ` · ${esc(f.last_error)}` : ''}</div>
             </div>
-            <button type="button" class="b sm" data-act="feeds-poll" data-arg="${esc(f.id)}">${esc(tt('拉取', 'Poll'))}</button>
             <button type="button" class="b sm" data-act="feeds-remove" data-arg="${esc(f.id)}">${icon('trash', 12)}</button>
-          </div>
-        `).join('')
+          </div>`
+        }).join('')
         : empty(tt('暂无订阅源', 'No feed subscriptions'))
 
     const itemsHtml = items.length
-        ? items.map((it) => `
+        ? items.map((it) => {
+            const title = esc(it.title || '')
+            const link = it.link ? String(it.link) : ''
+            const titleHtml = link
+                ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${title}</a>`
+                : title
+            return `
           <article class="cm-item-card">
-            <div class="cm-item-top">
-              <b>${it.link ? `<a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>` : esc(it.title)}</b>
-              <span class="cm-badge">${esc(it.feed_title || it.feed_id || '')}</span>
-            </div>
-            ${it.summary ? `<div class="cm-item-sum">${esc(it.summary)}</div>` : ''}
-            <div class="cm-muted">${esc(it.published || fmtClock(it.seen_at))}</div>
-          </article>
-        `).join('')
+            <div class="cm-item-top"><b>${titleHtml}</b></div>
+            ${link ? `<div class="cm-muted">${esc(link)}</div>` : ''}
+            ${it.published ? `<div class="cm-muted">${esc(it.published)}</div>` : ''}
+          </article>`
+        }).join('')
         : empty(tt('暂无发现的条目', 'No discovered items yet'))
 
     return `<div class="cm-feeds-layout">
@@ -976,7 +990,6 @@ function renderFeedsBody() {
         <form class="cm-feed-add">
           <input type="url" class="field" name="url" placeholder="${esc(tt('RSS / Atom / 网页地址', 'RSS / Atom / URL'))}" required>
           <button type="submit" class="b sm primary">${icon('plus', 12)}<span>${esc(tt('订阅', 'Subscribe'))}</span></button>
-          ${ic('retry', tt('拉取全部', 'Poll all'), { act: 'feeds-poll', cls: 'pa', attrs: 'data-arg=""' })}
         </form>
         <div class="cm-feeds-list">${feedsHtml}</div>
       </div>
@@ -1222,7 +1235,7 @@ export function draw(app = boundApp, { force = false } = {}) {
             const inp = feedForm.querySelector('input[name="url"]')
             const url = String((inp && inp.value) || '').trim()
             if (!url) return
-            const r = await agent.feedsAct(app.identity.id, 'subscribe', { url })
+            const r = await agent.feedsAct('subscribe', { url })
             if (!r.ok) return toast(r.error || tt('订阅失败', 'Subscribe failed'))
             if (inp) inp.value = ''
             await refresh(app)
@@ -1275,8 +1288,12 @@ export async function refresh(app = boundApp) {
                 }
             }
         } else if (activeTab === 'feeds') {
-            const res = await agent.feeds(identId)
-            if (res) feedsData = { feeds: res.feeds || [], items: res.items || [] }
+            const res = await agent.feeds()
+            if (res) feedsData = {
+                feeds: res.feeds || [],
+                items: res.items || [],
+                counts: (res.counts && typeof res.counts === 'object') ? res.counts : {},
+            }
         }
         draw(app)
     } finally {
@@ -1540,18 +1557,10 @@ export function actions(app) {
         showcaseDetail = null
         await refresh(app)
     })
-    on('feeds-poll', async (n) => {
-        const id = (n && n.dataset && n.dataset.arg) || undefined
-        const r = await agent.feedsAct(app.identity.id, 'poll', id ? { id } : {})
-        if (!r.ok) return toast(r.error || tt('拉取失败', 'Poll failed'))
-        const count = Number((r.data && r.data.count) || 0)
-        toast(count ? tt(`发现 ${count} 条新内容`, `${count} new item(s)`) : tt('暂无新内容', 'No new items'))
-        await refresh(app)
-    })
     on('feeds-remove', async (n) => {
         const id = n && n.dataset && n.dataset.arg
         if (!id) return
-        const r = await agent.feedsAct(app.identity.id, 'unsubscribe', { id })
+        const r = await agent.feedsAct('unsubscribe', { id })
         if (!r.ok) return toast(r.error || tt('取消订阅失败', 'Unsubscribe failed'))
         await refresh(app)
     })

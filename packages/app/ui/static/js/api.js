@@ -146,7 +146,8 @@ export const agent = {
     // Passive private Showcase works.
     showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
     showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
-    // Universal World Watch / Feed subscriptions.
-    feeds: (identity, id = '') => get('/api/agent/feeds', id ? { identity, id } : { identity }),
-    feedsAct: (identity, action, body = {}) => post('/api/agent/feeds', { identity, action, ...body }),
+    // Shared world subscriptions. The list and subscribe/unsubscribe calls do not send an identity;
+    // GET asks for scope=shared, which is also the host default.
+    feeds: (id = '') => get('/api/agent/feeds', id ? { scope: 'shared', id } : { scope: 'shared' }),
+    feedsAct: (action, body = {}) => post('/api/agent/feeds', { ...body, scope: 'shared', action }),
 }
