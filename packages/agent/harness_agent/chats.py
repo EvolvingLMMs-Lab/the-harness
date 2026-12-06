@@ -1811,6 +1811,26 @@ class Chats:
                 rows.append(rec)
         return rows
 
+    def resolved_handoff_action_ids(self, chat) -> set[str]:
+        """Return all `action_id`s that already have a `handoff_status` receipt on `chat`."""
+        self._ensure_migrated(chat)
+        with self._lock:
+            raw_rows = self._db().execute(
+                "SELECT payload FROM records WHERE chat = ? AND event = 'handoff_status'",
+                (chat,),
+            ).fetchall()
+        resolved: set[str] = set()
+        for (payload,) in raw_rows:
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                aid = str(data.get("action_id") or "").strip()
+                if aid:
+                    resolved.add(aid)
+        return resolved
+
     def read(self, chat, after=0, limit=500, *, before=None, slim=False, include_background=True) -> list:
         return self.read_page(
             chat,

@@ -4278,6 +4278,7 @@ class Life:
                 state="queued",
                 last_progress="queued for personal space",
                 last_reported_at=now_ts,
+                heartbeat_stale_seconds=600.0,
                 origin_chat=chat,
                 origin_place=room_audience,
                 add_intention_id=row["id"],
@@ -4508,11 +4509,12 @@ class Life:
                 except (TaskAuthError, OutboxTransitionError, ValueError):
                     pass
 
-    def _self_live_status_pulse(self) -> str:
+    def _self_live_status_pulse(self, *, room: str | None = None) -> str:
         """Zero-secret coarse live status pulse for `local_commons` room seats ONLY.
 
-        L4 Hard Invariant: reports only coarse counts + wait age + wall-clock HH:MM.
-        NEVER includes private chat titles, folder paths, approval targets/args, or private counts."""
+        L4 Hard Invariant: reports only coarse counts + wait age + pure-integer room task
+        counts + wall-clock HH:MM. NEVER includes private chat titles, folder paths,
+        approval targets/args, private task counts, or other-room names/titles/content."""
         now_ts = float(self.clock())
         active_private = sum(
             1
@@ -4540,11 +4542,81 @@ class Life:
             approval_part = f"pending_owner_approvals={pending_count} (oldest waiting {age_str})"
         else:
             approval_part = "pending_owner_approvals=0"
+        this_aud = f"room:{slugify_room(room)}" if str(room or "").strip() else ""
+        this_room_count = 0
+        other_rooms_count = 0
+        for row in self.task_board.list_rows(active_only=True):
+            if row.get("revoked"):
+                continue
+            aud = str(row.get("audience") or "")
+            if not aud.startswith("room:"):
+                continue
+            if this_aud and aud == this_aud:
+                this_room_count += 1
+            else:
+                other_rooms_count += 1
         as_of = time.strftime("%H:%M", time.localtime(now_ts))
         return (
             f"Self live status (host-maintained; read-only): "
-            f"{space_part} | {approval_part} | as_of={as_of}"
+            f"{space_part} | {approval_part} | "
+            f"room_tasks(this_room={this_room_count}, other_rooms={other_rooms_count}) | "
+            f"as_of={as_of}"
         )
+
+    def _inflight_room_handoffs_for(self, chat: str, *, limit: int = 8) -> list[dict]:
+        """Return currently in-flight `queued` private->room handoffs originating from `chat`
+        that have not yet emitted a `handoff_status` receipt (with cross-restart fallback)."""
+        src = str(chat or "").strip()
+        if not src or self._commons_room_of(src) is not None or self._is_shared_chat(src):
+            return []
+        resolved_aids = (
+            self.chats.resolved_handoff_action_ids(src)
+            if hasattr(self.chats, "resolved_handoff_action_ids")
+            else set()
+        )
+        items_by_aid: dict[str, dict] = {}
+        for aid, meta in list(self._pending_handoff_meta.items()):
+            if not isinstance(meta, dict) or meta.get("invalidated") is True:
+                continue
+            meta_src = str(meta.get("source_chat") or meta.get("origin_chat") or "").strip()
+            if meta_src != src or aid in resolved_aids:
+                continue
+            items_by_aid[aid] = {
+                "action_id": aid,
+                "room": str(meta.get("room") or "").strip().lstrip("#"),
+                "status": "queued",
+                "queued_at": float(meta.get("stamped_at") or 0.0),
+            }
+        try:
+            entries = self.experience.entries()
+        except Exception:
+            entries = []
+        for row in entries:
+            if row.get("kind") != "self_action":
+                continue
+            if str(row.get("chat") or "").strip() != src:
+                continue
+            if str(row.get("status") or "").strip() != "queued":
+                continue
+            if str(row.get("queued_receipt") or "").strip() != "queued_for_room_seat":
+                continue
+            aid = str(row.get("action_id") or "").strip()
+            if not aid or aid in resolved_aids or aid in items_by_aid:
+                continue
+            targs = row.get("tool_args") if isinstance(row.get("tool_args"), dict) else {}
+            room_slug = str(targs.get("room") or "").strip().lstrip("#")
+            if not room_slug:
+                trig = str(row.get("trigger") or "").strip()
+                if trig.startswith("commons.send(#") and trig.endswith(")"):
+                    room_slug = trig[len("commons.send(#"):-1].strip().lstrip("#")
+            items_by_aid[aid] = {
+                "action_id": aid,
+                "room": room_slug,
+                "status": "queued",
+                "queued_at": float(row.get("time") or 0.0),
+            }
+        ordered = sorted(items_by_aid.values(), key=lambda item: float(item.get("queued_at") or 0.0))
+        return ordered[-max(1, int(limit or 8)):]
 
     def intend(self, chat, request) -> dict:
         """Manage persistent multi-lifecycle intentions, open threads & incubating ideas:
@@ -5663,7 +5735,8 @@ class Life:
             session.approval_handler = self._session_approval(chat, row)
             session.has_out_of_band_title = lambda chat=chat: self._has_out_of_band_title(chat)
             session.verify_commons_owner_message = lambda msg_id, chat=chat: self._verify_commons_owner_message(chat, msg_id)
-            session.self_live_status = lambda: self._self_live_status_pulse()
+            session.self_live_status = lambda room=None: self._self_live_status_pulse(room=room)
+            session.inflight_room_handoffs = lambda chat=chat: self._inflight_room_handoffs_for(chat)
             session.clock = self.clock
             session.extras = {"state": lambda request=None, chat=chat: self.state_snapshot(chat),
                               "send": lambda request, chat=chat: self.send_message(chat, request),
@@ -8484,6 +8557,7 @@ class Life:
         source_chat: str | None = None,
         resolved_at: float | None = None,
         msg_id: str | None = None,
+        excerpt: str | None = None,
         target_room: str | None = None,
         original_room: str | None = None,
         reason: str | None = None,
@@ -8544,6 +8618,9 @@ class Life:
         clean_msg_id = str(msg_id or "").strip()
         if st == "delivered" and clean_msg_id:
             payload["msg_id"] = clean_msg_id
+        clean_excerpt = _clean_board_text(excerpt, 120) if (st == "delivered" and excerpt is not None and str(excerpt).strip()) else ""
+        if st == "delivered" and clean_excerpt:
+            payload["excerpt"] = clean_excerpt
         norm_target = slugify_room(str(target_room or "")) if str(target_room or "").strip() else ""
         norm_orig = slugify_room(orig_room) if orig_room else ""
         if norm_target and norm_orig and norm_target != norm_orig:
@@ -9225,6 +9302,7 @@ class Life:
                     source_chat=meta.get("source_chat") or meta.get("origin_chat"),
                     resolved_at=resolved_ts,
                     msg_id=msg_id or None,
+                    excerpt=str((msg or {}).get("text") or "").strip() or None,
                     target_room=slug,
                     original_room=meta.get("room"),
                 )

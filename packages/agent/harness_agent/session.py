@@ -962,6 +962,7 @@ class Session:
         self._pending_handoff_action_ids: list[str] = []
         self.verify_commons_owner_message = None
         self.self_live_status = self_live_status
+        self.inflight_room_handoffs = None
         self.clock = time.time
         self.experience = experience if experience is not None else (
             identity.experience(clock=self.clock) if hasattr(identity, "experience") else None
@@ -1859,23 +1860,49 @@ class Session:
                 pass
         if exp_trust == "local_commons" and callable(self.self_live_status):
             try:
-                pulse_line = str(self.self_live_status() or "").strip()
+                pulse_params = inspect.signature(self.self_live_status).parameters
+                pulse_raw = (
+                    self.self_live_status(room=self._commons_room_slug())
+                    if "room" in pulse_params
+                    else self.self_live_status()
+                )
+                pulse_line = str(pulse_raw or "").strip()
                 if pulse_line:
                     parts.append(pulse_line)
             except Exception:
                 pass
         self._pending_handoff_status_seq = None
-        if (
-            exp_trust == "private_owner"
-            and self.chats is not None
-            and hasattr(self.chats, "read_handoff_statuses")
-        ):
+        if exp_trust == "private_owner":
             try:
-                after_hs_seq = int(self.state.get("last_handoff_status_seq") or 0)
-                hs_rows = self.chats.read_handoff_statuses(self.id, after_seq=after_hs_seq, limit=8)
+                inflight_rows: list[dict] = []
+                if callable(self.inflight_room_handoffs):
+                    inflight_rows = list(self.inflight_room_handoffs() or ())
+                hs_rows: list[dict] = []
+                if self.chats is not None and hasattr(self.chats, "read_handoff_statuses"):
+                    after_hs_seq = int(self.state.get("last_handoff_status_seq") or 0)
+                    hs_rows = self.chats.read_handoff_statuses(self.id, after_seq=after_hs_seq, limit=8)
                 if hs_rows:
                     self._pending_handoff_status_seq = int(hs_rows[-1].get("seq") or 0)
+                if inflight_rows or hs_rows:
                     hs_lines = ["Recent room-handoff receipts (silent; no extra wake):"]
+                    resolved_in_batch = {
+                        str(rec.get("action_id") or "").strip()
+                        for rec in hs_rows
+                        if isinstance(rec, dict) and rec.get("action_id")
+                    }
+                    for item in inflight_rows[-8:]:
+                        if not isinstance(item, dict):
+                            continue
+                        aid = str(item.get("action_id") or "").strip()
+                        if not aid or aid in resolved_in_batch:
+                            continue
+                        room_slug = self._resolve_handoff_room(aid, item.get("room"))
+                        target_part = f"{aid} -> #{room_slug}" if room_slug else aid
+                        bits = [target_part, "queued"]
+                        queued_at = item.get("queued_at")
+                        if isinstance(queued_at, (int, float)) and not isinstance(queued_at, bool) and queued_at > 0:
+                            bits.append(f"at={time.strftime('%H:%M:%S', time.localtime(float(queued_at)))}")
+                        hs_lines.append(f"- [{' | '.join(bits)}]")
                     for rec in hs_rows:
                         aid = str(rec.get("action_id") or "").strip()
                         st = str(rec.get("status") or "").strip()
@@ -1887,6 +1914,11 @@ class Session:
                         msg_id = str(rec.get("msg_id") or "").strip()
                         if st == "delivered" and msg_id:
                             bits.append(f"msg_id={msg_id}")
+                        excerpt_txt = " ".join(str(rec.get("excerpt") or "").split()).strip()
+                        if st == "delivered" and excerpt_txt:
+                            if len(excerpt_txt) > 120:
+                                excerpt_txt = excerpt_txt[:119].rstrip() + "…"
+                            bits.append(f'excerpt="{excerpt_txt}"')
                         reason_txt = str(rec.get("reason") or "").strip()
                         if st == "invalidated" and reason_txt:
                             bits.append(f"reason={reason_txt}")

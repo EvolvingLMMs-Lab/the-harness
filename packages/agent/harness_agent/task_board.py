@@ -223,6 +223,10 @@ def _format_hms(ts: float) -> str:
     return time.strftime("%H:%M:%S", time.localtime(float(ts)))
 
 
+def _format_hm(ts: float) -> str:
+    return time.strftime("%H:%M", time.localtime(float(ts)))
+
+
 def _normalize_step_key(task_id: str, step_seq: int) -> tuple[str, int, str]:
     clean_tid = str(task_id or "").strip()
     if not clean_tid or not _TASK_ID_RE.fullmatch(clean_tid):
@@ -1181,7 +1185,7 @@ class TaskBoard:
             aud = str(row.get("audience") or "private")
             if not is_private and aud not in allowed_audiences:
                 continue
-            last_rep = float(row.get("last_reported_at") or row.get("updated_at") or 0.0)
+            last_rep = float(row.get("last_reported_at") or row.get("updated_at") or row.get("created_at") or 0.0)
             stale_sec = max(1.0, float(row.get("heartbeat_stale_seconds") or DEFAULT_HEARTBEAT_STALE_SECONDS))
             stale = bool(state in _ACTIVE_TASK_STATES and (cur_now - last_rep) > stale_sec)
             projected: dict[str, Any] = {
@@ -1196,7 +1200,9 @@ class TaskBoard:
                 "exit_code": row.get("exit_code"),
             }
             if stale:
-                projected["stale_note"] = f"最后一次上报于 {_format_hms(last_rep)}"
+                projected["stale_note"] = (
+                    f"status unknown; last updated {_format_hm(last_rep)} / 最后一次上报于 {_format_hms(last_rep)}"
+                )
             if is_private:
                 projected["audience"] = aud
                 projected["version"] = max(1, int(row.get("version") or 1))
@@ -1267,9 +1273,10 @@ class TaskBoard:
                 details.append(f"exit_code={item['exit_code']}")
             last_rep = float(item.get("last_reported_at") or 0.0)
             if item.get("heartbeat_stale"):
-                details.append(f"heartbeat_stale=true ({item.get('stale_note') or ('最后一次上报于 ' + _format_hms(last_rep))})")
+                fallback_stale = f"status unknown; last updated {_format_hm(last_rep)} / 最后一次上报于 {_format_hms(last_rep)}"
+                details.append(f"heartbeat_stale=true ({item.get('stale_note') or fallback_stale})")
             elif last_rep > 0:
-                details.append(f"last_reported={_format_hms(last_rep)}")
+                details.append(f"last_reported={_format_hm(last_rep)}")
             if is_private and item.get("unverified_steps"):
                 details.append(f"outcome_unverified={item['unverified_steps']}")
             if is_private and item.get("raw_evidence_ref"):

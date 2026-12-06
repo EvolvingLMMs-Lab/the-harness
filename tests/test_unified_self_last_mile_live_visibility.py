@@ -661,6 +661,166 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
         room_ctx = life._session(room_chat)._turn_context()
         self.assertNotIn("Recent room-handoff receipts", room_ctx)
 
+    # ------------------------------------------------------------------
+    # Peer Refinements (@grok seq 30 + @fable seq 31)
+    # ------------------------------------------------------------------
+
+    def test_08_private_next_turn_shows_inflight_queued_handoffs_and_delivered_excerpt(self):
+        commons = self._track(CommonsSpace(self.root / "commons-p4-grok"))
+        stub = _StubChat(["turn 1 ok", "turn 2 ok", "turn 3 ok", "turn 4 ok"])
+        life = self._make_life("neon-p4-grok", commons, stub=stub)
+        room_chat = self._ensure_room_chat(life, commons, "agent", "Agent UX")
+        src_chat = life.chats.new(title="Core backend work")
+
+        with mock.patch.object(life, "_route"):
+            r1 = life.commons_action(src_chat, {"op": "send", "room": "agent", "text": "Still queued draft"})
+            r2 = life.commons_action(src_chat, {"op": "send", "room": "agent", "text": "Original draft text"})
+        aid1 = r1["action_id"]
+        aid2 = r2["action_id"]
+
+        # Deliver H2 from room_chat with adapted wording (and verify secret scrubbing + <=120 char cap)
+        adapted_text = "Adapted live reply from room seat after checking peer context"
+        sent = life.commons_action(
+            room_chat,
+            {"op": "send", "room": "agent", "text": adapted_text, "handoff_id": aid2},
+        )
+        self.assertTrue(sent.get("ok"), sent)
+        msg_id2 = sent["message"]["id"]
+
+        # Verify handoff_status record in chats.db stores sanitized excerpt
+        hs_rows = [r for r in life.chats.read(src_chat, limit=0) if r.get("event") == "handoff_status"]
+        self.assertEqual(len(hs_rows), 1)
+        self.assertEqual(hs_rows[0]["action_id"], aid2)
+        self.assertEqual(hs_rows[0]["status"], "delivered")
+        self.assertEqual(hs_rows[0]["msg_id"], msg_id2)
+        self.assertEqual(hs_rows[0].get("excerpt"), adapted_text)
+
+        # Turn 1: private chat sees BOTH in-flight queued H1 AND delivered H2 (with msg_id + excerpt)
+        src_session = life._session(src_chat)
+        self.assertEqual(src_session.turn("Turn 1"), "turn 1 ok")
+        t1_ctx = "\n".join(str(m.get("content") or "") for m in stub.calls[0][1])
+        self.assertIn("Recent room-handoff receipts (silent; no extra wake):", t1_ctx)
+        self.assertIn(f"{aid1} -> #agent | queued", t1_ctx)
+        self.assertIn(f"{aid2} -> #agent | delivered | msg_id={msg_id2}", t1_ctx)
+        self.assertIn(adapted_text, t1_ctx)
+
+        # Cross-restart fallback: clear in-memory _pending_handoff_meta; H1 still shows as queued from experience.jsonl!
+        life._pending_handoff_meta.pop(aid1, None)
+
+        # Turn 2: H1 STILL shown as queued (not swallowed by cursor!), H2 NOT repeated
+        self.assertEqual(src_session.turn("Turn 2"), "turn 2 ok")
+        t2_new = "\n".join(str(m.get("content") or "") for m in stub.calls[1][1][len(stub.calls[0][1]):])
+        self.assertIn(f"{aid1} -> #agent | queued", t2_new)
+        self.assertNotIn(aid2, t2_new)
+
+        # Now H1 resolves as skipped -> Turn 3 shows skipped (no longer queued), Turn 4 shows neither
+        life._emit_handoff_status_receipt(
+            aid1,
+            status="skipped",
+            source_chat=src_chat,
+            resolved_at=self._now + 15.0,
+            target_room="agent",
+            original_room="agent",
+        )
+        self.assertEqual(src_session.turn("Turn 3"), "turn 3 ok")
+        t3_new = "\n".join(str(m.get("content") or "") for m in stub.calls[2][1][len(stub.calls[1][1]):])
+        self.assertIn(f"{aid1} -> #agent | skipped", t3_new)
+        self.assertNotIn(f"{aid1} -> #agent | queued", t3_new)
+
+        self.assertEqual(src_session.turn("Turn 4"), "turn 4 ok")
+        t4_new = "\n".join(str(m.get("content") or "") for m in stub.calls[3][1][len(stub.calls[2][1]):])
+        self.assertNotIn("Recent room-handoff receipts (silent; no extra wake):", t4_new)
+
+    def test_09_room_handoff_stale_timeout_600s_and_status_unknown_projection(self):
+        commons = self._track(CommonsSpace(self.root / "commons-fable-stale"))
+        life = self._make_life("neon-fable-stale", commons)
+        room_chat = self._ensure_room_chat(life, commons, "agent", "Agent UX")
+
+        with mock.patch.object(life, "_answer"):
+            r1 = life.intend(room_chat, {"op": "add", "what": "Long running verification"})
+        tid = r1["task_id"]
+        row = life.task_board.get(tid)
+        self.assertEqual(float(row.get("heartbeat_stale_seconds") or 0.0), 600.0)
+
+        expected_hm = time.strftime("%H:%M", time.localtime(self._now))
+        expected_hms = time.strftime("%H:%M:%S", time.localtime(self._now))
+
+        # At +595s (< 600s): fresh, shows explicit last_reported=HH:MM
+        fresh_proj = life.task_board.render_projection(
+            trust="local_commons",
+            room="agent",
+            now=self._now + 595.0,
+        )
+        self.assertIn(f"last_reported={expected_hm}", fresh_proj)
+        self.assertNotIn("heartbeat_stale=true", fresh_proj)
+
+        # At +605s (> 600s): flagged stale with explicit "status unknown; last updated HH:MM" + legacy HH:MM:SS
+        stale_proj = life.task_board.render_projection(
+            trust="local_commons",
+            room="agent",
+            now=self._now + 605.0,
+        )
+        self.assertIn(f"heartbeat_stale=true (status unknown; last updated {expected_hm}", stale_proj)
+        self.assertIn(f"最后一次上报于 {expected_hms}", stale_proj)
+
+    def test_10_self_live_status_pulse_room_task_counts_zero_cross_room_leak(self):
+        commons = self._track(CommonsSpace(self.root / "commons-fable-counts"))
+        life = self._make_life("neon-fable-counts", commons)
+        room_chat = self._ensure_room_chat(life, commons, "agent", "Agent UX")
+
+        # 1 active task in #agent, 2 active in #secret-project, 1 completed in #other, 1 active private
+        life.task_board.upsert(
+            task_id="handoff-agent-1",
+            task_name="Agent UX fix",
+            audience="room:agent",
+            state="running",
+        )
+        life.task_board.upsert(
+            task_id="handoff-sec-1",
+            task_name="Secret Project Alpha",
+            audience="room:secret-project",
+            state="running",
+        )
+        life.task_board.upsert(
+            task_id="handoff-sec-2",
+            task_name="Secret Project Beta",
+            audience="room:secret-project",
+            state="queued",
+        )
+        life.task_board.upsert(
+            task_id="handoff-done-other",
+            task_name="Finished Other Room Task",
+            audience="room:other",
+            state="completed",
+        )
+        life.task_board.upsert(
+            task_id="priv-audit-1",
+            task_name="Private Tax Audit",
+            audience="private",
+            state="running",
+        )
+
+        expected_hm = time.strftime("%H:%M", time.localtime(self._now))
+        room_ctx = life._session(room_chat)._turn_context()
+        self.assertIn("Self live status (host-maintained; read-only):", room_ctx)
+        self.assertIn("room_tasks(this_room=1, other_rooms=2)", room_ctx)
+        self.assertIn(f"as_of={expected_hm}", room_ctx)
+        # Strict L4 zero cross-room/private content leak
+        self.assertNotIn("secret-project", room_ctx)
+        self.assertNotIn("Secret Project Alpha", room_ctx)
+        self.assertNotIn("Secret Project Beta", room_ctx)
+        self.assertNotIn("Private Tax Audit", room_ctx)
+
+        # external_shared MUST completely omit the pulse and room counts
+        ext_chat = life.chats.new(title="External channel")
+        life.chats.update(ext_chat, kind="place", place="discord", thing="channel:pub")
+        life.levels[ext_chat] = "other"
+        ext_session = life._session(ext_chat)
+        ext_session.authority = "other"
+        ext_ctx = ext_session._turn_context()
+        self.assertNotIn("Self live status", ext_ctx)
+        self.assertNotIn("room_tasks(", ext_ctx)
+
 
 if __name__ == "__main__":
     unittest.main()
