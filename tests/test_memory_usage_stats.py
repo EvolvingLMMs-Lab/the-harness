@@ -87,6 +87,18 @@ class MemoryUsageRecordTests(unittest.TestCase):
         self.assertEqual(roomy[-2:], ["always in context, largest first:",
                                       "- tone [global] 5 chars, written ?, always in context"])
 
+    def test_always_hot_group_is_largest_first_within_the_remaining_limit(self):
+        rows = [{"key": f"note-{i}", "scope": "scoped", "file": f"n{i}.md", "text": "n" * 10} for i in range(2)]
+        rows += [{"key": "small", "scope": "private", "file": "s.md", "text": "s" * 50},
+                 {"key": "big", "scope": "private", "file": "b.md", "text": "b" * 400}]
+        usage = {"since": 0.0, "entries": {"b.md": {"last_used": 86400.0, "uses": 2}}}
+        def hot_keys(limit):
+            body = memory_full_table(rows, usage, 2 * 86400.0, limit=limit).splitlines()
+            start = body.index("always in context, largest first:")
+            return [ln.split()[1] for ln in body[start + 1:] if ln.startswith("- ")], body[-1]
+        self.assertEqual(hot_keys(20), (["big", "small"], "- small [global] 50 chars, written ?, always in context"))
+        self.assertEqual(hot_keys(3), (["big"], "... and 1 more"))
+
     def test_view_tells_unrecorded_from_idle(self):
         now = 10 * 86400.0
         row = {"file": "a.md", "updated": now - 3 * 86400.0}
