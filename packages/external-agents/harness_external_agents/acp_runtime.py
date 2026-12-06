@@ -43,6 +43,51 @@ _PERMISSIVE_ACP_MODES = frozenset({
 })
 
 
+def is_claude_agent(agent: str | None) -> bool:
+    """True when the ACP adapter identifier targets Claude Code."""
+    return "claude" in str(agent or "").lower()
+
+
+def claude_launch_model(agent: str | None, model: str | None) -> str | None:
+    """Return the explicit non-default model ID to pin via `ANTHROPIC_MODEL` for a
+    Claude Code ACP launch, or `None` when no override should be applied.
+
+    `@agentclientprotocol/claude-agent-acp` ranks `ANTHROPIC_MODEL > ~/.claude/settings.json
+    model > resumed transcript model` on `session/resume` and invokes `query.setModel(...)`
+    when `settings.model` is set. Pinning `ANTHROPIC_MODEL` for explicit non-default models
+    prevents a global `~/.claude/settings.json` default from forcing a transient `/model`
+    ping-pong on every idle-hibernate resume.
+    """
+    if not is_claude_agent(agent) or not isinstance(model, str):
+        return None
+    clean = model.strip()
+    if not clean or clean.lower() == "default":
+        return None
+    return clean
+
+
+def apply_claude_model_env(
+    agent: str | None,
+    env: dict[str, str] | None,
+    model: str | None,
+) -> dict[str, str] | None:
+    """Return a copy of `env` with `ANTHROPIC_MODEL` pinned for explicit non-default
+    Claude Code ACP launches without mutating the caller's dict.
+
+    When `env is None` and pinning applies, copies `os.environ` first so inherited
+    environment variables are preserved. Returns `env` (copied when not `None`) untouched
+    for non-Claude adapters or empty/`default` models.
+    """
+    out_env = dict(env) if env is not None else None
+    pinned = claude_launch_model(agent, model)
+    if pinned is None:
+        return out_env
+    if out_env is None:
+        out_env = dict(os.environ)
+    out_env["ANTHROPIC_MODEL"] = pinned
+    return out_env
+
+
 def flat_option_rows(option: dict | None) -> list[dict]:
     """Flatten ACP configOption choice dicts (handling both flat options and option groups)."""
     rows = [

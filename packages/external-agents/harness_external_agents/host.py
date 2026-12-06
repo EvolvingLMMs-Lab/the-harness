@@ -9,6 +9,7 @@ import shutil
 from harness.sdk import home
 
 from .acp import AcpSession, Peer
+from .acp_runtime import apply_claude_model_env
 from .codex_config import apply_codex_instructions_budget
 from . import registry
 from .project import Project
@@ -204,6 +205,7 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     argv, env = command(settings), environment(settings, noninteractive=not terminal)
     if not terminal:
         argv, env = apply_codex_instructions_budget(name, argv, env)
+        env = apply_claude_model_env(name, env, model)
     project = Project(cwd, isolation, directory.name)
     session = (TerminalSession(directory, name, project.cwd, argv, env) if terminal else
                AcpSession(directory, name, project.cwd, argv, model, effort, env, restore=restore))

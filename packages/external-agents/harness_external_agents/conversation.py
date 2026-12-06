@@ -39,6 +39,8 @@ from .acp import AcpError, format_acp_notice
 from .acp_runtime import (
     PEERS,
     SharedAcpPeer,
+    apply_claude_model_env,
+    claude_launch_model,
     configure_session,
     extract_context_window,
     extract_model_and_effort,
@@ -1138,17 +1140,24 @@ class AcpConversationRun:
         """Compute `SharedPeerPool` isolation key. Restricted sessions (`shared_room` or
         `authority == "other"`) ALWAYS receive a distinct `restricted:` scope key so they
         never share an ACP peer process with unrestricted private sessions. Codex sessions
-        also include their effective `project_doc_max_bytes` so pooled peers stay consistent
-        when the instructions budget changes."""
+        also include their effective `project_doc_max_bytes` and Claude sessions with an
+        explicit non-default model include `claude_model=...` so pooled peers stay isolated
+        across budget or model changes."""
         if self._is_restricted_session():
             base: str | None = f"restricted:{self.directory.resolve()}"
         elif bool(self._host_tools or self.workspace_tools or self.mcp_servers):
             base = str(self.directory.resolve())
         else:
             base = None
+        suffixes: list[str] = []
         budget = self._effective_codex_doc_max_bytes()
         if budget is not None:
-            suffix = f"codex_doc_max={budget}"
+            suffixes.append(f"codex_doc_max={budget}")
+        claude_model = claude_launch_model(self.agent, self.model)
+        if claude_model is not None:
+            suffixes.append(f"claude_model={claude_model}")
+        if suffixes:
+            suffix = ":".join(suffixes)
             return f"{base}:{suffix}" if base else suffix
         return base
 
@@ -1344,10 +1353,12 @@ class AcpConversationRun:
 
     def _prepare_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
         """Return `(argv, environment)` for spawning the ACP peer, applying restricted-room
-        lockdown when required and bridging Harness's `instructions.max_bytes` into Codex."""
+        lockdown when required, bridging Harness's `instructions.max_bytes` into Codex, and
+        pinning `ANTHROPIC_MODEL` for explicit non-default Claude Code models."""
         argv, env = self._prepare_restricted_peer_launch()
         if not self._is_restricted_session() and is_codex_agent(self.agent):
-            return apply_codex_instructions_budget(self.agent, argv, env, config=self.config)
+            argv, env = apply_codex_instructions_budget(self.agent, argv, env, config=self.config)
+        env = apply_claude_model_env(self.agent, env, self.model)
         return argv, env
 
     def _approve_connector_tool(self, server_id: str, tool: str, target: str) -> bool:
