@@ -1078,19 +1078,29 @@ def settings(server, body):
         value = body.get("value")
         if section == "spaces":
             place = key.removesuffix(".proactive")
-            if place not in {row["id"] for row in places_module.load(identity)}:
+            known_places = {row["id"] for row in places_module.load(identity)} | set(found.places.keys())
+            if place not in known_places:
                 raise Problem(f"no place {place!r} is connected to {identity.id}", "its places are listed by "
                               "the-harness agent about", code="no_place")
             if value not in (None, *places_module.PROACTIVE):
                 raise Problem(f"spaces.{place}.proactive is one of {', '.join(places_module.PROACTIVE)}",
                               f"not {value!r}", code="setting_value")
-            spaces = identity.settings_section("spaces")
-            spaces.setdefault(place, {})
-            if value is None:
-                spaces[place].pop("proactive", None)
+            if place == "commons" and hasattr(found, "sync_commons_proactive"):
+                found.sync_commons_proactive(value)
             else:
-                spaces[place]["proactive"] = value
-            identity.set_section("spaces", {name: row for name, row in spaces.items() if row})
+                spaces = identity.settings_section("spaces")
+                spaces.setdefault(place, {})
+                if value is None:
+                    spaces[place].pop("proactive", None)
+                else:
+                    spaces[place]["proactive"] = value
+                identity.set_section("spaces", {name: row for name, row in spaces.items() if row})
+                live_place = found.places.get(place)
+                if live_place is not None and isinstance(getattr(live_place, "row", None), dict):
+                    if value is None:
+                        live_place.row.pop("proactive", None)
+                    else:
+                        live_place.row["proactive"] = value
         else:
             prev_model = identity.model_entry() if (section, key) == ("agent", "model") else None
             try:
@@ -1123,10 +1133,14 @@ def settings(server, body):
     values["learning.mode"] = found.learning.mode()
     schema = {f"{section}.{key}": describe_setting(section, key, spec) for section, keys in settings_schema.items()
               for key, spec in keys.items() if spec.scope == "identity"}
+    spaces_map = {row["id"]: places_module.proactive(identity, row) for row in places_module.load(identity)}
+    for pid, pobj in found.places.items():
+        if pid not in spaces_map and isinstance(getattr(pobj, "row", None), dict):
+            spaces_map[pid] = places_module.proactive(identity, pobj.row)
     return {"identity": identity.id, "values": values, "own": identity.own(), "schema": schema,
             "agent": identity.settings(), "learning": {"mode": found.learning.mode(),
                                                         **identity.settings_section("learning")},
-            "spaces": {row["id"]: places_module.proactive(identity, row) for row in places_module.load(identity)}}
+            "spaces": spaces_map}
 
 
 def learned(server, body):

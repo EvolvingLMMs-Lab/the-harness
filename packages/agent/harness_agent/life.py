@@ -7890,16 +7890,23 @@ class Life:
         }
 
     COMMONS_POLICIES = ("do", "ask", "off")
+    _COMMONS_PROACTIVE_TO_POLICY = {"off": "off", "learn": "ask", "do": "do"}
 
     def commons_policy(self) -> str:
         """Return this identity's local Commons permission policy (`do` | `ask` | `off`)."""
         try:
             spaces_cfg = self.identity.settings_section("spaces") or {}
             entry = spaces_cfg.get("commons") if isinstance(spaces_cfg, dict) else None
-            val = str((entry or {}).get("policy") or (entry or {}).get("proactive") or "do").strip().lower()
+            if isinstance(entry, dict):
+                raw_pol = str(entry.get("policy") or "").strip().lower()
+                if raw_pol in self.COMMONS_POLICIES:
+                    return raw_pol
+                raw_pro = str(entry.get("proactive") or "").strip().lower()
+                if raw_pro in self._COMMONS_PROACTIVE_TO_POLICY:
+                    return self._COMMONS_PROACTIVE_TO_POLICY[raw_pro]
         except Exception:
-            val = "do"
-        return val if val in self.COMMONS_POLICIES else "do"
+            pass
+        return "do"
 
     def set_commons_policy(self, policy: str) -> str:
         """Persist this identity's local Commons permission policy (`do` | `ask` | `off`)."""
@@ -7917,6 +7924,67 @@ class Life:
             place_obj.row["proactive"] = entry["proactive"]
         return clean
 
+    def sync_commons_proactive(self, proactive_val: str | None) -> str:
+        """Synchronize `spaces.commons` when updated via `spaces.commons.proactive` or `place_policy`.
+
+        Keeps `policy` and `proactive` (plus the live `places['commons'].row`) as a single
+        consistent source of truth so clearing/changing `proactive` never leaves a stale
+        `policy='off'` blocking Commons actions."""
+        spaces_cfg = dict(self.identity.settings_section("spaces") or {})
+        entry = dict(spaces_cfg.get("commons") or {})
+        if proactive_val is None:
+            entry.pop("proactive", None)
+            entry.pop("policy", None)
+            live_pro = "do"
+        else:
+            clean_pro = str(proactive_val or "").strip().lower()
+            if clean_pro not in places_module.PROACTIVE:
+                raise ValueError(f"proactive policy must be one of {', '.join(places_module.PROACTIVE)}")
+            entry["proactive"] = clean_pro
+            entry["policy"] = self._COMMONS_PROACTIVE_TO_POLICY[clean_pro]
+            live_pro = clean_pro
+        if entry:
+            spaces_cfg["commons"] = entry
+        else:
+            spaces_cfg.pop("commons", None)
+        self.identity.set_section("spaces", {name: row for name, row in spaces_cfg.items() if row})
+        place_obj = self.places.get("commons")
+        if place_obj is not None and isinstance(getattr(place_obj, "row", None), dict):
+            place_obj.row["proactive"] = live_pro
+        return self.commons_policy()
+
+    def _has_owner_approved_pending_handoff(
+        self,
+        room_chat: str,
+        slug: str,
+        explicit_hid: str | None = None,
+    ) -> bool:
+        """Return True if `room_chat` has an active owner-approved Private->Room handoff for `slug`."""
+        clean_hid = str(explicit_hid or "").strip()
+        pending_ids = list(self._pending_room_handoffs.get(room_chat) or ())
+        if clean_hid:
+            if clean_hid in pending_ids:
+                meta = self._pending_handoff_meta.get(clean_hid)
+                if isinstance(meta, dict) and meta.get("owner_approved") is True and meta.get("room") == slug:
+                    return True
+        else:
+            for hid in pending_ids:
+                meta = self._pending_handoff_meta.get(hid)
+                if isinstance(meta, dict) and meta.get("owner_approved") is True and meta.get("room") == slug:
+                    return True
+        cur_job = self.current.get(room_chat)
+        if cur_job is not None:
+            for ev in cur_job.data.get("trigger_events") or ():
+                if not isinstance(ev, dict) or ev.get("kind") != "room.handoff":
+                    continue
+                data = ev.get("data") or {}
+                if data.get("owner_approved") is not True or data.get("room") != slug:
+                    continue
+                if clean_hid and str(data.get("handoff_action_id") or "").strip() != clean_hid:
+                    continue
+                return True
+        return False
+
     def _gate_commons_action(
         self,
         chat: str,
@@ -7925,22 +7993,53 @@ class Life:
         target: str,
         summary: str,
         detail: str = "",
+        room_slug: str | None = None,
+        explicit_hid: str | None = None,
     ) -> str | None:
         """Enforce `commons_policy` (`do` | `ask` | `off`) on mutating agent actions in Commons.
-        Returns None when permitted, or an objective error string when refused/declined."""
+        Returns None when permitted, or an objective error string when refused/declined.
+
+        - `policy == 'do'`: permitted immediately.
+        - `policy == 'off'`: blocks autonomous/non-owner turns; during a direct owner-directed
+          private turn (`levels[chat] == 'owner'`), asks one-shot owner approval instead of hard-failing.
+        - `policy == 'ask'`: routes through `self.approvals.ask`.
+        - A room seat delivering a Private->Room handoff that was already owner-approved is not
+          re-prompted or re-blocked."""
         policy = self.commons_policy()
         if policy == "do":
             return None
-        if policy == "off":
+        if (
+            op == "send"
+            and room_slug
+            and self._commons_room_of(chat) == room_slug
+            and self._has_owner_approved_pending_handoff(chat, room_slug, explicit_hid=explicit_hid)
+        ):
+            return None
+        is_owner_private = (
+            self.levels.get(chat) == "owner"
+            and self._is_verified_private_owner_audience(chat)
+        )
+        if policy == "off" and not is_owner_private:
             return "Commons actions are disabled by owner policy (commons policy is 'off')."
         eff = "send" if op in ("send", "react") else "change"
+        ask_chat = chat if is_owner_private else MAIN
+        ask_summary = (
+            f"{summary} (Commons policy is currently 'off')"
+            if policy == "off"
+            else summary
+        )
+        ask_title = (
+            {"en": f"Commons · {op} (policy off)", "zh": f"公共空间 · {op}（当前已禁言）"}
+            if policy == "off"
+            else f"Commons · {op}"
+        )
         decision, reason = self.approvals.ask(
-            MAIN,
-            summary,
+            ask_chat,
+            ask_summary,
             verb=f"commons.{op}",
             place="commons",
             effect=eff,
-            title=f"Commons · {op}",
+            title=ask_title,
             target=target,
             detail=detail[:400],
             authority=self.levels.get(chat, "own"),
@@ -9043,16 +9142,20 @@ class Life:
                 return {"error": f"a room window can only post in its own room (#{current_room}, not #{slug})"}
             if current_room is None and is_shared_caller:
                 return {"error": "shared or non-owner conversations cannot send into a Commons room"}
+            explicit_hid = req.get("handoff_id") or req.get("action_id")
+            pre_gate_policy = self.commons_policy()
             denied = self._gate_commons_action(
                 chat,
                 op="send",
                 target=f"#{slug}",
                 summary=f"Post message in Commons #{slug}",
                 detail=text,
+                room_slug=slug,
+                explicit_hid=explicit_hid,
             )
             if denied:
                 return {"error": denied}
-            explicit_hid = req.get("handoff_id") or req.get("action_id")
+            owner_approved_handoff = pre_gate_policy in ("ask", "off")
             guard_ctx, guard_err = self._prepare_task_commons_send(
                 req,
                 slug,
@@ -9160,6 +9263,7 @@ class Life:
                 "text": text,
                 "stamped_at": stamped_at,
                 "stamped_time": stamped_time,
+                **({"owner_approved": True} if owner_approved_handoff else {}),
                 **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                 **({"reply_to": reply_to} if reply_to else {}),
                 **({"idempotency_key": idem_key} if idem_key else {}),
@@ -9214,6 +9318,7 @@ class Life:
                     "source_chat": chat,
                     "stamped_at": stamped_at,
                     "stamped_time": stamped_time,
+                    **({"owner_approved": True} if owner_approved_handoff else {}),
                     **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                     **({"idempotency_key": idem_key} if idem_key else {}),
                     **({"task_id": guard_ctx["task_id"]} if guard_ctx.get("task_id") else {}),
@@ -9257,6 +9362,7 @@ class Life:
                 "delivery_status": "queued",
                 "stamped_at": stamped_at,
                 "stamped_time": stamped_time,
+                **({"owner_approved": True} if owner_approved_handoff else {}),
                 **({"result_summary": clean_res_summary} if clean_res_summary else {}),
                 "message": (
                     f"Handed off to your #{slug} room seat — it will read the latest room context "
@@ -9540,9 +9646,14 @@ class Life:
             )
             if state != "approved":
                 return {"approved": False, "state": state, "reason": why, "place": place_id, "proactive": current}
-        spaces = self.identity.settings_section("spaces")
-        spaces.setdefault(place_id, {})["proactive"] = wanted
-        self.identity.set_section("spaces", spaces)
+        if place_id == "commons":
+            self.sync_commons_proactive(wanted)
+        else:
+            spaces = self.identity.settings_section("spaces")
+            spaces.setdefault(place_id, {})["proactive"] = wanted
+            self.identity.set_section("spaces", spaces)
+            if isinstance(getattr(place_obj, "row", None), dict):
+                place_obj.row["proactive"] = wanted
         self.chats.record(chat, "policy", place=place_id, before=current, after=wanted)
         return {"ok": True, "place": place_id, "before": current, "proactive": wanted}
 
