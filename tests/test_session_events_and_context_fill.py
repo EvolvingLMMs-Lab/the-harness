@@ -912,7 +912,23 @@ class SessionEventsAndContextFillTests(unittest.TestCase):
             run._teardown(close_remote=False)
 
     def test_acp_session_resume_emits_model_changed_only_on_external_change(self):
+        from harness_external_agents.tool_bridge import HostToolServer
+
         sess = self._make_session("acp-resume-switch", native_agent=True)
+        cfg_default = SimpleNamespace(main={"agent": "claude-acp", "model": "default"}, runtime={})
+        # (a) Same remote model on resume -> NO event
+        pool_same, _ = self._make_fake_acp_pool(
+            session_id="sid-res",
+            resume_options=self._acp_config_options(model="opus", effort="high", context="200k"),
+        )
+        run_same = AcpConversationRun(
+            cfg_default, sess.run_dir, ["fake-acp"], cwd=self.root, peer_pool=pool_same
+        )
+        srv_hash = HostToolServer(run_same._merged_tools())
+        try:
+            baseline_tools_hash = srv_hash.schema_hash()
+        finally:
+            srv_hash.close()
         saved_restore = {
             "messages": [{"role": "user", "content": "hi"}],
             "turns": 1,
@@ -921,22 +937,14 @@ class SessionEventsAndContextFillTests(unittest.TestCase):
                 "id": "sid-res",
                 "cwd": str(self.root),
                 "window": 200_000,
+                "tools_hash": baseline_tools_hash,
                 "context_used": 150_000,
                 "observed_model": "opus",
                 "observed_effort": "high",
                 "cost": 0.1,
             },
         }
-
-        # (a) Same remote model on resume -> NO event
-        pool_same, _ = self._make_fake_acp_pool(
-            session_id="sid-res",
-            resume_options=self._acp_config_options(model="opus", effort="high", context="200k"),
-        )
-        cfg_default = SimpleNamespace(main={"agent": "claude-acp", "model": "default"}, runtime={})
-        run_same = AcpConversationRun(
-            cfg_default, sess.run_dir, ["fake-acp"], cwd=self.root, restore=saved_restore, peer_pool=pool_same
-        )
+        run_same._backend_session = dict(saved_restore["backend_session"])
         run_same.trace.subscribe(sess._on_trace)
         sess._task_run = run_same
         try:

@@ -1143,6 +1143,111 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
             srv_http.shutdown()
             srv_http.server_close()
 
+    def test_16_html_feed_replaces_single_snapshot_and_normalizes_legacy_rows(self):
+        from harness_agent.feeds import FeedWatch
+
+        now = [1_750_000_000.0]
+        pages = {
+            "html": b"<html><head><title>Godly</title></head><body><p>Hero v1</p></body></html>",
+            "rss": (
+                b"<?xml version='1.0'?><rss version='2.0'><channel><title>Lab RSS</title>"
+                b"<item><guid>r1</guid><title>Post 1</title><link>http://example.test/1</link><description>One</description></item>"
+                b"</channel></rss>"
+            ),
+        }
+
+        def _fetch(url: str) -> tuple[bytes, str]:
+            if url.endswith("/rss"):
+                return pages["rss"], "application/rss+xml"
+            return pages["html"], "text/html"
+
+        store_dir = Path(self.tmp.name) / "feeds_html_single"
+        watch = FeedWatch(store_dir, clock=lambda: now[0], fetcher=_fetch, scope="shared")
+
+        sub_html = watch.subscribe("http://example.test/godly", interval_seconds=60)
+        sub_rss = watch.subscribe("http://example.test/rss", interval_seconds=60)
+        html_fid = sub_html["subscribed"]["id"]
+        rss_fid = sub_rss["subscribed"]["id"]
+
+        self.assertEqual(sub_html["subscribed"]["source_type"], "html")
+        self.assertEqual(sub_html["subscribed"]["item_count"], 1)
+
+        # HTML page changes 3 times -> each change emits 1 delta, while stored items stay strictly 1 (latest in-place).
+        for idx, body in enumerate(("Hero v2", "Hero v3", "Hero v4"), start=1):
+            now[0] += 120.0
+            pages["html"] = f"<html><head><title>Godly</title></head><body><p>{body}</p></body></html>".encode("utf-8")
+            deltas = watch.poll(html_fid, force=True)
+            self.assertEqual(len(deltas), 1)
+            self.assertIn(body, deltas[0]["summary"])
+            self.assertEqual(deltas[0]["source_type"], "html")
+
+            by_id = {f["id"]: f for f in watch.list()}
+            self.assertEqual(by_id[html_fid]["item_count"], 1)
+            self.assertIn(body, by_id[html_fid]["latest"]["summary"])
+            html_items = watch.read_items(html_fid, limit=20)
+            self.assertEqual(len(html_items), 1)
+            self.assertIn(body, html_items[0]["summary"])
+
+            # Meanwhile RSS continues accumulating distinct items up to MAX_ITEMS_PER_FEED.
+            rss_entries = "".join(
+                f"<item><guid>r{n}</guid><title>Post {n}</title><link>http://example.test/{n}</link><description>Body {n}</description></item>"
+                for n in range(1, idx + 2)
+            )
+            pages["rss"] = f"<?xml version='1.0'?><rss version='2.0'><channel><title>Lab RSS</title>{rss_entries}</channel></rss>".encode("utf-8")
+            rss_deltas = watch.poll(rss_fid, force=True)
+            self.assertEqual(len(rss_deltas), 1)
+
+        # Mixed feed_items never stacks duplicate HTML snapshots; RSS has all 4 items.
+        mixed = watch.read_items(limit=20)
+        self.assertEqual(sum(1 for it in mixed if it["feed_id"] == html_fid), 1)
+        self.assertEqual(sum(1 for it in mixed if it["feed_id"] == rss_fid), 4)
+
+        # Persisted feeds.json also keeps only 1 HTML snapshot and 4 RSS items after reload.
+        reloaded = FeedWatch(store_dir, clock=lambda: now[0], fetcher=_fetch, scope="shared")
+        reloaded_by_id = {f["id"]: f for f in reloaded.list()}
+        self.assertEqual(reloaded_by_id[html_fid]["item_count"], 1)
+        self.assertIn("Hero v4", reloaded_by_id[html_fid]["latest"]["summary"])
+        self.assertEqual(reloaded_by_id[rss_fid]["item_count"], 4)
+
+        # Legacy feeds.json with 5 pre-existing HTML snapshots normalizes cleanly on load/list/read.
+        legacy_dir = Path(self.tmp.name) / "feeds_html_legacy_multi"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "feeds.json").write_text(json.dumps({
+            "feeds": [
+                {
+                    "id": "f_explicit_html",
+                    "url": "http://legacy.test/godly",
+                    "title": "Godly",
+                    "source_type": "html",
+                    "items": [
+                        {"id": f"page-{i}", "title": "Godly", "link": "http://legacy.test/godly", "summary": f"Snap {i}", "seen_at": 100.0 + i * 10.0}
+                        for i in (3, 5, 1, 4, 2)
+                    ],
+                },
+                {
+                    "id": "f_inferred_html",
+                    "url": "http://legacy.test/inferred",
+                    "title": "Inferred",
+                    "items": [
+                        {"id": f"page-a{i}", "title": "Inferred", "link": "http://legacy.test/inferred", "summary": f"Old {i}", "seen_at": 500.0 - i * 10.0}
+                        for i in range(5)
+                    ],
+                },
+            ]
+        }), encoding="utf-8")
+
+        legacy_watch = FeedWatch(legacy_dir, clock=lambda: now[0], fetcher=_fetch, scope="shared")
+        leg_by_id = {f["id"]: f for f in legacy_watch.list()}
+        self.assertEqual(leg_by_id["f_explicit_html"]["item_count"], 1)
+        self.assertEqual(leg_by_id["f_explicit_html"]["latest"]["id"], "page-5")
+        self.assertEqual(leg_by_id["f_inferred_html"]["source_type"], "html")
+        self.assertEqual(leg_by_id["f_inferred_html"]["item_count"], 1)
+        self.assertEqual(leg_by_id["f_inferred_html"]["latest"]["id"], "page-a0")
+
+        leg_mixed = legacy_watch.read_items(limit=20)
+        self.assertEqual(len(leg_mixed), 2)
+        self.assertEqual({it["id"] for it in leg_mixed}, {"page-5", "page-a0"})
+
 
 if __name__ == "__main__":
     import unittest

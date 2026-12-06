@@ -448,6 +448,7 @@ class AcpConversationRun:
         self.workspace_tools: dict[str, Any] = {}
         self.workspace_note = ""
         self._tool_server: HostToolServer | None = None
+        self._tools_schema_hash: str | None = None
         self._connector_bridge: ConnectorBridgeServer | None = None
         self._session_options: list[dict] = []
         self._session_modes: dict[str, Any] = {}
@@ -481,6 +482,22 @@ class AcpConversationRun:
             self._host_tools = dict(value) if isinstance(value, dict) else {}
             if self._tool_server is not None:
                 self._tool_server.set_tools(self._merged_tools())
+
+    @property
+    def tools_schema_hash(self) -> str | None:
+        """Schema hash of the MCP host tools bound to the currently open ACP session."""
+        with self._lock:
+            return self._tools_schema_hash
+
+    def tools_schema_changed(self) -> bool:
+        """True when the live `HostToolServer` tool schema differs from the schema bound to
+        the currently open ACP session (meaning the adapter's cached `tools/list` is stale)."""
+        with self._lock:
+            server = self._tool_server
+            opened_hash = self._tools_schema_hash
+        if server is None or not opened_hash:
+            return False
+        return server.schema_hash() != opened_hash
 
     def _end_turn_silent(self, reason: str = "") -> dict[str, Any]:
         """End the current turn silently without sending a visible reply to the user."""
@@ -545,6 +562,7 @@ class AcpConversationRun:
                 "id": self._session_id,
                 "cwd": str(self.cwd),
                 "window": self._window,
+                **({"tools_hash": self._tools_schema_hash} if self._tools_schema_hash else {}),
                 **({"context_used": self._context_used} if self._context_used is not None else {}),
                 **({"observed_model": self._observed_model} if self._observed_model else {}),
                 **({"observed_effort": self._observed_effort} if self._observed_effort else {}),
@@ -1404,6 +1422,7 @@ class AcpConversationRun:
             on_call=self._on_host_tool_call,
             bridge_file=self.directory / "host-bridge.json",
         )
+        current_tools_hash = self._tool_server.schema_hash()
         has_connector = bool(not self._is_restricted_session() and self.mcp_servers)
         scope_key = self._compute_peer_scope_key()
         self._peer_scope_key = scope_key
@@ -1466,6 +1485,7 @@ class AcpConversationRun:
             and isinstance(saved_sid, str)
             and saved_sid
             and str(saved_meta.get("cwd") or str(self.cwd)) == str(self.cwd)
+            and saved_meta.get("tools_hash") == current_tools_hash
             and method is not None
         ):
             self._replaying = True
@@ -1627,6 +1647,8 @@ class AcpConversationRun:
             self.trace.emit("model_changed", **resumed_change_payload)
 
         self._resumed_remote = resumed
+        with self._lock:
+            self._tools_schema_hash = current_tools_hash
         self._save()
         return resumed, peer
 
@@ -2346,6 +2368,8 @@ class AcpConversationRun:
         self._turn_clock_sent = ""
         if summary:
             self.messages = [{"role": "assistant", "content": f"Compacted summary:\n{summary}"}]
+        with self._lock:
+            self._tools_schema_hash = self._tool_server.schema_hash() if self._tool_server is not None else None
         self._save()
 
     def _compact_limit(self) -> int:
@@ -2484,6 +2508,7 @@ class AcpConversationRun:
             shared, sid = self._shared_peer, self._session_id
             self._session_id = None
             self._backend_session = None
+            self._tools_schema_hash = None
             self._context_used = None
             self._compaction_baseline_used = None
             self._compaction_baseline_session_id = None

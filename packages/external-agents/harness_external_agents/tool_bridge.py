@@ -8,6 +8,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import inspect
@@ -412,6 +413,12 @@ class HostToolServer:
     def set_tools(self, host_tools: dict | None) -> None:
         with self._lock:
             self._tools = _flatten_tools(host_tools)
+
+    def schema_hash(self) -> str:
+        """Return a deterministic 16-char SHA-256 hex digest of the current MCP tool descriptors."""
+        ordered = sorted(self.list_descriptors(), key=lambda d: str(d.get("name") or ""))
+        payload = json.dumps(ordered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def list_descriptors(self) -> list[dict[str, Any]]:
         """Return MCP tool descriptors guaranteed to stay within both `max_tool_schema_bytes`

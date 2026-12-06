@@ -67,6 +67,32 @@ def _infer_source_type(row: dict[str, Any]) -> str | None:
     return None
 
 
+def _normalize_row_items(row: dict[str, Any]) -> bool:
+    """Ensure webpage-fallback (`html`) rows keep at most their single latest snapshot."""
+    if _infer_source_type(row) != "html":
+        return False
+    raw_items = row.get("items")
+    if not isinstance(raw_items, list) or len(raw_items) <= 1:
+        return False
+    dict_items = [it for it in raw_items if isinstance(it, dict)]
+    if not dict_items:
+        row["items"] = []
+        return True
+    ordered = sorted(dict_items, key=lambda it: -float(it.get("seen_at") or 0.0))
+    row["items"] = [ordered[0]]
+    return True
+
+
+def _row_items(row: dict[str, Any]) -> list[dict[str, Any]]:
+    items = row.get("items")
+    if not isinstance(items, list):
+        return []
+    if _infer_source_type(row) == "html" and len(items) > 1:
+        _normalize_row_items(row)
+        items = row.get("items") or []
+    return items
+
+
 def parse_feed_payload_with_type(
     raw_bytes: bytes,
     url: str,
@@ -234,6 +260,9 @@ class FeedWatch:
         raw = read(self.path, {"feeds": []})
         if not isinstance(raw, dict) or not isinstance(raw.get("feeds"), list):
             return {"feeds": []}
+        for row in raw["feeds"]:
+            if isinstance(row, dict):
+                _normalize_row_items(row)
         return raw
 
     def _save(self) -> None:
@@ -254,6 +283,7 @@ class FeedWatch:
         with self._lock:
             out = []
             for f in self._data.get("feeds") or []:
+                items = _row_items(f)
                 out.append({
                     "id": f["id"],
                     "url": f["url"],
@@ -265,8 +295,8 @@ class FeedWatch:
                     "created": f.get("created"),
                     "last_checked": f.get("last_checked"),
                     "last_error": f.get("last_error"),
-                    "item_count": len(f.get("items") or ()),
-                    "latest": (f.get("items") or [None])[0],
+                    "item_count": len(items),
+                    "latest": items[0] if items else None,
                 })
             return out
 
@@ -337,7 +367,7 @@ class FeedWatch:
                 if feed_id and f.get("id") != feed_id:
                     continue
                 stype = _infer_source_type(f)
-                for item in f.get("items") or []:
+                for item in _row_items(f):
                     rows.append({
                         **item,
                         "feed_id": f["id"],
@@ -349,6 +379,7 @@ class FeedWatch:
             return rows[: max(1, int(limit or 20))]
 
     def _public_feed(self, f: dict[str, Any]) -> dict[str, Any]:
+        items = _row_items(f)
         return {
             "id": f["id"],
             "url": f["url"],
@@ -359,7 +390,7 @@ class FeedWatch:
             "interval_seconds": float(f.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS),
             "last_checked": f.get("last_checked"),
             "last_error": f.get("last_error"),
-            "item_count": len(f.get("items") or ()),
+            "item_count": len(items),
         }
 
     def _poll_one(self, feed_id: str, *, seed_only: bool = False) -> list[dict[str, Any]]:
@@ -417,7 +448,12 @@ class FeedWatch:
                         **stamped,
                     })
             if new_entries:
-                row["items"] = (new_entries + existing_items)[:MAX_ITEMS_PER_FEED]
+                if resolved_stype == "html":
+                    row["items"] = new_entries[:1]
+                else:
+                    row["items"] = (new_entries + existing_items)[:MAX_ITEMS_PER_FEED]
+            elif resolved_stype == "html":
+                _normalize_row_items(row)
             row["seen_ids"] = seen[-MAX_SEEN_IDS:]
             row["last_checked"] = now_ts
             row["last_error"] = None

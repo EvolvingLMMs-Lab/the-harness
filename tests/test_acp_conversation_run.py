@@ -1403,6 +1403,161 @@ class AcpConversationRunTests(unittest.TestCase):
             run.close()
             t.join(timeout=5)
 
+    def test_acp_tools_schema_hash_resumes_when_unchanged_and_refreshes_on_change(self):
+        """ACP sessions resume via `session/resume` only when `tools_hash` matches; schema
+        upgrades or legacy pre-hash sessions open a fresh `session/new` carrying conversation
+        continuity so adapters re-query `tools/list`, and warm Session runs recycle on drift."""
+        from harness_agent.chats import Chats
+        from harness_agent.session import Session
+        from harness_agent.state import Identity
+
+        project_dir = self.root / "proj-tools-hash"
+        project_dir.mkdir()
+        run_dir = self.root / "run-tools-hash"
+
+        def _make_commons_tool(ops: list[str], *, include_feed_id: bool = False):
+            def _commons(**kwargs):
+                return {"ok": True, "kwargs": kwargs}
+
+            props = {"op": {"type": "string", "enum": list(ops)}}
+            if include_feed_id:
+                props["feed_id"] = {"type": "string"}
+            _commons._mcp_description = "Local Commons rooms and feeds."
+            _commons._mcp_schema = {
+                "type": "object",
+                "properties": props,
+                "required": ["op"],
+                "additionalProperties": False,
+            }
+            return _commons
+
+        tools_v1 = {"life": {"commons": _make_commons_tool(["rooms", "send"])}}
+        tools_v2 = {"life": {"commons": _make_commons_tool(["rooms", "send", "feeds", "feed_items"], include_feed_id=True)}}
+
+        def _run_one(restore, host_tools, msg):
+            r = AcpConversationRun(
+                _DummyConfig(),
+                run_dir,
+                [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+                cwd=project_dir,
+                restore=restore,
+                peer_pool=self.pool,
+            )
+            r.host_tools = host_tools
+            done_ev = threading.Event()
+            out = []
+            r.on_turn_done = lambda reason, res: (out.append((reason, res)), done_ev.set())
+            th = self._start_run(r)
+            try:
+                r.send_message(msg)
+                self.assertTrue(done_ev.wait(timeout=15), f"turn timed out: {r.summary}")
+            finally:
+                r.close()
+                th.join(timeout=5)
+            saved = json.loads((run_dir / "conversation.json").read_text(encoding="utf-8"))
+            return out, saved
+
+        # 1. Initial run persists 16-char tools_hash in backend_session.
+        out1, saved1 = _run_one(None, tools_v1, "turn 1")
+        self.assertEqual(out1, [("reply", "reply:sess-1")])
+        hash_v1 = saved1["backend_session"].get("tools_hash")
+        self.assertRegex(str(hash_v1 or ""), r"^[0-9a-f]{16}$")
+
+        # 2. Restart with identical schema -> resumes cleanly via session/resume (NO second session/new).
+        out2, saved2 = _run_one(saved1, tools_v1, "turn 2")
+        self.assertEqual(out2, [("reply", "reply:sess-1")])
+        self.assertEqual(saved2["backend_session"].get("tools_hash"), hash_v1)
+        events = self._events()
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/resume"), 1)
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/new"), 1)
+
+        # 3. Restart after schema upgrade (v1 -> v2) -> skips session/resume, opens fresh session/new
+        #    carrying `[Earlier conversation reference]`, and persists new tools_hash.
+        out3, saved3 = _run_one(saved2, tools_v2, "turn 3 upgraded")
+        self.assertEqual(out3[0][0], "reply")
+        hash_v2 = saved3["backend_session"].get("tools_hash")
+        self.assertRegex(str(hash_v2 or ""), r"^[0-9a-f]{16}$")
+        self.assertNotEqual(hash_v2, hash_v1)
+        events = self._events()
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/resume"), 1)
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/new"), 2)
+        prompt_v2 = [e for e in events if e.get("method") == "session/prompt"][-1]
+        prompt_v2_text = "\n".join(b.get("text", "") for b in prompt_v2["params"]["prompt"] if b.get("type") == "text")
+        self.assertIn("[Earlier conversation reference]", prompt_v2_text)
+
+        # 4. Subsequent restart with matching v2 schema -> resumes cleanly via session/resume.
+        out4, _saved4 = _run_one(saved3, tools_v2, "turn 4")
+        self.assertEqual(out4[0][0], "reply")
+        events = self._events()
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/resume"), 2)
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/new"), 2)
+
+        # 5. Legacy pre-fix backend_session without `tools_hash` -> refreshes ONCE via session/new,
+        #    saves `tools_hash`, and resumes normally on the next wake.
+        legacy_saved = json.loads(json.dumps(saved3))
+        legacy_saved["backend_session"].pop("tools_hash", None)
+        out5, saved5 = _run_one(legacy_saved, tools_v2, "turn 5 legacy refresh")
+        self.assertEqual(out5[0][0], "reply")
+        self.assertEqual(saved5["backend_session"].get("tools_hash"), hash_v2)
+        events = self._events()
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/new"), 3)
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/resume"), 2)
+        prompt_v5 = [e for e in events if e.get("method") == "session/prompt"][-1]
+        prompt_v5_text = "\n".join(b.get("text", "") for b in prompt_v5["params"]["prompt"] if b.get("type") == "text")
+        self.assertIn("[Earlier conversation reference]", prompt_v5_text)
+
+        out6, _saved6 = _run_one(saved5, tools_v2, "turn 6 after legacy refresh")
+        self.assertEqual(out6[0][0], "reply")
+        events = self._events()
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/resume"), 3)
+        self.assertEqual(sum(1 for e in events if e.get("method") == "session/new"), 3)
+
+        # 6. Warm in-memory Session._ensure_run() recycles live ACP run when host tool schema drifts.
+        self.log_path.unlink(missing_ok=True)
+        env_home = str(self.root / "home-warm-schema")
+        with mock.patch.dict("os.environ", {"HARNESS_HOME": env_home, "HARNESS_DATA": env_home}):
+            identity = Identity("warm-schema", create=True)
+            chats = Chats(identity)
+            created_runs: list[AcpConversationRun] = []
+
+            def runner_factory(rdir, *, restore=None, chat=None, account=None, authority="owner"):
+                r = AcpConversationRun(
+                    _DummyConfig(),
+                    rdir,
+                    [sys.executable, str(self.stub), str(self.log_path), str(self.behavior_path)],
+                    cwd=project_dir,
+                    restore=restore,
+                    authority=authority,
+                    peer_pool=self.pool,
+                )
+                created_runs.append(r)
+                return r, (lambda: None), (lambda: None)
+
+            class _DummyModel:
+                model = "default"
+                images = False
+
+            sess = Session(identity, _DummyModel(), session="main", chats=chats, runner_factory=runner_factory)
+            active_tools = [tools_v1]
+            sess._host_tools = lambda _run: active_tools[0]
+            try:
+                self.assertEqual(sess.turn("warm 1"), "reply:sess-1")
+                self.assertEqual(len(created_runs), 1)
+                # Unchanged schema -> stays warm on the same run & ACP session!
+                self.assertEqual(sess.turn("warm 2"), "reply:sess-1")
+                self.assertEqual(len(created_runs), 1)
+                # Upgraded schema -> recycles warm run and opens fresh session/new (never resumes stale session)!
+                active_tools[0] = tools_v2
+                self.assertTrue(str(sess.turn("warm 3 upgraded")).startswith("reply:"))
+                self.assertEqual(len(created_runs), 2)
+                self.assertEqual(created_runs[1].tools_schema_hash, hash_v2)
+                warm_events = self._events()
+                self.assertEqual(sum(1 for e in warm_events if e.get("method") == "session/new"), 2)
+                self.assertEqual(sum(1 for e in warm_events if e.get("method") == "session/resume"), 0)
+            finally:
+                sess.close()
+                chats.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2453,13 +2453,19 @@ class Session:
                     and self._task_run.status not in ("FINISHED", "ERROR")):
                 # An external ACP session booted under `authority == "other"` cached a restricted
                 # MCP `tools/list` (missing `life__history`, etc.). Recycle cleanly when upgrading
-                # to an owner turn so the model receives the full tool descriptors; peer-to-peer
+                # to an owner turn or when the exposed host-tool schema hash drifted; peer-to-peer
                 # turns and owner->other downgrades stay warm (call-time & permission gates enforce
                 # the restriction immediately).
+                prev_authority = getattr(self._task_run, "authority", None)
+                is_downgrade = (
+                    not self._is_shared_room()
+                    and prev_authority != "other"
+                    and self.authority == "other"
+                )
                 needs_mcp_upgrade = (
                     bool(getattr(self._task_run, "native_agent", False))
                     and not self._is_shared_room()
-                    and getattr(self._task_run, "authority", None) == "other"
+                    and prev_authority == "other"
                     and self.authority != "other"
                 )
                 if not needs_mcp_upgrade:
@@ -2471,7 +2477,14 @@ class Session:
                     self._task_run.is_worker = self._is_worker()
                     self._task_run.allow_native_python = not in_shared
                     self._task_run.host_tools = self._host_tools(self._task_run)
-                    return self._task_run
+                    schema_drifted = (
+                        bool(getattr(self._task_run, "native_agent", False))
+                        and not is_downgrade
+                        and callable(getattr(self._task_run, "tools_schema_changed", None))
+                        and bool(self._task_run.tools_schema_changed())
+                    )
+                    if not schema_drifted:
+                        return self._task_run
                 old_run = self._task_run
                 old_thread = self._task_thread
                 self._task_run = None
