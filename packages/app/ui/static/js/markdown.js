@@ -1,12 +1,13 @@
 // Single pure Markdown + offline KaTeX math rendering pipeline (`renderMarkdown(raw)`).
 // Exports both `renderMarkdown` and `markdown` (alias) so every surface shares one pipeline:
-//   1. Skip fenced and inline code spans; extract $$...$$, \[...\], $...$, \(...\) using
-//      Pandoc-style left/right $ boundaries and per-call random nonces while preserving
-//      blockquote (`> `) and list (`- `, `1. `) structure.
-//   2. Render Markdown natively via ESM Marked (with highlight.js + code header/copy +
-//      clickable file paths + scrollable table wrapper; decoding Marked v18 pre-escaped codespans).
-//   3. Restore math placeholders with offline vendored KaTeX (`throwOnError: false`, `trust: false`)
-//      wrapped in horizontally scrollable `.math-block` containers for display math.
+//   1. Render Markdown natively via ESM Marked v18 with native block & inline KaTeX tokenizer
+//      extensions (`$$...$$`, `\[...\]`, `$...$`, `\(...\)`) and `emStrongMask` hook.
+//      Because GFM block/table parsing runs before inline tokenization, math delimiters never
+//      cross table cell boundaries (`|`), break blockquotes/lists, or collide with code spans.
+//   2. Render matched math tokens with offline vendored KaTeX (`throwOnError: false`, `trust: false`)
+//      wrapped in horizontally scrollable `.math-block` containers for display math or `.math-inline`.
+//   3. Highlight code blocks with highlight.js + header/copy button, wire clickable file paths,
+//      wrap tables in `.tbl`, and decode Marked v18 pre-escaped codespans.
 //   4. Sanitize final HTML via ESM DOMPurify when DOM is available, preserving KaTeX HTML/MathML/SVG
 //      and code-block copy buttons while stripping XSS.
 import { Marked } from '../vendor/marked.js'
@@ -70,173 +71,171 @@ function isSpace(ch) {
     return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
 }
 
-function makeNonce() {
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-        const bytes = new Uint8Array(6)
-        crypto.getRandomValues(bytes)
-        return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('')
+function findUnescapedClose(src, from, closeStr) {
+    const limit = src.length - closeStr.length
+    for (let k = from; k <= limit; k++) {
+        if (src.startsWith(closeStr, k) && !isEscaped(src, k)) return k
     }
-    return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6)
+    return -1
 }
 
-function currentLinePrefix(out) {
-    const nl = out.lastIndexOf('\n')
-    return nl === -1 ? out : out.slice(nl + 1)
+function matchBlockMath(src) {
+    let lead = 0
+    while (lead < 3 && lead < src.length && src[lead] === ' ') lead++
+    let closeStr = ''
+    if (src[lead] === '$' && src[lead + 1] === '$') closeStr = '$$'
+    else if (src[lead] === '\\' && src[lead + 1] === '[') closeStr = '\\]'
+    else return null
+
+    const found = findUnescapedClose(src, lead + 2, closeStr)
+    if (found === -1) return null
+
+    const after = src.slice(found + 2)
+    const trail = after.match(/^[ \t]*(?:\n+|$)/)
+    if (!trail) return null
+
+    const tex = src.slice(lead + 2, found).trim()
+    if (!tex) return null
+    return { raw: src.slice(0, found + 2 + trail[0].length), tex }
 }
 
-function cleanDisplayInner(inner, linePrefix) {
-    const bq = linePrefix.match(/^(\s*(?:>\s*)+)/)
-    if (!bq) return inner.trim()
-    return inner.split('\n').map((ln) => ln.replace(/^\s*(?:>\s*)+/, '')).join('\n').trim()
-}
+function matchInlineDollar(src, start, prevCh) {
+    if (src[start] !== '$' || src[start + 1] === '$' || start + 1 >= src.length) return null
+    if (isSpace(src[start + 1]) || /[A-Za-z0-9_]/.test(prevCh)) return null
 
-function extractMath(raw) {
-    const src = String(raw ?? '').replace(/\r\n?/g, '\n')
-    const blocks = []
-    const nonce = makeNonce()
-    const tokenOf = (idx, display) => (display ? `HMATHB${nonce}I${idx}E` : `HMATHI${nonce}I${idx}E`)
-    const pushMath = (tex, display) => {
-        const idx = blocks.length
-        blocks.push({ tex, display })
-        return tokenOf(idx, display)
+    const n = src.length
+    for (let k = start + 1; k < n; k++) {
+        if (src[k] === '\n' && src[k + 1] === '\n') break
+        if (src[k] === '`' && !isEscaped(src, k)) break
+        if (src[k] === '$' && !isEscaped(src, k)) {
+            if (src[k + 1] === '$') break
+            const prev = src[k - 1]
+            const next = src[k + 1] || ''
+            if (!isSpace(prev) && !/[A-Za-z0-9_]/.test(next)) {
+                const tex = src.slice(start + 1, k).trim()
+                return tex ? { end: k + 1, tex } : null
+            }
+            break
+        }
     }
+    return null
+}
 
+function maskMathForEmStrong(src) {
+    if (!src || !src.includes('$')) return src
+    const n = src.length
     let out = ''
     let i = 0
-    let atLineStart = true
-    const n = src.length
-
     while (i < n) {
-        if (atLineStart) {
-            let j = i
-            while (j < n && (src[j] === ' ' || src[j] === '\t')) j++
-            const ch = src[j]
-            if (ch === '`' || ch === '~') {
-                let k = j
-                while (k < n && src[k] === ch) k++
-                const fenceLen = k - j
-                if (fenceLen >= 3) {
-                    const nl = src.indexOf('\n', k)
-                    if (nl === -1) { out += src.slice(i); break }
-                    let pos = nl + 1
-                    let closed = false
-                    while (pos < n) {
-                        const lineEnd = src.indexOf('\n', pos)
-                        const end = lineEnd === -1 ? n : lineEnd
-                        const trimmed = src.slice(pos, end).trim()
-                        if (trimmed.length >= fenceLen && trimmed.startsWith(ch.repeat(fenceLen)) && /^[`~]+$/.test(trimmed)) {
-                            const nextPos = lineEnd === -1 ? n : lineEnd + 1
-                            out += src.slice(i, nextPos)
-                            i = nextPos
-                            atLineStart = true
-                            closed = true
-                            break
-                        }
-                        if (lineEnd === -1) break
-                        pos = lineEnd + 1
-                    }
-                    if (closed) continue
-                    out += src.slice(i)
-                    break
-                }
-            }
-        }
-
-        const ch = src[i]
-
-        if (ch === '`' && !isEscaped(src, i)) {
-            let k = i
-            while (k < n && src[k] === '`') k++
-            const ticks = src.slice(i, k)
-            const close = src.indexOf(ticks, k)
-            if (close !== -1) {
-                const seg = src.slice(i, close + ticks.length)
-                out += seg
-                i = close + ticks.length
-                atLineStart = seg.endsWith('\n')
+        if (src[i] === '$' && src[i + 1] === '$') {
+            const found = findUnescapedClose(src, i + 2, '$$')
+            if (found !== -1 && src.slice(i + 2, found).trim()) {
+                out += 'a'.repeat(found + 2 - i)
+                i = found + 2
                 continue
             }
-            out += ticks
-            i = k
-            atLineStart = false
+            out += '$$'
+            i += 2
             continue
         }
-
-        const emitDisplay = (inner) => {
-            const prefix = currentLinePrefix(out)
-            const tex = cleanDisplayInner(inner, prefix)
-            if (!tex) return false
-            const tok = pushMath(tex, true)
-            const inContainer = /^\s*>/.test(prefix) || /^\s*(?:[-*+]|\d+[.)])\s+/.test(prefix) || /^\s{2,}/.test(prefix)
-            if (inContainer) {
-                out += tok
-            } else {
-                const needLead = out.length > 0 && !out.endsWith('\n\n')
-                out += `${needLead ? '\n\n' : ''}${tok}\n\n`
-            }
-            return true
-        }
-
-        if (ch === '\\' && src[i + 1] === '[' && !isEscaped(src, i)) {
-            let k = i + 2, found = -1
-            while (k < n - 1) {
-                if (src[k] === '\\' && src[k + 1] === ']' && !isEscaped(src, k)) { found = k; break }
-                k++
-            }
-            if (found !== -1 && emitDisplay(src.slice(i + 2, found))) {
-                i = found + 2; atLineStart = out.endsWith('\n'); continue
+        if (src[i] === '$') {
+            const prevCh = i > 0 ? src[i - 1] : ''
+            const match = matchInlineDollar(src, i, prevCh)
+            if (match) {
+                out += 'a'.repeat(match.end - i)
+                i = match.end
+                continue
             }
         }
-
-        if (ch === '\\' && src[i + 1] === '(' && !isEscaped(src, i)) {
-            let k = i + 2, found = -1
-            while (k < n - 1) {
-                if (src[k] === '\\' && src[k + 1] === ')' && !isEscaped(src, k)) { found = k; break }
-                k++
-            }
-            if (found !== -1) {
-                const inner = src.slice(i + 2, found).trim()
-                if (inner) { out += pushMath(inner, false); i = found + 2; atLineStart = false; continue }
-            }
-        }
-
-        if (ch === '$' && src[i + 1] === '$' && !isEscaped(src, i)) {
-            let k = i + 2, found = -1
-            while (k < n - 1) {
-                if (src[k] === '$' && src[k + 1] === '$' && !isEscaped(src, k)) { found = k; break }
-                k++
-            }
-            if (found !== -1 && emitDisplay(src.slice(i + 2, found))) {
-                i = found + 2; atLineStart = out.endsWith('\n'); continue
-            }
-            out += '$$'; i += 2; atLineStart = false; continue
-        }
-
-        const prevCh = i > 0 ? src[i - 1] : ''
-        if (ch === '$' && src[i + 1] !== '$' && !isEscaped(src, i) && i + 1 < n && !isSpace(src[i + 1]) && !/[A-Za-z0-9_]/.test(prevCh)) {
-            let k = i + 1, found = -1
-            while (k < n) {
-                if (src[k] === '\n' && src[k + 1] === '\n') break
-                if (src[k] === '`' && !isEscaped(src, k)) break
-                if (src[k] === '$' && !isEscaped(src, k)) {
-                    if (src[k + 1] === '$') break
-                    const prev = src[k - 1], next = src[k + 1] || ''
-                    if (!isSpace(prev) && !/[A-Za-z0-9_]/.test(next)) { found = k; break }
-                    break
-                }
-                k++
-            }
-            if (found !== -1) {
-                const inner = src.slice(i + 1, found).trim()
-                if (inner) { out += pushMath(inner, false); i = found + 1; atLineStart = false; continue }
-            }
-        }
-
-        out += ch
-        atLineStart = (ch === '\n')
+        out += src[i]
         i++
     }
-    return { text: out, blocks, tokenOf }
+    return out
+}
+
+let activeKatex = null
+
+function renderMath(tex, display) {
+    const lib = activeKatex || (typeof globalThis !== 'undefined' && globalThis.katex) || defaultKatex
+    let rendered
+    if (lib && typeof lib.renderToString === 'function') {
+        try {
+            rendered = lib.renderToString(tex, { displayMode: display, throwOnError: false, trust: false, strict: 'ignore' })
+        } catch {
+            rendered = `<code>${esc(display ? `$$${tex}$$` : `$${tex}$`)}</code>`
+        }
+    } else {
+        rendered = `<code>${esc(display ? `$$${tex}$$` : `$${tex}$`)}</code>`
+    }
+    return display ? `<div class="math-block">${rendered}</div>` : `<span class="math-inline">${rendered}</span>`
+}
+
+const mathBlockExtension = {
+    name: 'mathBlock',
+    level: 'block',
+    start(src) {
+        const re = /\n {0,3}(?:\$\$|\\\[)/g
+        let m
+        while ((m = re.exec(src)) !== null) {
+            if (matchBlockMath(src.slice(m.index + 1))) return m.index
+        }
+        return undefined
+    },
+    tokenizer(src) {
+        const match = matchBlockMath(src)
+        if (!match) return undefined
+        return { type: 'mathBlock', raw: match.raw, tex: match.tex }
+    },
+    renderer(token) {
+        return renderMath(token.tex, true)
+    },
+}
+
+const mathInlineExtension = {
+    name: 'mathInline',
+    level: 'inline',
+    start(src) {
+        const m = src.match(/\$|\\[\(\[]/)
+        return m ? m.index : undefined
+    },
+    tokenizer(src, tokens) {
+        if (src[0] === '\\' && src[1] === '[') {
+            const found = findUnescapedClose(src, 2, '\\]')
+            if (found !== -1) {
+                const tex = src.slice(2, found).trim()
+                if (tex) return { type: 'mathInline', raw: src.slice(0, found + 2), tex, display: true }
+            }
+            return undefined
+        }
+        if (src[0] === '\\' && src[1] === '(') {
+            const found = findUnescapedClose(src, 2, '\\)')
+            if (found !== -1) {
+                const tex = src.slice(2, found).trim()
+                if (tex) return { type: 'mathInline', raw: src.slice(0, found + 2), tex, display: false }
+            }
+            return undefined
+        }
+        if (src[0] === '$' && src[1] === '$') {
+            const found = findUnescapedClose(src, 2, '$$')
+            if (found !== -1) {
+                const tex = src.slice(2, found).trim()
+                if (tex) return { type: 'mathInline', raw: src.slice(0, found + 2), tex, display: true }
+            }
+            return { type: 'text', raw: '$$', text: '$$' }
+        }
+        if (src[0] === '$') {
+            const prevTok = tokens.length ? tokens[tokens.length - 1] : null
+            const prevRaw = prevTok ? String(prevTok.raw || '') : ''
+            const prevCh = prevRaw ? prevRaw[prevRaw.length - 1] : ''
+            if (prevCh === '$' && prevTok && prevTok.type === 'text') return undefined
+            const match = matchInlineDollar(src, 0, prevCh)
+            if (match) return { type: 'mathInline', raw: src.slice(0, match.end), tex: match.tex, display: false }
+        }
+        return undefined
+    },
+    renderer(token) {
+        return renderMath(token.tex, Boolean(token.display))
+    },
 }
 
 function renderCodeBlock(body, lang) {
@@ -272,6 +271,10 @@ function decodeCodespanToken(token) {
 const markedInstance = new Marked({
     gfm: true,
     breaks: false,
+    hooks: {
+        emStrongMask: maskMathForEmStrong,
+    },
+    extensions: [mathBlockExtension, mathInlineExtension],
     renderer: {
         code(token) { return renderCodeBlock(typeof token === 'string' ? token : (token.text || ''), typeof token === 'string' ? '' : (token.lang || '')) },
         codespan(token) { return renderCodespan(decodeCodespanToken(token)) },
@@ -292,27 +295,6 @@ const markedInstance = new Marked({
     },
 })
 
-function restoreMath(html, blocks, tokenOf, katexLib) {
-    if (!blocks.length) return html
-    const lib = katexLib || (typeof globalThis !== 'undefined' && globalThis.katex) || defaultKatex
-    let out = html
-    for (let idx = 0; idx < blocks.length; idx++) {
-        const { tex, display } = blocks[idx]
-        const placeholder = tokenOf(idx, display)
-        let rendered
-        if (lib && typeof lib.renderToString === 'function') {
-            try { rendered = lib.renderToString(tex, { displayMode: display, throwOnError: false, trust: false, strict: 'ignore' }) }
-            catch { rendered = `<code>${esc(display ? `$$${tex}$$` : `$${tex}$`)}</code>` }
-        } else {
-            rendered = `<code>${esc(display ? `$$${tex}$$` : `$${tex}$`)}</code>`
-        }
-        const wrapped = display ? `<div class="math-block">${rendered}</div>` : `<span class="math-inline">${rendered}</span>`
-        if (display) out = out.replace(new RegExp(`<p>\\s*${placeholder}\\s*</p>`, 'g'), wrapped)
-        out = out.split(placeholder).join(wrapped)
-    }
-    return out
-}
-
 function sanitizeHtml(html, purifyLib) {
     const lib = purifyLib || DOMPurify
     if (lib && lib.isSupported && typeof lib.sanitize === 'function') return lib.sanitize(html, PURIFY_CONFIG)
@@ -320,10 +302,16 @@ function sanitizeHtml(html, purifyLib) {
 }
 
 export function renderMarkdown(raw, opts = {}) {
-    const { text, blocks, tokenOf } = extractMath(raw)
-    const parsed = String(markedInstance.parse(text) || '')
-    const withMath = restoreMath(parsed, blocks, tokenOf, opts.katex)
-    return sanitizeHtml(withMath, opts.purify)
+    const src = String(raw ?? '').replace(/\r\n?/g, '\n')
+    const prevKatex = activeKatex
+    activeKatex = opts.katex || null
+    let parsed
+    try {
+        parsed = String(markedInstance.parse(src) || '')
+    } finally {
+        activeKatex = prevKatex
+    }
+    return sanitizeHtml(parsed, opts.purify)
 }
 
 export const markdown = renderMarkdown

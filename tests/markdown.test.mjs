@@ -96,3 +96,87 @@ test('wraps wide Markdown tables in horizontally scrollable .tbl container', () 
     const html = renderMarkdown('| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |')
     assert.match(html, /<div class="tbl"><table>/)
 })
+
+test('does not let $ across GFM table cells break table headers or body rows', () => {
+    const reportTable = [
+        '| Arm | Pass (20/20 有效) | BT $/Pass | OR Total$ | Cache% | AvgTurns | SysChr | BT Fired |',
+        '|---|---:|---:|---:|---:|---:|---:|---:|',
+        '| **B0@t0** | 7/20 (35.0%) | $0.1316 | $0.3381 | 86.9% | 17.2 | 912 | 0 |',
+        '| **B4@t15_unreverted**（未回滚合并） | **7/20 (35.0%)** | $0.1448 | $0.3358 | **91.6%** | 17.4 | **1,909** | 1 |',
+    ].join('\n')
+    const html = renderMarkdown(reportTable)
+    assert.match(html, /<div class="tbl"><table>/)
+    assert.equal((html.match(/<th\b/g) || []).length, 8)
+    assert.match(html, /<th[^>]*>BT \$\/Pass<\/th>/)
+    assert.match(html, /<th[^>]*>OR Total\$<\/th>/)
+    assert.match(html, /<td[^>]*>\$0\.1316<\/td>/)
+    assert.match(html, /<td[^>]*>\$0\.3381<\/td>/)
+    assert.doesNotMatch(html, /class="katex"/)
+
+    const bodyPairs = [
+        '| Item | Low | High |',
+        '|---|---:|---:|',
+        '| Cost | $10 | 20$ |',
+        '| Rate | BT $/Pass | OR Total$ |',
+    ].join('\n')
+    const bodyHtml = renderMarkdown(bodyPairs)
+    assert.match(bodyHtml, /<div class="tbl"><table>/)
+    assert.equal((bodyHtml.match(/<th\b/g) || []).length, 3)
+    assert.match(bodyHtml, /<td[^>]*>\$10<\/td>/)
+    assert.match(bodyHtml, /<td[^>]*>20\$<\/td>/)
+    assert.match(bodyHtml, /<td[^>]*>BT \$\/Pass<\/td>/)
+    assert.match(bodyHtml, /<td[^>]*>OR Total\$<\/td>/)
+    assert.doesNotMatch(bodyHtml, /class="katex"/)
+})
+
+test('does not let unclosed \\( and \\) across table cells break table structure', () => {
+    const tbl = '| Left | Right |\n|---|---|\n| left \\(a | b\\) right |'
+    const html = renderMarkdown(tbl)
+    assert.match(html, /<div class="tbl"><table>/)
+    assert.equal((html.match(/<th\b/g) || []).length, 2)
+    assert.equal((html.match(/<td\b/g) || []).length, 2)
+    assert.doesNotMatch(html, /class="katex"/)
+})
+
+test('renders valid inline KaTeX math inside individual GFM table cells', () => {
+    const tbl = '| Formula | Value | Cost |\n|---|---|---:|\n| $w_{i,j}$ | \\(a \\ge b\\) | $1.50 |\n| $\\|x\\| \\ge 0$ | $x + 1$ | $0.50 |'
+    const html = renderMarkdown(tbl)
+    assert.match(html, /<div class="tbl"><table>/)
+    assert.equal((html.match(/<th\b/g) || []).length, 3)
+    assert.equal((html.match(/<td\b/g) || []).length, 6)
+    assert.equal((html.match(/class="math-inline"/g) || []).length, 4)
+    assert.equal((html.match(/class="katex"/g) || []).length, 4)
+    assert.match(html, /<td[^>]*>\$1\.50<\/td>/)
+    assert.match(html, /<td[^>]*>\$0\.50<\/td>/)
+    assert.doesNotMatch(html, /<em>/)
+})
+
+test('handles escaped \\$ and \\\\$x$ boundaries, unclosed $$+$, and masks emphasis inside math', () => {
+    const escaped = renderMarkdown('Cost is \\$10 and \\$20, not \\$x$.')
+    assert.doesNotMatch(escaped, /class="katex"/)
+    assert.match(escaped, /\$10/)
+    assert.match(escaped, /\$20/)
+    assert.match(escaped, /\$x\$/)
+
+    const backslashBeforeMath = renderMarkdown('Backslash before math: \\\\$x + 1$.')
+    assert.match(backslashBeforeMath, /\\<span class="math-inline">/)
+    assert.match(backslashBeforeMath, /class="katex"/)
+
+    const emBeforeMath = renderMarkdown('Compute 2 * 3 = 6 and $a * b$, plus _note and $w_{i,j}$.')
+    assert.doesNotMatch(emBeforeMath, /<em>/)
+    assert.equal((emBeforeMath.match(/class="math-inline"/g) || []).length, 2)
+
+    const unclosedMix = renderMarkdown('Unclosed $$a + b$')
+    assert.doesNotMatch(unclosedMix, /class="katex"/)
+    assert.match(unclosedMix, /\$\$a \+ b\$/)
+
+    const tripleDollar = renderMarkdown('Triple $$$x$')
+    assert.doesNotMatch(tripleDollar, /class="katex"/)
+    assert.match(tripleDollar, /\$\$\$x\$/)
+
+    const multiBq = renderMarkdown('> Intro:\n> $$\n> a + b = c\n> $$\n> Outro')
+    assert.match(multiBq, /<blockquote>[\s\S]*class="math-block"[\s\S]*Outro[\s\S]*<\/blockquote>/)
+
+    const customKatex = renderMarkdown('Value $x$', { katex: { renderToString: (t) => `<span class="custom-tex">${t}</span>` } })
+    assert.match(customKatex, /<span class="math-inline"><span class="custom-tex">x<\/span><\/span>/)
+})

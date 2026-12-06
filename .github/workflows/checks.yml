@@ -52,7 +52,7 @@ jobs:
       - name: Test change notes and releases
         run: python -m unittest discover -s tests -p test_release_notes.py
       - name: Test desktop app frontend JS
-        run: node --test packages/app/ui/static/js/*.test.mjs
+        run: node --test packages/app/ui/static/js/*.test.mjs tests/markdown.test.mjs
       - name: Test agent memory, Commons, and unified-self contracts
         env:
           PYTHONPATH: src:packages/agent:packages/external-agents:packages/workspace:tests
